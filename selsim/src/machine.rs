@@ -830,7 +830,8 @@ pub struct Machine<'p> {
     l2_write_second: bool,
     /// When each write in the L2 write buffer has gone out.
     l2_wbuf: Vec<u64>,
-    l2_writes: Vec<(u32, u64)>,
+    /// L2 writes under way: the word, when its data are in, the bytes.
+    l2_writes: Vec<(u32, u64, u8)>,
     /// When the L2 port, merging a byte or short write into its word,
     /// holds back a read: from and until, one span a write.
     l2_merges: Vec<(u64, u64)>,
@@ -1317,11 +1318,11 @@ impl<'p> Machine<'p> {
             Some(p) => {
                 self.note_block(p);
                 if is_l2(p) {
-                    self.l2_read(p, true, Self::L2_READ_LATENCY);
+                    self.l2_read(p, 4, true, Self::L2_READ_LATENCY);
                 } else if (VOID_LOW..VOID_LOW + 4).contains(&p) {
                     self.cycles += 1;
                 } else if p >= VOID {
-                    self.l2_read(p, false, if p >= VOID_DMC { Self::DMC_VOID_LATENCY } else { Self::VOID_LATENCY });
+                    self.l2_read(p, 4, false, if p >= VOID_DMC { Self::DMC_VOID_LATENCY } else { Self::VOID_LATENCY });
                 }
                 Ok(u32::from_le_bytes([
                     self.peek8(p),
@@ -1503,14 +1504,28 @@ impl<'p> Machine<'p> {
     const L2_MERGE_FROM: u64 = 6;
     const L2_MERGE_HOLD: u64 = 4;
     const L2_MERGE_EVERY: u64 = 6;
+    /// A byte or short write's data are in L2 26 cycles after the store,
+    /// 4 after a word write's would be, and each such write's 6 after the
+    /// one before at the soonest, the span of the merges above: a read of
+    /// the word waits for them (xtest/simcal_mb.py set 376: a load of the
+    /// word 0 to 40 NOPs after 1, 2 or 4 byte stores to it waits 4, 10
+    /// and 22 cycles longer than after a word store; set 374, shorts and
+    /// cctest_gcc_pr41395_1's foo, 14 longer; set 375, the stores alone
+    /// cost nothing more).
+    const L2_SUB_WRITE_LATENCY: u64 = 26;
 
     /// A read of an L2 word waits for a write of that word still under
     /// way, not of any other (xtest/simcal_mb.py set 33: a load of the
     /// word after the one just stored does not wait).
-    fn l2_read(&mut self, p: u32, whole: bool, latency: u64) {
+    fn l2_read(&mut self, p: u32, k: u32, whole: bool, latency: u64) {
         self.data_blocks |= DATA_L2_READ;
         let word = p >> 2;
-        let pending = self.l2_writes.iter().filter(|w| w.0 == word).map(|w| w.1).max().unwrap_or(0);
+        // Of a byte or short write, only a read of one of its bytes waits
+        // (xtest/simcal_mb.py set 380: after a store to byte 1 a load of
+        // byte 0, 2 or 3 goes at once, one of byte 1, of the short at 0 or
+        // of the word waits; cctest_gcc_dg_tree_ssa_ldist_strlen_1).
+        let bytes = Self::byte_mask(p, k);
+        let pending = self.l2_writes.iter().filter(|w| w.0 == word && w.2 & bytes != 0).map(|w| w.1).max().unwrap_or(0);
         // The port takes a read of another word every other cycle, as it
         // does writes (xtest/simcal_mb.py set 38: 1, 2 and 4 loads of
         // successive words in line 43, 45 and 49 cycles); a read of the
@@ -1625,7 +1640,13 @@ impl<'p> Machine<'p> {
     /// The L2 port takes back-to-back writes two in three cycles, 1 and 2
     /// apart in turn (xtest/simcal_mb.py set 47: 1 to 8 stores in line,
     /// to one word or to successive ones; a pause starts it over).
-    fn l2_write(&mut self, p: u32, sub_word: bool) {
+    /// The bytes of its word an access of `k` bytes at `p` touches.
+    fn byte_mask(p: u32, k: u32) -> u8 {
+        (((1u32 << k.min(4)) - 1) << (p & 3)) as u8 & 0xF
+    }
+
+    fn l2_write(&mut self, p: u32, k: u32) {
+        let sub_word = k < 4;
         let mut back_to_back = self.cycles <= self.l2_write_free;
         if self.cycles < self.l2_write_free {
             let wait = self.l2_write_free - self.cycles;
@@ -1650,15 +1671,16 @@ impl<'p> Machine<'p> {
         let drained = self.l2_wbuf.last().map_or(0, |d| d + 2).max(self.cycles + L2_WBUF_FIRST);
         self.l2_wbuf.push(drained);
         self.l2_write_free = self.cycles + if self.l2_write_second { 2 } else { 1 };
-        let done = sysclk_edge(self.cycles + Self::L2_WRITE_LATENCY);
+        let mut done = sysclk_edge(self.cycles + Self::L2_WRITE_LATENCY);
         let now = self.cycles;
-        self.l2_writes.retain(|w| w.1 > now);
-        self.l2_writes.push((p >> 2, done));
         if sub_word {
             self.l2_merges.retain(|m| m.1 + Self::L2_READ_LATENCY > now);
             let from = (now + Self::L2_MERGE_FROM).max(self.l2_merges.last().map_or(0, |m| m.0 + Self::L2_MERGE_EVERY));
             self.l2_merges.push((from, from + Self::L2_MERGE_HOLD));
+            done = sysclk_edge(from - Self::L2_MERGE_FROM + Self::L2_SUB_WRITE_LATENCY);
         }
+        self.l2_writes.retain(|w| w.1 > now);
+        self.l2_writes.push((p >> 2, done, Self::byte_mask(p, k)));
     }
 
     /// Bring the SPORTs up to the present: what their channels have
@@ -1739,7 +1761,7 @@ impl<'p> Machine<'p> {
                 self.note_block(p);
                 self.data_blocks |= DATA_WRITTEN;
                 if is_l2(p) {
-                    self.l2_write(p, false);
+                    self.l2_write(p, 4);
                 }
                 for (k, b) in v.to_le_bytes().iter().enumerate() {
                     self.poke8(p + k as u32, *b);
@@ -2243,11 +2265,11 @@ impl<'p> Machine<'p> {
             .ok_or_else(|| format!("byte or short-word read of the register at 0x{a:08x} is not modelled"))?;
         self.note_block(p);
         if is_l2(p) {
-            self.l2_read(p, false, Self::L2_READ_LATENCY);
+            self.l2_read(p, k, false, Self::L2_READ_LATENCY);
         } else if (VOID_LOW..VOID_LOW + 4).contains(&p) {
             self.cycles += 1;
         } else if p >= VOID {
-            self.l2_read(p, false, if p >= VOID_DMC { Self::DMC_VOID_LATENCY } else { Self::VOID_LATENCY });
+            self.l2_read(p, k, false, if p >= VOID_DMC { Self::DMC_VOID_LATENCY } else { Self::VOID_LATENCY });
         }
         Ok((0..k).fold(0, |v, j| v | (self.peek8(p + j) as u32) << (8 * j)))
     }
@@ -2281,7 +2303,7 @@ impl<'p> Machine<'p> {
         self.check_code_store(p, k)?;
         self.note_block(p);
         if is_l2(p) {
-            self.l2_write(p, true);
+            self.l2_write(p, k);
         }
         for j in 0..k {
             self.poke8(p + j, (v >> (8 * j)) as u8);
@@ -3821,10 +3843,17 @@ impl<'p> Machine<'p> {
                 }
             }
         }
+        // A source from the instruction before is waited for in cycles, as
+        // the Ry field is: the cycle its producer lost to a block conflict
+        // gives it its time (xtest/simcal_mb.py set 377: cctest_gcc_pr93434's
+        // `R4 = PASS R9, DM(1, I4) = R5; F5:4 = FLOAT R4` with the stack in
+        // the code's block 0, 27 cycles a pass where selsim had 28; set 100
+        // for a 32-bit late result).
         for (r, c) in reads {
             let p = self.producers[(r & 15) as usize];
             if p.compute && p.at + 1 == now {
-                stall = stall.max(3u64.saturating_sub(c));
+                let made = self.produced_cycle[(r & 15) as usize];
+                stall = stall.max((made + 4).saturating_sub(c).saturating_sub(self.cycles).min(3u64.saturating_sub(c)));
             } else if (p.compute && p.at + 2 == now || (p.cond || p.dp_late) && p.at + 1 == now) && c == 1 {
                 stall = stall.max(1);
             }
@@ -6838,6 +6867,30 @@ mod tests {
         assert_eq!((per_pass("R1", 0), per_pass("R1", 1)), (13, 24));
     }
 
+    /// A read of an L2 word waits 4 cycles longer after a byte store to it
+    /// than after a word store, and 6 more for each further byte store in
+    /// line (xtest/simcal_mb.py set 376: 4, 10 and 22 for 1, 2 and 4).
+    #[test]
+    fn a_read_after_byte_stores_to_its_l2_word_waits_for_each() {
+        let with = |stores: &[&str]| {
+            let mut src = vec!["I4 = 0x20000000", "M5 = 0", "R1 = 0", "NOP", "NOP", "NOP", "NOP"];
+            src.extend_from_slice(stores);
+            src.extend_from_slice(&["R0 = DM (0x0, I4)", "R2 = R0"]);
+            cycles(&src)
+        };
+        let word = with(&["DM (0x0, I4) = R1"]);
+        let b1 = with(&["DM (0x0, I4) = R1 (BW)"]);
+        let b2 = with(&["DM (0x0, I4) = R1 (BW)", "DM (0x1, I4) = R1 (BW)"]);
+        let b4 = with(&["DM (0x0, I4) = R1 (BW)", "DM (0x1, I4) = R1 (BW)", "DM (0x2, I4) = R1 (BW)", "DM (0x3, I4) = R1 (BW)"]);
+        assert_eq!((b1 - word, b2 - word, b4 - word), (4, 10, 22));
+        // A byte load of another byte of the word does not wait (set 380).
+        let other = |load: &str| {
+            cycles(&["I4 = 0x20000000", "M5 = 0", "R1 = 0", "NOP", "NOP", "NOP", "NOP", "DM (0x1, I4) = R1 (BW)", load, "R2 = R0"])
+        };
+        assert_eq!(other("R0 = DM (0x0, I4) (BW)"), other("R0 = DM (0x4, I4) (BW)"));
+        assert!(other("R0 = DM (0x1, I4) (BW)") > other("R0 = DM (0x0, I4) (BW)") + 20);
+    }
+
     /// A whole word read from L2 at a byte address off a word's first byte
     /// requests later, the more so from an odd byte (xtest/simcal_mb.py
     /// set 279).
@@ -7516,6 +7569,24 @@ mod tests {
         };
         assert_eq!(at(0x240000, "R3 = R3 + R1"), at(0x240000, "R3 = R3 + R5"));
         assert_eq!(at(0x2c0000, "R3 = R3 + R1"), at(0x2c0000, "R3 = R3 + R5") + 1);
+    }
+
+    /// A 64-bit compute waits for a source from the instruction before in
+    /// cycles: the producer's conflict with the code's block gives it its
+    /// time (set 377: `R4 = PASS R9, DM(1, I4) = R5; F5:4 = FLOAT R4`
+    /// costs the same with the store in block 0 as in block 1).
+    #[test]
+    fn a_conflict_gives_a_64_bit_source_its_time() {
+        let at = |data: u32, next: &str| {
+            let i4 = format!("I4 = {data:#x}");
+            let src = [i4.as_str(), "M5 = 0", "R9 = 2", "R1 = 5", "NOP", "NOP", "NOP", "NOP", "NOP", "NOP", "R4 = PASS R9, DM (0x1, I4) = R5", next];
+            let p = Box::leak(Box::new(program_at(0x12_0000, &src)));
+            let mut m = zeroed(p);
+            assert!(matches!(m.run(1000), Stop::Halted));
+            m.cycles
+        };
+        assert_eq!(at(0x240000, "F5:4 = FLOAT R4"), at(0x2c0000, "F5:4 = FLOAT R4"));
+        assert_eq!(at(0x240000, "F5:4 = FLOAT R1"), at(0x2c0000, "F5:4 = FLOAT R1") + 1);
     }
 
     /// A 64-bit FLOAT waits for R0, the register its unused Ry field

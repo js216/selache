@@ -1,0 +1,46 @@
+start
+cmmr sysctl 4 l1c 0 btb 9
+mb bpart_b0_lb0 840
+mb bpart_b0_lb1 712
+mb bpart_b0_lb2 712
+mb bpart_b0_lb3 712
+mb bpart_b0_ls0 840
+mb bpart_b0_ls2 712
+mb bpart_b0_lw 840
+mb bpart_b1_lb0 712
+mb bpart_b1_lb1 840
+mb bpart_b1_lb2 712
+mb bpart_b1_lb3 712
+mb bpart_b1_ls0 840
+mb bpart_b1_ls2 712
+mb bpart_b1_lw 840
+mb bpart_b3_lb0 712
+mb bpart_b3_lb1 712
+mb bpart_b3_lb2 712
+mb bpart_b3_lb3 840
+mb bpart_b3_ls0 712
+mb bpart_b3_ls2 712
+mb bpart_b3_lw 840
+mb bpart_s0_lb0 840
+mb bpart_s0_lb1 840
+mb bpart_s0_lb2 712
+mb bpart_s0_lb3 712
+mb bpart_s0_ls0 840
+mb bpart_s0_ls2 712
+mb bpart_s0_lw 840
+mb bpart_s2_lb0 712
+mb bpart_s2_lb1 712
+mb bpart_s2_lb2 712
+mb bpart_s2_lb3 712
+mb bpart_s2_ls0 712
+mb bpart_s2_ls2 840
+mb bpart_s2_lw 712
+mb bpart_w_lb0 808
+mb bpart_w_lb1 808
+mb bpart_w_lb2 808
+mb bpart_w_lb3 808
+mb bpart_w_ls0 808
+mb bpart_w_ls2 680
+mb bpart_w_lw 808
+
+got 55 ticks 7edfd9

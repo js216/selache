@@ -1,0 +1,54 @@
+start
+cmmr sysctl 4 l1c 0 btb 9
+mb brun_n1_first_g0 1000
+mb brun_n1_first_g16 1000
+mb brun_n1_first_g48 1160
+mb brun_n1_none 776
+mb brun_n4_first_g0 1144
+mb brun_n4_first_g16 1144
+mb brun_n4_first_g48 1192
+mb brun_n4_mid_g0 1144
+mb brun_n4_mid_g16 1144
+mb brun_n4_mid_g48 1192
+mb brun_n4_last_g0 1144
+mb brun_n4_last_g16 1144
+mb brun_n4_last_g48 1192
+mb brun_n4_none 792
+mb brun_n8_first_g0 1160
+mb brun_n8_first_g16 1160
+mb brun_n8_first_g48 1240
+mb brun_n8_mid_g0 872
+mb brun_n8_mid_g16 1016
+mb brun_n8_mid_g48 1240
+mb brun_n8_last_g0 872
+mb brun_n8_last_g16 1016
+mb brun_n8_last_g48 1240
+mb brun_n8_none 872
+mb brun_n16_first_g0 1160
+mb brun_n16_first_g16 1160
+mb brun_n16_first_g48 1400
+mb brun_n16_mid_g0 968
+mb brun_n16_mid_g16 1160
+mb brun_n16_mid_g48 1400
+mb brun_n16_last_g0 968
+mb brun_n16_last_g16 1160
+mb brun_n16_last_g48 1400
+mb brun_n16_none 968
+mb brun_n32_first_g0 1736
+mb brun_n32_first_g16 1880
+mb brun_n32_first_g48 2120
+mb brun_n32_mid_g0 1736
+mb brun_n32_mid_g16 1880
+mb brun_n32_mid_g48 2120
+mb brun_n32_last_g0 1736
+mb brun_n32_last_g16 1880
+mb brun_n32_last_g48 2120
+mb brun_n32_none 1736
+mb bdo_n4_first 4284267479
+mb bdo_n4_last 4284007641
+mb bdo_n16_first 4283757080
+mb bdo_n16_last 4283487961
+mb bdo_n32_first 4283228127
+mb bdo_n32_last 4282959005
+
+got 55 ticks bb3254

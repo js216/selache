@@ -374,7 +374,7 @@ of 30 with PM loads through its body, from an empty cache; set 349
 cctest_perf_oct_sections's filter loop, in SIMD or not.
 The board's output for each is simcal_mb<set>.log.
 
-usage: simcal_mb.py 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23|24|25|26|27|28|29|30|31|32|33|34|35|36|37|38|39|40|41|42|43|44|45|46|47|...|139|140|141|142|...|167|168|169|170|171|172|173|174|175|176|177|178|179|180|181|182|183|184|185|154|155|156|157|158|159|190|191|192|193|194|195|196|197|198|199|200|201|202|203|204|205|206|207|208|209|210|211|212|213|214|215|216|217|218|219|220|221|222|223|224|225|226|227|228|229|230|231|232|233|234|235|236|237|238|239|240|241|242|243|244|245|246|247|248|249|250|251|252|253|254|255|256|257|258|259|260|261|262|263|264|265|266|267|268|269|270|271|272|273|274|275|276|277|278|279|280|281|282|283|284|285|286|287|288|289|290|291|292|293|294|295|296|297|298|299|300|301|302|303|304|305|306|307|308|309|310|311|312|313|314|315|316|317|318|319|320|321|322|323|324|325|326|327|328|329|330|331|332|333|334|335|336|337|338|339|340|341|342|343|344|345|346|347|348|349|366|367|368|369|370|371|372|373 <case.c>
+usage: simcal_mb.py 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23|24|25|26|27|28|29|30|31|32|33|34|35|36|37|38|39|40|41|42|43|44|45|46|47|...|139|140|141|142|...|167|168|169|170|171|172|173|174|175|176|177|178|179|180|181|182|183|184|185|154|155|156|157|158|159|190|191|192|193|194|195|196|197|198|199|200|201|202|203|204|205|206|207|208|209|210|211|212|213|214|215|216|217|218|219|220|221|222|223|224|225|226|227|228|229|230|231|232|233|234|235|236|237|238|239|240|241|242|243|244|245|246|247|248|249|250|251|252|253|254|255|256|257|258|259|260|261|262|263|264|265|266|267|268|269|270|271|272|273|274|275|276|277|278|279|280|281|282|283|284|285|286|287|288|289|290|291|292|293|294|295|296|297|298|299|300|301|302|303|304|305|306|307|308|309|310|311|312|313|314|315|316|317|318|319|320|321|322|323|324|325|326|327|328|329|330|331|332|333|334|335|336|337|338|339|340|341|342|343|344|345|346|347|348|349|366|367|368|369|370|371|372|373|374|375|376|377|378|379|380|381|382 <case.c>
 """
 
 import sys
@@ -8286,25 +8286,279 @@ def set373():
             v(f"jx_{tag}_p{pad}", B0, "trace1", q(b))
 
 
-if len(sys.argv) != 3 or sys.argv[1] not in ("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30", "31", "32", "33", "34", "35", "36", "37", "38", "39", "40", "41", "42", "43", "44", "45", "46", "47", "48", "49", "50", "51", "52", "53", "54", "55", "56", "57", "58", "59", "60", "61", "62", "63", "64", "65", "66", "67", "68", "69", "70", "71", "72", "73", "74", "75", "76", "77", "78", "79", "80", "81", "82", "83", "84", "85", "86", "87", "88", "89", "90", "91", "92", "93", "94", "95", "96", "97", "98", "99", "100", "101", "102", "103", "104", "105", "106", "107", "108", "109", "110", "111", "112", "113", "114", "115", "116", "117", "118", "119", "120", "121", "122", "123", "124", "125", "126", "127", "128", "129", "130", "131", "132", "133", "134", "135", "136", "137", "138", "139", "140", "141", "142", "143", "144", "145", "146", "147", "148", "149", "150", "151", "152", "153", "160", "161", "162", "163", "164", "165", "166", "167", "168", "169", "170", "171", "172", "173", "174", "175", "176", "177", "178", "179", "180", "181", "182", "183", "184", "185", "154", "155", "156", "157", "158", "159", "190", "191", "192", "193", "194", "195", "196", "197", "198", "199", "200", "201", "202", "203", "204", "205", "206", "207", "208", "209", "210", "211", "212", "213", "214", "215", "216", "217", "218", "219", "220", "221", "222", "223", "224", "225", "226", "227", "228", "229", "230", "231", "232", "233", "234", "235", "236", "237", "238", "239", "240", "241", "242", "243", "244", "245", "246", "247", "248", "249", "250", "251", "252", "253", "254", "255", "256", "257", "258", "259", "260", "261", "262", "263", "264", "265", "266", "267", "268", "269", "270", "271", "272", "273", "274", "275", "276", "277", "278", "279", "280", "281", "282", "283", "284", "285", "286", "287", "288", "289", "290", "291", "292", "293", "294", "295", "296", "297", "298", "299", "300", "301", "302", "303", "304", "305", "306", "307", "308", "309", "310", "311", "312", "313", "314", "315", "316", "317", "318", "319", "320", "321", "322", "323", "324", "325", "326", "327", "328", "329", "330", "331", "332", "333", "334", "335", "336", "337", "338", "339", "340", "341", "342", "343", "344", "345", "346", "347", "348", "349", "366", "367", "368", "369", "370", "371", "372", "373"):
+def set374():
+    # A load of the L2 word just written by byte or short stores, 0 to 24
+    # NOPs after them: one to four byte stores to it, a short store, a word
+    # store; the load a short (SWSE) or a word; and cctest_gcc_pr41395_1's
+    # foo, four byte stores to bytes 0 and 1 of one word, two `I4 =`
+    # writes among them, then the short load of byte 0.  A tail of 40 NOPs,
+    # 64 runs.
+    def q(text):
+        return '"' + text + ' "'
+
+    stores = {"b1": "DM(0x0, I4) = R1 (BW);", "b2": "DM(0x0, I4) = R1 (BW); DM(0x1, I4) = R1 (BW);",
+              "b4": "DM(0x0, I4) = R1 (BW); DM(0x1, I4) = R1 (BW); DM(0x0, I4) = R1 (BW); DM(0x1, I4) = R1 (BW);",
+              "s1": "DM(0x0, I4) = R1 (SW);", "w1": "DM(0x0, I4) = R1;",
+              "foo": "I4 = R3; DM(0x0, I4) = R1 (BW); DM(0x1, I4) = R1 (BW); I4 = R3; DM(0x0, I4) = R1 (BW); DM(0x1, I4) = R1 (BW); I4 = R3;"}
+    loads = {"sw": "R0 = DM(0x0, I4) (SWSE);", "w": "R0 = DM(0x0, I4);"}
+    for sn, store in stores.items():
+        for ln, load in loads.items():
+            if sn == "foo" and ln == "w":
+                continue
+            for k in (0, 1, 2, 4, 8, 12, 16, 24):
+                v(f"sbl_{sn}_{ln}_k{k}", B0, "raw", q("R3 = I2; I4 = R3; R1 = 0; R5 = 64; {L}t: " + store
+                  + " NOP;" * k + " " + load + " R2 = R0;" + " NOP;" * 40 + " R5 = R5 - 1; IF NE JUMP {L}t;"))
+
+
+def set375():
+    # Byte and short stores to L2 with no load after them (set 374: a byte
+    # store to L2 holds the core 4 cycles, two in line 10, four 22, where
+    # selsim charges none): 1 to 8 stores in line, to bytes of one word,
+    # to one byte again, to the first byte of successive words, or shorts;
+    # two stores 0 to 8 NOPs apart; a byte store to L1 for comparison.  A
+    # tail of 40 NOPs, 64 runs.
+    def q(text):
+        return '"' + text + ' "'
+
+    kinds = {"bw": lambda j: f"DM({j % 4}, I4) = R1 (BW);", "bs": lambda j: "DM(0x0, I4) = R1 (BW);",
+             "bn": lambda j: f"DM({4 * j}, I4) = R1 (BW);", "sw": lambda j: f"DM({2 * (j % 2)}, I4) = R1 (SW);",
+             "sn": lambda j: f"DM({4 * j}, I4) = R1 (SW);", "ww": lambda j: f"DM({4 * j}, I4) = R1;"}
+    for kn, st in kinds.items():
+        for n in range(1, 9):
+            body = " ".join(st(j) for j in range(n))
+            v(f"sbs_{kn}_n{n}", B0, "raw", q("R3 = I2; I4 = R3; R1 = 0; R5 = 64; {L}t: " + body + " NOP;" * 40
+              + " R5 = R5 - 1; IF NE JUMP {L}t;"))
+    for g in range(9):
+        for kn in ("bw", "bn"):
+            st = kinds[kn]
+            v(f"sbg_{kn}_g{g}", B0, "raw", q("R3 = I2; I4 = R3; R1 = 0; R5 = 64; {L}t: " + st(0) + " NOP;" * g + " " + st(1)
+              + " NOP;" * 40 + " R5 = R5 - 1; IF NE JUMP {L}t;"))
+    for n in (1, 2, 4):
+        v(f"sbs_l1_n{n}", B0, "raw", q("R3 = I0; I4 = R3; R1 = 0; R5 = 64; {L}t: " + " ".join(f"DM({j}, I4) = R1 (BW);" for j in range(n))
+          + " NOP;" * 40 + " R5 = R5 - 1; IF NE JUMP {L}t;"))
+
+
+def set376():
+    # A load of an L2 word after byte stores to it (set 374: 4 cycles more
+    # after one byte or short store, 10 after two, 16 after four, at any
+    # gap of 0 to 24, where selsim charges nothing; set 375: the stores
+    # alone cost nothing): the gap 0 to 120 NOPs; a word store, a byte
+    # store or a load of another L2 word, or a word store to the same word,
+    # between; 1 to 4 byte stores to distinct bytes or to one byte; the
+    # load's own word or the next word.  64 runs, a tail of 40 NOPs.
+    def q(text):
+        return '"' + text + ' "'
+
+    def run(name, body):
+        v(name, B0, "raw", q("R3 = I2; I4 = R3; R1 = 0; R5 = 64; {L}t: " + body + " NOP;" * 40 + " R5 = R5 - 1; IF NE JUMP {L}t;"))
+
+    ld = " R0 = DM(0x0, I4); R2 = R0;"
+    for g in (0, 30, 60, 120):
+        run(f"smb_b1_g{g}", "DM(0x0, I4) = R1 (BW);" + " NOP;" * g + ld)
+        run(f"smb_w1_g{g}", "DM(0x0, I4) = R1;" + " NOP;" * g + ld)
+    mids = {"wst": " DM(0x8, I4) = R1;", "bst": " DM(0x8, I4) = R1 (BW);", "ld": " R4 = DM(0x8, I4);", "same": " DM(0x0, I4) = R1;"}
+    for mn, mid in mids.items():
+        run(f"smb_mid_{mn}", "DM(0x0, I4) = R1 (BW);" + " NOP;" * 4 + mid + " NOP;" * 4 + ld)
+        run(f"smb_midw_{mn}", "DM(0x0, I4) = R1;" + " NOP;" * 4 + mid + " NOP;" * 4 + ld)
+    for n in range(1, 5):
+        run(f"smb_dist_n{n}", " ".join(f"DM({j}, I4) = R1 (BW);" for j in range(n)) + " NOP;" * 8 + ld)
+        run(f"smb_one_n{n}", " ".join("DM(0x0, I4) = R1 (BW);" for j in range(n)) + " NOP;" * 8 + ld)
+    run("smb_next", "DM(0x0, I4) = R1 (BW);" + " NOP;" * 8 + " R0 = DM(0x4, I4); R2 = R0;")
+    for n in (1, 2, 4):
+        for g in range(0, 41):
+            if n > 1 and g % 2:
+                continue
+            run(f"smg_n{n}_g{g}", " ".join(f"DM({j}, I4) = R1 (BW);" for j in range(n)) + " NOP;" * g + ld)
+            if n == 1:
+                run(f"smg_w_g{g}", "DM(0x0, I4) = R1;" + " NOP;" * g + ld)
+    run("smb_none", " NOP;" * 9 + ld)
+
+
+def set377():
+    # cctest_gcc_pr93434's zeroing loop, 16 passes of `R4 = PASS R9; F5:4
+    # = FLOAT R4; R3 = PASS R6; I4 = R6; DM(0, I4) = R4; R4 = PASS R9,
+    # DM(1, I4) = R5; F5:4 = FLOAT R4; R3 = R3 + R8; R6 = R6 + R7; I4 = R3;
+    # DM(0, I4) = R4; DM(1, I4) = R5` into L1 (selsim 28 cycles a pass, the
+    # case 1.1 a pass under the board); with the FLOATs a PASS, the `I4 =`
+    # writes earlier, or both; 4, 16 and 64 passes; into block 1 (buf1c) or
+    # the stack below I7, as the case's frame.
+    def q(text):
+        return '"' + text + ' "'
+
+    T = "DM(I0, M6) = EMUCLK;"
+    base = ["R4 = PASS R9;", "F5:4 = FLOAT R4;", "R3 = PASS R6;", "I4 = R6;", "DM(0x0, I4) = R4;", "R4 = PASS R9, DM(0x1, I4) = R5;",
+            "F5:4 = FLOAT R4;", "R3 = R3 + R8;", "R6 = R6 + R7;", "I4 = R3;", "DM(0x0, I4) = R4;", "DM(0x1, I4) = R5;"]
+    nofl = [x.replace("F5:4 = FLOAT R4;", "R5 = PASS R4;") for x in base]
+    early = ["R4 = PASS R9;", "I4 = R6;", "F5:4 = FLOAT R4;", "R3 = PASS R6;", "DM(0x0, I4) = R4;", "R4 = PASS R9, DM(0x1, I4) = R5;",
+             "F5:4 = FLOAT R4;", "R3 = R3 + R8;", "I4 = R3;", "R6 = R6 + R7;", "DM(0x0, I4) = R4;", "DM(0x1, I4) = R5;"]
+    both = [x.replace("F5:4 = FLOAT R4;", "R5 = PASS R4;") for x in early]
+    single = [x if "FLOAT" not in x else "F4 = FLOAT R4;" for x in base]
+    for where, ptr in (("", "R0 = DM(8, I5); R1 = 64;"), ("st_", "R0 = I7; R1 = -1200;")):
+        for tag, body in (("case", base), ("nofl", nofl), ("early", early), ("both", both), ("sgl", single)):
+            for n in (4, 16, 64):
+                b = list(body)
+                b[-1] = "{L}e: " + b[-1]
+                v(f"jz_{where}{tag}_n{n}", B0, "trace1", q(ptr + " R6 = R0 + R1; R7 = 16; R8 = 12; R9 = 0; NOP; NOP; NOP; NOP; " + T
+                                                         + f" LCNTR = {n}, DO {{L}}e UNTIL LCE; " + " ".join(b) + " " + T + " NOP; NOP; " + T + " " + T))
+
+
+def set378():
+    # Set 370's PM-store jump loop, 4 runs of 40 iterations, at 16 places,
+    # with the conflict cache on or disabled (MODE2 CADIS), and its body as
+    # a DO loop of 40 passes (the jump and the compare gone): whether the
+    # cycle an iteration the board pays at some places (sets 370, 371, 373)
+    # is a miss of the conflict cache, and whether it needs the jump.
+    def q(text):
+        return '"' + text + ' "'
+
+    T = "DM(I0, M6) = EMUCLK;"
+    keep = ("DM(0, I3) = R8; DM(1, I3) = R9; DM(2, I3) = R10; DM(3, I3) = R11; DM(4, I3) = R12; DM(5, I3) = R13; DM(6, I3) = R6; "
+            "DM(7, I3) = R7; DM(8, I3) = R14; R0 = I12; DM(9, I3) = R0; R0 = M13; DM(10, I3) = R0; ")
+    back = (" R0 = DM(10, I3); M13 = R0; R0 = DM(9, I3); I12 = R0; R8 = DM(0, I3); R9 = DM(1, I3); R10 = DM(2, I3); R11 = DM(3, I3); "
+            "R12 = DM(4, I3); R13 = DM(5, I3); R6 = DM(6, I3); R7 = DM(7, I3); R14 = DM(8, I3);")
+    setup = ("R1 = DM(8, I5); R11 = R1; R0 = 0x10; R0 = R1 + R0; R7 = R0; R0 = 0x1A50; R0 = R1 + R0; R10 = R0; R12 = 0x8; "
+             "R13 = 2; R14 = 0xA4; R9 = 1; R8 = 0x28; R0 = 0; M13 = R0; ")
+    mid = ["I4 = R11;", "R4 = LSHIFT R3 BY R13, R6 = DM(I4, M5);", "R4 = R7 + R4;", "I4 = R4;", "R4 = R3 * R14 (SSI), R5 = DM(I4, M5);",
+           "R4 = R10 + R4;", "R4 = R4 + R12;", "I4 = R4;", "I12 = R11;", "R4 = DM(I4, M5);", "R4 = R5 * R4 (SSI);", "R4 = R6 + R4;",
+           "R3 = R3 + R9, PM(I12, M13) = R4;", "R3 = PASS R3;"]
+    for cadis in (False, True):
+        on, off = ("BIT SET MODE2 0x10; NOP; ", " BIT CLR MODE2 0x10; NOP;") if cadis else ("NOP; NOP; ", " NOP; NOP;")
+        for pad in range(16):
+            body = ["COMP(R3, R8);", "IF GT JUMP {L}x;"] + mid + ["JUMP {L}t;"]
+            b = (keep + setup + on + "R2 = 4; NOP; NOP; NOP; NOP; " + "NOP; " * pad + T + " {L}r: R3 = 1; {L}t: " + " ".join(body)
+                 + " {L}x: R2 = R2 - 1; IF NE JUMP {L}r; " + T + " NOP; NOP; " + T + " " + T + off + back)
+            v(f"jw2_{'dis' if cadis else 'on'}_p{pad}", B0, "trace1", q(b))
+            dob = list(mid)
+            dob[-1] = "{L}e: " + dob[-1]
+            b = (keep + setup + on + "R2 = 4; NOP; NOP; NOP; NOP; " + "NOP; " * pad + T + " {L}r: R3 = 1; LCNTR = 40, DO {L}e UNTIL LCE; "
+                 + " ".join(dob) + " R2 = R2 - 1; IF NE JUMP {L}r; " + T + " NOP; NOP; " + T + " " + T + off + back)
+            v(f"jw2_do{'dis' if cadis else 'on'}_p{pad}", B0, "trace1", q(b))
+
+
+def set379():
+    # Runs of byte stores to L2, one a byte, 1 to 32 in line, then a load
+    # of the first, the middle or the last word they wrote, 0, 16 or 48
+    # NOPs on; and the same stores in a DO loop of one (set 376: up to
+    # four in line, each lands 6 after the one before).  64 runs, a tail of
+    # 60 NOPs.
+    def q(text):
+        return '"' + text + ' "'
+
+    def run(name, body):
+        v(name, B0, "raw", q("R3 = I2; I4 = R3; R1 = 0; R5 = 64; {L}t: " + body + " NOP;" * 60 + " R5 = R5 - 1; IF NE JUMP {L}t;"))
+
+    for n in (1, 4, 8, 16, 32):
+        st = " ".join(f"DM({j}, I4) = R1 (BW);" for j in range(n))
+        for which, w in (("first", 0), ("mid", (n // 2) // 4 * 4), ("last", (n - 1) // 4 * 4)):
+            if n == 1 and which != "first":
+                continue
+            for g in (0, 16, 48):
+                run(f"brun_n{n}_{which}_g{g}", st + " NOP;" * g + f" R0 = DM({w}, I4); R2 = R0;")
+        run(f"brun_n{n}_none", st + " R0 = DM(0x100, I4); R2 = R0;")
+    for n in (4, 16, 32):
+        run(f"bdo_n{n}_first", f"R3 = I2; I1 = R3; LCNTR = {n}, DO {{L}}e UNTIL LCE; {{L}}e: DM(I1, 1) = R1 (BW); R0 = DM(0, I4); R2 = R0;")
+        run(f"bdo_n{n}_last", f"R3 = I2; I1 = R3; LCNTR = {n}, DO {{L}}e UNTIL LCE; {{L}}e: DM(I1, 1) = R1 (BW); R0 = DM({(n - 1) // 4 * 4}, I4); R2 = R0;")
+
+
+def set380():
+    # A load of part of an L2 word just written by one byte or short store
+    # (set 374: a load covering the written byte waits 4 cycles more than
+    # after a word store; cctest_gcc_dg_tree_ssa_ldist_strlen_1 reads byte
+    # 0 after a store to byte 1 and does not): the store to byte 0, 1 or 3
+    # or a short to bytes 0-1 or 2-3; the load a byte at each of 0 to 3, a
+    # short at 0 or 2, or the word; 8 NOPs between.  64 runs, a tail of 40.
+    def q(text):
+        return '"' + text + ' "'
+
+    def run(name, body):
+        v(name, B0, "raw", q("R3 = I2; I4 = R3; R1 = 0; R5 = 64; {L}t: " + body + " NOP;" * 40 + " R5 = R5 - 1; IF NE JUMP {L}t;"))
+
+    stores = {"b0": "DM(0x0, I4) = R1 (BW);", "b1": "DM(0x1, I4) = R1 (BW);", "b3": "DM(0x3, I4) = R1 (BW);",
+              "s0": "DM(0x0, I4) = R1 (SW);", "s2": "DM(0x2, I4) = R1 (SW);", "w": "DM(0x0, I4) = R1;"}
+    loads = {"lb0": "R0 = DM(0x0, I4) (BW);", "lb1": "R0 = DM(0x1, I4) (BW);", "lb2": "R0 = DM(0x2, I4) (BW);", "lb3": "R0 = DM(0x3, I4) (BW);",
+             "ls0": "R0 = DM(0x0, I4) (SW);", "ls2": "R0 = DM(0x2, I4) (SW);", "lw": "R0 = DM(0x0, I4);"}
+    for sn, st in stores.items():
+        for ln, ld in loads.items():
+            run(f"bpart_{sn}_{ln}", st + " NOP;" * 8 + " " + ld + " R2 = R0;")
+
+
+def set381():
+    # A 64-bit compute reading the result of the instruction before, that
+    # instruction a compute beside a store, a load or nothing, its access
+    # in the code's block 0 (the stack below I7) or in block 1 (set 377:
+    # `R4 = PASS R9, DM(1, I4) = R5; F5:4 = FLOAT R4`, a store into the
+    # code's block, costs what it does in block 1; cctest_llvm_bench_
+    # polybench_mvt's `R5 = PASS R10, R4 = DM(-0xD, I6); COMP(F5:4, F7:6)`
+    # with a load into the pair's other half, ldp).  The consumer a FLOAT,
+    # a COMP or an add of the pair.
+    # In a DO loop of 16 or 64 passes, 4 NOPs after.
+    def q(text):
+        return '"' + text + ' "'
+
+    T = "DM(I0, M6) = EMUCLK;"
+    prods = {"st": "R4 = PASS R9, DM(0x1, I4) = R1;", "ld": "R4 = PASS R9, R1 = DM(0x1, I4);", "none": "R4 = PASS R9;",
+             "ldp": "R4 = PASS R9, R5 = DM(0x1, I4);"}
+    cons = {"float": "F5:4 = FLOAT R4;", "comp": "COMP(F5:4, F7:6);", "add": "F3:2 = F5:4 + F7:6;"}
+    for where, ptr in (("b0", "R0 = I7; R1 = -1200;"), ("b1", "R0 = DM(8, I5); R1 = 64;")):
+        for pn, pr in prods.items():
+            for cn, co in cons.items():
+                prod = pr if cn == "float" else pr.replace("R4 = PASS R9", "R5 = PASS R9").replace("R5 = DM", "R4 = DM")
+                for n in (16, 64):
+                    body = (ptr + " R0 = R0 + R1; I4 = R0; R9 = 0x3FF00000; R6 = 0; R7 = 0x3FF00000; R1 = 0; NOP; NOP; NOP; NOP; " + T
+                            + f" LCNTR = {n}, DO {{L}}e UNTIL LCE; NOP; " + prod + " " + co + " NOP; NOP; NOP; {L}e: NOP; " + T)
+                    v(f"dpc_{where}_{pn}_{cn}_n{n}", B0, "trace1", q(body + " NOP; NOP; " + T + " " + T))
+
+
+def set382():
+    # cctest_llvm_bench_polybench_mvt's check_FP: `I4 = R15; DM(I4, M5) =
+    # R0; DM(1, I4) = R1; I4 = R15; R6 = DM(0, I4); R7 = DM(1, I4); R5 =
+    # PASS R10, R4 = DM(-0xD, I6); COMP(F5:4, F7:6); IF GE JUMP`, its frame
+    # (I15, I6) on the stack in the code's block 0 or in block 1; the whole
+    # of it, from the second `I4 = R15` on, and the last two; in a DO loop
+    # of 16 or 64 passes and in a jump loop of as many.
+    def q(text):
+        return '"' + text + ' "'
+
+    T = "DM(I0, M6) = EMUCLK;"
+    regs = ["R6", "R7", "R8", "R9", "R10", "R11", "R12", "R13", "R14", "R15"]
+    keep = " ".join(f"DM({k}, I3) = {r};" for k, r in enumerate(regs)) + " R0 = I6; DM(10, I3) = R0; "
+    back = " R0 = DM(10, I3); I6 = R0; " + " ".join(f"{r} = DM({k}, I3);" for k, r in enumerate(regs))
+    seq = ["I4 = R15;", "DM(I4, M5) = R0;", "DM(0x1, I4) = R1;", "I4 = R15;", "R6 = DM(0x0, I4);", "R7 = DM(0x1, I4);",
+           "R5 = PASS R10, R4 = DM(-0xD, I6);", "COMP(F5:4, F7:6);", "IF GE JUMP {L}j;", "NOP;", "{L}j: NOP;"]
+    for where, ptr in (("b0", "R2 = I7; R3 = -1200;"), ("b1", "R2 = DM(8, I5); R3 = 256;")):
+        for cut, part in (("all", seq), ("tail6", seq[3:]), ("tail2", seq[6:])):
+            for kind in ("do", "jl"):
+                for n in (16, 64):
+                    pre = (keep + ptr + " R2 = R2 + R3; R15 = R2; R3 = 64; R2 = R2 + R3; I6 = R2; R0 = 0; R1 = 0x3FF00000; "
+                           "R10 = 0x3FF00000; NOP; NOP; NOP; NOP; ")
+                    if kind == "do":
+                        b = list(part)
+                        b[-1] = "{L}e: " + b[-1]
+                        body = pre + T + f" LCNTR = {n}, DO {{L}}e UNTIL LCE; " + " ".join(b) + " " + T
+                    else:
+                        body = pre + f"R9 = {n}; " + T + " {L}t: " + " ".join(part) + " R9 = R9 - 1; IF NE JUMP {L}t; " + T
+                    v(f"mvt_{where}_{cut}_{kind}_n{n}", B0, "trace1", q(body + " NOP; NOP; " + T + " " + T + back))
+
+
+if len(sys.argv) != 3 or sys.argv[1] not in ("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30", "31", "32", "33", "34", "35", "36", "37", "38", "39", "40", "41", "42", "43", "44", "45", "46", "47", "48", "49", "50", "51", "52", "53", "54", "55", "56", "57", "58", "59", "60", "61", "62", "63", "64", "65", "66", "67", "68", "69", "70", "71", "72", "73", "74", "75", "76", "77", "78", "79", "80", "81", "82", "83", "84", "85", "86", "87", "88", "89", "90", "91", "92", "93", "94", "95", "96", "97", "98", "99", "100", "101", "102", "103", "104", "105", "106", "107", "108", "109", "110", "111", "112", "113", "114", "115", "116", "117", "118", "119", "120", "121", "122", "123", "124", "125", "126", "127", "128", "129", "130", "131", "132", "133", "134", "135", "136", "137", "138", "139", "140", "141", "142", "143", "144", "145", "146", "147", "148", "149", "150", "151", "152", "153", "160", "161", "162", "163", "164", "165", "166", "167", "168", "169", "170", "171", "172", "173", "174", "175", "176", "177", "178", "179", "180", "181", "182", "183", "184", "185", "154", "155", "156", "157", "158", "159", "190", "191", "192", "193", "194", "195", "196", "197", "198", "199", "200", "201", "202", "203", "204", "205", "206", "207", "208", "209", "210", "211", "212", "213", "214", "215", "216", "217", "218", "219", "220", "221", "222", "223", "224", "225", "226", "227", "228", "229", "230", "231", "232", "233", "234", "235", "236", "237", "238", "239", "240", "241", "242", "243", "244", "245", "246", "247", "248", "249", "250", "251", "252", "253", "254", "255", "256", "257", "258", "259", "260", "261", "262", "263", "264", "265", "266", "267", "268", "269", "270", "271", "272", "273", "274", "275", "276", "277", "278", "279", "280", "281", "282", "283", "284", "285", "286", "287", "288", "289", "290", "291", "292", "293", "294", "295", "296", "297", "298", "299", "300", "301", "302", "303", "304", "305", "306", "307", "308", "309", "310", "311", "312", "313", "314", "315", "316", "317", "318", "319", "320", "321", "322", "323", "324", "325", "326", "327", "328", "329", "330", "331", "332", "333", "334", "335", "336", "337", "338", "339", "340", "341", "342", "343", "344", "345", "346", "347", "348", "349", "366", "367", "368", "369", "370", "371", "372", "373", "374", "375", "376", "377", "378", "379", "380", "381", "382"):
     print(__doc__.strip().splitlines()[-1], file=sys.stderr)
     sys.exit(2)
 if sys.argv[1] == "5":
     write_set5(sys.argv[2])
     sys.exit(0)
-{"1": set1, "2": set2, "3": set3, "4": set4, "6": set6, "7": set7, "8": set8, "9": set9, "10": set10, "11": set11, "12": set12, "13": set13, "14": set14, "15": set15, "16": set16, "17": set17, "18": set18, "19": set19, "20": set20, "21": set21, "22": set22, "23": set23, "24": set24, "25": set25, "26": set26, "27": set27, "28": set28, "29": set29, "30": set30, "31": set31, "32": set32, "33": set33, "34": set34, "35": set35, "36": set36, "37": set37, "38": set38, "39": set39, "40": set40, "41": set41, "42": set42, "43": set43, "44": set44, "45": set45, "46": set46, "47": set47, "48": set48, "49": set49, "50": set50, "51": set51, "52": set52, "53": set53, "54": set54, "55": set55, "56": set56, "57": set57, "58": set58, "59": set59, "60": set60, "61": set61, "62": set62, "63": set63, "64": set64, "65": set65, "66": set66, "67": set67, "68": set68, "69": set69, "70": set70, "71": set71, "72": set72, "73": set73, "74": set74, "75": set75, "76": set76, "77": set77, "78": set78, "79": set79, "80": set80, "81": set81, "82": set82, "83": set83, "84": set84, "85": set85, "86": set86, "87": set87, "88": set88, "89": set89, "90": set90, "91": set91, "92": set92, "93": set93, "94": set94, "95": set95, "96": set96, "97": set97, "98": set98, "99": set99, "100": set100, "101": set101, "102": set102, "103": set103, "104": set104, "105": set105, "106": set106, "107": set107, "108": set108, "109": set109, "110": set110, "111": set111, "112": set112, "113": set113, "114": set114, "115": set115, "116": set116, "117": set117, "118": set118, "119": set119, "120": set120, "121": set121, "122": set122, "123": set123, "124": set124, "125": set125, "126": set126, "127": set127, "128": set128, "129": set129, "130": set130, "131": set131, "132": set132, "133": set133, "134": set134, "135": set135, "136": set136, "137": set137, "138": set138, "139": set139, "140": set140, "141": set141, "142": set142, "143": set143, "144": set144, "145": set145, "146": set146, "147": set147, "148": set148, "149": set149, "150": set150, "151": set151, "152": set152, "153": set153, "160": set160, "161": set161, "162": set162, "163": set163, "164": set164, "165": set165, "166": set166, "167": set167, "168": set168, "169": set169, "170": set170, "171": set171, "172": set172, "173": set173, "174": set174, "175": set175, "176": set176, "177": set177, "178": set178, "179": set179, "180": set180, "181": set181, "182": set182, "183": set183, "184": set184, "185": set185, "154": set154, "155": set155, "156": set156, "157": set157, "158": set158, "159": set159, "190": set190, "191": set191, "192": set192, "193": set193, "194": set194, "195": set195, "196": set196, "197": set197, "198": set198, "199": set199, "200": set200, "201": set201, "202": set202, "203": set203, "204": set204, "205": set205, "206": set206, "207": set207, "208": set208, "209": set209, "210": set210, "211": set211, "212": set212, "213": set213, "214": set214, "215": set215, "216": set216, "217": set217, "218": set218, "219": set219, "220": set220, "221": set221, "222": set222, "223": set223, "224": set224, "225": set225, "226": set226, "227": set227, "228": set228, "229": set229, "230": set230, "231": set231, "232": set232, "233": set233, "234": set234, "235": set235, "236": set236, "237": set237, "238": set238, "239": set239, "240": set240, "241": set241, "242": set242, "243": set243, "244": set244, "245": set245, "246": set246, "247": set247, "248": set248, "249": set249, "250": set250, "251": set251, "252": set252, "253": set253, "254": set254, "255": set255, "256": set256, "257": set257, "258": set258, "259": set259, "260": set260, "261": set261, "262": set262, "263": set263, "264": set264, "265": set265, "266": set266, "267": set267, "268": set268, "269": set269, "270": set270, "271": set271, "272": set272, "273": set273, "274": set274, "275": set275, "276": set276, "277": set277, "278": set278, "279": set279, "280": set280, "281": set281, "282": set282, "283": set283, "284": set284, "285": set285, "286": set286, "287": set287, "288": set288, "289": set289, "290": set290, "291": set291, "292": set292, "293": set293, "294": set294, "295": set295, "296": set296, "297": set297, "298": set298, "299": set299, "300": set300, "301": set301, "302": set302, "303": set303, "304": set304, "305": set305, "306": set306, "307": set307, "308": set308, "309": set309, "310": set310, "311": set311, "312": set312, "313": set313, "314": set314, "315": set315, "316": set316, "317": set317, "318": set318, "319": set319, "320": set320, "321": set321, "322": set322, "323": set323, "324": set324, "325": set325, "326": set326, "327": set327, "328": set328, "329": set329, "330": set330, "331": set331, "332": set332, "333": set333, "334": set334, "335": set335, "336": set336, "337": set337, "338": set338, "339": set339, "340": set340, "341": set341, "342": set342, "343": set343, "344": set344, "345": set345, "346": set345, "347": set347, "348": set348, "349": set349, "366": set366, "367": set367, "368": set368, "369": set369, "370": set370, "371": set371, "372": set372, "373": set373}[sys.argv[1]]()
+{"1": set1, "2": set2, "3": set3, "4": set4, "6": set6, "7": set7, "8": set8, "9": set9, "10": set10, "11": set11, "12": set12, "13": set13, "14": set14, "15": set15, "16": set16, "17": set17, "18": set18, "19": set19, "20": set20, "21": set21, "22": set22, "23": set23, "24": set24, "25": set25, "26": set26, "27": set27, "28": set28, "29": set29, "30": set30, "31": set31, "32": set32, "33": set33, "34": set34, "35": set35, "36": set36, "37": set37, "38": set38, "39": set39, "40": set40, "41": set41, "42": set42, "43": set43, "44": set44, "45": set45, "46": set46, "47": set47, "48": set48, "49": set49, "50": set50, "51": set51, "52": set52, "53": set53, "54": set54, "55": set55, "56": set56, "57": set57, "58": set58, "59": set59, "60": set60, "61": set61, "62": set62, "63": set63, "64": set64, "65": set65, "66": set66, "67": set67, "68": set68, "69": set69, "70": set70, "71": set71, "72": set72, "73": set73, "74": set74, "75": set75, "76": set76, "77": set77, "78": set78, "79": set79, "80": set80, "81": set81, "82": set82, "83": set83, "84": set84, "85": set85, "86": set86, "87": set87, "88": set88, "89": set89, "90": set90, "91": set91, "92": set92, "93": set93, "94": set94, "95": set95, "96": set96, "97": set97, "98": set98, "99": set99, "100": set100, "101": set101, "102": set102, "103": set103, "104": set104, "105": set105, "106": set106, "107": set107, "108": set108, "109": set109, "110": set110, "111": set111, "112": set112, "113": set113, "114": set114, "115": set115, "116": set116, "117": set117, "118": set118, "119": set119, "120": set120, "121": set121, "122": set122, "123": set123, "124": set124, "125": set125, "126": set126, "127": set127, "128": set128, "129": set129, "130": set130, "131": set131, "132": set132, "133": set133, "134": set134, "135": set135, "136": set136, "137": set137, "138": set138, "139": set139, "140": set140, "141": set141, "142": set142, "143": set143, "144": set144, "145": set145, "146": set146, "147": set147, "148": set148, "149": set149, "150": set150, "151": set151, "152": set152, "153": set153, "160": set160, "161": set161, "162": set162, "163": set163, "164": set164, "165": set165, "166": set166, "167": set167, "168": set168, "169": set169, "170": set170, "171": set171, "172": set172, "173": set173, "174": set174, "175": set175, "176": set176, "177": set177, "178": set178, "179": set179, "180": set180, "181": set181, "182": set182, "183": set183, "184": set184, "185": set185, "154": set154, "155": set155, "156": set156, "157": set157, "158": set158, "159": set159, "190": set190, "191": set191, "192": set192, "193": set193, "194": set194, "195": set195, "196": set196, "197": set197, "198": set198, "199": set199, "200": set200, "201": set201, "202": set202, "203": set203, "204": set204, "205": set205, "206": set206, "207": set207, "208": set208, "209": set209, "210": set210, "211": set211, "212": set212, "213": set213, "214": set214, "215": set215, "216": set216, "217": set217, "218": set218, "219": set219, "220": set220, "221": set221, "222": set222, "223": set223, "224": set224, "225": set225, "226": set226, "227": set227, "228": set228, "229": set229, "230": set230, "231": set231, "232": set232, "233": set233, "234": set234, "235": set235, "236": set236, "237": set237, "238": set238, "239": set239, "240": set240, "241": set241, "242": set242, "243": set243, "244": set244, "245": set245, "246": set246, "247": set247, "248": set248, "249": set249, "250": set250, "251": set251, "252": set252, "253": set253, "254": set254, "255": set255, "256": set256, "257": set257, "258": set258, "259": set259, "260": set260, "261": set261, "262": set262, "263": set263, "264": set264, "265": set265, "266": set266, "267": set267, "268": set268, "269": set269, "270": set270, "271": set271, "272": set272, "273": set273, "274": set274, "275": set275, "276": set276, "277": set277, "278": set278, "279": set279, "280": set280, "281": set281, "282": set282, "283": set283, "284": set284, "285": set285, "286": set286, "287": set287, "288": set288, "289": set289, "290": set290, "291": set291, "292": set292, "293": set293, "294": set294, "295": set295, "296": set296, "297": set297, "298": set298, "299": set299, "300": set300, "301": set301, "302": set302, "303": set303, "304": set304, "305": set305, "306": set306, "307": set307, "308": set308, "309": set309, "310": set310, "311": set311, "312": set312, "313": set313, "314": set314, "315": set315, "316": set316, "317": set317, "318": set318, "319": set319, "320": set320, "321": set321, "322": set322, "323": set323, "324": set324, "325": set325, "326": set326, "327": set327, "328": set328, "329": set329, "330": set330, "331": set331, "332": set332, "333": set333, "334": set334, "335": set335, "336": set336, "337": set337, "338": set338, "339": set339, "340": set340, "341": set341, "342": set342, "343": set343, "344": set344, "345": set345, "346": set345, "347": set347, "348": set348, "349": set349, "366": set366, "367": set367, "368": set368, "369": set369, "370": set370, "371": set371, "372": set372, "373": set373, "374": set374, "375": set375, "376": set376, "377": set377, "378": set378, "379": set379, "380": set380, "381": set381, "382": set382}[sys.argv[1]]()
 out = ["/* @expect 0x55 */", "", "#include <stdio.h>", "",
        "#define X4(s) s s s s", "#define X16(s) X4(X4(s))", "#define X64(s) X16(X4(s))", "",
        "static int buf1[64];", "", '#pragma section("seg_l2_bss")', "static int bufl2[1024];", "",
        '#pragma section("seg_l1_block2_bss")', "static int buf2[16];", "",
-       "static int *ptrs[9];" if sys.argv[1] in ("325", "326", "333", "334", "349", "370", "371", "372", "373") else "static int *ptrs[8];", ""]
+       "static int *ptrs[9];" if sys.argv[1] in ("325", "326", "333", "334", "349", "370", "371", "372", "373", "377", "378", "381", "382") else "static int *ptrs[8];", ""]
 if sys.argv[1] in ("295", "297", "298", "299", "300", "301", "302", "303", "304", "305", "306", "307", "308", "309", "310", "311", "312", "313", "314", "315", "316", "317", "318", "319", "320", "321", "322", "323", "324", "325", "326", "327", "328", "329", "330", "331", "332", "333", "334", "337", "338", "341", "342", "343", "344", "345", "346", "347", "348", "366", "369"):
     out += ['#pragma section("seg_l1_block3_bss")', "static int buf3[1024];", ""]
 if sys.argv[1] in ("325", "326"):
     out += ['#pragma section("seg_l1_block2_bss")', "static int buf2b[512];", ""]
 if sys.argv[1] in ("333", "349"):
     out += ["static int buf1b[512];", ""]
-if sys.argv[1] in ("334", "370", "371", "372", "373"):
+if sys.argv[1] in ("334", "370", "371", "372", "373", "377", "378", "381", "382"):
     out += ["static int buf1c[5120];", ""]
 if sys.argv[1] == "338":
     # two PM reads of block 3, 16 short words apart, after k 16-bit NOPs
@@ -8366,7 +8620,7 @@ for name, sec, style, body in V:
 out += ["int test_main(void)", "{", "   int buf0[16];",
         "   for (int k = 0; k < 16; k++) { buf0[k] = k; buf1[k] = k; buf2[k] = k; }",
         "   for (int k = 0; k < 1024; k++) bufl2[k] = k;",
-        "   ptrs[0] = buf1; ptrs[1] = bufl2; ptrs[2] = buf0; ptrs[3] = buf2;" + (" ptrs[7] = buf3;" if sys.argv[1] in ("295", "297", "298", "299", "300", "301", "310", "311", "312", "313", "314", "315", "316", "317", "318", "319", "320", "321", "322", "323", "324", "325", "326", "327", "328", "329", "330", "331", "332", "333", "334", "337", "338", "341", "342", "343", "344", "345", "346", "347", "348", "366", "369") else "") + (" ptrs[8] = buf2b;" if sys.argv[1] in ("325", "326") else " ptrs[8] = buf1b;" if sys.argv[1] in ("333", "349") else " ptrs[8] = buf1c;" if sys.argv[1] in ("334", "370", "371", "372", "373") else ""),
+        "   ptrs[0] = buf1; ptrs[1] = bufl2; ptrs[2] = buf0; ptrs[3] = buf2;" + (" ptrs[7] = buf3;" if sys.argv[1] in ("295", "297", "298", "299", "300", "301", "310", "311", "312", "313", "314", "315", "316", "317", "318", "319", "320", "321", "322", "323", "324", "325", "326", "327", "328", "329", "330", "331", "332", "333", "334", "337", "338", "341", "342", "343", "344", "345", "346", "347", "348", "366", "369") else "") + (" ptrs[8] = buf2b;" if sys.argv[1] in ("325", "326") else " ptrs[8] = buf1b;" if sys.argv[1] in ("333", "349") else " ptrs[8] = buf1c;" if sys.argv[1] in ("334", "370", "371", "372", "373", "377", "378", "381", "382") else ""),
         '   printf("cmmr sysctl %x l1c %x btb %x\\r\\n", *(volatile unsigned *)0x30024, '
         '*(volatile unsigned *)0x3E000, *(volatile unsigned *)0x31400);']
 for name, sec, style, body in V:
