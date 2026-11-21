@@ -1,0 +1,68 @@
+start
+cmmr sysctl 4 l1c 0 btb 9
+mb jk_fa_p0 225
+tw jk_fa_p0 1483171 14837e9 14837ec 14837ed 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 12028c 0 0 0 0 0 0 0 0 0
+mb jk_fa_p1 230
+tw jk_fa_p1 1e5a75a 1e5adf8 1e5adfb 1e5adfc 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 120397 0 0 0 0 0 0 0 0 0
+mb jk_fa_p2 225
+tw jk_fa_p2 2831d8b 2832402 2832405 2832406 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1204a3 0 0 0 0 0 0 0 0 0
+mb jk_fa_p3 230
+tw jk_fa_p3 320937c 3209a1b 3209a1e 3209a1f 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1205b0 0 0 0 0 0 0 0 0 0
+mb jk_fa_p4 230
+tw jk_fa_p4 3be0995 3be1034 3be1037 3be1038 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1206be 0 0 0 0 0 0 0 0 0
+mb jk_fa_p5 225
+tw jk_fa_p5 45b7f86 45b85fd 45b8600 45b8601 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1207cd 0 0 0 0 0 0 0 0 0
+mb jk_fa_p6 226
+tw jk_fa_p6 4f8f57f 4f8fbf7 4f8fbfa 4f8fbfb 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1208dd 0 0 0 0 0 0 0 0 0
+mb jk_fa_p7 230
+tw jk_fa_p7 5966b98 5967237 596723a 596723b 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1209ee 0 0 0 0 0 0 0 0 0
+mb jk_fa_p8 231
+tw jk_fa_p8 633e199 633e838 633e83b 633e83c 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 120b00 0 0 0 0 0 0 0 0 0
+mb jk_fa_p9 226
+tw jk_fa_p9 6d1577a 6d15df2 6d15df5 6d15df6 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 120c13 0 0 0 0 0 0 0 0 0
+mb jk_fa_p10 231
+tw jk_fa_p10 76fef8b 76ff629 76ff62c 76ff62d 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 120d27 0 0 0 0 0 0 0 0 0
+mb jk_fa_p11 226
+tw jk_fa_p11 80fa984 80faffb 80faffe 80fafff 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 120e3c 0 0 0 0 0 0 0 0 0
+mb jk_fa_p12 226
+tw jk_fa_p12 8af6365 8af69dd 8af69e0 8af69e1 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 120f52 0 0 0 0 0 0 0 0 0
+mb jk_fa_p13 227
+tw jk_fa_p13 94f1d8e 94f2406 94f2409 94f240a 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 121069 0 0 0 0 0 0 0 0 0
+mb jk_fa_p14 227
+tw jk_fa_p14 9eed76f 9eedde6 9eedde9 9eeddea 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 121181 0 0 0 0 0 0 0 0 0
+mb jk_fa_p15 227
+tw jk_fa_p15 a8e9198 a8e980f a8e9812 a8e9813 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 12129a 0 0 0 0 0 0 0 0 0
+mb jk_nop_p0 225
+tw jk_nop_p0 b2e4b59 b2e51d0 b2e51d3 b2e51d4 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 12129a 0 0 0 0 0 0 0 0 0
+mb jk_nop_p1 230
+tw jk_nop_p1 bce0592 bce0c31 bce0c34 bce0c35 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 12129a 0 0 0 0 0 0 0 0 0
+mb jk_nop_p2 225
+tw jk_nop_p2 c6dbf83 c6dc5fa c6dc5fd c6dc5fe 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 12129a 0 0 0 0 0 0 0 0 0
+mb jk_nop_p3 225
+tw jk_nop_p3 d0d7994 d0d800b d0d800e d0d800f 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 12129a 0 0 0 0 0 0 0 0 0
+mb jk_nop_p4 225
+tw jk_nop_p4 dad335d dad39d4 dad39d7 dad39d8 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 12129a 0 0 0 0 0 0 0 0 0
+mb jk_nop_p5 230
+tw jk_nop_p5 e4ced96 e4cf435 e4cf438 e4cf439 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 12129a 0 0 0 0 0 0 0 0 0
+mb jk_nop_p6 230
+tw jk_nop_p6 eeca767 eecae06 eecae09 eecae0a 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 12129a 0 0 0 0 0 0 0 0 0
+mb jk_nop_p7 230
+tw jk_nop_p7 f8c6180 f8c681f f8c6822 f8c6823 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 12129a 0 0 0 0 0 0 0 0 0
+mb jk_nop_p8 231
+tw jk_nop_p8 102c1ba1 102c2240 102c2243 102c2244 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 12129a 0 0 0 0 0 0 0 0 0
+mb jk_nop_p9 226
+tw jk_nop_p9 10d05d6a 10d063e1 10d063e4 10d063e5 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 12129a 0 0 0 0 0 0 0 0 0
+mb jk_nop_p10 226
+tw jk_nop_p10 1175c183 1175c7fb 1175c7fe 1175c7ff 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 12129a 0 0 0 0 0 0 0 0 0
+mb jk_nop_p11 226
+tw jk_nop_p11 121c4784 121c4dfb 121c4dfe 121c4dff 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 12129a 0 0 0 0 0 0 0 0 0
+mb jk_nop_p12 231
+tw jk_nop_p12 12c2cd65 12c2d403 12c2d406 12c2d407 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 12129a 0 0 0 0 0 0 0 0 0
+mb jk_nop_p13 226
+tw jk_nop_p13 1369538e 13695a05 13695a08 13695a09 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 12129a 0 0 0 0 0 0 0 0 0
+mb jk_nop_p14 231
+tw jk_nop_p14 140fd96f 140fe00e 140fe011 140fe012 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 12129a 0 0 0 0 0 0 0 0 0
+mb jk_nop_p15 227
+tw jk_nop_p15 14b65fa0 14b66617 14b6661a 14b6661b 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 12129a 0 0 0 0 0 0 0 0 0
+
+got 55 ticks 2862093

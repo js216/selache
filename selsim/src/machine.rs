@@ -1542,7 +1542,23 @@ impl<'p> Machine<'p> {
         // itself, and a fetch conflict holds the stage a cycle (set 169,
         // spd_iw_*_010: an L2 load held for I4, a stack store, a second L2
         // load; sp_s0_s0, heat_3d's spill of a double).
-        let formed = (self.cur_x + self.dag_held).max(self.prev_addr + 1).max(self.addr_chain + 1);
+        // A wait of the compute beside the read for its operands stands
+        // before the read's address stage, as that many instructions more
+        // would: with a wait of w the request goes out where the
+        // instruction 3 - w back started, not 3.  `R0 = R0 + R1, R4 =
+        // DM(I3, M6)` after a product into R1 makes its loop as long as one
+        // an instruction longer (xtest/simcal_mb.py set 369: 13 and 24
+        // cycles a pass in loops of 2 and 3 where selsim had 12 and 13;
+        // cctest_loop_count_past_16_bits' dot loop, 14 against 13 over
+        // 140000 passes).
+        let w = self.compute_held;
+        let at = match w {
+            0 => self.cur_x,
+            1 => self.y_hist[2],
+            2 => self.y_hist[1],
+            _ => self.y_hist[0] + (w - 3),
+        };
+        let formed = (at.max(self.cur_x) + self.dag_held).max(self.prev_addr + 1).max(self.addr_chain + 1);
         // Out of a hardware loop, a PM read whose fetch the conflict cache
         // holds requests as a DM read does: on the board 1 to 4 PM loads
         // in line cost what DM loads do in a jump loop, run after run (set
@@ -6789,6 +6805,37 @@ mod tests {
         };
         let (waits, free) = (with("F9 = F9 + F12"), with("F9 = F9 + F1"));
         assert!(waits >= free + 20, "{waits} {free}");
+    }
+
+    /// The compute beside an L2 read waiting for its operands holds the
+    /// read's request back as an instruction more would: a loop of the
+    /// read's add on a product and the multiply takes what a loop an
+    /// instruction longer does (xtest/simcal_mb.py set 369: 13 and 24
+    /// cycles a pass for bodies of 2 and 3, 12 and 13 without the wait).
+    #[test]
+    fn a_compute_wait_beside_an_l2_read_holds_its_request() {
+        let per_pass = |reads: &str, gap: usize| {
+            let run = |n: u32| {
+                let mut src: Vec<String> = ["I3 = 0x20000000", "M6 = 1", "R0 = 0", "R1 = 0", "R3 = 3", "R5 = 5"].map(String::from).to_vec();
+                src.extend((0..4).map(|_| "NOP".to_owned()));
+                let body: Vec<String> = std::iter::once(format!("R0 = R0 + {reads} , R4 = DM (I3, M6)"))
+                    .chain((0..gap).map(|_| "NOP".to_owned()))
+                    .chain(std::iter::once("R1 = R5 * R3 (SSI)".to_owned()))
+                    .collect();
+                let len: u32 = body[..body.len() - 1].iter().map(|s| laid_out_len(s)).sum();
+                src.push(format!("LCNTR = {n} , DO (PC, {}) UNTIL LCE", laid_out_len("LCNTR = 8 , DO (PC, 9) UNTIL LCE") + len));
+                src.extend(body);
+                src.extend((0..4).map(|_| "NOP".to_owned()));
+                let src: Vec<&str> = src.iter().map(String::as_str).collect();
+                let p = Box::leak(Box::new(program_laid_out(0x12_0000, &src)));
+                let mut m = zeroed(p);
+                assert!(matches!(m.run(100_000), Stop::Halted));
+                m.cycles
+            };
+            (run(256) - run(64)) / 192
+        };
+        assert_eq!((per_pass("R5", 0), per_pass("R5", 1)), (12, 13));
+        assert_eq!((per_pass("R1", 0), per_pass("R1", 1)), (13, 24));
     }
 
     /// A whole word read from L2 at a byte address off a word's first byte

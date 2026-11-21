@@ -1,0 +1,196 @@
+start
+cmmr sysctl 4 l1c 0 btb 9
+mb jy_s8_k2_p0 114
+tw jy_s8_k2_p0 7e9f8ca 7e9fbf9 7e9fbfc 7e9fbfd 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 12027d 0 0 0 0 0 0 0 0 0
+mb jy_s8_k2_p1 114
+tw jy_s8_k2_p1 88e3abb 88e3dea 88e3ded 88e3dee 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 12033a 0 0 0 0 0 0 0 0 0
+mb jy_s8_k2_p2 114
+tw jy_s8_k2_p2 9327cb4 9327fe3 9327fe6 9327fe7 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1203f8 0 0 0 0 0 0 0 0 0
+mb jy_s8_k2_p3 114
+tw jy_s8_k2_p3 9d6bead 9d6c1dc 9d6c1df 9d6c1e0 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1204b7 0 0 0 0 0 0 0 0 0
+mb jy_s8_k2_p4 114
+tw jy_s8_k2_p4 a7b00a6 a7b03d5 a7b03d8 a7b03d9 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 120577 0 0 0 0 0 0 0 0 0
+mb jy_s8_k2_p5 114
+tw jy_s8_k2_p5 b1f429f b1f45ce b1f45d1 b1f45d2 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 120638 0 0 0 0 0 0 0 0 0
+mb jy_s8_k2_p6 115
+tw jy_s8_k2_p6 bc384a0 bc387cf bc387d2 bc387d3 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1206fa 0 0 0 0 0 0 0 0 0
+mb jy_s8_k2_p7 115
+tw jy_s8_k2_p7 c67c6a1 c67c9d0 c67c9d3 c67c9d4 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1207bd 0 0 0 0 0 0 0 0 0
+mb jy_s8_k2_p8 115
+tw jy_s8_k2_p8 d0c08aa d0c0bd9 d0c0bdc d0c0bdd 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 120881 0 0 0 0 0 0 0 0 0
+mb jy_s8_k2_p9 115
+tw jy_s8_k2_p9 db04ab3 db04de2 db04de5 db04de6 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 120946 0 0 0 0 0 0 0 0 0
+mb jy_s8_k2_p10 115
+tw jy_s8_k2_p10 e55aea4 e55b1d3 e55b1d6 e55b1d7 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 120a0c 0 0 0 0 0 0 0 0 0
+mb jy_s8_k2_p11 115
+tw jy_s8_k2_p11 efc34c5 efc37f4 efc37f7 efc37f8 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 120ad3 0 0 0 0 0 0 0 0 0
+mb jy_s8_k2_p12 115
+tw jy_s8_k2_p12 fa2bae6 fa2be15 fa2be18 fa2be19 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 120b9b 0 0 0 0 0 0 0 0 0
+mb jy_s8_k2_p13 116
+tw jy_s8_k2_p13 104940c7 104943f6 104943f9 104943fa 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 120c64 0 0 0 0 0 0 0 0 0
+mb jy_s8_k2_p14 116
+tw jy_s8_k2_p14 10f44eb8 10f451e7 10f451ea 10f451eb 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 120d2e 0 0 0 0 0 0 0 0 0
+mb jy_s8_k2_p15 116
+tw jy_s8_k2_p15 119f5ca9 119f5fd8 119f5fdb 119f5fdc 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 120df9 0 0 0 0 0 0 0 0 0
+mb jy_s8_k4_p0 109
+tw jy_s8_k4_p0 124948ba 12494bc1 12494bc4 12494bc5 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 120e9a 0 0 0 0 0 0 0 0 0
+mb jy_s8_k4_p1 109
+tw jy_s8_k4_p1 12f212bb 12f215c3 12f215c6 12f215c7 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 120f56 0 0 0 0 0 0 0 0 0
+mb jy_s8_k4_p2 109
+tw jy_s8_k4_p2 139adcbc 139adfc3 139adfc6 139adfc7 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 121013 0 0 0 0 0 0 0 0 0
+mb jy_s8_k4_p3 109
+tw jy_s8_k4_p3 1443a6bd 1443a9c4 1443a9c7 1443a9c8 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1210d1 0 0 0 0 0 0 0 0 0
+mb jy_s8_k4_p4 109
+tw jy_s8_k4_p4 14ec70be 14ec73c5 14ec73c8 14ec73c9 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 121190 0 0 0 0 0 0 0 0 0
+mb jy_s8_k4_p5 109
+tw jy_s8_k4_p5 15953abf 15953dc6 15953dc9 15953dca 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 121250 0 0 0 0 0 0 0 0 0
+mb jy_s8_k4_p6 110
+tw jy_s8_k4_p6 163e04c8 163e07cf 163e07d2 163e07d3 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 121311 0 0 0 0 0 0 0 0 0
+mb jy_s8_k4_p7 110
+tw jy_s8_k4_p7 16e6ced1 16e6d1d9 16e6d1dc 16e6d1dd 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1213d3 0 0 0 0 0 0 0 0 0
+mb jy_s8_k4_p8 110
+tw jy_s8_k4_p8 178f98e2 178f9be9 178f9bec 178f9bed 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 121496 0 0 0 0 0 0 0 0 0
+mb jy_s8_k4_p9 110
+tw jy_s8_k4_p9 183862ab 183865b2 183865b5 183865b6 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 12155a 0 0 0 0 0 0 0 0 0
+mb jy_s8_k4_p10 110
+tw jy_s8_k4_p10 18e24ea4 18e251ab 18e251ae 18e251af 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 12161f 0 0 0 0 0 0 0 0 0
+mb jy_s8_k4_p11 110
+tw jy_s8_k4_p11 198d5ccd 198d5fd4 198d5fd7 198d5fd8 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1216e5 0 0 0 0 0 0 0 0 0
+mb jy_s8_k4_p12 110
+tw jy_s8_k4_p12 1a386aae 1a386db5 1a386db8 1a386db9 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1217ac 0 0 0 0 0 0 0 0 0
+mb jy_s8_k4_p13 111
+tw jy_s8_k4_p13 1ae378e7 1ae37bef 1ae37bf2 1ae37bf3 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 121874 0 0 0 0 0 0 0 0 0
+mb jy_s8_k4_p14 111
+tw jy_s8_k4_p14 1b8e86d0 1b8e89d7 1b8e89da 1b8e89db 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 12193d 0 0 0 0 0 0 0 0 0
+mb jy_s8_k4_p15 111
+tw jy_s8_k4_p15 1c3994b9 1c3997c0 1c3997c3 1c3997c4 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 121a07 0 0 0 0 0 0 0 0 0
+mb jy_s12_k2_p0 134
+tw jy_s12_k2_p0 1ce4a2ca 1ce4a699 1ce4a69c 1ce4a69d 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 121add 0 0 0 0 0 0 0 0 0
+mb jy_s12_k2_p1 134
+tw jy_s12_k2_p1 1d8fb0cb 1d8fb49a 1d8fb49d 1d8fb49e 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 121b9e 0 0 0 0 0 0 0 0 0
+mb jy_s12_k2_p2 134
+tw jy_s12_k2_p2 1e3abecc 1e3ac29b 1e3ac29e 1e3ac29f 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 121c60 0 0 0 0 0 0 0 0 0
+mb jy_s12_k2_p3 134
+tw jy_s12_k2_p3 1ee5cccd 1ee5d09c 1ee5d09f 1ee5d0a0 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 121d23 0 0 0 0 0 0 0 0 0
+mb jy_s12_k2_p4 134
+tw jy_s12_k2_p4 1f90dace 1f90de9d 1f90dea0 1f90dea1 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 121de7 0 0 0 0 0 0 0 0 0
+mb jy_s12_k2_p5 134
+tw jy_s12_k2_p5 203be8cf 203bec9e 203beca1 203beca2 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 121eac 0 0 0 0 0 0 0 0 0
+mb jy_s12_k2_p6 135
+tw jy_s12_k2_p6 20e6f6b8 20e6fa87 20e6fa8a 20e6fa8b 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 121f72 0 0 0 0 0 0 0 0 0
+mb jy_s12_k2_p7 135
+tw jy_s12_k2_p7 219204a1 21920870 21920873 21920874 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 122039 0 0 0 0 0 0 0 0 0
+mb jy_s12_k2_p8 135
+tw jy_s12_k2_p8 223d12da 223d16a9 223d16ac 223d16ad 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 122101 0 0 0 0 0 0 0 0 0
+mb jy_s12_k2_p9 135
+tw jy_s12_k2_p9 22e820cb 22e8249a 22e8249d 22e8249e 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1221ca 0 0 0 0 0 0 0 0 0
+mb jy_s12_k2_p10 135
+tw jy_s12_k2_p10 239450a4 23945473 23945476 23945477 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 122294 0 0 0 0 0 0 0 0 0
+mb jy_s12_k2_p11 135
+tw jy_s12_k2_p11 2441a2ad 2441a67c 2441a67f 2441a680 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 12235f 0 0 0 0 0 0 0 0 0
+mb jy_s12_k2_p12 135
+tw jy_s12_k2_p12 24eef4b6 24eef885 24eef888 24eef889 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 12242b 0 0 0 0 0 0 0 0 0
+mb jy_s12_k2_p13 136
+tw jy_s12_k2_p13 259c46c7 259c4a96 259c4a99 259c4a9a 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1224f8 0 0 0 0 0 0 0 0 0
+mb jy_s12_k2_p14 136
+tw jy_s12_k2_p14 264998d8 26499ca7 26499caa 26499cab 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1225c6 0 0 0 0 0 0 0 0 0
+mb jy_s12_k2_p15 136
+tw jy_s12_k2_p15 26f6eae9 26f6eeb8 26f6eebb 26f6eebc 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 122695 0 0 0 0 0 0 0 0 0
+mb jy_s12_k8_p0 129
+tw jy_s12_k8_p0 27a31ad2 27a31e79 27a31e7c 27a31e7d 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 12273a 0 0 0 0 0 0 0 0 0
+mb jy_s12_k8_p1 129
+tw jy_s12_k8_p1 284e28ab 284e2c52 284e2c55 284e2c56 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1227fa 0 0 0 0 0 0 0 0 0
+mb jy_s12_k8_p2 129
+tw jy_s12_k8_p2 28f936cc 28f93a73 28f93a76 28f93a77 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1228bb 0 0 0 0 0 0 0 0 0
+mb jy_s12_k8_p3 129
+tw jy_s12_k8_p3 29a444a5 29a4484c 29a4484f 29a44850 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 12297d 0 0 0 0 0 0 0 0 0
+mb jy_s12_k8_p4 129
+tw jy_s12_k8_p4 2a4f52c6 2a4f566d 2a4f5670 2a4f5671 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 122a40 0 0 0 0 0 0 0 0 0
+mb jy_s12_k8_p5 129
+tw jy_s12_k8_p5 2afa609f 2afa6446 2afa6449 2afa644a 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 122b04 0 0 0 0 0 0 0 0 0
+mb jy_s12_k8_p6 130
+tw jy_s12_k8_p6 2ba56ec8 2ba5726f 2ba57272 2ba57273 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 122bc9 0 0 0 0 0 0 0 0 0
+mb jy_s12_k8_p7 130
+tw jy_s12_k8_p7 2c507ca9 2c508050 2c508053 2c508054 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 122c8f 0 0 0 0 0 0 0 0 0
+mb jy_s12_k8_p8 130
+tw jy_s12_k8_p8 2cfb8ada 2cfb8e81 2cfb8e84 2cfb8e85 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 122d56 0 0 0 0 0 0 0 0 0
+mb jy_s12_k8_p9 130
+tw jy_s12_k8_p9 2da698c3 2da69c6a 2da69c6d 2da69c6e 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 122e1e 0 0 0 0 0 0 0 0 0
+mb jy_s12_k8_p10 130
+tw jy_s12_k8_p10 2e52c8dc 2e52cc83 2e52cc86 2e52cc87 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 122ee7 0 0 0 0 0 0 0 0 0
+mb jy_s12_k8_p11 130
+tw jy_s12_k8_p11 2f001add 2f001e84 2f001e87 2f001e88 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 122fb1 0 0 0 0 0 0 0 0 0
+mb jy_s12_k8_p12 130
+tw jy_s12_k8_p12 2fad6cde 2fad7085 2fad7088 2fad7089 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 12307c 0 0 0 0 0 0 0 0 0
+mb jy_s12_k8_p13 131
+tw jy_s12_k8_p13 305abee7 305ac28e 305ac291 305ac292 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 123148 0 0 0 0 0 0 0 0 0
+mb jy_s12_k8_p14 131
+tw jy_s12_k8_p14 310810a8 3108144f 31081452 31081453 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 123215 0 0 0 0 0 0 0 0 0
+mb jy_s12_k8_p15 131
+tw jy_s12_k8_p15 31b562b1 31b56658 31b5665b 31b5665c 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1232e3 0 0 0 0 0 0 0 0 0
+mb jy_s17_k2_p0 159
+tw jy_s17_k2_p0 326192d2 32619769 3261976c 3261976d 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1233bd 0 0 0 0 0 0 0 0 0
+mb jy_s17_k2_p1 159
+tw jy_s17_k2_p1 330ca0db 330ca572 330ca575 330ca576 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 123483 0 0 0 0 0 0 0 0 0
+mb jy_s17_k2_p2 159
+tw jy_s17_k2_p2 33b7ae9c 33b7b333 33b7b336 33b7b337 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 12354a 0 0 0 0 0 0 0 0 0
+mb jy_s17_k2_p3 159
+tw jy_s17_k2_p3 3462bca5 3462c13c 3462c13f 3462c140 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 123612 0 0 0 0 0 0 0 0 0
+mb jy_s17_k2_p4 159
+tw jy_s17_k2_p4 350dcaae 350dcf45 350dcf48 350dcf49 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1236db 0 0 0 0 0 0 0 0 0
+mb jy_s17_k2_p5 159
+tw jy_s17_k2_p5 35b8d8b7 35b8dd4e 35b8dd51 35b8dd52 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1237a5 0 0 0 0 0 0 0 0 0
+mb jy_s17_k2_p6 160
+tw jy_s17_k2_p6 3663e6d8 3663eb6f 3663eb72 3663eb73 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 123870 0 0 0 0 0 0 0 0 0
+mb jy_s17_k2_p7 160
+tw jy_s17_k2_p7 370ef4b1 370ef948 370ef94b 370ef94c 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 12393c 0 0 0 0 0 0 0 0 0
+mb jy_s17_k2_p8 160
+tw jy_s17_k2_p8 37ba02da 37ba0771 37ba0774 37ba0775 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 123a09 0 0 0 0 0 0 0 0 0
+mb jy_s17_k2_p9 160
+tw jy_s17_k2_p9 386510bb 38651552 38651555 38651556 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 123ad7 0 0 0 0 0 0 0 0 0
+mb jy_s17_k2_p10 160
+tw jy_s17_k2_p10 391140cc 39114563 39114566 39114567 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 123ba6 0 0 0 0 0 0 0 0 0
+mb jy_s17_k2_p11 160
+tw jy_s17_k2_p11 39be92c5 39be975c 39be975f 39be9760 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 123c76 0 0 0 0 0 0 0 0 0
+mb jy_s17_k2_p12 160
+tw jy_s17_k2_p12 3a6be4be 3a6be955 3a6be958 3a6be959 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 123d47 0 0 0 0 0 0 0 0 0
+mb jy_s17_k2_p13 161
+tw jy_s17_k2_p13 3b1936bf 3b193b56 3b193b59 3b193b5a 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 123e19 0 0 0 0 0 0 0 0 0
+mb jy_s17_k2_p14 161
+tw jy_s17_k2_p14 3bc688c0 3bc68d57 3bc68d5a 3bc68d5b 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 123eec 0 0 0 0 0 0 0 0 0
+mb jy_s17_k2_p15 161
+tw jy_s17_k2_p15 3c73dac1 3c73df58 3c73df5b 3c73df5c 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 123fc0 0 0 0 0 0 0 0 0 0
+mb jy_s17_k13_p0 154
+tw jy_s17_k13_p0 3d212cba 3d213129 3d21312c 3d21312d 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 12406a 0 0 0 0 0 0 0 0 0
+mb jy_s17_k13_p1 154
+tw jy_s17_k13_p1 3dce7ed3 3dce8342 3dce8345 3dce8346 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 12412f 0 0 0 0 0 0 0 0 0
+mb jy_s17_k13_p2 154
+tw jy_s17_k13_p2 3e7bd0a4 3e7bd513 3e7bd516 3e7bd517 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1241f5 0 0 0 0 0 0 0 0 0
+mb jy_s17_k13_p3 154
+tw jy_s17_k13_p3 3f2922bd 3f29272c 3f29272f 3f292730 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1242bc 0 0 0 0 0 0 0 0 0
+mb jy_s17_k13_p4 154
+tw jy_s17_k13_p4 3fd674d6 3fd67945 3fd67948 3fd67949 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 124384 0 0 0 0 0 0 0 0 0
+mb jy_s17_k13_p5 154
+tw jy_s17_k13_p5 4083c6a7 4083cb16 4083cb19 4083cb1a 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 12444d 0 0 0 0 0 0 0 0 0
+mb jy_s17_k13_p6 155
+tw jy_s17_k13_p6 413118c8 41311d37 41311d3a 41311d3b 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 124517 0 0 0 0 0 0 0 0 0
+mb jy_s17_k13_p7 155
+tw jy_s17_k13_p7 41de6aa1 41de6f10 41de6f13 41de6f14 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1245e2 0 0 0 0 0 0 0 0 0
+mb jy_s17_k13_p8 155
+tw jy_s17_k13_p8 428bbcca 428bc139 428bc13c 428bc13d 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1246ae 0 0 0 0 0 0 0 0 0
+mb jy_s17_k13_p9 155
+tw jy_s17_k13_p9 43390eab 4339131a 4339131d 4339131e 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 12477b 0 0 0 0 0 0 0 0 0
+mb jy_s17_k13_p10 155
+tw jy_s17_k13_p10 43e782bc 43e7872b 43e7872e 43e7872f 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 124849 0 0 0 0 0 0 0 0 0
+mb jy_s17_k13_p11 155
+tw jy_s17_k13_p11 449718b5 44971d24 44971d27 44971d28 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 124918 0 0 0 0 0 0 0 0 0
+mb jy_s17_k13_p12 155
+tw jy_s17_k13_p12 4546aeae 4546b31d 4546b320 4546b321 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1249e8 0 0 0 0 0 0 0 0 0
+mb jy_s17_k13_p13 156
+tw jy_s17_k13_p13 45f644af 45f6491e 45f64921 45f64922 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 124ab9 0 0 0 0 0 0 0 0 0
+mb jy_s17_k13_p14 156
+tw jy_s17_k13_p14 46a5dab0 46a5df1f 46a5df22 46a5df23 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 124b8b 0 0 0 0 0 0 0 0 0
+mb jy_s17_k13_p15 156
+tw jy_s17_k13_p15 475570b1 47557520 47557523 47557524 4 5 6 7 8 9 a b c d e f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 124c5e 0 0 0 0 0 0 0 0 0
+
+got 55 ticks 806c79a
