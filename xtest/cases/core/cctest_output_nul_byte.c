@@ -4,7 +4,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x90d1 */
-/* @sim_err 8 */
+/* @sim_err 2966 */
 /* @expect_out */
 
 /* A case may print a NUL byte, and its output is matched with it, on the

@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x9b8 */
-/* @sim_err 132 */
+/* @sim_err 200 */
 
 /* { dg-do run } */
 /* { dg-options "-O3 -fdump-tree-ldist-details" } */

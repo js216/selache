@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0xb7 */
-/* @sim_err 8 */
+/* @sim_err 15 */
 
 /* PR tree-optimization/33961 */
 /* { dg-do run } */

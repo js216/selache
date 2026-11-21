@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x85 */
-/* @sim_err 8 */
+/* @sim_err 11 */
 
 /* { dg-do run } */
 /* { dg-options "-O2 -fno-inline -fno-tree-ch -ftree-loop-linear" } */

@@ -4,7 +4,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0xfa */
-/* @sim_err 8 */
+/* @sim_err 20 */
 
 /* `powf(2, 3)` passed the integer 2 and the integer 3 where the callee
    reads two floats, and `extern void g(long long); g(3);` passed one

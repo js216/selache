@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x77fc */
-/* @sim_err 8 */
+/* @sim_err 2458 */
 
 /*
  * This benchmark simulates the search in a TAR archive

@@ -4,7 +4,7 @@
 
 /* @expect 0x3112131 */
 /* @exp_ticks 0x1f47 */
-/* @sim_err 159 */
+/* @sim_err 641 */
 
 // Enabled again on another chain while the channel it was stopped in
 // still runs, the write goes through at once (in under 200 cycles; 34 on

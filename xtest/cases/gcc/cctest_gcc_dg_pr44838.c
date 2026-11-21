@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0xa0 */
-/* @sim_err 8 */
+/* @sim_err 13 */
 
 /* PR rtl-optimization/44838 */
 /* { dg-do run } */

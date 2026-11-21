@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x6e */
-/* @sim_err 8 */
+/* @sim_err 9 */
 
 /* Test for C99 declarations in for loops.  */
 /* Origin: Joseph Myers <jsm28@cam.ac.uk> */

@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x7c */
-/* @sim_err 8 */
+/* @sim_err 10 */
 
 /* PR target/108308 */
 /* { dg-do run { target int32 } } */

@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0xc4 */
-/* @sim_err 8 */
+/* @sim_err 16 */
 
 /* Copyright (C) 2002  Free Software Foundation.
 

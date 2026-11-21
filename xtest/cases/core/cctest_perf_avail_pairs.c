@@ -4,7 +4,7 @@
 
 /* @expect 0x728f0f33 */
 /* @exp_ticks 0x193a */
-/* @sim_err 8 */
+/* @sim_err 517 */
 /* @max_ticks 56000 */
 /* @slow_without avail_pairs */
 

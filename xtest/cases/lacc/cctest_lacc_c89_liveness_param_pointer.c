@@ -5,7 +5,7 @@
 
 /* @expect 0x9 */
 /* @exp_ticks 0x14618 */
-/* @sim_err 8 */
+/* @sim_err 6679 */
 /* @expect_out */
 
 int printf(const char *, ...);

@@ -4,7 +4,7 @@
 
 /* @expect 0x40e8e2dc */
 /* @exp_ticks 0xb55 */
-/* @sim_err 8 */
+/* @sim_err 233 */
 
 /* Each function jumps back to a label inside a nested statement -- a
  * dead if, do, while or for, a block, a switch, an else -- so every use

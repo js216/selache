@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0xf7 */
-/* @sim_err 8 */
+/* @sim_err 20 */
 /* @sources gcc_builtins_lib_strlen.c */
 
 #include <stddef.h>

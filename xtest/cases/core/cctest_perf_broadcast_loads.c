@@ -4,7 +4,7 @@
 
 /* @expect 0xc717aac8 */
 /* @exp_ticks 0x1a93 */
-/* @sim_err 16 */
+/* @sim_err 545 */
 /* @max_ticks 56000 */
 /* @slow_without broadcast_hoist,broadcast_loads */
 

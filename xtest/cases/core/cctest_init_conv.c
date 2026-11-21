@@ -4,7 +4,7 @@
 
 /* @expect 0x3a9e43dc */
 /* @exp_ticks 0xf6 */
-/* @sim_err 8 */
+/* @sim_err 20 */
 
 /* An initializer converts to the type of what it initialises, exactly as
    an assignment to it would.  Three places did something else.

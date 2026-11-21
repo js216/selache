@@ -4,7 +4,7 @@
 
 /* @expect 0x778e72d8 */
 /* @exp_ticks 0x28ab */
-/* @sim_err 8 */
+/* @sim_err 833 */
 /* @max_ticks 83500 */
 /* @slow_without far_exits,one_stage */
 

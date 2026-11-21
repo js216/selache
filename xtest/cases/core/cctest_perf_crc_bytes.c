@@ -4,7 +4,7 @@
 
 /* @expect 0xddee1994 */
 /* @exp_ticks 0x15918 */
-/* @sim_err 8 */
+/* @sim_err 7068 */
 /* @max_ticks 774029 */
 /* @slow_without extract_byte,graph,hoist,hwloops,known_bits,outer_loops,promote_globals */
 

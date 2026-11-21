@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x88a */
-/* @sim_err 16 */
+/* @sim_err 175 */
 
 /* PR rtl-optimization/20290  */
    

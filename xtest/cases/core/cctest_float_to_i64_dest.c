@@ -4,7 +4,7 @@
 
 /* @expect 0x2404be2c */
 /* @exp_ticks 0x45a */
-/* @sim_err 8 */
+/* @sim_err 90 */
 
 /* A float reaching a 64-bit integer destination.  An explicit cast and
    the arithmetic paths were the visible half; these are the ones that

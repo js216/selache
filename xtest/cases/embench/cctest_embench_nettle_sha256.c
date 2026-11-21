@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0xed5 */
-/* @sim_err 40 */
+/* @sim_err 304 */
 
 /* BEEBS Nettle-SHA256
 

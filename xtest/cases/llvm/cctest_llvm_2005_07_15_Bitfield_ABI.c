@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x14610 */
-/* @sim_err 8 */
+/* @sim_err 6678 */
 /* @expect_out */
 
 // PR594

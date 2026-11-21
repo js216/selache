@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0xb513 */
-/* @sim_err 8 */
+/* @sim_err 3709 */
 /* @expect_out */
 
 // https://lists.nongnu.org/archive/html/tinycc-devel/2024-12/msg00019.html

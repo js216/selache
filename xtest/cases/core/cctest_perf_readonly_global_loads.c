@@ -4,7 +4,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x246 */
-/* @sim_err 8 */
+/* @sim_err 47 */
 
 /* coef is const and so never written, though its address is handed out;
  * k and j are constants only once propagated.  coef[k] and coef[j], and

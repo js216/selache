@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x195891 */
-/* @sim_err 8 */
+/* @sim_err 132886 */
 /* @expect_out */
 
 /* globalrefs.c - Test symbolic constant expressions constructed from

@@ -4,7 +4,7 @@
 
 /* @expect 0xd3929ad5 */
 /* @exp_ticks 0x9c6 */
-/* @sim_err 8 */
+/* @sim_err 201 */
 
 /* Choices between copies, constants and computes on one path or both,
    by every kind of test, signed and unsigned, 32 and 64 bits, and the

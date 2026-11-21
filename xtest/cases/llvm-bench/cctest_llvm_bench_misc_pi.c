@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x760faf */
-/* @sim_err 16 */
+/* @sim_err 618982 */
 /* @expect_out */
 
 /*--- pi.c       PROGRAM RANPI

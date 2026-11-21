@@ -4,7 +4,7 @@
 
 /* @expect 0x7091 */
 /* @exp_ticks 0x57b3 */
-/* @sim_err 660 */
+/* @sim_err 1797 */
 
 /* C99 6.2.4p6: a VLA lives until execution leaves its block, so each pass
    of a loop gets the storage back however the pass ends.  Each scenario

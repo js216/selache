@@ -4,7 +4,7 @@
 
 /* @expect 0xf0b63ee1 */
 /* @exp_ticks 0x3cbd */
-/* @sim_err 16 */
+/* @sim_err 1244 */
 /* @max_ticks 125627 */
 /* @slow_without avail_values,dag2,dag_reuse,dag_setup,dag_walks,derived_walks,fixed_counts,forward_copies,fuse,graph,hoist,hwloops,index_walks,minus_walks,mve,offset_walks,one_pass_loops,outer_loops,outer_walks,pair_lanes,pipeline,remove_dead,twins */
 

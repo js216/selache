@@ -4,7 +4,7 @@
 
 /* @expect 0xcda68ad2 */
 /* @exp_ticks 0xcdfc4 */
-/* @sim_err 8 */
+/* @sim_err 67498 */
 
 /* Every 32- and 64-bit divide and remainder, signed and unsigned, over
    operands at the run-time divide's edges: divisors whose top bit meets

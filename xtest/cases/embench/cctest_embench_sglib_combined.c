@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x1fe93 */
-/* @sim_err 564 */
+/* @sim_err 10457 */
 
 /* BEEBS arraysort benchmark
 

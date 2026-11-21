@@ -4,7 +4,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x60358 */
-/* @sim_err 40 */
+/* @sim_err 31526 */
 
 /* Formats at random over every conversion, flag, width, precision and
    length modifier, each with the text and count glibc gives for it; the

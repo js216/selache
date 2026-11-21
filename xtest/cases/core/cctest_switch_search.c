@@ -4,7 +4,7 @@
 
 /* @expect 0x6cd945b6 */
 /* @exp_ticks 0x780 */
-/* @sim_err 8 */
+/* @sim_err 154 */
 
 /* Switches with more cases than are tested one after another: the
    value searched for among them, signed and unsigned, negative and past

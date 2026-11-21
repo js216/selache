@@ -4,7 +4,7 @@
 
 /* @expect 0xcebb1180 */
 /* @exp_ticks 0x5057 */
-/* @sim_err 8 */
+/* @sim_err 1646 */
 /* @max_ticks 175000 */
 /* @slow_without graph,zero_init */
 

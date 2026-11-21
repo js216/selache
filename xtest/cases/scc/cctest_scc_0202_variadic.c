@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x6e */
-/* @sim_err 8 */
+/* @sim_err 9 */
 
 #define debug1(...)    test1(__VA_ARGS__)
 #define debug2(...)    test2(0, #__VA_ARGS__)

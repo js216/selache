@@ -4,7 +4,7 @@
 
 /* @expect 0x55 */
 /* @exp_ticks 0x310 */
-/* @sim_err 8 */
+/* @sim_err 63 */
 /* Three things libsel's math got wrong on arguments away from the middle
  * of the range, checked by property rather than by value so the host's
  * libm satisfies the same assertions:

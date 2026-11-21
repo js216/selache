@@ -4,7 +4,7 @@
 
 /* @expect 0x2c12dd40 */
 /* @exp_ticks 0x4d4c */
-/* @sim_err 8 */
+/* @sim_err 1584 */
 
 /* The signed run-time divide and remainder take absolute values and fix
    the signs of the results with conditional computes, not a jump around

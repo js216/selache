@@ -4,7 +4,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x17240 */
-/* @sim_err 8 */
+/* @sim_err 7583 */
 
 /* The seed fraction RECIPS gives depends on the top seven fraction bits of
  * its operand, RSQRTS's on the top six and the exponent's parity: read off

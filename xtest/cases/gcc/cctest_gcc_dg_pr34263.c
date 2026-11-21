@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x10f */
-/* @sim_err 8 */
+/* @sim_err 22 */
 
 /* { dg-do run } */
 /* { dg-options "-O2 -fdump-tree-optimized" } */

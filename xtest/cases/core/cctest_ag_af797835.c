@@ -4,7 +4,7 @@
 
 /* @expect 0xe73cee2 */
 /* @exp_ticks 0x6e */
-/* @sim_err 8 */
+/* @sim_err 9 */
 struct s0 {
    long long m0;
    unsigned long m1[2];

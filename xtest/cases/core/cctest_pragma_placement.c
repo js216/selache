@@ -4,7 +4,7 @@
 
 /* @expect 0x3FF */
 /* @exp_ticks 0x48 */
-/* @sim_err 16 */
+/* @sim_err 8 */
 /* @board_only */
 
 /* One object or function per section libsel/link.ldf maps, each checked by

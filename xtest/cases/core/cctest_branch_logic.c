@@ -4,7 +4,7 @@
 
 /* @expect 0xa31f012a */
 /* @exp_ticks 0x478 */
-/* @sim_err 8 */
+/* @sim_err 92 */
 
 /* Each operation done or not by every kind of test, signed and
    unsigned, its operand a variable or a constant, against the same

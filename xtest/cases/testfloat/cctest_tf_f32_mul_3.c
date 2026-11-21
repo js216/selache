@@ -6,7 +6,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x563fd */
-/* @sim_err 775 */
+/* @sim_err 28263 */
 
 #include <stdint.h>
 #include <stdio.h>

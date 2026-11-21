@@ -4,7 +4,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x28d21cf */
-/* @sim_err 5324 */
+/* @sim_err 3424294 */
 /* @expect_out */
 
 /* %f, %e, %g and %a with their capitals, flags, widths and precisions

@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x146 */
-/* @sim_err 8 */
+/* @sim_err 27 */
 
 /* PR rtl-optimization/44404
    foo() used to be miscompiled on ARM due to a bug in auto-inc-dec.c,

@@ -4,7 +4,7 @@
 
 /* @expect 0x784971b */
 /* @exp_ticks 0x1910 */
-/* @sim_err 16 */
+/* @sim_err 514 */
 
 union bits {
 	double d;

@@ -4,7 +4,7 @@
 
 /* @expect 0x82608a93 */
 /* @exp_ticks 0x2f8 */
-/* @sim_err 56 */
+/* @sim_err 61 */
 
 // One single-rate pass of FIR0 over random floats, its outputs hashed.  On
 // the host the same sums are worked longhand in the accelerator's order: four

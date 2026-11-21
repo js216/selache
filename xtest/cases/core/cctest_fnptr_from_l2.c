@@ -4,7 +4,7 @@
 
 /* @expect 0x2A */
 /* @exp_ticks 0x3f */
-/* @sim_err 64 */
+/* @sim_err 8 */
 
 /* A function placed in L2 (seg_l2_swco) calls a function in L1 through a
  * pointer it was passed, and one in L2 the same way.  The pointer holds

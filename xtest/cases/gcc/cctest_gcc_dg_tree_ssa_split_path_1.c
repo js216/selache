@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x2ab */
-/* @sim_err 106 */
+/* @sim_err 55 */
 
 /* { dg-do run } */
 /* Note both PHI-OPT and the loop if conversion pass converts the inner if to be branchless using min/max. */

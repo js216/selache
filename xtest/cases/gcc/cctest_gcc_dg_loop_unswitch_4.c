@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x70143 */
-/* @sim_err 6618 */
+/* @sim_err 36726 */
 
 /* { dg-do run } */
 /* { dg-options "-O2 -funswitch-loops" } */

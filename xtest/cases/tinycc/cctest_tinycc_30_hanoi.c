@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0xda7da6 */
-/* @sim_err 8 */
+/* @sim_err 1145522 */
 /* @expect_out */
 
 /* example from http://barnyard.syr.edu/quickies/hanoi.c */

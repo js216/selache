@@ -4,7 +4,7 @@
 
 /* @expect 0x2A */
 /* @exp_ticks 0x287 */
-/* @sim_err 8 */
+/* @sim_err 52 */
 
 static float a[64], b[64];
 static volatile unsigned zero;

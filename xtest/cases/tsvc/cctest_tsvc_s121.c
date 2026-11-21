@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0xb9523 */
-/* @sim_err 141 */
+/* @sim_err 60726 */
 /* @expect_out */
 /* @sources tsvc_common.c */
 

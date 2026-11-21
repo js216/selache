@@ -4,7 +4,7 @@
 
 /* @expect 0x302 */
 /* @exp_ticks 0x67 */
-/* @sim_err 8 */
+/* @sim_err 9 */
 
 /* Both arms leave by `goto out`, so the empty block at `out` has no
  * fallthrough into it, only jumps: the function still returns. */

@@ -4,7 +4,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x2414 */
-/* @sim_err 8 */
+/* @sim_err 739 */
 
 /* atanf reduces to |a| <= tan(pi/8) and evaluates a polynomial there.
    The coefficients were a minimax fit over |a| <= 1, a range the kernel

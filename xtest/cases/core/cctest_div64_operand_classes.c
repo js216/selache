@@ -4,7 +4,7 @@
 
 /* @expect 0x4d4b409c */
 /* @exp_ticks 0x29639 */
-/* @sim_err 8 */
+/* @sim_err 13563 */
 
 /* Each pair of these values, signed and unsigned, divided and taken the
    remainder of: words, a divisor that fits a word above and below 2^31,

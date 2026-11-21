@@ -4,7 +4,7 @@
 
 /* @expect 0x2e5 */
 /* @exp_ticks 0xae */
-/* @sim_err 16 */
+/* @sim_err 14 */
 static volatile int s3 = 3, s4 = 4, s2 = 2;
 int test_main(void)
 {

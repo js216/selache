@@ -4,7 +4,7 @@
 
 /* @expect 0x438889a6 */
 /* @exp_ticks 0x369 */
-/* @sim_err 8 */
+/* @sim_err 70 */
 
 /* Every relation between words at the ends of both 32-bit ranges,
    widened by sign or by zero and compared as signed and as unsigned

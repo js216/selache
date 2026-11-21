@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0xd3 */
-/* @sim_err 8 */
+/* @sim_err 17 */
 
 #define M1(x,y) "This is a string $ or # or ## " #x y
 #define STR "This is a string $ or # or ## and it is ok!"

@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x14059 */
-/* @sim_err 8 */
+/* @sim_err 6561 */
 
 /* { dg-do run } */
 /* { dg-options "-O3 -fno-tree-dce" } */

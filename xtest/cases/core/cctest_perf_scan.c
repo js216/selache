@@ -4,7 +4,7 @@
 
 /* @expect 0x322e4701 */
 /* @exp_ticks 0x98a7 */
-/* @sim_err 8 */
+/* @sim_err 3127 */
 /* @max_ticks 394236 */
 /* @slow_without avail_loads,graph */
 

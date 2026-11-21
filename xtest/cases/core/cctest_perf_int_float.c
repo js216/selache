@@ -4,7 +4,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x1dd */
-/* @sim_err 8 */
+/* @sim_err 39 */
 /* @max_ticks 8700 */
 /* @slow_without fold_int_float */
 

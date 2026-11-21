@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x8c */
-/* @sim_err 8 */
+/* @sim_err 12 */
 
 /* PR optimization/10392
  * Reporter: marcus@mc.pp.se

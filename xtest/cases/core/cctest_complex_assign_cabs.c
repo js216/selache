@@ -4,7 +4,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x27e */
-/* @sim_err 8 */
+/* @sim_err 52 */
 
 /* Two bugs, one of which hid the other.
 

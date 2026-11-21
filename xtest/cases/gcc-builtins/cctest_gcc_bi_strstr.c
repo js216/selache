@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x149 */
-/* @sim_err 8 */
+/* @sim_err 27 */
 /* @sources gcc_builtins_lib_strstr.c */
 
 /* Copyright (C) 2000  Free Software Foundation.

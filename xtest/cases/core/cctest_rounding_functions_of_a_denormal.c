@@ -4,7 +4,7 @@
 
 /* @expect 0xff */
 /* @exp_ticks 0x156 */
-/* @sim_err 8 */
+/* @sim_err 28 */
 
 /* truncf and roundf of a denormal are a zero of its sign, floorf of a
    positive one and ceilf of a negative one too (C99 F.9.6): under IEEE

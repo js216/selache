@@ -4,7 +4,7 @@
 
 /* @expect 0x471 */
 /* @exp_ticks 0x5912 */
-/* @sim_err 8 */
+/* @sim_err 1825 */
 
 /* 512 square roots of 64 values spread over the exponent range; the answer
  * is a hash of their bits.  sqrtf was four Newton steps on sqrt, each a

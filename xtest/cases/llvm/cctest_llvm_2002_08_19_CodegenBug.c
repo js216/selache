@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x121d2 */
-/* @sim_err 8 */
+/* @sim_err 5936 */
 /* @expect_out */
 
 /* This testcase tests a problem that occurred due to the way call nodes are 

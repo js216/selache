@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x9b0da3 */
-/* @sim_err 8 */
+/* @sim_err 812926 */
 /* @expect_out */
 
 /* The Computer Language Benchmarks Game

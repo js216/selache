@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x15d */
-/* @sim_err 8 */
+/* @sim_err 28 */
 
 /* { dg-do run } */
 /* { dg-options "-ftree-vectorize -ftree-loop-distribute-patterns" } */

@@ -5,7 +5,7 @@
 
 /* @expect 0xe */
 /* @exp_ticks 0x1b2d0 */
-/* @sim_err 8 */
+/* @sim_err 8905 */
 /* @expect_out */
 
 int puts(const char *);

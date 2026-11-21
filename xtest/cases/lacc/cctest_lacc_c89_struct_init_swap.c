@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x4857 */
-/* @sim_err 8 */
+/* @sim_err 1482 */
 /* @expect_out */
 
 /* From Listing 3 in "Test-Case Reduction for C Compiler Bugs" paper, available

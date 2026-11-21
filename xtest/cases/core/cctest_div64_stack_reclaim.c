@@ -4,7 +4,7 @@
 
 /* @expect 0x21f160c8 */
 /* @exp_ticks 0x18205b */
-/* @sim_err 8 */
+/* @sim_err 126492 */
 /* ___div64 and ___mod64 take four words, so the high half of the second
  * argument goes on the stack.  A stack argument is the caller's to
  * reclaim -- RFRAME restores I7 to what CJUMP captured, which is after

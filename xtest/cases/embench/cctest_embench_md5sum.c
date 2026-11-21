@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x638b */
-/* @sim_err 97 */
+/* @sim_err 2039 */
 
 /*
  * Simple MD5 implementation

@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x157e */
-/* @sim_err 8 */
+/* @sim_err 441 */
 
 /* This testcase is from PR43012.
    You will need CLooG-PPL 0.15.8 or later to have this testcase fixed.  */

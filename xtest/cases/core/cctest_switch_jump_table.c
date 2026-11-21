@@ -4,7 +4,7 @@
 
 /* @expect 0x2A */
 /* @exp_ticks 0xf3 */
-/* @sim_err 8 */
+/* @sim_err 20 */
 /* @max_ticks 2140 */
 /* @slow_without jump_tables */
 

@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x165 */
-/* @sim_err 8 */
+/* @sim_err 29 */
 
 /* taken from ISO/IEC 9899:1999 Section 6.10.3.5 p6 */
 

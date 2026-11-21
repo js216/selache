@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x3fd */
-/* @sim_err 8 */
+/* @sim_err 82 */
 
 /* The purpose of this code is to test argument passing of a tuple of
    11 integers, with the break point between named and unnamed arguments

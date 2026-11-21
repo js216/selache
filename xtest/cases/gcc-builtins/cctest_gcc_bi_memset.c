@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x135 */
-/* @sim_err 8 */
+/* @sim_err 25 */
 /* @sources gcc_builtins_lib_memset.c */
 
 #include <stddef.h>

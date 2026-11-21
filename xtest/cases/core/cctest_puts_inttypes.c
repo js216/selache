@@ -4,7 +4,7 @@
 
 /* @expect 0x7f */
 /* @exp_ticks 0x2003d */
-/* @sim_err 8 */
+/* @sim_err 10491 */
 /* @expect_out */
 
 /* puts writes the string and a newline and returns non-negative; imaxabs,

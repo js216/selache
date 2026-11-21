@@ -4,7 +4,7 @@
 
 /* @expect 0x3fa8e305 */
 /* @exp_ticks 0xed */
-/* @sim_err 8 */
+/* @sim_err 19 */
 /* A variable divisor goes to ___div32., and counting that helper as a
  * basic-block boundary made the divisor live across a spill.
  * eliminate_fallthrough_frame_reload then dropped the store and the

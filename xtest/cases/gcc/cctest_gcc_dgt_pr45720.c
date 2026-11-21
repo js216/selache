@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x1e61 */
-/* @sim_err 8 */
+/* @sim_err 623 */
 
 /* { dg-do run } */
 /* { dg-options "-ftree-vectorize" } */

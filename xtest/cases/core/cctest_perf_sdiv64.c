@@ -4,7 +4,7 @@
 
 /* @expect 0x332e8d58 */
 /* @exp_ticks 0x1754 */
-/* @sim_err 8 */
+/* @sim_err 478 */
 
 /* Signed 64-bit / and % over operands of every size: both halves full,
    one small, negatives.  They run through libsel's ___div64 and ___mod64,

@@ -4,7 +4,7 @@
 
 /* @expect 0x43a02c79 */
 /* @exp_ticks 0x217 */
-/* @sim_err 56 */
+/* @sim_err 43 */
 
 /* Loops of constant counts whose kernels take more than one register per
    value: a product read a pass after the next one starts, and a load read
