@@ -4860,7 +4860,15 @@ impl<'p> Machine<'p> {
         std::mem::swap(&mut self.stky, &mut self.stky_y);
         self.pey = true;
         let (cycles, pc_now) = (self.cycles, self.pc);
+        // PEy's half takes no time of its own, and what it would have
+        // waited is not the instruction's wait a second time: on the board
+        // a loop's first pass costs in SIMD what it does out of it
+        // (xtest/simcal_mb.py set 349, cctest_perf_oct_sections's filter
+        // loop: a multiply of a result and a load of the instruction
+        // before, a cycle a run over with the wait counted twice).
+        let held = (self.dag_held, self.compute_held, self.flag_held);
         let res = self.exec(instr, pc, next, false);
+        (self.dag_held, self.compute_held, self.flag_held) = held;
         self.cycles = cycles;
         self.pc = pc_now;
         self.pey = false;
@@ -6198,6 +6206,32 @@ mod tests {
         assert_eq!((m.r[0] >> 8, m.r[2] >> 8), (0, 0x40));
         let m = run(&["R0 = DM (0x30024)", "R1 = DM (0x3E000)", "R2 = 1", "R2 = DM (0x31089014)"]);
         assert_eq!((m.r[0], m.r[1], m.r[2]), (0, 0, 0));
+    }
+
+    /// A loop costs in SIMD what it does out of it: PEy's half of an
+    /// instruction does not count its wait into the first pass a second
+    /// time (set 349: cctest_perf_oct_sections's filter loop, 56, 91, 126
+    /// and 301 cycles at 1, 2, 3 and 8 passes in either mode on the board).
+    #[test]
+    fn a_wait_in_simd_counts_once_in_the_first_pass() {
+        let run = |simd: bool| {
+            let body = ["R0 = DM (0, I4)", "R4 = DM (I2, M0)", "F0 = F0 * F4", "F5 = F0 + F14 , R1 = DM (2, I4)", "F14 = F1 * F5", "NOP", "NOP", "NOP"];
+            let mut v: Vec<String> = ["I4 = 0x2C0100", "I2 = 0x2C0200", "M0 = 2"].map(String::from).to_vec();
+            v.extend((0..8).map(|_| "NOP".to_owned()));
+            v.push(if simd { "BIT SET MODE1 0x200000" } else { "NOP" }.to_owned());
+            v.extend(["R1 = R3", "I1 = I1", "R0 = PASS R3"].map(String::from));
+            let len: u32 = body[..7].iter().map(|s| laid_out_len(s)).sum();
+            v.push(format!("LCNTR = 2 , DO (PC, {}) UNTIL LCE", laid_out_len("LCNTR = 2 , DO (PC, 9) UNTIL LCE") + len));
+            v.extend(body.map(String::from));
+            v.push(if simd { "BIT CLR MODE1 0x200000" } else { "NOP" }.to_owned());
+            v.extend(["NOP", "R0 = R1"].map(String::from));
+            let v: Vec<&str> = v.iter().map(String::as_str).collect();
+            let p = Box::leak(Box::new(program_laid_out(0x12_0000, &v)));
+            let mut m = zeroed(p);
+            assert!(matches!(m.run(1000), Stop::Halted));
+            m.cycles
+        };
+        assert_eq!(run(true), run(false));
     }
 
     /// Two loads in a row from the void past the boot ROM request four
