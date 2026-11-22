@@ -644,6 +644,41 @@ fn in_order(es: &[Edge], order: &[usize]) -> i64 {
     t + 1
 }
 
+/// The cycles one iteration takes run in `order`, its operations packed
+/// into instructions in that order: each in the first instruction from the
+/// one before that has its slot free and comes after what it reads by the
+/// edges' latencies.  `in_order`, counting one operation a cycle, sees no
+/// gain in a body whose schedule only lets more operations share
+/// instructions (cctest_perf_mix7's taps: 74 cycles either way, where the
+/// schedule's order packs them into 31 against 32).  It does not pack as
+/// the emitter does (two loads of a pass it puts in one cycle, which the
+/// emitter may not, or may and pay for the block they share), so the
+/// schedule's order is taken where either count gains: by `packed` alone,
+/// cctest_jam_passes_overlap kept its two loads in one instruction, 0.4 %
+/// slower on the board.
+fn packed(body: &[IrOp], es: &[Edge], order: &[usize]) -> Option<i64> {
+    let res: Vec<Vec<usize>> = body.iter().map(slots).collect::<Option<_>>()?;
+    let mut at = vec![0i64; body.len()];
+    let mut table: Vec<[bool; 4]> = Vec::new();
+    let mut t = 0;
+    for &k in order {
+        for e in es.iter().filter(|e| e.dist == 0 && e.to == k && e.from != k) {
+            t = t.max(at[e.from] + e.lat);
+        }
+        while table.get(t as usize).is_some_and(|row| res[k].iter().any(|&r| row[r])) {
+            t += 1;
+        }
+        if table.len() <= t as usize {
+            table.resize(t as usize + 1, [false; 4]);
+        }
+        for &r in &res[k] {
+            table[t as usize][r] = true;
+        }
+        at[k] = t;
+    }
+    Some(t + 1)
+}
+
 /// The most data registers the kernel of `s` holds in one cycle, about:
 /// each value from the cycle after it is made to its last read, wrapped
 /// onto the kernel's cycles, and each value the loop reads and does not
@@ -970,7 +1005,8 @@ fn pipeline_loop(ops: &[IrOp], h: usize, e: usize, end: Label, restrict: &[VReg]
         order.sort_by_key(|&k| (sched.t[k], k));
         if crate::switches::off("one_stage")
             || unroll != 1
-            || in_order(&near, &order) >= in_order(&near, &(0..n).collect::<Vec<_>>())
+            || (in_order(&near, &order) >= in_order(&near, &(0..n).collect::<Vec<_>>())
+                && packed(&body, &near, &order)? >= packed(&body, &near, &(0..n).collect::<Vec<_>>())?)
         {
             return None;
         }
