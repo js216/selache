@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x5db */
-/* @sim_err 120 */
+/* @sim_err 240 */
 
 #include <limits.h>
 

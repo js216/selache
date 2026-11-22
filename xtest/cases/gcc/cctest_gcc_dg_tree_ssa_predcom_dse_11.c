@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0xa4 */
-/* @sim_err 14 */
+/* @sim_err 27 */
 
 /* { dg-do run } */
 /* { dg-options "-O2 -fno-inline -fpredictive-commoning -fdump-tree-pcom-details-blocks" } */

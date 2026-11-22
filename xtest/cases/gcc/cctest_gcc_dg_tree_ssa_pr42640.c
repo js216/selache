@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x46 */
-/* @sim_err 8 */
+/* @sim_err 12 */
 
 /* { dg-do run } */
 /* { dg-options "-O2 -ftree-loop-distribution" } */

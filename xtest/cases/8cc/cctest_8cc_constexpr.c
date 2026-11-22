@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x38a14 */
-/* @sim_err 18557 */
+/* @sim_err 37113 */
 /* @expect_out */
 /* @sources 8cc_testmain.c */
 

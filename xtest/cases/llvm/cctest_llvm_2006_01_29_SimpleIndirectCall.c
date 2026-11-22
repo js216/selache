@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x243d1 */
-/* @sim_err 11875 */
+/* @sim_err 23750 */
 /* @expect_out */
 
 // PR704

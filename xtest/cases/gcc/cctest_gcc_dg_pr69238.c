@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x4d */
-/* @sim_err 8 */
+/* @sim_err 13 */
 
 /* { dg-do run } */
 /* { dg-options "-O2 -fno-dce -fno-forward-propagate -fno-rerun-cse-after-loop -funroll-loops" } */

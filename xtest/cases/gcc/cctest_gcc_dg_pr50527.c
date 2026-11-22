@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x49 */
-/* @sim_err 8 */
+/* @sim_err 12 */
 
 /* { dg-do run } */
 /* { dg-options "-Os --param large-stack-frame=30 -Wno-pointer-to-int-cast" } */

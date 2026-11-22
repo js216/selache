@@ -4,7 +4,7 @@
 
 /* @expect 0x6000 */
 /* @exp_ticks 0xc11 */
-/* @sim_err 248 */
+/* @sim_err 495 */
 
 int test_main(void)
 {

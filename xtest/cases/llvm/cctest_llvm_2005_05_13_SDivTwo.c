@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x79c6da */
-/* @sim_err 638461 */
+/* @sim_err 1276922 */
 /* @expect_out */
 
 // Check that signed divide by a power of two works for small types

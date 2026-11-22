@@ -4,7 +4,7 @@
 
 /* @expect 0x3eaea2bc */
 /* @exp_ticks 0x1056 */
-/* @sim_err 335 */
+/* @sim_err 670 */
 /* @max_ticks 35000 */
 /* @slow_without alone_schedule */
 

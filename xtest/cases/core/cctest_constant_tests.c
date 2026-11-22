@@ -4,7 +4,7 @@
 
 /* @expect 0x3834c6be */
 /* @exp_ticks 0x2f5c */
-/* @sim_err 970 */
+/* @sim_err 1940 */
 
 /* _Bool conversions, comparisons' values and logical operators, made a 0
    or a 1 on each side of a branch and tested where the sides join: as

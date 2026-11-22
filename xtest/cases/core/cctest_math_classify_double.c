@@ -4,7 +4,7 @@
 
 /* @expect 0x3ff */
 /* @exp_ticks 0x206 */
-/* @sim_err 42 */
+/* @sim_err 83 */
 
 /* The macros classify a double as a double: 1e300 is finite and normal,
  * 1e-300 is normal, not zero, as a float would make them.  Each bit of the

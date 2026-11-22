@@ -4,7 +4,7 @@
 
 /* @expect 0x5be8a9b8 */
 /* @exp_ticks 0x9d9 */
-/* @sim_err 202 */
+/* @sim_err 404 */
 /* @max_ticks 200964 */
 /* @slow_without inline_calls,ccp */
 

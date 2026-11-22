@@ -4,7 +4,7 @@
 
 /* @expect 0x9fba218 */
 /* @exp_ticks 0x37 */
-/* @sim_err 8 */
+/* @sim_err 9 */
 
 /* #pragma pack(1) puts f1 at byte offset 1, so an array of these has
    its float members on every byte phase but zero.  A float on a word

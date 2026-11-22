@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0xa2f */
-/* @sim_err 209 */
+/* @sim_err 418 */
 
 struct PMC {
     unsigned flags;

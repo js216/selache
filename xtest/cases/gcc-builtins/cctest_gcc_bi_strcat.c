@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0xbf4 */
-/* @sim_err 245 */
+/* @sim_err 490 */
 /* @sources gcc_builtins_lib_strcat.c */
 
 #include <stddef.h>

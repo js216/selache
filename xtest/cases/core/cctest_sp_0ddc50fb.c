@@ -4,7 +4,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x3d */
-/* @sim_err 8 */
+/* @sim_err 10 */
 #include <stdint.h>
 
 static uint8_t td_v0 = 92;

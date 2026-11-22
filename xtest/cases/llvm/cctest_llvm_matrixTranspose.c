@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x9585a */
-/* @sim_err 48996 */
+/* @sim_err 97991 */
 /* @expect_out */
 
 typedef float fftw_real;

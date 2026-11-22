@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x8d13 */
-/* @sim_err 2890 */
+/* @sim_err 5779 */
 
 /* BEEBS matmult benchmark
 

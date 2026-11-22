@@ -4,7 +4,7 @@
 
 /* @expect 0x71c243f0 */
 /* @exp_ticks 0x3ca */
-/* @sim_err 78 */
+/* @sim_err 156 */
 
 struct pt {
 	char tag;

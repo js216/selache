@@ -5,7 +5,7 @@
 
 /* @expect 0xf */
 /* @exp_ticks 0x21f91 */
-/* @sim_err 11133 */
+/* @sim_err 22265 */
 /* @expect_out */
 
 #ifdef FOO

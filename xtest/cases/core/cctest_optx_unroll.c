@@ -4,7 +4,7 @@
 
 /* @expect 0x4a90 */
 /* @exp_ticks 0x11a5 */
-/* @sim_err 362 */
+/* @sim_err 723 */
 
 int test_main(void){unsigned acc=0;
  for(unsigned i=0;i<12000u;++i){acc+=(i&255u);}

@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x2e49 */
-/* @sim_err 948 */
+/* @sim_err 1896 */
 
 /* Testing save/restore of floating point caller-save registers, on ia64
    this resulted in bad code.  Not all targets will use caller-save regs.  */

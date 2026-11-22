@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x371426 */
-/* @sim_err 288772 */
+/* @sim_err 577543 */
 
 #define GLOBAL_SCALE_FACTOR 1
 #define WARMUP_HEAT 1

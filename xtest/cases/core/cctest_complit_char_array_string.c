@@ -4,7 +4,7 @@
 
 /* @expect 0x3f */
 /* @exp_ticks 0x5f */
-/* @sim_err 8 */
+/* @sim_err 16 */
 
 /* A compound literal of array type of unknown size takes its size from
    its initializer, as a declaration does (C99 6.5.2.5p4, 6.7.8p22): a

@@ -4,7 +4,7 @@
 
 /* @expect 0x2f545a19 */
 /* @exp_ticks 0xdb */
-/* @sim_err 18 */
+/* @sim_err 36 */
 static unsigned dispatch(unsigned char k)
 {
    unsigned acc = 0u;

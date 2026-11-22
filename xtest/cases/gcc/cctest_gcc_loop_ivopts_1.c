@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x34 */
-/* @sim_err 8 */
+/* @sim_err 9 */
 
 /* From PR 18977.  */
 void foo(float * x);

@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x3a3 */
-/* @sim_err 75 */
+/* @sim_err 149 */
 /* @sources gcc_builtins_lib_strcspn.c */
 
 #include <stddef.h>

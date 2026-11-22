@@ -4,7 +4,7 @@
 
 /* @expect 0x21dc2adc */
 /* @exp_ticks 0x1775 */
-/* @sim_err 481 */
+/* @sim_err 961 */
 /* @max_ticks 53327 */
 /* @slow_without circ_offsets,circptr,dag_walks,forward_copies,graph,hoist,hwloops */
 

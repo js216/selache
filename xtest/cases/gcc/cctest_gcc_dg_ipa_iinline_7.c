@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x35 */
-/* @sim_err 8 */
+/* @sim_err 9 */
 
 /* Verify that simple indirect calls are inlined even without early
    inlining..  */

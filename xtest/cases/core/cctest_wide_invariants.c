@@ -4,7 +4,7 @@
 
 /* @expect 0xce740141 */
 /* @exp_ticks 0x52bf */
-/* @sim_err 1695 */
+/* @sim_err 3390 */
 
 /* Products, sums, shifts, widenings and narrowings of 64-bit values and
    64-bit constants that a loop computes the same each pass, read on

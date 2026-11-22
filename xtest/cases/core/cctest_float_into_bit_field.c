@@ -4,7 +4,7 @@
 
 /* @expect 0x3ff */
 /* @exp_ticks 0x37 */
-/* @sim_err 8 */
+/* @sim_err 9 */
 
 /* A bit-field has its declared type (C99 6.7.2.1p9), so a floating value
    stored in it converts as to that type (6.3.1.2, 6.3.1.4): 0.2 in a

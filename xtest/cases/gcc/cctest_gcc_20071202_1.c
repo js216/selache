@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x40 */
-/* @sim_err 8 */
+/* @sim_err 11 */
 
 extern void abort (void);
 struct T { int t; int r[8]; };

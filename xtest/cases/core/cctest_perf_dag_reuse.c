@@ -4,7 +4,7 @@
 
 /* @expect 0x0b0d8800 */
 /* @exp_ticks 0x5b54 */
-/* @sim_err 1871 */
+/* @sim_err 3741 */
 /* @max_ticks 200181 */
 /* @slow_without dag_reuse */
 

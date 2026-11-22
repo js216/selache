@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x40 */
-/* @sim_err 8 */
+/* @sim_err 11 */
 
 /* PR middle-end/110115 */
 

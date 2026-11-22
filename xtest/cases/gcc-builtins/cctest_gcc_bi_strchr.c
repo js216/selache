@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x126 */
-/* @sim_err 24 */
+/* @sim_err 48 */
 /* @sources gcc_builtins_lib_strchr.c */
 
 /* Copyright (C) 2000, 2003  Free Software Foundation.

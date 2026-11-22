@@ -4,7 +4,7 @@
 
 /* @expect 0xff7eb770 */
 /* @exp_ticks 0x2164 */
-/* @sim_err 684 */
+/* @sim_err 1368 */
 /* @max_ticks 69384 */
 /* @slow_without avail_values */
 

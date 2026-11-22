@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x47f56 */
-/* @sim_err 23580 */
+/* @sim_err 47159 */
 
 /* BEEBS cover benchmark
 

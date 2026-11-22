@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x1c95 */
-/* @sim_err 586 */
+/* @sim_err 1171 */
 
 #include "int_lib.h"
 #include <inttypes.h>

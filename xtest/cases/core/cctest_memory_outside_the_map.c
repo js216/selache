@@ -4,7 +4,7 @@
 
 /* @expect 0x3f */
 /* @exp_ticks 0x56 */
-/* @sim_err 8 */
+/* @sim_err 14 */
 
 /* On the part a load from an address with no memory behind it gives 0 and
  * a store there is lost, with no fault: normal word 0x120DC3D0 (DMC0's

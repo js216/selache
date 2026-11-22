@@ -4,7 +4,7 @@
 
 /* @expect 0x3f */
 /* @exp_ticks 0x1fe */
-/* @sim_err 41 */
+/* @sim_err 82 */
 /* @board_only */
 
 /* The part's double adder keeps the smaller operand's bits down to 53

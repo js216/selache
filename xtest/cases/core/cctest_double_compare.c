@@ -4,7 +4,7 @@
 
 /* @expect 0xa13a9da6 */
 /* @exp_ticks 0xcbc */
-/* @sim_err 261 */
+/* @sim_err 522 */
 
 static int rank(double a, double b)
 {

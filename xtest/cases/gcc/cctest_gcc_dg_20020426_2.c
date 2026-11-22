@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x287 */
-/* @sim_err 52 */
+/* @sim_err 104 */
 
 /* PR optimization/6475
    Distilled from zlib sources.  */

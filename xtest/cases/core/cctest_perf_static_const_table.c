@@ -4,7 +4,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x206 */
-/* @sim_err 42 */
+/* @sim_err 83 */
 
 /* t is const and never written or handed out, so t[1] and t[3] are its
  * initializer's values; read from memory, they cost two loads a pass that

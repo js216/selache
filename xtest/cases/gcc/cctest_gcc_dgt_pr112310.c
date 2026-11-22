@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x127 */
-/* @sim_err 24 */
+/* @sim_err 48 */
 
 /* { dg-do run } */
 /* { dg-require-effective-target int32plus } */

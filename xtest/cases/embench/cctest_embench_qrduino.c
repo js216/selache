@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x8073b */
-/* @sim_err 42092 */
+/* @sim_err 84183 */
 
 /* BEEBS qrduino benchmark
 

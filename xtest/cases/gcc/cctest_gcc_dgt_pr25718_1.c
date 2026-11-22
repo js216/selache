@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x3f */
-/* @sim_err 8 */
+/* @sim_err 11 */
 
 /* { dg-do run } */
 /* PR 25718: invalid constant operand to the "bound" insn; error at

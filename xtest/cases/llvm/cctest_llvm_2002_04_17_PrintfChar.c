@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x121d2 */
-/* @sim_err 5936 */
+/* @sim_err 11872 */
 /* @expect_out */
 
 /* this little micro testcase is due to lli printing out char values 

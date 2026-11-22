@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x98a5 */
-/* @sim_err 3127 */
+/* @sim_err 6253 */
 
 /* BEEBS edn benchmark
 

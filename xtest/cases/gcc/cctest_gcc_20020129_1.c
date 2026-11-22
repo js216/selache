@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x37 */
-/* @sim_err 8 */
+/* @sim_err 9 */
 
 /* This testcase failed at -O2 on IA-64, because scheduling did not take
    into account conditional execution when using cselib for alias

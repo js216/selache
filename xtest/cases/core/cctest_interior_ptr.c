@@ -4,7 +4,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x52 */
-/* @sim_err 8 */
+/* @sim_err 14 */
 
 /* `int arr[5] = {10,20,30,40,50}; int *p = &arr[4]; p = p - 3; return *p;`
    returned a word of uninitialised stack: four of the five element

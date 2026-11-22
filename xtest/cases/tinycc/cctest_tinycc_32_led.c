@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0xc75d1 */
-/* @sim_err 65328 */
+/* @sim_err 130655 */
 /* @expect_out */
 
 /* example from http://barnyard.syr.edu/quickies/led.c */

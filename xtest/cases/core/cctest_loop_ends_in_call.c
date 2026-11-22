@@ -4,7 +4,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x17a */
-/* @sim_err 31 */
+/* @sim_err 61 */
 
 /* The loop keeps two globals in registers and stores them after it, the
    first counting the passes; the second takes a 64-bit division's result

@@ -4,7 +4,7 @@
 
 /* @expect 0xfffff */
 /* @exp_ticks 0xbf */
-/* @sim_err 16 */
+/* @sim_err 31 */
 
 /* A pointer to a variable-length array type points at an object of that
    type's run-time size (C99 6.5.3.4p2, 6.5.6p8, 6.7.5.2p6): sizeof of

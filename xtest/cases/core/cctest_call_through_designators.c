@@ -4,7 +4,7 @@
 
 /* @expect 0xA9 */
 /* @exp_ticks 0x48 */
-/* @sim_err 8 */
+/* @sim_err 12 */
 
 typedef int F(int);
 

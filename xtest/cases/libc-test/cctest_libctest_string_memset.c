@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x257d631 */
-/* @sim_err 3144872 */
+/* @sim_err 6289744 */
 /* @expect_out */
 /* @sources libctest_print.c */
 

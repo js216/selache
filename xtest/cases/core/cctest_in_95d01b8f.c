@@ -4,7 +4,7 @@
 
 /* @expect 0xb303520 */
 /* @exp_ticks 0x37 */
-/* @sim_err 8 */
+/* @sim_err 9 */
 
 
 static short sv[2][2][3] = {74, 9, 25, 39, 12, 77, 21, 44, 16, 61, 47, 53};

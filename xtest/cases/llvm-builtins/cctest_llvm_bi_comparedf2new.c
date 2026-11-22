@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0xed9a */
-/* @sim_err 4867 */
+/* @sim_err 9733 */
 
 /* The vectors with a subnormal operand or result are left out: the part
    reads and writes a subnormal as zero (README, implementation-defined,

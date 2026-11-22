@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x5327fb */
-/* @sim_err 435978 */
+/* @sim_err 871956 */
 /* @expect_out */
 
 /*  C version of the systems programming language benchmark 

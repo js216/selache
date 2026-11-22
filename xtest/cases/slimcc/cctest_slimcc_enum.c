@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x6c97 */
-/* @sim_err 2224 */
+/* @sim_err 4448 */
 /* @expect_out */
 /* @sources slimcc_common.c */
 

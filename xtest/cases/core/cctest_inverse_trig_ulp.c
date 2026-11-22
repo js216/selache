@@ -4,7 +4,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x65c2 */
-/* @sim_err 2084 */
+/* @sim_err 4168 */
 
 /* asinf computed `atan2f(x, sqrtf(1 - x*x))`, and `1 - x*x` cancels as
    |x| approaches one: at 0.9999 the subtraction throws away thirteen

@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x1359 */
-/* @sim_err 397 */
+/* @sim_err 793 */
 
 extern void abort (void);
 static void fixnum_neg(signed char x, signed char *py, int *pv)

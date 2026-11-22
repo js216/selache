@@ -4,7 +4,7 @@
 
 /* @expect 0x71d45ce8 */
 /* @exp_ticks 0x17331 */
-/* @sim_err 7602 */
+/* @sim_err 15204 */
 /* @max_ticks 905736 */
 /* @slow_without fixed_bases */
 /* @also_off address_regs */

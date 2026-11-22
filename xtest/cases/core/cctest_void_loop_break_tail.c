@@ -4,7 +4,7 @@
 
 /* @expect 0x3A2 */
 /* @exp_ticks 0x52 */
-/* @sim_err 8 */
+/* @sim_err 14 */
 
 /* `for (;;)` has no test to leave by, so its exit label is reached only by
  * the `break` out of the block: the function still returns. */

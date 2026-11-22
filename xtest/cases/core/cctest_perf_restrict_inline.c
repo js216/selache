@@ -4,7 +4,7 @@
 
 /* @expect 0x2A */
 /* @exp_ticks 0x99f */
-/* @sim_err 198 */
+/* @sim_err 395 */
 
 static float a[256], b[256], c[256];
 

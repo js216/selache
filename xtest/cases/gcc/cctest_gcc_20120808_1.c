@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0xe4 */
-/* @sim_err 19 */
+/* @sim_err 37 */
 
 extern void exit (int);
 extern void abort (void);

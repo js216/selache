@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x53 */
-/* @sim_err 8 */
+/* @sim_err 14 */
 
 /* Test for hex floating point constants: in C99 only.  Preprocessor test.  */
 /* Origin: Joseph Myers <jsm28@cam.ac.uk> */

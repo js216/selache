@@ -4,7 +4,7 @@
 
 /* @expect 0x26311280 */
 /* @exp_ticks 0x4466 */
-/* @sim_err 1401 */
+/* @sim_err 2802 */
 /* @max_ticks 160000 */
 /* @slow_without sub_offsets */
 

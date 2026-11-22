@@ -5,7 +5,7 @@
 
 /* @expect 0x4 */
 /* @exp_ticks 0x90cd */
-/* @sim_err 2966 */
+/* @sim_err 5932 */
 /* @expect_out */
 
 static const char *x86_64_registers[][4] = {

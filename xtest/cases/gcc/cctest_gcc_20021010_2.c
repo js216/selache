@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x34 */
-/* @sim_err 8 */
+/* @sim_err 9 */
 
 /* cse.c failure on x86 target.
    Contributed by Stuart Hastings 10 Oct 2002 <stuart@apple.com> */

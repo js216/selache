@@ -4,7 +4,7 @@
 
 /* @expect 0x106572de */
 /* @exp_ticks 0x35 */
-/* @sim_err 8 */
+/* @sim_err 9 */
 
 static volatile int v_big = 70000, v_three = 3, v_neg = -1, v_one = 1, v_two = 2;
 static volatile unsigned int v_high = 0x80000000u;

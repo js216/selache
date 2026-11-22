@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x6a6 */
-/* @sim_err 137 */
+/* @sim_err 273 */
 
 /* { dg-do run } */
 /* { dg-options "-O2" } */

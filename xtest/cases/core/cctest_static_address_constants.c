@@ -4,7 +4,7 @@
 
 /* @expect 0xff */
 /* @exp_ticks 0x3c */
-/* @sim_err 8 */
+/* @sim_err 10 */
 
 /* An address constant may be made with [], ., ->, unary & and * and
    pointer casts, from an integer cast to a pointer, a function

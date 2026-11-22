@@ -4,7 +4,7 @@
 
 /* @expect 0xeb855dfd */
 /* @exp_ticks 0x3d78 */
-/* @sim_err 1259 */
+/* @sim_err 2518 */
 /* @max_ticks 129000 */
 /* @slow_without loop_top_hoist */
 

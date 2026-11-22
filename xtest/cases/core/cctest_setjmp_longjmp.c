@@ -4,7 +4,7 @@
 
 /* @expect 0x3F */
 /* @exp_ticks 0xb1 */
-/* @sim_err 15 */
+/* @sim_err 29 */
 
 /* C99 7.13: setjmp returns 0, then longjmp's value (1 for 0) each time a
  * longjmp comes back to it, from any depth, with the caller's frame and

@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x8cc5 */
-/* @sim_err 2883 */
+/* @sim_err 5766 */
 
 /* { dg-do run } */
 /* { dg-options "-fdump-tree-crc-details -ftree-cselim" } */

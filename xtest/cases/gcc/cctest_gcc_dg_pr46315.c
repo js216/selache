@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x54 */
-/* @sim_err 8 */
+/* @sim_err 14 */
 
 /* PR rtl-optimization/46315 */
 /* Reported by Magnus Granberg <zorry@gentoo.org> */

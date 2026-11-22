@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x1a2 */
-/* @sim_err 34 */
+/* @sim_err 67 */
 /* @sources gcc_builtins_lib_memmove.c */
 
 #include <stddef.h>

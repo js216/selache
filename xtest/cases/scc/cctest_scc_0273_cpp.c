@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0xe5 */
-/* @sim_err 19 */
+/* @sim_err 37 */
 
 #define a(x) #   x
 

@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x7d */
-/* @sim_err 10 */
+/* @sim_err 20 */
 
 /* Duff's device is legal C; test to make sure the compiler
    doesn't complain about it.

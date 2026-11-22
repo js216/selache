@@ -4,7 +4,7 @@
 
 /* @expect 0x7f */
 /* @exp_ticks 0x35 */
-/* @sim_err 8 */
+/* @sim_err 9 */
 
 /* `B b[n]` with `typedef int B[x]` is `int b[n][x]`: its size, its rows'
    size and its subscripts count rows of x ints, the typedef's length

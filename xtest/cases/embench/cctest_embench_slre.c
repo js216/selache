@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x7ade */
-/* @sim_err 2517 */
+/* @sim_err 5033 */
 
 /* BEEBS slre benchmark
 

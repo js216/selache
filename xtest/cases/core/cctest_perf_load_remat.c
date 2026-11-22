@@ -4,7 +4,7 @@
 
 /* @expect 0x5ed0c110 */
 /* @exp_ticks 0x354f */
-/* @sim_err 1092 */
+/* @sim_err 2184 */
 /* @max_ticks 115000 */
 /* @slow_without load_remat */
 

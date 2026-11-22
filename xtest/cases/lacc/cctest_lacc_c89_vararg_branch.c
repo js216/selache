@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x121db */
-/* @sim_err 5937 */
+/* @sim_err 11873 */
 /* @expect_out */
 
 #include <stdarg.h>

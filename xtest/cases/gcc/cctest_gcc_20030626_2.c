@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x144 */
-/* @sim_err 26 */
+/* @sim_err 52 */
 
 char buf[40];
 

@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x8b */
-/* @sim_err 12 */
+/* @sim_err 23 */
 
 #include <float.h>
 

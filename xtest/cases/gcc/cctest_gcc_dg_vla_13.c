@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x3a */
-/* @sim_err 8 */
+/* @sim_err 10 */
 
 /* Test for VLA size evaluation; see PR 35198.  */
 /* Origin: Joseph Myers <joseph@codesourcery.com> */

@@ -5,7 +5,7 @@
 
 /* @expect 0x2a */
 /* @exp_ticks 0x3ae48 */
-/* @sim_err 19298 */
+/* @sim_err 38596 */
 /* @expect_out */
 
 #define include do not include

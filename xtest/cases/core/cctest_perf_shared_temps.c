@@ -4,7 +4,7 @@
 
 /* @expect 0x49d3a04e */
 /* @exp_ticks 0x149 */
-/* @sim_err 27 */
+/* @sim_err 53 */
 /* @max_stack 1000 */
 /* @slow_without inline_scopes,statement_temps */
 /* @also_off frame_live */

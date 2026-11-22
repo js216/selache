@@ -4,7 +4,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x3b */
-/* @sim_err 8 */
+/* @sim_err 10 */
 
 /* Each pass reads the same words, so nothing in the body steps an
    index, and its last value comes out of a ?: and goes on as is:

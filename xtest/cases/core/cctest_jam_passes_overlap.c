@@ -4,7 +4,7 @@
 
 /* @expect 0xbf03a5d7 */
 /* @exp_ticks 0x6d765 */
-/* @sim_err 35869 */
+/* @sim_err 71738 */
 
 /* A loop nest whose outer passes j and j + 1 may run at once on PEx and
    PEy, run with outer counts 0 to 5, inner counts 0 to 3, inner strides

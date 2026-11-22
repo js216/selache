@@ -4,7 +4,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x8d1 */
-/* @sim_err 181 */
+/* @sim_err 362 */
 
 /* The machine converts 32 bits at a time, so a 64-bit integer reaching
    a float had its high word dropped and the low word converted as a

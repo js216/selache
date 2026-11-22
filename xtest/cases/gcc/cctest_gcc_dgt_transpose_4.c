@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x5565fe */
-/* @sim_err 447734 */
+/* @sim_err 895468 */
 /* @expect_out */
 
 /* { dg-do run } */

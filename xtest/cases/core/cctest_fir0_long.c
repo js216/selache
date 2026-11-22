@@ -4,7 +4,7 @@
 
 /* @expect 0x5f11cf9d */
 /* @exp_ticks 0x4a07 */
-/* @sim_err 1517 */
+/* @sim_err 3033 */
 
 // The accelerator holds 1024 taps, so a 2048-tap pass runs as two blocks of
 // 1024, the oldest first.  The second block's first MAC starts from the

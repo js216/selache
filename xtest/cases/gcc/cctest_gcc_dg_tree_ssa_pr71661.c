@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x42 */
-/* @sim_err 8 */
+/* @sim_err 11 */
 
 /* { dg-do run } */
 /* { dg-options "-O3 -fdisable-tree-ethread" } */

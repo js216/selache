@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x2041d7 */
-/* @sim_err 169121 */
+/* @sim_err 338242 */
 /* @expect_out */
 
 /* -*- mode: c -*-

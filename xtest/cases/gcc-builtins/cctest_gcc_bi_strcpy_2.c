@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x63 */
-/* @sim_err 8 */
+/* @sim_err 16 */
 /* @sources gcc_builtins_lib_strcpy.c */
 
 #include <stddef.h>

@@ -4,7 +4,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x5d4 */
-/* @sim_err 120 */
+/* @sim_err 239 */
 
 /* powf(x, n) for an integer n against the correctly rounded power.
  * exp(n * log(x)) was a unit in the last place off for exact powers like

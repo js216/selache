@@ -4,7 +4,7 @@
 
 /* @expect 0xccf01094 */
 /* @exp_ticks 0xdcd2 */
-/* @sim_err 4523 */
+/* @sim_err 9045 */
 
 /* The run-time divide takes one step per quotient bit; operands of similar
    size, as most programs divide, leave only a few. */

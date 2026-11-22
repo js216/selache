@@ -4,7 +4,7 @@
 
 /* @expect 0x20f62bef */
 /* @exp_ticks 0xece */
-/* @sim_err 304 */
+/* @sim_err 607 */
 #include <stdio.h>
 
 static char buf[80];

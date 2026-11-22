@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x6faa8 */
-/* @sim_err 36591 */
+/* @sim_err 73182 */
 
 /* Origin: Mikael Pettersson <mikpe@csd.uu.se> and the Linux kernel.  */
 

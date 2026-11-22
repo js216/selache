@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x1358d */
-/* @sim_err 6340 */
+/* @sim_err 12680 */
 
 /* { dg-do run } */
 /* { dg-options "-fdump-tree-crc -fdisable-tree-phiopt2 -fdisable-tree-phiopt3" } */

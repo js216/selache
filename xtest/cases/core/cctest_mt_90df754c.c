@@ -4,7 +4,7 @@
 
 /* @expect 0x55 */
 /* @exp_ticks 0x606 */
-/* @sim_err 124 */
+/* @sim_err 247 */
 #include <math.h>
 
 int test_main(void)

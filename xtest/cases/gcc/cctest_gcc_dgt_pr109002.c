@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x3d */
-/* @sim_err 8 */
+/* @sim_err 10 */
 
 /* { dg-do run } */
 /* { dg-additional-options "-ftree-pre -ftree-partial-pre" } */

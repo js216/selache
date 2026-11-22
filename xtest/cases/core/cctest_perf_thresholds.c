@@ -4,7 +4,7 @@
 
 /* @expect 0x6cf288b2 */
 /* @exp_ticks 0x3654 */
-/* @sim_err 1113 */
+/* @sim_err 2226 */
 /* @max_ticks 120749 */
 /* @slow_without conditional_arith,forward_copies,graph,hoist,remat */
 

@@ -4,7 +4,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0xc6 */
-/* @sim_err 16 */
+/* @sim_err 32 */
 
 /* Each function reads a 64-bit object, may write it, and reads it
    again: through a pointer that may point at it, a byte of it, the

@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0xc86 */
-/* @sim_err 257 */
+/* @sim_err 513 */
 
 /* { dg-do run } */
 /* { dg-options "-fwrapv" } */

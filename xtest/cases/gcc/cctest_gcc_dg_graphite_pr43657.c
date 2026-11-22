@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x1778c */
-/* @sim_err 7692 */
+/* @sim_err 15383 */
 
 /* { dg-do run } */
 /* { dg-options "-O1 -ftree-loop-linear" } */

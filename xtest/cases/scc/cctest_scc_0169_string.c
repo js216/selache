@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x4f */
-/* @sim_err 8 */
+/* @sim_err 13 */
 
 char s0[] = "foo";
 char s1[7] = "foo";

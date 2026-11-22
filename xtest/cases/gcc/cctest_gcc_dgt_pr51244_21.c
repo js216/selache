@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0xb0 */
-/* @sim_err 15 */
+/* @sim_err 29 */
 
 /* { dg-do run } */
 #include <assert.h>

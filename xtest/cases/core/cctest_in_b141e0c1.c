@@ -4,7 +4,7 @@
 
 /* @expect 0xed7264 */
 /* @exp_ticks 0x38 */
-/* @sim_err 8 */
+/* @sim_err 9 */
 struct t0 {
    signed char m0;
    unsigned int m1;

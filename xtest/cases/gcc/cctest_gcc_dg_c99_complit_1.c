@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x100 */
-/* @sim_err 21 */
+/* @sim_err 41 */
 
 /* Test for compound literals: in C99 only.  Test for valid uses.  */
 /* Origin: Joseph Myers <jsm28@cam.ac.uk> */

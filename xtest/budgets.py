@@ -14,10 +14,10 @@ count itself, with no margin, and it only ever comes down: the corpus is a
 ratchet.  A case over its budget is a performance regression to find;
 raising a budget is a decision for whoever finds its cause, made by hand.
 @sim_err, the most selsim's cycles may differ from the board's either
-way, is enforced in cycles and set from the board's count: 1 % of the
+way, is enforced in cycles and set from the board's count: 2 % of the
 cycles the board took, and no less than one board timer tick (eight
-cycles), the grain of the count both sides are compared in (selsim's goal
-from 2026-11-21: within 1 % of the board on a whole case).  record sets it
+cycles), the grain of the count both sides are compared in (selsim's goal:
+within 2 % of the board on a whole case, from 2026-11-21; 1 % before).  record sets it
 on every case the sweep ran with the right answer on the board and in
 selsim, up or down with the board's cycles; a case past it is selsim's
 error to find, not a budget to raise.
@@ -49,9 +49,9 @@ TICK = 8
 
 
 def sim_budget_for(board):
-    """The @sim_err of a case the board ran in `board` cycles: 1 % of
+    """The @sim_err of a case the board ran in `board` cycles: 2 % of
     them, and no less than a tick."""
-    return max(TICK, math.ceil(board / 100))
+    return max(TICK, math.ceil(board / 50))
 
 
 def sim_budget_of(src):

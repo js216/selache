@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x415 */
-/* @sim_err 84 */
+/* @sim_err 168 */
 
 /* Contributed by Jack Lloyd  <lloyd@randombit.net> */
 

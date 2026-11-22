@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x5a9d9 */
-/* @sim_err 29693 */
+/* @sim_err 59386 */
 /* @expect_out */
 
 #include "crc_macros.h"

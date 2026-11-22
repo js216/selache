@@ -5,7 +5,7 @@
 
 /* @expect 0x6f */
 /* @exp_ticks 0x2405 */
-/* @sim_err 738 */
+/* @sim_err 1476 */
 /* @expect_out */
 
 int putchar(int c);

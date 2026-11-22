@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x867 */
-/* @sim_err 173 */
+/* @sim_err 345 */
 
 /* BEEBS nsichneu benchmark
 

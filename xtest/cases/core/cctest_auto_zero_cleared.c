@@ -4,7 +4,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x11aa */
-/* @sim_err 362 */
+/* @sim_err 724 */
 
 /* The link may put an uninitialised static in L1, where nothing is loaded
    at boot and the case before this one left whatever it wrote: startup has

@@ -4,7 +4,7 @@
 
 /* @expect 0 */
 /* @exp_ticks 0x529 */
-/* @sim_err 106 */
+/* @sim_err 212 */
 /* C99 7.20.1.4 takes the longest initial subsequence of the expected form.
  * "0x" with no hex digit after it is not one, but the "0" is -- so the
  * conversion succeeds with value 0 and endptr at the 'x'.

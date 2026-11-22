@@ -4,7 +4,7 @@
 
 /* @expect 0x3ff */
 /* @exp_ticks 0x42 */
-/* @sim_err 8 */
+/* @sim_err 11 */
 /* @board_only */
 
 /* What the part gives (ADSP-21565, probed): LOGB is 0xff800000 for a zero

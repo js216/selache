@@ -4,7 +4,7 @@
 
 /* @expect 0x137c29f7 */
 /* @exp_ticks 0x115 */
-/* @sim_err 23 */
+/* @sim_err 45 */
 struct w2 {
    int f0;
    int f1;

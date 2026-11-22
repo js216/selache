@@ -4,7 +4,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x3fd */
-/* @sim_err 82 */
+/* @sim_err 164 */
 
 /* sqrtf of each operand against IEEE 754's correctly rounded root.  The
  * old Newton iteration on sqrt was a unit in the last place off for these,

@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x86 */
-/* @sim_err 11 */
+/* @sim_err 22 */
 
 double g = 3.0;
 

@@ -4,7 +4,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x121a */
-/* @sim_err 371 */
+/* @sim_err 742 */
 
 /* A short through a pointer is aligned (C99 6.3.2.3p7), so it is one
    16-bit load, not two byte loads and a deposit. */

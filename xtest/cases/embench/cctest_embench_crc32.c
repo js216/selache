@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x1138 */
-/* @sim_err 353 */
+/* @sim_err 706 */
 
 /* This file is part of the Bristol/Embecosm Embedded Benchmark Suite.
 

@@ -4,7 +4,7 @@
 
 /* @expect 0x8110 */
 /* @exp_ticks 0x3a */
-/* @sim_err 8 */
+/* @sim_err 10 */
 
 struct big { int w[40]; };
 

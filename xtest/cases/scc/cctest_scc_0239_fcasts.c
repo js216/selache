@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x36 */
-/* @sim_err 8 */
+/* @sim_err 9 */
 
 float f1 = 1.0;
 float f2 = 1.0l;

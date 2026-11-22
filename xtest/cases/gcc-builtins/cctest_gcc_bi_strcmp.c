@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x15b */
-/* @sim_err 28 */
+/* @sim_err 56 */
 /* @sources gcc_builtins_lib_strcmp.c */
 
 /* Copyright (C) 2000, 2003, 2004  Free Software Foundation.

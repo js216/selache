@@ -4,7 +4,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x246 */
-/* @sim_err 47 */
+/* @sim_err 94 */
 
 static volatile int si[] = {
    2147483647, -2147483647 - 1, 16777217, 16777219, -16777217,

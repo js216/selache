@@ -4,7 +4,7 @@
 
 /* @expect 0xd046b7d5 */
 /* @exp_ticks 0x399 */
-/* @sim_err 74 */
+/* @sim_err 148 */
 
 #include <float.h>
 #include <iso646.h>

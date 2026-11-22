@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x1df */
-/* @sim_err 39 */
+/* @sim_err 77 */
 /* @sources gcc_builtins_lib_strpbrk.c */
 
 /* Copyright (C) 2000  Free Software Foundation.

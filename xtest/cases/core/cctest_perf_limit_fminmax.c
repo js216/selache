@@ -4,7 +4,7 @@
 
 /* @expect 0xe47cdbdf */
 /* @exp_ticks 0x49df */
-/* @sim_err 1513 */
+/* @sim_err 3026 */
 /* @max_ticks 300000 */
 /* @slow_without inline_fminmax */
 

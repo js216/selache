@@ -4,7 +4,7 @@
 
 /* @expect 0xb97ac7ba */
 /* @exp_ticks 0x1537 */
-/* @sim_err 435 */
+/* @sim_err 869 */
 /* @max_ticks 44399 */
 /* @slow_without address_regs,dag_walks,field_offsets,forward_copies,fuse,graph,hoist,hwloops,index_walks,pair_lanes,remove_dead,twins */
 

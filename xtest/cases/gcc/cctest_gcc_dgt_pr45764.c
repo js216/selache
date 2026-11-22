@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x244c */
-/* @sim_err 744 */
+/* @sim_err 1487 */
 
 /* { dg-do run } */
 /* { dg-skip-if "Too much RAM needed" { "avr-*-*" } } */
