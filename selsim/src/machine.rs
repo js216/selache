@@ -784,6 +784,13 @@ pub struct Machine<'p> {
     /// hardware loop).
     conflict_cache: ConflictCache,
     cache_due: Vec<(u64, Option<u32>, u64)>,
+    /// Where the fetch last restarted (the first instruction not run in
+    /// sequence after the one before), the sequential next instruction of
+    /// the one running, and the instruction count of the last taken
+    /// branch.
+    restart_at: u32,
+    seq_next: u32,
+    branch_at: u64,
     /// Cycles the conflict cache's misses have cost.
     conflict_misses: u64,
     /// Taken branches so far.
@@ -1117,6 +1124,9 @@ impl<'p> Machine<'p> {
             fetch_dec: 0,
             conflict_cache: ConflictCache::default(),
             cache_due: Vec::new(),
+            restart_at: 0,
+            seq_next: 0,
+            branch_at: 0,
             conflict_misses: 0,
             flushes: 0,
             dag_immediate: false,
@@ -4226,6 +4236,7 @@ impl<'p> Machine<'p> {
     /// branch first waits for its condition (`flag_wait`).
     fn flush(&mut self, delayed: bool) {
         self.flushes += 1;
+        self.branch_at = self.instret;
         let slots = if delayed { 2 } else { 0 };
         self.cycles += 6 - slots;
         // A delayed branch refills after its two slots.
@@ -4371,12 +4382,42 @@ impl<'p> Machine<'p> {
         // costs a cycle and is cached; with MODE2.CADIS set it always
         // costs one.
         let now = self.instret;
-        let keys: Vec<(u32, bool)> =
-            self.cache_due.iter().filter(|d| d.0 == now).map(|d| (d.1.unwrap_or(pc / 3), d.2 == self.flushes)).collect();
+        if pc != self.seq_next {
+            self.restart_at = pc;
+        }
+        self.seq_next = next;
+        // A fetch put off by a PM access outside a hardware loop that a
+        // taken branch at most two instructions on flushed is looked up
+        // where the fetch restarted: any entry in that address's set
+        // supplies it, whatever its address, and the entry for the fetch
+        // put off, which ran past the branch, never does.  On the board a
+        // jump loop of `PM(I12, M13) = R4; R3 = PASS R3; JUMP` misses every
+        // pass from an empty cache, and hits from the start once a PM read
+        // anywhere, in block 0 or block 1, has filled the loop top's set
+        // (xtest/simcal_mb.py set 389: a read 18 short words before an
+        // address of that set, one place in 16 at every tag; sets 378 and
+        // 383 to 388, 391).  With the branch four instructions on the
+        // lookup is the fetch's own (cctest_gcc_dgt_pr110702's loop).
+        // cctest_llvm_bench_shootout_ary3 -298000 -> 0.  A key inside a
+        // hardware loop that has none of its own is the instruction's
+        // address, as every other key is, not its unit.
+        let keys: Vec<(u32, bool, bool)> = self
+            .cache_due
+            .iter()
+            .filter(|d| d.0 == now)
+            .map(|d| (d.1.unwrap_or(pc), d.2 == self.flushes, d.2 != u64::MAX && self.branch_at <= d.0 - 5 + 2))
+            .collect();
         self.cache_due.retain(|d| d.0 != now);
         let mut missed_in_line = 0;
-        for (key, in_line) in keys {
-            if self.mode2 & MODE2_CADIS != 0 || !self.conflict_cache.fetch(key) {
+        for (key, in_line, near_branch) in keys {
+            let hit = if !in_line && near_branch {
+                let any = self.conflict_cache.any_in_set(self.restart_at);
+                self.conflict_cache.fetch(key);
+                any
+            } else {
+                self.conflict_cache.fetch(key)
+            };
+            if self.mode2 & MODE2_CADIS != 0 || !hit {
                 self.cycles += 1;
                 self.conflict_misses += 1;
                 missed_in_line += u64::from(in_line);
@@ -6865,6 +6906,36 @@ mod tests {
         };
         assert_eq!((per_pass("R5", 0), per_pass("R5", 1)), (12, 13));
         assert_eq!((per_pass("R1", 0), per_pass("R1", 1)), (13, 24));
+    }
+
+    /// A jump loop whose PM store comes two instructions before its JUMP
+    /// misses the conflict cache every pass from an empty cache, its own
+    /// entry being for the fetch the jump flushed, and hits every pass when
+    /// anything at all is in the loop top's set; four instructions before
+    /// the jump the store's own entry serves it after the first pass
+    /// (xtest/simcal_mb.py sets 385 and 389; cctest_gcc_dgt_pr110702).
+    #[test]
+    fn a_pm_access_just_before_a_loops_jump_looks_up_the_top() {
+        let run = |store: &str, gap: usize, seed: bool| {
+            let mut src = vec!["R3 = 0", "R8 = 40", "R9 = 1", "R4 = 0", "I12 = 0x2c0000", "I4 = 0x2c0100", "M13 = 0", "M5 = 0", "NOP", "NOP"];
+            let top = 0x12_0000 + src.len() as u32;
+            let (out, back) = (format!("IF GT JUMP (PC, {})", 4 + gap), format!("JUMP (PC, -{})", 4 + gap));
+            src.extend(["COMP (R3, R8)", out.as_str(), store]);
+            src.extend(std::iter::repeat_n("NOP", gap));
+            src.extend(["R3 = PASS R3", back.as_str()]);
+            let p = Box::leak(Box::new(program_at(0x12_0000, &src)));
+            let mut m = zeroed(p);
+            if seed {
+                m.conflict_cache.sets[(top & 15) as usize][0] = Some(top ^ 0x3_0000);
+            }
+            assert!(matches!(m.run(10_000), Stop::Halted));
+            m.cycles
+        };
+        let pm = "R3 = R3 + R9, PM (I12, M13) = R4";
+        let dm = "R3 = R3 + R9, DM (I4, M5) = R4";
+        assert_eq!(run(pm, 0, false) - run(dm, 0, false), 40);
+        assert_eq!(run(pm, 0, true), run(dm, 0, true));
+        assert!(run(pm, 2, false) - run(dm, 2, false) <= 2);
     }
 
     /// A read of an L2 word waits 4 cycles longer after a byte store to it
