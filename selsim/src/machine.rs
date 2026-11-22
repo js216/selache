@@ -881,6 +881,8 @@ pub struct Machine<'p> {
     /// Sixteenths of a cycle code fetched from L2 has cost and not yet
     /// been charged.
     l2_fetch_part: u64,
+    /// The instruction before the running one was in L2 code.
+    prev_in_l2: bool,
     /// Instruction count of the last operation to set each unit's flags
     /// (FLAGS_ALU, FLAGS_MUL, FLAGS_SHIFT): a condition waits only for
     /// the unit whose flags it tests (xtest/simcal_mb.py set 118).
@@ -1042,6 +1044,17 @@ fn is_l2_code(pc: u32) -> bool {
 /// instructions fall against each other, a rule not established.
 const L2_FETCH_16THS: [u64; 4] = [0, 119, 108, 70];
 const L2_REFILL: u64 = 31;
+/// The refill of the first L2 instruction after a branch from L1 code: on
+/// the board a jump from L1 into L2 takes 32 or 33 cycles from a stamp
+/// before it to one at the target, whatever follows, where a jump within
+/// L2 code takes 47 to 70 (xtest/simcal_mb.py set 392, a hand-built probe
+/// in ~/.cache/sr835-scratch/l2probe: an indirect jump from L1 to 0 to 6
+/// NOPs, 32- or 48-bit loads or cctest_fnptr_from_l2's prologue in L2).
+/// cctest_fnptr_from_l2 +56 -> +8, cctest_gcc_dg_long_branch +72 -> -48.
+/// Back from L2 to L1 a plain jump took 53 to 79 there where selsim has
+/// 45, by the L2 fetch's phase; the cases' delayed calls and returns
+/// show no such cost, which is not modelled.
+const L2_REFILL_FROM_L1: u64 = 14;
 
 /// L2 SRAM and ROM.
 fn is_l2(byte: u32) -> bool {
@@ -1174,6 +1187,7 @@ impl<'p> Machine<'p> {
             in_slot: false,
             late_cond_shift: (0, Vec::new()),
             l2_fetch_part: 0,
+            prev_in_l2: false,
             trace: false,
             trace_pc: None,
             notes: String::new(),
@@ -4324,9 +4338,10 @@ impl<'p> Machine<'p> {
         self.cur_pc = pc;
         self.instret += 1;
         self.cycles += 1;
+        let from_l2 = std::mem::replace(&mut self.prev_in_l2, is_l2_code(pc));
         if is_l2_code(pc) {
             if self.refill {
-                self.cycles += L2_REFILL;
+                self.cycles += if from_l2 { L2_REFILL } else { L2_REFILL_FROM_L1 };
             }
             self.l2_fetch_part += L2_FETCH_16THS[(dec.len as usize).min(3)];
             self.cycles += self.l2_fetch_part / 16;
@@ -6906,6 +6921,25 @@ mod tests {
         };
         assert_eq!((per_pass("R5", 0), per_pass("R5", 1)), (12, 13));
         assert_eq!((per_pass("R1", 0), per_pass("R1", 1)), (13, 24));
+    }
+
+    /// The first L2 instruction after a jump from L1 refills in 14 cycles,
+    /// not the 31 of a jump within L2 (xtest/simcal_mb.py set 392: 32 or 33
+    /// cycles stamp to stamp into L2 from L1, 47 to 70 within L2).
+    #[test]
+    fn a_jump_from_l1_into_l2_refills_sooner() {
+        let to = |target: u32| {
+            let jump = format!("I12 = {target:#x}");
+            let mut p = program_at(0x12_0000, &["M13 = 0", jump.as_str(), "NOP", "NOP", "JUMP (M13, I12)"]);
+            p.code.remove(&0x12_0005);
+            p.code.extend(program_at(target, &[]).code);
+            let p = Box::leak(Box::new(p));
+            let mut m = zeroed(p);
+            assert!(matches!(m.run(1000), Stop::Halted));
+            m.cycles
+        };
+        // The IDLE there, fetched from L2: a refill of 14 and its own 7.
+        assert_eq!(to(0xb8_0100) - to(0x12_0100), 21);
     }
 
     /// A jump loop whose PM store comes two instructions before its JUMP
