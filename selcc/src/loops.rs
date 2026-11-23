@@ -2302,6 +2302,21 @@ pub fn unroll_inner_loops(ops: &[IrOp]) -> Vec<IrOp> {
     if crate::switches::off("unroll_inner") {
         return ops.to_vec();
     }
+    unroll_inner_within(ops, UNROLLED_OPS)
+}
+
+/// The most operations an inner loop unrolled before index_walks may
+/// become (emit_asm, early_unroll).
+pub const EARLY_UNROLLED_OPS: usize = 256;
+
+pub fn unroll_inner_within(ops: &[IrOp], most: usize) -> Vec<IrOp> {
+    unroll_inner_within_passes(ops, most, &|_, _| true).0
+}
+
+/// The same, at most `passes` passes, and where in the result each loop's
+/// copies are.
+pub fn unroll_inner_within_passes(ops: &[IrOp], most: usize, take: &dyn Fn(Label, usize) -> bool) -> (Vec<IrOp>, Vec<(usize, usize)>) {
+    let mut ranges = Vec::new();
     let labels = label_positions(ops);
     let ends = loop_ends(ops);
     let mut jumped: HashSet<Label> = HashSet::new();
@@ -2337,7 +2352,7 @@ pub fn unroll_inner_loops(ops: &[IrOp]) -> Vec<IrOp> {
                     let straight = ops[h + 1..e].iter().all(unrolls);
                     let size = ops[h + 1..e].iter().filter(|op| !matches!(op, IrOp::Copy(..) | IrOp::KeepAlive(_) | IrOp::Nop)).count();
                     let inside = (0..h).any(|m| ends[m].is_some_and(|x| x > e));
-                    straight && inside && !simd && size > 0 && n * size <= UNROLLED_OPS
+                    straight && inside && !simd && size > 0 && n * size <= most && take(end_label, n)
                 }),
             _ => None,
         };
@@ -2350,6 +2365,7 @@ pub fn unroll_inner_loops(ops: &[IrOp]) -> Vec<IrOp> {
             continue;
         };
         let mut cur: HashMap<VReg, VReg> = HashMap::new();
+        let from = out.len();
         for pass in 0..n {
             for op in &ops[h + 1..e] {
                 let dests = dest_vregs(op);
@@ -2379,9 +2395,10 @@ pub fn unroll_inner_loops(ops: &[IrOp]) -> Vec<IrOp> {
                 }));
             }
         }
+        ranges.push((from, out.len()));
         h = e;
     }
-    out
+    (out, ranges)
 }
 
 /// A compare with zero whose flags are only read for `Eq` or `Ne` as a
@@ -3456,6 +3473,139 @@ pub fn hoist_from_hardware_loops(ops: &[IrOp]) -> Vec<IrOp> {
         out.extend((h + 1..ops.len()).filter(|i| !moved.contains(i)).map(|i| ops[i].clone()));
         Some(out)
     })
+}
+
+/// Integer operations of constants as the constants they give: a
+/// constant set once in the function, or set earlier in the block, as an
+/// unrolled loop's count is in each copy.
+pub fn fold_known_constants(ops: &[IrOp]) -> Vec<IrOp> {
+    let mut ops = ops.to_vec();
+    loop {
+        let defs = def_counts(&ops);
+        let mut here: HashMap<VReg, i64> = HashMap::new();
+        let mut changed = false;
+        for op in ops.iter_mut() {
+            if matches!(op, IrOp::Label(_) | IrOp::HardwareLoop { .. } | IrOp::HardwareLoopReg { .. }) {
+                here.clear();
+            }
+            let k = |v: VReg| constant(&defs, v).or_else(|| here.get(&v).copied());
+            let folded = match *op {
+                IrOp::Copy(d, a) => k(a).map(|x| (d, x)),
+                IrOp::Add(d, a, b) => k(a).zip(k(b)).map(|(x, y)| (d, x.wrapping_add(y))),
+                IrOp::Sub(d, a, b) => k(a).zip(k(b)).map(|(x, y)| (d, x.wrapping_sub(y))),
+                IrOp::Mul(d, a, b) => k(a).zip(k(b)).map(|(x, y)| (d, x.wrapping_mul(y))),
+                IrOp::Shl(d, a, b) => k(a).zip(k(b).filter(|s| (0..32).contains(s))).map(|(x, y)| (d, x << y)),
+                _ => None,
+            };
+            if let Some((d, x)) = folded {
+                *op = IrOp::LoadImm(d, i64::from(x as i32));
+                changed = true;
+            }
+            for d in dest_vregs(op) {
+                here.remove(&d);
+            }
+            if let IrOp::LoadImm(d, c) = *op {
+                here.insert(d, c);
+            }
+        }
+        if !changed {
+            return ops;
+        }
+    }
+}
+
+/// Constants added to and taken from a register set once, a chain of them
+/// in one block, as one constant added to the chain's first register: the
+/// taps of an unrolled loop each the base plus an offset.
+pub fn chain_offsets(ops: &[IrOp]) -> Vec<IrOp> {
+    chain_offsets_in(ops, &[(0, ops.len())])
+}
+
+/// The same within `ranges` of `ops` only.
+pub fn chain_offsets_in(ops: &[IrOp], ranges: &[(usize, usize)]) -> Vec<IrOp> {
+    let within = |i: usize| ranges.iter().any(|&(a, b)| (a..b).contains(&i));
+    let defs = def_counts(ops);
+    let once = |v: VReg| defs.counts.get(&v) == Some(&1) && constant(&defs, v).is_none();
+    let def_at: HashMap<VReg, usize> = ops
+        .iter()
+        .enumerate()
+        .flat_map(|(i, op)| dest_vregs(op).into_iter().map(move |d| (d, i)))
+        .collect();
+    let mut next = fresh_vreg(ops);
+    let mut block = 0;
+    let mut blocks: HashMap<VReg, usize> = HashMap::new();
+    let mut chain: HashMap<VReg, (VReg, i64)> = HashMap::new();
+    let mut out = Vec::with_capacity(ops.len());
+    for (i, op) in ops.iter().enumerate() {
+        if matches!(
+            op,
+            IrOp::Label(_) | IrOp::HardwareLoop { .. } | IrOp::HardwareLoopReg { .. } | IrOp::Branch(_) | IrOp::BranchCond(..) | IrOp::JumpTable(..)
+        ) {
+            block += 1;
+        }
+        let step = match *op {
+            IrOp::Add(d, a, b) => constant(&defs, b).map(|c| (d, a, c)).or_else(|| constant(&defs, a).map(|c| (d, b, c))),
+            IrOp::Sub(d, a, b) => constant(&defs, b).map(|c| (d, a, -c)),
+            _ => None,
+        };
+        let Some((d, a, c)) = step.filter(|&(d, a, _)| once(d) && once(a) && within(i)) else {
+            out.push(op.clone());
+            continue;
+        };
+        let (root, k) = match chain.get(&a) {
+            Some(&(r, k)) if blocks.get(&a) == Some(&block) && !(def_at[&a] + 1..i).contains(&def_at[&r]) => (r, w32(k + c)),
+            _ => (a, w32(c)),
+        };
+        chain.insert(d, (root, k));
+        blocks.insert(d, block);
+        if root == a && matches!(op, IrOp::Add(..)) {
+            out.push(op.clone());
+        } else if k == 0 {
+            out.push(IrOp::Copy(d, root));
+        } else {
+            out.push(IrOp::LoadImm(next, k));
+            out.push(IrOp::Add(d, root, next));
+            next += 1;
+        }
+    }
+    out
+}
+
+/// A register set twice in one block, the first value its own register
+/// up to the second: an unrolled copy's accumulators, each set once.
+pub fn split_block_defs(ops: &[IrOp]) -> Vec<IrOp> {
+    let mut ops = ops.to_vec();
+    let mut next = fresh_vreg(&ops) + 1;
+    let ends = |op: &IrOp| {
+        matches!(
+            op,
+            IrOp::Label(_) | IrOp::HardwareLoop { .. } | IrOp::HardwareLoopReg { .. } | IrOp::Branch(_) | IrOp::BranchCond(..) | IrOp::JumpTable(..)
+        )
+    };
+    for i in 0..ops.len() {
+        let [v] = dest_vregs(&ops[i])[..] else { continue };
+        if v == 0 || source_vregs(&ops[i]).contains(&v) {
+            continue;
+        }
+        let mut j = i + 1;
+        while j < ops.len() && !ends(&ops[j]) && !dest_vregs(&ops[j]).contains(&v) {
+            j += 1;
+        }
+        if j == ops.len() || ends(&ops[j]) || source_vregs(&ops[j]).contains(&v) || dest_vregs(&ops[j]).len() != 1 {
+            continue;
+        }
+        let t = next;
+        next += 1;
+        let to = |x: VReg| if x == v { t } else { x };
+        for op in &mut ops[i..j] {
+            *op = crate::ir::map_vregs(op, &to);
+        }
+    }
+    ops
+}
+
+fn w32(v: i64) -> i64 {
+    i64::from(v as i32)
 }
 
 /// A load or store at a pointer plus a constant, `Load(d, Add(p, c), 0)`,

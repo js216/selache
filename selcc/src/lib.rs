@@ -25941,6 +25941,40 @@ mod tests {
 
     /// An inner loop of eight passes in a loop is eight copies of its
     /// body, each a conditional XOR, with no DO of its own.
+    /// An inner loop of a few dozen passes whose accesses index an address
+    /// each pass is unrolled before index_walks, every access then an
+    /// offset (cctest_st_0850496a 33 % faster); a dot product that becomes
+    /// a walk of a dual load stays a loop (cctest_embench_matmult_int,
+    /// 44 % slower unrolled).  SELCC_NO=early_unroll: neither unrolled.
+    #[test]
+    fn early_unroll_takes_an_indexed_loop_and_keeps_a_walk() {
+        let indexed = "static unsigned char b0[40], b1[40], b2[40];
+                       unsigned f(void) {
+                          unsigned acc = 0u;
+                          for (int i = 0; i < 3; i++) {
+                             const unsigned char *p = (i == 0) ? b0 : (i == 1) ? b1 : b2;
+                             for (int j = 0; j < 40; j++)
+                                acc = acc * 31u + p[j];
+                          }
+                          return acc;
+                       }";
+        let asm = asm_of(indexed);
+        assert!(!asm.contains("LCNTR = 0x28"), "{asm}");
+        let asm = crate::switches::with_off("early_unroll", || asm_of(indexed));
+        assert!(asm.contains("LCNTR = 0x28"), "{asm}");
+        let walk = "typedef int matrix[20][20];
+                    void mul(matrix a, matrix b, matrix r) {
+                       for (int i = 0; i < 20; i++)
+                          for (int j = 0; j < 20; j++) {
+                             r[i][j] = 0;
+                             for (int k = 0; k < 20; k++)
+                                r[i][j] += a[i][k] * b[k][j];
+                          }
+                    }";
+        let asm = asm_of(walk);
+        assert!(asm.contains("LCNTR = 0x14 , DO"), "{asm}");
+    }
+
     #[test]
     fn a_bit_loop_in_a_loop_is_unrolled_to_conditional_computes() {
         let src = "unsigned t[64];
@@ -25956,7 +25990,7 @@ mod tests {
         assert_eq!(asm.matches("LCNTR").count(), 1, "{asm}");
         assert_eq!(asm.matches("IF NE R").count(), 8, "{asm}");
         assert_eq!(asm.matches(" XOR ").count(), 8, "{asm}");
-        let asm = crate::switches::with_off("unroll_inner", || asm_of(src));
+        let asm = crate::switches::with_off("unroll_inner", || crate::switches::with_off("early_unroll", || asm_of(src)));
         assert_eq!(asm.matches("LCNTR").count(), 2, "{asm}");
         let asm = crate::switches::with_off("select_computes", || asm_of(src));
         assert!(asm.contains("= PASS R") && asm.matches("IF NE R").count() == 8, "{asm}");

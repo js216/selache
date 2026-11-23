@@ -1744,7 +1744,12 @@ pub(crate) fn flags_read_after(instrs: &[MachInstr], i: usize) -> bool {
             | Instruction::UregAbsAccess { .. }
             | Instruction::UregMemAccess { .. }
             | Instruction::ImmStore { .. } => {}
-            Instruction::ComputeLoadStore { compute: None, cond, .. }
+            // A shift by an immediate, FDEP among them, reads no ALU flag:
+            // the self-copy before each `Rn = Rn OR FDEP Rx` of an unrolled
+            // bit loop's split accumulators stayed (cctest_perf_unroll_inner,
+            // 23 % slower with early_unroll).
+            Instruction::ImmShift { cond, .. }
+            | Instruction::ComputeLoadStore { compute: None, cond, .. }
             | Instruction::SubWordMove { cond, .. }
             | Instruction::UregDagMove { compute: None, cond, .. }
             | Instruction::UregTransfer { compute: None, cond, .. }

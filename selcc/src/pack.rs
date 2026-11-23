@@ -262,7 +262,7 @@ fn merge(run: &[MachInstr]) -> Option<Instruction> {
 /// a product that a compute of `b` reads (Programming Reference, table
 /// 4-36, and for a fixed-point product the board, as selsim models it).
 /// A loaded value costs none.
-fn stall(a: &Instruction, b: &Instruction) -> u32 {
+pub(crate) fn stall(a: &Instruction, b: &Instruction) -> u32 {
     let (Some(pa), Some(pb)) = (parts(a), parts(b)) else { return 0 };
     let reads: HashSet<u32> = pb.computes.iter().flat_map(crate::regalloc::compute_uses).collect();
     let mut fp = pa

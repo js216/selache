@@ -5628,6 +5628,8 @@ struct FnEmitResult {
     cost: f64,
     /// Whether allocation steered any operand into a multifunction group.
     steered: bool,
+    /// `loop_cost` of the body.
+    loop_cost: f64,
     /// Whether any load was left for the allocator to choose between
     /// loading and copying (`avail::Held::Mark`).
     marked: bool,
@@ -5737,6 +5739,28 @@ fn emit_function_instrs(
         let copied = copied?;
         Ok(if marked.cost < copied.cost { marked } else { copied })
     };
+    // Inner loops unrolled early pay where the loop around them then pairs
+    // or packs; a loop that later becomes a tight walk is better kept:
+    // compiled again without, and the unrolled one kept only where
+    // `loop_cost` finds it clearly cheaper.
+    // SELCC_NO=early_unroll: never.
+    let once = |steer: bool| -> Result<FnEmitResult> {
+        EARLY_UNROLL.with(|e| e.set(true));
+        EARLY_UNROLLED.with(|e| e.set(false));
+        let early = once(steer)?;
+        if !EARLY_UNROLLED.with(|e| e.get()) {
+            return Ok(early);
+        }
+        EARLY_UNROLL.with(|e| e.set(false));
+        let late = once(steer);
+        EARLY_UNROLL.with(|e| e.set(true));
+        let late = late?;
+        // Only clearly cheaper: what the estimate leaves out (counts it
+        // does not know, the fetch) decides within a few percent, and there
+        // the unrolled code ran slower (cctest_csmith_811ee517's func_1,
+        // estimated 2.6 % cheaper; the gains come with 3.5 % to 54 %).
+        Ok(if early.loop_cost < 0.97 * late.loop_cost { early } else { late })
+    };
     crate::gra::took_steering();
     let steered = once(true)?;
     // Steering operands into the multifunction groups can cost more than
@@ -5787,6 +5811,54 @@ thread_local! {
     /// Whether this compilation of a function leaves loads to the
     /// allocator (`avail::Held`); `emit_function_instrs` compares.
     static LOAD_REMAT: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+    /// Whether this compilation may unroll inner loops early, and whether
+    /// it did; `emit_function_instrs` compares.
+    static EARLY_UNROLL: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+    static EARLY_UNROLLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// About the cycles a call of the function takes, by the pass counts of
+/// its hardware loops where they are known (ten where not) and the waits
+/// pack.rs counts: a product or float result read by the next compute,
+/// and an access through `I4` or `I12` right after it is set.  To choose
+/// between a function with inner loops unrolled early and without: a
+/// loop unrolled into its outer loop's body trades its count for copies,
+/// and estimate_cost's ten a loop level cannot weigh that
+/// (cctest_embench_matmult_int's 20-pass product 44 % slower unrolled,
+/// cctest_st_0850496a's 40-pass sum 33 % faster).
+fn loop_cost(instrs: &[MachInstr], label_map: &HashMap<Label, usize>) -> f64 {
+    let mut weight = vec![1f64; instrs.len() + 1];
+    for (d, mi) in instrs.iter().enumerate() {
+        if let Instruction::DoLoop { counter, end_pc } = mi.instr {
+            let n = match counter {
+                selinstr::encode::LoopCounter::Immediate(n) => f64::from(n.max(1)),
+                selinstr::encode::LoopCounter::Ureg(_) => 10.0,
+            };
+            if let Some(&e) = label_map.get(&end_pc) {
+                for x in weight.iter_mut().take(e.min(instrs.len())).skip(d + 1) {
+                    *x *= n;
+                }
+            }
+        }
+    }
+    let mut total = 0.0;
+    for (i, mi) in instrs.iter().enumerate() {
+        let mut c = 1.0;
+        if i > 0 {
+            c += f64::from(crate::pack::stall(&instrs[i - 1].instr, &mi.instr));
+        }
+        for back in 1..=4usize {
+            let Some(w) = i.checked_sub(back) else { break };
+            if let Some((pm, _)) = scratch_write(&instrs[w]) {
+                if scratch_access(&mi.instr, pm) {
+                    c += (5 - back) as f64;
+                }
+                break;
+            }
+        }
+        total += c * weight[i];
+    }
+    total
 }
 
 /// `emit_function_instrs`, with SIMD regions allowed or not.
@@ -6044,6 +6116,34 @@ fn emit_function_with(
         },
         false => ir,
     };
+    // Inner loops of a few passes unrolled before index_walks, their
+    // accesses folded to a base and a constant offset each, so that
+    // pair_lanes can take the loop around them (cctest_perf_adec_mix7's
+    // seven taps: 238800 -> 228808 selsim ticks).  Kept only where
+    // pair_lanes then pairs as much as it does without: in
+    // cctest_perf_adec_pairs7 the unrolled taps lose both SIMD regions and
+    // double the spills, 73 % slower.  SELCC_NO=early_unroll.
+    if run("pair_lanes") && graph && simd && !off("pair_lanes") && !off("early_unroll") && EARLY_UNROLL.with(|e| e.get()) {
+        let (u, unrolled) = crate::loops::unroll_inner_within_passes(&ir, crate::loops::EARLY_UNROLLED_OPS, &|_, _| true);
+        if u != ir {
+            // The folds keep their places but for chain_offsets, which only
+            // touches the unrolled copies: over the whole function its
+            // chains make csmith code slower (cctest_csmith_3229b68e +14 %,
+            // -3.9 % on the copies alone).
+            let mut v = crate::loops::fold_known_constants(&crate::loops::split_block_defs(&u));
+            v = crate::loops::chain_offsets_in(&v, &unrolled);
+            v = dead(fwd(ir_opt::remove_unreferenced_labels(&v)));
+            v = dead(crate::loops::fold_address_offsets(&v));
+            let regions = |ir: &[crate::ir::IrOp]| {
+                let w = if run("index_walks") && !off("index_walks") { dead(crate::loops::index_walks(ir)) } else { ir.to_vec() };
+                crate::simd::pair_lanes(&w).iter().filter(|op| matches!(op, crate::ir::IrOp::Simd(true))).count()
+            };
+            if regions(&v) >= regions(&ir) {
+                ir = v;
+                EARLY_UNROLLED.with(|e| e.set(true));
+            }
+        }
+    }
     // SELCC_NO=index_walks: indexed accesses stay indexed.
     ir = if run("index_walks") && graph && !off("index_walks") {
         dead(crate::loops::index_walks(&ir))
@@ -6379,6 +6479,7 @@ fn emit_function_with(
         return Err(Error::SimdRetry);
     }
     let cost = estimate_cost(&optimized, &label_map) + 2.0 * used_callee_saved.len() as f64;
+    let loop_cost = loop_cost(&optimized, &label_map) + 2.0 * used_callee_saved.len() as f64;
     let steered = crate::gra::took_steering();
     // SELCC_NO=simd_edges: a NOP after each PEYEN switch.
     optimized = if crate::switches::off("simd_edges") {
@@ -6546,6 +6647,7 @@ fn emit_function_with(
         label_insertions: new_label_insertions,
         cost,
         steered,
+        loop_cost,
         marked,
         jump_tables,
     })
