@@ -12,7 +12,7 @@ use std::collections::HashSet;
 use std::sync::OnceLock;
 
 /// Every switch, with what turning it off leaves.
-pub const SWITCHES: [(&str, &str); 115] = [
+pub const SWITCHES: [(&str, &str); 116] = [
     ("add_chains", "a run of constant adds whose intermediate sums nothing else reads stays one add per step"),
     ("address_regs", "a load or store through an address a loop computes or keeps goes by way of I4, set right before it"),
     ("alone_schedule", "a loop body's own cycles, against which pipelining it is weighed, are the longer of its chain and its busiest compute slot, not placed"),
@@ -41,6 +41,7 @@ pub const SWITCHES: [(&str, &str); 115] = [
     ("derived_walks", "an index scaled by a stride the loop does not change is not walked"),
     ("direct_tests", "a test of a conversion to _Bool or of a 64-bit comparison makes its 0 or 1 first, then tests that"),
     ("down_walks", "a pointer stepped down by a stride passed in stays in an R register"),
+    ("dual_add_sub", "an add and a subtract of the same two floats stay two computes"),
     ("early_conditions", "a conditional compute stays right after the compute that sets its condition, its result late for the next"),
     ("early_index", "the scratch index register I4 is set right before the access through it, waiting out its stall"),
     ("early_unroll", "inner loops are not unrolled before index_walks for pair_lanes to take the loop around them"),

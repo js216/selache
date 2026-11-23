@@ -147,8 +147,55 @@ fn multifunction(a: ComputeOp, b: ComputeOp) -> Option<ComputeOp> {
     }))
 }
 
-/// One instruction that does all of `p`, if one can.
-fn build(p: &Parts) -> Option<Instruction> {
+/// `Fa = Fx + Fy` and `Fs = Fx - Fy` as one dual add/subtract, any
+/// registers.  Its ALU flags are not the subtract's, so only where
+/// nothing reads them (`flags_dead`).
+fn dual(a: ComputeOp, b: ComputeOp) -> Option<MultiOp> {
+    let (add, sub) = match (a, b) {
+        (ComputeOp::Falu(FaluOp::Add { rn, rx, ry }), ComputeOp::Falu(FaluOp::Sub { rn: rs, rx: sx, ry: sy }))
+        | (ComputeOp::Falu(FaluOp::Sub { rn: rs, rx: sx, ry: sy }), ComputeOp::Falu(FaluOp::Add { rn, rx, ry })) => {
+            ((rn, rx, ry), (rs, sx, sy))
+        }
+        _ => return None,
+    };
+    let (ra, ax, ay) = add;
+    let (rs, sx, sy) = sub;
+    if ra == rs || !((ax, ay) == (sx, sy) || (ay, ax) == (sx, sy)) {
+        return None;
+    }
+    Some(MultiOp::DualAddSub { fp: true, ra, rs, rx: sx, ry: sy })
+}
+
+/// `Fm = Fx * Fy` beside a dual add/subtract as one multifunction
+/// compute, the multiply's operands in R0-R3 and R4-R7, the add's in
+/// R8-R11 and R12-R15.
+fn mul_dual(cs: &[ComputeOp]) -> Option<ComputeOp> {
+    let m = cs.iter().position(|c| matches!(c, ComputeOp::Mul(_)))?;
+    let rest: Vec<ComputeOp> = cs.iter().enumerate().filter(|&(k, _)| k != m).map(|(_, c)| *c).collect();
+    let [a, b] = rest[..] else { return None };
+    let MultiOp::DualAddSub { ra, rs, rx, ry, .. } = dual(a, b)? else { return None };
+    let ComputeOp::Mul(MulOp::FMul { rn: rm, rx: mx, ry: my }) = cs[m] else { return None };
+    let (rxm, rym) = match (mx, my) {
+        (0..=3, 4..=7) => (mx, my - 4),
+        (4..=7, 0..=3) => (my, mx - 4),
+        _ => return None,
+    };
+    let (8..=11, 12..=15) = (rx, ry) else { return None };
+    Some(ComputeOp::Multi(MultiOp::MulDualAddSub {
+        fp: true,
+        rm,
+        ra,
+        rs,
+        rxm,
+        rym,
+        rxa: rx - 8,
+        rya: ry - 12,
+    }))
+}
+
+/// One instruction that does all of `p`, if one can; a dual add/subtract
+/// only where `flags_dead`.
+fn build(p: &Parts, flags_dead: bool) -> Option<Instruction> {
     // SELCC_NO=multifunction: one compute and one data move at most.
     if crate::switches::off("multifunction") && (p.computes.len() > 1 || p.moves.len() > 1) {
         return None;
@@ -156,7 +203,12 @@ fn build(p: &Parts) -> Option<Instruction> {
     let compute = match p.computes[..] {
         [] => None,
         [c] => Some(c),
-        [a, b] => Some(multifunction(a, b)?),
+        [a, b] => Some(match multifunction(a, b) {
+            Some(c) => c,
+            None if flags_dead && !crate::switches::off("dual_add_sub") => ComputeOp::Multi(dual(a, b)?),
+            None => return None,
+        }),
+        [_, _, _] if flags_dead && !crate::switches::off("dual_add_sub") => Some(mul_dual(&p.computes)?),
         _ => return None,
     };
     let instr = match (&p.moves[..], p.modify) {
@@ -220,7 +272,7 @@ fn build(p: &Parts) -> Option<Instruction> {
 /// Merge `run` into one instruction, if it can be: nothing in it reads
 /// what an earlier one in it writes, no two write the same register or
 /// move the same DAG register.
-fn merge(run: &[MachInstr]) -> Option<Instruction> {
+fn merge(run: &[MachInstr], flags_dead: bool) -> Option<Instruction> {
     let mut all = Parts::default();
     let mut written: HashSet<u32> = HashSet::new();
     let mut dags: HashSet<(bool, u8)> = HashSet::new();
@@ -255,7 +307,7 @@ fn merge(run: &[MachInstr]) -> Option<Instruction> {
         all.computes.extend(p.computes);
         all.moves.extend(p.moves);
     }
-    build(&all)
+    build(&all, flags_dead)
 }
 
 /// The stall cycle `b` waits for `a` right before it: a float result or
@@ -312,6 +364,19 @@ pub fn pack(instrs: &[MachInstr], label_map: &mut HashMap<Label, usize>) -> Vec<
         }
     }
     let n = instrs.len();
+    // Whether the ALU flags set at `i` are dead: not read after it, nor,
+    // in a hardware loop, from the loop's top on.
+    let loops_read: Vec<(usize, usize)> = instrs
+        .iter()
+        .enumerate()
+        .filter_map(|(d, mi)| match mi.instr {
+            Instruction::DoLoop { end_pc, .. } => label_map.get(&end_pc).map(|&e| (d, e)),
+            _ => None,
+        })
+        .filter(|&(d, _)| crate::gra::flags_read_after(instrs, d))
+        .collect();
+    let flags_dead =
+        |i: usize| -> bool { !loops_read.iter().any(|&(d, e)| d < i && i < e) && !crate::gra::flags_read_after(instrs, i) };
     let follows = |i: usize| instrs.get(wraps.get(&i).copied().unwrap_or(i + 1));
     // `I4 = Rn` (or `I12 = Rn`) and the access through it: the access
     // waits four cycles less one per instruction between (selsim's
@@ -358,7 +423,7 @@ pub fn pack(instrs: &[MachInstr], label_map: &mut HashMap<Label, usize>) -> Vec<
             if end > n || (i + 1..end).any(|k| targets.contains(&k)) || (i..end).any(|k| delay.contains(&k)) {
                 continue;
             }
-            let Some(m) = merge(&instrs[i..end]) else { continue };
+            let Some(m) = merge(&instrs[i..end], flags_dead(end - 1)) else { continue };
             let st = follows(end - 1).map_or(0, |f| stall(&m, &f.instr)) + waited(i, end);
             let c: Cover = (1 + st + best[end].0, 1 + best[end].1, st + best[end].2, len, Some(m));
             if (c.0, c.1, c.2) < (choice.0, choice.1, choice.2) {
@@ -440,6 +505,36 @@ mod tests {
 
     /// A multiply, an add of an older product, a DM load and a PM load of
     /// the multiply's next operands: one instruction.
+    fn fsub(rn: u32, rx: u32, ry: u32) -> MachInstr {
+        plain(Instruction::Compute { cond: target::COND_TRUE, compute: ComputeOp::Falu(FaluOp::Sub { rn, rx, ry }) })
+    }
+
+    /// `F0 = F9 + F12` and `F1 = F9 - F12` with two loads: one dual
+    /// add/subtract in a dual move, any registers.
+    #[test]
+    fn an_add_and_its_subtract_are_one_compute() {
+        let end = fadd(2, 2, 3);
+        let run = vec![fadd(0, 9, 12), load(false, 0, 1, 5), load(true, 0, 1, 6), fsub(1, 9, 12), end];
+        let out = pack(&run, &mut HashMap::new());
+        assert!(
+            matches!(out[0].instr, Instruction::DualMove { compute: Some(ComputeOp::Multi(MultiOp::DualAddSub { ra: 0, rs: 1, rx: 9, ry: 12, .. })), .. }),
+            "{out:?}"
+        );
+        // With a multiply too, the add's operands in R8-R11 and R12-R15.
+        let run = vec![fmul(4, 0, 4), fadd(0, 9, 12), fsub(1, 9, 12), fadd(2, 2, 3)];
+        let out = pack(&run, &mut HashMap::new());
+        assert!(matches!(out[0].instr, Instruction::Compute { compute: ComputeOp::Multi(MultiOp::MulDualAddSub { .. }), .. }), "{out:?}");
+    }
+
+    /// The dual add/subtract sets the flags from both results; where a
+    /// condition reads them after the subtract, the two stay apart.
+    #[test]
+    fn a_dual_add_subtract_leaves_flags_that_are_read() {
+        let read = plain(Instruction::Compute { cond: 0, compute: ComputeOp::Falu(FaluOp::Add { rn: 2, rx: 2, ry: 3 }) });
+        let run = vec![fadd(0, 9, 12), fsub(1, 9, 12), read];
+        assert_eq!(pack(&run, &mut HashMap::new()).len(), 3);
+    }
+
     #[test]
     fn four_become_one() {
         let run = vec![fadd(12, 8, 12), fmul(8, 0, 4), load(false, 0, 1, 0), load(true, 0, 1, 4)];

@@ -5739,6 +5739,24 @@ fn emit_function_instrs(
         let copied = copied?;
         Ok(if marked.cost < copied.cost { marked } else { copied })
     };
+    // A subtract placed beside its add makes the two one dual add/subtract,
+    // but its result then lives longer: where registers are short that
+    // costs spills (cctest_perf_afft_dif_g, 1 % slower).  Compiled again
+    // without, and the paired one kept where `loop_cost` finds it cheaper.
+    let once = |steer: bool| -> Result<FnEmitResult> {
+        use crate::loops::{DUAL_PAIRED, DUAL_PAIRING};
+        DUAL_PAIRING.with(|d| d.set(true));
+        DUAL_PAIRED.with(|d| d.set(false));
+        let paired = once(steer)?;
+        if !DUAL_PAIRED.with(|d| d.get()) {
+            return Ok(paired);
+        }
+        DUAL_PAIRING.with(|d| d.set(false));
+        let apart = once(steer);
+        DUAL_PAIRING.with(|d| d.set(true));
+        let apart = apart?;
+        Ok(if paired.loop_cost < apart.loop_cost { paired } else { apart })
+    };
     // Inner loops unrolled early pay where the loop around them then pairs
     // or packs; a loop that later becomes a tight walk is better kept:
     // compiled again without, and the unrolled one kept only where

@@ -4342,6 +4342,13 @@ fn unswitch_once(ops: &[IrOp], inner: bool) -> Option<Vec<IrOp>> {
     None
 }
 
+thread_local! {
+    /// Whether schedule_body may place a float add's subtract beside it,
+    /// and whether it did; emit_function_instrs compares.
+    pub static DUAL_PAIRING: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+    pub static DUAL_PAIRED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// Order the straight bodies of hardware loops so that a float result is
 /// not read by the very next instruction, which stalls a cycle
 /// (Programming Reference, table 4-36).  List scheduling on the
@@ -4473,6 +4480,24 @@ fn schedule_body(ops: &[IrOp], lo: usize, hi: usize) -> Option<Vec<IrOp>> {
         let at = pick.1.max(cycle);
         placed_at[pick.0] = Some(at);
         order.push(pick.0);
+        // An add and a subtract of the same two floats go together: the
+        // packer makes them one dual add/subtract (cctest_perf_adec_mix7,
+        // lj + hj and lj - hj).
+        if !crate::switches::off("dual_add_sub") && DUAL_PAIRING.with(|d| d.get()) {
+            let pair = |a: &IrOp, b: &IrOp| match (a, b) {
+                (IrOp::FAdd(d, x, y), IrOp::FSub(e, u, v)) | (IrOp::FSub(e, u, v), IrOp::FAdd(d, x, y)) => {
+                    d != e && ((x, y) == (u, v) || (y, x) == (u, v)) && ![x, y].contains(&d) && ![x, y].contains(&e)
+                }
+                _ => false,
+            };
+            if let Some(j) = (0..n).find(|&j| {
+                placed_at[j].is_none() && pair(body[pick.0], body[j]) && ready(j, &placed_at).is_some_and(|t| t <= at)
+            }) {
+                placed_at[j] = Some(at);
+                order.push(j);
+                DUAL_PAIRED.with(|d| d.set(true));
+            }
+        }
         cycle = at + 1;
     }
     if order.iter().enumerate().all(|(k, &j)| k == j) {
