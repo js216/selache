@@ -5713,11 +5713,14 @@ fn emit_function_instrs(
     unit: &UnitCtx<'_>,
 ) -> Result<FnEmitResult> {
     let once = |steer: bool| {
-        // A spill in a SIMD region: again with its loops not pipelined,
-        // then with no regions.
+        // A spill in a SIMD region: again with its loops' passes not
+        // overlapped, then with them in their order, then with no regions.
         crate::gra::with_steering(steer, || match emit_function_with(func, lowered, global_types, unit, true) {
-            Err(Error::SimdRetry) => match crate::swp::in_regions(false, || emit_function_with(func, lowered, global_types, unit, true)) {
-                Err(Error::SimdRetry) => emit_function_with(func, lowered, global_types, unit, false),
+            Err(Error::SimdRetry) => match crate::swp::one_stage_in_regions(|| emit_function_with(func, lowered, global_types, unit, true)) {
+                Err(Error::SimdRetry) => match crate::swp::in_regions(false, || emit_function_with(func, lowered, global_types, unit, true)) {
+                    Err(Error::SimdRetry) => emit_function_with(func, lowered, global_types, unit, false),
+                    other => other,
+                },
                 other => other,
             },
             other => other,
@@ -5844,13 +5847,18 @@ thread_local! {
 /// and estimate_cost's ten a loop level cannot weigh that
 /// (cctest_embench_matmult_int's 20-pass product 44 % slower unrolled,
 /// cctest_st_0850496a's 40-pass sum 33 % faster).
-fn loop_cost(instrs: &[MachInstr], label_map: &HashMap<Label, usize>) -> f64 {
+fn loop_cost(instrs: &[MachInstr], label_map: &HashMap<Label, usize>, short: &HashMap<Label, i64>) -> f64 {
     let mut weight = vec![1f64; instrs.len() + 1];
     for (d, mi) in instrs.iter().enumerate() {
         if let Instruction::DoLoop { counter, end_pc } = mi.instr {
-            let n = match counter {
-                selinstr::encode::LoopCounter::Immediate(n) => f64::from(n.max(1)),
-                selinstr::encode::LoopCounter::Ureg(_) => 10.0,
+            // A pipelined loop's plain copy runs only for a count below
+            // its threshold, about half of it when it does; charged ten
+            // passes as well as the kernel, it made the pipelined function
+            // look the dearer (cctest_perf_adec_pairs7).  SELCC_NO=short_loops.
+            let n = match (counter, short.get(&end_pc)) {
+                (selinstr::encode::LoopCounter::Ureg(_), Some(&t)) if !crate::switches::off("short_loops") => (t as f64 / 2.0).max(1.0),
+                (selinstr::encode::LoopCounter::Immediate(n), _) => f64::from(n.max(1)),
+                (selinstr::encode::LoopCounter::Ureg(_), _) => 10.0,
             };
             if let Some(&e) = label_map.get(&end_pc) {
                 for x in weight.iter_mut().take(e.min(instrs.len())).skip(d + 1) {
@@ -6189,7 +6197,9 @@ fn emit_function_with(
     // SELCC_NO=schedule_loops: bodies keep their order.
     ir = if run("schedule_loops") && graph && !off("schedule_loops") { crate::loops::schedule_loops(&ir) } else { ir };
     // SELCC_NO=pipeline: no modulo scheduling.
+    crate::swp::take_short_loops();
     ir = if run("pipeline") && graph && !off("pipeline") { crate::swp::pipeline(&ir, &lower_result.restrict) } else { ir };
+    let short_loops = crate::swp::take_short_loops();
     ir = crate::loops::straighten_one_pass_loops(&ir);
     // No pass after the pipeliner tells a block's restrict pointers apart:
     // each is the value it was set to, for load reuse and the allocator.
@@ -6499,7 +6509,7 @@ fn emit_function_with(
         return Err(Error::SimdRetry);
     }
     let cost = estimate_cost(&optimized, &label_map) + 2.0 * used_callee_saved.len() as f64;
-    let loop_cost = loop_cost(&optimized, &label_map) + 2.0 * used_callee_saved.len() as f64;
+    let loop_cost = loop_cost(&optimized, &label_map, &short_loops) + 2.0 * used_callee_saved.len() as f64;
     let steered = crate::gra::took_steering();
     // SELCC_NO=simd_edges: a NOP after each PEYEN switch.
     optimized = if crate::switches::off("simd_edges") {

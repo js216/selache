@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0xbf03a5d7 */
-/* @exp_ticks 0x6d765 */
+/* @exp_ticks 0x6d988 */
 /* @sim_err 71738 */
 
 /* A loop nest whose outer passes j and j + 1 may run at once on PEx and

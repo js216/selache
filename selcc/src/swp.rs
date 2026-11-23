@@ -47,6 +47,31 @@ thread_local! {
     /// values, so the function is compiled again with them in their order
     /// before it is given up unpaired (`emit_asm::emit_function_instrs`).
     static IN_REGIONS: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+    /// Whether a loop in a SIMD region is held to one stage: its passes
+    /// one after another, each in a better order.  Tried before none at
+    /// all where overlapping passes spilled.
+    static ONE_STAGE_IN_REGIONS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+thread_local! {
+    /// The end labels of the plain loops a pipelined loop keeps for
+    /// counts below its threshold, with the threshold: they run only for
+    /// those, which `emit_asm::loop_cost` weighs them by.
+    static SHORT_LOOPS: std::cell::RefCell<HashMap<Label, i64>> = std::cell::RefCell::new(HashMap::new());
+}
+
+/// The plain loops this compilation's pipelined loops keep for short
+/// counts, each with its threshold; taken, so the next starts empty.
+pub fn take_short_loops() -> HashMap<Label, i64> {
+    SHORT_LOOPS.with_borrow_mut(std::mem::take)
+}
+
+/// `f` with loops in SIMD regions reordered but not overlapped.
+pub fn one_stage_in_regions<T>(f: impl FnOnce() -> T) -> T {
+    let was = ONE_STAGE_IN_REGIONS.with(|r| r.replace(true));
+    let out = f();
+    ONE_STAGE_IN_REGIONS.with(|r| r.set(was));
+    out
 }
 
 /// `f` with loops in SIMD regions reordered or not.
@@ -67,6 +92,13 @@ pub fn kept_in_order(ops: &[IrOp], h: usize) -> bool {
         }) == Some(true)
 }
 
+/// The most data registers a kernel in a SIMD region may hold at once,
+/// about (`held`): R0-R15 less the ones its loop-invariant values take.
+/// Unbounded, cctest_perf_adec_mix7's q loop at ii 22 held 21, the
+/// allocator spilled in the region, and the function was compiled again
+/// with no loop of a region pipelined.  SELCC_NO=simd_held: unbounded.
+const SIMD_HELD: usize = 16;
+
 /// Modulo-schedule the hardware loops of `ops` where that shortens them.
 /// `restrict` holds the incoming values of the function's `restrict`
 /// pointer parameters (LowerResult::restrict).
@@ -86,13 +118,22 @@ pub fn pipeline(ops: &[IrOp], restrict: &[VReg]) -> Vec<IrOp> {
         if kept_in_order(ops, h) {
             return None;
         }
-        pipeline_loop(ops, h, e, end, restrict, usize::MAX).or_else(|| {
+        // In a SIMD region nothing may spill (a store there writes the
+        // next word too): a kernel holds no more than the registers.
+        let simd = ops[..h].iter().rev().find_map(|op| match op {
+            IrOp::Simd(on) => Some(*on),
+            _ => None,
+        }) == Some(true);
+        let most = if simd && !crate::switches::off("simd_held") { SIMD_HELD } else { usize::MAX };
+        let one = simd && ONE_STAGE_IN_REGIONS.with(|r| r.get());
+        let split = || {
             let (mut split, mut h, mut e) = split_walk(ops, h, e)?;
             while let Some(more) = split_walk(&split, h, e) {
                 (split, h, e) = more;
             }
-            pipeline_loop(&split, h, e, end, restrict, SPLIT_HELD)
-        })
+            pipeline_loop(&split, h, e, end, restrict, SPLIT_HELD.min(most), one)
+        };
+        pipeline_loop(ops, h, e, end, restrict, most, one).or_else(split)
     })
 }
 
@@ -326,6 +367,8 @@ fn split_walk(ops: &[IrOp], h: usize, e: usize) -> Option<(Vec<IrOp>, usize, usi
 pub(crate) struct Roots {
     pub(crate) incoming: HashSet<VReg>,
     pub(crate) unknown: bool,
+    /// The globals whose addresses went into it.
+    pub(crate) globals: HashSet<String>,
 }
 
 pub(crate) fn roots_of(v: VReg, defs: &HashMap<VReg, Vec<usize>>, ops: &[IrOp], seen: &mut HashSet<VReg>, out: &mut Roots) {
@@ -343,6 +386,9 @@ pub(crate) fn roots_of(v: VReg, defs: &HashMap<VReg, Vec<usize>>, ops: &[IrOp], 
             IrOp::LoadStackArg(..) | IrOp::Restrict(..) => {
                 out.incoming.insert(v);
             }
+            IrOp::LoadGlobal(_, name) => {
+                out.globals.insert(name.clone());
+            }
             op if is_pure(op) => {
                 for s in source_vregs(op) {
                     roots_of(s, defs, ops, seen, out);
@@ -358,9 +404,17 @@ pub(crate) fn roots_of(v: VReg, defs: &HashMap<VReg, Vec<usize>>, ops: &[IrOp], 
 /// the other is not based on (C99 6.7.3.1: an object modified through a
 /// restrict pointer is accessed through no other).  A walk made of an
 /// unknown value may be based on anything.
+///
+/// Nor where each is made of one global's address, another each, and
+/// nothing but integers besides: pointer arithmetic stays in its object
+/// (C99 6.5.6p8), and two globals are two objects.  cctest_perf_adec_mix7's
+/// stores to `out` held its next output's loads from `in` behind them, no
+/// two outputs overlapping.  SELCC_NO=global_apart.
 fn may_alias(a: &Roots, b: &Roots, restrict: &[VReg]) -> bool {
     let apart = |x: &Roots, y: &Roots| !y.unknown && restrict.iter().any(|p| x.incoming.contains(p) && !y.incoming.contains(p));
-    !(apart(a, b) || apart(b, a))
+    let one = |x: &Roots| !x.unknown && x.globals.len() == 1;
+    let globals_apart = !crate::switches::off("global_apart") && one(a) && one(b) && a.globals != b.globals;
+    !(apart(a, b) || apart(b, a) || globals_apart)
 }
 
 const DM: usize = 0;
@@ -718,9 +772,132 @@ fn held(body: &[IrOp], s: &Schedule) -> usize {
     at.into_iter().max().unwrap_or(0) + outside.len()
 }
 
+/// Whether the kernel of `s` keeps each multifunction register group
+/// within its registers: a value read as a multiply's first operand wants
+/// R0-R3 (R2 the allocator's scratch, so three), its second R4-R7, an
+/// ALU operation's first R8-R11, its second R12-R15 (Programming
+/// Reference, Multifunction Computations).  A value wanted in two groups
+/// is left to any register.  Where a group holds more at once, the
+/// multiply and the ALU operation of a cycle go in two instructions:
+/// cctest_perf_adec_mix7's kernel scheduled at ii 24 came out 35 long.
+/// SELCC_NO=group_held.
+fn groups_fit(body: &[IrOp], s: &Schedule) -> bool {
+    if crate::switches::off("group_held") {
+        return true;
+    }
+    const ROOM: [usize; 4] = [3, 4, 4, 4];
+    let mut want: HashMap<VReg, Option<usize>> = HashMap::new();
+    let mut vote = |v: VReg, g: usize| {
+        let e = want.entry(v).or_insert(Some(g));
+        if *e != Some(g) {
+            *e = None;
+        }
+    };
+    for op in body {
+        match *op {
+            IrOp::FMul(_, a, b) if a != b => {
+                vote(a, 0);
+                vote(b, 1);
+            }
+            IrOp::FAdd(_, a, b) | IrOp::FSub(_, a, b) if a != b => {
+                vote(a, 2);
+                vote(b, 3);
+            }
+            _ => {}
+        }
+    }
+    let ii = s.ii;
+    let mut made: HashMap<VReg, usize> = HashMap::new();
+    for (k, op) in body.iter().enumerate() {
+        for d in dest_vregs(op) {
+            made.insert(d, k);
+        }
+    }
+    let mut end: HashMap<VReg, i64> = HashMap::new();
+    let mut outside = [0usize; 4];
+    let mut seen: HashSet<VReg> = HashSet::new();
+    for (u, op) in body.iter().enumerate() {
+        for v in source_vregs(op) {
+            match made.get(&v) {
+                Some(&d) => {
+                    let t = s.t[u] + if d < u { 0 } else { ii };
+                    let e = end.entry(v).or_insert(s.t[d]);
+                    *e = (*e).max(t);
+                }
+                None => {
+                    if seen.insert(v) {
+                        if let Some(Some(g)) = want.get(&v) {
+                            outside[*g] += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let mut at = vec![[0usize; 4]; ii as usize];
+    for (&v, &d) in &made {
+        let Some(Some(g)) = want.get(&v) else { continue };
+        let from = s.t[d];
+        let to = end.get(&v).copied().unwrap_or(from);
+        for t in from + 1..=to.min(from + ii) {
+            at[t.rem_euclid(ii) as usize][*g] += 1;
+        }
+    }
+    at.iter().all(|row| (0..4).all(|g| row[g] + outside[g] <= ROOM[g]))
+}
+
+/// Each float add's subtract of the same two operands and back, paired
+/// in body order: the two are one dual add/subtract, `Fa = Fx + Fy, Fs =
+/// Fx - Fy`, one ALU operation, where they share a cycle.
+/// SELCC_NO=dual_slots: two.
+fn dual_partners(body: &[IrOp]) -> Vec<Option<usize>> {
+    let mut partner = vec![None; body.len()];
+    if crate::switches::off("dual_add_sub") || crate::switches::off("dual_slots") {
+        return partner;
+    }
+    for a in 0..body.len() {
+        let IrOp::FAdd(d, x, y) = body[a] else { continue };
+        if partner[a].is_some() {
+            continue;
+        }
+        if let Some(b) = (0..body.len()).find(|&b| {
+            partner[b].is_none()
+                && matches!(body[b], IrOp::FSub(e, u, v) if e != d && ((u, v) == (x, y) || (v, u) == (x, y)) && ![x, y].contains(&e) && ![x, y].contains(&d))
+        }) {
+            partner[a] = Some(b);
+            partner[b] = Some(a);
+        }
+    }
+    partner
+}
+
 fn schedule(body: &[IrOp], es: &[Edge], ii: i64, late_loads: bool) -> Option<Schedule> {
+    schedule_as(body, es, ii, if late_loads { Late::Loads } else { Late::None })
+}
+
+/// Which operations a schedule places as late as their readers let them
+/// go, from the end of the body back: none, the loads, or all of them.
+/// All of them: each value made close to its first reader, as few held
+/// at once as the slots allow, as swing modulo scheduling has it; a
+/// kernel in a SIMD region, where nothing may spill, wants that.
+#[derive(Clone, Copy, PartialEq)]
+enum Late {
+    None,
+    Loads,
+    All,
+}
+
+fn schedule_as(body: &[IrOp], es: &[Edge], ii: i64, mode: Late) -> Option<Schedule> {
+    let late_loads = mode != Late::None;
     let n = body.len();
-    let res: Vec<Vec<usize>> = body.iter().map(slots).collect::<Option<_>>()?;
+    let mut res: Vec<Vec<usize>> = body.iter().map(slots).collect::<Option<_>>()?;
+    // A subtract goes in its add's cycle, in the add's ALU slot.
+    let partner = dual_partners(body);
+    for k in 0..n {
+        if partner[k].is_some() && matches!(body[k], IrOp::FSub(..)) {
+            res[k].clear();
+        }
+    }
     // Priority: the longest same-iteration path to the end.
     let mut height = vec![0i64; n];
     for _ in 0..n {
@@ -745,7 +922,8 @@ fn schedule(body: &[IrOp], es: &[Edge], ii: i64, late_loads: bool) -> Option<Sch
         })
         .collect();
     let load = |k: usize| {
-        late_loads
+        mode == Late::All
+            || late_loads
             && match body[k] {
                 IrOp::Dag(DagOp::Load { .. }) => true,
                 IrOp::Dag(DagOp::Modify { i, .. }) => !stored.contains(&i),
@@ -780,19 +958,28 @@ fn schedule(body: &[IrOp], es: &[Edge], ii: i64, late_loads: bool) -> Option<Sch
         // A load placed late may go before the first cycle the rest took.
         let mut early = if load(k) { i64::MIN / 2 } else { 0 };
         let mut late = i64::MAX;
+        // A dual add/subtract's two halves take one cycle, within both's
+        // bounds.
+        let twin = partner[k].filter(|&p| t[p].is_none());
         for e in es {
-            if e.to == k && e.from != k {
-                if let Some(tf) = t[e.from] {
-                    early = early.max(tf + e.lat - ii * e.dist);
-                }
+            let pair = |v: usize| v == k || Some(v) == twin;
+            if pair(e.from) && pair(e.to) && e.from != e.to {
+                continue;
             }
-            if e.from == k && e.to != k {
-                if let Some(tt) = t[e.to] {
-                    late = late.min(tt - e.lat + ii * e.dist);
+            for j in std::iter::once(k).chain(twin) {
+                if e.to == j && e.from != j {
+                    if let Some(tf) = t[e.from] {
+                        early = early.max(tf + e.lat - ii * e.dist);
+                    }
                 }
-            }
-            if e.from == k && e.to == k && e.lat > ii * e.dist {
-                return None;
+                if e.from == j && e.to != j {
+                    if let Some(tt) = t[e.to] {
+                        late = late.min(tt - e.lat + ii * e.dist);
+                    }
+                }
+                if e.from == j && e.to == j && e.lat > ii * e.dist {
+                    return None;
+                }
             }
         }
         let fits = |k: usize, c: i64| {
@@ -802,15 +989,20 @@ fn schedule(body: &[IrOp], es: &[Edge], ii: i64, late_loads: bool) -> Option<Sch
                 && !(compare(k) && copies[at].iter().any(|&p| !before(p, (c, k))))
                 && !(condmove(k) && !copies[at].is_empty())
         };
-        let free = |c: &i64| fits(k, *c) && glued(k).is_none_or(|g| fits(g, c + 1) && (c + 1).rem_euclid(ii) != c.rem_euclid(ii));
+        let free = |c: &i64| {
+            fits(k, *c)
+                && twin.is_none_or(|p| fits(p, *c))
+                && glued(k).is_none_or(|g| fits(g, c + 1) && (c + 1).rem_euclid(ii) != c.rem_euclid(ii))
+        };
         // One with no reader placed yet as late as the rest go.
         let late = if load(k) && late == i64::MAX { t.iter().flatten().copied().max().unwrap_or(0) } else { late };
         let slot = if load(k) {
             (early.max(late - ii + 1)..=late).rev().find(free)
         } else {
             (early..=late.min(early + ii - 1)).find(free)
-        }?;
-        for (k, slot) in std::iter::once((k, slot)).chain(glued(k).map(|g| (g, slot + 1))) {
+        };
+        let slot = slot?;
+        for (k, slot) in std::iter::once((k, slot)).chain(glued(k).map(|g| (g, slot + 1))).chain(twin.map(|p| (p, slot))) {
             for &r in &res[k] {
                 table[slot.rem_euclid(ii) as usize][r] = true;
             }
@@ -838,7 +1030,7 @@ fn schedule(body: &[IrOp], es: &[Edge], ii: i64, late_loads: bool) -> Option<Sch
 }
 
 /// `most`: the data registers the kernel may hold at once, about.
-fn pipeline_loop(ops: &[IrOp], h: usize, e: usize, end: Label, restrict: &[VReg], most: usize) -> Option<Vec<IrOp>> {
+fn pipeline_loop(ops: &[IrOp], h: usize, e: usize, end: Label, restrict: &[VReg], most: usize, one: bool) -> Option<Vec<IrOp>> {
     // A count in a register, or a constant one, in a register or not.
     // SELCC_NO=fixed_counts: a register, tested where the loop runs.
     let fixed = !crate::switches::off("fixed_counts");
@@ -944,7 +1136,11 @@ fn pipeline_loop(ops: &[IrOp], h: usize, e: usize, end: Label, restrict: &[VReg]
     let n = body.len();
     // Lower bounds on ii: the busiest slot, and each recurrence.
     let mut busy = [0i64; 4];
-    for op in &body {
+    let partner = dual_partners(&body);
+    for (k, op) in body.iter().enumerate() {
+        if partner[k].is_some() && matches!(op, IrOp::FSub(..)) {
+            continue;
+        }
         for r in slots(op)? {
             busy[r] += 1;
         }
@@ -965,11 +1161,24 @@ fn pipeline_loop(ops: &[IrOp], h: usize, e: usize, end: Label, restrict: &[VReg]
     // rest placed first can leave a walk's chain of accesses, a cycle
     // each, no room before their readers.
     let orders: &[bool] = if crate::switches::off("late_loads") { &[false] } else { &[true, false] };
+    // In a SIMD region all late first: a spill there is refused.
+    // SELCC_NO=all_late.
     let lats: &[&[Edge]] = if crate::switches::off("near_loads") { &[&es] } else { &[&es, &near] };
     let find = |lats: &[&[Edge]]| {
         (mii..plain)
             .flat_map(|ii| lats.iter().flat_map(move |&l| orders.iter().map(move |&late| (ii, l, late))))
-            .find_map(|(ii, l, late)| schedule(&body, l, ii, late).filter(|s| held(&body, s) <= most))
+            .find_map(|(ii, l, late)| {
+                let ok = |s: &Schedule| {
+                    held(&body, s) <= most
+                        && !(one && s.t.iter().max().copied().unwrap_or(0) >= s.ii)
+                        && (most == usize::MAX || s.t.iter().max().copied().unwrap_or(0) < s.ii || groups_fit(&body, s))
+                };
+                let all = (most != usize::MAX && late && !crate::switches::off("all_late"))
+                    .then(|| schedule_as(&body, l, ii, Late::All))
+                    .flatten()
+                    .filter(ok);
+                all.or_else(|| schedule(&body, l, ii, late).filter(ok))
+            })
     };
     let base = find(lats);
     // Modulo variable expansion: values made and read in one iteration
@@ -1082,7 +1291,19 @@ fn pipeline_loop(ops: &[IrOp], h: usize, e: usize, end: Label, restrict: &[VReg]
             out.extend(block(&|s| s <= p, p));
         }
     };
-    let body_ops = &ops[lo..hi];
+    // The passes that run as they are -- those before the kernel and the
+    // whole loop for a short count -- each in the schedule's order: as
+    // written its loads all come first, and in a SIMD region, where none
+    // may spill, cctest_perf_adec_mix7's held 22 values at once there.
+    // SELCC_NO=sorted_rest: as written.
+    let sorted: Vec<IrOp> = if crate::switches::off("sorted_rest") {
+        ops[lo..hi].to_vec()
+    } else {
+        let mut order: Vec<usize> = (0..n).collect();
+        order.sort_by_key(|&k| (sched.t[k], k));
+        order.into_iter().map(|k| body[k].clone()).collect()
+    };
+    let body_ops = &sorted[..];
     // A constant count decides here: the kernel's count is known, and
     // the plain body is not kept.
     let count = match count {
@@ -1122,7 +1343,10 @@ fn pipeline_loop(ops: &[IrOp], h: usize, e: usize, end: Label, restrict: &[VReg]
     epilogue(&mut out);
     out.push(IrOp::Branch(join));
     out.push(IrOp::Label(small));
-    out.extend_from_slice(&ops[p0..=e]);
+    SHORT_LOOPS.with_borrow_mut(|m| m.insert(end, threshold));
+    out.extend_from_slice(&ops[p0..lo]);
+    out.extend_from_slice(body_ops);
+    out.extend_from_slice(&ops[hi..=e]);
     out.push(IrOp::Label(join));
     out.extend_from_slice(&ops[e + 1..]);
     Some(out)
@@ -1233,7 +1457,7 @@ mod tests {
     }
 
     fn roots(incoming: &[VReg], unknown: bool) -> Roots {
-        Roots { incoming: incoming.iter().copied().collect(), unknown }
+        Roots { incoming: incoming.iter().copied().collect(), unknown, globals: HashSet::new() }
     }
 
     /// Walks are apart where one is based on a restrict parameter the

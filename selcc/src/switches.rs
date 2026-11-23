@@ -12,9 +12,10 @@ use std::collections::HashSet;
 use std::sync::OnceLock;
 
 /// Every switch, with what turning it off leaves.
-pub const SWITCHES: [(&str, &str); 120] = [
+pub const SWITCHES: [(&str, &str); 127] = [
     ("add_chains", "a run of constant adds whose intermediate sums nothing else reads stays one add per step"),
     ("address_regs", "a load or store through an address a loop computes or keeps goes by way of I4, set right before it"),
+    ("all_late", "a loop pipelined in a SIMD region places only its loads as late as their readers let them"),
     ("alone_schedule", "a loop body's own cycles, against which pipelining it is weighed, are the longer of its chain and its busiest compute slot, not placed"),
     ("auto_place", "each unit places its own code and data against its own budgets, instead of the link placing them all"),
     ("avail_loads", "a load every path already made, with no store since, is made again"),
@@ -42,6 +43,7 @@ pub const SWITCHES: [(&str, &str); 120] = [
     ("direct_tests", "a test of a conversion to _Bool or of a 64-bit comparison makes its 0 or 1 first, then tests that"),
     ("down_walks", "a pointer stepped down by a stride passed in stays in an R register"),
     ("dual_add_sub", "an add and a subtract of the same two floats stay two computes"),
+    ("dual_slots", "the pipeliner gives an add and its subtract two ALU slots, not the one of a dual add/subtract"),
     ("early_conditions", "a conditional compute stays right after the compute that sets its condition, its result late for the next"),
     ("early_index", "the scratch index register I4 is set right before the access through it, waiting out its stall"),
     ("early_unroll", "inner loops are not unrolled before index_walks for pair_lanes to take the loop around them"),
@@ -64,8 +66,10 @@ pub const SWITCHES: [(&str, &str); 120] = [
     ("frame_objects", "an escaped frame address reaches every slot below it, not only its object's"),
     ("frame_reuse", "the objects of blocks that are never alive at once each keep slots of their own"),
     ("fuse", "no two instructions are merged into one"),
+    ("global_apart", "accesses through walks of two different globals may touch one word"),
     ("graph", "the linear-scan allocator, and none of the loop passes that need the graph one"),
     ("group_cost", "operands steered into the multifunction groups stay there where plain allocation costs less"),
+    ("group_held", "a loop pipelined in a SIMD region may hold more values in a multifunction register group than it has registers"),
     ("groups", "the allocator does not steer operands into the multifunction register groups"),
     ("hoist", "loop-invariant computations stay in their loops"),
     ("hot_data", "L1 data goes to objects in the order they are laid out, not the most-read first, by the unit and by the link"),
@@ -112,7 +116,10 @@ pub const SWITCHES: [(&str, &str); 120] = [
     ("schedule_loops", "loop bodies are not reordered around float and load stalls"),
     ("select_computes", "a select between a value and an ALU operation on it computes the operation and moves it under the condition"),
     ("select_flags", "a select on a comparison tests the comparison's value against zero"),
+    ("short_loops", "loop_cost charges a pipelined loop's plain copy for short counts ten passes"),
     ("simd_edges", "NOPs after SIMD mode switches, no pair set by one load, lane sums after the region"),
+    ("simd_held", "a loop pipelined in a SIMD region may hold more values than there are registers"),
+    ("sorted_rest", "the passes a pipelined loop runs outside its kernel keep the body's written order"),
     ("spill_order", "spill slots stay where their values spilled, none brought within reach of an access that shares an instruction with a compute"),
     ("spill_reuse", "a value spilled where it is made is reloaded for a read in the very next instruction"),
     ("split_walks", "a walk a loop both loads and stores through stays on one I register, and two walks of a pointer may touch the same word in any iterations"),
