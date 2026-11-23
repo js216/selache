@@ -345,6 +345,7 @@ fn instance_scopes(caller: &mut LowerResult, callee: &LowerResult) -> Vec<usize>
 /// knows which are volatile.
 fn tidy(ops: Vec<IrOp>, objects: &[(u32, u32)]) -> Vec<IrOp> {
     use crate::ir_opt as o;
+    let _objects = o::FrameObjects::set(objects);
     let mut ir = o::canonicalize_frame_indirect_accesses(&ops);
     drop(ops);
     ir = o::strength_reduce_nonnegative_divisions(&ir);

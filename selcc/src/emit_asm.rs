@@ -5950,6 +5950,7 @@ fn emit_function_with(
         global_types.get(name).is_some_and(|t| !volatile(t) && t.size_words() == 1)
     };
     crate::ir::check_frame_base(&lowered.ops, "after lowering and inlining")?;
+    let _objects = ir_opt::FrameObjects::set(&lower_result.frame_objects);
     let mut ir = if run("canonicalize_frame_indirect_accesses") {
         ir_opt::canonicalize_frame_indirect_accesses(&lowered.ops)
     } else {
@@ -6030,6 +6031,7 @@ fn emit_function_with(
     } else {
         ir
     };
+    ir = ir_opt::merge_entry_copies(&ir);
     ir = ir_pass!(ir, "narrow_wide_divisions", ir_opt::narrow_wide_divisions);
 
     // Decide up-front whether this function participates in an ABI

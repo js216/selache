@@ -25941,6 +25941,27 @@ mod tests {
 
     /// An inner loop of eight passes in a loop is eight copies of its
     /// body, each a conditional XOR, with no DO of its own.
+    /// Two walks of one array go on one DAG: a DM and a PM access of one
+    /// block in one instruction wait a cycle for each other, so pairing
+    /// them gained nothing (cctest_perf_adec_mix7's lo and hi, both
+    /// `in`'s).  SELCC_NO=same_bus: in turn, lo beside hi.
+    #[test]
+    fn walks_of_one_array_share_a_bus() {
+        let src = "float in[64], tab[2], out[32];
+                   void f(unsigned t, unsigned m) {
+                      const float *lo = &in[8 + t], *hi = &in[12 + t];
+                      for (unsigned q = 0; q < m; q++) {
+                         out[2 * q] = (lo[q] + hi[q]) * tab[0];
+                         out[2 * q + 1] = (lo[q] - hi[q]) * tab[1];
+                      }
+                   }";
+        let lohi = |asm: &str| asm.lines().filter(|l| l.contains("= DM(I0") && l.contains("= PM(I8")).count();
+        let asm = asm_of(src);
+        assert_eq!(lohi(&asm), 0, "{asm}");
+        let apart = crate::switches::with_off("same_bus", || asm_of(src));
+        assert!(lohi(&apart) > 0, "{apart}");
+    }
+
     /// An inner loop of a few dozen passes whose accesses index an address
     /// each pass is unrolled before index_walks, every access then an
     /// offset (cctest_st_0850496a 33 % faster); a dot product that becomes

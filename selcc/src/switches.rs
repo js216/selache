@@ -12,7 +12,7 @@ use std::collections::HashSet;
 use std::sync::OnceLock;
 
 /// Every switch, with what turning it off leaves.
-pub const SWITCHES: [(&str, &str); 116] = [
+pub const SWITCHES: [(&str, &str); 120] = [
     ("add_chains", "a run of constant adds whose intermediate sums nothing else reads stays one add per step"),
     ("address_regs", "a load or store through an address a loop computes or keeps goes by way of I4, set right before it"),
     ("alone_schedule", "a loop body's own cycles, against which pipelining it is weighed, are the longer of its chain and its busiest compute slot, not placed"),
@@ -45,6 +45,7 @@ pub const SWITCHES: [(&str, &str); 116] = [
     ("early_conditions", "a conditional compute stays right after the compute that sets its condition, its result late for the next"),
     ("early_index", "the scratch index register I4 is set right before the access through it, waiting out its stall"),
     ("early_unroll", "inner loops are not unrolled before index_walks for pair_lanes to take the loop around them"),
+    ("entry_copies", "two copies of one source at a function's start stay two values"),
     ("extract_byte", "a byte of a 64-bit value is taken by masks and shifts, not a field extract"),
     ("falu_builtins", "clipf is compares and moves; copysignf is always bit operations"),
     ("far_exits", "a loop that exits past what follows its back edge, as one in the first arm of an if, stays a compare-and-branch loop"),
@@ -60,6 +61,7 @@ pub const SWITCHES: [(&str, &str); 116] = [
     ("frame_blocks", "a frame address is known only in the block that took it"),
     ("frame_layout", "frame objects keep the order they were declared in, however often a loop reaches them"),
     ("frame_live", "frame objects share slots only when their blocks are never alive at once, not wherever their values are never wanted at once"),
+    ("frame_objects", "an escaped frame address reaches every slot below it, not only its object's"),
     ("frame_reuse", "the objects of blocks that are never alive at once each keep slots of their own"),
     ("fuse", "no two instructions are merged into one"),
     ("graph", "the linear-scan allocator, and none of the loop passes that need the graph one"),
@@ -106,6 +108,7 @@ pub const SWITCHES: [(&str, &str); 116] = [
     ("remove_dead", "dead loop counters and other dead values are left in"),
     ("restrict_alias", "a restrict pointer's accesses keep their order with every other walk's"),
     ("restrict_loads", "a store through any pointer ends every load reuse can see, restrict or not"),
+    ("same_bus", "pointer walks take the two DAGs in turn, whatever object they walk"),
     ("schedule_loops", "loop bodies are not reordered around float and load stalls"),
     ("select_computes", "a select between a value and an ALU operation on it computes the operation and moves it under the condition"),
     ("select_flags", "a select on a comparison tests the comparison's value against zero"),
@@ -115,6 +118,7 @@ pub const SWITCHES: [(&str, &str); 116] = [
     ("split_walks", "a walk a loop both loads and stores through stays on one I register, and two walks of a pointer may touch the same word in any iterations"),
     ("stack_args", "an argument passed on the stack is read by way of I4, set from I6 and moved to it, not at its offset from I6"),
     ("statement_temps", "a statement's temporaries keep slots of their own, never shared with another's"),
+    ("still_walks", "a base a loop does not move stays one, accessed at offsets, beside walks it could pair with"),
     ("sub_offsets", "a byte or short access at a constant from a pointer adds the constant first, not taking it as the access's offset"),
     ("sub_word", "a char or short in memory is read as its word and the lane taken out, and written by a read-modify-write of the word"),
     ("switch_search", "a switch on many constant cases tests them one after another, never halving them"),

@@ -2905,6 +2905,118 @@ pub fn dag_walks(ops: &[IrOp]) -> Vec<IrOp> {
     })
 }
 
+/// What a pointer was set from before `at`: a global, a frame object, or,
+/// where that does not show, the vreg it comes to.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum Root {
+    Global(String),
+    Frame(i32),
+    Vreg(VReg),
+}
+
+fn root_of(ops: &[IrOp], at: usize, v: VReg, depth: u32) -> Root {
+    let Some(d) = (0..at).rev().find(|&k| dest_vregs(&ops[k]).contains(&v)) else { return Root::Vreg(v) };
+    if depth == 0 {
+        return Root::Vreg(v);
+    }
+    match &ops[d] {
+        IrOp::LoadGlobal(_, name) => Root::Global(name.clone()),
+        IrOp::FrameAddr(_, slot) => Root::Frame(*slot),
+        IrOp::Copy(_, s) | IrOp::Restrict(_, s) => root_of(ops, d, *s, depth - 1),
+        IrOp::Add(_, a, b) | IrOp::Sub(_, a, b) => match root_of(ops, d, *a, depth - 1) {
+            r @ (Root::Global(_) | Root::Frame(_)) => r,
+            ra => match (matches!(ops[d], IrOp::Add(..)), root_of(ops, d, *b, depth - 1)) {
+                (true, r @ (Root::Global(_) | Root::Frame(_))) => r,
+                _ => ra,
+            },
+        },
+        _ => Root::Vreg(v),
+    }
+}
+
+/// Walks of one object on one DAG, and those of others on the other: a DM
+/// and a PM access of one block in one instruction wait a cycle for each
+/// other, so a pair of them gains nothing, where a pair of two objects'
+/// accesses can.  Only where two walks share an object and another walk
+/// has another; then each object's walks go whole to the DAG with fewer
+/// accesses so far, the most accessed first.  The registers stay those
+/// taken.  cctest_perf_adec_mix7: lo and hi, one array's, were paired,
+/// the taps from another walked alone.  SELCC_NO=same_bus: in turn.
+/// Whether two of the walks walk one object, as `same_object_same_bus`
+/// tells them apart.
+fn shares_object(ops: &[IrOp], h: usize, walks: &[(Walk, u8)], bcast: &dyn Fn(usize) -> bool) -> bool {
+    let roots: Vec<Root> = walks
+        .iter()
+        .filter(|(w, _)| !w.accesses.iter().any(|&(at, _)| bcast(at)))
+        .map(|(w, _)| root_of(ops, h, w.p, 24))
+        .collect();
+    roots.iter().enumerate().any(|(a, r)| roots[a + 1..].contains(r))
+}
+
+fn same_object_same_bus(
+    ops: &[IrOp],
+    h: usize,
+    walks: &mut [(Walk, u8)],
+    bcast: &dyn Fn(usize) -> bool,
+    i_free: &mut Vec<u8>,
+    any_bcast: bool,
+) {
+    if crate::switches::off("same_bus") {
+        return;
+    }
+    let movable: Vec<usize> = (0..walks.len()).filter(|&k| !walks[k].0.accesses.iter().any(|&(at, _)| bcast(at))).collect();
+    let roots: Vec<Root> = movable.iter().map(|&k| root_of(ops, h, walks[k].0.p, 24)).collect();
+    let mut groups: Vec<(Root, Vec<usize>, usize)> = Vec::new();
+    for (n, &k) in movable.iter().enumerate() {
+        let acc = walks[k].0.accesses.len();
+        match groups.iter_mut().find(|g| g.0 == roots[n]) {
+            Some(g) => {
+                g.1.push(k);
+                g.2 += acc;
+            }
+            None => groups.push((roots[n].clone(), vec![k], acc)),
+        }
+    }
+    if groups.len() < 2 || groups.iter().all(|g| g.1.len() < 2) {
+        return;
+    }
+    // The registers taken, and those still free, by DAG.
+    let mut regs: [Vec<u8>; 2] = [Vec::new(), Vec::new()];
+    for &k in &movable {
+        regs[usize::from(walks[k].1 >= 8)].push(walks[k].1);
+    }
+    let taken = regs.clone();
+    for &i in i_free.iter().filter(|&&i| !any_bcast || (i != 1 && i != 9)) {
+        regs[usize::from(i >= 8)].push(i);
+    }
+    groups.sort_by_key(|g| std::cmp::Reverse(g.2));
+    let mut load = [0usize; 2];
+    let mut want: [Vec<usize>; 2] = [Vec::new(), Vec::new()];
+    for (_, ks, acc) in &groups {
+        let side = usize::from(load[1] < load[0]);
+        want[side].extend(ks);
+        load[side] += acc;
+    }
+    // Each DAG's walks keep its registers taken first, in order.
+    if want[0].len() > regs[0].len() || want[1].len() > regs[1].len() {
+        return;
+    }
+    for side in 0..2 {
+        let mut ks = want[side].clone();
+        ks.sort_unstable();
+        for (n, k) in ks.into_iter().enumerate() {
+            walks[k].1 = regs[side][n];
+        }
+    }
+    let used: Vec<u8> = movable.iter().map(|&k| walks[k].1).collect();
+    i_free.retain(|i| !used.contains(i));
+    for i in taken.iter().flatten() {
+        if !used.contains(i) {
+            i_free.push(*i);
+        }
+    }
+}
+
 fn walk_loop(
     ops: &[IrOp],
     h: usize,
@@ -2991,6 +3103,38 @@ fn walk_loop(
     if walks.is_empty() {
         return None;
     }
+    // A base the loop does not move, accessed at constant offsets: where
+    // two walks share an object and so go on one DAG, it is walked too,
+    // stepping to each access and back to the start at the end, so that
+    // its accesses can pair with theirs from the other DAG
+    // (cctest_perf_adec_mix7's taps, `DM(0x2,I2)` beside lo and hi).
+    // SELCC_NO=still_walks: accessed at offsets.
+    if !crate::switches::off("still_walks") && !crate::switches::off("same_bus") && shares_object(ops, h, &walks, &bcast) {
+        let mut bases: Vec<VReg> = Vec::new();
+        for k in lo..hi {
+            if let IrOp::Load(_, b, _) | IrOp::Store(_, b, _) = ops[k] {
+                if b != 0 && !bases.contains(&b) && !(lo..hi).any(|j| dest_vregs(&ops[j]).contains(&b)) {
+                    bases.push(b);
+                }
+            }
+        }
+        for b in bases {
+            let uses = (lo..hi).filter(|&k| matches!(ops[k], IrOp::Load(_, x, _) | IrOp::Store(_, x, _) if x == b)).count();
+            if uses < 2 || walks.iter().any(|(w, _)| w.p == b) {
+                continue;
+            }
+            let Some(w) = trace_walk(ops, &defs, lo, hi, &top, b) else { continue };
+            if w.total != Offset::ZERO || w.accesses.iter().any(|&(at, o)| bcast(at) || o.steps != 0) {
+                continue;
+            }
+            if walks.iter().any(|(o, _)| o.dropped.iter().any(|d| w.dropped.contains(d))) {
+                continue;
+            }
+            let Some(k) = i_free.iter().position(|&i| !any_bcast || (i != 1 && i != 9)) else { break };
+            walks.push((w, i_free.remove(k)));
+        }
+    }
+    same_object_same_bus(ops, h, &mut walks, &bcast, i_free, any_bcast);
 
     // What each access and the end of each iteration do to I.
     let mut pre: Vec<IrOp> = Vec::new();

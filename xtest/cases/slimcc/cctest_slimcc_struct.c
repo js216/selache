@@ -4,7 +4,7 @@
 // Adapted for the cctest harness 2026 by Jakob Kastelic (slimcc 2388c39)
 
 /* @expect 0x0 */
-/* @exp_ticks 0x6c92 */
+/* @exp_ticks 0x6c99 */
 /* @sim_err 4448 */
 /* @expect_out */
 /* @sources slimcc_common.c */

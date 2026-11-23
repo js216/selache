@@ -1889,7 +1889,45 @@ fn escaped_frame_addr_slots(ops: &[IrOp]) -> HashSet<i32> {
     escaped
 }
 
+thread_local! {
+    /// The frame objects of the function the passes run on, each its first
+    /// and last slot (`LowerResult::frame_objects`), while a
+    /// `FrameObjects` guard holds them.
+    static FRAME_OBJECTS: std::cell::RefCell<Option<Vec<(u32, u32)>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Holds a function's frame objects for the frame passes until dropped.
+pub struct FrameObjects(());
+
+impl FrameObjects {
+    pub fn set(objects: &[(u32, u32)]) -> FrameObjects {
+        FRAME_OBJECTS.with_borrow_mut(|o| *o = Some(objects.to_vec()));
+        FrameObjects(())
+    }
+}
+
+impl Drop for FrameObjects {
+    fn drop(&mut self) {
+        FRAME_OBJECTS.with_borrow_mut(|o| *o = None);
+    }
+}
+
+/// An escaped address reaches its object: the frame object holding
+/// `slot`, or, where the objects are not known or none holds it, every
+/// slot from it down to 0.  Marking down to 0 always made an array indexed
+/// by a variable escape every object below it (cctest_perf_adec_mix7's
+/// `re` and `im` the struct its kernel reads its pointers from).
+/// SELCC_NO=frame_objects: down to 0.
 fn mark_escaped_frame_slot_range(escaped: &mut HashSet<i32>, slot: i32) {
+    if slot >= 0 && !crate::switches::off("frame_objects") {
+        let object = FRAME_OBJECTS.with_borrow(|o| {
+            o.as_ref().and_then(|objs| objs.iter().find(|&&(a, b)| (a.min(b) as i32..=a.max(b) as i32).contains(&slot)).copied())
+        });
+        if let Some((a, b)) = object {
+            escaped.extend(a.min(b) as i32..=a.max(b) as i32);
+            return;
+        }
+    }
     if slot >= 0 {
         escaped.extend(0..=slot);
     } else {
@@ -3089,6 +3127,62 @@ pub fn promote_frame_slots(ops: &[IrOp], objects: &[(u32, u32)], doubles: &[u32]
             IrOp::Store64(v, 0, slot) if pairs.contains(&slot) => IrOp::Copy64(vreg_of(slot, 2, &mut home), v),
             _ => op.clone(),
         })
+        .collect()
+}
+
+/// Two copies of one source in the straight code a function starts with,
+/// each vreg set once, are one value: the second's reads take the first.
+/// A parameter's slot read in its first block is forwarded there to a
+/// copy of the parameter, and promote_frame_slots gives the slot a home of
+/// its own, another copy; both live across blocks, two registers and a
+/// copy between (cctest_gcc_dg_tree_ssa_bitops_3).  propagate_copies keeps
+/// to a block.  SELCC_NO=entry_copies.
+pub fn merge_entry_copies(ops: &[IrOp]) -> Vec<IrOp> {
+    if crate::switches::off("entry_copies") {
+        return ops.to_vec();
+    }
+    let mut defs: HashMap<VReg, usize> = HashMap::new();
+    for op in ops {
+        for d in dest_vregs(op) {
+            *defs.entry(d).or_default() += 1;
+        }
+    }
+    let once = |v: VReg| defs.get(&v).copied().unwrap_or(0) <= 1;
+    let mut first: HashMap<VReg, VReg> = HashMap::new();
+    let mut rename: HashMap<VReg, VReg> = HashMap::new();
+    for op in ops {
+        if matches!(
+            op,
+            IrOp::Label(_)
+                | IrOp::Branch(_)
+                | IrOp::BranchCond(..)
+                | IrOp::JumpTable(..)
+                | IrOp::HardwareLoop { .. }
+                | IrOp::HardwareLoopReg { .. }
+                | IrOp::Ret(_)
+                | IrOp::RetStruct { .. }
+        ) {
+            break;
+        }
+        if let IrOp::Copy(d, s) = *op {
+            if d != 0 && s != d && once(d) && once(s) {
+                match first.get(&s) {
+                    Some(&f) => {
+                        rename.insert(d, f);
+                    }
+                    None => {
+                        first.insert(s, d);
+                    }
+                }
+            }
+        }
+    }
+    if rename.is_empty() {
+        return ops.to_vec();
+    }
+    ops.iter()
+        .filter(|op| !matches!(op, IrOp::Copy(d, _) if rename.contains_key(d)))
+        .map(|op| crate::ir::map_vregs(op, &|v| rename.get(&v).copied().unwrap_or(v)))
         .collect()
 }
 
