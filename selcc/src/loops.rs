@@ -87,6 +87,144 @@ pub(crate) fn is_pure(op: &IrOp) -> bool {
     )
 }
 
+/// A loop's bound worked out with branches of its own at the top of every
+/// pass from values the loop never sets, moved before the loop to be
+/// worked out once: a region of pure operations, compares, conditional
+/// copies and branches within it, whose inputs nothing in the loop sets
+/// and whose results nothing else in the loop sets or reads before it.
+/// The loop's head label is reached only by the code falling into it and
+/// from inside the loop, so the region runs as often as before on the
+/// first pass and its values then hold for every other.  hoist_invariants
+/// moves no compare and what reads its flags: yarpgen 951d9f22's `i_3 < (var_11 ? ... :
+/// ...) + 22`, three tests and a max, ran every pass of a loop that did
+/// nothing else.  SELCC_NO=bound_regions.
+pub fn hoist_bound_regions(ops: &[IrOp]) -> Vec<IrOp> {
+    if crate::switches::off("bound_regions") {
+        return ops.to_vec();
+    }
+    let mut ops = ops.to_vec();
+    for _ in 0..64 {
+        match hoist_one_bound_region(&ops) {
+            Some(out) => ops = out,
+            None => break,
+        }
+    }
+    ops
+}
+
+fn hoist_one_bound_region(ops: &[IrOp]) -> Option<Vec<IrOp>> {
+    let allowed = |op: &IrOp| {
+        is_pure(op)
+            || is_pure_wide(op)
+            || matches!(
+                op,
+                IrOp::LoadImm64(..)
+                    | IrOp::Test(..)
+                    | IrOp::Cmp(..)
+                    | IrOp::UCmp(..)
+                    | IrOp::Cmp64(..)
+                    | IrOp::UCmp64(..)
+                    | IrOp::CondMove(..)
+                    | IrOp::Branch(_)
+                    | IrOp::BranchCond(..)
+                    | IrOp::Label(_)
+            )
+    };
+    let reads_flags = |op: &IrOp| matches!(op, IrOp::BranchCond(..) | IrOp::CondMove(..));
+    let mut referenced: HashMap<Label, Vec<usize>> = HashMap::new();
+    for (i, op) in ops.iter().enumerate() {
+        for l in op.targets() {
+            referenced.entry(l).or_default().push(i);
+        }
+    }
+    for p in 1..ops.len() {
+        let IrOp::Label(head) = ops[p] else { continue };
+        if matches!(ops[p - 1], IrOp::Branch(_) | IrOp::JumpTable(..) | IrOp::Ret(_) | IrOp::RetStruct { .. }) {
+            continue;
+        }
+        let refs = referenced.get(&head).cloned().unwrap_or_default();
+        let Some(&b) = refs.iter().filter(|&&i| matches!(ops[i], IrOp::Branch(l) if l == head)).max() else { continue };
+        if b <= p || refs.iter().any(|&i| i < p || i > b) {
+            continue;
+        }
+        let set_in_loop: HashSet<VReg> = (p + 1..=b).flat_map(|i| dest_vregs(&ops[i])).collect();
+        // The region starts at the first operation of the pass that reads
+        // nothing the loop sets, and runs while each reads only what it or
+        // the loop's outside sets.
+        for r0 in p + 1..b {
+            if !allowed(&ops[r0]) || matches!(ops[r0], IrOp::Label(_)) || reads_flags(&ops[r0]) {
+                continue;
+            }
+            let mut made: HashSet<VReg> = HashSet::new();
+            let mut r1 = None;
+            for i in r0..b {
+                let op = &ops[i];
+                if !allowed(op) || source_vregs(op).iter().any(|v| set_in_loop.contains(v) && !made.contains(v)) {
+                    break;
+                }
+                made.extend(dest_vregs(op));
+                r1 = Some(i);
+            }
+            let Some(mut r1) = r1 else { continue };
+            // Shrink to a region whose branches and labels stay inside it,
+            // that ends on a value, not on a branch or a flag still to read.
+            let ok = |r1: usize| -> bool {
+                let range = r0..=r1;
+                let inside = |i: usize| range.contains(&i);
+                for i in r0..=r1 {
+                    for l in ops[i].targets() {
+                        let Some(at) = ops[r0..=r1].iter().position(|o| *o == IrOp::Label(l)) else { return false };
+                        if at + r0 <= i {
+                            return false;
+                        }
+                    }
+                    if let IrOp::Label(l) = ops[i] {
+                        if referenced.get(&l).is_some_and(|rs| rs.iter().any(|&j| !inside(j))) {
+                            return false;
+                        }
+                    }
+                    // A flag reader's setter is in the region, in its block.
+                    if reads_flags(&ops[i]) {
+                        let setter = (r0..i).rev().find(|&j| op_writes_flags(&ops[j]) || matches!(ops[j], IrOp::Label(_)));
+                        if setter.is_none_or(|j| matches!(ops[j], IrOp::Label(_))) {
+                            return false;
+                        }
+                    }
+                }
+                if matches!(ops[r1], IrOp::Branch(_) | IrOp::BranchCond(..)) || reads_flags(&ops[r1 + 1]) {
+                    return false;
+                }
+                // What it sets nothing else in the loop sets, nor reads
+                // before it in the pass.
+                let defs: HashSet<VReg> = (r0..=r1).flat_map(|i| dest_vregs(&ops[i])).collect();
+                let elsewhere = (p + 1..=b).filter(|&i| !inside(i));
+                for i in elsewhere {
+                    if dest_vregs(&ops[i]).iter().any(|v| defs.contains(v)) {
+                        return false;
+                    }
+                    if i < r0 && source_vregs(&ops[i]).iter().any(|v| defs.contains(v)) {
+                        return false;
+                    }
+                }
+                // Straight code without a flag reader is hoist_invariants'.
+                (r0..=r1).any(|i| matches!(ops[i], IrOp::BranchCond(..) | IrOp::CondMove(..)))
+            };
+            while r1 > r0 && !ok(r1) {
+                r1 -= 1;
+            }
+            if r1 == r0 || !ok(r1) {
+                continue;
+            }
+            let mut out = ops[..p].to_vec();
+            out.extend_from_slice(&ops[r0..=r1]);
+            out.extend_from_slice(&ops[p..r0]);
+            out.extend_from_slice(&ops[r1 + 1..]);
+            return Some(out);
+        }
+    }
+    None
+}
+
 pub(crate) fn label_positions(ops: &[IrOp]) -> HashMap<Label, usize> {
     ops.iter()
         .enumerate()

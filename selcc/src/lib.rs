@@ -25941,6 +25941,23 @@ mod tests {
 
     /// An inner loop of eight passes in a loop is eight copies of its
     /// body, each a conditional XOR, with no DO of its own.
+    /// A loop bound chosen by conditions on values the loop never sets is
+    /// worked out once before it, and the loop is then counted (yarpgen
+    /// 951d9f22, 55 % faster).  SELCC_NO=bound_regions: worked out every
+    /// pass, the loop a compare and a jump.
+    #[test]
+    fn a_conditional_invariant_bound_is_worked_out_once() {
+        let src = "volatile int sink;
+                   void f(int a, int b, int n) {
+                      for (int i = 0; i < (a ? 17 : (b ? 9 : n)) + 2; i++)
+                         sink = i;
+                   }";
+        let asm = asm_of(src);
+        assert!(asm.contains("LCNTR"), "{asm}");
+        let every = crate::switches::with_off("bound_regions", || asm_of(src));
+        assert!(!every.contains("LCNTR"), "{every}");
+    }
+
     /// Two walks of one array go on one DAG: a DM and a PM access of one
     /// block in one instruction wait a cycle for each other, so pairing
     /// them gained nothing (cctest_perf_adec_mix7's lo and hi, both

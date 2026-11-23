@@ -5986,6 +5986,7 @@ fn emit_function_with(
     ir = ir_opt::select_on_compares(&ir);
     // SELCC_NO=hwloops: no hardware loops, here or in counted_loops.
     let no_hw = crate::switches::off("hwloops");
+    ir = crate::loops::hoist_bound_regions(&ir);
     ir = if no_hw { ir } else { ir_pass!(ir, "detect_hardware_loops", ir_opt::detect_hardware_loops) };
     ir = ir_pass!(ir, "elide_noop_hardware_loops", ir_opt::elide_noop_hardware_loops);
     ir = ir_pass!(ir, "dead_code_eliminate", ir_opt::dead_code_eliminate);
