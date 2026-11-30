@@ -45,7 +45,8 @@ case's directory is searched for headers.
 
 Builders run in parallel and keep up to READY_MAX (10) cases built ahead of
 the board; how many run at once follows the machine: no more than its cores,
-and another only while MemAvailable leaves a build's worth spare.  The board
+and another only while memory leaves a build's worth spare, the machine's
+MemAvailable or what the cgroup's memory.max leaves, if less.  The board
 is shared through board.py.  Each line shows r=, the cases ready when the
 board took this one: r=0 means the board waited on the host.
 """
@@ -368,24 +369,47 @@ def prepare_fuzz(i, master, profile):
 
 
 def mem_available_kb():
+    """What another build may take: the machine's MemAvailable, or less
+    where this process's cgroup (a capped scope or service, and the slices
+    above it) leaves less below its memory.max."""
+    avail = 0
     for line in open("/proc/meminfo"):
         if line.startswith("MemAvailable:"):
-            return int(line.split()[1])
-    return 0
+            avail = int(line.split()[1])
+            break
+    try:
+        rel = open("/proc/self/cgroup").read().strip().split("::", 1)[1]
+    except (OSError, IndexError):
+        return avail
+    cg = Path("/sys/fs/cgroup") / rel.lstrip("/")
+    while cg != Path("/sys/fs/cgroup") and cg.parent != cg:
+        try:
+            cap = (cg / "memory.max").read_text().strip()
+            if cap != "max":
+                free = int(cap) - int((cg / "memory.current").read_text())
+                avail = min(avail, max(free, 0) // 1024)
+        except (OSError, ValueError):
+            pass
+        cg = cg.parent
+    return avail
 
 
 def pipeline(jobs, prepare):
-    """Yield (prepared, ready) as cases finish, keeping up to READY_MAX built
-    or in flight ahead of the consumer; `ready` is how many finished ones
-    wait.  Finishing order, not job order: one slow build must not hold back
-    the ones behind it while the board idles."""
+    """Yield (prepared, ready) as cases finish, keeping up to READY_MAX
+    built and waiting for the consumer, and as many builds running as the
+    cores and the memory allow; `ready` is how many finished ones wait.
+    Finishing order, not job order: one slow build must not hold back the
+    ones behind it while the board idles.  READY_MAX counted the running
+    builds too, so once ten finished cases waited for the board a new build
+    began only as the board took one: the board idled most of the time
+    while one core of 24 built, about one case a second."""
     jobs = iter(jobs)
     ahead = []
     more = True
     with cf.ThreadPoolExecutor(max_workers=os.cpu_count() or 1) as pool:
         try:
             while more or ahead:
-                while more and len(ahead) < READY_MAX:
+                while more and sum(f.done() for f in ahead) < READY_MAX:
                     running = sum(not f.done() for f in ahead)
                     cpus = os.cpu_count() or 1
                     if running >= cpus:
