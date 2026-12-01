@@ -74,8 +74,11 @@ def report(args):
     rec = {"seed": seed, "profile": "yarpgen", "stem": stem}
     with tempfile.TemporaryDirectory(prefix="yarpgen_") as t:
         d = pathlib.Path(t)
-        g, over = new_csmith.run_cpu([YARPGEN, *YARPGEN_ARGS, "-s", str(seed), "-o", str(d)],
-                                     new_csmith.GEN_CPU_LIMIT, capture_output=True, text=True)
+        # Run in the temp directory under a bare name: yarpgen copies its
+        # command line into the case, which must not carry local paths.
+        g, over = new_csmith.run_cpu(["yarpgen", *YARPGEN_ARGS, "-s", str(seed), "-o", "."],
+                                     new_csmith.GEN_CPU_LIMIT, capture_output=True, text=True,
+                                     executable=YARPGEN, cwd=d)
         if over:
             rec.update(status="reject", reason=f"yarpgen: past {new_csmith.GEN_CPU_LIMIT} s of CPU")
             print(json.dumps(rec))

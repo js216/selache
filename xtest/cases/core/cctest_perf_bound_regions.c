@@ -66,7 +66,7 @@ int test_main(void) {
 /*
 yarpgen version 0.0 (build 1adb290 on 2026:10:31)
 Seed: 2501746466
-Invocation: yarpgen --std=c --emit-align-attr=none --emit-pragmas=none --omp-simd=off --max-array-dims=2 -s 2501746466 -o /tmp/yarpgen_y160ij2p
+Invocation: yarpgen --std=c --emit-align-attr=none --emit-pragmas=none --omp-simd=off --max-array-dims=2 -s 2501746466 -o .
 */
 #define max(a,b) ((a) > (b) ? (a) : (b))
 #define min(a,b) ((a) < (b) ? (a) : (b))

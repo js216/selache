@@ -53,9 +53,8 @@
    NOPs 15.6 against 38).  Setting it in libsel's startup is a possible
    large win for programs whose code spills into L2, but selsim has no
    model of the buffer, and its timing on the board is irregular by
-   place; model it first; the L2 code fetch's findings so far (sets 150-159, 237,
-   251, 287-293, 304-309, 392) are in ~/temp/TODO-selache-before-2pct.md,
-   items 19 and 20.  3 d  3 d
+   place; model it first; the L2 code fetch's findings so far are in
+   simcal_mb sets 150-159, 237, 251, 287-293, 304-309 and 392.  3 d  3 d
 
 22. [sim] Blocked: Faults, what is left after 16214a21, 016290ca, 101c2bfa, ee0bc3f1 and
    36d26b2e (void reads 0, the hangs, the aliases, the trap line, the
@@ -163,5 +162,4 @@
    the value reaches g_135's 64-bit store through a call.  Right with
    SELCC_NO=frame_objects alone (mark_escaped_frame_slot_range, an escaped
    frame address reaching only its own object): find the store that is
-   dropped or moved.  Case, .s and .dxe in
-   the scratch directory (fuzz_185fa3dd), outside the repo.
+   dropped or moved (fuzz case 185fa3dd).

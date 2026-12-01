@@ -1047,8 +1047,8 @@ const L2_REFILL: u64 = 31;
 /// The refill of the first L2 instruction after a branch from L1 code: on
 /// the board a jump from L1 into L2 takes 32 or 33 cycles from a stamp
 /// before it to one at the target, whatever follows, where a jump within
-/// L2 code takes 47 to 70 (xtest/simcal_mb.py set 392, a hand-built probe
-/// kept outside the repo (l2probe): an indirect jump from L1 to 0 to 6
+/// L2 code takes 47 to 70 (xtest/simcal_mb.py set 392, a hand-built
+/// probe: an indirect jump from L1 to 0 to 6
 /// NOPs, 32- or 48-bit loads or cctest_fnptr_from_l2's prologue in L2).
 /// cctest_fnptr_from_l2 +56 -> +8, cctest_gcc_dg_long_branch +72 -> -48.
 /// Back from L2 to L1 a plain jump took 53 to 79 there where selsim has

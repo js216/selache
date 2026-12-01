@@ -807,7 +807,7 @@ safe_convert_func_float_to_int32_t(float sf1 )
     ((int32_t)(sf1));
 }
 
-// Options:   -s 1365879020 --concise --no-bitfields --max-block-size 5 --max-block-depth 4 --max-expr-complexity 8 --max-array-dim 3 --max-array-len-per-dim 7 --max-struct-fields 8 --max-union-fields 5 --no-jumps --no-float --no-pointers --no-volatiles --no-unary-plus-operator --max-funcs 6 -o /tmp/csmith_gen_bxmqqr4_/csmith.c
+// Options:   -s 1365879020 --concise --no-bitfields --max-block-size 5 --max-block-depth 4 --max-expr-complexity 8 --max-array-dim 3 --max-array-len-per-dim 7 --max-struct-fields 8 --max-union-fields 5 --no-jumps --no-float --no-pointers --no-volatiles --no-unary-plus-operator --max-funcs 6 -o csmith.c
 
 static long __undefined;
 

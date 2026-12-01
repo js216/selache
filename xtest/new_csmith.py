@@ -591,7 +591,7 @@ def report_one(args):
         t0 = time.monotonic()
         try:
             subprocess.run(
-                [*rec["csmith_argv"], "-o", str(raw_path)],
+                [*rec["csmith_argv"], "-o", raw_path.name],
                 cwd=tmp, capture_output=True, text=True,
                 preexec_fn=cpu_limit(GEN_CPU_LIMIT),
                 check=True)
@@ -683,7 +683,7 @@ def main():
             try:
                 subprocess.run(
                     [*csmith_argv(seed, args.profile),
-                     "-o", str(raw_path)],
+                     "-o", raw_path.name],
                     cwd=tmp, capture_output=True, text=True,
                     preexec_fn=cpu_limit(GEN_CPU_LIMIT),
                     check=True)
