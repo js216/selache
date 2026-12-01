@@ -26112,6 +26112,27 @@ mod tests {
         assert!(crate::switches::with_off("pair_blocks", || pairs(&asm_of(&one))) > 0);
     }
 
+    /// A const local array whose every use reads an element is its
+    /// template, read in place: no frame copy, the template's words as the
+    /// initializer converts them (`-1L` to two words of ones).  One whose
+    /// address goes to a call, or that is indexed less deep than it goes,
+    /// is copied as before.  SELCC_NO=in_place_consts: always copied.
+    #[test]
+    fn a_const_local_array_only_read_is_its_template() {
+        let read = "long long f(int i) { const long long a[8] = {(-1L), 2, 3, 4, 5, 6, 7, 8}; return a[i & 7]; }";
+        let asm = asm_of(read);
+        assert!(asm.contains("R1 = _f_a.;") || asm.contains("= _f_a.;"), "{asm}");
+        assert_eq!(asm.matches(".VAR = 0xFFFFFFFF;").count() + asm.matches(".VAR _f_a. = 0xFFFFFFFF;").count(), 2, "{asm}");
+        // The 64-bit result goes through the frame; a copy would be 16 stores.
+        assert!(asm.matches("DM (-0x").count() < 8, "{asm}");
+        let copied = crate::switches::with_off("in_place_consts", || asm_of(read));
+        assert!(!copied.contains("_f_a."), "{copied}");
+        let escapes = "int g(const int *p); int f(int i) { const int a[8] = {1, 2, 3, 4, 5, 6, 7, 8}; return g(a) + a[i & 7]; }";
+        assert!(!asm_of(escapes).contains("_f_a."));
+        let row = "int g(const int *p); int f(int i) { const int a[2][4] = {{1, 2, 3, 4}, {5, 6, 7, 8}}; return g(a[i & 1]); }";
+        assert!(!asm_of(row).contains("_f_a."));
+    }
+
     /// A loop bound chosen by conditions on values the loop never sets is
     /// worked out once before it, and the loop is then counted (yarpgen
     /// 951d9f22, 55 % faster).  SELCC_NO=bound_regions: worked out every

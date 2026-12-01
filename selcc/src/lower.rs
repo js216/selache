@@ -115,6 +115,8 @@ struct LowerCtx<'u> {
     /// The names whose own storage has its address taken: `&p`, not
     /// `&p[i]`.
     func_storage_taken: HashSet<String>,
+    /// Const local arrays read from their template in place (`read_in_place`).
+    in_place: HashSet<String>,
     /// The `Restrict` pointers of the blocks being lowered, innermost
     /// last: each scope's are ended where it is left.
     open_restricts: Vec<VReg>,
@@ -378,6 +380,7 @@ impl LowerCtx<'_> {
             copysign_nan_absorbed: None,
             func_address_taken: HashSet::new(),
             func_storage_taken: HashSet::new(),
+            in_place: HashSet::new(),
             open_restricts: Vec::new(),
             safe_ptr_locals: HashSet::new(),
             for_counters: Vec::new(),
@@ -1395,6 +1398,136 @@ fn add_address_taken_roots_in_stmt(stmt: &Stmt, set: &mut HashSet<String>) {
 
 fn add_address_taken_roots_expr(expr: &Expr, set: &mut HashSet<String>) {
     address_roots_expr(expr, set, lvalue_root_ident);
+}
+
+/// The names of the const arrays of scalars a function's body declares,
+/// once each and not static, whose every use reads an element: indexed as
+/// deep as the array goes, read as a value, or in `sizeof`, and no other
+/// declaration of the name anywhere in the body.  Their address goes
+/// nowhere, so their template may stand for them (`in_place_consts`).
+fn read_in_place(stmts: &[Stmt], ctx: &LowerCtx) -> HashSet<String> {
+    let rank_of = |ty: &Type| -> Option<usize> {
+        // resolve_type_chain keeps the qualifiers resolve_type drops.
+        let mut t = resolve_type_chain(ty, ctx);
+        let mut rank = 0;
+        let mut konst = t.is_const();
+        while let Type::Array(inner, Some(_)) = t.unqualified().clone() {
+            rank += 1;
+            t = resolve_type_chain(&inner, ctx);
+            konst |= t.is_const();
+        }
+        let leaf = t.unqualified();
+        let scalar = leaf.is_integer() || matches!(leaf, Type::Float | Type::Double { .. });
+        (rank > 0 && scalar && konst).then_some(rank)
+    };
+    let mut found = Vec::new();
+    decls(stmts, &mut found);
+    let mut once: HashMap<&str, usize> = HashMap::new();
+    for (n, _) in &found {
+        *once.entry(n.as_str()).or_default() += 1;
+    }
+    let mut out = HashSet::new();
+    for (name, ty) in &found {
+        let Some(rank) = ty.as_ref().and_then(|t| rank_of(t)) else { continue };
+        if once[name.as_str()] == 1 && stmts.iter().all(|s| stmt_reads(s, name, rank)) {
+            out.insert(name.clone());
+        }
+    }
+    return out;
+
+    // Every declaration's name, with its type where it is neither static
+    // nor of variable length.
+    fn decls(stmts: &[Stmt], out: &mut Vec<(String, Option<Type>)>) {
+        for s in stmts {
+            decl(s, out);
+        }
+    }
+    fn decl(stmt: &Stmt, out: &mut Vec<(String, Option<Type>)>) {
+        match stmt {
+            Stmt::VarDecl { name, ty, is_static, vla_dim, .. } => {
+                out.push((name.clone(), (!*is_static && vla_dim.is_none()).then(|| ty.clone())))
+            }
+            Stmt::If { then_body, else_body, .. } => {
+                decls(then_body, out);
+                if let Some(b) = else_body {
+                    decls(b, out);
+                }
+            }
+            Stmt::While { body, .. } | Stmt::DoWhile { body, .. } | Stmt::Switch { body, .. } => decls(body, out),
+            Stmt::For { init, body, .. } => {
+                if let Some(s) = init {
+                    decl(s, out);
+                }
+                decls(body, out);
+            }
+            Stmt::Block(body) | Stmt::DeclGroup(body) => decls(body, out),
+            Stmt::Label(_, inner) => decl(inner, out),
+            _ => {}
+        }
+    }
+}
+
+/// Whether `stmt` uses `name` only to read elements of it, `rank` deep.
+fn stmt_reads(stmt: &Stmt, name: &str, rank: usize) -> bool {
+    let e = |x: &Expr| expr_reads(x, name, rank);
+    let all = |b: &[Stmt]| b.iter().all(|s| stmt_reads(s, name, rank));
+    match stmt {
+        Stmt::Return(Some(x)) | Stmt::Expr(x) | Stmt::CaseLabel(x) => e(x),
+        Stmt::VarDecl { init, vla_dim, .. } => init.as_ref().is_none_or(|x| e(x)) && vla_dim.as_ref().is_none_or(|v| e(&v.total)),
+        Stmt::If { cond, then_body, else_body } => e(cond) && all(then_body) && else_body.as_ref().is_none_or(|b| all(b)),
+        Stmt::While { cond, body } | Stmt::DoWhile { cond, body } => e(cond) && all(body),
+        Stmt::For { init, cond, step, body } => {
+            init.as_ref().is_none_or(|s| stmt_reads(s, name, rank))
+                && cond.as_ref().is_none_or(|x| e(x))
+                && step.as_ref().is_none_or(|x| e(x))
+                && all(body)
+        }
+        Stmt::Block(body) | Stmt::DeclGroup(body) => all(body),
+        Stmt::Switch { expr, body } => e(expr) && all(body),
+        Stmt::Label(_, inner) => stmt_reads(inner, name, rank),
+        Stmt::Return(None) | Stmt::DefaultLabel | Stmt::Break | Stmt::Continue | Stmt::Goto(_) | Stmt::EnumDecl(_) | Stmt::Typedef { .. } => true,
+    }
+}
+
+/// Whether `expr` uses `name` only to read elements of it, `rank` deep.
+fn expr_reads(expr: &Expr, name: &str, rank: usize) -> bool {
+    // The depth of an index chain on `name`, its indexes read too.
+    fn chain(expr: &Expr, name: &str, rank: usize) -> Option<usize> {
+        match expr {
+            Expr::Ident(n) if n == name => Some(0),
+            Expr::Index(base, idx) => {
+                let d = chain(base, name, rank)?;
+                expr_reads(idx, name, rank).then_some(d + 1)
+            }
+            _ => None,
+        }
+    }
+    fn rooted(expr: &Expr, name: &str) -> bool {
+        match expr {
+            Expr::Ident(n) => n == name,
+            Expr::Index(base, _) | Expr::Member(base, _) | Expr::Cast(_, base) => rooted(base, name),
+            _ => false,
+        }
+    }
+    let r = |x: &Expr| expr_reads(x, name, rank);
+    if let Some(d) = chain(expr, name, rank) {
+        return d == rank;
+    }
+    match expr {
+        Expr::Ident(n) => n != name,
+        Expr::Sizeof(_) => true,
+        Expr::AddrOf(x) | Expr::PreInc(x) | Expr::PreDec(x) | Expr::PostInc(x) | Expr::PostDec(x) => !rooted(x, name) && r(x),
+        Expr::Assign { target, value } | Expr::CompoundAssign { target, value, .. } => !rooted(target, name) && r(target) && r(value),
+        Expr::Unary { operand, .. } | Expr::Deref(operand) | Expr::Cast(_, operand) | Expr::Member(operand, _) | Expr::Arrow(operand, _) => r(operand),
+        Expr::Binary { lhs, rhs, .. } | Expr::Index(lhs, rhs) | Expr::Comma(lhs, rhs) => r(lhs) && r(rhs),
+        Expr::Call { args, .. } => args.iter().all(r),
+        Expr::CallIndirect { func_expr, args } => r(func_expr) && args.iter().all(r),
+        Expr::Ternary { cond, then_expr, else_expr } => r(cond) && r(then_expr) && r(else_expr),
+        Expr::InitList(items) => items.iter().all(r),
+        Expr::DesignatedInit { value, .. } => r(value),
+        Expr::ArrayDesignator { index, value } => r(index) && r(value),
+        Expr::IntLit(..) | Expr::FloatLit(_) | Expr::DoubleLit(_) | Expr::ImagLit(_) | Expr::StringLit(_) | Expr::WideStringLit(_) | Expr::CharLit(_) => true,
+    }
 }
 
 /// Parameters whose own storage has its address taken: `&p` or
@@ -3241,6 +3374,7 @@ pub fn lower_function_with_known(
     // does not run.
     let mut reassigned = assigned_vars(&func.body);
     ctx.func_storage_taken = address_taken_params(&func.body);
+    ctx.in_place = if crate::switches::off("in_place_consts") { HashSet::new() } else { read_in_place(&func.body, &ctx) };
     reassigned.extend(ctx.func_storage_taken.iter().cloned());
     let mut restrict = Vec::new();
     for (name, ty) in &func.params {
@@ -4601,7 +4735,16 @@ fn lower_stmt_inner(ctx: &mut LowerCtx, stmt: &Stmt) -> Result<()> {
             // Standalone struct/union definition (no variable name).
             if name.is_empty() {
                 // Type already collected by collect_local_struct_defs.
-            } else if *is_static {
+            } else if *is_static
+                || (ctx.in_place.contains(name)
+                    && init.as_ref().is_some_and(|e| matches!(e, Expr::InitList(items) if items.iter().all(expr_is_static_template_safe))))
+            {
+                // A const array of scalars whose only uses read its
+                // elements (`read_in_place`): its template is the object,
+                // read where it is, with no copy into the frame each time the
+                // block runs (csmith 312a9e39: 59535 bytes a call).  Writing
+                // it is undefined (C99 6.7.3p5), and as its address goes
+                // nowhere no one can tell it from a copy.
                 let mangled = format!("_{}_{}", ctx.func_name, name);
                 ctx.globals.insert(mangled.clone(), ty.clone());
                 ctx.local_types.insert(name.clone(), ty.clone());
@@ -19419,15 +19562,13 @@ mod tests {
         // element takes two stores.  Writing only the low word left the
         // element at 0x00000000FFFFFFFF, which compares against an int
         // the opposite way round.
+        // Copied into the frame (SELCC_NO=in_place_consts): read in place,
+        // the template holds it (a_const_local_array_only_read_is_its_template).
         let src = "long long f(int i) { const long long a[2] = {(-1L), (-1L)}; return a[i]; }";
         let unit = parse::parse(src).unwrap();
-        let ops = lower_function(
-            &unit.functions[0],
-            &HashMap::new(),
-            &unit.struct_defs,
-            &unit.enum_constants,
-            &unit.typedefs,
-        )
+        let ops = crate::switches::with_off("in_place_consts", || {
+            lower_function(&unit.functions[0], &HashMap::new(), &unit.struct_defs, &unit.enum_constants, &unit.typedefs)
+        })
         .unwrap()
         .ops;
         // Sign extension of the narrow constant is what the widening adds;

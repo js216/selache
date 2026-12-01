@@ -12,7 +12,7 @@ use std::collections::HashSet;
 use std::sync::OnceLock;
 
 /// Every switch, with what turning it off leaves.
-pub const SWITCHES: [(&str, &str); 142] = [
+pub const SWITCHES: [(&str, &str); 143] = [
     ("add_chains", "a run of constant adds whose intermediate sums nothing else reads stays one add per step"),
     ("address_regs", "a load or store through an address a loop computes or keeps goes by way of I4, set right before it"),
     ("all_late", "a loop pipelined in a SIMD region places only its loads as late as their readers let them"),
@@ -80,6 +80,7 @@ pub const SWITCHES: [(&str, &str); 142] = [
     ("hot_data", "L1 data goes to objects in the order they are laid out, not the most-read first, by the unit and by the link"),
     ("hwloops", "counted loops are compare-and-branch loops, not hardware loops"),
     ("if_convert", "a conditional branch around a few register operations, or between two arms of them, stays a branch"),
+    ("in_place_consts", "a const local array only read is copied from its template into the frame each time its block runs"),
     ("index_reuse", "the scratch index register I4 is set again before each access through it"),
     ("index_walks", "indexed accesses in loops are not rewritten as pointer walks"),
     ("inline_calls", "no call is inlined but a one-expression helper with few callers, or a helper called once"),
