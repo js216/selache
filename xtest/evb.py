@@ -1,0 +1,245 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0
+# evb.py --- run boot streams on the ADSP-21569 evaluation board over USB
+# Copyright (c) 2026 Jakob Kastelic
+"""usage: evb.py LDR...
+
+Runs each NAME.0xEXPECT.ldr on the ADSP-21569 evaluation board (EV-21569-SOM
+on the EV-SOMCRR-EZLITE carrier) and prints `NAME status=... got=... exp=...
+cyc=... us=... ms=...` per stream, in order, the lines board.py prints for
+the other board; exit status 1 when any did not PASS.
+
+The board is driven from this computer over its two USB bridges:
+
+- the carrier's FT4222H (FTDI's ft4222 Python package): its I2C master
+  writes the ADP5587 port expander at 0x30, whose DS8 LED line is wired to
+  the carrier's reset button, so pulsing that line resets the DSP;
+- the SOM's FT232R, a serial port wired to the DSP's UART0, which boots the
+  stream (rotary boot switch on 3, "External UART0 host") and carries the
+  harness's answer back.
+
+$EVB_UART (default /dev/ttyUSB0) names the serial port, $EVB_FT4222 (default
+"FT4222 A") the FT4222's I2C interface, $EVB_BOOT_BAUD (default 460800) the
+rate the boot ROM is autobauded at and the stream sent at (at 921600 the
+stream arrives damaged now and then), $EVB_APP_BAUD (default the same) the
+rate the harness answers at, which its BOARD_BAUD_DIV sets (197 for 460800
+at the boot ROM's SCLK0 of about 90.6 MHz),
+$EVB_WAIT_MS (default 120000) how long a case may take to answer.  Clients take turns on the board through a lock file,
+$EVB_LOCK (default /tmp/sel-evb.lock).
+"""
+import concurrent.futures as cf
+import fcntl
+import os
+import re
+import sys
+import time
+from pathlib import Path
+
+UART = os.environ.get("EVB_UART", "/dev/ttyUSB0")
+FT4222 = os.environ.get("EVB_FT4222", "FT4222 A").encode()
+BOOT_BAUD = int(os.environ.get("EVB_BOOT_BAUD", "460800"))
+# The rate the harness programs UART0 to (uart_init with BOARD_BAUD_DIV).
+APP_BAUD = int(os.environ.get("EVB_APP_BAUD", str(BOOT_BAUD)))
+WAIT_MS = int(os.environ.get("EVB_WAIT_MS", "120000"))
+LOCK = os.environ.get("EVB_LOCK", "/tmp/sel-evb.lock")
+# SCLK0 as the boot ROM leaves it, measured through UART0: about 90.6 MHz.
+TICKS_PER_MS = int(os.environ.get("EVB_TICKS_PER_MS", "90600"))
+DEPTH = 2
+
+EXPANDER = 0x30
+# The expander's set-up, then bit 7 of register 0x18 (DS8) low for the
+# reset, then the set-up's value again and USB_QSPI_EN* (bit 2) low.
+SETUP = ((0x1D, 0x00), (0x1E, 0x00), (0x1F, 0x00), (0x18, 0b1001_1111), (0x19, 0b0000_0011),
+         (0x24, 0xFF), (0x25, 0xFF))
+RESET_LOW, RESET_HIGH, QSPI_ON = (0x18, 0b0001_1011), (0x18, 0b1001_1111), (0x18, 0b1001_1011)
+ACK_MAGIC = 0xBF
+GOT = re.compile(rb"got ([0-9a-fA-F]{1,8}) ticks ([0-9a-fA-F]{1,16})")
+GOT_ANY = re.compile(rb"(?:^|\n)got ")
+TRAP = re.compile(rb"(?:^|\n)((?:trap|fault) [^\r\n]*)")
+
+
+def ldr_bytes(path):
+    """The bytes of an ASCII boot stream (selload -f ascii -Width 8): one
+    hexadecimal byte a line."""
+    out = bytearray()
+    for line in Path(path).read_text().split():
+        out.append(int(line, 16))
+    return bytes(out)
+
+
+class Evb:
+    """Runs boot streams on the board one at a time, in a worker thread, so
+    a client can queue the next while one runs; the same calls as
+    board.Board."""
+
+    def __init__(self, first=False):
+        self.host = "evb"
+        self.text = ""
+        self.pool = cf.ThreadPoolExecutor(max_workers=1)
+        self.jobs = {}
+        self.seq = 0
+
+    def serving(self):
+        """Whether both bridges are there."""
+        if not os.path.exists(UART):
+            return False
+        try:
+            import ft4222
+            n = ft4222.createDeviceInfoList()
+            return any(ft4222.getDeviceInfoDetail(i, False)["description"] == FT4222
+                       for i in range(n))
+        except Exception:
+            return False
+
+    def ship(self, ldr):
+        self.seq += 1
+        name = re.sub(r"\.0x[0-9a-fA-F]+\.ldr$", "", Path(ldr).name)
+        job = f"{self.seq}.{name}"
+        self.jobs[job] = self.pool.submit(run_one, ldr)
+        return job
+
+    def wait(self, job):
+        res, self.text = self.jobs.pop(job).result()
+        return res
+
+    def close(self):
+        for f in self.jobs.values():
+            f.cancel()
+        self.pool.shutdown(wait=True, cancel_futures=True)
+
+    def run(self, ldrs):
+        pending = []
+        it = iter(ldrs)
+        more = True
+        while True:
+            while more and len(pending) < DEPTH:
+                ldr = next(it, None)
+                if ldr is None:
+                    more = False
+                else:
+                    pending.append((ldr, self.ship(ldr)))
+            if not pending:
+                return
+            ldr, job = pending.pop(0)
+            yield ldr, self.wait(job)
+
+
+def reset():
+    """Pulse the DSP's reset through the expander, then leave the
+    FT4222's QSPI path enabled as the carrier expects."""
+    import ft4222
+    dev = ft4222.openByDescription(FT4222)
+    try:
+        dev.i2cMaster_Init(100)
+
+        def wr(*regs):
+            for r, v in regs:
+                dev.i2cMaster_WriteEx(EXPANDER, ft4222.I2CMaster.Flag.START_AND_STOP, bytes([r, v]))
+
+        wr(*SETUP)
+        wr(RESET_LOW)
+        time.sleep(0.25)
+        wr(RESET_HIGH, QSPI_ON)
+    finally:
+        dev.close()
+
+
+def autobaud(ser, tries=50):
+    """Offer '@' until the boot ROM answers with its four-byte acknowledge."""
+    ser.reset_input_buffer()
+    for _ in range(tries):
+        ser.write(b"@")
+        end = time.monotonic() + 0.1
+        while time.monotonic() < end:
+            b = ser.read(1)
+            if b and b[0] == ACK_MAGIC:
+                rest = ser.read(3)
+                return len(rest) == 3
+    return False
+
+
+def run_one(ldr):
+    """(result line, what the DSP printed) for one boot stream."""
+    import serial
+    name = Path(ldr).name
+    m = re.search(r"\.(0x[0-9a-fA-F]+)\.ldr$", name)
+    exp = int(m.group(1), 16) if m else None
+    t0 = time.monotonic()
+    out = bytearray()
+    with open(LOCK, "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            stream = ldr_bytes(ldr)
+            ser = serial.Serial(UART, BOOT_BAUD, timeout=0.05)
+            try:
+                reset()
+                if not autobaud(ser):
+                    return result("NOBOOT", exp, None, None, t0), "evb: no autobaud acknowledge\n"
+                ser.write(stream)
+                ser.flush()
+                if APP_BAUD != BOOT_BAUD:
+                    ser.baudrate = APP_BAUD
+                end = t0 + WAIT_MS / 1000
+                while time.monotonic() < end:
+                    out += ser.read(4096)
+                    if GOT.search(out) or TRAP.search(out):
+                        # The rest of the line, and of a trap's report.
+                        stop = time.monotonic() + 0.3
+                        while time.monotonic() < stop:
+                            out += ser.read(4096)
+                        break
+            finally:
+                ser.close()
+        finally:
+            fcntl.flock(lock, fcntl.LOCK_UN)
+    # What the program printed stays byte for byte, NULs too, for the
+    # client's @expect_out check; the answer is read with them removed.
+    printed = bytes(out)
+    text = printed.replace(b"\0", b"").replace(b"\r", b"")
+    g = GOT.search(text)
+    trap = TRAP.search(text)
+    if g:
+        got, ticks = int(g.group(1), 16), int(g.group(2), 16)
+        verdict = "PASS" if got == exp else "MISMATCH"
+    elif trap:
+        got, ticks, verdict = None, None, "FAULT"
+    elif GOT_ANY.search(text):
+        got, ticks, verdict = None, None, "GARBLED"
+    else:
+        got, ticks, verdict = None, None, "NORESULT"
+    res = result(verdict, exp, got, ticks, t0)
+    if trap and verdict == "FAULT":
+        res += f" why={trap.group(1).decode(errors='replace')}"
+    return res, printed.decode(errors="replace")
+
+
+def result(verdict, exp, got, ticks, t0):
+    cyc = ticks or 0
+    return (f"status={verdict} got={got if got is not None else 0:#x} "
+            f"exp={exp:#x} cyc={cyc} us={cyc * 1000 // TICKS_PER_MS} "
+            f"ms={int((time.monotonic() - t0) * 1000)}")
+
+
+def main(argv):
+    if not argv or argv[0].startswith("-"):
+        print(__doc__, file=sys.stderr)
+        return 2
+    evb = Evb()
+    if not evb.serving():
+        print(f"evb.py: no board: {UART} or the FT4222 ({FT4222.decode()}) is missing", file=sys.stderr)
+        return 2
+    bad = 0
+    try:
+        for ldr, res in evb.run(argv):
+            name = re.sub(r"\.0x[0-9a-fA-F]+\.ldr$", "", Path(ldr).name)
+            print(f"{name} {res}", flush=True)
+            bad += "status=PASS" not in res
+    except KeyboardInterrupt:
+        return 130
+    finally:
+        evb.close()
+    return 1 if bad else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

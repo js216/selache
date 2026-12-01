@@ -66,6 +66,14 @@ void uart_init(const uint32_t baud_div)
    MMR(REG_UART0_CTL) = BIT_UART_CTL_WLS_8 | BIT_UART_CTL_STB_1 |
                         BIT_UART_CTL_PEN_OFF | BIT_UART_CTL_MOD_UART |
                         BIT_UART_CTL_EN;
+
+   // Disabling the UART above glitches TX low while the boot ROM had it
+   // running, which a receiver takes for a start bit.  Hold the line idle
+   // for more than a frame (a bit is baud_div SCLKs, eight core clocks
+   // each; an iteration takes several) so that frame ends before the
+   // first character starts.
+   for (volatile uint32_t i = 0U; i < 32U * baud_div; i++)
+      ;
 }
 
 void uart_putc(const char c)

@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: GPL-3.0
 # run.py --- build, check and run cases on the board, the board never waiting
 # Copyright (c) 2026 Jakob Kastelic
-"""usage: run.py corpus [-r] [-f FROM] [-l LOG] [CASE...]
-       run.py fuzz [--forever] [--sim] [-s SEED] [-n INDEX] [-c COUNT] [-1] [-p PROFILE]
+"""usage: run.py corpus [--evb] [-r] [-f FROM] [-l LOG] [CASE...]
+       run.py fuzz [--evb] [--forever] [--sim] [-s SEED] [-n INDEX] [-c COUNT] [-1] [-p PROFILE]
        run.py build [CASE...]
 
 A CASE is a corpus case's name or the path of any case file, e.g.
@@ -33,6 +33,14 @@ fuzz    endless random programs, case INDEX from master seed SEED (random
         as SIMFAIL, and what only the board does is not looked at.
 build   build the cases (default all) into build/sel/ and stop: assembly,
         objects, .dxe and NAME.0xEXPECT.ldr for checks that need no board.
+
+--evb   also builds every case for the ADSP-21569 ($EVB_PROC, harness
+        divisor $EVB_BAUD_DIV, default 197) into build/evb/ and runs it on
+        the evaluation board through evb.py, which needs a Python with the
+        ft4222 module.  The evb must give the right answer (and print the
+        .out); its cycles are logged (corpus: evb_cyc=, fuzz: evb=) but not
+        held to @exp_ticks, which are the board's.  A case the board passes
+        and the evb does not is EVBFAIL (corpus) or EVB_<verdict> (fuzz).
 
 A case's tags pick how it is judged.  `@expect V`: it returns V (or exits
 with it).  With `@expect_out` it must also print exactly what NAME.out beside
@@ -77,6 +85,22 @@ LIBSEL_INC = ROOT / "libsel" / "include"
 LDF = ROOT / "libsel" / "link.ldf"
 ARCHIVE = HERE / "build" / "sel" / "libxtest_sel.dlb"
 SELCC_FLAGS = ["-proc", PROC, "-char-size-8", f"-DBOARD_BAUD_DIV={BAUD_DIV}U", "-I.", f"-I{LIBSEL_INC}"]
+
+
+class Target:
+    """A part the cases are built for: its -proc, the harness's UART divisor
+    (BOARD_BAUD_DIV) and the directory its harness archive and builds go in."""
+    def __init__(self, proc, baud_div, build):
+        self.proc, self.baud_div, self.build = proc, baud_div, build
+        self.archive = build / "sel" / "libxtest_sel.dlb"
+        self.flags = ["-proc", proc, "-char-size-8", f"-DBOARD_BAUD_DIV={baud_div}U", "-I.", f"-I{LIBSEL_INC}"]
+
+
+BOARD = Target(PROC, BAUD_DIV, HERE / "build")
+# The ADSP-21569 evaluation board (evb.py): its harness answers at evb.py's
+# 460800 baud from the boot ROM's SCLK0 of about 90.6 MHz.
+EVB = Target(os.environ.get("EVB_PROC", "ADSP-21569"), os.environ.get("EVB_BAUD_DIV", "197"),
+             HERE / "build" / "evb")
 HOST_FLAGS = ["-m32", "-msse2", "-mfpmath=sse", "-std=c99", "-pedantic-errors",
               "-Wno-strict-prototypes", "-Wno-deprecated-non-prototype", "-O0"]
 READY_MAX = 10
@@ -121,20 +145,20 @@ def tool(cmd, log, timeout=None):
     return p.returncode == 0
 
 
-def selcc(src, s, log):
-    """selcc on one source, its own directory searched for headers too; its
-    exit status."""
-    p = subprocess.run([str(REL / "selcc"), *SELCC_FLAGS, f"-I{src.parent}", "-S", "-o", str(s),
+def selcc(src, s, log, t=BOARD):
+    """selcc on one source for target `t`, its own directory searched for
+    headers too; its exit status."""
+    p = subprocess.run([str(REL / "selcc"), *t.flags, f"-I{src.parent}", "-S", "-o", str(s),
                         os.path.relpath(src, HERE)], cwd=HERE, capture_output=True, text=True,
                        preexec_fn=capped)
     log.append(p.stdout + p.stderr)
     return p.returncode
 
 
-def build_sel(src, expect, out, sources=()):
-    """selcc, selas, seld, selload: out/NAME.{s,doj,dxe} and NAME.0xEXPECT.ldr,
-    each of `sources` compiled beside it and linked in.  Returns (ldr or None,
-    build output)."""
+def build_sel(src, expect, out, sources=(), t=BOARD):
+    """selcc, selas, seld, selload for target `t`: out/NAME.{s,doj,dxe} and
+    NAME.0xEXPECT.ldr, each of `sources` compiled beside it and linked in.
+    Returns (ldr or None, build output)."""
     name, log = src.stem, []
     out.mkdir(parents=True, exist_ok=True)
     dxe = out / f"{name}.dxe"
@@ -145,11 +169,11 @@ def build_sel(src, expect, out, sources=()):
     for f in [src, *sources]:
         stem = name if f == src else f"{name}__{f.stem}"
         s, doj = out / f"{stem}.s", out / f"{stem}.doj"
-        if selcc(f, s, log) != 0 or not tool([REL / "selas", "-proc", PROC, "-o", doj, s], log):
+        if selcc(f, s, log, t) != 0 or not tool([REL / "selas", "-proc", t.proc, "-o", doj, s], log):
             return None, "".join(log)
         objs.append(doj)
-    ok = (tool([REL / "seld", "-proc", PROC, "-T", LDF, "-o", dxe, *objs, ARCHIVE], log)
-          and tool([REL / "selload", "-proc", PROC, "-b", "UARTHOST", "-f", "ascii", "-Width", "8",
+    ok = (tool([REL / "seld", "-proc", t.proc, "-T", LDF, "-o", dxe, *objs, t.archive], log)
+          and tool([REL / "selload", "-proc", t.proc, "-b", "UARTHOST", "-f", "ascii", "-Width", "8",
                     "-o", ldr, dxe], log))
     return (ldr if ok else None), "".join(log)
 
@@ -201,6 +225,8 @@ class Prepared:
         self.sim = None
         self.want_out = None         # what it must print, for @expect_out
         self.board_out = ""
+        self.evb_ldr = None          # the ADSP-21569 build, with --evb
+        self.evb_out = ""
         self.extra = {}
 
 
@@ -249,7 +275,7 @@ def compiled(p):
     return p
 
 
-def prepare_corpus(key, src, board_too):
+def prepare_corpus(key, src, board_too, evb=False):
     p = Prepared(key, src.stem)
     p.src = src
     text = src.read_text(encoding="latin-1")
@@ -284,9 +310,24 @@ def prepare_corpus(key, src, board_too):
         p.verdict, p.why = "BUILDFAIL", first_error(p.log)
         return p
     p.dxe = out / f"{src.stem}.dxe"
+    if evb and not build_evb(p, sources, EVB.build / "sel"):
+        return p
     if board_too:
         p.sim = simcase.simulate(p.dxe)
     return p
+
+
+def build_evb(p, sources, out):
+    """The case built again for the evaluation board into p.evb_ldr; False,
+    with the verdict set, when that build fails."""
+    p.evb_ldr, log = build_sel(p.src, p.expect, out, sources, EVB)
+    if p.evb_ldr is not None:
+        return True
+    p.log += log
+    big = fits_part.too_big(log)
+    p.verdict, p.why = ("REJECT", f"too big for the {EVB.proc}: {big}") if big else \
+        ("BUILDFAIL", f"{EVB.proc}: {first_error(log)}")
+    return False
 
 
 def resolve(args):
@@ -323,7 +364,7 @@ def fuzz_seed(master, i):
     return (master + i * 2654435761) % 4294967296
 
 
-def prepare_fuzz(i, master, profile):
+def prepare_fuzz(i, master, profile, evb=False):
     seed = fuzz_seed(master, i)
     stem = f"{seed:08x}"
     out = HERE / "build" / "fuzz" / "cases"
@@ -362,6 +403,12 @@ def prepare_fuzz(i, master, profile):
         p.verdict, p.why = ("REJECT", f"too big for the part: {big}") if big else ("BUILDFAIL", first_error(p.log))
         return p
     p.dxe = out / f"{p.name}.dxe"
+    if evb:
+        t0 = time.monotonic()
+        ok = build_evb(p, (), EVB.build / "fuzz" / "cases")
+        p.extra["b"] += time.monotonic() - t0
+        if not ok:
+            return p
     t0 = time.monotonic()
     p.sim = simcase.simulate(p.dxe)
     p.extra["m"] = time.monotonic() - t0
@@ -432,11 +479,12 @@ def pipeline(jobs, prepare):
                 f.cancel()
 
 
-def ensure_archive():
-    r = subprocess.run(["make", "-s", "-C", str(HERE), f"SEL_PROC={PROC}", f"BAUD_DIV={BAUD_DIV}",
-                        "lib"], capture_output=True, text=True)
+def ensure_archive(t=BOARD):
+    r = subprocess.run(["make", "-s", "-C", str(HERE), f"BUILD={os.path.relpath(t.build, HERE)}",
+                        f"SEL_PROC={t.proc}", f"BAUD_DIV={t.baud_div}", "lib"],
+                       capture_output=True, text=True)
     if r.returncode != 0:
-        sys.exit(f"run.py: libsel did not build:\n{r.stdout}{r.stderr}")
+        sys.exit(f"run.py: libsel did not build for the {t.proc}:\n{r.stdout}{r.stderr}")
 
 
 class BoardFeed:
@@ -465,6 +513,46 @@ class BoardFeed:
         self.board.close()
 
 
+class EvbFeed(BoardFeed):
+    """The same for the evaluation board, with each case's ADSP-21569
+    build."""
+    def __init__(self):
+        import evb
+        self.board = evb.Evb()
+        self.pending = []
+
+    def ship(self, p):
+        self.pending.append((p, self.board.ship(p.evb_ldr)))
+
+    def finish(self):
+        p, job = self.pending.pop(0)
+        res = self.board.wait(job)
+        p.evb_out = self.board.text
+        return p, res
+
+
+def open_evb():
+    feed = EvbFeed()
+    if not feed.serving():
+        sys.exit("run.py: no evaluation board (evb.py: its serial port, $EVB_UART, or its FT4222 "
+                 "is missing, or this Python has no ft4222 module)")
+    ensure_archive(EVB)
+    return feed
+
+
+def evb_verdict(p, res):
+    """The evaluation board's verdict on a case and the fields to log."""
+    verdict = field(res, "status") or "NOANSWER"
+    if verdict == "PASS" and p.want_out is not None and printed(p.evb_out) != p.want_out:
+        verdict = "WRONGOUT"
+    why = field(res, "why")
+    fields = f"evb={verdict} evb_got={field(res, 'got') or '-'} evb_cyc={field(res, 'cyc') or '-'}"
+    if verdict != "PASS":
+        trace = "" if field(res, "status") or not p.evb_out else " " + p.evb_out.splitlines()[0][:60]
+        fields += f" evb_why={(why or verdict).replace(' ', '_')}{trace}"
+    return verdict, fields
+
+
 def field(res, key):
     m = re.search(rf"\b{key}=(\S+)", res)
     return m.group(1) if m else None
@@ -473,10 +561,12 @@ def field(res, key):
 # --- corpus ---------------------------------------------------------------
 
 def corpus(args):
-    log_path, frm, resume, names = Path("build/run.log").resolve(), None, False, []
+    log_path, frm, resume, names, use_evb = Path("build/run.log").resolve(), None, False, [], False
     it = iter(args)
     for a in it:
-        if a == "-f":
+        if a == "--evb":
+            use_evb = True
+        elif a == "-f":
             frm = next(it, None)
         elif a == "-r":
             resume = True
@@ -552,7 +642,9 @@ def corpus(args):
     if not feed.serving():
         sys.exit(f"run.py: no spool at {feed.board.host}:{feed.board.spool} -- start fuzz_board.sh there")
     ensure_archive()
-    note(f"run: {len(todo)} of {total} cases on {feed.board.host}; log {log_path}")
+    evbfeed = open_evb() if use_evb else None
+    note(f"run: {len(todo)} of {total} cases on {feed.board.host}{' and the evb' if evbfeed else ''}; "
+         f"log {log_path}")
     note("# idx case status got exp cyc us ms [why] sim_got sim_cyc board_cyc sim_diff sim_err r")
 
     def judged(p, res, r):
@@ -583,26 +675,45 @@ def corpus(args):
             verdict = simv
         return seen, f"#{seen} {p.name} {res} r={r}", verdict
 
+    def both(q, res):
+        """The board's judgement, and the evaluation board's with --evb: a
+        case the board passes fails as EVBFAIL when the evb does not."""
+        seen, line, verdict = judged(q, res, q.extra["r"])
+        if evbfeed:
+            _, eres = evbfeed.finish()
+            everdict, efields = evb_verdict(q, eres)
+            line = f"{line} {efields}"
+            if verdict == "PASS" and everdict != "PASS":
+                line, verdict = line.replace("status=PASS", "status=EVBFAIL", 1), "EVBFAIL"
+        return seen, line, verdict
+
+    def close():
+        feed.close()
+        if evbfeed:
+            evbfeed.close()
+
     try:
-        for p, r in pipeline(todo, lambda k, src: prepare_corpus(k, src, True)):
+        for p, r in pipeline(todo, lambda k, src: prepare_corpus(k, src, True, use_evb)):
             if p.verdict:
                 report(p.key, p, f"#{p.key} {p.name} {p.verdict} {p.why}", p.verdict)
                 continue
             p.extra["r"] = r
             feed.ship(p)
+            if evbfeed:
+                evbfeed.ship(p)
             if feed.full():
                 q, res = feed.finish()
-                report(q.key, q, *judged(q, res, q.extra["r"])[1:])
+                report(q.key, q, *both(q, res)[1:])
         while feed.pending:
             q, res = feed.finish()
-            report(q.key, q, *judged(q, res, q.extra["r"])[1:])
+            report(q.key, q, *both(q, res)[1:])
     except KeyboardInterrupt:
         if tty:
             print()
         note(f"run: interrupted; {tally()}; carry on with -r")
-        feed.close()
+        close()
         return 130
-    feed.close()
+    close()
     if tty:
         print()
     note(f"TOTAL: {tally()}")
@@ -624,10 +735,12 @@ def commit_id():
 
 
 def fuzz(args):
-    forever, count, seed, index, profile, sim_only = False, None, None, 0, None, False
+    forever, count, seed, index, profile, sim_only, use_evb = False, None, None, 0, None, False, False
     it = iter(args)
     for a in it:
-        if a == "--forever":
+        if a == "--evb":
+            use_evb = True
+        elif a == "--forever":
             forever = True
         elif a == "--sim":
             sim_only = True
@@ -653,15 +766,17 @@ def fuzz(args):
     if feed and not feed.serving():
         sys.exit(f"run.py: no spool at {feed.board.host}:{feed.board.spool} -- start fuzz_board.sh there")
     ensure_archive()
+    evbfeed = open_evb() if use_evb else None
     n = {"ok": 0, "rj": 0, "fail": 0}
     started = time.monotonic()
 
-    def record(p, status, why="", board=None, sim=None):
+    def record(p, status, why="", board=None, sim=None, evb=None):
         """One line of FUZZ_LOG and of the terminal for a case."""
         e = p.extra
         why = " ".join(str(why).split())[:100]
+        on_evb = f" evb={evb or '-'}" if evbfeed else ""
         line = (f"{time.strftime('%Y-%m-%dT%H:%M:%S%z')} {commit} m={seed} n={p.key} s={e['seed']} "
-                f"p={e['profile']} {status} board={board or '-'} sim={sim or '-'} lines={e.get('lines', 0)} "
+                f"p={e['profile']} {status} board={board or '-'} sim={sim or '-'}{on_evb} lines={e.get('lines', 0)} "
                 f"g={e.get('g', 0):.1f} b={e.get('b', 0):.1f} t={e.get('m', 0):.1f}")
         logf.write(f"{line} why={why}\n" if why else line + "\n")
         logf.flush()
@@ -671,8 +786,9 @@ def fuzz(args):
             print(f"  reproduce: ./run.py fuzz -s {seed} -n {p.key} -p {e['profile']} -1", flush=True)
 
     def clean(p):
-        for f in (HERE / "build" / "fuzz" / "cases").glob(f"{p.name}.*"):
-            f.unlink()
+        for d in (HERE / "build" / "fuzz" / "cases", EVB.build / "fuzz" / "cases"):
+            for f in d.glob(f"{p.name}.*"):
+                f.unlink()
 
     def summary():
         el = max(time.monotonic() - started, 1)
@@ -680,27 +796,37 @@ def fuzz(args):
         print(f"run: {tot} cases in {int(el) // 60}m{int(el) % 60:02d}s, {n['ok']} passed, {n['rj']} rejected, "
               f"{n['fail']} failed; master seed {seed}, logged in {FUZZ_LOG}", flush=True)
 
-    def judged(p, res):
-        """True when the case passed."""
+    def judged(p, res, eres=None):
+        """True when the case passed: on the board, in selsim, and on the
+        evaluation board with --evb."""
         verdict = field(res, "status")
         cyc = field(res, "cyc")
         fields, simv = simcase.judge(p.sim, p.expect, int(cyc) if cyc else None)
         sim_cyc = field(fields, "sim_cyc")
         cyc = cyc and str(int(cyc) * simcase.CCLK_PER_SCLK)
+        evb_cyc = None
+        if evbfeed:
+            everdict, efields = evb_verdict(p, eres or "")
+            evb_cyc = field(efields, "evb_cyc")
+            evb_cyc = str(int(evb_cyc) * simcase.CCLK_PER_SCLK) if evb_cyc and evb_cyc != "-" else everdict
         clean(p)
+        if verdict == "PASS" and simv == "SIMOK" and evbfeed and everdict != "PASS":
+            record(p, f"EVB_{everdict}", f"exp={p.expect:#x} {efields}", board=cyc, sim=sim_cyc, evb=evb_cyc)
+            return False
         if verdict == "PASS" and simv == "SIMOK":
             n["ok"] += 1
-            record(p, "PASS", board=cyc, sim=sim_cyc)
+            record(p, "PASS", board=cyc, sim=sim_cyc, evb=evb_cyc)
             return True
         if verdict != "PASS":
             trace = "" if verdict or not p.board_out else " " + p.board_out.splitlines()[0]
-            record(p, verdict or "NOANSWER", f"exp={p.expect:#x} {res}{trace}", board=cyc, sim=sim_cyc)
+            record(p, verdict or "NOANSWER", f"exp={p.expect:#x} {res}{trace}", board=cyc, sim=sim_cyc,
+                   evb=evb_cyc)
             if forever:
                 while not feed.serving():
                     print(f"run: waiting for the board ({time.strftime('%H:%M:%S')})", flush=True)
                     time.sleep(60)
         else:
-            record(p, simv, fields, board=cyc, sim=sim_cyc)
+            record(p, simv, fields, board=cyc, sim=sim_cyc, evb=evb_cyc)
         return False
 
     def jobs():
@@ -710,9 +836,10 @@ def fuzz(args):
             i += 1
 
     print(f"run: fuzz from master seed {seed} index {index} (rerun with -s {seed} -n {index}), "
-          f"{'selsim only' if sim_only else 'board ' + feed.board.host}, selcc {commit}", flush=True)
+          f"{'selsim only' if sim_only else 'board ' + feed.board.host}{' and the evb' if evbfeed else ''}, "
+          f"selcc {commit}", flush=True)
     try:
-        for p, _ in pipeline(jobs(), prepare_fuzz):
+        for p, _ in pipeline(jobs(), lambda i, m, pr: prepare_fuzz(i, m, pr, use_evb)):
             if p.verdict:
                 clean(p)
                 if p.verdict == "REJECT":
@@ -733,13 +860,15 @@ def fuzz(args):
                         break
                 continue
             feed.ship(p)
+            if evbfeed:
+                evbfeed.ship(p)
             if feed.full():
                 q, res = feed.finish()
-                if not judged(q, res) and not forever:
+                if not judged(q, res, evbfeed.finish()[1] if evbfeed else None) and not forever:
                     break
         while feed and feed.pending:
             q, res = feed.finish()
-            if not judged(q, res) and not forever:
+            if not judged(q, res, evbfeed.finish()[1] if evbfeed else None) and not forever:
                 break
     except KeyboardInterrupt:
         pass
@@ -748,6 +877,8 @@ def fuzz(args):
             for q, _ in feed.pending:
                 clean(q)
             feed.close()
+        if evbfeed:
+            evbfeed.close()
         logf.close()
     summary()
     return 1 if n["fail"] else 0
