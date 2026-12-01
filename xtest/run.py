@@ -90,17 +90,20 @@ SELCC_FLAGS = ["-proc", PROC, "-char-size-8", f"-DBOARD_BAUD_DIV={BAUD_DIV}U", "
 class Target:
     """A part the cases are built for: its -proc, the harness's UART divisor
     (BOARD_BAUD_DIV) and the directory its harness archive and builds go in."""
-    def __init__(self, proc, baud_div, build):
-        self.proc, self.baud_div, self.build = proc, baud_div, build
+    def __init__(self, proc, baud_div, build, defs=()):
+        self.proc, self.baud_div, self.build, self.defs = proc, baud_div, build, list(defs)
         self.archive = build / "sel" / "libxtest_sel.dlb"
-        self.flags = ["-proc", proc, "-char-size-8", f"-DBOARD_BAUD_DIV={baud_div}U", "-I.", f"-I{LIBSEL_INC}"]
+        self.flags = ["-proc", proc, "-char-size-8", f"-DBOARD_BAUD_DIV={baud_div}U", *self.defs, "-I.",
+                      f"-I{LIBSEL_INC}"]
 
 
 BOARD = Target(PROC, BAUD_DIV, HERE / "build")
 # The ADSP-21569 evaluation board (evb.py): its harness answers at evb.py's
-# 460800 baud from the boot ROM's SCLK0 of about 90.6 MHz.
+# 460800 baud from the boot ROM's SCLK0 of about 90.6 MHz, and resets the
+# chip itself after its result line, so evb.py need not reset the board
+# between cases.
 EVB = Target(os.environ.get("EVB_PROC", "ADSP-21569"), os.environ.get("EVB_BAUD_DIV", "197"),
-             HERE / "build" / "evb")
+             HERE / "build" / "evb", ["-DBOARD_SELF_RESET"])
 HOST_FLAGS = ["-m32", "-msse2", "-mfpmath=sse", "-std=c99", "-pedantic-errors",
               "-Wno-strict-prototypes", "-Wno-deprecated-non-prototype", "-O0"]
 READY_MAX = 10
@@ -481,7 +484,7 @@ def pipeline(jobs, prepare):
 
 def ensure_archive(t=BOARD):
     r = subprocess.run(["make", "-s", "-C", str(HERE), f"BUILD={os.path.relpath(t.build, HERE)}",
-                        f"SEL_PROC={t.proc}", f"BAUD_DIV={t.baud_div}", "lib"],
+                        f"SEL_PROC={t.proc}", f"BAUD_DIV={t.baud_div}", f"SEL_DEFS={' '.join(t.defs)}", "lib"],
                        capture_output=True, text=True)
     if r.returncode != 0:
         sys.exit(f"run.py: libsel did not build for the {t.proc}:\n{r.stdout}{r.stderr}")

@@ -21,6 +21,13 @@ The board is driven from this computer over its two USB bridges:
 - the SOM's FT232R, a serial port wired to the DSP's UART0, which carries the
   harness's answer back.
 
+A reset through the expander costs the SOM's reset supervisor's 140 ms or
+more, so it is done only when needed: a harness built with BOARD_SELF_RESET
+(run.py --evb) resets the chip itself after its result line, and the next
+stream then goes straight to the waiting boot ROM, about 0.1 s a case.  The
+first case, one after a trap or a hang, and a stream that so gets no answer
+reset the board first.
+
 $EVB_UART (default /dev/ttyUSB0) names the serial port, $EVB_FT4222 (default
 "FT4222 A") the FT4222's I2C interface, $EVB_BOOT_BAUD (default 460800) the
 rate the boot ROM is autobauded at and the stream sent at (at 921600 the
@@ -55,6 +62,12 @@ RESET_S = float(os.environ.get("EVB_RESET_MS", "250")) / 1000
 APP_BAUD = int(os.environ.get("EVB_APP_BAUD", str(BOOT_BAUD)))
 WAIT_MS = int(os.environ.get("EVB_WAIT_MS", "120000"))
 LOCK = os.environ.get("EVB_LOCK", "/tmp/sel-evb.lock")
+# Present when the last case ended in a result line and so (built with
+# BOARD_SELF_RESET) reset the chip itself.
+READY = LOCK + ".ready"
+# How long the boot ROM takes after the harness's own reset before it can
+# take a stream.
+SELF_RESET_S = float(os.environ.get("EVB_SELF_RESET_MS", "5")) / 1000
 # SCLK0 as the boot ROM leaves it, measured through UART0: about 90.6 MHz.
 TICKS_PER_MS = int(os.environ.get("EVB_TICKS_PER_MS", "90600"))
 DEPTH = 2
@@ -228,53 +241,79 @@ def take_board(first):
             time.sleep(0.5)
 
 
+def boot_and_read(stream, hard_reset, t0):
+    """Boot the stream, with the board reset first when `hard_reset`, and
+    what the DSP prints up to its result line or a trap's report; None
+    when a UART boot gets no autobaud answer."""
+    import serial
+    out = bytearray()
+    if hard_reset:
+        reset()
+    else:
+        # The boot ROM after the harness's own system reset: preboot.
+        time.sleep(SELF_RESET_S)
+    # Opened after the reset, DTR and RTS let go, as the bench does.
+    ser = serial.Serial(UART, BOOT_BAUD if BOOT == "uart" else APP_BAUD, timeout=0.05,
+                        dsrdtr=False, rtscts=False, xonxoff=False)
+    ser.dtr = False
+    ser.rts = False
+    try:
+        if BOOT == "uart":
+            if not autobaud(ser):
+                return None
+            ser.write(stream)
+            ser.flush()
+            if APP_BAUD != BOOT_BAUD:
+                ser.baudrate = APP_BAUD
+        else:
+            ser.reset_input_buffer()
+            spi_boot(stream)
+        end = t0 + WAIT_MS / 1000
+        while time.monotonic() < end:
+            out += ser.read(4096)
+            if GOT_LINE.search(out):
+                break
+            if TRAP.search(out):
+                # The rest of a trap's report.
+                stop = time.monotonic() + 0.3
+                while time.monotonic() < stop:
+                    out += ser.read(4096)
+                break
+    finally:
+        ser.close()
+    return bytes(out)
+
+
 def run_one(ldr, first=False):
     """(result line, what the DSP printed) for one boot stream."""
-    import serial
     name = Path(ldr).name
     m = re.search(r"\.(0x[0-9a-fA-F]+)\.ldr$", name)
     exp = int(m.group(1), 16) if m else None
     t0 = time.monotonic()
-    out = bytearray()
     lock, prio = take_board(first)
     with lock, prio:
         try:
             stream = ldr_bytes(ldr)
-            reset()
-            # Opened after the reset, DTR and RTS let go, as the bench does.
-            ser = serial.Serial(UART, BOOT_BAUD if BOOT == "uart" else APP_BAUD, timeout=0.05,
-                                dsrdtr=False, rtscts=False, xonxoff=False)
-            ser.dtr = False
-            ser.rts = False
-            try:
-                if BOOT == "uart":
-                    if not autobaud(ser):
-                        return result("NOBOOT", exp, None, None, t0), "evb: no autobaud acknowledge\n"
-                    ser.write(stream)
-                    ser.flush()
-                    if APP_BAUD != BOOT_BAUD:
-                        ser.baudrate = APP_BAUD
-                else:
-                    ser.reset_input_buffer()
-                    spi_boot(stream)
-                end = t0 + WAIT_MS / 1000
-                while time.monotonic() < end:
-                    out += ser.read(4096)
-                    if GOT_LINE.search(out):
-                        break
-                    if TRAP.search(out):
-                        # The rest of a trap's report.
-                        stop = time.monotonic() + 0.3
-                        while time.monotonic() < stop:
-                            out += ser.read(4096)
-                        break
-            finally:
-                ser.close()
+            # A harness built with BOARD_SELF_RESET resets the chip after its
+            # result line, and the boot ROM then waits for the next stream:
+            # READY says the last case ended so.  Otherwise, or if the stream
+            # sent without a reset gets no answer, reset the board.
+            waiting = os.path.exists(READY)
+            if waiting:
+                os.unlink(READY)
+            out = boot_and_read(stream, not waiting, t0)
+            if waiting and not GOT_LINE.search(out) and not TRAP.search(out):
+                t0 = time.monotonic()
+                out = boot_and_read(stream, True, t0)
+            if GOT_LINE.search(out):
+                Path(READY).touch()
         finally:
             fcntl.flock(lock, fcntl.LOCK_UN)
+    if out is None:
+        return result("NOBOOT", exp, None, None, t0), "evb: no autobaud acknowledge\n"
     # What the program printed stays byte for byte, NULs too, for the
     # client's @expect_out check; the answer is read with them removed.
-    printed = bytes(out)
+    printed = out
     text = printed.replace(b"\0", b"").replace(b"\r", b"")
     g = GOT.search(text)
     trap = TRAP.search(text)

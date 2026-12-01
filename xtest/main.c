@@ -20,6 +20,14 @@ void _Exit(int status)
 {
    uint32_t ticks = returned ? returned_ticks : xtest_timer_ticks() - xtest_timer_start;
    xtest_report("got %x ticks %x\r\n", status, ticks);
+#ifdef BOARD_SELF_RESET
+   // A system reset once the line is out: the boot ROM runs again and waits
+   // for the next boot stream, so the host need not reset the board, which
+   // on the evaluation board costs its reset supervisor's 140 ms or more
+   // (Hardware Reference, RCU_CTL.SYSRST).
+   uart_drain();
+   *(volatile uint32_t *)0x3108C000U = 1U;
+#endif
    for (;;) { }
 }
 

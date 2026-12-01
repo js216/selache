@@ -30,6 +30,7 @@
 // UART_STAT bits (HRM 17-44).
 #define BIT_UART_STAT_DR   (1U << 0U)
 #define BIT_UART_STAT_THRE (1U << 5U)
+#define BIT_UART_STAT_TEMT (1U << 7U)
 
 // UART_CLK bits (HRM 17-25).
 #define BIT_UART_CLK_EDBO 0x80000000U
@@ -81,6 +82,12 @@ void uart_putc(const char c)
    while ((MMR(REG_UART0_STAT) & BIT_UART_STAT_THRE) == 0U)
       ;
    MMR(REG_UART0_THR) = (uint32_t)(uint8_t)c;
+}
+
+void uart_drain(void)
+{
+   while ((MMR(REG_UART0_STAT) & BIT_UART_STAT_TEMT) == 0U)
+      ;
 }
 
 int uart_try_getc(void)

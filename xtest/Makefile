@@ -23,8 +23,10 @@ LIBSEL_HDRS := $(wildcard $(LIBSEL_INC)/*.h $(LIBSEL_INC)/*/*.h $(LIBSEL_SRC)/*/
 
 SEL_PROC      ?= ADSP-21565
 BAUD_DIV      ?= 928
+# More -D flags for one board's build (run.py's targets).
+SEL_DEFS      ?=
 SELCC_FLAGS   := -proc $(SEL_PROC) -char-size-8 \
-                 -DBOARD_BAUD_DIV=$(BAUD_DIV)U -I. -I$(LIBSEL_INC)
+                 -DBOARD_BAUD_DIV=$(BAUD_DIV)U $(SEL_DEFS) -I. -I$(LIBSEL_INC)
 SELAS_FLAGS   := -proc $(SEL_PROC)
 
 BUILD := build
@@ -32,7 +34,7 @@ V     ?= 0
 Q     := $(if $(filter 0,$(V)),@,)
 MAKEFILE_DEPS := $(lastword $(MAKEFILE_LIST))
 
-SELCC_ENV := $(SEL_PROC)|$(BAUD_DIV)|$(SELCC_NO)|$(SELCC_SKIP_PASSES)|$(SELCC_SKIP_IR_PASSES)|$(SELCC_SKIP_IR_ONLY_FNS)|$(SELCC_SKIP_PEEPHOLE)|$(SELCC_REGALLOC)|$(SELCC_GRAPH_ONLY_FNS)|$(SELCC_INLINE_ONLY)
+SELCC_ENV := $(SEL_PROC)|$(BAUD_DIV)|$(SEL_DEFS)|$(SELCC_NO)|$(SELCC_SKIP_PASSES)|$(SELCC_SKIP_IR_PASSES)|$(SELCC_SKIP_IR_ONLY_FNS)|$(SELCC_SKIP_PEEPHOLE)|$(SELCC_REGALLOC)|$(SELCC_GRAPH_ONLY_FNS)|$(SELCC_INLINE_ONLY)
 ENV_STAMP := $(BUILD)/sel/selcc_env
 $(shell mkdir -p $(BUILD)/sel; [ "$$(cat $(ENV_STAMP) 2>/dev/null)" = '$(SELCC_ENV)' ] || printf '%s' '$(SELCC_ENV)' > $(ENV_STAMP))
 MAKEFILE_DEPS += $(ENV_STAMP)

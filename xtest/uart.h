@@ -16,6 +16,9 @@ void uart_init(const uint32_t baud_div);
 //   c: character to send.
 void uart_putc(const char c);
 
+// Waits until everything written has left the transmitter.
+void uart_drain(void);
+
 // Non-blocking single-character receive.
 //   returns: 0..255 if a byte was available, -1 if the RX FIFO
 //            was empty.
