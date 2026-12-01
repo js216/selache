@@ -164,11 +164,25 @@ class Evb:
             yield ldr, self.wait(job)
 
 
+def open_ft4222():
+    """The FT4222's I2C/SPI interface.  Opening it fails now and then for a
+    moment just after another client (or this one) let it go; retry for
+    two seconds before giving up."""
+    import ft4222
+    for k in range(20):
+        try:
+            return ft4222.openByDescription(FT4222)
+        except ft4222.FT2XXDeviceError:
+            if k == 19:
+                raise
+            time.sleep(0.1)
+
+
 def expander(*steps):
     """One I2C session writing the expander: each step a run of register
     writes, RESET_S apart."""
     import ft4222
-    dev = ft4222.openByDescription(FT4222)
+    dev = open_ft4222()
     try:
         dev.i2cMaster_Init(100)
         for k, regs in enumerate(steps):
@@ -194,7 +208,7 @@ def spi_boot(stream):
     buf = bytes([0x03]) + stream
     buf += bytes(-len(buf) % 1024)
     divs = {2: "DIV_2", 4: "DIV_4", 8: "DIV_8", 16: "DIV_16", 32: "DIV_32", 64: "DIV_64"}
-    dev = ft4222.openByDescription(FT4222)
+    dev = open_ft4222()
     try:
         dev.setClock(ft4222.SysClock.CLK_80)
         dev.spiMaster_Init(ft4222.SPIMaster.Mode.SINGLE, getattr(ft4222.SPIMaster.Clock, divs[SPI_DIV]),
