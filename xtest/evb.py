@@ -68,6 +68,9 @@ READY = LOCK + ".ready"
 # How long the boot ROM takes after the harness's own reset before it can
 # take a stream.
 SELF_RESET_S = float(os.environ.get("EVB_SELF_RESET_MS", "5")) / 1000
+# A boot that has not printed "start" this long after the stream failed.
+START_S = float(os.environ.get("EVB_START_MS", "2000")) / 1000
+BOOT_TRIES = int(os.environ.get("EVB_BOOT_TRIES", "3"))
 # SCLK0 as the boot ROM leaves it: the CGU's reset values (CGU_CTL 0x3C00,
 # CGU_DIV 0x0A034482, read on the chip), 25 MHz x 60 / 16.
 TICKS_PER_MS = int(os.environ.get("EVB_TICKS_PER_MS", "93750"))
@@ -283,9 +286,14 @@ def boot_and_read(stream, hard_reset, t0):
         else:
             ser.reset_input_buffer()
             spi_boot(stream)
+        booted = time.monotonic()
         end = t0 + WAIT_MS / 1000
         while time.monotonic() < end:
             out += ser.read(4096)
+            # The harness prints "start" before any of the case runs: without
+            # it the boot failed, which no longer wait can mend.
+            if b"start" not in out and time.monotonic() - booted > START_S:
+                break
             if GOT_LINE.search(out):
                 break
             if TRAP.search(out):
@@ -316,16 +324,24 @@ def run_one(ldr, first=False):
             waiting = os.path.exists(READY)
             if waiting:
                 os.unlink(READY)
-            out = boot_and_read(stream, not waiting, t0)
-            if waiting and not GOT_LINE.search(out) and not TRAP.search(out):
+            # A boot that never says "start" is retried at once, from a board
+            # reset, up to BOOT_TRIES times in all.
+            boots = 0
+            for hard in [not waiting] + [True] * (BOOT_TRIES - 1):
+                boots += 1
                 t0 = time.monotonic()
-                out = boot_and_read(stream, True, t0)
-            if GOT_LINE.search(out):
+                out = boot_and_read(stream, hard, t0)
+                if out is None or b"start" in out:
+                    break
+            if out is not None and GOT_LINE.search(out):
                 Path(READY).touch()
         finally:
             fcntl.flock(lock, fcntl.LOCK_UN)
     if out is None:
         return result("NOBOOT", exp, None, None, t0), "evb: no autobaud acknowledge\n"
+    retried = f" boots={boots}" if boots > 1 else ""
+    if b"start" not in out:
+        return result("NOBOOT", exp, None, None, t0) + retried, f"evb: no start line in {boots} boots\n"
     # What the program printed stays byte for byte, NULs too, for the
     # client's @expect_out check; the answer is read with them removed.
     printed = out
@@ -341,7 +357,7 @@ def run_one(ldr, first=False):
         got, ticks, verdict = None, None, "GARBLED"
     else:
         got, ticks, verdict = None, None, "NORESULT"
-    res = result(verdict, exp, got, ticks, t0)
+    res = result(verdict, exp, got, ticks, t0) + retried
     if trap and verdict == "FAULT":
         res += f" why={trap.group(1).decode(errors='replace')}"
     return res, printed.decode(errors="replace")

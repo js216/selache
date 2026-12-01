@@ -606,7 +606,7 @@ def corpus(args):
 
     logf, rawf = open(log_path, "a"), open(raw, "a")
     tty = sys.stdout.isatty()
-    t = {"pass": 0, "incorrect": 0, "slow": 0, "simerr": 0, "nobudget": 0}
+    t = {"pass": 0, "incorrect": 0, "slow": 0, "simerr": 0, "nobudget": 0, "noboot": 0}
     started = time.monotonic()
     ran = 0
 
@@ -617,7 +617,8 @@ def corpus(args):
 
     def tally():
         return (f"{t['pass']} passed, {t['incorrect']} incorrect, {t['slow']} slow, "
-                f"{t['simerr']} past their selsim error, {t['nobudget']} without a budget")
+                f"{t['simerr']} past their selsim error, {t['nobudget']} without a budget"
+                + (f", {t['noboot']} that never booted on the evb (EVBNOBOOT)" if evbfeed else ""))
 
     def report(seen, p, line, verdict):
         nonlocal ran
@@ -631,7 +632,7 @@ def corpus(args):
             print(line, flush=True)
         else:
             t[{"SLOW": "slow", "NOBUDGET": "nobudget", "NOSIMBUDGET": "nobudget",
-               "SIMERR": "simerr"}.get(verdict, "incorrect")] += 1
+               "SIMERR": "simerr", "EVBNOBOOT": "noboot"}.get(verdict, "incorrect")] += 1
             note(line)
             if p.log and verdict == "BUILDFAIL":
                 logf.write(p.log)
@@ -687,7 +688,10 @@ def corpus(args):
             everdict, efields = evb_verdict(q, eres)
             line = f"{line} {efields}"
             if verdict == "PASS" and everdict != "PASS":
-                line, verdict = line.replace("status=PASS", "status=EVBFAIL", 1), "EVBFAIL"
+                # A case that never booted is no verdict on the code: a group
+                # of its own, to run again.
+                v = "EVBNOBOOT" if everdict == "NOBOOT" else "EVBFAIL"
+                line, verdict = line.replace("status=PASS", f"status={v}", 1), v
         return seen, line, verdict
 
     def close():
