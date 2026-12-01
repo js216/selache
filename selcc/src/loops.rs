@@ -1405,6 +1405,177 @@ pub fn remove_dead(ops: &[IrOp]) -> Vec<IrOp> {
 /// Tarjan's algorithm: None for a block the entry does not reach, Some(0)
 /// for the entry.  It takes near-linear time, where the iterative one
 /// takes the square of a switch's cases.
+/// A value the function's entry sets to a constant and nothing reads or
+/// sets again until later code, set where that code starts instead: at
+/// the nearest block that comes before every other access and that none
+/// of them reaches again, outside a SIMD region.  Set at the top it is
+/// live across all between, and where that code holds every register it
+/// is spilled throughout, its loop reloading it each pass
+/// (cctest_perf_afft_dif_g's accumulator `h`, 0 until the hash loop after
+/// the transform: 3 cycles a pass of that loop).  SELCC_NO=sink_inits.
+pub fn sink_inits(ops: &[IrOp]) -> Vec<IrOp> {
+    if crate::switches::off("sink_inits") || ops.is_empty() {
+        return ops.to_vec();
+    }
+    let n = ops.len();
+    let succ = successors(ops);
+    let mut leader = vec![false; n];
+    leader[0] = true;
+    for (i, ss) in succ.iter().enumerate() {
+        if *ss != [i + 1] && i + 1 < n {
+            leader[i + 1] = true;
+        }
+        for &t in ss {
+            if t != i + 1 && t < n {
+                leader[t] = true;
+            }
+        }
+    }
+    let starts: Vec<usize> = (0..n).filter(|&i| leader[i]).collect();
+    let mut block_of = vec![0usize; n];
+    for (b, &st) in starts.iter().enumerate() {
+        let end = starts.get(b + 1).copied().unwrap_or(n);
+        for x in block_of.iter_mut().take(end).skip(st) {
+            *x = b;
+        }
+    }
+    let nb = starts.len();
+    let mut bsucc: Vec<Vec<usize>> = vec![Vec::new(); nb];
+    let mut bpred: Vec<Vec<usize>> = vec![Vec::new(); nb];
+    for b in 0..nb {
+        let last = starts.get(b + 1).copied().unwrap_or(n) - 1;
+        let mut to: Vec<usize> = succ[last].iter().filter(|&&t| t < n).map(|&t| block_of[t]).collect();
+        to.sort_unstable();
+        to.dedup();
+        for tb in to {
+            bsucc[b].push(tb);
+            bpred[tb].push(b);
+        }
+    }
+    let idom = immediate_dominators(nb, &bsucc, &bpred);
+    // The SIMD mode at each operation.
+    let mut simd_at = vec![false; n];
+    let mut on = false;
+    for (i, op) in ops.iter().enumerate() {
+        if let IrOp::Simd(x) = op {
+            on = *x;
+        }
+        simd_at[i] = on;
+    }
+    let mut sites: HashMap<VReg, Vec<usize>> = HashMap::new();
+    for (i, op) in ops.iter().enumerate() {
+        for v in source_vregs(op).into_iter().chain(dest_vregs(op)) {
+            sites.entry(v).or_default().push(i);
+        }
+    }
+    let imm = |v: VReg| -> Option<i64> {
+        let at = sites.get(&v)?;
+        let defs: Vec<usize> = at.iter().copied().filter(|&k| dest_vregs(&ops[k]).contains(&v)).collect();
+        match defs[..] {
+            [k] => match ops[k] {
+                IrOp::LoadImm(_, c) if block_of[k] == 0 => Some(c),
+                _ => None,
+            },
+            _ => None,
+        }
+    };
+    let reaches = |from: &[usize], to: usize| -> bool {
+        let mut seen = vec![false; nb];
+        let mut todo: Vec<usize> = from.iter().flat_map(|&b| bsucc[b].iter().copied()).collect();
+        while let Some(b) = todo.pop() {
+            if b == to {
+                return true;
+            }
+            if !std::mem::replace(&mut seen[b], true) {
+                todo.extend(bsucc[b].iter().copied());
+            }
+        }
+        false
+    };
+    let common = |mut a: usize, b: usize| -> Option<usize> {
+        let chain: HashSet<usize> = std::iter::successors(Some(b), |&x| idom[x].filter(|&p| p != x)).collect();
+        loop {
+            if chain.contains(&a) {
+                return Some(a);
+            }
+            a = idom[a].filter(|&p| p != a)?;
+        }
+    };
+    let mut drop: HashSet<usize> = HashSet::new();
+    let mut put: HashMap<usize, Vec<IrOp>> = HashMap::new();
+    let mut vregs: Vec<VReg> = sites.keys().copied().collect();
+    vregs.sort_unstable();
+    for v in vregs {
+        let at = &sites[&v];
+        let d = at[0];
+        if block_of[d] != 0 || at.len() < 2 {
+            continue;
+        }
+        let k = match ops[d] {
+            // A copy of a constant nothing else reads: the constant moves
+            // with it.  Of one also read elsewhere it would be set twice
+            // (cctest_gcc_dg_graphite_pr83277, the stores' 0 and the
+            // result's, +8 cycles).
+            IrOp::Copy(x, s) if x == v && sites.get(&s).is_some_and(|a| a.len() == 2) => match imm(s) {
+                Some(k) => k,
+                None => continue,
+            },
+            IrOp::LoadImm(x, k) if x == v => k,
+            _ => continue,
+        };
+        let rest: Vec<usize> = at[1..].iter().map(|&i| block_of[i]).collect();
+        if rest.contains(&0) {
+            continue;
+        }
+        let Some(mut x) = rest[1..].iter().try_fold(rest[0], |a, &b| common(a, b)) else { continue };
+        while x != 0 && reaches(&rest, x) {
+            match idom[x] {
+                Some(p) if p != x => x = p,
+                _ => break,
+            }
+        }
+        // Nor into a loop: set there every pass where it was set once
+        // (cctest_llvm_bench_stanford_towers +0.33 %).
+        // And only past a loop, code that may hold every register: past
+        // straight code the move gains nothing and can cost the copy it
+        // made, coalesced at the top (cctest_llvm_bench_stanford_towers,
+        // `R9 = 0` again each call, +0.33 %).
+        if x == 0 || reaches(&rest, x) || reaches(&[x], x) || !(1..x).any(|b| reaches(&[b], b)) {
+            continue;
+        }
+        // And only past code that makes many values, where registers run
+        // short: past a short loop the constant moved apart from another
+        // the allocator would share a register with, set twice
+        // (cctest_gcc_dg_graphite_pr83277, +8 cycles).
+        let made: HashSet<VReg> = (d + 1..starts[x]).flat_map(|i| dest_vregs(&ops[i])).collect();
+        if made.len() < 32 {
+            continue;
+        }
+        let mut p = starts[x];
+        if matches!(ops[p], IrOp::Label(_)) {
+            p += 1;
+        }
+        if simd_at[p.min(n - 1)] || p >= n {
+            continue;
+        }
+        drop.insert(d);
+        put.entry(p).or_default().push(IrOp::LoadImm(v, k));
+    }
+    if drop.is_empty() {
+        return ops.to_vec();
+    }
+    let mut out = Vec::with_capacity(n);
+    for (i, op) in ops.iter().enumerate() {
+        if let Some(new) = put.remove(&i) {
+            out.extend(new);
+        }
+        if !drop.contains(&i) {
+            out.push(op.clone());
+        }
+    }
+    out
+}
+
 fn immediate_dominators(nb: usize, succ: &[Vec<usize>], pred: &[Vec<usize>]) -> Vec<Option<usize>> {
     const NONE: usize = usize::MAX;
     // Depth-first numbering from the entry.
@@ -5228,6 +5399,37 @@ fn op_is_runtime_call(op: &IrOp) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An accumulator the entry sets to 0, read first by a loop after one
+    /// that makes many values, is set after that loop; past a short one it
+    /// stays where it is.  SELCC_NO=sink_inits: set at the entry.
+    #[test]
+    fn a_constant_set_far_ahead_of_its_loop_is_set_there() {
+        let prog = |many: u32| {
+            let mut ops = vec![IrOp::LoadImm(1, 0), IrOp::Copy(100, 1), IrOp::LoadImm(2, 1), IrOp::HardwareLoop { count: 4, end_label: 9 }];
+            for k in 0..many {
+                ops.push(IrOp::LoadImm(200 + k, i64::from(k)));
+                ops.push(IrOp::Store(200 + k, 2, 0));
+            }
+            ops.extend([
+                IrOp::Label(9),
+                IrOp::HardwareLoop { count: 4, end_label: 8 },
+                IrOp::Add(101, 100, 2),
+                IrOp::Copy(100, 101),
+                IrOp::Label(8),
+                IrOp::Ret(Some(100)),
+            ]);
+            ops
+        };
+        let set_at = |ops: &[IrOp]| ops.iter().position(|op| matches!(op, IrOp::LoadImm(100, 0) | IrOp::Copy(100, 1)));
+        let after = |ops: &[IrOp]| ops.iter().position(|op| matches!(op, IrOp::Label(9)));
+        let long = sink_inits(&prog(40));
+        assert!(set_at(&long) > after(&long), "{long:?}");
+        let short = sink_inits(&prog(4));
+        assert!(set_at(&short) < after(&short), "{short:?}");
+        let off = crate::switches::with_off("sink_inits", || sink_inits(&prog(40)));
+        assert!(set_at(&off) < after(&off));
+    }
 
     /// A function of 20000 loops: finding them looks at each jump once,
     /// not every op once a loop (the csmith case of Performance 5).

@@ -12,7 +12,7 @@ use std::collections::HashSet;
 use std::sync::OnceLock;
 
 /// Every switch, with what turning it off leaves.
-pub const SWITCHES: [(&str, &str); 140] = [
+pub const SWITCHES: [(&str, &str); 141] = [
     ("add_chains", "a run of constant adds whose intermediate sums nothing else reads stays one add per step"),
     ("address_regs", "a load or store through an address a loop computes or keeps goes by way of I4, set right before it"),
     ("all_late", "a loop pipelined in a SIMD region places only its loads as late as their readers let them"),
@@ -128,6 +128,7 @@ pub const SWITCHES: [(&str, &str); 140] = [
     ("short_loops", "loop_cost charges a pipelined loop's plain copy for short counts ten passes"),
     ("simd_edges", "NOPs after SIMD mode switches, no pair set by one load, lane sums after the region"),
     ("simd_held", "a loop pipelined in a SIMD region may hold more values than there are registers"),
+    ("sink_inits", "a value the entry sets to a constant stays set there, however far its first use"),
     ("sorted_rest", "the passes a pipelined loop runs outside its kernel keep the body's written order"),
     ("spill_order", "spill slots stay where their values spilled, none brought within reach of an access that shares an instruction with a compute"),
     ("spill_reuse", "a value spilled where it is made is reloaded for a read in the very next instruction"),
