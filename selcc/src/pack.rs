@@ -336,14 +336,18 @@ pub(crate) fn stall(a: &Instruction, b: &Instruction) -> u32 {
 /// the instruction before it, as selsim models it.
 const DAG_WRITE_STALL: usize = 4;
 
-/// Merge runs of up to four neighbouring instructions.  No run crosses an
-/// instruction a label lands on or a delayed branch's slots.
+/// Merge runs of up to five neighbouring instructions, the most one holds:
+/// a product beside a dual add and subtract, with a DM and a PM move (a
+/// pipelined cycle of cctest_perf_afft_dif_g; four put each of its kernel's
+/// cycles in two instructions).  SELCC_NO=run_of_five: four at most.  No
+/// run crosses an instruction a label lands on or a delayed branch's slots.
 pub fn pack(
     instrs: &[MachInstr],
     label_map: &mut HashMap<Label, usize>,
     apart_kernels: &HashMap<Label, HashSet<(u8, u8)>>,
 ) -> Vec<MachInstr> {
     let targets: HashSet<usize> = label_map.values().copied().collect();
+    let max_run = if crate::switches::off("run_of_five") { 4 } else { 5 };
     let mut delay: HashSet<usize> = HashSet::new();
     for (i, mi) in instrs.iter().enumerate() {
         if matches!(
@@ -399,11 +403,11 @@ pub fn pack(
     // `I4 = Rn` (or `I12 = Rn`) and the access through it: the access
     // waits four cycles less one per instruction between (selsim's
     // DAG_WRITE_STALL), so what sits between runs in the wait.  Pairs a
-    // merge of up to four could bring within the four, in order.
+    // merge of up to `max_run` could bring within the four, in order.
     let mut waits: Vec<(usize, usize)> = Vec::new();
     for (w, mi) in instrs.iter().enumerate() {
         let Some((pm, _)) = crate::emit_asm::scratch_write(mi) else { continue };
-        if let Some(a) = (w + 1..n.min(w + DAG_WRITE_STALL + 4))
+        if let Some(a) = (w + 1..n.min(w + DAG_WRITE_STALL + max_run))
             .take_while(|&k| !targets.contains(&k) && crate::emit_asm::scratch_write(&instrs[k]).is_none())
             .find(|&k| crate::emit_asm::scratch_access(&instrs[k].instr, pm))
         {
@@ -413,7 +417,7 @@ pub fn pack(
     // The cycles a merge of `i..end` adds to those waits by taking
     // instructions out from between.
     let waited = |i: usize, end: usize| -> u32 {
-        let from = waits.partition_point(|&(w, _)| w + DAG_WRITE_STALL + 4 <= i);
+        let from = waits.partition_point(|&(w, _)| w + DAG_WRITE_STALL + max_run <= i);
         waits[from..]
             .iter()
             .take_while(|&&(w, _)| w < end)
@@ -436,7 +440,7 @@ pub fn pack(
     for i in (0..n).rev() {
         let st = follows(i).map_or(0, |f| stall(&instrs[i].instr, &f.instr));
         let mut choice: Cover = (1 + st + best[i + 1].0, 1 + best[i + 1].1, st + best[i + 1].2, 1, None);
-        for len in 2..=4 {
+        for len in 2..=max_run {
             let end = i + len;
             if end > n || (i + 1..end).any(|k| targets.contains(&k)) || (i..end).any(|k| delay.contains(&k)) {
                 continue;

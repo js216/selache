@@ -25965,6 +25965,43 @@ mod tests {
         assert!(loops(&asm) > loops(&apart), "{asm}\n----\n{apart}");
     }
 
+    /// dif_g's butterflies, re and im in blocks of their own: four walks
+    /// on DAG2 split with I13 to I15 (SELCC_NO=high_dag_regs: none), the
+    /// split kernel's store pairs its own (two trials of the loop made one
+    /// kernel label, and the unsplit one's pairs took their place), and
+    /// each of its cycles, a product beside a dual add and subtract with a
+    /// DM and a PM move, one instruction (SELCC_NO=run_of_five: fewer).
+    #[test]
+    fn dif_g_cycles_are_one_instruction_each() {
+        let src = "#pragma section(\"seg_l1_block2_bss\")
+                   float re[512];
+                   #pragma section(\"seg_l1_block3_bss\")
+                   float im[512];
+                   void f(unsigned h, const float *tr, const float *ti) {
+                      for (unsigned j = 0U; j < h; j++) {
+                         const float wr = tr[j], wi = ti[j];
+                         for (unsigned g = 0U; g < 64U; g++) {
+                            float *p = &re[(2U * h * g) + j], *q = &re[(2U * h * g) + j + h];
+                            float *pi = &im[(2U * h * g) + j], *qi = &im[(2U * h * g) + j + h];
+                            const float ar = *p, ai = *pi, br = *q, bi = *qi;
+                            const float dr = ar - br, di = ai - bi;
+                            *p = ar + br; *pi = ai + bi;
+                            *q = (dr * wr) - (di * wi); *qi = (dr * wi) + (di * wr);
+                         }
+                      }
+                   }";
+        let full = |asm: &str| {
+            asm.lines()
+                .filter(|l| l.contains('*') && (l.contains('+') || l.contains(" - ")) && l.contains("DM") && l.contains("PM"))
+                .count()
+        };
+        let asm = asm_of(src);
+        let four = crate::switches::with_off("run_of_five", || asm_of(src));
+        let low = crate::switches::with_off("high_dag_regs", || asm_of(src));
+        assert!(full(&asm) > full(&four), "{asm}\n----\n{four}");
+        assert!(full(&low) < full(&asm) && asm.contains("I13"), "{asm}\n----\n{low}");
+    }
+
     /// A walk loaded and stored through one register is split only where
     /// the split's schedule is the shorter: in s115's triangular loop it is
     /// four instructions a pass either way, and the split's own I register

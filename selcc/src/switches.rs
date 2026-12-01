@@ -12,7 +12,7 @@ use std::collections::HashSet;
 use std::sync::OnceLock;
 
 /// Every switch, with what turning it off leaves.
-pub const SWITCHES: [(&str, &str); 136] = [
+pub const SWITCHES: [(&str, &str); 138] = [
     ("add_chains", "a run of constant adds whose intermediate sums nothing else reads stays one add per step"),
     ("address_regs", "a load or store through an address a loop computes or keeps goes by way of I4, set right before it"),
     ("all_late", "a loop pipelined in a SIMD region places only its loads as late as their readers let them"),
@@ -74,6 +74,7 @@ pub const SWITCHES: [(&str, &str); 136] = [
     ("group_held", "a loop pipelined in a SIMD region may hold more values in a multifunction register group than it has registers"),
     ("groups", "the allocator does not steer operands into the multifunction register groups"),
     ("half_stride", "two walks of a pointer half a stride in a register apart may meet"),
+    ("high_dag_regs", "address registers and split walks take I0-I3, I5 and I8-I11 only, never I13-I15"),
     ("hoist", "loop-invariant computations stay in their loops"),
     ("hot_data", "L1 data goes to objects in the order they are laid out, not the most-read first, by the unit and by the link"),
     ("hwloops", "counted loops are compare-and-branch loops, not hardware loops"),
@@ -117,6 +118,7 @@ pub const SWITCHES: [(&str, &str); 136] = [
     ("remove_dead", "dead loop counters and other dead values are left in"),
     ("restrict_alias", "a restrict pointer's accesses keep their order with every other walk's"),
     ("restrict_loads", "a store through any pointer ends every load reuse can see, restrict or not"),
+    ("run_of_five", "pack merges runs of four neighbouring instructions at most"),
     ("same_bus", "pointer walks take the two DAGs in turn, whatever object they walk"),
     ("schedule_loops", "loop bodies are not reordered around float and load stalls"),
     ("select_computes", "a select between a value and an ALU operation on it computes the operation and moves it under the condition"),

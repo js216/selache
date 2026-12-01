@@ -3560,8 +3560,15 @@ pub(crate) fn free_dag_regs(ops: &[IrOp], h: usize, e: usize) -> Vec<u8> {
         _ => None,
     };
     let bcast = ops.iter().any(|op| matches!(op, IrOp::Mode1(..) | IrOp::LoadBcast(..) | IrOp::Dag(DagOp::Load { bcast: true, .. })));
+    // I13-I15 last, kept for the caller as the others are
+    // (`emit_asm::dag_regs_used`): with only I8-I11 a loop of four walks
+    // on DAG2, cctest_perf_afft_dif_g's, could split one of the two it
+    // loads and stores through, and the other's chain held its kernel at
+    // 9 cycles.  SELCC_NO=high_dag_regs: I8-I11 alone.
+    let high: &[u8] = if crate::switches::off("high_dag_regs") { &[] } else { &[13, 14, 15] };
     let mut free: Vec<(u8, bool)> = [0u8, 1, 2, 3, 5, 8, 9, 10, 11]
         .into_iter()
+        .chain(high.iter().copied())
         .filter(|&r| !(bcast && (r == 1 || r == 9)))
         .filter_map(|r| {
             let at: Vec<usize> = ops.iter().enumerate().filter(|(_, op)| dag_i(op) == Some(r)).map(|(k, _)| k).collect();

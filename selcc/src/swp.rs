@@ -103,11 +103,32 @@ thread_local! {
     static LAST_COST: std::cell::Cell<i64> = const { std::cell::Cell::new(i64::MAX) };
 }
 
-/// `pipeline_loop` and the cycles a pass of what it gave takes.
+/// The kernels' apart pairs one trial of `pipeline_cost` made.
+type Kernels = HashMap<Label, HashSet<(u8, u8)>>;
+
+/// `pipeline_loop`, the cycles a pass of what it gave takes, and the apart
+/// pairs it recorded for its kernel, taken back out of `APART`: two trials
+/// of one loop make the same kernel label, and the one not taken must not
+/// leave its pairs for the other's kernel (cctest_perf_afft_dif_g: the
+/// unsplit trial's, which has no I13, left the split kernel's store through
+/// it beside no load).  `keep` puts the chosen one's back.
 #[allow(clippy::too_many_arguments)]
-fn pipeline_cost(ops: &[IrOp], h: usize, e: usize, end: Label, restrict: &[VReg], most: usize, one: bool, one_stage_ok: bool) -> Option<(Vec<IrOp>, i64)> {
+fn pipeline_cost(ops: &[IrOp], h: usize, e: usize, end: Label, restrict: &[VReg], most: usize, one: bool, one_stage_ok: bool) -> Option<(Vec<IrOp>, i64, Kernels)> {
     LAST_COST.with(|c| c.set(i64::MAX));
-    pipeline_loop(ops, h, e, end, restrict, most, one, one_stage_ok).map(|out| (out, LAST_COST.with(|c| c.get())))
+    let before = APART.with_borrow(|a| a.kernels.clone());
+    let out = pipeline_loop(ops, h, e, end, restrict, most, one, one_stage_ok);
+    let made: Kernels = APART.with_borrow_mut(|a| {
+        let made = a.kernels.iter().filter(|(k, v)| before.get(k) != Some(v)).map(|(k, v)| (*k, v.clone())).collect();
+        a.kernels = before;
+        made
+    });
+    out.map(|out| (out, LAST_COST.with(|c| c.get()), made))
+}
+
+/// Put a chosen trial's kernel pairs into `APART`.
+fn keep((out, _, made): (Vec<IrOp>, i64, Kernels)) -> Vec<IrOp> {
+    APART.with_borrow_mut(|a| a.kernels.extend(made));
+    out
 }
 
 /// The I register pairs each pipelined kernel's accesses never meet
@@ -361,18 +382,18 @@ pub fn pipeline(ops: &[IrOp], restrict: &[VReg]) -> Vec<IrOp> {
         if splittable {
             if crate::switches::off("split_shorter") {
                 return split()
-                    .map(|(out, _)| out)
+                    .map(keep)
                     .or_else(|| pipeline_loop(ops, h, e, end, restrict, most, one, false))
                     .or_else(|| pipeline_loop(ops, h, e, end, restrict, most, one, true));
             }
             // Against what the loop gets unsplit, as where it cannot split.
             let whole = || pipeline_cost(ops, h, e, end, restrict, most, one, true);
             return match (split(), whole()) {
-                (Some(s), Some(w)) => Some(if s.1 < w.1 { s.0 } else { w.0 }),
-                (s, w) => s.or(w).map(|(out, _)| out),
+                (Some(s), Some(w)) => Some(keep(if s.1 < w.1 { s } else { w })),
+                (s, w) => s.or(w).map(keep),
             };
         }
-        pipeline_loop(ops, h, e, end, restrict, most, one, true).or_else(|| split().map(|(out, _)| out))
+        pipeline_loop(ops, h, e, end, restrict, most, one, true).or_else(|| split().map(keep))
     })
 }
 
