@@ -41,6 +41,7 @@ from pathlib import Path
 
 UART = os.environ.get("EVB_UART", "/dev/ttyUSB0")
 FT4222 = os.environ.get("EVB_FT4222", "FT4222 A").encode()
+FT4222_ID = 0x0403601C
 BOOT_BAUD = int(os.environ.get("EVB_BOOT_BAUD", "460800"))
 # The rate the harness programs UART0 to (uart_init with BOARD_BAUD_DIV).
 APP_BAUD = int(os.environ.get("EVB_APP_BAUD", str(BOOT_BAUD)))
@@ -85,16 +86,23 @@ class Evb:
         self.seq = 0
 
     def serving(self):
-        """Whether both bridges are there."""
+        """Whether both bridges are there.  The FT4222 is known by its USB
+        id: another client holding it open hides its description."""
         if not os.path.exists(UART):
             return False
         try:
             import ft4222
-            n = ft4222.createDeviceInfoList()
-            return any(ft4222.getDeviceInfoDetail(i, False)["description"] == FT4222
-                       for i in range(n))
-        except Exception:
+        except ImportError:
             return False
+        for _ in range(10):
+            try:
+                n = ft4222.createDeviceInfoList()
+                if any(ft4222.getDeviceInfoDetail(i, False)["id"] == FT4222_ID for i in range(n)):
+                    return True
+            except Exception:
+                pass
+            time.sleep(0.5)
+        return False
 
     def ship(self, ldr):
         self.seq += 1
