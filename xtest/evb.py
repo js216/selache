@@ -68,8 +68,9 @@ READY = LOCK + ".ready"
 # How long the boot ROM takes after the harness's own reset before it can
 # take a stream.
 SELF_RESET_S = float(os.environ.get("EVB_SELF_RESET_MS", "5")) / 1000
-# SCLK0 as the boot ROM leaves it, measured through UART0: about 90.6 MHz.
-TICKS_PER_MS = int(os.environ.get("EVB_TICKS_PER_MS", "90600"))
+# SCLK0 as the boot ROM leaves it: the CGU's reset values (CGU_CTL 0x3C00,
+# CGU_DIV 0x0A034482, read on the chip), 25 MHz x 60 / 16.
+TICKS_PER_MS = int(os.environ.get("EVB_TICKS_PER_MS", "93750"))
 DEPTH = 2
 
 EXPANDER = 0x30
