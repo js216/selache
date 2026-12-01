@@ -164,4 +164,4 @@
    SELCC_NO=frame_objects alone (mark_escaped_frame_slot_range, an escaped
    frame address reaching only its own object): find the store that is
    dropped or moved.  Case, .s and .dxe in
-   ~/.cache/sr835-scratch/fuzz_185fa3dd.
+   the scratch directory (fuzz_185fa3dd), outside the repo.
