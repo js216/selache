@@ -12,7 +12,7 @@ use std::collections::HashSet;
 use std::sync::OnceLock;
 
 /// Every switch, with what turning it off leaves.
-pub const SWITCHES: [(&str, &str); 143] = [
+pub const SWITCHES: [(&str, &str); 145] = [
     ("add_chains", "a run of constant adds whose intermediate sums nothing else reads stays one add per step"),
     ("address_regs", "a load or store through an address a loop computes or keeps goes by way of I4, set right before it"),
     ("all_late", "a loop pipelined in a SIMD region places only its loads as late as their readers let them"),
@@ -48,6 +48,7 @@ pub const SWITCHES: [(&str, &str); 143] = [
     ("dual_slots", "the pipeliner gives an add and its subtract two ALU slots, not the one of a dual add/subtract"),
     ("early_conditions", "a conditional compute stays right after the compute that sets its condition, its result late for the next"),
     ("early_index", "the scratch index register I4 is set right before the access through it, waiting out its stall"),
+    ("early_top_window", "the rename ahead of the prologue looks for stale loop-top loads in the first five instructions only, as after packing"),
     ("early_unroll", "inner loops are not unrolled before index_walks for pair_lanes to take the loop around them"),
     ("entry_copies", "two copies of one source at a function's start stay two values"),
     ("extract_byte", "a byte of a 64-bit value is taken by masks and shifts, not a field extract"),
@@ -124,6 +125,7 @@ pub const SWITCHES: [(&str, &str); 143] = [
     ("restrict_loads", "a store through any pointer ends every load reuse can see, restrict or not"),
     ("run_of_five", "pack merges runs of four neighbouring instructions at most"),
     ("same_bus", "pointer walks take the two DAGs in turn, whatever object they walk"),
+    ("saved_top_renames", "a stale loop-top load is renamed to caller-saved registers only, not to ones the prologue saves anyway"),
     ("schedule_loops", "loop bodies are not reordered around float and load stalls"),
     ("select_computes", "a select between a value and an ALU operation on it computes the operation and moves it under the condition"),
     ("select_flags", "a select on a comparison tests the comparison's value against zero"),
