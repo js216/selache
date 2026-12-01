@@ -4631,9 +4631,14 @@ impl<'p> Machine<'p> {
         // an add and a product beside a DM and a PM load from block 1, a
         // cycle a pass less than selsim had, code in block 0 or 1).  A
         // dual store into the code's block pays both (cctest_csmith_95a80f5f).
+        // So does a load and a store in one block, either half the store:
+        // its second cycle gives the product beside it its time (set 393,
+        // nd_*: `F2 = F1 * F4, R14 = DM(I2, M6), PM(I9, M14) = R2` with I2
+        // and I9 in block 1 costs as much read by the next add or not;
+        // cctest_tsvc_s1115's inner loop, a cycle a pass less).
         for r in 0..16 {
             if self.producers[r].at == self.instret {
-                self.produced_settled[r] = conflict || last_of_loop || self.dual_reads_one_block;
+                self.produced_settled[r] = conflict || last_of_loop || self.dual_one_block;
             }
         }
         if blocked && !last_of_loop || self.dual_reads_one_block && alone {
@@ -8636,6 +8641,19 @@ mod tests {
             cycles(&["I0 = 0x2C0000", "I8 = 0x2C0010", "M6 = 1", "M14 = 1", "NOP", lc, first, last])
         };
         assert_eq!(pass("F0 = F0 + F1"), pass("F0 = F0 + F2"));
+    }
+
+    /// So is one beside a load and a store in one block, either half the
+    /// store (set 393, nd_two against nd_nodep_mul).
+    #[test]
+    fn a_load_and_a_store_in_one_block_give_the_product_beside_them_its_time() {
+        let pass = |first: &str, last: &str| {
+            let lc = "LCNTR = 8 , DO (PC, 2) UNTIL LCE";
+            cycles(&["I0 = 0x2C0000", "I8 = 0x2C0010", "M6 = 1", "M14 = 1", "NOP", lc, first, last])
+        };
+        for last in ["F1 = F4 * F3, R4 = DM(I0, M6), PM(I8, M14) = R3", "F1 = F4 * F3, DM(I0, M6) = R4, R3 = PM(I8, M14)"] {
+            assert_eq!(pass("F0 = F0 + F1", last), pass("F0 = F0 + F2", last));
+        }
     }
 
     /// A dual move into the code's block takes its block conflict in its

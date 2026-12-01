@@ -1,0 +1,53 @@
+start
+cmmr sysctl 4 l1c 0 btb 9
+mb st_same 392
+mb st_b2 392
+mb st_far 396
+mb main3 392
+mb ldld 392
+mb st_nocomp 392
+mb st_only 328
+mb empty 251
+mb sx_b1_dep 412
+mb sx_b1_dep_pmrd 412
+mb sx_b1_nodep 412
+mb sx_b1_nodep_pmrd 412
+mb sx_b2_dep 404
+mb sx_b2_dep_pmrd 404
+mb sx_b2_nodep 340
+mb sx_b2_nodep_pmrd 340
+mb s15_two 359
+mb s15_three 363
+mb s15_two_m1 359
+mb s15_three_m1 363
+mb nest_two 773
+mb nest_three 768
+mb nest_two_b 773
+mb nest_two_c1296_b2592 773
+mb nest_two_c5184_b15552 773
+mb nest_two_c10368_b5184 773
+mb nest_two_c5188_b10372 773
+mb nest_two_c5192_b10368 773
+mb nest_two_m1 773
+mb nj_two 839
+mb nns_two 773
+mb njns_two 839
+mb nj_three 835
+mb nns_three 769
+mb njns_three 835
+mb nd_nodep_ld 774
+mb nd_nodep_mul 774
+mb nd_nodep 774
+mb nd_pmrd 774
+mb nd_dmst 774
+mb nd_noalu 774
+mb nd_noalu_nodep 774
+mb nd_dmonly 773
+mb nd_dmonly_nodep 616
+mb nd_pmst 774
+mb nd_pmst_nodep 616
+mb nd_pmrd_nodep 774
+mb nd_st_b2 774
+mb nd_st_b2_nodep 616
+
+got 55 ticks 8c5396
