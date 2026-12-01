@@ -1,16 +1,3 @@
-10. [correctness] GitHub issue #2 (angellinares): selas' 48-bit Type 5a
-   transfers (.NOCOMPRESS, the last instructions of a hardware loop) use
-   the wrong UREG code for every system register from PC up: `R0 = EMUCLK`
-   reads LCNTR on the chip; TPERIOD and USTAT1 land on I0 and R0.  The
-   32-bit forms are right.  Codes from the Programming Reference's UREG
-   table (ch. 27): CURLCNTR 0x67, LCNTR 0x68, EMUCLK 0x69, EMUCLK2 0x6A,
-   MODE1 0x72.  Reported against 2b26d3b: check it on main first.  Fix
-   proposed in PR #4 by Leomayoral (b9a6a6112, branch
-   fix/type5a-system-registers): Type 5a through visa_ureg_code, plus
-   TPERIOD, TCOUNT, USTAT1-4 and MMASK, and the disassembler to match.
-   If valid, apply it by hand on main, Leomayoral as the commit's author,
-   `Fixes #2`.
-
 11. [perf] dif_g 6472 selsim cycles against the assembly's 6072 (390b047c2;
    its kernel 4 instructions a pass, as the assembly's): 1383 in the
    loop around it, 86 in each of its 16 passes: a JUMP over the plain copy of the
