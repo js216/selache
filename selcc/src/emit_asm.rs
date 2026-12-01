@@ -240,6 +240,7 @@ pub fn emit_module_sections(
     unit: &mut TranslationUnit,
     pragma_sections: &std::collections::HashMap<String, String>,
 ) -> Result<AsmModule> {
+    crate::swp::set_sections(pragma_sections);
     let mut out = String::new();
     // SELCC_NO=auto_place: this unit's own budgets place what the source
     // did not.
@@ -5776,11 +5777,15 @@ fn emit_function_instrs(
         let late = once(steer);
         EARLY_UNROLL.with(|e| e.set(true));
         let late = late?;
-        // Only clearly cheaper: what the estimate leaves out (counts it
-        // does not know, the fetch) decides within a few percent, and there
-        // the unrolled code ran slower (cctest_csmith_811ee517's func_1,
-        // estimated 2.6 % cheaper; the gains come with 3.5 % to 54 %).
-        Ok(if early.loop_cost < 0.97 * late.loop_cost { early } else { late })
+        // The cheaper by loop_cost.  A 3 % margin stood here while counts
+        // in registers were all charged ten passes, which made the estimate
+        // wrong by more than that (cctest_csmith_811ee517's func_1 slower
+        // unrolled, estimated 2.6 % cheaper); with them read back to their
+        // constants (`known_counts`) it held back real gains instead
+        // (cctest_csmith_a51b45ca 5.4 % faster unrolled, estimated 2.9 %):
+        // over the 271 corpus cases this changes in selsim, no margin is
+        // the best, and the cases it was set for are no slower.
+        Ok(if early.loop_cost < late.loop_cost { early } else { late })
     };
     crate::gra::took_steering();
     let steered = once(true)?;
@@ -5849,6 +5854,34 @@ thread_local! {
 /// cctest_st_0850496a's 40-pass sum 33 % faster).
 fn loop_cost(instrs: &[MachInstr], label_map: &HashMap<Label, usize>, short: &HashMap<Label, i64>) -> f64 {
     let mut weight = vec![1f64; instrs.len() + 1];
+    let entries: HashSet<usize> = label_map.values().copied().collect();
+    // A count in a register that the straight code before the DO loads with
+    // a constant, with no label, call or jump between: that constant.
+    // Charged ten, a loop of 128 passes counted in R3 weighed less than
+    // the same loop with its count 127 as an immediate, and the
+    // early-unroll trial took the slower function (cctest_perf_rows, the
+    // unrolled one 57016 cycles, the other 133816).  SELCC_NO=known_counts.
+    let known = |d: usize, u: u32| -> Option<f64> {
+        if crate::switches::off("known_counts") {
+            return None;
+        }
+        for j in (0..d).rev() {
+            if entries.contains(&(j + 1)) {
+                return None;
+            }
+            match instrs[j].instr {
+                Instruction::Branch { .. }
+                | Instruction::CJump { .. }
+                | Instruction::IndirectBranch { .. }
+                | Instruction::Return { .. }
+                | Instruction::DoLoop { .. } => return None,
+                Instruction::LoadImm { ureg, value } if ureg == u => return Some(f64::from(value.max(1))),
+                ref other if crate::regalloc::instr_defs(other).contains(&u) => return None,
+                _ => {}
+            }
+        }
+        None
+    };
     for (d, mi) in instrs.iter().enumerate() {
         if let Instruction::DoLoop { counter, end_pc } = mi.instr {
             // A pipelined loop's plain copy runs only for a count below
@@ -5858,7 +5891,7 @@ fn loop_cost(instrs: &[MachInstr], label_map: &HashMap<Label, usize>, short: &Ha
             let n = match (counter, short.get(&end_pc)) {
                 (selinstr::encode::LoopCounter::Ureg(_), Some(&t)) if !crate::switches::off("short_loops") => (t as f64 / 2.0).max(1.0),
                 (selinstr::encode::LoopCounter::Immediate(n), _) => f64::from(n.max(1)),
-                (selinstr::encode::LoopCounter::Ureg(_), _) => 10.0,
+                (selinstr::encode::LoopCounter::Ureg(u), _) => known(d, u).unwrap_or(10.0),
             };
             if let Some(&e) = label_map.get(&end_pc) {
                 for x in weight.iter_mut().take(e.min(instrs.len())).skip(d + 1) {
@@ -5868,18 +5901,47 @@ fn loop_cost(instrs: &[MachInstr], label_map: &HashMap<Label, usize>, short: &Ha
         }
     }
     let mut total = 0.0;
+    // An address formed from an I register a move, an immediate or a
+    // load set waits for it until five cycles after the set (Programming
+    // Reference table 4-40; selsim's DAG_WRITE_STALL), any I register, not
+    // the scratch one alone, and counted in cycles: the stalls of the
+    // instructions between give it its time, and a compute's stall in the
+    // same instruction overlaps it.  Counted as instructions, the scratch
+    // register's alone and only its latest set, the early-unroll trial took
+    // three stores through a walk register set just before them over three
+    // at offsets of I4 (cctest_csmith_3434b062, once known_counts told it
+    // the loop's 3); counted in full beside the stalls between, it gave up
+    // an unrolled copy whose I4 and I12 sets alternate
+    // (cctest_gcc_dgt_pr45764).  The clock starts again at each label.
+    // SELCC_NO=dag_set_waits: the scratch register's latest set alone.
+    let timed = !crate::switches::off("dag_set_waits");
+    let mut t = 0.0f64;
+    let mut ready = [f64::NEG_INFINITY; 16];
     for (i, mi) in instrs.iter().enumerate() {
+        let stall = if i > 0 { f64::from(crate::pack::stall(&instrs[i - 1].instr, &mi.instr)) } else { 0.0 };
         let mut c = 1.0;
-        if i > 0 {
-            c += f64::from(crate::pack::stall(&instrs[i - 1].instr, &mi.instr));
-        }
-        for back in 1..=4usize {
-            let Some(w) = i.checked_sub(back) else { break };
-            if let Some((pm, _)) = scratch_write(&instrs[w]) {
-                if scratch_access(&mi.instr, pm) {
-                    c += (5 - back) as f64;
+        if timed {
+            if entries.contains(&i) {
+                ready = [f64::NEG_INFINITY; 16];
+            }
+            let wait = (0..16u8).filter(|&n| dag_access(&mi.instr, n >= 8, n % 8)).map(|n| ready[n as usize] - t).fold(0.0f64, f64::max);
+            c += stall.max(wait);
+            for n in 0..16u8 {
+                if sets_ureg(&mi.instr, target::ureg_i(n)) {
+                    ready[n as usize] = t + c - 1.0 + 5.0;
                 }
-                break;
+            }
+            t += c;
+        } else {
+            c += stall;
+            for back in 1..=4usize {
+                let Some(w) = i.checked_sub(back) else { break };
+                if let Some((pm, _)) = scratch_write(&instrs[w]) {
+                    if scratch_access(&mi.instr, pm) {
+                        c += (5 - back) as f64;
+                    }
+                    break;
+                }
             }
         }
         total += c * weight[i];
@@ -6199,8 +6261,10 @@ fn emit_function_with(
     ir = if run("schedule_loops") && graph && !off("schedule_loops") { crate::loops::schedule_loops(&ir) } else { ir };
     // SELCC_NO=pipeline: no modulo scheduling.
     crate::swp::take_short_loops();
+    crate::swp::take_apart_kernels();
     ir = if run("pipeline") && graph && !off("pipeline") { crate::swp::pipeline(&ir, &lower_result.restrict) } else { ir };
     let short_loops = crate::swp::take_short_loops();
+    let apart_kernels = crate::swp::take_apart_kernels();
     ir = crate::loops::straighten_one_pass_loops(&ir);
     // No pass after the pipeliner tells a block's restrict pointers apart:
     // each is the value it was set to, for load reuse and the allocator.
@@ -6491,7 +6555,7 @@ fn emit_function_with(
     } else if skipping("pack") {
         pack_multifunction(&optimized, &mut label_map)
     } else {
-        crate::pack::pack(&optimized, &mut label_map)
+        crate::pack::pack(&optimized, &mut label_map, &apart_kernels)
     };
     // SELCC_NO=early_conditions: a condition set right before its reader.
     optimized = if crate::switches::off("early_conditions") {
@@ -10615,6 +10679,20 @@ pub(crate) fn scratch_access(instr: &Instruction, pm: bool) -> bool {
     }
 }
 
+/// Whether `instr` addresses memory through I register `i` of the PM
+/// side (`pm`, I8-I15) or the DM side (I0-I7).
+fn dag_access(instr: &Instruction, pm: bool, i: u8) -> bool {
+    match *instr {
+        Instruction::UregDagMove { pm: p, i_reg, .. } | Instruction::UregMemAccess { pm: p, i_reg, .. } => p == pm && i_reg == i,
+        Instruction::ComputeLoadStore { access, .. } => access.pm == pm && access.i_reg == i,
+        Instruction::DualMove { dm, pm: p, .. } => (if pm { p.i_reg } else { dm.i_reg }) == i,
+        Instruction::ImmStore { pm: p, i_reg, .. } => p == pm && i_reg == i,
+        Instruction::ImmShiftMem { i_reg, .. } => !pm && i_reg == i,
+        Instruction::SubWordMove { addr: SubAddr::Dag { pm: p, i_reg, .. } | SubAddr::Imm { pm: p, i_reg, .. }, .. } => p == pm && i_reg == i,
+        _ => false,
+    }
+}
+
 /// Whether the scratch register's set-up, `I = src`, may move above `x`.
 fn passes_scratch(x: &MachInstr, pm: bool, src: u32) -> bool {
     let n = target::SCRATCH_I as u32 + if pm { 8 } else { 0 };
@@ -11946,6 +12024,33 @@ mod tests {
             dest: target::ureg_i(dest),
             src,
         })
+    }
+
+    /// A store through I1 right after `I1 = R0` waits for I1, as one
+    /// through the scratch register does; a stall of the instruction
+    /// between gives the wait its time.  SELCC_NO=dag_set_waits: the
+    /// scratch register's alone.
+    #[test]
+    fn loop_cost_charges_the_wait_for_any_i_register_set() {
+        let store = |i: u8| {
+            plain_mi(Instruction::UregDagMove {
+                pm: false,
+                write: true,
+                ureg: 1,
+                i_reg: i,
+                m_reg: 6,
+                cond: target::COND_TRUE,
+                compute: None,
+                post_modify: true,
+                lw: false,
+            })
+        };
+        let cost = |v: &[MachInstr]| loop_cost(v, &HashMap::new(), &HashMap::new());
+        let near = [set_index(1, 0), store(1)];
+        let apart = [set_index(1, 0), plain_mi(Instruction::Nop), plain_mi(Instruction::Nop), plain_mi(Instruction::Nop), plain_mi(Instruction::Nop), store(1)];
+        assert_eq!(cost(&near), 2.0 + 4.0);
+        assert_eq!(cost(&apart), 6.0);
+        assert_eq!(crate::switches::with_off("dag_set_waits", || cost(&near)), 2.0);
     }
 
     fn load_through(pm: bool, ureg: u32) -> MachInstr {

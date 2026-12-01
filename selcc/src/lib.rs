@@ -25941,6 +25941,74 @@ mod tests {
 
     /// An inner loop of eight passes in a loop is eight copies of its
     /// body, each a conditional XOR, with no DO of its own.
+    /// re[2hg + j] and re[2hg + j + h] walked by g, h only in a register:
+    /// half a stride apart, they never meet while h is not 0, which the
+    /// pipelined loop tests before it runs, and the loop is pipelined
+    /// (cctest_perf_afft_dif_g).  SELCC_NO=half_stride: as if they could.
+    #[test]
+    fn walks_half_a_register_stride_apart_are_pipelined() {
+        let src = "float re[512], im[512];
+                   void f(unsigned h, float wr, float wi) {
+                      for (unsigned j = 0U; j < h; j++)
+                         for (unsigned g = 0U; g < 64U; g++) {
+                            float *p = &re[(2U * h * g) + j], *q = &re[(2U * h * g) + j + h];
+                            float *pi = &im[(2U * h * g) + j], *qi = &im[(2U * h * g) + j + h];
+                            const float ar = *p, ai = *pi, br = *q, bi = *qi;
+                            const float dr = ar - br, di = ai - bi;
+                            *p = ar + br; *pi = ai + bi;
+                            *q = (dr * wr) - (di * wi); *qi = (dr * wi) + (di * wr);
+                         }
+                   }";
+        let loops = |asm: &str| asm.matches("LCNTR").count();
+        let asm = asm_of(src);
+        let apart = crate::switches::with_off("half_stride", || asm_of(src));
+        assert!(loops(&asm) > loops(&apart), "{asm}\n----\n{apart}");
+    }
+
+    /// A walk loaded and stored through one register is split only where
+    /// the split's schedule is the shorter: in s115's triangular loop it is
+    /// four instructions a pass either way, and the split's own I register
+    /// is set at every entry (cctest_tsvc_s115).  SELCC_NO=split_shorter:
+    /// split whenever it can be.
+    #[test]
+    fn a_walk_is_split_only_for_a_shorter_schedule() {
+        let src = "float a[36], aa[36][36];
+                   void s115(void) { for (int j = 0; j < 36; j++) for (int i = j + 1; i < 36; i++) a[i] -= aa[j][i] * a[j]; }";
+        let sets = |asm: &str| asm.lines().filter(|l| { let l = l.trim().replace(' ', ""); l.starts_with('I') && l.contains("=R") }).count();
+        let asm = asm_of(src);
+        let split = crate::switches::with_off("split_shorter", || asm_of(src));
+        assert!(sets(&asm) < sets(&split), "{asm}\n----\n{split}");
+    }
+
+    /// A store is paired with another access only where the two walks
+    /// are of globals in different declared sections: in one L1 block the
+    /// pair takes two cycles and gains none (cctest_gcc_dgt_pr87665,
+    /// cctest_tsvc_s115).  SELCC_NO=pair_blocks: paired in one section too.
+    #[test]
+    fn stores_pair_only_across_declared_sections() {
+        let body = "void foo(void) {
+                       for (int i = 0; i < 1024; ++i) {
+                          long tem = a[i].x;
+                          a[i].x = 0;
+                          b[i].x = tem;
+                          b[i].y = a[i].y;
+                       }
+                    }";
+        let one = format!("struct X {{ long x; long y; }};\nstruct X a[1024], b[1024];\n{body}");
+        let two = format!("struct X {{ long x; long y; }};\nstruct X a[1024];\n#pragma section(\"seg_l1_block3_bss\")\nstruct X b[1024];\n{body}");
+        let pairs = |asm: &str| {
+            asm.lines()
+                .filter(|l| {
+                    let l = l.replace(' ', "");
+                    l.contains(',') && l.contains("PM(") && l.contains("DM(") && l.matches('=').count() == 2 && (l.starts_with("DM(") || l.contains(",PM("))
+                })
+                .count()
+        };
+        assert_eq!(pairs(&asm_of(&one)), 0, "{}", asm_of(&one));
+        assert!(pairs(&asm_of(&two)) > 0, "{}", asm_of(&two));
+        assert!(crate::switches::with_off("pair_blocks", || pairs(&asm_of(&one))) > 0);
+    }
+
     /// A loop bound chosen by conditions on values the loop never sets is
     /// worked out once before it, and the loop is then counted (yarpgen
     /// 951d9f22, 55 % faster).  SELCC_NO=bound_regions: worked out every

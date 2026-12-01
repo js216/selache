@@ -12,7 +12,7 @@ use std::collections::HashSet;
 use std::sync::OnceLock;
 
 /// Every switch, with what turning it off leaves.
-pub const SWITCHES: [(&str, &str); 128] = [
+pub const SWITCHES: [(&str, &str); 136] = [
     ("add_chains", "a run of constant adds whose intermediate sums nothing else reads stays one add per step"),
     ("address_regs", "a load or store through an address a loop computes or keeps goes by way of I4, set right before it"),
     ("all_late", "a loop pipelined in a SIMD region places only its loads as late as their readers let them"),
@@ -38,6 +38,7 @@ pub const SWITCHES: [(&str, &str); 128] = [
     ("dag2", "pointer walks use DAG1 only"),
     ("dag2_saves", "a DAG2 register the function keeps for its caller is saved by way of R0, not stored through I6"),
     ("dag_reuse", "each DAG register to one pointer walk a function"),
+    ("dag_set_waits", "the loop cost estimate charges the wait after an I register is set for the scratch register alone"),
     ("dag_setup", "an inner loop's DAG set-up stays inside the loop around it"),
     ("dag_walks", "loop pointers are not walked in DAG registers with post-modify"),
     ("derived_walks", "an index scaled by a stride the loop does not change is not walked"),
@@ -72,6 +73,7 @@ pub const SWITCHES: [(&str, &str); 128] = [
     ("group_cost", "operands steered into the multifunction groups stay there where plain allocation costs less"),
     ("group_held", "a loop pipelined in a SIMD region may hold more values in a multifunction register group than it has registers"),
     ("groups", "the allocator does not steer operands into the multifunction register groups"),
+    ("half_stride", "two walks of a pointer half a stride in a register apart may meet"),
     ("hoist", "loop-invariant computations stay in their loops"),
     ("hot_data", "L1 data goes to objects in the order they are laid out, not the most-read first, by the unit and by the link"),
     ("hwloops", "counted loops are compare-and-branch loops, not hardware loops"),
@@ -88,6 +90,7 @@ pub const SWITCHES: [(&str, &str); 128] = [
     ("jump_ends", "a value the graph allocator finds live at the function's entry only through the edge it keeps from an unconditional jump to what follows it stays live up to the entry"),
     ("jump_tables", "a switch on many dense constant cases searches them rather than jumping through a table"),
     ("known_bits", "an AND that clears only bits known to be zero is kept"),
+    ("known_counts", "loop_cost charges a loop counted in a register ten passes, even one the code before loads with a constant"),
     ("late_loads", "a modulo-scheduled load stays as early as it can go, its register held past ii"),
     ("load_remat", "a load whose value a dead register holds is a copy of that register, never loaded again where holding it costs a spill or a register saved for the caller"),
     ("loop_top_hoist", "a stale load at a loop's top is padded past the fifth instruction, not moved there by the independent instructions after it"),
@@ -104,6 +107,7 @@ pub const SWITCHES: [(&str, &str); 128] = [
     ("one_stage", "a loop whose modulo schedule takes one stage keeps its order, stalls and all"),
     ("outer_loops", "a loop with a hardware loop inside stays a compare-and-branch loop"),
     ("outer_walks", "pointers in a loop with a loop inside are not walked in DAG registers"),
+    ("pair_blocks", "a store is paired with an access of a walk of another global in its own declared section"),
     ("pair_lanes", "no SIMD: neighbouring loop halves are not paired onto PEx and PEy"),
     ("pair_passes", "a hardware loop's passes run one at a time, never two at once on PEx and PEy"),
     ("pass_elision", "register copies after allocation are kept, not renamed away"),
@@ -123,10 +127,14 @@ pub const SWITCHES: [(&str, &str); 128] = [
     ("sorted_rest", "the passes a pipelined loop runs outside its kernel keep the body's written order"),
     ("spill_order", "spill slots stay where their values spilled, none brought within reach of an access that shares an instruction with a compute"),
     ("spill_reuse", "a value spilled where it is made is reloaded for a read in the very next instruction"),
+    ("split_before_one", "a loop whose walk could be split takes a one-stage schedule before the split is tried"),
+    ("split_shorter", "a split walk is pipelined only where its schedule is shorter than the unsplit one's"),
     ("split_walks", "a walk a loop both loads and stores through stays on one I register, and two walks of a pointer may touch the same word in any iterations"),
     ("stack_args", "an argument passed on the stack is read by way of I4, set from I6 and moved to it, not at its offset from I6"),
     ("statement_temps", "a statement's temporaries keep slots of their own, never shared with another's"),
+    ("still_constants", "a constant a loop outside a SIMD region sets each pass stays in its pipelined body"),
     ("still_walks", "a base a loop does not move stays one, accessed at offsets, beside walks it could pair with"),
+    ("store_pairs", "a store shares no instruction with another access, even where the pipeliner proved them apart"),
     ("sub_offsets", "a byte or short access at a constant from a pointer adds the constant first, not taking it as the access's offset"),
     ("sub_word", "a char or short in memory is read as its word and the lane taken out, and written by a read-modify-write of the word"),
     ("switch_search", "a switch on many constant cases tests them one after another, never halving them"),
