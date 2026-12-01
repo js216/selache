@@ -12,7 +12,7 @@ use std::collections::HashSet;
 use std::sync::OnceLock;
 
 /// Every switch, with what turning it off leaves.
-pub const SWITCHES: [(&str, &str); 138] = [
+pub const SWITCHES: [(&str, &str); 140] = [
     ("add_chains", "a run of constant adds whose intermediate sums nothing else reads stays one add per step"),
     ("address_regs", "a load or store through an address a loop computes or keeps goes by way of I4, set right before it"),
     ("all_late", "a loop pipelined in a SIMD region places only its loads as late as their readers let them"),
@@ -87,10 +87,12 @@ pub const SWITCHES: [(&str, &str); 138] = [
     ("inline_fminmax", "copysignf, fminf and fmaxf are calls to libsel's, not compiled in line"),
     ("inline_scopes", "an inlined call's objects are the function's own, never sharing slots with another call's"),
     ("inner_unswitch", "an invariant test in a loop with no loop inside stays in it"),
+    ("jam_globals", "two passes run at once test their walks apart even where each is of another global"),
     ("jam_passes", "a loop with a loop inside runs its passes one at a time, never two at once on PEx and PEy"),
     ("jump_ends", "a value the graph allocator finds live at the function's entry only through the edge it keeps from an unconditional jump to what follows it stays live up to the entry"),
     ("jump_tables", "a switch on many dense constant cases searches them rather than jumping through a table"),
     ("known_bits", "an AND that clears only bits known to be zero is kept"),
+    ("known_count_test", "a pipelined loop whose count is known but whose stride is tested tests its count too"),
     ("known_counts", "loop_cost charges a loop counted in a register ten passes, even one the code before loads with a constant"),
     ("late_loads", "a modulo-scheduled load stays as early as it can go, its register held past ii"),
     ("load_remat", "a load whose value a dead register holds is a copy of that register, never loaded again where holding it costs a spill or a register saved for the caller"),

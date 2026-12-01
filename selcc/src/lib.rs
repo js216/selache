@@ -26002,6 +26002,39 @@ mod tests {
         assert!(full(&low) < full(&asm) && asm.contains("I13"), "{asm}\n----\n{low}");
     }
 
+    /// dif_g's butterflies with their twiddles global too: jam_passes runs
+    /// passes j and j + 1 at once with no test that a walk of re meets one
+    /// of im or the twiddles (SELCC_NO=jam_globals: each pair tested), and
+    /// the pipelined loop, its count known, tests only its stride
+    /// (SELCC_NO=known_count_test: the count against the threshold too).
+    #[test]
+    fn walks_of_other_globals_and_known_counts_take_no_tests() {
+        let src = "#pragma section(\"seg_l1_block2_bss\")
+                   float re[512];
+                   #pragma section(\"seg_l1_block3_bss\")
+                   float im[512];
+                   float tr[256], ti[256];
+                   void f(unsigned h) {
+                      for (unsigned j = 0U; j < h; j++) {
+                         const float wr = tr[j], wi = ti[j];
+                         for (unsigned g = 0U; g < 64U; g++) {
+                            float *p = &re[(2U * h * g) + j], *q = &re[(2U * h * g) + j + h];
+                            float *pi = &im[(2U * h * g) + j], *qi = &im[(2U * h * g) + j + h];
+                            const float ar = *p, ai = *pi, br = *q, bi = *qi;
+                            const float dr = ar - br, di = ai - bi;
+                            *p = ar + br; *pi = ai + bi;
+                            *q = (dr * wr) - (di * wi); *qi = (dr * wi) + (di * wr);
+                         }
+                      }
+                   }";
+        let count = |asm: &str, w: &str| asm.matches(w).count();
+        let asm = asm_of(src);
+        let tested = crate::switches::with_off("jam_globals", || asm_of(src));
+        let counted = crate::switches::with_off("known_count_test", || asm_of(src));
+        assert!(count(&asm, "XOR") < count(&tested, "XOR"), "{asm}\n----\n{tested}");
+        assert!(count(&asm, "COMPU") < count(&counted, "COMPU"), "{asm}\n----\n{counted}");
+    }
+
     /// A walk loaded and stored through one register is split only where
     /// the split's schedule is the shorter: in s115's triangular loop it is
     /// four instructions a pass either way, and the split's own I register

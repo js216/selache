@@ -1722,6 +1722,7 @@ fn pipeline_loop(ops: &[IrOp], h: usize, e: usize, end: Label, restrict: &[VReg]
     // A constant count decides here: the kernel's count is known, and
     // the plain body is not kept.
     let guard = guard.into_inner();
+    let known_count = count.err();
     let count = match count {
         Ok(v) => v,
         Err(cn) if cn >= threshold && guard.is_empty() => {
@@ -1759,13 +1760,22 @@ fn pipeline_loop(ops: &[IrOp], h: usize, e: usize, end: Label, restrict: &[VReg]
         out.push(IrOp::Cmp(m, z));
         out.push(IrOp::BranchCond(crate::ir::Cond::Eq, small));
     }
-    out.push(IrOp::LoadImm(sv, threshold));
-    // After an unsigned compare LT is the unsigned less-than, as the
-    // counted loops' own test reads it.
-    out.push(IrOp::UCmp(count, sv));
-    out.push(IrOp::BranchCond(crate::ir::Cond::Lt, small));
-    out.push(IrOp::LoadImm(k1, stages - 1));
-    out.push(IrOp::Sub(kc, count, k1));
+    // A count known here is past the threshold already (above): no test
+    // of it, and the kernel's count a constant (cctest_perf_afft_dif_g:
+    // `R1 = 4; R0 = 0x40; COMPU (R0, R1)` each pass of the loop around).
+    // SELCC_NO=known_count_test: tested all the same.
+    match known_count.filter(|_| !crate::switches::off("known_count_test")) {
+        Some(cn) => out.push(IrOp::LoadImm(kc, cn - (stages - 1))),
+        None => {
+            out.push(IrOp::LoadImm(sv, threshold));
+            // After an unsigned compare LT is the unsigned less-than, as
+            // the counted loops' own test reads it.
+            out.push(IrOp::UCmp(count, sv));
+            out.push(IrOp::BranchCond(crate::ir::Cond::Lt, small));
+            out.push(IrOp::LoadImm(k1, stages - 1));
+            out.push(IrOp::Sub(kc, count, k1));
+        }
+    }
     out.extend_from_slice(&ops[p0..h]);
     prologue(&mut out);
     out.push(IrOp::HardwareLoopReg { count: kc, end_label: kend });

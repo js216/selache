@@ -1060,6 +1060,27 @@ fn jam_of(ops: &[IrOp], h: usize, e: usize) -> Option<(Vec<IrOp>, [Label; 2])> {
     let (four, far4) = (next(), next());
     out.extend([IrOp::LoadImm(four, 4), IrOp::Add(far4, far, four)]);
     let mut tested: HashSet<Lin> = HashSet::new();
+    // Two walks each made of one global's address, another each, never
+    // meet: what C adds to a pointer keeps it in its object (C99 6.5.6p8),
+    // as swp's global_apart has it.  cctest_perf_afft_dif_g's passes,
+    // through `d->re` and `d->im` forwarded to `pre` and `pim`, tested
+    // sixteen pairs a call, 400 cycles.  SELCC_NO=jam_globals: tested.
+    let mut defs: HashMap<VReg, Vec<usize>> = HashMap::new();
+    for (k, op) in ops.iter().enumerate() {
+        for d in dest_vregs(op) {
+            defs.entry(d).or_default().push(k);
+        }
+    }
+    let global_of = |v: VReg| -> Option<String> {
+        let mut r = crate::swp::Roots::default();
+        crate::swp::roots_of(v, &defs, ops, &mut HashSet::new(), &mut r);
+        (r.globals.len() == 1).then(|| r.globals.into_iter().next()).flatten()
+    };
+    let apart: Vec<(VReg, i64, VReg, i64)> = if crate::switches::off("jam_globals") {
+        apart
+    } else {
+        apart.into_iter().filter(|&(x, _, y, _)| !matches!((global_of(x), global_of(y)), (Some(a), Some(b)) if a != b)).collect()
+    };
     for (x, ox, y, oy) in apart {
         let (mut terms, mut c) = lin(ops, lo, ih, y, &imm, 0)?;
         let (tx, cx) = lin(ops, lo, ih, x, &imm, 0)?;
