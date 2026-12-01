@@ -1,3 +1,19 @@
+8. [evb] Priority: the ADSP-21569 evaluation board (evb.py, run.py --evb)
+   runs every case the board runs.  Done: SPI2 boot from the FT4222 as the
+   carrier's working test bench does it, the harness's own system reset
+   after its answer (BOARD_SELF_RESET), 0.1 s a case.  Open, in order:
+   (a) the whole corpus on both boards (run.py corpus --evb), every evb
+   failure root-caused and fixed; (b) SCLK0: the divisor 197 was found by
+   measurement, which put SCLK0 near 90.6 MHz where the CGU's reset values
+   give 93.75 MHz (25 MHz x 60 / 16); read CGU_CTL and CGU_DIV on the
+   chip and derive BOARD_BAUD_DIV and evb.py's ticks per ms from them;
+   (c) a case that traps or hangs costs a board reset (the SOM's ADM6315,
+   140 ms or more): have the fault unit reset the chip after a trap
+   (Hardware Reference, fault system reset delay); (d) the boot stream has
+   no flow control (no SPI2_RDY from the FT4222): the 62 KB blink with
+   twenty fill blocks faulted when sent by evb.py's code; find out whether
+   long or fill-heavy streams lose bytes, and pace or reshape them if so.
+
 11. [perf] dif_g 6472 selsim cycles against the assembly's 6072 (390b047c2;
    its kernel 4 instructions a pass, as the assembly's): 1383 in the
    loop around it, 86 in each of its 16 passes: a JUMP over the plain copy of the
