@@ -14,8 +14,11 @@ The board is driven from this computer over its two USB bridges:
 - the carrier's FT4222H (FTDI's ft4222 Python package): its I2C master
   writes the ADP5587 port expander at 0x30, whose DS8 LED line is wired to
   the carrier's reset button, so pulsing that line resets the DSP;
-- the SOM's FT232R, a serial port wired to the DSP's UART0, which boots the
-  stream (rotary boot switch on 3, "External UART0 host") and carries the
+- the FT4222's SPI master boots the stream into SPI2 (rotary boot switch on 2,
+  "External SPI2 host", and S5 on 2-3, the FT4222 as master), or with
+  $EVB_BOOT=uart the SOM's serial port does (rotary switch on 3, "External
+  UART0 host"), autobauding the boot ROM first;
+- the SOM's FT232R, a serial port wired to the DSP's UART0, which carries the
   harness's answer back.
 
 $EVB_UART (default /dev/ttyUSB0) names the serial port, $EVB_FT4222 (default
@@ -42,7 +45,12 @@ from pathlib import Path
 UART = os.environ.get("EVB_UART", "/dev/ttyUSB0")
 FT4222 = os.environ.get("EVB_FT4222", "FT4222 A").encode()
 FT4222_ID = 0x0403601C
+BOOT = os.environ.get("EVB_BOOT", "spi")
 BOOT_BAUD = int(os.environ.get("EVB_BOOT_BAUD", "460800"))
+# The SPI clock: the FT4222's 80 MHz system clock divided by this.
+SPI_DIV = int(os.environ.get("EVB_SPI_DIV", "8"))
+# The reset pulse: at 10 ms or less the DSP comes back without booting.
+RESET_S = float(os.environ.get("EVB_RESET_MS", "250")) / 1000
 # The rate the harness programs UART0 to (uart_init with BOARD_BAUD_DIV).
 APP_BAUD = int(os.environ.get("EVB_APP_BAUD", str(BOOT_BAUD)))
 WAIT_MS = int(os.environ.get("EVB_WAIT_MS", "120000"))
@@ -53,10 +61,13 @@ DEPTH = 2
 
 EXPANDER = 0x30
 # The expander's set-up, then bit 7 of register 0x18 (DS8) low for the
-# reset, then the set-up's value again and USB_QSPI_EN* (bit 2) low.
+# reset.  The reset button's line is also the expander's own reset, so it
+# comes back with every pin an input: set it up again, then drive
+# USB_QSPI_EN* (bit 2) low to close the bus switch between the FT4222 and
+# SPI2.
 SETUP = ((0x1D, 0x00), (0x1E, 0x00), (0x1F, 0x00), (0x18, 0b1001_1111), (0x19, 0b0000_0011),
          (0x24, 0xFF), (0x25, 0xFF))
-RESET_LOW, RESET_HIGH, QSPI_ON = (0x18, 0b0001_1011), (0x18, 0b1001_1111), (0x18, 0b1001_1011)
+RESET_LOW, QSPI_ON = (0x18, 0b0001_1011), (0x18, 0b1001_1011)
 ACK_MAGIC = 0xBF
 GOT = re.compile(rb"got ([0-9a-fA-F]{1,8}) ticks ([0-9a-fA-F]{1,16})")
 GOT_ANY = re.compile(rb"(?:^|\n)got ")
@@ -151,8 +162,28 @@ def reset():
 
         wr(*SETUP)
         wr(RESET_LOW)
-        time.sleep(0.25)
-        wr(RESET_HIGH, QSPI_ON)
+        time.sleep(RESET_S)
+        wr(*SETUP)
+        wr(QSPI_ON)
+    finally:
+        dev.close()
+
+
+def spi_boot(stream):
+    """Send the stream to the boot ROM as its SPI2 host: a 0x03 first (the
+    ROM's single-bit mode), padded to whole 1 KiB transfers."""
+    import ft4222
+    buf = bytes([0x03]) + stream
+    buf += bytes(-len(buf) % 1024)
+    divs = {2: "DIV_2", 4: "DIV_4", 8: "DIV_8", 16: "DIV_16", 32: "DIV_32", 64: "DIV_64"}
+    dev = ft4222.openByDescription(FT4222)
+    try:
+        dev.setClock(ft4222.SysClock.CLK_80)
+        dev.spiMaster_Init(ft4222.SPIMaster.Mode.SINGLE, getattr(ft4222.SPIMaster.Clock, divs[SPI_DIV]),
+                           ft4222.SPI.Cpol.IDLE_LOW, ft4222.SPI.Cpha.CLK_TRAILING,
+                           ft4222.SPIMaster.SlaveSelect.SS0)
+        for i in range(0, len(buf), 1024):
+            dev.spiMaster_SingleWrite(buf[i:i + 1024], i + 1024 >= len(buf))
     finally:
         dev.close()
 
@@ -204,15 +235,19 @@ def run_one(ldr, first=False):
     with lock, prio:
         try:
             stream = ldr_bytes(ldr)
-            ser = serial.Serial(UART, BOOT_BAUD, timeout=0.05)
+            ser = serial.Serial(UART, BOOT_BAUD if BOOT == "uart" else APP_BAUD, timeout=0.05)
             try:
                 reset()
-                if not autobaud(ser):
-                    return result("NOBOOT", exp, None, None, t0), "evb: no autobaud acknowledge\n"
-                ser.write(stream)
-                ser.flush()
-                if APP_BAUD != BOOT_BAUD:
-                    ser.baudrate = APP_BAUD
+                if BOOT == "uart":
+                    if not autobaud(ser):
+                        return result("NOBOOT", exp, None, None, t0), "evb: no autobaud acknowledge\n"
+                    ser.write(stream)
+                    ser.flush()
+                    if APP_BAUD != BOOT_BAUD:
+                        ser.baudrate = APP_BAUD
+                else:
+                    ser.reset_input_buffer()
+                    spi_boot(stream)
                 end = t0 + WAIT_MS / 1000
                 while time.monotonic() < end:
                     out += ser.read(4096)
