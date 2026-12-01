@@ -60,17 +60,20 @@ TICKS_PER_MS = int(os.environ.get("EVB_TICKS_PER_MS", "90600"))
 DEPTH = 2
 
 EXPANDER = 0x30
-# The expander's set-up, then bit 7 of register 0x18 (DS8) low for the
-# reset.  The reset button's line is also the expander's own reset, so it
-# comes back with every pin an input: set it up again, then drive
-# USB_QSPI_EN* (bit 2) low to close the bus switch between the FT4222 and
-# SPI2.
+# The carrier's working test bench does this, in this order, and so does
+# this: the reset is a pulse of DS8 (bit 7 of register 0x18), which the
+# board has wired to its reset button, in an I2C session of its own; then,
+# in another, the expander's set-up again, since the reset line resets the
+# expander too, ending with USB_QSPI_EN* (bit 2) low to close the bus
+# switch between the FT4222 and SPI2.
+PULSE = ((0x18, 0b0001_1011),), ((0x18, 0b1001_1111),)
 SETUP = ((0x1D, 0x00), (0x1E, 0x00), (0x1F, 0x00), (0x18, 0b1001_1111), (0x19, 0b0000_0011),
-         (0x24, 0xFF), (0x25, 0xFF))
-RESET_LOW, QSPI_ON = (0x18, 0b0001_1011), (0x18, 0b1001_1011)
+         (0x24, 0xFF), (0x25, 0xFF), (0x18, 0b1001_1011))
 ACK_MAGIC = 0xBF
 GOT = re.compile(rb"got ([0-9a-fA-F]{1,8}) ticks ([0-9a-fA-F]{1,16})")
 GOT_ANY = re.compile(rb"(?:^|\n)got ")
+# The harness's whole result line: nothing follows it.
+GOT_LINE = re.compile(rb"got [0-9a-fA-F]{1,8} ticks [0-9a-fA-F]{1,16}\r?\n")
 TRAP = re.compile(rb"(?:^|\n)((?:trap|fault) [^\r\n]*)")
 
 
@@ -148,25 +151,27 @@ class Evb:
             yield ldr, self.wait(job)
 
 
-def reset():
-    """Pulse the DSP's reset through the expander, then leave the
-    FT4222's QSPI path enabled as the carrier expects."""
+def expander(*steps):
+    """One I2C session writing the expander: each step a run of register
+    writes, RESET_S apart."""
     import ft4222
     dev = ft4222.openByDescription(FT4222)
     try:
         dev.i2cMaster_Init(100)
-
-        def wr(*regs):
+        for k, regs in enumerate(steps):
+            if k:
+                time.sleep(RESET_S)
             for r, v in regs:
                 dev.i2cMaster_WriteEx(EXPANDER, ft4222.I2CMaster.Flag.START_AND_STOP, bytes([r, v]))
-
-        wr(*SETUP)
-        wr(RESET_LOW)
-        time.sleep(RESET_S)
-        wr(*SETUP)
-        wr(QSPI_ON)
     finally:
         dev.close()
+
+
+def reset():
+    """Pulse the DSP's reset, then set the expander up again with the
+    FT4222's QSPI path enabled."""
+    expander(*PULSE)
+    expander(SETUP)
 
 
 def spi_boot(stream):
@@ -235,9 +240,13 @@ def run_one(ldr, first=False):
     with lock, prio:
         try:
             stream = ldr_bytes(ldr)
-            ser = serial.Serial(UART, BOOT_BAUD if BOOT == "uart" else APP_BAUD, timeout=0.05)
+            reset()
+            # Opened after the reset, DTR and RTS let go, as the bench does.
+            ser = serial.Serial(UART, BOOT_BAUD if BOOT == "uart" else APP_BAUD, timeout=0.05,
+                                dsrdtr=False, rtscts=False, xonxoff=False)
+            ser.dtr = False
+            ser.rts = False
             try:
-                reset()
                 if BOOT == "uart":
                     if not autobaud(ser):
                         return result("NOBOOT", exp, None, None, t0), "evb: no autobaud acknowledge\n"
@@ -251,8 +260,10 @@ def run_one(ldr, first=False):
                 end = t0 + WAIT_MS / 1000
                 while time.monotonic() < end:
                     out += ser.read(4096)
-                    if GOT.search(out) or TRAP.search(out):
-                        # The rest of the line, and of a trap's report.
+                    if GOT_LINE.search(out):
+                        break
+                    if TRAP.search(out):
+                        # The rest of a trap's report.
                         stop = time.monotonic() + 0.3
                         while time.monotonic() < stop:
                             out += ser.read(4096)
