@@ -1,16 +1,3 @@
-9. [correctness] GitHub issue #1 (angellinares): selas does not
-   sign-extend negative Type 6b shift immediates.  `R0 = LSHIFT R11 BY -16`
-   assembles to 023e0000f00b; the chip wants 023e7800f00b (bits 14:11 of
-   the second parcel, DATAEX, carry the sign; ADI-built code sets them on
-   all 368 negative immediates, clears them on all 281 positive ones), and
-   selas' word raises ILOPI on an ADSP-21569.  Reported against 2b26d3b:
-   check it on main first.  Fix proposed in PR #3 by Leomayoral
-   (a4954ffa1, branch fix/type6b-negative-shifts): DATAEX = 0xF for a
-   negative LSHIFT/ASHIFT count, FEXT/FDEP untouched.  If valid, apply it
-   by hand on main (not the PR's merge), Leomayoral as the commit's
-   author, `Fixes #1`; check ASHIFT, ROT and the other shift-immediate
-   forms, which the report did not.
-
 10. [correctness] GitHub issue #2 (angellinares): selas' 48-bit Type 5a
    transfers (.NOCOMPRESS, the last instructions of a hardware loop) use
    the wrong UREG code for every system register from PC up: `R0 = EMUCLK`
