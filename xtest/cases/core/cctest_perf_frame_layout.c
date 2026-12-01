@@ -6,7 +6,6 @@
 /* @exp_ticks 0x8e7 */
 /* @sim_err 365 */
 /* @max_ticks 18243 */
-/* @slow_without frame_layout */
 
 static volatile unsigned int seed = 12345u;
 

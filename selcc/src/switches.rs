@@ -12,7 +12,7 @@ use std::collections::HashSet;
 use std::sync::OnceLock;
 
 /// Every switch, with what turning it off leaves.
-pub const SWITCHES: [(&str, &str); 145] = [
+pub const SWITCHES: [(&str, &str); 146] = [
     ("add_chains", "a run of constant adds whose intermediate sums nothing else reads stays one add per step"),
     ("address_regs", "a load or store through an address a loop computes or keeps goes by way of I4, set right before it"),
     ("all_late", "a loop pipelined in a SIMD region places only its loads as late as their readers let them"),
@@ -156,6 +156,7 @@ pub const SWITCHES: [(&str, &str); 145] = [
     ("volatile_loads", "a function that touches any volatile object reuses no loads, rather than keeping only the loads of its volatile accesses as they are"),
     ("volatile_names", "a volatile global read or written by its name keeps every load of the function as it is"),
     ("wide_hoist", "a loop-invariant 64-bit product or shift stays in its loop, made again each pass"),
+    ("wide_locals", "a long long local is loaded and stored in its frame slots at each use, never kept in a register pair"),
     ("zero_init", "an all-zero aggregate initializer copies a template of zeros"),
     ("zero_modify", "an access at a walked pointer that leaves it where it is takes an offset of 0, not a post-modify by M5"),
 ];

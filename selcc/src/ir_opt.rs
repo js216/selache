@@ -3058,15 +3058,66 @@ pub fn cse_constant_loads(ops: &[IrOp]) -> Vec<IrOp> {
 ///
 /// A `double` local, two words named by the deeper one (`doubles`), is
 /// promoted the same way to a register pair when it is only ever moved
-/// whole.
-pub fn promote_frame_slots(ops: &[IrOp], objects: &[(u32, u32)], doubles: &[u32]) -> Vec<IrOp> {
+/// whole, and so is a `long long` one (`longs`) that a loop moves and no
+/// call comes between the setting and a reading of: one moved only outside
+/// loops costs a load or a store a use in the frame, where its pair could
+/// cost registers the function saves and restores.
+pub fn promote_frame_slots(ops: &[IrOp], objects: &[(u32, u32)], doubles: &[u32], longs: &[u32]) -> Vec<IrOp> {
     let mut candidates: HashSet<i32> = objects
         .iter()
         .filter(|(lo, hi)| lo == hi)
         .map(|&(lo, _)| lo as i32)
         .collect();
+    let looped = in_loops(ops);
+    let moved_in_loop: HashSet<i32> = ops
+        .iter()
+        .enumerate()
+        .filter_map(|(i, op)| match op {
+            IrOp::Load64(_, 0, slot) | IrOp::Store64(_, 0, slot) if looped[i] => Some(*slot),
+            _ => None,
+        })
+        .collect();
+    // A slot read after a call that follows its last store holds its value
+    // across the call: in a pair that is two registers saved for the caller,
+    // or a save and a reload about the call, where the slot costs the
+    // reload alone.
+    let calls = |op: &IrOp| {
+        matches!(
+            op,
+            IrOp::Call(..)
+                | IrOp::CallIndirect(..)
+                | IrOp::CallStruct { .. }
+                | IrOp::CallIndirectStruct { .. }
+                | IrOp::Div(..)
+                | IrOp::UDiv(..)
+                | IrOp::Mod(..)
+                | IrOp::UMod(..)
+                | IrOp::Div64(..)
+                | IrOp::UDiv64(..)
+                | IrOp::Mod64(..)
+                | IrOp::UMod64(..)
+                | IrOp::DDiv(..)
+                | IrOp::LongLongToDouble(..)
+                | IrOp::DoubleToLongLong(..)
+        )
+    };
+    let mut across: HashSet<i32> = HashSet::new();
+    let mut called: HashMap<i32, bool> = HashMap::new();
+    for op in ops {
+        match op {
+            IrOp::Store64(_, 0, slot) => {
+                called.insert(*slot, false);
+            }
+            IrOp::Load64(_, 0, slot) if called.get(slot) == Some(&true) => {
+                across.insert(*slot);
+            }
+            op if calls(op) => called.values_mut().for_each(|c| *c = true),
+            _ => {}
+        }
+    }
     let mut pairs: HashSet<i32> = doubles
         .iter()
+        .chain(longs.iter().filter(|&&s| moved_in_loop.contains(&(s as i32)) && !across.contains(&(s as i32))))
         .filter(|&&s| s > 0 && objects.contains(&(s - 1, s)))
         .map(|&s| s as i32)
         .collect();
@@ -3184,6 +3235,28 @@ pub fn merge_entry_copies(ops: &[IrOp]) -> Vec<IrOp> {
         .filter(|op| !matches!(op, IrOp::Copy(d, _) if rename.contains_key(d)))
         .map(|op| crate::ir::map_vregs(op, &|v| rename.get(&v).copied().unwrap_or(v)))
         .collect()
+}
+
+/// Whether each operation is inside a loop: between a label and a jump
+/// back to it, or in a hardware loop's body.
+fn in_loops(ops: &[IrOp]) -> Vec<bool> {
+    let labels: HashMap<Label, usize> = ops
+        .iter()
+        .enumerate()
+        .filter_map(|(i, op)| if let IrOp::Label(l) = op { Some((*l, i)) } else { None })
+        .collect();
+    let mut inside = vec![false; ops.len()];
+    for (i, op) in ops.iter().enumerate() {
+        let span = match op {
+            IrOp::Branch(l) | IrOp::BranchCond(_, l) => labels.get(l).filter(|&&t| t < i).map(|&t| (t, i)),
+            IrOp::HardwareLoop { end_label, .. } | IrOp::HardwareLoopReg { end_label, .. } => labels.get(end_label).map(|&e| (i, e)),
+            _ => None,
+        };
+        if let Some((lo, hi)) = span {
+            inside[lo..=hi].iter_mut().for_each(|x| *x = true);
+        }
+    }
+    inside
 }
 
 /// A select on a comparison, `c ? t : e`, as one conditional move on the

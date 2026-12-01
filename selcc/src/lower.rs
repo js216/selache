@@ -164,6 +164,8 @@ struct LowerCtx<'u> {
     floating_vararg: bool,
     /// See `LowerResult::double_objects`.
     double_objects: Vec<u32>,
+    /// See `LowerResult::long_objects`.
+    long_objects: Vec<u32>,
     /// Current frame size in words.
     frame_size: u32,
     /// Every frame object as its first and last slot.
@@ -400,6 +402,7 @@ impl LowerCtx<'_> {
             vreg_is_double: HashSet::new(),
             floating_vararg: false,
             double_objects: Vec::new(),
+            long_objects: Vec::new(),
             frame_size: 0,
             frame_objects: Vec::new(),
             object_scopes: Vec::new(),
@@ -2231,6 +2234,8 @@ pub struct LowerResult {
     /// The frame slot each `double` local is named by in `Load64` and
     /// `Store64`: the deeper of its two words.
     pub double_objects: Vec<u32>,
+    /// The same for each `long long` local.
+    pub long_objects: Vec<u32>,
     /// The incoming values of the parameters declared `restrict`
     /// pointers: the argument register's vreg, or the one a stack argument
     /// is loaded into.
@@ -3452,6 +3457,8 @@ pub fn lower_function_with_known(
                 let slot = ctx.alloc_frame(2) + 1;
                 if double {
                     ctx.double_objects.push(slot);
+                } else {
+                    ctx.long_objects.push(slot);
                 }
                 let pair = ctx.alloc_pair_for(double);
                 let lo = ctx.alloc_vreg();
@@ -3665,6 +3672,8 @@ pub fn lower_function_with_known(
                     let storage_slot = slot_offset + 1;
                     if double {
                         ctx.double_objects.push(storage_slot);
+                    } else {
+                        ctx.long_objects.push(storage_slot);
                     }
                     let param_pair = ctx.alloc_pair_for(double);
                     let lo = load_word(&mut ctx, slot_idx);
@@ -3962,6 +3971,7 @@ pub fn lower_function_with_known(
         frame_size: ctx.frame_size,
         floating_vararg: ctx.floating_vararg,
         double_objects: ctx.double_objects,
+        long_objects: ctx.long_objects,
         restrict,
         object_scopes: ctx.object_scopes,
         scope_parents: ctx.scope_parents,
@@ -4985,6 +4995,8 @@ fn lower_stmt_inner(ctx: &mut LowerCtx, stmt: &Stmt) -> Result<()> {
                 ctx.local_types.insert(name.clone(), ty.clone());
                 if ty_is_double(ty, ctx) {
                     ctx.double_objects.push(storage_slot);
+                } else if ty_is_wide(ty, ctx) {
+                    ctx.long_objects.push(storage_slot);
                 }
                 // A volatile local's accesses have to reach memory, but
                 // IrOp::Load/Store carry no volatile flag for ir_opt to see, so

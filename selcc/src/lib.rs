@@ -26294,4 +26294,21 @@ mod tests {
         let body = crate::switches::with_off("wide_hoist", || loop_text(&asm_of(src), "f.:"));
         assert!(body.contains("(UUI)"), "{body}");
     }
+
+    /// A long long local, the loop's accumulator and its counter, is kept
+    /// in a register pair through the loop: nothing in the loop is read or
+    /// written in the frame.  SELCC_NO=wide_locals: both stay in it.
+    #[test]
+    fn a_long_long_local_stays_out_of_the_frame() {
+        let src = "unsigned long long f(const unsigned long long *p, int m) {
+                      unsigned long long acc = 1;
+                      for (long long i = 0; i < m; i++)
+                         acc ^= p[i];
+                      return acc;
+                   }";
+        let body = loop_text(&asm_of(src), "f.:");
+        assert!(!body.contains(",I6)"), "{body}");
+        let body = crate::switches::with_off("wide_locals", || loop_text(&asm_of(src), "f.:"));
+        assert!(body.matches(",I6)").count() >= 4, "{body}");
+    }
 }

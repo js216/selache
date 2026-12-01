@@ -6116,7 +6116,9 @@ fn emit_function_with(
     let graph = graph_allocator_for(&func.name);
     let volatile: HashSet<crate::ir::VReg> = lower_result.volatile_loads.iter().copied().collect();
     ir = if run("promote_frame_slots") && graph {
-        ir_opt::promote_frame_slots(&ir, &lower_result.frame_objects, &lower_result.double_objects)
+        // SELCC_NO=wide_locals: long long locals stay in the frame.
+        let longs: &[u32] = if crate::switches::off("wide_locals") { &[] } else { &lower_result.long_objects };
+        ir_opt::promote_frame_slots(&ir, &lower_result.frame_objects, &lower_result.double_objects, longs)
     } else {
         ir
     };

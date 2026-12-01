@@ -552,6 +552,7 @@ pub fn inline_calls(fns: &mut [Fn], address_taken: &HashSet<String>) {
                     caller.object_scopes.extend(mapped);
                 }
                 caller.double_objects.extend(callee.double_objects.iter().map(|s| s + site.fbase));
+                caller.long_objects.extend(callee.long_objects.iter().map(|s| s + site.fbase));
                 caller.floating_vararg |= callee.floating_vararg;
                 caller.frame_size += callee.frame_size;
                 caller.strings.extend(callee.strings.iter().cloned());
@@ -677,6 +678,7 @@ mod tests {
             frame_size,
             floating_vararg: false,
             double_objects: Vec::new(),
+            long_objects: Vec::new(),
             restrict: Vec::new(),
             object_scopes: Vec::new(),
             scope_parents: Vec::new(),
