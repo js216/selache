@@ -3,6 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x507d4fae */
+/* @exp_ticks 0x136e */
+/* @sim_err 796 */
 
 /* Locals and parameters of 64 bits read and written whole in loops, read
    by a word through a cast, taken by address, kept volatile, reassigned

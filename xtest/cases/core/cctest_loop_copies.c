@@ -3,6 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0xffdf6a4b */
+/* @exp_ticks 0x3c1 */
+/* @sim_err 154 */
 
 /* Invariant copies in loops, read by a division, by a value that leaves
    the loop with them, and on one side of a branch only. */
