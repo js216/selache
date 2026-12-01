@@ -25,7 +25,11 @@ stream arrives damaged now and then), $EVB_APP_BAUD (default the same) the
 rate the harness answers at, which its BOARD_BAUD_DIV sets (197 for 460800
 at the boot ROM's SCLK0 of about 90.6 MHz),
 $EVB_WAIT_MS (default 120000) how long a case may take to answer.  Clients take turns on the board through a lock file,
-$EVB_LOCK (default /tmp/sel-evb.lock).
+$EVB_LOCK (default /tmp/sel-evb.lock).  A client made with first=True (run.py
+corpus) goes ahead of the others, as fuzz_board.sh serves first/ before in/:
+while it waits for the board or runs on it, it holds $EVB_LOCK.first shared,
+and a client without it lets go of the board again until no such client
+does.
 """
 import concurrent.futures as cf
 import fcntl
@@ -74,6 +78,7 @@ class Evb:
 
     def __init__(self, first=False):
         self.host = "evb"
+        self.first = first
         self.text = ""
         self.pool = cf.ThreadPoolExecutor(max_workers=1)
         self.jobs = {}
@@ -95,7 +100,7 @@ class Evb:
         self.seq += 1
         name = re.sub(r"\.0x[0-9a-fA-F]+\.ldr$", "", Path(ldr).name)
         job = f"{self.seq}.{name}"
-        self.jobs[job] = self.pool.submit(run_one, ldr)
+        self.jobs[job] = self.pool.submit(run_one, ldr, self.first)
         return job
 
     def wait(self, job):
@@ -158,7 +163,28 @@ def autobaud(ser, tries=50):
     return False
 
 
-def run_one(ldr):
+def take_board(first):
+    """The board's lock, open and held, and the priority lock held shared by
+    a first client; the caller closes both."""
+    prio = open(LOCK + ".first", "a")
+    if first:
+        fcntl.flock(prio, fcntl.LOCK_SH)
+    lock = open(LOCK, "a")
+    while True:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if first:
+            return lock, prio
+        try:
+            # No first client waiting or running: the board is this one's.
+            fcntl.flock(prio, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(prio, fcntl.LOCK_UN)
+            return lock, prio
+        except BlockingIOError:
+            fcntl.flock(lock, fcntl.LOCK_UN)
+            time.sleep(0.5)
+
+
+def run_one(ldr, first=False):
     """(result line, what the DSP printed) for one boot stream."""
     import serial
     name = Path(ldr).name
@@ -166,8 +192,8 @@ def run_one(ldr):
     exp = int(m.group(1), 16) if m else None
     t0 = time.monotonic()
     out = bytearray()
-    with open(LOCK, "a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    lock, prio = take_board(first)
+    with lock, prio:
         try:
             stream = ldr_bytes(ldr)
             ser = serial.Serial(UART, BOOT_BAUD, timeout=0.05)

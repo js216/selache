@@ -516,9 +516,9 @@ class BoardFeed:
 class EvbFeed(BoardFeed):
     """The same for the evaluation board, with each case's ADSP-21569
     build."""
-    def __init__(self):
+    def __init__(self, first=False):
         import evb
-        self.board = evb.Evb()
+        self.board = evb.Evb(first=first)
         self.pending = []
 
     def ship(self, p):
@@ -531,8 +531,8 @@ class EvbFeed(BoardFeed):
         return p, res
 
 
-def open_evb():
-    feed = EvbFeed()
+def open_evb(first=False):
+    feed = EvbFeed(first)
     if not feed.serving():
         sys.exit("run.py: no evaluation board (evb.py: its serial port, $EVB_UART, or its FT4222 "
                  "is missing, or this Python has no ft4222 module)")
@@ -642,7 +642,7 @@ def corpus(args):
     if not feed.serving():
         sys.exit(f"run.py: no spool at {feed.board.host}:{feed.board.spool} -- start fuzz_board.sh there")
     ensure_archive()
-    evbfeed = open_evb() if use_evb else None
+    evbfeed = open_evb(first=True) if use_evb else None
     note(f"run: {len(todo)} of {total} cases on {feed.board.host}{' and the evb' if evbfeed else ''}; "
          f"log {log_path}")
     note("# idx case status got exp cyc us ms [why] sim_got sim_cyc board_cyc sim_diff sim_err r")
