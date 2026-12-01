@@ -26002,6 +26002,39 @@ mod tests {
         assert!(full(&low) < full(&asm) && asm.contains("I13"), "{asm}\n----\n{low}");
     }
 
+    /// The same butterflies: the loop around's counter, live over the
+    /// kernel with R0-R14 taken, goes to memory so that the dual add and
+    /// subtract gets a register of R12-R15, and the one cycle that was two
+    /// instructions is one (SELCC_NO=group_spill: two).
+    #[test]
+    fn a_counter_is_spilled_for_a_multifunction_group() {
+        let src = "#pragma section(\"seg_l1_block2_bss\")
+                   float re[512];
+                   #pragma section(\"seg_l1_block3_bss\")
+                   float im[512];
+                   void f(unsigned h, const float *tr, const float *ti) {
+                      for (unsigned j = 0U; j < h; j++) {
+                         const float wr = tr[j], wi = ti[j];
+                         for (unsigned g = 0U; g < 64U; g++) {
+                            float *p = &re[(2U * h * g) + j], *q = &re[(2U * h * g) + j + h];
+                            float *pi = &im[(2U * h * g) + j], *qi = &im[(2U * h * g) + j + h];
+                            const float ar = *p, ai = *pi, br = *q, bi = *qi;
+                            const float dr = ar - br, di = ai - bi;
+                            *p = ar + br; *pi = ai + bi;
+                            *q = (dr * wr) - (di * wi); *qi = (dr * wi) + (di * wr);
+                         }
+                      }
+                   }";
+        let full = |asm: &str| {
+            asm.lines()
+                .filter(|l| l.contains('*') && (l.contains('+') || l.contains(" - ")) && l.contains("DM") && l.contains("PM"))
+                .count()
+        };
+        let asm = asm_of(src);
+        let kept = crate::switches::with_off("group_spill", || asm_of(src));
+        assert!(full(&asm) > full(&kept), "{asm}\n----\n{kept}");
+    }
+
     /// dif_g's butterflies with their twiddles global too: jam_passes runs
     /// passes j and j + 1 at once with no test that a walk of re meets one
     /// of im or the twiddles (SELCC_NO=jam_globals: each pair tested), and

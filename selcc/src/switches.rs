@@ -12,7 +12,7 @@ use std::collections::HashSet;
 use std::sync::OnceLock;
 
 /// Every switch, with what turning it off leaves.
-pub const SWITCHES: [(&str, &str); 141] = [
+pub const SWITCHES: [(&str, &str); 142] = [
     ("add_chains", "a run of constant adds whose intermediate sums nothing else reads stays one add per step"),
     ("address_regs", "a load or store through an address a loop computes or keeps goes by way of I4, set right before it"),
     ("all_late", "a loop pipelined in a SIMD region places only its loads as late as their readers let them"),
@@ -72,6 +72,7 @@ pub const SWITCHES: [(&str, &str); 141] = [
     ("graph", "the linear-scan allocator, and none of the loop passes that need the graph one"),
     ("group_cost", "operands steered into the multifunction groups stay there where plain allocation costs less"),
     ("group_held", "a loop pipelined in a SIMD region may hold more values in a multifunction register group than it has registers"),
+    ("group_spill", "a value no group wants keeps a register in a group its neighbours lack, never spilled for them"),
     ("groups", "the allocator does not steer operands into the multifunction register groups"),
     ("half_stride", "two walks of a pointer half a stride in a register apart may meet"),
     ("high_dag_regs", "address registers and split walks take I0-I3, I5 and I8-I11 only, never I13-I15"),

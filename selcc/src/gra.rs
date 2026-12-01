@@ -1019,6 +1019,28 @@ fn multifunction_operands(instr: &Instruction) -> Vec<(u32, usize)> {
 }
 
 thread_local! {
+    /// The weight `group_spill` has sent to memory in this allocation;
+    /// whether it may, and whether it did since `took_group_spill`.
+    static GROUP_SPILLED: std::cell::Cell<f64> = const { std::cell::Cell::new(0.0) };
+    static GROUP_SPILL: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+    static GROUP_SPILL_TOOK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether colouring spilled a value for a group since the last call,
+/// and clear that.
+pub fn took_group_spill() -> bool {
+    GROUP_SPILL_TOOK.with(|g| g.replace(false))
+}
+
+/// Run `f` with `group_spill` allowed or not.
+pub fn with_group_spill<T>(on: bool, f: impl FnOnce() -> T) -> T {
+    let old = GROUP_SPILL.with(|g| g.replace(on));
+    let r = f();
+    GROUP_SPILL.with(|g| g.set(old));
+    r
+}
+
+thread_local! {
     /// Whether colouring steers operands into the multifunction groups;
     /// `emit_asm` compiles a function both ways where that may matter.
     static STEER: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
@@ -1218,6 +1240,27 @@ fn colour(
     // Reference, Multifunction Computations).  Each such operand votes
     // for its group, weighted like its cost.
     let mut votes = vec![[0f64; 4]; nv];
+    // The deepest loop each vreg votes in, whether any vote is in a SIMD
+    // region, and the deepest loop it is used or set in, and whether in a
+    // SIMD region (`group_spill`).
+    let mut vote_depth = vec![0u32; nv];
+    let mut simd_vote = vec![false; nv];
+    let mut use_depth = vec![0u32; nv];
+    let mut used_in_simd = vec![false; nv];
+    let simd_at: Vec<bool> = {
+        let mut on = false;
+        instrs
+            .iter()
+            .map(|mi| {
+                if let Instruction::BitOp { op, sreg: 0x02, data } = mi.instr {
+                    if data & target::MODE1_PEYEN != 0 {
+                        on = op == 0;
+                    }
+                }
+                on
+            })
+            .collect()
+    };
     // SELCC_NO=groups: no votes.
     let steer = STEER.with(|s| s.get()) && !crate::switches::off("groups");
     for (i, mi) in instrs.iter().enumerate() {
@@ -1230,6 +1273,8 @@ fn colour(
         for (v, group) in multifunction_operands(&mi.instr) {
             if let Some(&x) = ids.get(&v) {
                 votes[x][group] += w;
+                vote_depth[x] = vote_depth[x].max(depth[i]);
+                simd_vote[x] |= simd_at[i];
             }
         }
     }
@@ -1237,6 +1282,8 @@ fn colour(
         let w = 10f64.powi(depth[i].min(6) as i32);
         for &x in uses(i).iter().chain(defs_at(i)).filter(|&&x| x < nv) {
             cost[x] += w;
+            use_depth[x] = use_depth[x].max(depth[i]);
+            used_in_simd[x] |= simd_at[i];
         }
         if let Some((d, s)) = copy_at(i) {
             match (d, s) {
@@ -1481,6 +1528,42 @@ fn colour(
                 }
             }
             let pinned = |x: usize| members[x].iter().any(|&m| unspillable.contains(&vregs[m]));
+            // A value no group wants, left only a register of a group its
+            // uncoloured neighbours want in a SIMD region's deeper loop and
+            // lack room in, goes to memory where it costs less than they
+            // gain, with the others this allocation spilled so, and is
+            // used in no SIMD region (a spill there is refused): in
+            // cctest_perf_afft_dif_g's butterflies the outer loop's counter,
+            // live over them with R0-R14 taken, keeps `br` out of R12-R15
+            // and one cycle of the kernel two instructions.  The weights
+            // cannot tell how often the loops run, nor whether the groups
+            // make the instruction (cctest_perf_adec_mix17: a value reloaded
+            // 1528 times for nothing): the function is compiled again
+            // without, and loop_cost keeps the cheaper
+            // (`emit_asm::emit_function_instrs`).  SELCC_NO=group_spill.
+            if let Some(c) = pick {
+                let k = c / 4;
+                let room = ALLOCATABLE.iter().filter(|&&r| r / 4 == k && free(r)).count() as i64
+                    - g.adj[v].iter().filter(|&&x| colour[x].is_none() && preferred[x].is_some_and(|(p, _)| p == k)).count() as i64;
+                let mine = members[v].iter().map(|&n| use_depth[n]).max().unwrap_or(0);
+                let deeper = |x: usize| {
+                    colour[x].is_none() && preferred[x].is_some_and(|(p, _)| p == k) && members[x].iter().any(|&m| simd_vote[m] && vote_depth[m] > mine)
+                };
+                if group.is_none()
+                    && steer
+                    && GROUP_SPILL.with(|g| g.get())
+                    && !crate::switches::off("group_spill")
+                    && !pinned(v)
+                    && !members[v].iter().any(|&m| used_in_simd[m])
+                    && room < 0
+                    && wanted(k) > 4.0 * (cost[v] + GROUP_SPILLED.with(|g| g.get()))
+                    && g.adj[v].iter().any(|&x| deeper(x))
+                {
+                    GROUP_SPILLED.with(|g| g.set(g.get() + cost[v]));
+                    GROUP_SPILL_TOOK.with(|g| g.set(true));
+                    pick = None;
+                }
+            }
             match pick {
                 Some(c) => colour[v] = Some(c),
                 // A spill temporary lives from its reload to its one use:
@@ -1836,6 +1919,7 @@ pub fn try_allocate(
     label_positions: &[(u32, usize)],
     reloads: &[Reload],
 ) -> Option<(Vec<MachInstr>, u32, Vec<usize>)> {
+    GROUP_SPILLED.with(|g| g.set(0.0));
     let paired: BTreeSet<u32> = instrs
         .iter()
         .filter(|mi| !mi.is_asm())

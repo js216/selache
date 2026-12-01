@@ -5727,6 +5727,24 @@ fn emit_function_instrs(
             other => other,
         })
     };
+    // A value spilled for a multifunction group (`gra`'s group_spill)
+    // pays only where the group then makes the instruction and the loop it
+    // is in runs often: where one was, compiled again without, and the
+    // spilled one kept where loop_cost finds it clearly cheaper.
+    let once = |steer: bool| -> Result<FnEmitResult> {
+        crate::gra::took_group_spill();
+        let spilled = crate::gra::with_group_spill(true, || once(steer))?;
+        if !crate::gra::took_group_spill() {
+            return Ok(spilled);
+        }
+        let kept = crate::gra::with_group_spill(false, || once(steer))?;
+        // Cheaper by more than half a percent: loop_cost charges a count
+        // it cannot read back ten passes, and where the spill's reloads sit
+        // in such a loop it misses them (cctest_perf_adec_mix17 and pairs17
+        // estimated 0.2 % cheaper spilled, 1.7 % and 1.4 % slower; dif_g
+        // 0.8 % cheaper and 0.3 % faster).
+        Ok(if spilled.loop_cost < kept.loop_cost * 0.995 { spilled } else { kept })
+    };
     // A load left for the allocator to choose (SELCC_NO=load_remat) can
     // still cost more than the copy it stood for, by how the allocator
     // places the rest: compare with the function compiled with each such
