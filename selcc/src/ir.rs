@@ -487,6 +487,10 @@ pub enum DagOp {
     Load { dst: VReg, i: u8, m: Option<u8>, off: i32, bcast: bool },
     /// `DM(Ii, Mm) = src` with `m`, else `DM(off, Ii) = src`.
     Store { src: VReg, i: u8, m: Option<u8>, off: i32 },
+    /// `dst = DM(Mm, Ii)`: a gather at `Ii + Mm` words, I unchanged
+    /// (`loops::dag_gathers`, run last before isel: no pass before it
+    /// meets one).
+    LoadAt { dst: VReg, i: u8, m: u8 },
     /// `MODIFY(Ii, Mm)` with `m`, else `MODIFY(Ii, words)`.
     Modify { i: u8, m: Option<u8>, words: i32 },
     /// `dst = Ii`.
@@ -498,7 +502,7 @@ pub enum DagOp {
 impl DagOp {
     pub fn dests(&self) -> Vec<VReg> {
         match self {
-            DagOp::Load { dst, .. } | DagOp::Get { dst, .. } => vec![*dst],
+            DagOp::Load { dst, .. } | DagOp::LoadAt { dst, .. } | DagOp::Get { dst, .. } => vec![*dst],
             _ => Vec::new(),
         }
     }
@@ -528,6 +532,7 @@ impl DagOp {
             },
             DagOp::SetM { m, value } => DagOp::SetM { m, value: f(value) },
             DagOp::Load { dst, i, m, off, bcast } => DagOp::Load { dst: f(dst), i, m, off, bcast },
+            DagOp::LoadAt { dst, i, m } => DagOp::LoadAt { dst: f(dst), i, m },
             DagOp::Store { src, i, m, off } => DagOp::Store { src: f(src), i, m, off },
             DagOp::Get { dst, i } => DagOp::Get { dst: f(dst), i },
             other => other,

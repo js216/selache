@@ -6479,6 +6479,7 @@ fn emit_function_with(
     };
     ir = crate::simd::hoist_broadcast_mode(&ir);
     ir = crate::loops::sink_inits(&ir);
+    ir = if graph { crate::loops::dag_gathers(&ir) } else { ir };
     crate::ir::check_frame_base(&ir, "after the IR passes")?;
     ir = crate::ir::renumber_vregs(&ir, num_params as u32)?;
 

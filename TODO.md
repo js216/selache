@@ -1,10 +1,3 @@
-18. [perf] cctest_perf_power_x: kernel 225640 selsim cycles in assembly
-   (afft_power_x) against 326656 from C, 27 400 more instructions but most
-   of the 101 000 in stalls.  A load from a table indexed by a computed
-   value is `Rb = Rbase + Ridx; I4 = Rb; R = DM(I4, M5)`, 5 cycles with the
-   DAG write just before it; the assembly keeps the base in I4 for the loop,
-   puts the index in M4 and loads `DM(M4, I4)`, 3 cycles and no add.
-
 19. [perf] cctest_perf_adec_sym: kernel 19888 selsim cycles in assembly
    (dsp/adec_asm.s adec_sym) against 28192 from C; the inner loop matches,
    the outer pass does not: the C sets I2, I3 and I9 through copies (`R1 =

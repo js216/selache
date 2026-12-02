@@ -26,6 +26,9 @@ enum Move {
     Post { pm: bool, write: bool, i: u8, m: u8, dreg: u32 },
     /// Pre-modify `DM|PM(offset, Ii)`, I unchanged.
     Offset { access: MemAccess, dreg: u32, offset: i8 },
+    /// Pre-modify `DM|PM(Mm, Ii)`, I unchanged (a gather off a fixed
+    /// base, `loops::dag_gathers`): one move with a compute, as Type 3.
+    Pre { pm: bool, write: bool, i: u8, m: u8, dreg: u32 },
 }
 
 /// What an instruction does, in the parts a merged one can hold.
@@ -53,6 +56,20 @@ fn parts(instr: &Instruction) -> Option<Parts> {
             lw: false,
         } if cond == target::COND_TRUE && ureg < 0x10 => {
             p.moves.push(Move::Post { pm, write, i: i_reg, m: m_reg, dreg: ureg });
+            p.computes.extend(compute);
+        }
+        Instruction::UregDagMove {
+            pm,
+            write,
+            ureg,
+            i_reg,
+            m_reg,
+            cond,
+            compute,
+            post_modify: false,
+            lw: false,
+        } if cond == target::COND_TRUE && ureg < 0x10 => {
+            p.moves.push(Move::Pre { pm, write, i: i_reg, m: m_reg, dreg: ureg });
             p.computes.extend(compute);
         }
         Instruction::ComputeLoadStore {
@@ -97,7 +114,7 @@ fn regs(p: &Parts) -> (Vec<u32>, Vec<u32>) {
     }
     for m in &p.moves {
         let (write, dreg) = match *m {
-            Move::Post { write, dreg, .. } => (write, dreg),
+            Move::Post { write, dreg, .. } | Move::Pre { write, dreg, .. } => (write, dreg),
             Move::Offset { access, dreg, .. } => (access.write, dreg),
         };
         if write {
@@ -236,6 +253,17 @@ fn build(p: &Parts, flags_dead: bool, apart: Option<&HashSet<(u8, u8)>>) -> Opti
             post_modify: true,
             lw: false,
         },
+        ([Move::Pre { pm, write, i, m, dreg }], None) => Instruction::UregDagMove {
+            pm: *pm,
+            write: *write,
+            ureg: *dreg,
+            i_reg: *i,
+            m_reg: *m,
+            cond: target::COND_TRUE,
+            compute,
+            post_modify: false,
+            lw: false,
+        },
         ([Move::Offset { access, dreg, offset }], None) => Instruction::ComputeLoadStore {
             compute,
             access: *access,
@@ -290,7 +318,7 @@ fn merge(run: &[MachInstr], flags_dead: bool, apart: Option<&HashSet<(u8, u8)>>)
         written.extend(writes);
         for m in &p.moves {
             let key = match *m {
-                Move::Post { pm, i, .. } => (pm, i),
+                Move::Post { pm, i, .. } | Move::Pre { pm, i, .. } => (pm, i),
                 Move::Offset { access, .. } => (access.pm, access.i_reg),
             };
             if !dags.insert(key) {
@@ -404,14 +432,35 @@ pub fn pack(
     // waits four cycles less one per instruction between (selsim's
     // DAG_WRITE_STALL), so what sits between runs in the wait.  Pairs a
     // merge of up to `max_run` could bring within the four, in order.
+    // Likewise `Mm = Rn` and a gather `DM|PM(Mm, Ii)` through it
+    // (`loops::dag_gathers`): merged into the gather, what sat between left
+    // the write right before it, a cycle more a pass than the one saved
+    // (cctest_csmith_3bebb687's crc32_tab lookups).
+    let m_write = |mi: &MachInstr| match mi.instr {
+        Instruction::URegMove { dest, src } if src < 0x10 && dest & 0x70 == 0x20 && !mi.is_asm() && mi.reloc.is_none() => {
+            Some((dest & 0xF) as u8)
+        }
+        _ => None,
+    };
+    let m_access = |instr: &Instruction, m: u8| {
+        matches!(*instr, Instruction::UregDagMove { pm, m_reg, post_modify: false, .. } if m_reg == m & 7 && pm == (m >= 8))
+    };
     let mut waits: Vec<(usize, usize)> = Vec::new();
     for (w, mi) in instrs.iter().enumerate() {
-        let Some((pm, _)) = crate::emit_asm::scratch_write(mi) else { continue };
-        if let Some(a) = (w + 1..n.min(w + DAG_WRITE_STALL + max_run))
-            .take_while(|&k| !targets.contains(&k) && crate::emit_asm::scratch_write(&instrs[k]).is_none())
-            .find(|&k| crate::emit_asm::scratch_access(&instrs[k].instr, pm))
-        {
-            waits.push((w, a));
+        if let Some((pm, _)) = crate::emit_asm::scratch_write(mi) {
+            if let Some(a) = (w + 1..n.min(w + DAG_WRITE_STALL + max_run))
+                .take_while(|&k| !targets.contains(&k) && crate::emit_asm::scratch_write(&instrs[k]).is_none())
+                .find(|&k| crate::emit_asm::scratch_access(&instrs[k].instr, pm))
+            {
+                waits.push((w, a));
+            }
+        } else if let Some(m) = m_write(mi) {
+            if let Some(a) = (w + 1..n.min(w + DAG_WRITE_STALL + max_run))
+                .take_while(|&k| !targets.contains(&k) && m_write(&instrs[k]) != Some(m))
+                .find(|&k| m_access(&instrs[k].instr, m))
+            {
+                waits.push((w, a));
+            }
         }
     }
     // The cycles a merge of `i..end` adds to those waits by taking

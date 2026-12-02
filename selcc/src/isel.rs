@@ -5717,6 +5717,17 @@ fn select_dag(instrs: &mut Vec<MachInstr>, d: &crate::ir::DagOp) {
             instrs.push(plain(Instruction::URegMove { dest: fixed(0x20, m), src: value }));
         }
         DagOp::Load { dst, i, m, off, .. } => instrs.push(plain(access(false, dst, i, m, off))),
+        DagOp::LoadAt { dst, i, m } => instrs.push(plain(Instruction::UregDagMove {
+            pm: i >= 8,
+            write: false,
+            ureg: dst,
+            i_reg: i & 7,
+            m_reg: m & 7,
+            cond: target::COND_TRUE,
+            compute: None,
+            post_modify: false,
+            lw: false,
+        })),
         DagOp::Store { src, i, m, off } => instrs.push(plain(access(true, src, i, m, off))),
         DagOp::Modify { i, m: Some(m), .. } => instrs.push(plain(Instruction::DagModify {
             pm: i >= 8,

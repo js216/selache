@@ -365,6 +365,7 @@ pub fn share_live_slots(ops: &[IrOp], objects: &[(u32, u32)], old: &[Option<u32>
             let r = match d {
                 crate::ir::DagOp::Init { i, .. }
                 | crate::ir::DagOp::Load { i, .. }
+                | crate::ir::DagOp::LoadAt { i, .. }
                 | crate::ir::DagOp::Store { i, .. }
                 | crate::ir::DagOp::Modify { i, .. }
                 | crate::ir::DagOp::Get { i, .. }
@@ -374,7 +375,7 @@ pub fn share_live_slots(ops: &[IrOp], objects: &[(u32, u32)], old: &[Option<u32>
             if let Some(r) = r {
                 touch[i].extend(&walks[r]);
                 match d {
-                    crate::ir::DagOp::Load { .. } => reads[i].extend(&walks[r]),
+                    crate::ir::DagOp::Load { .. } | crate::ir::DagOp::LoadAt { .. } => reads[i].extend(&walks[r]),
                     crate::ir::DagOp::Get { .. } => walks[r].iter().for_each(|&k| indirect[k] = true),
                     _ => {}
                 }
@@ -633,6 +634,7 @@ fn object_spans(ops: &[IrOp], objects: &[(u32, u32)]) -> Vec<Option<(usize, usiz
             let at = match d {
                 crate::ir::DagOp::Init { i, .. }
                 | crate::ir::DagOp::Load { i, .. }
+                | crate::ir::DagOp::LoadAt { i, .. }
                 | crate::ir::DagOp::Store { i, .. }
                 | crate::ir::DagOp::Modify { i, .. }
                 | crate::ir::DagOp::Get { i, .. }

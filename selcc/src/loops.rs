@@ -3840,6 +3840,251 @@ fn address_loop(ops: &[IrOp], h: usize, e: usize, free: &mut Vec<u8>) -> Option<
     Some(out)
 }
 
+/// Gathers off fixed bases, as hand-written code does them: a load in a
+/// hardware loop through an I register the body sets to `base + (x << 2)`
+/// each pass, `base` set before the loop, becomes `DM(Mm, Ii)` with `Ii =
+/// base` set once before the loop and `Mm = x`, the index in words.  The
+/// add, the shift and the I register's write each pass go, and the M
+/// register's write is sooner ready (cctest_perf_power_x's four gathers by
+/// two indices: an I write 5 cycles before its load, an M write 3).  One M
+/// register serves the gathers of one index on one DAG.  Run last before
+/// isel: no other pass meets `DagOp::LoadAt`.  SELCC_NO=dag_gathers.
+pub fn dag_gathers(ops: &[IrOp]) -> Vec<IrOp> {
+    if crate::switches::off("dag_gathers") {
+        return ops.to_vec();
+    }
+    let used_m: HashSet<u8> = ops
+        .iter()
+        .filter_map(|op| match op {
+            IrOp::Dag(
+                DagOp::Load { m: Some(m), .. } | DagOp::Store { m: Some(m), .. } | DagOp::Modify { m: Some(m), .. },
+            ) => Some(*m),
+            IrOp::Dag(DagOp::SetM { m, .. } | DagOp::LoadAt { m, .. }) => Some(*m),
+            _ => None,
+        })
+        .collect();
+    // The M registers nothing else names.  Each gather loop is innermost
+    // and sets its own every pass, so the loops share them.
+    let free_m: Vec<u8> = [0u8, 1, 2, 3, 4, 8, 9, 10, 11, 12].into_iter().filter(|m| !used_m.contains(m)).collect();
+    each_hardware_loop(ops, &mut |ops, h, e, _| gather_loop(ops, h, e, &mut free_m.clone()))
+}
+
+/// `ops` without those of `cands` (adds and shifts that made a gather's
+/// address) whose result nothing reads any more, repeated as each goes:
+/// only these, so that the rest of the function stays as it was (a dead-
+/// code pass over all of it moved csmith code with no gather, up to
+/// +1.9 %, and a copy into a loop beside one, +0.9 %).
+fn drop_unread(ops: Vec<IrOp>, mut cands: Vec<usize>) -> Vec<IrOp> {
+    let mut gone = vec![false; ops.len()];
+    loop {
+        let read: HashSet<VReg> =
+            ops.iter().enumerate().filter(|(k, _)| !gone[*k]).flat_map(|(_, op)| source_vregs(op)).collect();
+        let before = cands.len();
+        cands.retain(|&k| {
+            if dest_vregs(&ops[k]).iter().all(|d| !read.contains(d)) {
+                gone[k] = true;
+                false
+            } else {
+                true
+            }
+        });
+        if cands.len() == before {
+            break;
+        }
+    }
+    ops.into_iter().enumerate().filter(|(k, _)| !gone[*k]).map(|(_, op)| op).collect()
+}
+
+fn gather_loop(ops: &[IrOp], h: usize, e: usize, free_m: &mut Vec<u8>) -> Option<Vec<IrOp>> {
+    let (lo, hi) = (h + 1, e);
+    if hi <= lo || free_m.is_empty() {
+        return None;
+    }
+    if (lo..hi).any(|k| matches!(ops[k], IrOp::HardwareLoop { .. } | IrOp::HardwareLoopReg { .. })) {
+        return None;
+    }
+    let defs = def_counts(ops);
+    let in_body: HashSet<VReg> = (lo..hi).flat_map(|k| dest_vregs(&ops[k])).collect();
+    let def_at = |v: VReg| (lo..hi).filter(|&k| dest_vregs(&ops[k]).contains(&v)).collect::<Vec<_>>();
+    let uses = |v: VReg| ops.iter().filter(|op| source_vregs(op).contains(&v)).count();
+    let names_i = |op: &IrOp, i: u8| match op {
+        IrOp::Dag(
+            DagOp::Init { i: j, .. }
+            | DagOp::Load { i: j, .. }
+            | DagOp::LoadAt { i: j, .. }
+            | DagOp::Store { i: j, .. }
+            | DagOp::Modify { i: j, .. }
+            | DagOp::Get { i: j, .. }
+            | DagOp::End { i: j },
+        ) => *j == i,
+        _ => false,
+    };
+    // Each gather: its Init's place, I, base, index; then each index's M.
+    let mut gathers: Vec<(usize, u8, VReg, VReg)> = Vec::new();
+    // The adds and shifts that made the addresses: dropped once unread.
+    let mut made_by: Vec<usize> = Vec::new();
+    for k in lo..hi {
+        let IrOp::Dag(DagOp::Init { i, addr, circ: None }) = ops[k] else { continue };
+        // I named only here and by plain loads after it in the body, and
+        // first set again after the loop, if named there at all: then its
+        // value before the loop is no one's, and setting it there is safe.
+        let named: Vec<usize> = (lo..hi).filter(|&j| j != k && names_i(&ops[j], i)).collect();
+        if named.is_empty()
+            || !named.iter().all(|&j| {
+                j > k && matches!(ops[j], IrOp::Dag(DagOp::Load { m: None, off: 0, bcast: false, .. }))
+            })
+        {
+            continue;
+        }
+        let after = ops[e + 1..].iter().find(|op| names_i(op, i));
+        if !matches!(after, None | Some(IrOp::Dag(DagOp::Init { .. }))) {
+            continue;
+        }
+        // addr = base + (x << 2), made in the body for this I alone.
+        if uses(addr) != 1 {
+            continue;
+        }
+        let [p] = def_at(addr)[..] else { continue };
+        let IrOp::Add(_, a, b) = ops[p] else { continue };
+        let shifted = |s: VReg| -> Option<VReg> {
+            let [q] = def_at(s)[..] else { return None };
+            match ops[q] {
+                IrOp::Shl(_, x, c) if constant(&defs, c) == Some(2) => Some(x),
+                _ => None,
+            }
+        };
+        let (base, x) = match (shifted(a), shifted(b)) {
+            (Some(x), _) if !in_body.contains(&b) => (b, x),
+            (_, Some(x)) if !in_body.contains(&a) => (a, x),
+            _ => continue,
+        };
+        gathers.push((k, i, base, x));
+        made_by.extend([p]);
+        made_by.extend(def_at(if shifted(a).is_some() { a } else { b }));
+    }
+    // Plain loads at such an address, which address_regs left for want of
+    // an I register: one from those free over the loop for each base.
+    let mut free_i = free_dag_regs(ops, h, e);
+    free_i.retain(|&i| !(lo..hi).any(|k| names_i(&ops[k], i)));
+    let mut plain_i: HashMap<VReg, u8> = HashMap::new();
+    let mut plain: HashMap<usize, (u8, VReg)> = HashMap::new();
+    for k in lo..hi {
+        let IrOp::Load(dst, addr, 0) = ops[k] else { continue };
+        if addr == 0 || uses(addr) != 1 {
+            continue;
+        }
+        let [p] = def_at(addr)[..] else { continue };
+        let IrOp::Add(_, a, b) = ops[p] else { continue };
+        let shifted = |s: VReg| -> Option<VReg> {
+            let [q] = def_at(s)[..] else { return None };
+            match ops[q] {
+                IrOp::Shl(_, x, c) if constant(&defs, c) == Some(2) => Some(x),
+                _ => None,
+            }
+        };
+        let (base, x) = match (shifted(a), shifted(b)) {
+            (Some(x), _) if !in_body.contains(&b) && b != 0 => (b, x),
+            (_, Some(x)) if !in_body.contains(&a) && a != 0 => (a, x),
+            _ => continue,
+        };
+        let i = match plain_i.get(&base) {
+            Some(&i) => i,
+            None => {
+                if free_i.is_empty() {
+                    continue;
+                }
+                let i = free_i.remove(0);
+                plain_i.insert(base, i);
+                i
+            }
+        };
+        let _ = dst;
+        plain.insert(k, (i, x));
+        made_by.push(p);
+        made_by.extend(def_at(if shifted(a).is_some() { a } else { b }));
+    }
+    if gathers.is_empty() && plain.is_empty() {
+        return None;
+    }
+    let mut m_of: HashMap<(bool, VReg), u8> = HashMap::new();
+    let mut set_at: HashMap<usize, (u8, VReg)> = HashMap::new();
+    let mut kept: Vec<(usize, u8, VReg, u8)> = Vec::new();
+    // Plain loads: their M, set right before the first load of its index.
+    let mut plain_m: HashMap<usize, u8> = HashMap::new();
+    let mut plain_set: HashMap<usize, (u8, VReg)> = HashMap::new();
+    let mut ks: Vec<usize> = plain.keys().copied().collect();
+    ks.sort_unstable();
+    for k in ks {
+        let (i, x) = plain[&k];
+        let dag2 = i >= 8;
+        let m = match m_of.get(&(dag2, x)) {
+            Some(&m) => m,
+            None => {
+                let Some(at) = free_m.iter().position(|&m| (m >= 8) == dag2) else { continue };
+                let m = free_m.remove(at);
+                m_of.insert((dag2, x), m);
+                plain_set.insert(k, (m, x));
+                m
+            }
+        };
+        plain_m.insert(k, m);
+    }
+    for &(k, i, base, x) in &gathers {
+        let dag2 = i >= 8;
+        let m = match m_of.get(&(dag2, x)) {
+            Some(&m) => m,
+            None => {
+                let Some(at) = free_m.iter().position(|&m| (m >= 8) == dag2) else { continue };
+                let m = free_m.remove(at);
+                m_of.insert((dag2, x), m);
+                set_at.insert(k, (m, x));
+                m
+            }
+        };
+        kept.push((k, i, base, m));
+    }
+    if kept.is_empty() && plain_m.is_empty() {
+        return None;
+    }
+    let mut out = ops[..h].to_vec();
+    out.extend(kept.iter().map(|&(_, i, base, _)| IrOp::Dag(DagOp::Init { i, addr: base, circ: None })));
+    let mut bases: Vec<(VReg, u8)> =
+        plain_i.iter().filter(|(_, i)| plain.iter().any(|(k, p)| p.0 == **i && plain_m.contains_key(k))).map(|(b, i)| (*b, *i)).collect();
+    bases.sort_unstable_by_key(|&(_, i)| i);
+    out.extend(bases.iter().map(|&(b, i)| IrOp::Dag(DagOp::Init { i, addr: b, circ: None })));
+    out.push(ops[h].clone());
+    let mut pos: HashMap<usize, usize> = HashMap::new();
+    for k in lo..hi {
+        pos.insert(k, out.len());
+        if kept.iter().any(|g| g.0 == k) {
+            if let Some(&(m, x)) = set_at.get(&k) {
+                out.push(IrOp::Dag(DagOp::SetM { m, value: x }));
+            }
+            continue;
+        }
+        if let (Some(&m), IrOp::Load(dst, ..)) = (plain_m.get(&k), &ops[k]) {
+            if let Some(&(m, x)) = plain_set.get(&k) {
+                out.push(IrOp::Dag(DagOp::SetM { m, value: x }));
+            }
+            out.push(IrOp::Dag(DagOp::LoadAt { dst: *dst, i: plain[&k].0, m }));
+            continue;
+        }
+        match &ops[k] {
+            IrOp::Dag(DagOp::Load { dst, i, m: None, off: 0, bcast: false }) => {
+                if let Some(&(_, _, _, m)) = kept.iter().find(|g| g.1 == *i && g.0 < k) {
+                    out.push(IrOp::Dag(DagOp::LoadAt { dst: *dst, i: *i, m }));
+                    continue;
+                }
+                out.push(ops[k].clone());
+            }
+            op => out.push(op.clone()),
+        }
+    }
+    out.extend_from_slice(&ops[hi..]);
+    let cands: Vec<usize> = made_by.iter().filter_map(|k| pos.get(k).copied()).collect();
+    Some(drop_unread(out, cands))
+}
+
 /// Which of a loop body's operations every iteration runs: not those in
 /// a loop inside, nor those a branch forward can jump past.  `None` where
 /// a branch leaves the body or goes back.
@@ -4841,6 +5086,7 @@ fn schedule_body(ops: &[IrOp], lo: usize, hi: usize) -> Option<Vec<IrOp>> {
             DagOp::Load { i, m, .. } | DagOp::Store { i, m, .. } | DagOp::Modify { i, m, .. } => {
                 (std::iter::once(i).chain(m.map(|m| 16 + m)).collect(), vec![i])
             }
+            DagOp::LoadAt { i, m, .. } => (vec![i, 16 + m], vec![i]),
             DagOp::Get { i, .. } => (vec![i], Vec::new()),
             DagOp::Init { i, .. } | DagOp::End { i } => (Vec::new(), vec![i]),
             DagOp::SetM { m, .. } => (Vec::new(), vec![16 + m]),
@@ -6720,6 +6966,44 @@ mod tests {
     /// of x are tested again where the sides join.  Each side now goes
     /// where its constant leads, the join's test is gone, and the branch
     /// over a jump that is left is the jump under the opposite condition.
+    /// A load at `base + (x << 2)` in a hardware loop, `base` fixed for
+    /// the loop: the base goes in an I register before it, x in an M
+    /// register each pass, and the load is `DM(Mm, Ii)`; the shift and the
+    /// add go.
+    #[test]
+    fn a_gather_off_a_fixed_base_is_pre_modified() {
+        let ops = vec![
+            IrOp::LoadGlobal(10, "tab".into()),
+            IrOp::LoadGlobal(14, "idx".into()),
+            IrOp::LoadGlobal(18, "out".into()),
+            IrOp::LoadImm(2, 2),
+            IrOp::LoadImm(20, 8),
+            IrOp::HardwareLoopReg { count: 20, end_label: 1 },
+            IrOp::Load(12, 14, 0),
+            IrOp::Shl(15, 12, 2),
+            IrOp::Add(16, 10, 15),
+            IrOp::Load(17, 16, 0),
+            IrOp::Store(17, 18, 0),
+            IrOp::Label(1),
+            IrOp::Ret(None),
+        ];
+        let out = dag_gathers(&ops);
+        let top = out.iter().position(|op| matches!(op, IrOp::HardwareLoopReg { .. })).unwrap();
+        let init = out[..top].iter().find_map(|op| match op {
+            IrOp::Dag(DagOp::Init { i, addr: 10, circ: None }) => Some(*i),
+            _ => None,
+        });
+        let i = init.unwrap_or_else(|| panic!("no Init of the base before the loop: {out:?}"));
+        let m = out[top..].iter().find_map(|op| match op {
+            IrOp::Dag(DagOp::SetM { m, value: 12 }) => Some(*m),
+            _ => None,
+        });
+        let m = m.unwrap_or_else(|| panic!("no SetM of the index: {out:?}"));
+        assert_eq!((i >= 8), (m >= 8), "I and M on one DAG: {out:?}");
+        assert!(out.iter().any(|op| *op == IrOp::Dag(DagOp::LoadAt { dst: 17, i, m })), "{out:?}");
+        assert!(!out.iter().any(|op| matches!(op, IrOp::Shl(..) | IrOp::Add(..))), "{out:?}");
+    }
+
     #[test]
     fn a_join_that_tests_a_constant_is_branched_past() {
         let ops = vec![
