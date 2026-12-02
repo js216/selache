@@ -1,10 +1,3 @@
-11. [perf] dif_g 6472 selsim cycles against the assembly's 6072 (390b047c2;
-   its kernel 4 instructions a pass, as the assembly's): 1383 in the
-   loop around it, 86 in each of its 16 passes: a JUMP over the plain copy of the
-   inner loop every pass (7 cycles), the stride guard's register loaded,
-   PASSed and stored back to its frame slot each pass, five bases reloaded
-   from the frame, the counter kept in memory; and 912 a call.  (item 11's rest: not done)
-
 13. [perf] pad_loop_tops' 9 NOPs left in the firmware (afft.c 3, chain.c 4,
    oct.c 2, after 1c0b29d9e): each loop's I register takes its
    address from memory, a pointer table walked past its end
@@ -149,7 +142,14 @@
 34. [budgets] 44 cases are over their @exp_ticks on main by a few ticks on
    the board of 2026-11-30 (chibicc_*, lacc_c89_*, ...), identical code:
    find what changed on the board's side (its firmware, the old daemons
-   stopped, the boot stream) before touching a budget.
+   stopped, the boot stream) before touching a budget.  28cf17d07 (code
+   placement) puts 89 more 1-8 ticks past theirs, all cases that print:
+   putchar's wait for the UART lands at another phase of its bit clock,
+   so a case's ticks move with where the harness's code sits, not with
+   the case's own code.  A budget recorded at the board's exact count has
+   no room for that.  Count the waits out of a case's ticks (or record
+   budgets with the UART's phase allowed for), then budget them all at
+   once.
 
 # New items (fuzz only)
 
