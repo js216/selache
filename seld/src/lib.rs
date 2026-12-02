@@ -324,8 +324,9 @@ pub fn link(opts: &cli::Options) -> error::Result<LinkOutput> {
         eprintln!("Performing section layout...");
     }
     let density = place::densities(&objects);
+    let pinned = place::pinned(&objects);
     let mut link_layout =
-        layout::layout_by_heat(&ldf, &objects, &variables, entry_name, &live_sections, &density)?;
+        layout::layout_by_heat(&ldf, &objects, &variables, entry_name, &live_sections, &density, &pinned)?;
 
     if opts.verbose {
         eprintln!(

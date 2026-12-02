@@ -1105,6 +1105,36 @@ pub fn emit_module_sections(
             (c.name.clone(), syms)
         })
         .collect();
+    // Each function's frame accesses per run, for seld to keep it out of
+    // the stack's block (`place::pinned`): an I6-relative load or store
+    // weighs one, times each hardware loop's count around it, ten where
+    // the count is in a register (hotness' GUESSED_TRIPS).
+    let frame_reads: Vec<(String, f64)> = compiled
+        .iter()
+        .map(|c| {
+            let n = c.instrs.len();
+            let mut weight = vec![1f64; n];
+            for (d, mi) in c.instrs.iter().enumerate() {
+                let Instruction::DoLoop { counter, .. } = mi.instr else { continue };
+                let Some(name) = mi.reloc.as_ref().map(|r| r.symbol.clone()) else { continue };
+                let Some(end) = c.label_insertions.iter().find(|(_, v)| v.contains(&name)).map(|(&p, _)| p) else { continue };
+                let trips = match counter {
+                    encode::LoopCounter::Immediate(k) => f64::from(k.max(1)),
+                    _ => 10.0,
+                };
+                for w in weight.iter_mut().take((end + 1).min(n)).skip(d + 1) {
+                    *w = (*w * trips).min(1e15);
+                }
+            }
+            let frame = |instr: &Instruction| match *instr {
+                Instruction::ComputeLoadStore { access, .. } => !access.pm && access.i_reg == target::FRAME_PTR,
+                Instruction::UregMemAccess { pm, i_reg, .. } => !pm && i_reg == target::FRAME_PTR,
+                _ => false,
+            };
+            let total = c.instrs.iter().zip(&weight).filter(|(mi, _)| frame(&mi.instr)).map(|(_, w)| w).sum();
+            (c.name.clone(), total)
+        })
+        .collect();
     let heat = match &hot_tallies {
         Some(t) => crate::hotness::data_hotness(unit, t, &machine_refs),
         None => HashMap::new(),
@@ -1316,7 +1346,7 @@ pub fn emit_module_sections(
     }
 
     if let Some(t) = place_tallies {
-        emit_place_facts(&mut out, unit, t, &machine_refs);
+        emit_place_facts(&mut out, unit, t, &machine_refs, &frame_reads);
     }
 
     // Refuse to emit a module that is missing a function: a stub in its
@@ -1504,12 +1534,15 @@ fn emit_body(out: &mut String, cf: &CompiledFunction) -> Result<()> {
 /// auto sections by: a text record per line in a section the link reads
 /// and does not load.  `fn SYM WORK STATIC ADDR` gives a function's
 /// statements per run and whether its address is taken; `call CALLER
-/// CALLEE N` and `use FN SYM N`, the calls and data reads per run.
+/// CALLEE N` and `use FN SYM N`, the calls and data reads per run;
+/// `pass CALLER CALLEE SYM N`, an object whose address a call hands the
+/// callee, as often; `frame FN N`, its frame accesses per run.
 fn emit_place_facts(
     out: &mut String,
     unit: &TranslationUnit,
     tallies: crate::hotness::Tallies,
     machine_refs: &[(String, Vec<String>)],
+    frame_reads: &[(String, f64)],
 ) {
     let facts = crate::hotness::facts(unit, tallies, machine_refs);
     // SELCC_NO=hot_data: no reads, so every object is equally warm to the
@@ -1530,6 +1563,12 @@ fn emit_place_facts(
         }
         for (data, n) in f.uses.iter().filter(|_| reads) {
             let _ = writeln!(text, "use {sym} {} {n}", with_abi_suffix(data));
+        }
+        for (callee, data, n) in f.passes.iter().filter(|_| reads) {
+            let _ = writeln!(text, "pass {sym} {} {} {n}", with_abi_suffix(callee), with_abi_suffix(data));
+        }
+        if let Some((_, n)) = frame_reads.iter().find(|(name, _)| *name == f.name).filter(|(_, n)| *n > 0.0) {
+            let _ = writeln!(text, "frame {sym} {n}");
         }
     }
     let mut bytes = text.into_bytes();

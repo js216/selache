@@ -164,6 +164,148 @@ pub fn densities(objects: &[InputObject]) -> Density {
     out
 }
 
+/// What each auto code section's function pays a run for being placed in
+/// a memory, by memory: its reads of data pinned there (`seg_l1_blockN_*`
+/// sections, its `use` facts, and the objects callers hand it, `pass`),
+/// and in `mem_l1_block0`, where the stack is, its frame accesses
+/// (`frame`).  Code in a block takes it from the fetch at every such
+/// access (the data's block conflict), so layout puts each function where
+/// it pays least among the rules that may take it.
+pub type Pinned = HashMap<(usize, usize), HashMap<Target, f64>>;
+
+/// What a function's accesses go to: a data section, wherever layout put
+/// it, or the stack.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Target {
+    Data(usize, usize),
+    Stack,
+}
+
+/// The memory the stack is in.
+pub const STACK_MEMORY: &str = "mem_l1_block0";
+
+/// What each auto code section's function accesses a run: the data
+/// sections its reads are in, and the stack.
+pub fn pinned(objects: &[InputObject]) -> Pinned {
+    let symbols: Vec<Vec<(String, usize)>> = objects
+        .iter()
+        .map(|o| {
+            crate::resolve::read_symbols(o)
+                .into_iter()
+                .filter(|(s, _)| s.st_shndx != 0 && (s.st_shndx as usize) < o.sections.len())
+                .map(|(s, n)| (n, s.st_shndx as usize))
+                .collect()
+        })
+        .collect();
+    let block_of = |obj: usize, sym: &str| -> Option<Target> {
+        let def = symbols[obj]
+            .iter()
+            .find(|(n, _)| n == sym)
+            .map(|&(_, s)| (obj, s))
+            .or_else(|| symbols.iter().enumerate().find_map(|(o, l)| l.iter().find(|(n, _)| n == sym).map(|&(_, s)| (o, s))))?;
+        // A `use` of code is a call or an address taken, not a data read:
+        // no access shares the data's block with the fetch
+        // (cctest_gcc_arith_rand: calls to ___div32 and ___mod32, in block
+        // 0, counted as reads there, sent test_main to block 1 and its data).
+        let name = &objects[def.0].section_names[def.1];
+        if name.contains("swco") || name.contains("pmco") {
+            return None;
+        }
+        Some(Target::Data(def.0, def.1))
+    };
+    let code_of = |obj: usize, func: &str| -> Option<(usize, usize)> {
+        let code = format!("{}{func}", AUTO_PREFIXES[0]);
+        objects[obj].section_names.iter().position(|n| *n == code).map(|s| (obj, s))
+    };
+    // Calls per caller run, to make a `pass` (per run of the caller) one
+    // per run of the callee.
+    let mut calls: HashMap<(usize, String, String), f64> = HashMap::new();
+    for (obj_idx, obj) in objects.iter().enumerate() {
+        let Some(text) = facts_text(obj) else { continue };
+        for line in text.lines() {
+            if let ["call", caller, callee, n] = line.split_whitespace().collect::<Vec<_>>().as_slice() {
+                *calls.entry((obj_idx, (*caller).to_string(), (*callee).to_string())).or_insert(0.0) += n.parse().unwrap_or(0.0);
+            }
+        }
+    }
+    // Costs per function (object, name) first; a function with no code
+    // section of its own was inlined: its costs go to its callers, times
+    // the calls (cctest_perf_state_mix: mix_* inlined into test_main, their
+    // reads of `state` in block 1 its own).
+    let mut cost: HashMap<(usize, String), HashMap<Target, f64>> = HashMap::new();
+    let mut add = |f: (usize, String), mem: Target, n: f64| {
+        let e = cost.entry(f).or_default().entry(mem).or_insert(0.0);
+        *e = (*e + n).min(RUNS_CAP);
+    };
+    for (obj_idx, obj) in objects.iter().enumerate() {
+        let Some(text) = facts_text(obj) else { continue };
+        for line in text.lines() {
+            let f: Vec<&str> = line.split_whitespace().collect();
+            match f.as_slice() {
+                ["use", func, sym, n] => {
+                    if let Some(m) = block_of(obj_idx, sym) {
+                        add((obj_idx, (*func).to_string()), m, n.parse().unwrap_or(0.0));
+                    }
+                }
+                ["pass", caller, callee, sym, n] => {
+                    let per = calls.get(&(obj_idx, (*caller).to_string(), (*callee).to_string())).copied().unwrap_or(1.0).max(1.0);
+                    if let Some(m) = block_of(obj_idx, sym) {
+                        add((obj_idx, (*callee).to_string()), m, n.parse::<f64>().unwrap_or(0.0) / per);
+                    }
+                }
+                ["frame", func, n] => add((obj_idx, (*func).to_string()), Target::Stack, n.parse().unwrap_or(0.0)),
+                _ => {}
+            }
+        }
+    }
+    // Only a function the unit defines (a `fn` fact) can have been
+    // inlined; a library one (memcpy) lives in a section of its own.
+    let mut defined: std::collections::HashSet<(usize, String)> = std::collections::HashSet::new();
+    for (obj_idx, obj) in objects.iter().enumerate() {
+        let Some(text) = facts_text(obj) else { continue };
+        for line in text.lines() {
+            if let ["fn", sym, ..] = line.split_whitespace().collect::<Vec<_>>().as_slice() {
+                defined.insert((obj_idx, (*sym).to_string()));
+            }
+        }
+    }
+    for _ in 0..8 {
+        let mut moved = false;
+        for ((obj, caller, callee), n) in &calls {
+            if code_of(*obj, callee).is_some() || callee == caller || !defined.contains(&(*obj, callee.clone())) {
+                continue;
+            }
+            let Some(c) = cost.get(&(*obj, callee.clone())).cloned() else { continue };
+            for (mem, v) in c {
+                let e = cost.entry((*obj, caller.clone())).or_default().entry(mem.clone()).or_insert(0.0);
+                let want = (v * n).min(RUNS_CAP);
+                if *e < want {
+                    *e = want;
+                    moved = true;
+                }
+            }
+        }
+        if !moved {
+            break;
+        }
+    }
+    // Into each function's code section, in its own unit or, for a
+    // callee another unit defines (memcpy from the library), in that one:
+    // the costs of all the units that call it added.
+    let mut out = Pinned::new();
+    for ((obj, func), c) in cost {
+        let at = code_of(obj, &func).or_else(|| (!defined.contains(&(obj, func.clone()))).then(|| (0..objects.len()).find_map(|o| code_of(o, &func))).flatten());
+        if let Some(at) = at {
+            let e = out.entry(at).or_default();
+            for (m, v) in c {
+                let x = e.entry(m).or_insert(0.0);
+                *x = (*x + v).min(RUNS_CAP);
+            }
+        }
+    }
+    out
+}
+
 /// The text of an object's `.sel_place`, packed four bytes a word and
 /// ended by a zero byte.
 fn facts_text(obj: &InputObject) -> Option<String> {

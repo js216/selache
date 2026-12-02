@@ -174,13 +174,6 @@ PROCESSOR p0
       // block2, then block1, which is data's first choice; data block1,
       // block2, block3; what fits in no L1 block goes to L2.  The
       // zero-filled regions are cleared before main (bss.c).
-      block0_auto_code SW
-      {
-         INPUT_SECTION_ALIGN(2)
-         FILL(0x1)
-         INPUT_SECTIONS( $OBJECTS(seg_auto_swco.*) )
-      } > mem_l1_block0
-
       block1_auto_data BW
       {
          INPUT_SECTION_ALIGN(4)
@@ -194,13 +187,6 @@ PROCESSOR p0
          INPUT_SECTIONS( $OBJECTS(seg_auto_zero.*) )
          ldf_zero_b1_length = . - ldf_zero_b1_space;
       } > mem_l1_block1
-
-      block2_auto_code SW
-      {
-         INPUT_SECTION_ALIGN(2)
-         FILL(0x1)
-         INPUT_SECTIONS( $OBJECTS(seg_auto_swco.*) )
-      } > mem_l1_block2
 
       block2_auto_data BW
       {
@@ -245,6 +231,20 @@ PROCESSOR p0
          INPUT_SECTION_ALIGN(8)
          INPUT_SECTIONS( $OBJECTS(seg_l1_block3_late) )
       } > mem_l1_block3
+
+      block2_auto_code SW
+      {
+         INPUT_SECTION_ALIGN(2)
+         FILL(0x1)
+         INPUT_SECTIONS( $OBJECTS(seg_auto_swco.*) )
+      } > mem_l1_block2
+
+      block0_auto_code SW
+      {
+         INPUT_SECTION_ALIGN(2)
+         FILL(0x1)
+         INPUT_SECTIONS( $OBJECTS(seg_auto_swco.*) )
+      } > mem_l1_block0
 
       block1_auto_code SW
       {

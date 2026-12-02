@@ -97,6 +97,7 @@ fn tally_all(
             work: 0.0,
             shapes,
             escapes: HashMap::new(),
+            passes: HashMap::new(),
         };
         t.stmts(&func.body);
         per_fn.push(t.finish());
@@ -127,6 +128,8 @@ pub struct FnFacts {
     pub work: f64,
     pub calls: Vec<(String, f64)>,
     pub uses: Vec<(String, f64)>,
+    /// Objects whose addresses a call hands its callee: (callee, object, as often).
+    pub passes: Vec<(String, String, f64)>,
 }
 
 /// The per-run facts of every function in the unit.  `machine_refs` adds,
@@ -155,7 +158,9 @@ pub fn facts(unit: &TranslationUnit, per_fn: Tallies, machine_refs: &[(String, V
         calls.sort_by(|a, b| a.0.cmp(&b.0));
         let mut uses: Vec<(String, f64)> = uses.into_iter().collect();
         uses.sort_by(|a, b| a.0.cmp(&b.0));
-        funcs.push(FnFacts { name: func.name.clone(), is_static: func.is_static, work: c.work, calls, uses });
+        let mut passes: Vec<(String, String, f64)> = c.passes.into_iter().map(|((f, d), n)| (f, d, n)).collect();
+        passes.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
+        funcs.push(FnFacts { name: func.name.clone(), is_static: func.is_static, work: c.work, calls, uses, passes });
     }
     // Initialisers of globals take function addresses too.
     for g in &unit.globals {
@@ -195,6 +200,8 @@ struct Counts {
     accesses: HashMap<String, f64>,
     /// Reads assumed through addresses that leave the function.
     escapes: HashMap<String, f64>,
+    /// Those of them handed to a call: (callee, object).
+    passes: HashMap<(String, String), f64>,
     calls: HashMap<String, f64>,
     addr_taken: HashSet<String>,
     /// Statements run per run of the function.
@@ -257,6 +264,7 @@ struct Tally<'a> {
     work: f64,
     shapes: &'a HashMap<String, Shape>,
     escapes: HashMap<String, f64>,
+    passes: HashMap<(String, String), f64>,
 }
 
 impl Tally<'_> {
@@ -264,6 +272,7 @@ impl Tally<'_> {
         Counts {
             accesses: self.accesses,
             escapes: self.escapes,
+            passes: self.passes,
             calls: self.calls,
             addr_taken: self.addr_taken,
             work: self.work,
@@ -490,7 +499,14 @@ impl Tally<'_> {
                     add(&mut self.calls, name, f);
                 }
                 for a in args {
+                    let before = self.escapes.clone();
                     self.expr(a);
+                    for (sym, n) in &self.escapes {
+                        let d = n - before.get(sym).copied().unwrap_or(0.0);
+                        if d > 0.0 {
+                            *self.passes.entry((name.clone(), sym.clone())).or_insert(0.0) += d;
+                        }
+                    }
                 }
             }
             Expr::CallIndirect { func_expr, args } => {

@@ -9,7 +9,7 @@ use selelf::elf::{SHT_NOBITS, SHT_PROGBITS};
 use crate::error::{Error, Result};
 use crate::gc::LiveSections;
 use crate::ldf_ast::{Ldf, MemorySegment, OutputSection, SectionQualifier};
-use crate::place::Density;
+use crate::place::{Density, Pinned};
 use crate::resolve::InputObject;
 
 const L2_BW_START: u32 = 0x2000_0000;
@@ -165,7 +165,7 @@ pub fn layout(
     entry_name: Option<&str>,
     live_sections: &LiveSections,
 ) -> Result<Layout> {
-    layout_by_heat(ldf, objects, variables, entry_name, live_sections, &Density::new())
+    layout_by_heat(ldf, objects, variables, entry_name, live_sections, &Density::new(), &Pinned::new())
 }
 
 /// The layout, with the sections a wildcard rule matches placed in order
@@ -178,6 +178,7 @@ pub fn layout_by_heat(
     entry_name: Option<&str>,
     live_sections: &LiveSections,
     density: &Density,
+    pinned: &Pinned,
 ) -> Result<Layout> {
     let mut placed = Vec::new();
 
@@ -236,6 +237,7 @@ pub fn layout_by_heat(
                 &mut claimed,
                 live_sections,
                 density,
+                pinned,
             )?;
         }
     }
@@ -427,6 +429,40 @@ fn allocate_reserve(
 /// Whether an output section after this one also names input section
 /// `sec_name` of the object at `path`: one that does not fit here is then
 /// left for it.
+/// What a code section's function pays a run in each memory: its pinned
+/// accesses (`place::pinned`), the stack's in its block, the data's where
+/// an earlier rule put it.
+fn costs_by_memory(reads: &HashMap<crate::place::Target, f64>, placed: &[PlacedSection]) -> HashMap<String, f64> {
+    let mut cost: HashMap<String, f64> = HashMap::new();
+    for (t, n) in reads {
+        let mem = match t {
+            crate::place::Target::Stack => Some(crate::place::STACK_MEMORY.to_string()),
+            crate::place::Target::Data(o, sct) => placed
+                .iter()
+                .find(|p| p.object_idx == *o && p.input_section_idx == *sct)
+                .map(|p| p.target_memory.clone()),
+        };
+        if let Some(m) = mem {
+            *cost.entry(m).or_insert(0.0) += n;
+        }
+    }
+    cost
+}
+
+/// The memories of the later rules that name an input.
+fn later_memories(later: &[OutputSection], path: &str, sec_name: &str, variables: &HashMap<String, Vec<String>>) -> Vec<String> {
+    later
+        .iter()
+        .filter(|o| {
+            o.input_sections.iter().any(|spec| {
+                spec.sections.iter().any(|s| section_matches(s, sec_name))
+                    && object_matches(path, &resolve_object_refs(&spec.objects, variables))
+            })
+        })
+        .map(|o| o.target_memory.clone())
+        .collect()
+}
+
 fn named_later(later: &[OutputSection], path: &str, sec_name: &str, variables: &HashMap<String, Vec<String>>) -> bool {
     later.iter().any(|o| {
         o.input_sections.iter().any(|spec| {
@@ -490,6 +526,7 @@ fn place_output_section(
     claimed: &mut std::collections::HashSet<(usize, usize)>,
     live_sections: &LiveSections,
     density: &Density,
+    pinned: &Pinned,
 ) -> Result<()> {
     let cursor = cursors.get_mut(&out_sec.target_memory).ok_or_else(|| {
         Error::Parse(format!(
@@ -553,6 +590,23 @@ fn place_output_section(
                 // output.
                 if !live_sections.is_live(obj_idx, sec_idx) {
                     continue;
+                }
+                // Code goes to a later rule naming it whose memory it pays
+                // less in, if one does: data the source pinned in the block,
+                // or the stack, would take the block from the fetch at every
+                // access (`place::pinned`).  SELD_NO_PINNED=1: placed here.
+                if let Some(reads) = pinned.get(&(obj_idx, sec_idx)).filter(|_| std::env::var_os("SELD_NO_PINNED").is_none()) {
+                    // Where each target is: the stack's block, or where an
+                    // earlier rule put the data (the LDF places data first).
+                    let cost = costs_by_memory(reads, placed);
+                    let here = cost.get(&out_sec.target_memory).copied().unwrap_or(0.0);
+                    // Among the L1 blocks: L2 code costs far more than any conflict.
+                    let l1 = |m: &String| m.starts_with("mem_l1_block");
+                    if l1(&out_sec.target_memory)
+                        && later_memories(later, &obj.path, sec_name, variables).iter().filter(|m| l1(m)).any(|m| cost.get(m).copied().unwrap_or(0.0) < here)
+                    {
+                        continue;
+                    }
                 }
 
                 let sec = &obj.sections[sec_idx];
