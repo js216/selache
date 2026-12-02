@@ -1,14 +1,3 @@
-17. [perf] cctest_perf_put_ab's loop is nine instructions a sample where the
-   assembly's (dsp/fftk_asm.s afft_put_ab, -DPUT_AB_ASM) is four: kernel
-   11120 selsim cycles against the C's 21584, all instruction count (each
-   loop's first load stalls the same).  Two maxima are a compare and a
-   conditional move each where the assembly has MAX, and ABS for fabsf; both
-   flush denormals and give all ones for a NaN, so exact C cannot use them.
-   With exact semantics six instructions would do: the two multiplies and
-   the second store each take a cycle alone, where the assembly pairs each
-   multiply with an ALU operation and a store (the register groups of a
-   multifunction compute, item 29's limit too).
-
 18. [perf] cctest_perf_power_x: kernel 225640 selsim cycles in assembly
    (afft_power_x) against 326656 from C, 27 400 more instructions but most
    of the 101 000 in stalls.  A load from a table indexed by a computed
