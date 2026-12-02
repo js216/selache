@@ -3517,8 +3517,54 @@ pub fn remove_unreachable(ops: &[IrOp]) -> Vec<IrOp> {
     // Dropping code can leave a jump to what now follows it, so thread
     // and prune until neither changes anything.
     let mut cur = ops.to_vec();
-    while thread_jumps_in(&mut cur) | reachable_only(&mut cur) {}
+    let fold = !crate::switches::off("branch_over_jump");
+    while thread_jumps_in(&mut cur) | reachable_only(&mut cur) | (fold && branch_over_jump_in(&mut cur, true)) {}
     cur
+}
+
+/// `IF c JUMP A; JUMP B; A:` is `IF not c JUMP B; A:`: whatever leaves a
+/// branch over a jump (a test threaded, a dead conditional move and the
+/// compare under it dropped: cctest_tf_f32_le_1).  A label nothing goes
+/// to may stand between the branch and the jump.  With `forward`, only a
+/// jump forward: a jump back to a loop's top is the shape find_loops and
+/// the passes after it take a loop by (folded, cctest_gcc_dgt_pr59058's
+/// loop kept its constants inside, +8 %).  Whether it changed anything.
+pub fn branch_over_jump_in(ops: &mut Vec<IrOp>, forward: bool) -> bool {
+    let mut used: HashSet<Label> = ops.iter().flat_map(|op| op.targets()).collect();
+    used.extend(ops.iter().filter_map(|op| match op {
+        IrOp::HardwareLoop { end_label, .. } | IrOp::HardwareLoopReg { end_label, .. } => Some(*end_label),
+        _ => None,
+    }));
+    let at: HashMap<Label, usize> = if forward {
+        ops.iter().enumerate().filter_map(|(i, op)| if let IrOp::Label(l) = op { Some((*l, i)) } else { None }).collect()
+    } else {
+        HashMap::new()
+    };
+    let mut out: Vec<IrOp> = Vec::with_capacity(ops.len());
+    let mut changed = false;
+    let mut k = 0;
+    while k < ops.len() {
+        if let IrOp::BranchCond(c, a) = &ops[k] {
+            let mut j = k + 1;
+            while matches!(ops.get(j), Some(IrOp::Label(x)) if !used.contains(x)) {
+                j += 1;
+            }
+            if let (Some(IrOp::Branch(b)), Some(IrOp::Label(l))) = (ops.get(j), ops.get(j + 1)) {
+                if a == l && (!forward || at.get(b).is_some_and(|&p| p > j)) {
+                    out.push(IrOp::BranchCond(c.opposite(), *b));
+                    changed = true;
+                    k = j + 1;
+                    continue;
+                }
+            }
+        }
+        out.push(ops[k].clone());
+        k += 1;
+    }
+    if changed {
+        *ops = out;
+    }
+    changed
 }
 
 /// Drop from `ops` what the entry does not reach: whether any was.
@@ -5326,6 +5372,36 @@ pub fn fold_readonly_global_loads(ops: &[IrOp], words: &HashMap<String, Vec<u32>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A branch over a jump forward becomes the jump under the opposite
+    /// condition; one over a jump back to a loop's top stays, the shape
+    /// find_loops takes the loop by.
+    #[test]
+    fn a_branch_over_a_forward_jump_is_the_opposite_branch() {
+        let fwd = vec![
+            IrOp::Test(1),
+            IrOp::BranchCond(Cond::Eq, 2),
+            IrOp::Branch(3),
+            IrOp::Label(2),
+            IrOp::LoadImm(1, 0),
+            IrOp::Label(3),
+            IrOp::Ret(Some(1)),
+        ];
+        let mut ops = fwd.clone();
+        assert!(branch_over_jump_in(&mut ops, true));
+        assert_eq!(ops[1..3], [IrOp::BranchCond(Cond::Ne, 3), IrOp::Label(2)]);
+        let mut back = vec![
+            IrOp::Label(3),
+            IrOp::Test(1),
+            IrOp::BranchCond(Cond::Eq, 2),
+            IrOp::Branch(3),
+            IrOp::Label(2),
+            IrOp::Ret(Some(1)),
+        ];
+        let kept = back.clone();
+        assert!(!branch_over_jump_in(&mut back, true));
+        assert_eq!(back, kept);
+    }
 
     /// A block of 100000 pure results is numbered without a pass over the
     /// table at each one: the old scan made it quadratic.

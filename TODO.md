@@ -1,8 +1,3 @@
-15. [perf] With a dead conditional move removed (dead_cmoves), a branch a
-   loop took becomes an unconditional jump and a conditional branch, a
-   cycle a pass (cctest_tf_f32_le_* and _lt_* +0.3 %): the block layout
-   after it does not fold the two back into one.  (item 15's rest: not done)
-
 16. [perf] Spill slots ahead of the locals (near_spills, branch perf-slot-order
    f012d4c3, with pair_slots + arg_remat): fixes csmith 808d599f (+106052
    cycles -> -20), but the samples gain only YARPGen -0.25 %, csmith -0.07 %
@@ -116,7 +111,9 @@
    putchar's wait for the UART lands at another phase of its bit clock,
    so a case's ticks move with where the harness's code sits, not with
    the case's own code.  A budget recorded at the board's exact count has
-   no room for that.  Count the waits out of a case's ticks (or record
+   no room for that.  The branch-over-jump fold (item 15) puts 55 more
+   1-8 ticks past theirs the same way (printf a few cycles faster, 18 of
+   them faster in selsim too).  Count the waits out of a case's ticks (or record
    budgets with the UART's phase allowed for), then budget them all at
    once.
 

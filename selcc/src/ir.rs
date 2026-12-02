@@ -30,6 +30,23 @@ pub enum Cond {
     NonZero,
 }
 
+impl Cond {
+    /// The condition that holds where this one does not: its code is 16
+    /// from this one's, so after a float compare too, unordered included.
+    pub fn opposite(self) -> Cond {
+        match self {
+            Cond::Eq => Cond::Ne,
+            Cond::Ne | Cond::NonZero => Cond::Eq,
+            Cond::Lt => Cond::Ge,
+            Cond::Ge => Cond::Lt,
+            Cond::Le => Cond::Gt,
+            Cond::Gt => Cond::Le,
+            Cond::Ult => Cond::Uge,
+            Cond::Uge => Cond::Ult,
+        }
+    }
+}
+
 /// One `asm` statement as instruction selection sees it: the assembled
 /// body, with its operands already in physical registers.  The statement
 /// is an `IrOp::Call` to `ast::ASM_CALL_PREFIX` + the block's index, whose

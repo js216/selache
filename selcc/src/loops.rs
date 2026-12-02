@@ -2073,42 +2073,9 @@ pub fn thread_constant_tests(ops: &[IrOp]) -> Vec<IrOp> {
     // JUMP B; A:` is `IF not c JUMP B; A:`, the complement's code 16
     // from the condition's, unordered floats included.  A label nothing
     // goes to may stand between the branch and the jump.
-    let ops = remove_dead(&ops);
-    let mut used: HashSet<Label> = ops.iter().flat_map(|op| op.targets()).collect();
-    used.extend(ops.iter().filter_map(|op| match op {
-        IrOp::HardwareLoop { end_label, .. } | IrOp::HardwareLoopReg { end_label, .. } => Some(*end_label),
-        _ => None,
-    }));
-    let opposite = |c: Cond| match c {
-        Cond::Eq => Cond::Ne,
-        Cond::Ne | Cond::NonZero => Cond::Eq,
-        Cond::Lt => Cond::Ge,
-        Cond::Ge => Cond::Lt,
-        Cond::Le => Cond::Gt,
-        Cond::Gt => Cond::Le,
-        Cond::Ult => Cond::Uge,
-        Cond::Uge => Cond::Ult,
-    };
-    let mut out: Vec<IrOp> = Vec::with_capacity(ops.len());
-    let mut k = 0;
-    while k < ops.len() {
-        if let IrOp::BranchCond(c, a) = &ops[k] {
-            let mut j = k + 1;
-            while matches!(ops.get(j), Some(IrOp::Label(x)) if !used.contains(x)) {
-                j += 1;
-            }
-            if let (Some(IrOp::Branch(b)), Some(IrOp::Label(l))) = (ops.get(j), ops.get(j + 1)) {
-                if a == l {
-                    out.push(IrOp::BranchCond(opposite(*c), *b));
-                    k = j + 1;
-                    continue;
-                }
-            }
-        }
-        out.push(ops[k].clone());
-        k += 1;
-    }
-    seal_loop_ends(&crate::ir_opt::remove_unreachable(&out))
+    let mut ops = remove_dead(&ops);
+    crate::ir_opt::branch_over_jump_in(&mut ops, false);
+    seal_loop_ends(&crate::ir_opt::remove_unreachable(&ops))
 }
 
 fn thread_tests_once(ops: &[IrOp]) -> Option<Vec<IrOp>> {
@@ -2296,16 +2263,7 @@ pub fn branch_arith(ops: &[IrOp]) -> Vec<IrOp> {
     }
     let labels = label_positions(ops);
     let live = flags_live_out(ops);
-    let opposite = |c: Cond| match c {
-        Cond::Eq => Cond::Ne,
-        Cond::Ne | Cond::NonZero => Cond::Eq,
-        Cond::Lt => Cond::Ge,
-        Cond::Ge => Cond::Lt,
-        Cond::Le => Cond::Gt,
-        Cond::Gt => Cond::Le,
-        Cond::Ult => Cond::Uge,
-        Cond::Uge => Cond::Ult,
-    };
+    let opposite = Cond::opposite;
     let mut out = Vec::with_capacity(ops.len());
     let mut i = 0;
     while i < ops.len() {
