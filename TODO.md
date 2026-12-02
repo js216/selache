@@ -1,6 +1,29 @@
-17. [perf] put_ab 11072 / 21536, power_x 224168 / 389816, sym 19648 / 48832
-   selsim cycles (assembly / C): not yet analysed; profile each against
-   its assembly and split into items.  ?
+17. [perf] cctest_perf_put_ab's loop is nine instructions a sample where the
+   assembly's (dsp/fftk_asm.s afft_put_ab, -DPUT_AB_ASM) is four: kernel
+   11120 selsim cycles against the C's 21584, all instruction count (each
+   loop's first load stalls the same).  Two maxima are a compare and a
+   conditional move each where the assembly has MAX, and ABS for fabsf; both
+   flush denormals and give all ones for a NaN, so exact C cannot use them.
+   With exact semantics six instructions would do: the two multiplies and
+   the second store each take a cycle alone, where the assembly pairs each
+   multiply with an ALU operation and a store (the register groups of a
+   multifunction compute, item 29's limit too).
+
+18. [perf] cctest_perf_power_x: kernel 225640 selsim cycles in assembly
+   (afft_power_x) against 326656 from C, 27 400 more instructions but most
+   of the 101 000 in stalls.  A load from a table indexed by a computed
+   value is `Rb = Rbase + Ridx; I4 = Rb; R = DM(I4, M5)`, 5 cycles with the
+   DAG write just before it; the assembly keeps the base in I4 for the loop,
+   puts the index in M4 and loads `DM(M4, I4)`, 3 cycles and no add.
+
+19. [perf] cctest_perf_adec_sym: kernel 19888 selsim cycles in assembly
+   (dsp/adec_asm.s adec_sym) against 28192 from C; the inner loop matches,
+   the outer pass does not: the C sets I2, I3 and I9 through copies (`R1 =
+   PASS R3; I2 = R1`) and loads through them at once, where the assembly
+   writes I0, I1 and I8 from their sources and has four XORs before the
+   first load; it sets MODE1's broadcast bit every outer pass where the
+   assembly sets it once (broadcast_hoist does not act here); and its
+   prologue and tail around the inner loop of 3 are longer.
 
 21. [perf] Code in L2 runs 2-3 times faster with the IPORT prefetch buffer on
    (SYSCTL bit 13, which the boot ROM leaves clear; simcal_mb set 287,
