@@ -1,18 +1,19 @@
-14. [perf] Invariant copies hoisted into the preheader of a loop that does
-   not run are spilled there: csmith_3080f216 +1.2 % since wide_locals
-   (795bc697e; 42384 -> 42888 selsim).  loop_copies (branch
-   wl-loop-copies: a copy leaves its loop only with a reader that leaves
-   too) fixes it, but kept in the loop the copies cost more elsewhere:
-   dhrystone_dry +2.7 % (Func2's loop 215000 cycles more, its code
-   reshaped around the kept copy, why not established), stanford_floatmm
-   +1.4 %, gcc_dg_c99_complit_1 +7.4 % (one more callee-saved register,
-   the copy not coalesced away).  Over the corpus about neutral.
-   And, from wide_locals' landing: selsim's model of code fetched from L2 is off by up to 20 % by
+14. [sim] selsim's model of code fetched from L2 is off by up to 20 % by
    where the code falls (simcal_mb set 31, the board's numbers unchanged
-   from its log), and libctest_printf_fmt_g_round, its formatter in L2,
-   is past its @sim_err since 795bc697e (-2.11 %; -1.9 % before, its L2
-   code faster now).  Find what the fetch from L2 does that selsim
-   misses.  (item 14's rest: not done)
+   from its log): libctest_printf_fmt_g_round, most of whose timed
+   cycles are in static helpers placed in L2 (0xb80xxx), is past its
+   @sim_err, -2.12 % (selsim 56264 against the board's 57480) on
+   28cf17d07.  L2_FETCH_16THS charges by an instruction's own length;
+   on the board a run of one length moves 2-3 % with its start, a run
+   of 16- and 48-bit instructions in turn 30 % (set 31: nop_i48 901 to
+   1193 ticks), with a period of three parcels in i48_nop; set 40's
+   stamps step 20-25 cycles a pair of instructions, now and then 4.
+   Neither straddling a 64- or 128-bit word nor a 48-bit one explains
+   it.  Find what the fetch from L2 does that selsim misses: probes made
+   for it (where a run's first instruction of each length falls against
+   64- and 48-bit boundaries, one length at a time), not fits to sets 1-3
+   and 31.  (The invariant copies of the old item 14, csmith_3080f216
+   +1.2 %, went with 28cf17d07: 32936 cycles now, 42384 before.)
 
 15. [perf] With a dead conditional move removed (dead_cmoves), a branch a
    loop took becomes an unconditional jump and a conditional branch, a
