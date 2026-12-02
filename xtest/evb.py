@@ -34,7 +34,8 @@ rate the boot ROM is autobauded at and the stream sent at (at 921600 the
 stream arrives damaged now and then), $EVB_APP_BAUD (default the same) the
 rate the harness answers at, which its BOARD_BAUD_DIV sets (197 for 460800
 at the boot ROM's SCLK0 of about 90.6 MHz),
-$EVB_WAIT_MS (default 120000) how long a case may take to answer.  Clients take turns on the board through a lock file,
+$EVB_WAIT_MS (default 2000) how long a case may take to answer unless its
+client says otherwise.  Clients take turns on the board through a lock file,
 $EVB_LOCK (default /tmp/sel-evb.lock).  A client made with first=True (run.py
 corpus) goes ahead of the others, as fuzz_board.sh serves first/ before in/:
 while it waits for the board or runs on it, it holds $EVB_LOCK.first shared,
@@ -60,7 +61,9 @@ SPI_DIV = int(os.environ.get("EVB_SPI_DIV", "8"))
 RESET_S = float(os.environ.get("EVB_RESET_MS", "250")) / 1000
 # The rate the harness programs UART0 to (uart_init with BOARD_BAUD_DIV).
 APP_BAUD = int(os.environ.get("EVB_APP_BAUD", str(BOOT_BAUD)))
-WAIT_MS = int(os.environ.get("EVB_WAIT_MS", "120000"))
+# A case's limit unless its client gives one: run.py gives a case selsim
+# knows to be long more.
+WAIT_MS = int(os.environ.get("EVB_WAIT_MS", "2000"))
 LOCK = os.environ.get("EVB_LOCK", "/tmp/sel-evb.lock")
 # Present when the last case ended in a result line and so (built with
 # BOARD_SELF_RESET) reset the chip itself.

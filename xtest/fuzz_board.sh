@@ -50,7 +50,7 @@ baud=${DSP_BAUD:-115200}
 # How long to wait for a case to print its answer.  The harness counts
 # 64-bit ticks (xtest/report.c), so a case may run past the timer's 40.2 s
 # wrap and still report its real count.
-wait_ms=${DSP_WAIT_MS:-120000}
+wait_ms=${DSP_WAIT_MS:-2000}
 fault_tail_ms=${FAULT_TAIL_MS:-20000}
 uart=${DSP_UART:-/dev/ttySTM4}
 
@@ -61,7 +61,7 @@ uart=${DSP_UART:-/dev/ttySTM4}
 # 28 s) to 92x (a 0.48 s host case took 44 s), depending on how much of the
 # work lands in software helpers.  So "no answer yet" is a poor proxy for
 # "hung", and calling one a failure stops a fuzz run for nothing.
-slow_wait_ms=${DSP_SLOW_WAIT_MS:-240000}
+slow_wait_ms=${DSP_SLOW_WAIT_MS:-0}
 # spirun boots over SPI2 through the FPGA, an order of magnitude quicker than
 # UART, and the boot is what each case spends its time on.
 cmd=${DSP_CMD:-spirun}
@@ -205,7 +205,7 @@ run_case()
    # No answer yet: give it the long wait once.  If it answers now it was
    # slow, not hung.  A fault or a garbled answer is no slow case.
    slow=
-   if [ -z "$job_ms" ] && [ -z "$got" ] && [ -z "$faulted" ] && [ -z "$garbled" ]; then
+   if [ "$slow_wait_ms" -gt 0 ] && [ -z "$job_ms" ] && [ -z "$got" ] && [ -z "$faulted" ] && [ -z "$garbled" ]; then
       locked "$loader" -b "$baud" "$cmd" "$f" "$slow_wait_ms" > "$DSP_OUT" 2>> "$LOADER_LOG"
       printf '== try 2, %s ms budget ==\n' "$slow_wait_ms" >> "$LOADER_LOG"
       log_output
