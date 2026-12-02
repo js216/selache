@@ -42,7 +42,9 @@ build   build the cases (default all) into build/sel/ and stop: assembly,
         held to @exp_ticks, which are the board's.  A case the board passes
         and the evb does not is EVBFAIL (corpus) or EVB_<verdict> (fuzz).
 
-A case's tags pick how it is judged.  `@expect V`: it returns V (or exits
+A case's tags pick how it is judged.  `@parts P...`: only those parts have the
+memory map it tests; --evb leaves it off the evb unless its part is among them
+(evb=SKIP).  `@expect V`: it returns V (or exits
 with it).  With `@expect_out` it must also print exactly what NAME.out beside
 it holds, on the host, in selsim and on the board.  `@sources a.c b.c`
 compiles those files from its directory with it.  `@rejects`: selcc must
@@ -119,6 +121,7 @@ COMPILE_ONLY = re.compile(r"/\*\s*@compile_only\s*\*/")
 SOURCES = re.compile(r"/\*\s*@sources\s+([^*]*?)\s*\*/")
 EXPECT_OUT = re.compile(r"/\*\s*@expect_out\s*\*/")
 BOARD_ONLY = re.compile(r"/\*\s*@board_only\s*\*/")
+PARTS = re.compile(r"/\*\s*@parts\s+([^*]*?)\s*\*/")
 # The harness's result line, which need not start a line of the case's
 # output: on the board and in selsim after a line break of its own (CR LF,
 # or LF once read as text), and on the host host_wrap.c's, the last thing a
@@ -313,6 +316,9 @@ def prepare_corpus(key, src, board_too, evb=False):
         p.verdict, p.why = "BUILDFAIL", first_error(p.log)
         return p
     p.dxe = out / f"{src.stem}.dxe"
+    m = PARTS.search(text)
+    if m and EVB.proc not in m.group(1).split():
+        evb = False                  # a case about another part's memory map
     if evb and not build_evb(p, sources, EVB.build / "sel"):
         return p
     if board_too:
@@ -525,10 +531,13 @@ class EvbFeed(BoardFeed):
         self.pending = []
 
     def ship(self, p):
-        self.pending.append((p, self.board.ship(p.evb_ldr, evb_limit(p))))
+        job = self.board.ship(p.evb_ldr, evb_limit(p)) if p.evb_ldr else None
+        self.pending.append((p, job))
 
     def finish(self):
         p, job = self.pending.pop(0)
+        if job is None:
+            return p, "status=SKIP"
         res = self.board.wait(job)
         p.evb_out = self.board.text
         return p, res
@@ -566,7 +575,7 @@ def evb_verdict(p, res):
         verdict = "WRONGOUT"
     why = field(res, "why")
     fields = f"evb={verdict} evb_got={field(res, 'got') or '-'} evb_cyc={field(res, 'cyc') or '-'}"
-    if verdict != "PASS":
+    if verdict not in ("PASS", "SKIP"):
         trace = "" if field(res, "status") or not p.evb_out else " " + p.evb_out.splitlines()[0][:60]
         fields += f" evb_why={(why or verdict).replace(' ', '_')}{trace}"
     return verdict, fields
@@ -704,7 +713,7 @@ def corpus(args):
             _, eres = evbfeed.finish()
             everdict, efields = evb_verdict(q, eres)
             line = f"{line} {efields}"
-            if verdict == "PASS" and everdict != "PASS":
+            if verdict == "PASS" and everdict not in ("PASS", "SKIP"):
                 # A case that never booted is no verdict on the code: a group
                 # of its own, to run again.
                 v = {"NOBOOT": "EVBNOBOOT", "TIMEOUT": "EVBTIMEOUT"}.get(everdict, "EVBFAIL")
