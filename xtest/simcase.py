@@ -37,7 +37,7 @@ def budget_of(src):
     return int(m.group(1)) if m else None
 
 
-# Whatever the board can finish, selsim must too: fuzz_board.sh waits up to
+# Whatever the board can finish, selsim must too: its server waits at most
 # 120 s for an answer, 102.6e9 cycles at the part's 855 MHz, and selsim's
 # instructions never outnumber its cycles.  At about 3.4e6 instructions a
 # second that is under 9 h; the wall limit only stops a selsim that hangs.

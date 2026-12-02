@@ -2,15 +2,28 @@
 # SPDX-License-Identifier: GPL-3.0
 # board.py --- run boot streams on the board, sharing it with other clients
 # Copyright (c) 2026 Jakob Kastelic
-"""usage: board.py LDR...
+"""usage: board.py [-w MS] LDR...
 
 Runs each NAME.0xEXPECT.ldr on the board and prints `NAME status=... got=...
 exp=... cyc=... us=... ms=...` per stream, in order; exit status 1 when any
-did not PASS.  Any number of clients may run at once: each queues at most
-two jobs in fuzz_board.sh's spool under names of its own and collects only
-its own results, so the board is shared first come, first served.  Needs
-fuzz_board.sh running on the board.  $BOARD (default 192.168.0.105),
-$SPOOL (default /tmp/fuzz) and $BOARD_PW (default root) select the board.
+did not PASS.  -w MS caps each run at MS milliseconds (with no retry), in
+place of the server's own limit.  Any number of clients may run at once:
+each queues at most two jobs in the board's spool under names of its own
+and collects only its own results, so the board is shared first come,
+first served.  $BOARD (required: the host serving the spool), $SPOOL
+(default /tmp/fuzz) and $BOARD_PW (default root) select the board.
+
+The spool is selache's interface to a board; whatever serves it is kept
+with the board, not here.  The host is reached over ssh as root.  Under
+$SPOOL a client drops each job, written under a dot name and renamed when
+complete, into in/, or into first/ for jobs served before all of in/; a
+job is a boot stream named NAME.0xEXPECT.ldr, or NAME.wMS.0xEXPECT.ldr for
+a run capped at MS milliseconds.  The server boots each, in order, and
+writes out/<job name> holding one line, `NAME status=VERDICT got=0xV
+exp=0xE cyc=TICKS us=US ms=MS` and maybe ` why=...`, then a line
+`--- sel-board-output ---` and the bytes the DSP sent; VERDICT is PASS,
+MISMATCH (got is not EXPECT), FAULT, GARBLED (output but no result line),
+NOBOOT or TIMEOUT.  A job it cannot take goes to failed/.
 """
 import collections
 import os
@@ -20,10 +33,10 @@ import subprocess
 import sys
 from pathlib import Path
 
-BOARD = os.environ.get("BOARD", "192.168.0.105")
+BOARD = os.environ.get("BOARD", "")
 SPOOL = os.environ.get("SPOOL", "/tmp/fuzz")
 DEPTH = 2
-# Outlasts fuzz_board.sh's own two tries (120 s, then 240 s) at 0.1 s a poll,
+# Outlasts the server's own two tries (120 s, then 240 s) at 0.1 s a poll,
 # counted from when the spool takes the job.
 POLLS = 4000
 # How long a job may wait in the queue before it is given up as lost: six
@@ -36,7 +49,9 @@ MARK = "--- sel-board-output ---"
 class Board:
     def __init__(self, host=BOARD, spool=SPOOL, first=False):
         """`first`: this client's jobs go ahead of those of the clients
-        without it (fuzz_board.sh serves first/ before in/)."""
+        without it (the server takes first/ before in/)."""
+        if not host:
+            raise SystemExit("board.py: no board: set BOARD to the host serving the spool")
         self.host, self.spool = host, spool
         self.queue = f"{spool}/first" if first else f"{spool}/in"
         self.id = re.sub(r"[^A-Za-z0-9-]", "-", f"{socket.gethostname()}-{os.getpid()}")
@@ -63,7 +78,7 @@ class Board:
     def ship(self, ldr, wait_ms=None):
         """Queue one boot stream; returns the job name its result comes back
         under.  `wait_ms` caps how long it may run on the board (with no slow
-        retry); without it fuzz_board.sh's own waits apply."""
+        retry); without it the server's own waits apply."""
         self.seq += 1
         base = Path(ldr).name
         if wait_ms:
@@ -115,7 +130,7 @@ class Board:
         self.ssh(f"rm -f {self.queue}/{self.id}-* {self.queue}/.{self.id}-* {self.spool}/out/{self.id}-*")
         self.close_connection()
 
-    def run(self, ldrs):
+    def run(self, ldrs, wait_ms=None):
         """Yield (ldr, result line) for each boot stream, in order, keeping
         DEPTH queued so the board never waits on the next ship."""
         pending = collections.deque()
@@ -127,7 +142,7 @@ class Board:
                 if ldr is None:
                     more = False
                 else:
-                    pending.append((ldr, self.ship(ldr)))
+                    pending.append((ldr, self.ship(ldr, wait_ms)))
             if not pending:
                 return
             ldr, job = pending.popleft()
@@ -135,16 +150,19 @@ class Board:
 
 
 def main(argv):
+    wait_ms = None
+    if argv[:1] == ["-w"] and len(argv) > 1 and argv[1].isdigit():
+        wait_ms, argv = int(argv[1]), argv[2:]
     if not argv or argv[0].startswith("-"):
         print(__doc__, file=sys.stderr)
         return 2
     board = Board()
     if not board.serving():
-        print(f"board.py: no spool at {board.host}:{board.spool} -- start fuzz_board.sh there", file=sys.stderr)
+        print(f"board.py: no spool at {board.host}:{board.spool} -- start the board's spool server", file=sys.stderr)
         return 2
     bad = 0
     try:
-        for ldr, res in board.run(argv):
+        for ldr, res in board.run(argv, wait_ms):
             name = re.sub(r"\.0x[0-9a-fA-F]+\.ldr$", "", Path(ldr).name)
             print(f"{name} {res or 'status=NOANSWER'}", flush=True)
             bad += "status=PASS" not in res

@@ -37,7 +37,7 @@ at the boot ROM's SCLK0 of about 90.6 MHz),
 $EVB_WAIT_MS (default 2000) how long a case may take to answer unless its
 client says otherwise.  Clients take turns on the board through a lock file,
 $EVB_LOCK (default /tmp/sel-evb.lock).  A client made with first=True (run.py
-corpus) goes ahead of the others, as fuzz_board.sh serves first/ before in/:
+corpus) goes ahead of the others, as the board's spool serves first/ before in/:
 while it waits for the board or runs on it, it holds $EVB_LOCK.first shared,
 and a client without it lets go of the board again until no such client
 does.

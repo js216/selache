@@ -670,7 +670,7 @@ def corpus(args):
 
     feed = BoardFeed(first=True)
     if not feed.serving():
-        sys.exit(f"run.py: no spool at {feed.board.host}:{feed.board.spool} -- start fuzz_board.sh there")
+        sys.exit(f"run.py: no spool at {feed.board.host}:{feed.board.spool} -- start the board's spool server")
     ensure_archive()
     evbfeed = open_evb(first=True) if use_evb else None
     note(f"run: {len(todo)} of {total} cases on {feed.board.host}{' and the evb' if evbfeed else ''}; "
@@ -797,7 +797,7 @@ def fuzz(args):
     logf = open(FUZZ_LOG, "a")
     feed = None if sim_only else BoardFeed()
     if feed and not feed.serving():
-        sys.exit(f"run.py: no spool at {feed.board.host}:{feed.board.spool} -- start fuzz_board.sh there")
+        sys.exit(f"run.py: no spool at {feed.board.host}:{feed.board.spool} -- start the board's spool server")
     ensure_archive()
     evbfeed = open_evb() if use_evb else None
     n = {"ok": 0, "rj": 0, "fail": 0}

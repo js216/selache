@@ -66,8 +66,8 @@ static unsigned put_hex(char *s, unsigned n, uint32_t v)
 // With a system fault pending or active (SEC0_FSTAT NPND, ACT or PND), a
 // line "fault" FSTAT FSID SSTAT[SID] L2CTL0_STAT ET0 EADDR0 ET1 EADDR1 into
 // `s` from `n`, ended CR LF; returns the end.  The core runs on after a
-// fault, so a case that faulted still gets here, and fuzz_board.sh reads
-// the line once dsp_load has stopped at the fault.  Into the result's own
+// fault, so a case that faulted still gets here, and the board's server
+// reads the line once its loader has stopped at the fault.  Into the result's own
 // buffer, so that no call or data is added that heat-placed code could
 // move for.
 #pragma section("seg_l1_block3_swco")

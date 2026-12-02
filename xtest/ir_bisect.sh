@@ -12,32 +12,32 @@
 # possible while the answer stays right.  Whatever is still skipped at the end
 # is the pass, or the pair of passes, that causes it.
 #
-# Each probe boots the case on the DSP over SPI2, so nothing else may be using
-# the board while this runs.
-# The board keeps its tools where BOARD_BIN says, as the sweep does.
-BOARD_BIN=${BOARD_BIN:-/mnt/bin}
+# Each probe boots the case on the board through board.py's spool, shared
+# with any other client.
 set -u
 
-# The board serialises on GPIO claims, so two loads at once give false
-# results.  Take an exclusive lock for the whole run.
-BOARD_LOCK=${BOARD_LOCK:-/tmp/sel-board.lock}
-if [ -z "${BOARD_LOCK_HELD:-}" ]; then
-   export BOARD_LOCK_HELD=1
-   self=$(cd "$(dirname "$0")" && pwd)/$(basename "$0")
-   exec flock "$BOARD_LOCK" bash "$self" "$@"
-fi
 SRC=$1
 W=$2
-B=${3:-192.168.0.105}
+B=${3:-${BOARD:-}}
+[ -n "$B" ] || { echo "$(basename "$0"): no board: give its address or set BOARD" >&2; exit 2; }
 SEL=$(cd "$(dirname "$0")/.." && pwd)
 T=$SEL/target/release
-export SSHPASS=root
 mkdir -p "$W"
 
 printf '#include <stdio.h>\nextern int test_main(void);\nint main(void){ printf("got %%x\\n", test_main()); return 0; }\n' > "$W/w.c"
 gcc -m32 -funsigned-char -std=c99 -Werror=return-type -O0 -o "$W/h0" "$SRC" "$W/w.c" -lm 2>/dev/null || {
    echo "the case does not build on the host"; exit 1; }
 host=$(timeout 10 "$W/h0" | awk '/^got/{print $2}')
+
+# One boot on the board through board.py's spool, which serialises it
+# with every other client: prints what the case returned (hex, no 0x), or
+# nothing when it gave no answer within MS.
+board_got()   # LDR MS
+{
+   cp "$1" "$W/case.0x0.ldr" || return 1
+   BOARD=$B python3 "$SEL/xtest/board.py" -w "$2" "$W/case.0x0.ldr" 2>/dev/null |
+      sed -n 's/.* got=0x\([0-9a-fA-F]*\).*/\1/p'
+}
 
 run_one()
 {
@@ -49,10 +49,7 @@ run_one()
       "$SEL/xtest/build/sel/libxtest_sel.dlb" >/dev/null 2>&1 || return 1
    $T/selload -proc ADSP-21565 -b UARTHOST -f ascii -Width 8 \
       -o "$W/c.ldr" "$W/c.dxe" >/dev/null 2>&1 || return 1
-   sshpass -e scp -O -o StrictHostKeyChecking=no "$W/c.ldr" \
-      "root@$B:/tmp/pass_bisect.ldr" >/dev/null 2>&1 || return 1
-   sshpass -e ssh -o StrictHostKeyChecking=no "root@$B" \
-      "$BOARD_BIN"'/dsp_load -b 115200 spirun /tmp/pass_bisect.ldr 20000 2>/dev/null | awk "/^got/{print \$2}"' 2>/dev/null
+   board_got "$W/c.ldr" 20000
 }
 ok() { [ "$(run_one "$(printf '%s,' "$@")")" = "$host" ]; }
 

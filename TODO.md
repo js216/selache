@@ -1,3 +1,10 @@
+0. [tooling] The board's server leaves selache (user, 2026-12-02): selache
+   keeps the client, xtest/board.py, with its spool protocol documented as
+   selache's own interface; ir_bisect.sh, pass_bisect.sh and reduce_case.sh
+   go through board.py instead of calling the board's loader themselves;
+   board.py's board address has no default; xtest/fuzz_board.sh is removed
+   once the server kept outside selache serves the board.
+
 16. [perf] Spill slots ahead of the locals (near_spills, branch perf-slot-order
    f012d4c3, with pair_slots + arg_remat): fixes csmith 808d599f (+106052
    cycles -> -20), but the samples gain only YARPGen -0.25 %, csmith -0.07 %
