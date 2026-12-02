@@ -1,9 +1,3 @@
-16. [perf] Spill slots ahead of the locals (near_spills, branch perf-slot-order
-   f012d4c3, with pair_slots + arg_remat): fixes csmith 808d599f (+106052
-   cycles -> -20), but the samples gain only YARPGen -0.25 %, csmith -0.07 %
-   (all three: -0.1 % / -0.4 %), under 2 %; perfchk then misses in ~10
-   perf cases.  Missing: a reason pair_slots' -2 % on test() is gone.  2 d
-
 17. [perf] put_ab 11072 / 21536, power_x 224168 / 389816, sym 19648 / 48832
    selsim cycles (assembly / C): not yet analysed; profile each against
    its assembly and split into items.  ?
