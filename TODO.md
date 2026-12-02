@@ -15,9 +15,16 @@
    how many fetches a run takes goes with what its instructions are,
    not with the code they fill: 16 NOPs about 6 (16 parcels), 16 32-bit
    instructions 5 (32), 16 48-bit ones 3 (48); no block size of 2 to 16
-   parcels and alignment fits (off by a fetch a run on average).  Next:
-   16-bit instructions other than NOP (a NOP may hold the fetch back),
-   and longer runs.  Find what the fetch from L2 does that selsim misses: probes made
+   parcels and alignment fits (off by a fetch a run on average).  Set
+   395: a 16-bit compute costs what a NOP does, cycle for cycle; over
+   runs of 48 an instruction costs 8.7 cycles (16-bit), 7.7 (32) and 5.5
+   (48), where 1 + L2_FETCH_16THS gives 8.4, 7.75 and 5.4: selsim's
+   averages hold, what it lacks is the fetch's grain.  The board's time
+   comes in whole fetches of about 21.5 cycles, each yielding 2.8, 3.2 or
+   4.6 instructions by length (neither so much code nor so many
+   instructions), so a short stretch between branches costs 0, 1 or 2
+   of them by where it falls, which branchy code like a formatter does
+   not average away.  What starts a fetch is not established.  Find what the fetch from L2 does that selsim misses: probes made
    for it (where a run's first instruction of each length falls against
    64- and 48-bit boundaries, one length at a time), not fits to sets 1-3
    and 31.  (The invariant copies of the old item 14, csmith_3080f216
