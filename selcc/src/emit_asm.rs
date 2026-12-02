@@ -1108,7 +1108,12 @@ pub fn emit_module_sections(
     // Each function's frame accesses per run, for seld to keep it out of
     // the stack's block (`place::pinned`): an I6-relative load or store
     // weighs one, times each hardware loop's count around it, ten where
-    // the count is in a register (hotness' GUESSED_TRIPS).
+    // the count is in a register (hotness' GUESSED_TRIPS), and ten for
+    // each jump loop around it with no hardware loop inside, a jump back
+    // to a label before it (the
+    // data uses it is weighed against count those loops: a YARPGen test()
+    // of jump loops, 1978 frame accesses against 5.5M uses, went to the
+    // stack's block and ran 13 % slower there; SELCC_NO=frame_jump_loops).
     let frame_reads: Vec<(String, f64)> = compiled
         .iter()
         .map(|c| {
@@ -1124,6 +1129,33 @@ pub fn emit_module_sections(
                 };
                 for w in weight.iter_mut().take((end + 1).min(n)).skip(d + 1) {
                     *w = (*w * trips).min(1e15);
+                }
+            }
+            if !crate::switches::off("frame_jump_loops") {
+                let at: HashMap<&str, usize> =
+                    c.label_insertions.iter().flat_map(|(&p, v)| v.iter().map(move |l| (l.as_str(), p))).collect();
+                let backs: Vec<(usize, usize)> = c
+                    .instrs
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, mi)| !matches!(mi.instr, Instruction::DoLoop { .. }))
+                    .filter_map(|(d, mi)| {
+                        let top = *mi.reloc.as_ref().and_then(|r| at.get(r.symbol.as_str()))?;
+                        (top <= d).then_some((top, d))
+                    })
+                    .collect();
+                // Not one around a hardware loop: there the counted loop
+                // is the hot one, weighed by its own count, and the outer
+                // loop's few passes, ten apiece, overstate the frame
+                // accesses between (cctest_perf_zero_modify: 6188 against
+                // 308 run).
+                for &(top, d) in &backs {
+                    let around_do = c.instrs[top..d].iter().any(|mi| matches!(mi.instr, Instruction::DoLoop { .. }));
+                    if !around_do {
+                        for w in weight.iter_mut().take(d + 1).skip(top) {
+                            *w = (*w * 10.0).min(1e15);
+                        }
+                    }
                 }
             }
             let frame = |instr: &Instruction| match *instr {
