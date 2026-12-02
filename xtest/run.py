@@ -501,7 +501,7 @@ class BoardFeed:
         return self.board.serving()
 
     def ship(self, p):
-        self.pending.append((p, self.board.ship(p.ldr)))
+        self.pending.append((p, self.board.ship(p.ldr, board_limit(p))))
 
     def full(self):
         return len(self.pending) >= boardlib.DEPTH
@@ -532,6 +532,13 @@ class EvbFeed(BoardFeed):
         res = self.board.wait(job)
         p.evb_out = self.board.text
         return p, res
+
+
+def board_limit(p):
+    """The same for the board, at its SCLK0 of 106.875 MHz."""
+    if not p.sim or not p.sim[0]:
+        return None
+    return int(3 * p.sim[0][1] / 106875) + 1000
 
 
 def evb_limit(p):

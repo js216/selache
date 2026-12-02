@@ -60,10 +60,15 @@ class Board:
     def serving(self):
         return self.ssh(f"test -d {self.queue} && echo yes") == "yes"
 
-    def ship(self, ldr):
-        """Queue one boot stream; returns the job name its result comes back under."""
+    def ship(self, ldr, wait_ms=None):
+        """Queue one boot stream; returns the job name its result comes back
+        under.  `wait_ms` caps how long it may run on the board (with no slow
+        retry); without it fuzz_board.sh's own waits apply."""
         self.seq += 1
-        job = f"{self.id}-{self.seq}.{Path(ldr).name}"
+        base = Path(ldr).name
+        if wait_ms:
+            base = re.sub(r"(\.0x[0-9a-fA-F]+\.ldr)$", rf".w{int(wait_ms)}\1", base)
+        job = f"{self.id}-{self.seq}.{base}"
         with open(ldr, "rb") as f:
             p = self.ssh_run(f"cat > {self.queue}/.{job} && mv {self.queue}/.{job} {self.queue}/{job}", f)
         name = re.sub(r"\.0x[0-9a-fA-F]+\.ldr$", "", job)

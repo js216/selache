@@ -182,6 +182,10 @@ run_case()
    base=$(basename "$f" .ldr)
    exp=$(echo "$base" | sed 's/.*\.\(0x[0-9a-fA-F]*\)$/\1/')
    name=$(echo "$base" | sed 's/\.0x[0-9a-fA-F]*$//')
+   # A job named NAME.wMS.0xEXPECT.ldr may run MS ms and gets no slow
+   # retry: its client knows how long it takes.
+   job_ms=$(echo "$name" | sed -n 's/.*\.w\([0-9][0-9]*\)$/\1/p')
+   try_ms=${job_ms:-$wait_ms}
    # Tells the client the job has left the queue: its wait for the answer
    # runs from here, not from when it queued the job.
    : > "$SPOOL/out/$name.run"
@@ -190,18 +194,18 @@ run_case()
 
    t0=$(now_cs)
    : > "$LOADER_LOG"
-   locked "$loader" -b "$baud" "$cmd" "$f" "$wait_ms" > "$DSP_OUT" 2>> "$LOADER_LOG"
+   locked "$loader" -b "$baud" "$cmd" "$f" "$try_ms" > "$DSP_OUT" 2>> "$LOADER_LOG"
    t1=$(now_cs)
    ms=$(((t1 - t0) * 10))
    try1_ms=$ms
-   printf '== try 1, %s ms budget, %s ms elapsed ==\n' "$wait_ms" "$try1_ms" >> "$LOADER_LOG"
+   printf '== try 1, %s ms budget, %s ms elapsed ==\n' "$try_ms" "$try1_ms" >> "$LOADER_LOG"
    log_output
 
    read_answer
    # No answer yet: give it the long wait once.  If it answers now it was
    # slow, not hung.  A fault or a garbled answer is no slow case.
    slow=
-   if [ -z "$got" ] && [ -z "$faulted" ] && [ -z "$garbled" ]; then
+   if [ -z "$job_ms" ] && [ -z "$got" ] && [ -z "$faulted" ] && [ -z "$garbled" ]; then
       locked "$loader" -b "$baud" "$cmd" "$f" "$slow_wait_ms" > "$DSP_OUT" 2>> "$LOADER_LOG"
       printf '== try 2, %s ms budget ==\n' "$slow_wait_ms" >> "$LOADER_LOG"
       log_output
