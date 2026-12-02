@@ -9,7 +9,15 @@
    1193 ticks), with a period of three parcels in i48_nop; set 40's
    stamps step 20-25 cycles a pair of instructions, now and then 4.
    Neither straddling a 64- or 128-bit word nor a 48-bit one explains
-   it.  Find what the fetch from L2 does that selsim misses: probes made
+   it.  Set 394 (two stamps around N copies of one instruction, N 1 to
+   16, the start shifted 0 to 7 parcels): the board's costs step by
+   whole fetches of 21-22 cycles over about a cycle an instruction, and
+   how many fetches a run takes goes with what its instructions are,
+   not with the code they fill: 16 NOPs about 6 (16 parcels), 16 32-bit
+   instructions 5 (32), 16 48-bit ones 3 (48); no block size of 2 to 16
+   parcels and alignment fits (off by a fetch a run on average).  Next:
+   16-bit instructions other than NOP (a NOP may hold the fetch back),
+   and longer runs.  Find what the fetch from L2 does that selsim misses: probes made
    for it (where a run's first instruction of each length falls against
    64- and 48-bit boundaries, one length at a time), not fits to sets 1-3
    and 31.  (The invariant copies of the old item 14, csmith_3080f216
