@@ -135,11 +135,13 @@ class Evb:
             time.sleep(0.5)
         return False
 
-    def ship(self, ldr):
+    def ship(self, ldr, wait_ms=None):
+        """Queue one stream; `wait_ms` caps how long it may run once it has
+        started (default WAIT_MS)."""
         self.seq += 1
         name = re.sub(r"\.0x[0-9a-fA-F]+\.ldr$", "", Path(ldr).name)
         job = f"{self.seq}.{name}"
-        self.jobs[job] = self.pool.submit(run_one, ldr, self.first)
+        self.jobs[job] = self.pool.submit(run_one, ldr, self.first, wait_ms)
         return job
 
     def wait(self, job):
@@ -259,7 +261,7 @@ def take_board(first):
             time.sleep(0.5)
 
 
-def boot_and_read(stream, hard_reset, t0):
+def boot_and_read(stream, hard_reset, t0, wait_ms=WAIT_MS):
     """Boot the stream, with the board reset first when `hard_reset`, and
     what the DSP prints up to its result line or a trap's report; None
     when a UART boot gets no autobaud answer."""
@@ -287,7 +289,7 @@ def boot_and_read(stream, hard_reset, t0):
             ser.reset_input_buffer()
             spi_boot(stream)
         booted = time.monotonic()
-        end = t0 + WAIT_MS / 1000
+        end = booted + wait_ms / 1000
         while time.monotonic() < end:
             out += ser.read(4096)
             # The harness prints "start" before any of the case runs: without
@@ -307,7 +309,7 @@ def boot_and_read(stream, hard_reset, t0):
     return bytes(out)
 
 
-def run_one(ldr, first=False):
+def run_one(ldr, first=False, wait_ms=None):
     """(result line, what the DSP printed) for one boot stream."""
     name = Path(ldr).name
     m = re.search(r"\.(0x[0-9a-fA-F]+)\.ldr$", name)
@@ -330,7 +332,7 @@ def run_one(ldr, first=False):
             for hard in [not waiting] + [True] * (BOOT_TRIES - 1):
                 boots += 1
                 t0 = time.monotonic()
-                out = boot_and_read(stream, hard, t0)
+                out = boot_and_read(stream, hard, t0, wait_ms or WAIT_MS)
                 if out is None or b"start" in out:
                     break
             if out is not None and GOT_LINE.search(out):
@@ -356,7 +358,8 @@ def run_one(ldr, first=False):
     elif GOT_ANY.search(text):
         got, ticks, verdict = None, None, "GARBLED"
     else:
-        got, ticks, verdict = None, None, "NORESULT"
+        # It started (or it would be NOBOOT) and ran past its time.
+        got, ticks, verdict = None, None, "TIMEOUT"
     res = result(verdict, exp, got, ticks, t0) + retried
     if trap and verdict == "FAULT":
         res += f" why={trap.group(1).decode(errors='replace')}"

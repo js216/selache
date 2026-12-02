@@ -525,13 +525,22 @@ class EvbFeed(BoardFeed):
         self.pending = []
 
     def ship(self, p):
-        self.pending.append((p, self.board.ship(p.evb_ldr)))
+        self.pending.append((p, self.board.ship(p.evb_ldr, evb_limit(p))))
 
     def finish(self):
         p, job = self.pending.pop(0)
         res = self.board.wait(job)
         p.evb_out = self.board.text
         return p, res
+
+
+def evb_limit(p):
+    """How long the case may run on the evb: three times what selsim says it
+    takes (its ticks at the evb's SCLK0 of 93.75 MHz), and a second; None
+    (evb.py's default) when selsim gave no count."""
+    if not p.sim or not p.sim[0]:
+        return None
+    return int(3 * p.sim[0][1] / 93750) + 1000
 
 
 def open_evb(first=False):
@@ -606,7 +615,7 @@ def corpus(args):
 
     logf, rawf = open(log_path, "a"), open(raw, "a")
     tty = sys.stdout.isatty()
-    t = {"pass": 0, "incorrect": 0, "slow": 0, "simerr": 0, "nobudget": 0, "noboot": 0}
+    t = {"pass": 0, "incorrect": 0, "slow": 0, "simerr": 0, "nobudget": 0, "noboot": 0, "evbtime": 0}
     started = time.monotonic()
     ran = 0
 
@@ -618,7 +627,8 @@ def corpus(args):
     def tally():
         return (f"{t['pass']} passed, {t['incorrect']} incorrect, {t['slow']} slow, "
                 f"{t['simerr']} past their selsim error, {t['nobudget']} without a budget"
-                + (f", {t['noboot']} that never booted on the evb (EVBNOBOOT)" if evbfeed else ""))
+                + (f", {t['noboot']} that never booted on the evb (EVBNOBOOT), {t['evbtime']} past their "
+                   f"time on the evb (EVBTIMEOUT)" if evbfeed else ""))
 
     def report(seen, p, line, verdict):
         nonlocal ran
@@ -632,7 +642,7 @@ def corpus(args):
             print(line, flush=True)
         else:
             t[{"SLOW": "slow", "NOBUDGET": "nobudget", "NOSIMBUDGET": "nobudget",
-               "SIMERR": "simerr", "EVBNOBOOT": "noboot"}.get(verdict, "incorrect")] += 1
+               "SIMERR": "simerr", "EVBNOBOOT": "noboot", "EVBTIMEOUT": "evbtime"}.get(verdict, "incorrect")] += 1
             note(line)
             if p.log and verdict == "BUILDFAIL":
                 logf.write(p.log)
@@ -690,7 +700,7 @@ def corpus(args):
             if verdict == "PASS" and everdict != "PASS":
                 # A case that never booted is no verdict on the code: a group
                 # of its own, to run again.
-                v = "EVBNOBOOT" if everdict == "NOBOOT" else "EVBFAIL"
+                v = {"NOBOOT": "EVBNOBOOT", "TIMEOUT": "EVBTIMEOUT"}.get(everdict, "EVBFAIL")
                 line, verdict = line.replace("status=PASS", f"status={v}", 1), v
         return seen, line, verdict
 
