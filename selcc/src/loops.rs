@@ -300,10 +300,16 @@ pub(crate) fn successors(ops: &[IrOp]) -> Successors {
 
 /// Whether the flags are still to be read after each operation: a
 /// flag-writing operation placed there would change what a later
-/// conditional sees.
+/// conditional sees.  A float multiply runs in the multiplier and leaves
+/// the ALU flags a condition reads alone, so they live on past it: the
+/// pipeliner puts one between a compare and its conditional copy, and
+/// counted as a write it made the compare look unread to
+/// drop_unread_compares, which removed it (cctest_compare_across_fmul:
+/// `(ax > ay) ? ax : ay` always took ay).
 pub fn flags_live_out(ops: &[IrOp]) -> Vec<bool> {
     let n = ops.len();
     let reads = |op: &IrOp| matches!(op, IrOp::BranchCond(..) | IrOp::CondMove(..) | IrOp::CondArith { .. });
+    let op_writes_flags = |op: &IrOp| !matches!(op, IrOp::FMul(..)) && op_writes_flags(op);
     let succ = successors(ops);
     let mut need_in = vec![false; n];
     let mut need_out = vec![false; n];

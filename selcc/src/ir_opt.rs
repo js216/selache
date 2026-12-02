@@ -7232,6 +7232,20 @@ mod tests {
     }
 
 
+    /// A float multiply between a compare and the conditional move that
+    /// reads it leaves the ALU flags alone: the compare stays.
+    #[test]
+    fn a_compare_read_past_a_float_multiply_stays() {
+        let ops = vec![
+            IrOp::FCmp(1, 2),
+            IrOp::FMul(3, 4, 5),
+            IrOp::CondMove(6, 2, Cond::Lt),
+            IrOp::Ret(Some(6)),
+        ];
+        let out = drop_unread_compares(&ops);
+        assert!(out.iter().any(|op| matches!(op, IrOp::FCmp(1, 2))), "{out:?}");
+    }
+
     #[test]
     fn a_compare_whose_flags_nothing_reads_goes() {
         let ops = vec![
