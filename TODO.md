@@ -1,14 +1,3 @@
-13. [perf] pad_loop_tops' 9 NOPs left in the firmware (afft.c 3, chain.c 4,
-   oct.c 2, after 1c0b29d9e): each loop's I register takes its
-   address from memory, a pointer table walked past its end
-   (chain_stop's `I4 = R4; R3 = DM(I4, M5); I12 = R3`, afft's
-   check_one) or a global pointer (oct_run's `R0 = DM(ra.); I1 = R0`),
-   which no register of its own makes good on the five instructions the
-   board runs again.  A global pointer the body does not store to holds
-   the last pass's value there; a table walk needs the walk known to
-   stay in its object.  zero_adds (cctest_embench_edn +264), which this
-   was to unblock, is not in this repository.  (item 13's rest: not done)
-
 14. [perf] Invariant copies hoisted into the preheader of a loop that does
    not run are spilled there: csmith_3080f216 +1.2 % since wide_locals
    (795bc697e; 42384 -> 42888 selsim).  loop_copies (branch
