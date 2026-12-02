@@ -1,12 +1,3 @@
-19. [perf] cctest_perf_adec_sym: kernel 19888 selsim cycles in assembly
-   (dsp/adec_asm.s adec_sym) against 28192 from C; the inner loop matches,
-   the outer pass does not: the C sets I2, I3 and I9 through copies (`R1 =
-   PASS R3; I2 = R1`) and loads through them at once, where the assembly
-   writes I0, I1 and I8 from their sources and has four XORs before the
-   first load; it sets MODE1's broadcast bit every outer pass where the
-   assembly sets it once (broadcast_hoist does not act here); and its
-   prologue and tail around the inner loop of 3 are longer.
-
 21. [perf] Code in L2 runs 2-3 times faster with the IPORT prefetch buffer on
    (SYSCTL bit 13, which the boot ROM leaves clear; simcal_mb set 287,
    f5fb441c: a one-NOP hardware loop 3.5 cycles a pass against 8.5, six

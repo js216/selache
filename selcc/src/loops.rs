@@ -3866,7 +3866,131 @@ pub fn dag_gathers(ops: &[IrOp]) -> Vec<IrOp> {
     // The M registers nothing else names.  Each gather loop is innermost
     // and sets its own every pass, so the loops share them.
     let free_m: Vec<u8> = [0u8, 1, 2, 3, 4, 8, 9, 10, 11, 12].into_iter().filter(|m| !used_m.contains(m)).collect();
-    each_hardware_loop(ops, &mut |ops, h, e, _| gather_loop(ops, h, e, &mut free_m.clone()))
+    let out = each_hardware_loop(ops, &mut |ops, h, e, _| gather_loop(ops, h, e, &mut free_m.clone()));
+    dag_sources(out)
+}
+
+/// A DAG register set from a copy takes the copy's source, where nothing
+/// writes that between: `Copy(t, p); Ii = t` is `Ii = p`, the copy gone
+/// if nothing else reads it.  The walks and gathers make such copies
+/// last, after the passes that would fold them: an ALU pass each, which
+/// also put the DAG write a cycle closer to the access that waits for it
+/// (cctest_perf_adec_sym's outer pass: two, I2 and I3 from its running
+/// pointers).  SELCC_NO=dag_sources.
+fn dag_sources(mut ops: Vec<IrOp>) -> Vec<IrOp> {
+    if crate::switches::off("dag_sources") {
+        return ops;
+    }
+    let defs = def_counts(&ops);
+    let mut copies: Vec<usize> = Vec::new();
+    for k in 0..ops.len() {
+        let src = match &ops[k] {
+            IrOp::Dag(DagOp::Init { addr, circ: None, .. }) => *addr,
+            IrOp::Dag(DagOp::SetM { value, .. }) => *value,
+            _ => continue,
+        };
+        let mut v = src;
+        // Back through copies in the run of operations before k with no
+        // label or branch: each source must not be written again by k.
+        for _ in 0..4 {
+            if defs.get(&v) != Some(&1) {
+                break;
+            }
+            let Some(c) = (0..k).rev().take_while(|&j| {
+                !matches!(ops[j], IrOp::Label(_) | IrOp::Branch(_) | IrOp::BranchCond(..) | IrOp::HardwareLoop { .. } | IrOp::HardwareLoopReg { .. })
+            }).find(|&j| dest_vregs(&ops[j]).contains(&v)) else { break };
+            let IrOp::Copy(_, s) = ops[c] else { break };
+            if s == 0 || (c + 1..k).any(|j| dest_vregs(&ops[j]).contains(&s)) {
+                break;
+            }
+            // Only where s is read after k anyway: taking it to k must not
+            // keep it live longer than it was (a parameter set into I0 so
+            // was kept to the loop, a register saved more and a copy,
+            // cctest_llvm_bench_misc_salsa20 +10088 cycles).
+            if !ops[k + 1..].iter().any(|op| source_vregs(op).contains(&s)) {
+                break;
+            }
+            copies.push(c);
+            v = s;
+        }
+        if v != src {
+            match &mut ops[k] {
+                IrOp::Dag(DagOp::Init { addr, .. }) => *addr = v,
+                IrOp::Dag(DagOp::SetM { value, .. }) => *value = v,
+                _ => {}
+            }
+        }
+    }
+    // A load at an offset from a walk's pointer read back after it, `v =
+    // Ii` (through copies), I unchanged since: `DM(off, Ii)` itself, not
+    // `I4 = v` and a wait right before the load (cctest_perf_adec_sym's
+    // l[0] and l[1] after the inner loop: 3 cycles each a pass).
+    let names = |op: &IrOp, i: u8| match op {
+        IrOp::Dag(
+            DagOp::Init { i: j, .. }
+            | DagOp::Load { i: j, m: Some(_), .. }
+            | DagOp::Store { i: j, m: Some(_), .. }
+            | DagOp::Modify { i: j, .. }
+            | DagOp::End { i: j },
+        ) => *j == i,
+        IrOp::Simd(_) | IrOp::Mode1(..) => true,
+        _ => false,
+    };
+    // What each vreg holds as of k, in a run with no label or branch: a
+    // walk's pointer read at `at` from I register i.  Any other write to
+    // it forgets it.
+    let mut got: HashMap<VReg, (usize, u8)> = HashMap::new();
+    let mut folded: HashSet<usize> = HashSet::new();
+    let mut read_back: Vec<usize> = Vec::new();
+    for k in 0..ops.len() {
+        if matches!(ops[k], IrOp::Label(_) | IrOp::Branch(_) | IrOp::BranchCond(..) | IrOp::HardwareLoop { .. } | IrOp::HardwareLoopReg { .. })
+            || matches!(ops[k], IrOp::Call(..) | IrOp::CallIndirect(..))
+        {
+            got.clear();
+        }
+        match ops[k].clone() {
+            IrOp::Dag(DagOp::Get { dst, i }) => {
+                got.insert(dst, (k, i));
+                read_back.push(k);
+            }
+            IrOp::Copy(d, s) => {
+                match got.get(&s).copied() {
+                    Some(g) => {
+                        got.insert(d, g);
+                        read_back.push(k);
+                    }
+                    None => {
+                        got.remove(&d);
+                    }
+                }
+            }
+            IrOp::Load(d, v, off) if off % 4 == 0 && (-(1 << 20)..(1 << 20)).contains(&off) => {
+                if let Some(&(at, i)) = got.get(&v) {
+                    let clear = (at + 1..k).all(|j| {
+                        !names(&ops[j], i)
+                            && !matches!(ops[j], IrOp::Label(_) | IrOp::Branch(_) | IrOp::BranchCond(..) | IrOp::Call(..) | IrOp::CallIndirect(..))
+                    });
+                    if clear {
+                        ops[k] = IrOp::Dag(DagOp::Load { dst: d, i, m: None, off: off / 4, bcast: false });
+                        folded.insert(k);
+                    }
+                }
+                got.remove(&d);
+            }
+            ref op => {
+                for d in dest_vregs(op) {
+                    got.remove(&d);
+                }
+            }
+        }
+    }
+    if !folded.is_empty() {
+        copies.extend(read_back);
+    }
+    if copies.is_empty() {
+        return ops;
+    }
+    drop_unread(ops, copies)
 }
 
 /// `ops` without those of `cands` (adds and shifts that made a gather's
