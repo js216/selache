@@ -6,6 +6,8 @@
 /* @expect 0x0 */
 /* @exp_ticks 0x3b31b */
 /* @sim_err 38794 */
+/* @max_ticks 700000 */
+/* @slow_without branch_over_jump */
 
 /* { dg-do run { target size32plus } } */
 /* { dg-options "-O3 -ftree-loop-distribute-patterns -fdump-tree-ldist-details" } */
