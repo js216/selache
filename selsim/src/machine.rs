@@ -883,6 +883,10 @@ pub struct Machine<'p> {
     l2_fetch_part: u64,
     /// The instruction before the running one was in L2 code.
     prev_in_l2: bool,
+    /// The instruction is a delayed branch's target.
+    landed: bool,
+    /// A CJUMP from L2 code to L1 has not come back to L2 yet.
+    cjumped_out_of_l2: bool,
     /// Instruction count of the last operation to set each unit's flags
     /// (FLAGS_ALU, FLAGS_MUL, FLAGS_SHIFT): a condition waits only for
     /// the unit whose flags it tests (xtest/simcal_mb.py set 118).
@@ -1041,9 +1045,12 @@ fn is_l2_code(pc: u32) -> bool {
 /// Fitted 2026-10-05 to the board, xtest/simcal_mb.py sets 1 to 3 (cl2_*,
 /// all but the L2 reads): an instruction costs more the shorter it is;
 /// what is left, up to 12 % either way, goes with how 16- and 48-bit
-/// instructions fall against each other, a rule not established.
+/// instructions fall against each other, a rule not established.  The
+/// refill of a jump within L2 is 34 (2026-12-02: 31 left the corpus's L2
+/// cases 0.06 % short on average and libctest_printf_fmt_g_round, with 384
+/// such jumps, -2.1 %; set 156's jump loops took 4 cycles a pass more).
 const L2_FETCH_16THS: [u64; 4] = [0, 119, 108, 70];
-const L2_REFILL: u64 = 31;
+const L2_REFILL: u64 = 34;
 /// The refill of the first L2 instruction after a branch from L1 code: on
 /// the board a jump from L1 into L2 takes 32 or 33 cycles from a stamp
 /// before it to one at the target, whatever follows, where a jump within
@@ -1055,6 +1062,14 @@ const L2_REFILL: u64 = 31;
 /// 45, by the L2 fetch's phase; the cases' delayed calls and returns
 /// show no such cost, which is not modelled.
 const L2_REFILL_FROM_L1: u64 = 14;
+/// What the return into L2 from a CJUMP that left L2 for L1 code costs
+/// more: on the board a C call from L2 to a leaf in block 0 takes 172.6
+/// cycles a pass where selsim had 156 (xtest/simcal_mb.py set 397), the
+/// same call through a pointer (an indirect jump, cctest_fnptr_from_l2)
+/// nothing more, nor one to an L2 function through its L1 entry stub,
+/// which comes back to L2 by a jump from the stub (set 397's cl2_call6_l2).
+/// cctest_gcc_dg_long_branch, five such calls a pass: -2.4 % -> -0.0 %.
+const L2_CJUMP_BACK: u64 = 16;
 
 /// L2 SRAM and ROM.
 fn is_l2(byte: u32) -> bool {
@@ -1188,6 +1203,8 @@ impl<'p> Machine<'p> {
             late_cond_shift: (0, Vec::new()),
             l2_fetch_part: 0,
             prev_in_l2: false,
+            landed: false,
+            cjumped_out_of_l2: false,
             trace: false,
             trace_pc: None,
             notes: String::new(),
@@ -4339,9 +4356,15 @@ impl<'p> Machine<'p> {
         self.instret += 1;
         self.cycles += 1;
         let from_l2 = std::mem::replace(&mut self.prev_in_l2, is_l2_code(pc));
+        let landed = std::mem::take(&mut self.landed);
         if is_l2_code(pc) {
+            let back = !from_l2 && std::mem::take(&mut self.cjumped_out_of_l2) && landed;
             if self.refill {
-                self.cycles += if from_l2 { L2_REFILL } else { L2_REFILL_FROM_L1 };
+                self.cycles += if from_l2 {
+                    L2_REFILL
+                } else {
+                    L2_REFILL_FROM_L1 + if back { L2_CJUMP_BACK } else { 0 }
+                };
             }
             self.l2_fetch_part += L2_FETCH_16THS[(dec.len as usize).min(3)];
             self.cycles += self.l2_fetch_part / 16;
@@ -4921,6 +4944,7 @@ impl<'p> Machine<'p> {
                     self.pending = None;
                     self.pc = target;
                     self.refill = true;
+                    self.landed = true;
                     self.cycles += self.unrun_wait(&instr, next);
                     // The cycles the flush loses come after the slots: the
                     // target reads slot 2's late results ready (set 214,
@@ -5457,6 +5481,9 @@ impl<'p> Machine<'p> {
                     return Err("CJUMP without (DB)".into());
                 }
                 self.flush(true);
+                if is_l2_code(self.cur_pc) && !is_l2_code(addr) {
+                    self.cjumped_out_of_l2 = true;
+                }
                 self.pending = Some((addr, 2));
             }
             UregDagMove {

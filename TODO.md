@@ -1,35 +1,3 @@
-14. [sim] selsim's model of code fetched from L2 is off by up to 20 % by
-   where the code falls (simcal_mb set 31, the board's numbers unchanged
-   from its log): libctest_printf_fmt_g_round, most of whose timed
-   cycles are in static helpers placed in L2 (0xb80xxx), is past its
-   @sim_err, -2.12 % (selsim 56264 against the board's 57480) on
-   28cf17d07.  L2_FETCH_16THS charges by an instruction's own length;
-   on the board a run of one length moves 2-3 % with its start, a run
-   of 16- and 48-bit instructions in turn 30 % (set 31: nop_i48 901 to
-   1193 ticks), with a period of three parcels in i48_nop; set 40's
-   stamps step 20-25 cycles a pair of instructions, now and then 4.
-   Neither straddling a 64- or 128-bit word nor a 48-bit one explains
-   it.  Set 394 (two stamps around N copies of one instruction, N 1 to
-   16, the start shifted 0 to 7 parcels): the board's costs step by
-   whole fetches of 21-22 cycles over about a cycle an instruction, and
-   how many fetches a run takes goes with what its instructions are,
-   not with the code they fill: 16 NOPs about 6 (16 parcels), 16 32-bit
-   instructions 5 (32), 16 48-bit ones 3 (48); no block size of 2 to 16
-   parcels and alignment fits (off by a fetch a run on average).  Set
-   395: a 16-bit compute costs what a NOP does, cycle for cycle; over
-   runs of 48 an instruction costs 8.7 cycles (16-bit), 7.7 (32) and 5.5
-   (48), where 1 + L2_FETCH_16THS gives 8.4, 7.75 and 5.4: selsim's
-   averages hold, what it lacks is the fetch's grain.  The board's time
-   comes in whole fetches of about 21.5 cycles, each yielding 2.8, 3.2 or
-   4.6 instructions by length (neither so much code nor so many
-   instructions), so a short stretch between branches costs 0, 1 or 2
-   of them by where it falls, which branchy code like a formatter does
-   not average away.  What starts a fetch is not established.  Find what the fetch from L2 does that selsim misses: probes made
-   for it (where a run's first instruction of each length falls against
-   64- and 48-bit boundaries, one length at a time), not fits to sets 1-3
-   and 31.  (The invariant copies of the old item 14, csmith_3080f216
-   +1.2 %, went with 28cf17d07: 32936 cycles now, 42384 before.)
-
 15. [perf] With a dead conditional move removed (dead_cmoves), a branch a
    loop took becomes an unconditional jump and a conditional branch, a
    cycle a pass (cctest_tf_f32_le_* and _lt_* +0.3 %): the block layout
@@ -139,10 +107,6 @@
    early-unroll trial choosing by loop_cost alone (perf-half-stride): the
    version it took is the dearer; which term of the estimate is off is not
    established.  csmith_b2338b7b +0.21 % likewise through known_counts.
-
-33. [sim] cctest_gcc_struct_ret_1 is past its @sim_err on main on the board
-   of 2026-11-30 (sim 248960, board 255008, -2.37 %).  Find what selsim
-   misses.
 
 34. [budgets] 44 cases are over their @exp_ticks on main by a few ticks on
    the board of 2026-11-30 (chibicc_*, lacc_c89_*, ...), identical code:
