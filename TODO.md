@@ -1,14 +1,3 @@
-35. [correctness] Fuzz 2026-12-01 (selcc f6204451, `run.py fuzz -s
-   3803248384 -n 17645 -p aggregate -1`, csmith 408921053): selsim gives
-   0x16384db where gcc and clang give 0x903a1b53 (the board's PASS by
-   luck).  main reads a frame slot no store has written yet
-   (`r1=dm(-0x2c,i6)` at `_main+0x1240`, byte 0x26fcf4, first stored at
-   instruction 172687), two neighbours likewise, and uses it as a pointer;
-   the value reaches g_135's 64-bit store through a call.  Right with
-   SELCC_NO=frame_objects alone (mark_escaped_frame_slot_range, an escaped
-   frame address reaching only its own object): find the store that is
-   dropped or moved (fuzz case 185fa3dd).
-
 21. [sim] Code in L2 with the IPORT prefetch buffer on, which libsel's
    start-up now sets (SYSCTL bit 13): selsim charges it by length, jump
    and crossing (07851774e), fitted to the corpus's 229 cases that run L2

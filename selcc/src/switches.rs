@@ -12,7 +12,7 @@ use std::collections::HashSet;
 use std::sync::OnceLock;
 
 /// Every switch, with what turning it off leaves.
-pub const SWITCHES: [(&str, &str); 153] = [
+pub const SWITCHES: [(&str, &str); 154] = [
     ("add_chains", "a run of constant adds whose intermediate sums nothing else reads stays one add per step"),
     ("address_regs", "a load or store through an address a loop computes or keeps goes by way of I4, set right before it"),
     ("all_late", "a loop pipelined in a SIMD region places only its loads as late as their readers let them"),
@@ -22,6 +22,7 @@ pub const SWITCHES: [(&str, &str); 153] = [
     ("avail_pairs", "a 64-bit load every path already made, or a 64-bit store wrote, with no store since, is made again"),
     ("avail_values", "a value every path already computed is computed again, across blocks"),
     ("bool_moves", "a conversion to _Bool and a 64-bit comparison's value are a branch around a 0 and a 1, not a conditional move"),
+    ("bound_region_entry", "a loop's bound region is hoisted even when a jump from outside enters the loop at a label in its body (the old, wrong code)"),
     ("bound_regions", "a loop bound worked out with branches of its own stays at the top of every pass"),
     ("branch_arith", "a branch around one add, subtract or copy stays a branch, not a conditional compute"),
     ("branch_logic", "a branch around one AND, OR or XOR stays a branch, not a conditional compute"),

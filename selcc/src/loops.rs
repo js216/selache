@@ -147,6 +147,16 @@ fn hoist_one_bound_region(ops: &[IrOp]) -> Option<Vec<IrOp>> {
         if b <= p || refs.iter().any(|&i| i < p || i > b) {
             continue;
         }
+        // Nor may a jump from outside come into the loop at another label:
+        // that way in passes neither the head nor the hoisted region, whose
+        // values the code after it then reads unset (csmith 185fa3dd: a
+        // test before the loop jumps to a label in its body).
+        let entered = (p + 1..=b).any(|i| {
+            matches!(ops[i], IrOp::Label(l) if referenced.get(&l).is_some_and(|rs| rs.iter().any(|&j| j < p || j > b)))
+        });
+        if entered && !crate::switches::off("bound_region_entry") {
+            continue;
+        }
         let set_in_loop: HashSet<VReg> = (p + 1..=b).flat_map(|i| dest_vregs(&ops[i])).collect();
         // The region starts at the first operation of the pass that reads
         // nothing the loop sets, and runs while each reads only what it or
@@ -5733,6 +5743,37 @@ fn op_is_runtime_call(op: &IrOp) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A loop whose bound region is hoisted, and the same loop entered at a
+    /// label in its body by a jump from before it.
+    fn bound_region_loop(enter: bool) -> Vec<IrOp> {
+        vec![
+            IrOp::Cmp(1, 2),
+            IrOp::BranchCond(Cond::Eq, if enter { 20 } else { 30 }),
+            IrOp::Label(10),
+            IrOp::Copy(3, 1),
+            IrOp::Label(20),
+            IrOp::LoadImm(4, 7),
+            IrOp::Cmp(1, 4),
+            IrOp::CondMove(4, 2, Cond::Lt),
+            IrOp::Add(5, 4, 1),
+            IrOp::StoreGlobal(5, "g".into()),
+            IrOp::Cmp(5, 3),
+            IrOp::BranchCond(Cond::Ne, 30),
+            IrOp::Branch(10),
+            IrOp::Label(30),
+            IrOp::Ret(Some(3)),
+        ]
+    }
+
+    #[test]
+    fn a_bound_region_stays_in_a_loop_entered_in_its_body() {
+        // Hoisted before the head, the region would be skipped by the jump
+        // to label 20, and the add after it read v4 unset (csmith 185fa3dd).
+        let hoisted = hoist_bound_regions(&bound_region_loop(false));
+        assert_ne!(hoisted, bound_region_loop(false), "the plain loop's region is hoisted");
+        assert_eq!(hoist_bound_regions(&bound_region_loop(true)), bound_region_loop(true));
+    }
 
     /// An accumulator the entry sets to 0, read first by a loop after one
     /// that makes many values, is set after that loop; past a short one it
