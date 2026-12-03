@@ -3851,6 +3851,29 @@ pub fn lower_function_with_known(
         ctx.next_vreg = 1;
     }
 
+    // A volatile parameter's accesses reach its frame slot, as a volatile
+    // local's do (see the local declaration's KeepAlive): escape every word
+    // of the slot so the stack-slot forwarding and dead-store passes leave it.
+    for (name, ty) in func.params.iter().filter(|_| !crate::switches::off("volatile_objects")) {
+        if !object_is_volatile(ty, &ctx) {
+            continue;
+        }
+        if let Some(LocalStorage::Stack(slot)) = ctx.locals.get(name).cloned() {
+            // A multi-word object is named by one end slot or the other
+            // (a wide pair by its deepest): escape the words either way.
+            let words = type_size_words(ty, &ctx).max(1) as i32;
+            for k in (1 - words)..words {
+                let at = slot as i32 + k;
+                if at < 0 {
+                    continue;
+                }
+                let a = ctx.alloc_vreg_ptr();
+                ctx.emit(IrOp::FrameAddr(a, at));
+                ctx.emit(IrOp::KeepAlive(a));
+            }
+        }
+    }
+
     // Lower the function body.
     let mut body_labels = HashSet::new();
     collect_labels_and_gotos(&func.body, &mut body_labels, &mut ctx.func_goto_counts);

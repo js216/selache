@@ -1,10 +1,3 @@
-25. [correctness?] Volatile locals and parameters get no memory accesses:
-   in cctest_gcc_dg_tree_ssa_bitops_3's func_*_volatile (`volatile int a`,
-   `volatile _Bool c = ...`) main's selcc keeps a, b and c in registers,
-   each read and write of them gone (promote_frame_slots and the
-   forwarding take the slots).  C makes every access to a volatile object
-   observable; find whether lowering marks them and which pass drops it.
-
 35. [correctness] Fuzz 2026-12-01 (selcc f6204451, `run.py fuzz -s
    3803248384 -n 17645 -p aggregate -1`, csmith 408921053): selsim gives
    0x16384db where gcc and clang give 0x903a1b53 (the board's PASS by

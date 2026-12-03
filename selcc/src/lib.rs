@@ -3219,6 +3219,9 @@ fn substitute_bool_locals(unit: &mut ast::TranslationUnit) {
         let mut volatile_locals = HashSet::new();
         collect_local_decl_names(&f.body, &typedefs, &mut locals, &mut volatile_locals);
         locals.extend(f.params.iter().map(|(n, _)| n.clone()));
+        if !crate::switches::off("volatile_objects") {
+            volatile_locals.extend(f.params.iter().filter(|(_, ty)| type_is_volatile(ty, &typedefs)).map(|(n, _)| n.clone()));
+        }
         let address_taken = address_taken_local_object_names(f);
         // A value may stand in for the local only while nothing it reads
         // can change unseen: it reads plain locals, whose every write is
@@ -3234,9 +3237,13 @@ fn substitute_bool_locals(unit: &mut ast::TranslationUnit) {
                         && !address_taken.contains(n)
                 })
         };
+        // A volatile local is read from its object every time: no value
+        // stands in for it.
+        let vol = !crate::switches::off("volatile_objects");
+        let kept: HashSet<String> = address_taken.iter().chain(volatile_locals.iter().filter(|_| vol)).cloned().collect();
         let mut env = HashMap::new();
         let gotos = function_goto_counts(&f.body);
-        substitute_bool_locals_in_stmts(&mut f.body, &mut env, &trackable, &address_taken, &typedefs, &gotos);
+        substitute_bool_locals_in_stmts(&mut f.body, &mut env, &trackable, &kept, &typedefs, &gotos);
     }
 }
 

@@ -14395,6 +14395,31 @@ mod tests {
     }
 
     #[test]
+    fn volatile_parameters_and_bool_locals_are_read_from_memory() {
+        // Every read of a volatile object is an access (C99 6.7.3p6).  A
+        // volatile parameter's slot was forwarded away by the stack-load
+        // forwarding (inlining's tidy runs it on every function), and a
+        // volatile local set from a comparison was replaced by the
+        // comparison (substitute_bool_locals): both kept in registers,
+        // none of their reads made (gcc.dg/tree-ssa/bitops-3's
+        // func_*_volatile).
+        let src = "int p(volatile int a) { return a + a; }\n\
+                   long long w(volatile long long a) { return a + a; }\n\
+                   int l(int a, int b) { volatile int c = (a < b); return c + c; }";
+        let asm = crate::compile_to_asm(src, "vp.c", &Default::default()).unwrap();
+        for (f, reads) in [("p", 2), ("w", 4), ("l", 2)] {
+            let body: String = asm
+                .lines()
+                .skip_while(|l| !l.starts_with(&format!("{f}.:")))
+                .take_while(|l| !l.contains("JUMP (M14"))
+                .collect::<Vec<_>>()
+                .join("\n");
+            let loads = body.matches("=DM (-").count();
+            assert!(loads >= reads, "{f}: {reads} reads of its volatile object from the frame, {loads} made:\n{body}");
+        }
+    }
+
+    #[test]
     fn a_member_of_a_volatile_struct_is_volatile() {
         // C99 6.5.2.3 p3: a member of a qualified struct has the
         // so-qualified type.  Without that `vs.a` typed as plain `int`,
