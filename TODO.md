@@ -1,3 +1,21 @@
+25. [correctness?] Volatile locals and parameters get no memory accesses:
+   in cctest_gcc_dg_tree_ssa_bitops_3's func_*_volatile (`volatile int a`,
+   `volatile _Bool c = ...`) main's selcc keeps a, b and c in registers,
+   each read and write of them gone (promote_frame_slots and the
+   forwarding take the slots).  C makes every access to a volatile object
+   observable; find whether lowering marks them and which pass drops it.
+
+35. [correctness] Fuzz 2026-12-01 (selcc f6204451, `run.py fuzz -s
+   3803248384 -n 17645 -p aggregate -1`, csmith 408921053): selsim gives
+   0x16384db where gcc and clang give 0x903a1b53 (the board's PASS by
+   luck).  main reads a frame slot no store has written yet
+   (`r1=dm(-0x2c,i6)` at `_main+0x1240`, byte 0x26fcf4, first stored at
+   instruction 172687), two neighbours likewise, and uses it as a pointer;
+   the value reaches g_135's 64-bit store through a call.  Right with
+   SELCC_NO=frame_objects alone (mark_escaped_frame_slot_range, an escaped
+   frame address reaching only its own object): find the store that is
+   dropped or moved (fuzz case 185fa3dd).
+
 21. [sim] Code in L2 with the IPORT prefetch buffer on, which libsel's
    start-up now sets (SYSCTL bit 13): selsim charges it by length, jump
    and crossing (07851774e), fitted to the corpus's 229 cases that run L2
@@ -53,13 +71,6 @@
    the copies alone, as 170277787 has it) but slowed csmith code
    (3229b68e +14 %).  Find which chains pay.
 
-25. [correctness?] Volatile locals and parameters get no memory accesses:
-   in cctest_gcc_dg_tree_ssa_bitops_3's func_*_volatile (`volatile int a`,
-   `volatile _Bool c = ...`) main's selcc keeps a, b and c in registers,
-   each read and write of them gone (promote_frame_slots and the
-   forwarding take the slots).  C makes every access to a volatile object
-   observable; find whether lowering marks them and which pass drops it.
-
 26. [perf] The inliner's greedy bottom-up order: a callee that measures
    smaller is inlined into its parent first, the parent's frame then past
    test_main's frame cap for the inline that paid (cctest_csmith_41cdd297's
@@ -112,17 +123,6 @@
    once.
 
 # New items (fuzz only)
-
-35. [correctness] Fuzz 2026-12-01 (selcc f6204451, `run.py fuzz -s
-   3803248384 -n 17645 -p aggregate -1`, csmith 408921053): selsim gives
-   0x16384db where gcc and clang give 0x903a1b53 (the board's PASS by
-   luck).  main reads a frame slot no store has written yet
-   (`r1=dm(-0x2c,i6)` at `_main+0x1240`, byte 0x26fcf4, first stored at
-   instruction 172687), two neighbours likewise, and uses it as a pointer;
-   the value reaches g_135's 64-bit store through a call.  Right with
-   SELCC_NO=frame_objects alone (mark_escaped_frame_slot_range, an escaped
-   frame address reaching only its own object): find the store that is
-   dropped or moved (fuzz case 185fa3dd).
 
 36. [tooling] Fuzz 2026-12-02 17:37 (`run.py fuzz --evb --forever`): one
    evaluation-board job never returned, its threads waiting in poll() on
