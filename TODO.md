@@ -1,11 +1,15 @@
-21. [perf] Code in L2 runs 2-3 times faster with the IPORT prefetch buffer on
-   (SYSCTL bit 13, which the boot ROM leaves clear; simcal_mb set 287,
-   f5fb441c: a one-NOP hardware loop 3.5 cycles a pass against 8.5, six
-   NOPs 15.6 against 38).  Setting it in libsel's startup is a possible
-   large win for programs whose code spills into L2, but selsim has no
-   model of the buffer, and its timing on the board is irregular by
-   place; model it first; the L2 code fetch's findings so far are in
-   simcal_mb sets 150-159, 237, 251, 287-293, 304-309 and 392.  3 d  3 d
+21. [sim] Code in L2 with the IPORT prefetch buffer on, which libsel's
+   start-up now sets (SYSCTL bit 13): selsim charges it by length, jump
+   and crossing (07851774e), fitted to the corpus's 229 cases that run L2
+   code (mean |error| 0.04 %), but not how the buffer fills.
+   libctest_printf_fmt_g_zeros +3.2 % and gcc_struct_ret_1 -2.2 % are
+   left: g_zeros's snprintf calls make the same mix of instructions,
+   jumps and crossings as g_round's, which is right, yet run 3 % faster
+   on the board, by where their code falls against the buffer (set 287:
+   straight code from it 1 to 3 cycles a NOP by place, with misses of 40
+   to 90).  Find the fill rule with probes made for it (where a run starts
+   against the buffer's lines, after a jump and straight on), not by
+   fitting the charges further.
 
 22. [sim] Blocked: Faults, what is left after 16214a21, 016290ca, 101c2bfa, ee0bc3f1 and
    36d26b2e (void reads 0, the hangs, the aliases, the trap line, the
@@ -103,7 +107,7 @@
    the case's own code.  A budget recorded at the board's exact count has
    no room for that.  The branch-over-jump fold (item 15) puts 55 more
    1-8 ticks past theirs the same way (printf a few cycles faster, 18 of
-   them faster in selsim too).  Count the waits out of a case's ticks (or record
+   them faster in selsim too), and the prefetch buffer three more.  Count the waits out of a case's ticks (or record
    budgets with the UART's phase allowed for), then budget them all at
    once.
 

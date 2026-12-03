@@ -17,6 +17,7 @@
 #define BIT_MODE2_CADIS  0x00000010
 #define REG_SYSCTL       0x00030024
 #define BITP_SYSCTL_IIVT 2
+#define BITP_SYSCTL_IPORT_PF 13
 
 // ============================================================
 // Interrupt Vector Table (PRM chapter 17, Table 17-3)
@@ -107,7 +108,10 @@ start:
       DM(__sel_start_cycles. + 4) = R1; DM(__sel_start_cycles.) = R0;
       // Vectors from this file's table, not the boot ROM's: in place of
       // three of the NOPs, so that no code moves.
-      R0 = DM(REG_SYSCTL); R0 = BSET R0 BY BITP_SYSCTL_IIVT; DM(REG_SYSCTL) = R0;
+      // IPORT's prefetch buffer on (SYSCTL bit 13; the boot ROM leaves it
+      // off): code in L2 runs up to twice as fast with it
+      // (cctest_libctest_printf_fmt_g_round 7224 -> 4201 ticks).
+      R0 = DM(REG_SYSCTL); R0 = BSET R0 BY BITP_SYSCTL_IIVT; R0 = BSET R0 BY BITP_SYSCTL_IPORT_PF; DM(REG_SYSCTL) = R0;
       NOP; NOP; NOP; NOP; NOP;
       .COMPRESS;
 
