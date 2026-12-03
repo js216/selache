@@ -29,12 +29,13 @@
      after the target are hidden in the jump's refill.
    - Set 399 (jump loops of n NOPs, top moved 0 to 31 parcels): a pass
      costs 21 + about 2.8 a NOP, plus ~19 when the top is at 30 or 31,
-     and ~36-40 at tops whose units (from the top) straddle a line within
-     about 12 parcels past the loop's end: tops 15, 16 for n = 2, 9 to 16
-     but not 11 or 14 for n = 8, the set growing with n in steps of 3.
-     The same straddle rule, prefetch running past the jump back; its
-     reach and the 19 against 38 are not settled (a simple reach of the
-     loop's end plus R leaves 83 of 352 mispredicted).
+     and ~36-42 when the first straddling unit (counting from the top)
+     starts in a window: 15-16 parcels after the top for n = 2 (the loop
+     5 parcels), 15-21 for n = 8 (11), 21-27 for n = 16 (19); its upper
+     end is about 11 past the loop's end.  A straddle inside the body
+     but before the window costs nothing (n = 16, straddle 12 parcels in:
+     +0), unlike straight code's 19 (set 398), so the loop's cost is the
+     prefetch running past the jump back, not the straddle itself.
    Next: settle the straddle rule's reach and costs on sets 398 and 399,
    model it in selsim (units of 3 parcels from each jump target, the miss
    charged when the fetch reaches a straddling unit), check it on the
