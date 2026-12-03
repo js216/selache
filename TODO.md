@@ -21,13 +21,42 @@
    and crossing (07851774e), fitted to the corpus's 229 cases that run L2
    code (mean |error| 0.04 %), but not how the buffer fills.
    libctest_printf_fmt_g_zeros +3.2 % and gcc_struct_ret_1 -2.2 % are
-   left: g_zeros's snprintf calls make the same mix of instructions,
-   jumps and crossings as g_round's, which is right, yet run 3 % faster
-   on the board, by where their code falls against the buffer (set 287:
-   straight code from it 1 to 3 cycles a NOP by place, with misses of 40
-   to 90).  Find the fill rule with probes made for it (where a run starts
-   against the buffer's lines, after a jump and straight on), not by
-   fitting the charges further.
+   left.  Parked behind the correctness items; found so far:
+   - Fitting is a dead end: no non-negative set of the additive charges
+     (with or without a per-line miss) puts all 229 within 2 %; only
+     negative charges do.
+   - g_zeros, g_round and 1e9_oob run the same libsel L2 code (format.c's
+     dec_*, same addresses) with the same mix, but g_zeros's L2 cost is
+     about 10 % lower per instruction, jump and parcel: which paths run,
+     against where they fall.
+   - Where the code falls is most of it: the three cases with libsel's L2
+     code moved 0 to 32 parcels in steps of 2 (an unused L2 function in
+     the case) vary by about +-5 % on the board (g_zeros 28112 to 31520,
+     g_round 30592 to 34512, 1e9_oob 36912 to 40976), repeating every 32
+     parcels, mostly with periods of 8 and 6.4; main's selsim is flat
+     across them (42 of 48 past 2 %).
+   - Set 398 (straight code): steady 2, 6, 7, 6 cycles a stamp pair, a
+     64-bit word about every 7 cycles (a timeline model of words
+     arriving at gaps 8, 6, 7 with decode 2 parcels ahead gives that
+     pattern; prototyped, not committed).  The ~19-cycle misses fall on
+     the stamp at parcel 21 or 22 mod 32, not at every crossing: a run
+     whose stamp lands on 20 has none in that line.  All 16 runs fit one
+     rule: counting 48-bit units from the jump target, a unit that
+     straddles a 64-byte line (32 parcels) costs a miss when the core is
+     about 10 parcels short of it; straddles within the first ~12 parcels
+     after the target are hidden in the jump's refill.
+   - Set 399 (jump loops of n NOPs, top moved 0 to 31 parcels): a pass
+     costs 21 + about 2.8 a NOP, plus ~19 when the top is at 30 or 31,
+     and ~36-40 at tops whose units (from the top) straddle a line within
+     about 12 parcels past the loop's end: tops 15, 16 for n = 2, 9 to 16
+     but not 11 or 14 for n = 8, the set growing with n in steps of 3.
+     The same straddle rule, prefetch running past the jump back; its
+     reach and the 19 against 38 are not settled (a simple reach of the
+     loop's end plus R leaves 83 of 352 mispredicted).
+   Next: settle the straddle rule's reach and costs on sets 398 and 399,
+   model it in selsim (units of 3 parcels from each jump target, the miss
+   charged when the fetch reaches a straddling unit), check it on the
+   shifted printf cases, then the corpus.
 
 22. [sim] Blocked: Faults, what is left after 16214a21, 016290ca, 101c2bfa, ee0bc3f1 and
    36d26b2e (void reads 0, the hangs, the aliases, the trap line, the
