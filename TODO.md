@@ -119,3 +119,13 @@
    SELCC_NO=frame_objects alone (mark_escaped_frame_slot_range, an escaped
    frame address reaching only its own object): find the store that is
    dropped or moved (fuzz case 185fa3dd).
+
+36. [tooling] Fuzz 2026-12-02 17:37 (`run.py fuzz --evb --forever`): one
+   evaluation-board job never returned, its threads waiting in poll() on
+   the UART and the FT4222's USB handle, so the fuzzer held evb.py's board
+   lock for 1 h 20 min and every other client of the board waited behind
+   it (a corpus run, the other fuzzer); stopping the fuzzer freed it.  A
+   board read in evb.py has no limit of its own: boot_and_read and its
+   FT4222 and UART calls need one, so that a read that hangs ends as a
+   TIMEOUT and lets the lock go.
+
