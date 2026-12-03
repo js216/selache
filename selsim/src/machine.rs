@@ -887,6 +887,8 @@ pub struct Machine<'p> {
     landed: bool,
     /// A CJUMP from L2 code to L1 has not come back to L2 yet.
     cjumped_out_of_l2: bool,
+    /// The last L2 instruction's address, for how far a jump goes.
+    l2_last_pc: u32,
     /// Instruction count of the last operation to set each unit's flags
     /// (FLAGS_ALU, FLAGS_MUL, FLAGS_SHIFT): a condition waits only for
     /// the unit whose flags it tests (xtest/simcal_mb.py set 118).
@@ -1070,6 +1072,22 @@ const L2_REFILL_FROM_L1: u64 = 14;
 /// which comes back to L2 by a jump from the stub (set 397's cl2_call6_l2).
 /// cctest_gcc_dg_long_branch, five such calls a pass: -2.4 % -> -0.0 %.
 const L2_CJUMP_BACK: u64 = 16;
+/// The same charges with SYSCTL's IPORT prefetch buffer on (bit 13; the
+/// boot ROM leaves it off): fitted 2026-12-02 to the corpus's 229 cases
+/// that run L2 code, built with it set at start-up, on the board (mean
+/// |error| 0.04 %; libctest_printf_fmt_g_zeros +3.2 %, gcc_struct_ret_1
+/// -2.2 %, the rest within 2 %; without the buffer's charges up to +70 %).
+/// A jump within L2 further than L2B_FAR parcels misses what the buffer
+/// holds (cctest_gcc_dg_long_branch's 200 KB jumps: -11 % with one
+/// refill for all).  How the buffer fills is not modelled: on its own,
+/// straight code from it costs 1 to 3 cycles a NOP by where it falls,
+/// with misses of 40 to 90 (xtest/simcal_mb.py set 287).
+const L2B_FETCH_16THS: [u64; 4] = [0, 40, 32, 20];
+const L2B_REFILL: u64 = 18;
+const L2B_REFILL_FAR: u64 = 50;
+const L2B_FAR: u64 = 1024;
+const L2B_REFILL_FROM_L1: u64 = 6;
+const L2B_CJUMP_BACK: u64 = 16;
 
 /// L2 SRAM and ROM.
 fn is_l2(byte: u32) -> bool {
@@ -1205,6 +1223,7 @@ impl<'p> Machine<'p> {
             prev_in_l2: false,
             landed: false,
             cjumped_out_of_l2: false,
+            l2_last_pc: 0,
             trace: false,
             trace_pc: None,
             notes: String::new(),
@@ -4359,14 +4378,19 @@ impl<'p> Machine<'p> {
         let landed = std::mem::take(&mut self.landed);
         if is_l2_code(pc) {
             let back = !from_l2 && std::mem::take(&mut self.cjumped_out_of_l2) && landed;
+            let buffered = self.mmr.get(&SYSCTL).is_some_and(|v| v & 1 << 13 != 0);
             if self.refill {
-                self.cycles += if from_l2 {
-                    L2_REFILL
-                } else {
-                    L2_REFILL_FROM_L1 + if back { L2_CJUMP_BACK } else { 0 }
+                self.cycles += match (buffered, from_l2) {
+                    (false, true) => L2_REFILL,
+                    (false, false) => L2_REFILL_FROM_L1 + if back { L2_CJUMP_BACK } else { 0 },
+                    (true, true) if u64::from(pc.abs_diff(self.l2_last_pc)) > L2B_FAR => L2B_REFILL_FAR,
+                    (true, true) => L2B_REFILL,
+                    (true, false) => L2B_REFILL_FROM_L1 + if back { L2B_CJUMP_BACK } else { 0 },
                 };
             }
-            self.l2_fetch_part += L2_FETCH_16THS[(dec.len as usize).min(3)];
+            let fetch = if buffered { &L2B_FETCH_16THS } else { &L2_FETCH_16THS };
+            self.l2_fetch_part += fetch[(dec.len as usize).min(3)];
+            self.l2_last_pc = pc;
             self.cycles += self.l2_fetch_part / 16;
             self.l2_fetch_part %= 16;
         }
