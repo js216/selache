@@ -6299,6 +6299,22 @@ fn emit_function_with(
         },
         false => ir,
     };
+    // Constant steps chained over the whole function, where each link is
+    // read by the next step alone: cctest_const_loop's acc += 17, += 8,
+    // += 2 one add (-66 %).  A link read elsewhere would stay live beside
+    // the root, which is why the chains of every step slowed csmith code
+    // (cctest_csmith_808d599f +14 %).  Copies forwarded and dead code
+    // cleared after, only where a chain changed the function: the chains
+    // alone give a third of the gain (cctest_csmith_23bb40b2 -6.0 % with
+    // the forwarding, +0.3 % without).  SELCC_NO=dying_chains: chains only
+    // in the unrolled copies below, of any links.
+    let dying = graph && !off("dying_chains");
+    if dying {
+        let c = crate::loops::chain_offsets(&ir);
+        if c != ir {
+            ir = dead(fwd(c));
+        }
+    }
     // Inner loops of a few passes unrolled before index_walks, their
     // accesses folded to a base and a constant offset each, so that
     // pair_lanes can take the loop around them (cctest_perf_adec_mix7's
@@ -6311,10 +6327,11 @@ fn emit_function_with(
         if u != ir {
             // The folds keep their places but for chain_offsets, which only
             // touches the unrolled copies: over the whole function its
-            // chains make csmith code slower (cctest_csmith_3229b68e +14 %,
-            // -3.9 % on the copies alone).
+            // chains of every link make csmith code slower
+            // (cctest_csmith_3229b68e +14 %, -3.9 % on the copies alone);
+            // with dying_chains only those whose links die, as above.
             let mut v = crate::loops::fold_known_constants(&crate::loops::split_block_defs(&u));
-            v = crate::loops::chain_offsets_in(&v, &unrolled);
+            v = crate::loops::chain_offsets_in(&v, &unrolled, dying, false);
             v = dead(fwd(ir_opt::remove_unreferenced_labels(&v)));
             v = dead(crate::loops::fold_address_offsets(&v));
             let regions = |ir: &[crate::ir::IrOp]| {

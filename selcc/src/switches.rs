@@ -12,7 +12,7 @@ use std::collections::HashSet;
 use std::sync::OnceLock;
 
 /// Every switch, with what turning it off leaves.
-pub const SWITCHES: [(&str, &str); 155] = [
+pub const SWITCHES: [(&str, &str); 156] = [
     ("add_chains", "a run of constant adds whose intermediate sums nothing else reads stays one add per step"),
     ("address_regs", "a load or store through an address a loop computes or keeps goes by way of I4, set right before it"),
     ("all_late", "a loop pipelined in a SIMD region places only its loads as late as their readers let them"),
@@ -52,6 +52,7 @@ pub const SWITCHES: [(&str, &str); 155] = [
     ("down_walks", "a pointer stepped down by a stride passed in stays in an R register"),
     ("dual_add_sub", "an add and a subtract of the same two floats stay two computes"),
     ("dual_slots", "the pipeliner gives an add and its subtract two ALU slots, not the one of a dual add/subtract"),
+    ("dying_chains", "constant adds and subtracts chain into one step from their root only in the early-unrolled copies, there through links read elsewhere too, not over the whole function through links only the next step reads"),
     ("early_conditions", "a conditional compute stays right after the compute that sets its condition, its result late for the next"),
     ("early_index", "the scratch index register I4 is set right before the access through it, waiting out its stall"),
     ("early_top_window", "the rename ahead of the prologue looks for stale loop-top loads in the first five instructions only, as after packing"),

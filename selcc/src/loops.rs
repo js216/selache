@@ -4323,13 +4323,24 @@ pub fn fold_known_constants(ops: &[IrOp]) -> Vec<IrOp> {
 
 /// Constants added to and taken from a register set once, a chain of them
 /// in one block, as one constant added to the chain's first register: the
-/// taps of an unrolled loop each the base plus an offset.
+/// taps of an unrolled loop each the base plus an offset.  Over a whole
+/// function only the chains whose links die, and where they save an
+/// instruction, pay (SELCC_NO=dying_chains).
 pub fn chain_offsets(ops: &[IrOp]) -> Vec<IrOp> {
-    chain_offsets_in(ops, &[(0, ops.len())])
+    chain_offsets_in(ops, &[(0, ops.len())], true, true)
 }
 
-/// The same within `ranges` of `ops` only.
-pub fn chain_offsets_in(ops: &[IrOp], ranges: &[(usize, usize)]) -> Vec<IrOp> {
+/// The same within `ranges` of `ops` only.  With `dying`, a step extends
+/// a chain only when it alone reads the link before it, so that the link
+/// dies and the root's life is all the chain adds (cctest_const_loop's
+/// acc += 17, += 8, += 2 is one add); a link read elsewhere stays live
+/// beside the root, and the chain then only adds a register's life
+/// (cctest_csmith_808d599f +14 %).  A step that starts a chain stays as
+/// written, a subtract too, not a constant load and an add.  With
+/// `costed`, a step is taken from the root only where that saves an
+/// instruction, as below; the unrolled copies' taps fold their offsets
+/// into their accesses and are taken whatever they save.
+pub fn chain_offsets_in(ops: &[IrOp], ranges: &[(usize, usize)], dying: bool, costed: bool) -> Vec<IrOp> {
     let within = |i: usize| ranges.iter().any(|&(a, b)| (a..b).contains(&i));
     let defs = def_counts(ops);
     let once = |v: VReg| defs.counts.get(&v) == Some(&1) && constant(&defs, v).is_none();
@@ -4338,10 +4349,31 @@ pub fn chain_offsets_in(ops: &[IrOp], ranges: &[(usize, usize)]) -> Vec<IrOp> {
         .enumerate()
         .flat_map(|(i, op)| dest_vregs(op).into_iter().map(move |d| (d, i)))
         .collect();
+    let mut uses: HashMap<VReg, usize> = HashMap::new();
+    for op in ops {
+        for v in source_vregs(op) {
+            *uses.entry(v).or_default() += 1;
+        }
+    }
+    // The registers accesses go through: fold_address_offsets takes a
+    // step's constant into the access's offset when it is in reach.
+    // Each such register's smallest unit, a byte or short access counting
+    // its offset in its own.
+    let mut addrs: HashMap<VReg, i64> = HashMap::new();
+    for op in ops {
+        let (a, unit) = match op {
+            IrOp::Load(_, a, _) | IrOp::Store(_, a, _) => (*a, 4),
+            IrOp::LoadSub(_, a, _, w) | IrOp::StoreSub(_, a, _, w) => (*a, i64::from(w.bytes)),
+            _ => continue,
+        };
+        let u = addrs.entry(a).or_insert(unit);
+        *u = (*u).min(unit);
+    }
+    let reach = |v: VReg, t: i64| addrs.get(&v).is_some_and(|&u| t % u == 0 && (-32..32).contains(&(t / u)));
     let mut next = fresh_vreg(ops);
     let mut block = 0;
     let mut blocks: HashMap<VReg, usize> = HashMap::new();
-    let mut chain: HashMap<VReg, (VReg, i64)> = HashMap::new();
+    let mut chain: HashMap<VReg, (VReg, i64, usize)> = HashMap::new();
     let mut out = Vec::with_capacity(ops.len());
     for (i, op) in ops.iter().enumerate() {
         if matches!(
@@ -4351,21 +4383,29 @@ pub fn chain_offsets_in(ops: &[IrOp], ranges: &[(usize, usize)]) -> Vec<IrOp> {
             block += 1;
         }
         let step = match *op {
-            IrOp::Add(d, a, b) => constant(&defs, b).map(|c| (d, a, c)).or_else(|| constant(&defs, a).map(|c| (d, b, c))),
-            IrOp::Sub(d, a, b) => constant(&defs, b).map(|c| (d, a, -c)),
+            IrOp::Add(d, a, b) => constant(&defs, b).map(|c| (d, a, c, b)).or_else(|| constant(&defs, a).map(|c| (d, b, c, a))),
+            IrOp::Sub(d, a, b) => constant(&defs, b).map(|c| (d, a, -c, b)),
             _ => None,
         };
-        let Some((d, a, c)) = step.filter(|&(d, a, _)| once(d) && once(a) && within(i)) else {
+        let Some((d, a, c, cv)) = step.filter(|&(d, a, _, _)| once(d) && once(a) && within(i)) else {
             out.push(op.clone());
             continue;
         };
-        let (root, k) = match chain.get(&a) {
-            Some(&(r, k)) if blocks.get(&a) == Some(&block) && !(def_at[&a] + 1..i).contains(&def_at[&r]) => (r, w32(k + c)),
-            _ => (a, w32(c)),
+        // What a step taken from the root saves: the adds before it and
+        // the constants only they read, against the one constant it loads.
+        // A step that makes an address stays as it is when its accesses
+        // would take its own constant into their offsets but not the sum,
+        // the step before it then the chain's end (cctest_gcc_dgt_pr95045's
+        // g[8][2] + 0x10, +0.6 % taken from g).
+        let gain = usize::from(uses.get(&cv) == Some(&1));
+        let (root, k, saved) = match chain.get(&a) {
+            Some(&(r, k, s)) if blocks.get(&a) == Some(&block) && !(def_at[&a] + 1..i).contains(&def_at[&r]) && (!dying || uses.get(&a) == Some(&1)) => (r, w32(k + c), s + 1 + gain),
+            _ => (a, w32(c), gain),
         };
-        chain.insert(d, (root, k));
+        chain.insert(d, (root, k, saved));
         blocks.insert(d, block);
-        if root == a && matches!(op, IrOp::Add(..)) {
+        let folds = reach(d, c) && !reach(d, k);
+        if root == a && (dying || matches!(op, IrOp::Add(..))) || costed && k != 0 && (saved < 2 || folds) {
             out.push(op.clone());
         } else if k == 0 {
             out.push(IrOp::Copy(d, root));
@@ -5747,6 +5787,74 @@ fn op_is_runtime_call(op: &IrOp) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `g + 3 + 5` through v3, which only the second add reads.
+    fn chain(extra: &[IrOp]) -> Vec<IrOp> {
+        let mut ops = vec![
+            IrOp::LoadGlobal(1, "g".into()),
+            IrOp::LoadImm(2, 3),
+            IrOp::Add(3, 1, 2),
+            IrOp::LoadImm(4, 5),
+            IrOp::Add(5, 3, 4),
+            IrOp::StoreGlobal(5, "g".into()),
+        ];
+        ops.extend_from_slice(extra);
+        ops.push(IrOp::Ret(None));
+        ops
+    }
+
+    #[test]
+    fn a_chain_whose_links_die_is_one_add_from_its_root() {
+        let out = chain_offsets(&chain(&[]));
+        let k = out.iter().find_map(|op| match *op {
+            IrOp::Add(5, 1, k) => Some(k),
+            _ => None,
+        });
+        let k = k.expect("v5 is g plus one constant");
+        assert!(out.contains(&IrOp::LoadImm(k, 8)), "{out:?}");
+    }
+
+    #[test]
+    fn a_link_read_elsewhere_stays_a_step() {
+        let ops = chain(&[IrOp::StoreGlobal(3, "h".into())]);
+        assert_eq!(chain_offsets(&ops), ops);
+    }
+
+    #[test]
+    fn a_chain_that_saves_no_constant_stays_steps() {
+        // Both steps add the 4 in v2, which stays: one add saved against
+        // the 8 loaded for the sum.
+        let ops = vec![
+            IrOp::LoadGlobal(1, "g".into()),
+            IrOp::LoadImm(2, 4),
+            IrOp::Add(3, 1, 2),
+            IrOp::Add(5, 3, 2),
+            IrOp::StoreGlobal(5, "g".into()),
+            IrOp::Ret(None),
+        ];
+        assert_eq!(chain_offsets(&ops), ops);
+    }
+
+    #[test]
+    fn an_address_step_in_reach_of_its_accesses_stays_a_step() {
+        // The access takes the 0x10 into its offset; 0xd0 is out of reach.
+        let ops = vec![
+            IrOp::LoadGlobal(1, "g".into()),
+            IrOp::LoadImm(2, 0xc0),
+            IrOp::Add(3, 1, 2),
+            IrOp::LoadImm(4, 0x10),
+            IrOp::Add(5, 3, 4),
+            IrOp::Load(6, 5, 0),
+            IrOp::Ret(Some(6)),
+        ];
+        assert_eq!(chain_offsets(&ops), ops);
+    }
+
+    #[test]
+    fn a_lone_subtract_stays_a_subtract() {
+        let ops = vec![IrOp::LoadGlobal(1, "g".into()), IrOp::LoadImm(2, 3), IrOp::Sub(3, 1, 2), IrOp::Ret(Some(3))];
+        assert_eq!(chain_offsets(&ops), ops);
+    }
 
     /// A loop whose bound region is hoisted, and the same loop entered at a
     /// label in its body by a jump from before it.
