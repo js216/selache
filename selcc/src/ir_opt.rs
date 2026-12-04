@@ -1326,9 +1326,29 @@ pub fn strength_reduce_constant_udivmod(ops: &[IrOp]) -> Vec<IrOp> {
     out
 }
 
-fn fold_float_binary(op: &IrOp, lhs_bits: u32, rhs_bits: u32) -> Option<u32> {
+/// A float add, subtract, multiply or divide worked out as the part does
+/// it, or None where the host's IEEE 754 arithmetic might not give the same
+/// bits.  With RND32 set and TRUNC clear (startup.s) the ALU and the
+/// multiplier round to nearest even at 23 fraction bits, as the host does,
+/// and selcc's division expansion settles its last bit to the correctly
+/// rounded quotient; they agree wherever the operands and the result are
+/// in the normal range.  Outside it they part: the part flushes a
+/// denormal operand to zero and a result that rounds below FLT_MIN to
+/// zero, and makes every NaN all ones.  So only operands that are zero or
+/// normal are folded, to a result strictly between FLT_MIN and FLT_MAX in
+/// magnitude (one that rounds to FLT_MIN itself may have rounded on the
+/// host's denormal grid; an infinity and a NaN are left to the part), or
+/// to an exact zero: a sum or difference of such operands (x - x is +0,
+/// -0 + -0 is -0), or a product or quotient with a zero operand (the sign
+/// the operands' signs make), as the board gives them
+/// (cctest_float_fold_edges).  A product that underflows to zero is not.
+pub fn fold_float_binary(op: &IrOp, lhs_bits: u32, rhs_bits: u32) -> Option<u32> {
     let lhs = f32::from_bits(lhs_bits);
     let rhs = f32::from_bits(rhs_bits);
+    let plain = |x: f32| x == 0.0 || x.is_normal();
+    if !plain(lhs) || !plain(rhs) {
+        return None;
+    }
     let result = match op {
         IrOp::FAdd(..) => lhs + rhs,
         IrOp::FSub(..) => lhs - rhs,
@@ -1336,7 +1356,8 @@ fn fold_float_binary(op: &IrOp, lhs_bits: u32, rhs_bits: u32) -> Option<u32> {
         IrOp::FDiv(..) if rhs != 0.0 => lhs / rhs,
         _ => return None,
     };
-    result.is_finite().then_some(result.to_bits())
+    let exact_zero = result == 0.0 && (matches!(op, IrOp::FAdd(..) | IrOp::FSub(..)) || lhs == 0.0 || rhs == 0.0);
+    (exact_zero || result.abs() > f32::MIN_POSITIVE && result.abs() < f32::MAX).then_some(result.to_bits())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -5623,6 +5644,34 @@ mod tests {
             !folded.iter().any(|op| matches!(op, IrOp::FDiv(..))),
             "constant float divide should not survive: {folded:?}"
         );
+    }
+
+    /// Folded only where the part gives the same bits: no denormal
+    /// operand, no result at or past the normal range's ends, no zero.
+    #[test]
+    fn float_folding_stays_where_the_part_flushes_or_rounds_otherwise() {
+        let f = |op: IrOp, a: f32, b: f32| fold_float_binary(&op, a.to_bits(), b.to_bits()).map(f32::from_bits);
+        let (add, sub, mul, div) = (IrOp::FAdd(0, 0, 0), IrOp::FSub(0, 0, 0), IrOp::FMul(0, 0, 0), IrOp::FDiv(0, 0, 0));
+        assert_eq!(f(div.clone(), 1.0, 3.0), Some(1.0f32 / 3.0));
+        assert_eq!(f(add.clone(), 4.0, -2.0), Some(2.0));
+        assert_eq!(f(sub.clone(), 1.5, 0.0), Some(1.5));
+        let denormal = f32::from_bits(0x0040_0000);
+        assert_eq!(f(mul.clone(), denormal, 4.0), None, "a denormal operand is zero on the part");
+        assert_eq!(f(mul.clone(), f32::MIN_POSITIVE, 0.5), None, "a denormal result is zero on the part");
+        assert_eq!(f(div.clone(), f32::MIN_POSITIVE, 3.0), None);
+        let above = f32::from_bits(0x0080_0001);
+        assert_eq!(f(mul.clone(), above, 1.0 - f32::EPSILON / 2.0), None, "rounds to FLT_MIN: maybe on the denormal grid");
+        assert_eq!(f(sub.clone(), 2.0, 2.0).map(f32::to_bits), Some(0));
+        assert_eq!(f(add.clone(), -0.0, -0.0).map(f32::to_bits), Some(0x8000_0000));
+        assert_eq!(f(mul.clone(), -1.0, 0.0).map(f32::to_bits), Some(0x8000_0000));
+        assert_eq!(f(div.clone(), 0.0, -5.0).map(f32::to_bits), Some(0x8000_0000));
+        assert_eq!(f(mul.clone(), 1e-20, 1e-30), None, "underflows to zero");
+        assert_eq!(f(div.clone(), 0.0, 0.0), None);
+        assert_eq!(f(div.clone(), 1.0, 0.0), None);
+        assert_eq!(f(mul.clone(), f32::MAX, 2.0), None);
+        assert_eq!(f(add, f32::INFINITY, 1.0), None);
+        assert_eq!(f(div, 1.0, f32::INFINITY), None);
+        assert_eq!(f(mul, f32::NAN, 1.0), None);
     }
 
     #[test]

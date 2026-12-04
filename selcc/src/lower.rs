@@ -12852,16 +12852,17 @@ fn const_local_float_bits_expr(ctx: &LowerCtx, expr: &Expr) -> Option<u32> {
         Expr::Cast(ty, inner) if ty.is_float() && !ty_is_double(ty, ctx) => const_local_float_bits_expr(ctx, inner)
             .or_else(|| const_local_i64_expr(ctx, inner).map(|v| (v as f32).to_bits())),
         Expr::Binary { op, lhs, rhs } => {
-            let lhs = f32::from_bits(const_local_float_bits_expr(ctx, lhs)?);
-            let rhs = f32::from_bits(const_local_float_bits_expr(ctx, rhs)?);
-            let result = match op {
-                BinaryOp::Add => lhs + rhs,
-                BinaryOp::Sub => lhs - rhs,
-                BinaryOp::Mul => lhs * rhs,
-                BinaryOp::Div if rhs != 0.0 => lhs / rhs,
+            // As the part computes it, or not at all (fold_float_binary).
+            let lhs = const_local_float_bits_expr(ctx, lhs)?;
+            let rhs = const_local_float_bits_expr(ctx, rhs)?;
+            let op = match op {
+                BinaryOp::Add => IrOp::FAdd(0, 0, 0),
+                BinaryOp::Sub => IrOp::FSub(0, 0, 0),
+                BinaryOp::Mul => IrOp::FMul(0, 0, 0),
+                BinaryOp::Div => IrOp::FDiv(0, 0, 0),
                 _ => return None,
             };
-            result.is_finite().then_some(result.to_bits())
+            crate::ir_opt::fold_float_binary(&op, lhs, rhs)
         }
         _ => None,
     }
