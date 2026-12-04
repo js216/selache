@@ -739,6 +739,8 @@ pub struct Machine<'p> {
     pages: HashMap<u32, Box<[u8; 4096]>>,
     mmr: HashMap<u32, u32>,
     pub uart: Vec<u8>,
+    /// The cycle each byte of `uart` starts on the line.
+    pub uart_at: Vec<u64>,
     /// When each character written to UART0 and not yet sent is out.
     uart_tx: Vec<u64>,
     /// UART0_IMSK, as UART0_IMSK_SET and _CLR leave it.
@@ -1282,6 +1284,7 @@ impl<'p> Machine<'p> {
             pages: HashMap::new(),
             mmr: HashMap::new(),
             uart: Vec::new(),
+            uart_at: Vec::new(),
             uart_tx: Vec::new(),
             uart_imsk: 0,
             uart_dma: uartdma::UartDma::default(),
@@ -1951,6 +1954,13 @@ impl<'p> Machine<'p> {
         self.uart_dma.input = bytes;
     }
 
+    /// What the host sends UART0 and when: each byte starts no sooner
+    /// than its cycle.
+    pub fn set_uart_session(&mut self, bytes: Vec<(u64, u8)>) {
+        self.uart_dma.input_at = bytes.iter().map(|b| b.0).collect();
+        self.uart_dma.input = bytes.iter().map(|b| b.1).collect();
+    }
+
     /// Bring FIR0 up to the present: what it has written by now is in
     /// memory before the core looks.
     fn fir_advance(&mut self) -> Result<(), String> {
@@ -2095,6 +2105,7 @@ impl<'p> Machine<'p> {
         self.uart.push(byte);
         let char_cycles = self.uart_char_cycles();
         let start = self.uart_tx.last().copied().unwrap_or(0).max((at + 6).div_ceil(MMR_GRID) * MMR_GRID);
+        self.uart_at.push(start);
         self.uart_tx.push(start + char_cycles);
     }
 
@@ -6718,6 +6729,23 @@ mod tests {
         assert!(matches!(m.run(100_000), Stop::Halted));
         let v = |k: usize| (m.r[k] >> 8) as u32;
         assert_eq!([v(2), v(3), v(4), v(5), v(6)], [0x20000200, 0x20000203, b'h'.into(), b'i'.into(), b'!'.into()]);
+    }
+
+    /// A session's byte waits for its cycle: the ones the host sends
+    /// later are not in the ring yet.
+    #[test]
+    fn uart0_session_bytes_wait_for_their_cycle() {
+        let src = ["I4 = 0x31003000", "R0 = 0x301", "DM (1, I4) = R0", "R0 = 0x80000004", "DM (4, I4) = R0",
+                   "I6 = 0x31026000", "R1 = 0x20000200", "DM (1, I6) = R1", "R1 = 8", "DM (3, I6) = R1", "R1 = 1",
+                   "DM (4, I6) = R1", "R1 = 0x1003", "DM (2, I6) = R1", "R2 = DM (11, I6)",
+                   "LCNTR = 1500 , DO (PC, 1) UNTIL LCE", "NOP", "R3 = DM (11, I6)", "I1 = 0x20000200",
+                   "R4 = DM (I1, 1) (BW)"];
+        let p = Box::leak(Box::new(program(&src)));
+        let mut m = zeroed(p);
+        m.set_uart_session(vec![(0, b'h'), (1_000_000, b'i'), (1_000_000, b'!')]);
+        assert!(matches!(m.run(100_000), Stop::Halted));
+        let v = |k: usize| (m.r[k] >> 8) as u32;
+        assert_eq!([v(2), v(3), v(4)], [0x20000200, 0x20000201, b'h'.into()]);
     }
 
     /// PORTA's data register reads its outputs and the bench's levels on

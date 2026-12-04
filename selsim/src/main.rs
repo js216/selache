@@ -6,7 +6,8 @@ use std::process;
 
 use selsim::machine::{Machine, Stop};
 
-const USAGE: &str = "usage: selsim [-trace] [-trace-pc LO-HI] [-max N] [-stats] [-dai BENCH] [-uart-in FILE] file.dxe
+const USAGE: &str = "usage: selsim [-trace] [-trace-pc LO-HI] [-max N] [-stats] [-dai BENCH] [-uart-in FILE]
+              [-uart-at FILE] [-uart-log FILE] file.dxe
 Runs the program, writing the bytes it sends UART0 on stdout as they are.
   -trace   print every instruction on stderr, with the cycles before it
   -trace-pc LO-HI
@@ -25,6 +26,12 @@ Runs the program, writing the bytes it sends UART0 on stdout as they are.
   -uart-in FILE
            send UART0 the bytes of FILE, back to back from the enable of
            its receive DMA channel
+  -uart-at FILE
+           send UART0 a session: per line `CYCLE HEX`, the bytes no sooner
+           than that core cycle, back to back and after the ones before
+  -uart-log FILE
+           write the bytes UART0 sent to FILE, `CYCLE HEX` a line, each
+           with the cycle it starts on the line
 Exit status: 0 halted, 2 fault, 3 instruction budget exhausted.";
 
 fn main() {
@@ -38,6 +45,8 @@ fn main() {
     let mut profile = false;
     let mut bench = None;
     let mut uart_in = None;
+    let mut session = None;
+    let mut uart_log = None;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -85,6 +94,17 @@ fn main() {
                     }
                 }
             }
+            "-uart-at" => {
+                let path = args.next().unwrap_or_default();
+                session = match std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|t| parse_session(&t)) {
+                    Ok(b) => Some(b),
+                    Err(e) => {
+                        eprintln!("selsim: {path}: {e}");
+                        process::exit(1);
+                    }
+                }
+            }
+            "-uart-log" => uart_log = Some(args.next().unwrap_or_default()),
             "-max" => {
                 max = match args.next().and_then(|v| v.parse().ok()) {
                     Some(v) => v,
@@ -139,6 +159,9 @@ fn main() {
     if let Some(b) = uart_in {
         m.set_uart_input(b);
     }
+    if let Some(b) = session {
+        m.set_uart_session(b);
+    }
     m.trace = trace;
     m.trace_pc = trace_pc;
     m.watch_store = watch;
@@ -147,6 +170,13 @@ fn main() {
     if let Err(e) = write_uart(&mut std::io::stdout(), &m.uart) {
         eprintln!("selsim: stdout: {e}");
         process::exit(1);
+    }
+    if let Some(path) = &uart_log {
+        let text: String = m.uart.iter().zip(&m.uart_at).map(|(b, t)| format!("{t} {b:02x}\n")).collect();
+        if let Err(e) = std::fs::write(path, text) {
+            eprintln!("selsim: {path}: {e}");
+            process::exit(1);
+        }
     }
     if stats {
         eprintln!("selsim: {} instructions, {} cycles", m.instret, m.cycles);
@@ -173,6 +203,26 @@ fn main() {
             process::exit(2);
         }
     }
+}
+
+/// A session's lines, `CYCLE HEX`: each byte with the cycle it may start.
+fn parse_session(text: &str) -> Result<Vec<(u64, u8)>, String> {
+    let mut out = Vec::new();
+    for (n, line) in text.lines().enumerate() {
+        let f: Vec<&str> = line.split('#').next().unwrap_or("").split_whitespace().collect();
+        let bad = || format!("line {}: `{line}`", n + 1);
+        match f[..] {
+            [] => {}
+            [at, hex] if hex.len() % 2 == 0 => {
+                let at: u64 = at.parse().map_err(|_| bad())?;
+                for k in (0..hex.len()).step_by(2) {
+                    out.push((at, u8::from_str_radix(&hex[k..k + 2], 16).map_err(|_| bad())?));
+                }
+            }
+            _ => return Err(bad()),
+        }
+    }
+    Ok(out)
 }
 
 /// What the program sent UART0, as sent: binary frames pass whole.
@@ -229,6 +279,14 @@ fn print_profile(prog: &selsim::load::Program, per_pc: std::collections::HashMap
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_session_is_bytes_with_their_cycles() {
+        let s = super::parse_session("# from the board\n100 4142\n\n250 ff\n").unwrap();
+        assert_eq!(s, [(100, 0x41), (100, 0x42), (250, 0xFF)]);
+        assert!(super::parse_session("100 414\n").is_err());
+        assert!(super::parse_session("x 41\n").is_err());
+    }
+
     #[test]
     fn uart_bytes_go_out_as_sent() {
         let mut out = Vec::new();

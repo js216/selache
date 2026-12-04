@@ -18,7 +18,9 @@
 //! FIFO's worth whose depth and timing are not established, so a run
 //! without SYNC stops the run.  A receive ring takes the bytes the host
 //! gives UART0 (`input`), back to back at the line's rate from the
-//! channel's enable, each written as its stop bit ends.
+//! channel's enable, each written as its stop bit ends; a byte with a
+//! time in `input_at` starts no sooner than that cycle, as a host's
+//! writes reach the line when it makes them.
 
 pub const TX_BASE: u32 = 0x3102_6080;
 pub const RX_BASE: u32 = 0x3102_6000;
@@ -75,6 +77,9 @@ pub struct UartDma {
     received: u32,
     /// What the host sends UART0, and when the next byte is in.
     pub input: Vec<u8>,
+    /// The cycle before which each byte of `input` does not start, where
+    /// given: a session's bytes as the host sent them.
+    pub input_at: Vec<u64>,
     next_in: Option<u64>,
 }
 
@@ -199,7 +204,11 @@ impl UartDma {
         while let Some(t) = self.next_in {
             let char = bus.uart_char();
             let k = self.received as usize;
-            if char == 0 || k >= self.input.len() || t + char > now {
+            if char == 0 || k >= self.input.len() {
+                break;
+            }
+            let t = t.max(self.input_at.get(k).copied().unwrap_or(0));
+            if t + char > now {
                 break;
             }
             let at = self.rx.addrstart + if self.rx.xcnt == 0 { 0 } else { self.received % self.rx.xcnt };
