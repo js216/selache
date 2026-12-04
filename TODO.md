@@ -11,12 +11,16 @@
    the register.  Normal word 0x00040000 and 0x00100000 and byte
    0x00200000 cost a cycle a pass more than byte 0x002A0000 (selsim: 0).
    A store to DMC0's normal-word window hangs the board, one to byte
-   0x80000000 does not: by address or by access, untested.  Two
+   0x80000000 does not.  By address, not by access (2026-12-03): a byte
+   store to 0x88370F40, W2B of the hanging normal-word store, gives no
+   result within 2 s either, and the next boot recovers the board.
+   selsim loses that byte store where the board hangs: where in DMC0's
+   window stores start to hang (between bytes 0x80000000 and
+   0x88370F40, normal word 0x10000000 untested) is not known.  Two
    byte-space loads in a row cost 7 or 9 a pass where the board takes 11.
    Missing: what decodes the reserved byte ranges (a system-fabric target
-   map), without which a per-range table would only fit these points; a
-   store probe at byte 0x88370F40 (W2B of the hanging normal-word store),
-   which may hang the shared board.  No corpus case reads there.  3 d  3 d
+   map, not to be had), without which a per-range table would only fit
+   these points.  No corpus case reads there.  3 d  3 d
 
 23. [sim] Blocked: selsim running the DSP firmware as a whole.  Landed: the CGU's
    reset clocks (0de8e8b1), the HADC and thermal monitor (bc222637),
