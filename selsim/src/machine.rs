@@ -1313,12 +1313,12 @@ impl<'p> Machine<'p> {
     /// byte address does (`WORD_SPACE`).  On the board a load from an
     /// address the part has no memory at gives 0 and raises no fault, and
     /// a store there is lost: normal-word 0x00040000, 0x00100000 to
-    /// 0x02000000, 0x09000000, 0x10000000 to 0x18000000, byte 0x00280000,
-    /// 0x20118000 and up, 0x40000000, 0x50000000, 0x80000000 and
-    /// 0xA0000000 (the ADSP-21565 has no DMC), and the system MMR window
-    /// outside `MMR_PAGES`.  A load from SPI2/OSPI0's
-    /// memory window and a store to DMC0's normal-word one never complete:
-    /// the board stops answering.  (Probes on the board 2026-11-16, one
+    /// 0x02000000, 0x09000000, byte 0x00280000, 0x20118000 and up,
+    /// 0x40000000, 0x50000000, and the system MMR window outside
+    /// `MMR_PAGES`; loads give 0 in DMC0's window too (normal word
+    /// 0x10000000 to 0x18000000, byte 0x80000000 and 0xA0000000; the
+    /// ADSP-21565 has no DMC).  A load from SPI2/OSPI0's memory window
+    /// and a store to DMC0's never complete: the board stops answering.  (Probes on the board 2026-11-16, one
     /// load or store a run; xtest/cases/core/cctest_memory_outside_the_map.c
     /// keeps the gist.)
     fn phys(&self, a: u32) -> Result<Option<u32>, String> {
@@ -1356,11 +1356,23 @@ impl<'p> Machine<'p> {
         Ok(Some(Self::memory(b)))
     }
 
-    /// `phys` for a store: one to DMC0's normal-word window never
-    /// completes on the board (a store to 0x120DC3D0).
+    /// `phys` for a store: one to DMC0's window never completes on the
+    /// board, through a normal-word address (0x120DC3D0) or a byte one,
+    /// byte 0x80000000 to 0xBFFFFFFF (2026-12-03, one store a run: those
+    /// two ends, 0x80000004, 0x88370F40 and 0xA0000000 hang;
+    /// 0x7FFFFFFC, 0xC0000000 and 0xC0000004 do not).
     fn phys_store(&self, a: u32) -> Result<Option<u32>, String> {
         if !is_byte_space(a) && (0x1000_0000..0x1800_0000).contains(&a) {
             return Err(format!("store to 0x{a:08x}, in DMC0's normal-word window: the board hangs"));
+        }
+        if is_byte_space(a) && (0x8000_0000..0xC000_0000).contains(&a) {
+            return Err(format!("store to 0x{a:08x}, in DMC0's window: the board hangs"));
+        }
+        // A store to SPI2/OSPI0's window completes (byte 0x7FFFFFFC); only
+        // a load there hangs.
+        let b = if is_byte_space(a) { Some(a) } else { word_to_byte(a) };
+        if b.is_some_and(|b| (0x6000_0000..0x8000_0000).contains(&b)) {
+            return Ok(Some(VOID));
         }
         self.phys(a)
     }
@@ -6863,13 +6875,15 @@ mod tests {
     #[test]
     fn the_memory_map_outside_the_documented_blocks() {
         let m = run(&["I4 = 0x120DC3D0", "R0 = 1", "R0 = DM(I4, M5)", "I4 = 0x20200000", "R1 = 0x55", "DM(I4, M5) = R1",
-                      "R1 = 1", "R1 = DM(I4, M5)"]);
-        assert_eq!((m.r[0], m.r[1]), (0, 0));
+                      "R1 = 1", "R1 = DM(I4, M5)", "I4 = 0xC0000000", "DM(I4, M5) = R1", "I4 = 0x7FFFFFFC", "DM(I4, M5) = R1",
+                      "I4 = 0x88370F40", "R2 = 1", "R2 = DM(I4, M5)"]);
+        assert_eq!((m.r[0], m.r[1], m.r[2]), (0, 0, 0));
         let m = run(&["I4 = 0x20000400", "R0 = 0x1234", "DM(I4, M5) = R0", "I4 = 0x08000100", "R1 = DM(I4, M5)",
                       "I4 = 0x00300010", "DM(I4, M5) = R0", "I4 = 0x00360010", "R2 = DM(I4, M5)"]);
         assert_eq!((m.r[1] >> 8, m.r[2] >> 8), (0x1234, 0x1234));
         for hang in [&["I4 = 0x04000000", "R0 = DM(I4, M5)"][..], &["I4 = 0x60000000", "R0 = DM(I4, M5)"],
-                     &["I4 = 0x10000000", "DM(I4, M5) = R0"]] {
+                     &["I4 = 0x10000000", "DM(I4, M5) = R0"], &["I4 = 0x80000000", "DM(I4, M5) = R0"],
+                     &["I4 = 0xBFFFFFFC", "DM(I4, M5) = R0"]] {
             let p = Box::leak(Box::new(program(hang)));
             let mut m = zeroed(p);
             assert!(matches!(m.run(100), Stop::Fault(f) if f.contains("the board hangs")));
