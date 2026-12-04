@@ -44,14 +44,24 @@
      nothing (k = 1, 2 and 4 at 4, 5, 8 and 14), one at 16 or more costs
      19.  No run there has the target itself straddling (k = 0); set
      399's tops at 30 and 31 say that one costs 19 on every pass.
-     Reading of set 399 against this: a straddle in a loop's body costs
-     nothing after the first pass (both lines held), and the 36-42 is a
-     straddling unit the fetch reaches past the jump back (within its
-     12-parcel lead), each pass.
-   Next: settle the straddle rule's reach and costs on sets 398 and 399,
-   model it in selsim (units of 3 parcels from each jump target, the miss
-   charged when the fetch reaches a straddling unit), check it on the
-   shifted printf cases, then the corpus.
+   - Set 399 settled the same day (each run's top from a selsim trace,
+     its board cycles a pass over the least of its n): with s the start,
+     in parcels from the top, of a unit that straddles a line and L the
+     loop's length (n + 3), a pass costs ~19 more for s = 0, ~36-42 for
+     15 <= s <= L + 10, ~19 for s = L + 11 and nothing otherwise (s <= 12
+     hidden, s >= L + 12 never fetched); a later straddle counts the same
+     (n = 24, 32 with s = 3 and the next at 36: +37).  Rule for both
+     sets: from each jump target the fetch runs in units of 3 parcels,
+     its lead 11 parcels past the end of the instruction the core is in;
+     a unit it reaches that straddles a line, 15 or more parcels from the
+     target, costs 19 then and 19 more on the next jump's refill; one at
+     the target costs 19 on the refill; one the lead reaches only at the
+     jump (s = L + 11) costs the refill's 19 alone.  For set 398 that
+     puts each miss on unit k - 4, as measured.
+   Next: model that rule in selsim (origin and lead reset at each L2
+   jump target and entry from L1), refit L2B_REFILL and the fetch 16ths
+   with it on the 229 L2 cases, check sets 398/399 and the
+   shifted printf runs, then the corpus (every case within 2 %).
 
 22. [sim] Blocked: Faults, what is left after 16214a21, 016290ca, 101c2bfa, ee0bc3f1 and
    36d26b2e (void reads 0, the hangs, the aliases, the trap line, the
