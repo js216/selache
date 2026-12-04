@@ -58,10 +58,34 @@
      the target costs 19 on the refill; one the lead reaches only at the
      jump (s = L + 11) costs the refill's 19 alone.  For set 398 that
      puts each miss on unit k - 4, as measured.
-   Next: model that rule in selsim (origin and lead reset at each L2
-   jump target and entry from L1), refit L2B_REFILL and the fetch 16ths
-   with it on the 229 L2 cases, check sets 398/399 and the
-   shifted printf runs, then the corpus (every case within 2 %).
+   - The rule modelled in selsim (2026-12-03, not committed): origin
+     reset at each refill, a unit charged on the instruction after the
+     one whose last parcel plus 10 reaches it (the stamps of set 398 put
+     it there: all 22 misses land), plus 19 on the next refill.  Sets 398
+     and 399 fit (399 within ~2 cycles a pass but n12_p1, +33: the board
+     pays 8 there, the same s pays 37 at p23 and p30).  On the corpus the
+     refill's 19 overcharges compiled code (gcc_struct_ret_1 +13 %, the
+     printf cases +6 to +9 %).
+   - Set 400 (jump loops of other bodies, 288 runs): 48-bit bodies pay
+     nothing for a straddle but at the target (s = 0, 19); 32-bit bodies
+     and products pay 19, not 38, and only at some s in the window (d4:
+     s 18, 21 but not 15; d8: 24 only; x4: 18, 24, 30 but not 21); an L2
+     read and 8 NOPs pays 38 like NOPs; a delayed jump back over 4 NOPs
+     38 at s 15, ~20 at 18 and 21.  So the unit rule holds for 16-bit
+     code only.  Charging the refill's 19 only when the instructions run
+     since the target are at least half 16-bit parcels (32/48-bit: the
+     unit's 19 for 32-bit, nothing for 48-bit) brings set 400 from 9.9 to
+     4.3 cycles a pass off and the shifted printf runs from 4.3 % to 1.9 %
+     mean |error| (bias +0.05 %), but leaves fmt_g_round -5.0 %, 1e9_oob
+     -4.3 % and struct_ret_1 -4.0 %.  Fits that put all 229 within 2 %
+     (lead 14, misses 15, refill 10; or the target's straddle at 42) cost
+     sets 399/400 3 to 4 times their error: the corpus cases sit at single
+     placements whose spread the model does not yet follow (the board has
+     fmt_g_round 33608 cycles, the same code shifted, sh_g_round_n00,
+     31344).
+   Next: what decides a straddle's cost in mixed code (set 400's 32-bit
+   windows, x4's s 21 free and 30 charged): a set with straight runs of
+   32- and 48-bit code from a jump, stamped as set 398, then the corpus.
 
 22. [sim] Blocked: Faults, what is left after 16214a21, 016290ca, 101c2bfa, ee0bc3f1 and
    36d26b2e (void reads 0, the hangs, the aliases, the trap line, the
