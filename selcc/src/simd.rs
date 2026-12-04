@@ -1605,7 +1605,8 @@ pub fn region_start(ops: &[IrOp], h: usize) -> usize {
 /// store of a pass at a word the next pass reads or writes, which for
 /// pointers a word apart is a word between their starts (settled without
 /// a test for pointers from one start); otherwise the loop runs as it
-/// was.  An odd count's first pass runs alone before the pairs.  Only
+/// was.  An odd count's first pass runs alone before the pairs, in the
+/// loop as it was, which the test falls back to anyway.  Only
 /// over enough work ([`PAIR_PASSES_WORK`], [`PAIR_PASSES_BODY`]).
 /// SELCC_NO=pair_passes: passes run one at a time.
 pub fn pair_passes(ops: &[IrOp]) -> Vec<IrOp> {
@@ -1809,19 +1810,38 @@ fn pair_passes_of(ops: &[IrOp], h: usize, e: usize) -> Option<(Vec<IrOp>, Label)
         })
         .max()
         .map_or(0, |l| l + 1);
-    let (slow, join, end2, paired_only) = (label, label + 1, label + 2, label + 3);
+    let (slow, join, end2, pairs_from) = (label, label + 1, label + 2, label + 3);
     let mut out = ops[..h].to_vec();
     let zero = next();
     out.push(IrOp::LoadImm(zero, 0));
-    // The pairs; an odd count's first pass runs alone before them.
+    // The loop as it was runs `rest` passes: all of them where the pairs
+    // are not taken, or an odd count's first pass, after which `then`
+    // sends it on to the pairs; that pass needs no body of its own.
+    let (rest, then) = (next(), next());
+    out.push(IrOp::LoadImm(then, 0));
+    // The loop as it was walks names of its own, set here once: the
+    // walks' own names, often the function's parameters, stay set only
+    // where they were, and what tells restrict pointers apart still
+    // finds the parameters under the pairs' walks (`swp::roots_of`).
+    let mut walk_names: Vec<VReg> = walks.keys().copied().collect();
+    walk_names.sort_unstable();
+    let slow_name: HashMap<VReg, VReg> = walk_names.iter().map(|&w| (w, next())).collect();
+    for &w in &walk_names {
+        out.push(IrOp::Copy(slow_name[&w], w));
+    }
     let (header, odd) = match (&ops[h], passes) {
-        (IrOp::HardwareLoop { .. }, Some(n)) => (IrOp::HardwareLoop { count: n / 2, end_label: end2 }, (n % 2 != 0).then_some(None)),
-        (IrOp::HardwareLoopReg { .. }, Some(n)) => {
+        (IrOp::HardwareLoop { .. }, Some(n)) => {
+            out.push(IrOp::LoadImm(rest, n));
+            (IrOp::HardwareLoop { count: n / 2, end_label: end2 }, (n % 2 != 0).then_some(None))
+        }
+        (&IrOp::HardwareLoopReg { count, .. }, Some(n)) => {
+            out.push(IrOp::Copy(rest, count));
             let half = next();
             out.push(IrOp::LoadImm(half, n / 2));
             (IrOp::HardwareLoopReg { count: half, end_label: end2 }, (n % 2 != 0).then_some(None))
         }
         (&IrOp::HardwareLoopReg { count, .. }, None) => {
+            out.push(IrOp::Copy(rest, count));
             let (one, odd, m1, half) = (next(), next(), next(), next());
             out.extend([
                 IrOp::LoadImm(m1, -1),
@@ -1835,8 +1855,12 @@ fn pair_passes_of(ops: &[IrOp], h: usize, e: usize) -> Option<(Vec<IrOp>, Label)
         }
         _ => return None,
     };
+    let (IrOp::HardwareLoop { end_label: end, .. } | IrOp::HardwareLoopReg { end_label: end, .. }) = ops[h] else {
+        return None;
+    };
     // x + 4 is 0 or 8 just where x is -4 or 4: (x + 4) & -9 is zero.
     let mut diffs: HashMap<(VReg, VReg), VReg> = HashMap::new();
+    let mut consts: HashMap<i64, VReg> = HashMap::new();
     let mask = next();
     if !tests.is_empty() {
         out.push(IrOp::LoadImm(mask, -9));
@@ -1847,9 +1871,13 @@ fn pair_passes_of(ops: &[IrOp], h: usize, e: usize) -> Option<(Vec<IrOp>, Label)
             out.push(IrOp::Sub(x, s, a));
             x
         });
-        let (kv, y, z) = (next(), next(), next());
+        let kv = *consts.entry(d + 4).or_insert_with(|| {
+            let kv = next();
+            out.push(IrOp::LoadImm(kv, d + 4));
+            kv
+        });
+        let (y, z) = (next(), next());
         out.extend([
-            IrOp::LoadImm(kv, d + 4),
             IrOp::Add(y, x, kv),
             IrOp::BitAnd(z, y, mask),
             IrOp::Cmp(z, zero),
@@ -1857,10 +1885,8 @@ fn pair_passes_of(ops: &[IrOp], h: usize, e: usize) -> Option<(Vec<IrOp>, Label)
         ]);
     }
     // The paired loop's own names, so that each walk is set once before
-    // it and once in it, as `loops::dag_walks` wants; a walk read after
-    // the loop is copied back.
-    let mut walk_names: Vec<VReg> = walks.keys().copied().collect();
-    walk_names.sort_unstable();
+    // it and once in it, as `loops::dag_walks` wants; the walks are
+    // copied back after it, for the odd pass and for what follows.
     let mut step_ops: Vec<usize> = steps.iter().copied().collect();
     step_ops.sort_unstable();
     let mut first: HashMap<VReg, VReg> = own.iter().map(|&v| (v, next())).collect();
@@ -1868,28 +1894,37 @@ fn pair_passes_of(ops: &[IrOp], h: usize, e: usize) -> Option<(Vec<IrOp>, Label)
         first.extend(dest_vregs(&ops[k]).into_iter().map(|v| (v, next())));
     }
     let second: HashMap<VReg, VReg> = own.iter().map(|&v| (v, next())).collect();
-    if let Some(odd) = odd {
-        // The lone pass, on names of its own, its walks stepping copies
-        // of the loop's.
-        let mut alone: HashMap<VReg, VReg> = own.iter().map(|&v| (v, next())).collect();
-        for &k in &step_ops {
-            alone.extend(dest_vregs(&ops[k]).into_iter().map(|v| (v, next())));
+    // Every branch goes forward: the loop as it was comes first, the
+    // pairs after it.
+    // A known even count no test sends to the loop as it was leaves
+    // that loop out: nothing reaches it.
+    let need_slow = !tests.is_empty() || odd.is_some();
+    match odd {
+        None if !need_slow => {}
+        None => out.push(IrOp::Branch(pairs_from)),
+        Some(odd) => {
+            if let Some(odd) = odd {
+                out.extend([IrOp::Cmp(odd, zero), IrOp::BranchCond(crate::ir::Cond::Eq, pairs_from)]);
+            }
+            let one = next();
+            out.extend([IrOp::LoadImm(one, 1), IrOp::Copy(rest, one), IrOp::Copy(then, one)]);
         }
+    }
+    if need_slow {
+        out.push(IrOp::Label(slow));
+        out.push(IrOp::HardwareLoopReg { count: rest, end_label: end });
+        let in_slow = |v: VReg| slow_name.get(&v).copied().unwrap_or(v);
+        out.extend(ops[h + 1..=e].iter().map(|op| crate::ir::map_vregs(op, &in_slow)));
         for &w in &walk_names {
-            out.push(IrOp::Copy(alone[&w], w));
+            if outside_uses(w) {
+                out.push(IrOp::Copy(w, slow_name[&w]));
+            }
         }
-        if let Some(odd) = odd {
-            out.extend([IrOp::Cmp(odd, zero), IrOp::BranchCond(crate::ir::Cond::Eq, paired_only)]);
-        }
-        out.extend((lo..hi).map(|k| crate::ir::map_vregs(&ops[k], &|v| alone.get(&v).copied().unwrap_or(v))));
-        out.push(IrOp::Label(paired_only));
-        for &w in &walk_names {
-            out.push(IrOp::Copy(first[&w], alone[&w]));
-        }
-    } else {
-        for &w in &walk_names {
-            out.push(IrOp::Copy(first[&w], w));
-        }
+        out.extend([IrOp::Cmp(then, zero), IrOp::BranchCond(crate::ir::Cond::Eq, join)]);
+    }
+    out.push(IrOp::Label(pairs_from));
+    for &w in &walk_names {
+        out.push(IrOp::Copy(first[&w], slow_name[&w]));
     }
     let eight = next();
     out.push(IrOp::LoadImm(eight, 8));
@@ -1919,9 +1954,6 @@ fn pair_passes_of(ops: &[IrOp], h: usize, e: usize) -> Option<(Vec<IrOp>, Label)
             out.push(IrOp::Copy(w, first[&w]));
         }
     }
-    out.push(IrOp::Branch(join));
-    out.push(IrOp::Label(slow));
-    out.extend_from_slice(&ops[h..=e]);
     out.push(IrOp::Label(join));
     out.extend_from_slice(&ops[e + 1..]);
     let paired = pair_loop(&out, h2, e2, end2, true)?;
@@ -2179,7 +2211,17 @@ mod tests {
             })
             .collect();
         assert_eq!(counts.len(), 2, "{out:?}");
-        assert!(counts.contains(&50) && counts.iter().any(|&c| c != 50), "{out:?}");
+        // The loop as it was runs on a copy of the count, which an odd
+        // count's first pass sets to one before the pairs.
+        assert!(counts.iter().any(|&c| out.contains(&IrOp::Copy(c, 50))), "{out:?}");
+        // The pairs are the count shifted down without its sign, so a
+        // count past 2^31 halves to a count, not to a negative one; a count
+        // under two goes to the loop as it was, as it did before.
+        let half = out.iter().find_map(|op| match op {
+            IrOp::Lshr(h, 50, _) => Some(*h),
+            _ => None,
+        });
+        assert!(half.is_some_and(|h| counts.contains(&h)), "{out:?}");
         assert!(out.iter().any(|op| matches!(op, IrOp::Sub(_, 10, 11) | IrOp::Sub(_, 11, 10))), "{out:?}");
     }
 
@@ -2215,8 +2257,9 @@ mod tests {
     }
 
     /// An odd count known before the loop, even one held in a register,
-    /// runs its first pass alone and the rest in pairs, with no test of
-    /// the count.
+    /// runs its first pass alone in the loop as it was and the rest in
+    /// pairs, with no test of the count and no body of its own for that
+    /// pass.
     #[test]
     fn a_known_odd_count_runs_one_pass_alone() {
         let ops = vec![
@@ -2242,7 +2285,8 @@ mod tests {
         assert_eq!(out.iter().filter(|op| **op == IrOp::Simd(true)).count(), 1, "{out:?}");
         assert!(out.iter().any(|op| matches!(op, IrOp::LoadImm(_, 498))), "{out:?}");
         assert!(!out.iter().any(|op| matches!(op, IrOp::BitAnd(_, 50, _) | IrOp::Lshr(_, 50, _))), "{out:?}");
-        assert_eq!(out.iter().filter(|op| matches!(op, IrOp::FMul(..))).count(), 3, "{out:?}");
+        assert_eq!(out.iter().filter(|op| matches!(op, IrOp::FMul(..))).count(), 2, "{out:?}");
+        assert!(out.iter().any(|op| matches!(op, IrOp::LoadImm(_, 1))), "{out:?}");
     }
 
     /// A value carried from one pass to the next keeps the passes apart.

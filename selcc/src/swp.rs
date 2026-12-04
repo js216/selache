@@ -722,6 +722,19 @@ pub(crate) fn roots_of(v: VReg, defs: &HashMap<VReg, Vec<usize>>, ops: &[IrOp], 
                 out.globals.insert(name.clone());
                 out.placed.insert(name.clone());
             }
+            // A DAG register read back is made of what the walk was set
+            // to: a walk's pointer after the loop that stepped it.
+            IrOp::Dag(DagOp::Get { i, .. }) => match read_back(ops, k, *i) {
+                Some(from) => {
+                    for a in from {
+                        roots_of(a, defs, ops, seen, out);
+                    }
+                }
+                None => {
+                    out.unknown = true;
+                    out.placed_unknown = true;
+                }
+            },
             op if is_pure(op) => {
                 for s in source_vregs(op) {
                     roots_of(s, defs, ops, seen, out);
@@ -733,6 +746,67 @@ pub(crate) fn roots_of(v: VReg, defs: &HashMap<VReg, Vec<usize>>, ops: &[IrOp], 
             }
         }
     }
+}
+
+/// What DAG register `i`, read back at `ops[g]`, is made of: the address
+/// its walk was set to and the values of the M registers that stepped it,
+/// as an add's operands.  None where that is not known: no start, a
+/// circular one, a call on the way, a path from elsewhere into the stretch
+/// from the start (or a step's setting) to `g`, or an M register set again
+/// in that stretch -- in the loop, or between the walk's start and it.
+fn read_back(ops: &[IrOp], g: usize, i: u8) -> Option<Vec<VReg>> {
+    let init = ops[..g].iter().rposition(|op| matches!(op, IrOp::Dag(DagOp::Init { i: r, .. }) if *r == i))?;
+    let IrOp::Dag(DagOp::Init { addr, circ: None, .. }) = ops[init] else { return None };
+    // Nothing comes into ops[from + 1..g] but through ops[from].
+    let straight = |from: usize| {
+        let inside: HashSet<Label> = ops[from + 1..g]
+            .iter()
+            .filter_map(|op| match op {
+                IrOp::Label(l) => Some(*l),
+                _ => None,
+            })
+            .collect();
+        ops.iter().enumerate().filter(|&(j, _)| j <= from || j >= g).all(|(_, op)| {
+            let ends = match op {
+                IrOp::HardwareLoop { end_label, .. } | IrOp::HardwareLoopReg { end_label, .. } => vec![*end_label],
+                _ => Vec::new(),
+            };
+            op.targets().into_iter().chain(ends).all(|l| !inside.contains(&l))
+        })
+    };
+    let calls = |r: &[IrOp]| {
+        r.iter().any(|op| matches!(op, IrOp::Call(..) | IrOp::CallIndirect(..) | IrOp::CallStruct { .. } | IrOp::CallIndirectStruct { .. }))
+    };
+    if !straight(init) || calls(&ops[init + 1..g]) {
+        return None;
+    }
+    // M5-M7 and M13-M15 hold 0, 1 and -1 throughout.
+    let fixed = |m: u8| matches!(m, 5..=7 | 13..=15);
+    let ms: HashSet<u8> = ops[init + 1..g]
+        .iter()
+        .filter_map(|op| match op {
+            IrOp::Dag(DagOp::Load { i: r, m: Some(m), .. } | DagOp::Store { i: r, m: Some(m), .. } | DagOp::Modify { i: r, m: Some(m), .. })
+                if *r == i && !fixed(*m) =>
+            {
+                Some(*m)
+            }
+            _ => None,
+        })
+        .collect();
+    let mut from = vec![addr];
+    for m in ms {
+        let set = |op: &IrOp| matches!(op, IrOp::Dag(DagOp::SetM { m: n, .. }) if *n == m);
+        if ops[init + 1..g].iter().any(set) {
+            return None;
+        }
+        let at = ops[..init].iter().rposition(set)?;
+        if !straight(at) || calls(&ops[at + 1..g]) {
+            return None;
+        }
+        let IrOp::Dag(DagOp::SetM { value, .. }) = ops[at] else { return None };
+        from.push(value);
+    }
+    Some(from)
 }
 
 /// Whether the accesses of two DAG walks, made of `a` and `b`, may touch
@@ -1942,5 +2016,62 @@ mod tests {
         assert!(r.incoming == HashSet::from([4]) && !r.unknown);
         let r = of(24);
         assert!(r.incoming == HashSet::from([4]) && r.unknown);
+    }
+
+    /// A DAG register read back after a loop is made of what its walk
+    /// was set to and of what stepped it; a step loaded from memory could
+    /// be anything, and so is a register no walk set, or one stepped by an
+    /// M register set again in the loop or before it.
+    #[test]
+    fn a_walk_read_back_has_its_start_and_steps_for_roots() {
+        let ops = vec![
+            IrOp::LoadImm(20, 2),
+            IrOp::Dag(DagOp::SetM { m: 0, value: 20 }),
+            IrOp::Dag(DagOp::Init { i: 0, addr: 4, circ: None }),
+            IrOp::HardwareLoopReg { count: 12, end_label: 9 },
+            IrOp::Dag(DagOp::Load { dst: 21, i: 0, m: Some(0), off: 0, bcast: false }),
+            IrOp::Label(9),
+            IrOp::Dag(DagOp::Get { dst: 22, i: 0 }),
+            IrOp::Load(23, 8, 0),
+            IrOp::Dag(DagOp::SetM { m: 1, value: 23 }),
+            IrOp::Dag(DagOp::Init { i: 1, addr: 5, circ: None }),
+            IrOp::Dag(DagOp::Modify { i: 1, m: Some(1), words: 0 }),
+            IrOp::Dag(DagOp::Get { dst: 24, i: 1 }),
+            IrOp::Dag(DagOp::Get { dst: 25, i: 2 }),
+            // I3 from parameter 6, stepped by M2, which is set before the
+            // loop and again in it.
+            IrOp::LoadImm(26, 1),
+            IrOp::Dag(DagOp::SetM { m: 2, value: 26 }),
+            IrOp::Dag(DagOp::Init { i: 3, addr: 6, circ: None }),
+            IrOp::HardwareLoopReg { count: 12, end_label: 10 },
+            IrOp::Dag(DagOp::Load { dst: 27, i: 3, m: Some(2), off: 0, bcast: false }),
+            IrOp::Dag(DagOp::SetM { m: 2, value: 26 }),
+            IrOp::Label(10),
+            IrOp::Dag(DagOp::Get { dst: 28, i: 3 }),
+            // I4 from parameter 7, M3 set between the start and the loop.
+            IrOp::Dag(DagOp::Init { i: 4, addr: 7, circ: None }),
+            IrOp::Dag(DagOp::SetM { m: 3, value: 26 }),
+            IrOp::Dag(DagOp::SetM { m: 3, value: 20 }),
+            IrOp::Dag(DagOp::Modify { i: 4, m: Some(3), words: 0 }),
+            IrOp::Dag(DagOp::Get { dst: 29, i: 4 }),
+        ];
+        let mut defs: HashMap<VReg, Vec<usize>> = HashMap::new();
+        for (k, op) in ops.iter().enumerate() {
+            for d in dest_vregs(op) {
+                defs.entry(d).or_default().push(k);
+            }
+        }
+        let of = |v: VReg| {
+            let mut out = Roots::default();
+            roots_of(v, &defs, &ops, &mut HashSet::new(), &mut out);
+            out
+        };
+        let r = of(22);
+        assert!(r.incoming == HashSet::from([4]) && !r.unknown);
+        let r = of(24);
+        assert!(r.incoming == HashSet::from([5]) && r.unknown);
+        assert!(of(25).unknown);
+        assert!(of(28).unknown);
+        assert!(of(29).unknown);
     }
 }

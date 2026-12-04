@@ -528,6 +528,13 @@ fn place_output_section(
     density: &Density,
     pinned: &Pinned,
 ) -> Result<()> {
+    // The bytes still free in each memory as this rule starts: a later
+    // rule's memory takes code this one passes over only while it has
+    // the room.
+    let free: HashMap<String, u64> = cursors
+        .iter()
+        .map(|(n, c)| (n.clone(), u64::from((c.end + 1).saturating_sub(c.current)) * u64::from(c.byte_stride.max(1))))
+        .collect();
     let cursor = cursors.get_mut(&out_sec.target_memory).ok_or_else(|| {
         Error::Parse(format!(
             "output section `{}` targets unknown memory `{}`",
@@ -592,9 +599,11 @@ fn place_output_section(
                     continue;
                 }
                 // Code goes to a later rule naming it whose memory it pays
-                // less in, if one does: data the source pinned in the block,
-                // or the stack, would take the block from the fetch at every
-                // access (`place::pinned`).  SELD_NO_PINNED=1: placed here.
+                // less in, if one does and still has the room for it: data
+                // the source pinned in the block, or the stack, would take
+                // the block from the fetch at every access (`place::pinned`).
+                // Passed over for a block that is full, it would end in L2.
+                // SELD_NO_PINNED=1: placed here.
                 if let Some(reads) = pinned.get(&(obj_idx, sec_idx)).filter(|_| std::env::var_os("SELD_NO_PINNED").is_none()) {
                     // Where each target is: the stack's block, or where an
                     // earlier rule put the data (the LDF places data first).
@@ -602,8 +611,12 @@ fn place_output_section(
                     let here = cost.get(&out_sec.target_memory).copied().unwrap_or(0.0);
                     // Among the L1 blocks: L2 code costs far more than any conflict.
                     let l1 = |m: &String| m.starts_with("mem_l1_block");
+                    let fits = |m: &String| free.get(m).is_some_and(|&f| f >= u64::from(obj.sections[sec_idx].sh_size));
                     if l1(&out_sec.target_memory)
-                        && later_memories(later, &obj.path, sec_name, variables).iter().filter(|m| l1(m)).any(|m| cost.get(m).copied().unwrap_or(0.0) < here)
+                        && later_memories(later, &obj.path, sec_name, variables)
+                            .iter()
+                            .filter(|m| l1(m))
+                            .any(|m| cost.get(m).copied().unwrap_or(0.0) < here && fits(m))
                     {
                         continue;
                     }
@@ -968,6 +981,57 @@ mod tests {
             layout(&alone, &objects, &vars, None, &live),
             Err(Error::LayoutOverflow { .. })
         ));
+    }
+
+    /// Code whose function reads the stack a lot passes block 0 over for
+    /// block 1, where it pays less, while block 1 has the room; with
+    /// block 1 full it stays in block 0 rather than fall through to L2.
+    #[test]
+    fn code_passes_a_block_over_only_for_one_with_room() {
+        let ldf = |fill: u32| {
+            format!(
+                "ARCHITECTURE(ADSP-21569)\n$OBJECTS = $COMMAND_LINE_OBJECTS;\n\
+                 MEMORY {{ mem_l1_block0 {{ TYPE(BW RAM) START(0x1000) END(0x100F) WIDTH(8) }}\n\
+                 mem_l1_block1 {{ TYPE(BW RAM) START(0x2000) END(0x200F) WIDTH(8) }}\n\
+                 mem_l2 {{ TYPE(BW RAM) START(0x3000) END(0x3FFF) WIDTH(8) }} }}\n\
+                 PROCESSOR p0 {{ OUTPUT($COMMAND_LINE_OUTPUT_FILE) SECTIONS {{\n\
+                 fill BW {{ RESERVE(f, f_len = {fill}, 1) }} > mem_l1_block1\n\
+                 b0 SW {{ INPUT_SECTIONS( $OBJECTS(seg_auto_swco.*) ) }} > mem_l1_block0\n\
+                 b1 SW {{ INPUT_SECTIONS( $OBJECTS(seg_auto_swco.*) ) }} > mem_l1_block1\n\
+                 l2 SW {{ INPUT_SECTIONS( $OBJECTS(seg_auto_swco.*) ) }} > mem_l2 }} }}\n"
+            )
+        };
+        let shdr = |sh_type: u32, sh_size: u32| selelf::elf::Elf32Shdr {
+            sh_name: 0,
+            sh_type,
+            sh_flags: 0,
+            sh_addr: 0,
+            sh_offset: 0,
+            sh_size,
+            sh_link: 0,
+            sh_info: 0,
+            sh_addralign: 0,
+            sh_entsize: 0,
+        };
+        let objects = vec![InputObject {
+            path: "a.doj".into(),
+            data: vec![0; 8],
+            sections: vec![shdr(0, 0), shdr(SHT_PROGBITS, 8)],
+            section_names: vec![String::new(), "seg_auto_swco.f.".into()],
+            endian: selelf::elf::Endian::Little,
+        }];
+        let live = LiveSections::all(&objects);
+        let mut vars = HashMap::new();
+        vars.insert("$OBJECTS".to_string(), vec!["*".to_string()]);
+        let mut pinned = Pinned::new();
+        pinned.insert((0, 1), HashMap::from([(crate::place::Target::Stack, 10.0)]));
+        let place = |fill: u32| {
+            let l = crate::ldf_parse::parse(&ldf(fill), &HashMap::new()).unwrap();
+            let l = layout_by_heat(&l, &objects, &vars, None, &live, &Density::new(), &pinned).unwrap();
+            l.placed.iter().map(|p| p.output_name.clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(place(4), ["b1"]);
+        assert_eq!(place(12), ["b0"]);
     }
 
     /// Heat-placed `seg_auto_data.*` against a 12-byte segment that a later

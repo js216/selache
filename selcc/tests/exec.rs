@@ -2586,3 +2586,48 @@ fn a_global_loaded_again_reads_its_value() {
     let mix = &mix[..mix.find("RFRAME").expect("mix returns")];
     assert_eq!(mix.matches("=DM (gv.)").count(), 2, "gv read twice in mix:\n{mix}");
 }
+
+/// Passes run two at a time (pair_passes), an odd count's first pass in
+/// the loop as it was: every count from 0 to 9 and a large odd one, known
+/// only at run time, against the same loop one pass at a time through
+/// volatile pointers; pointers a word apart, which the test sends to the
+/// loop as it was; and the walks read after the loop, where the pairs
+/// must leave them as the passes one at a time would.
+#[test]
+fn passes_in_pairs_match_passes_one_at_a_time() {
+    let src = "static float a[1100], b[1100], c[1100], ra[1100], rb[1100];
+         static volatile unsigned counts[12] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 999, 1000};
+         static volatile int apart[3] = {0, 1, -1};
+         __attribute__((noinline)) float *fk(float *x, float *y, const float *z, unsigned n) {
+           for (unsigned j = 0; j < n; j++) { float u = x[j], v = y[j]; x[j] = u + v * z[j]; y[j] = u - v; }
+           return x + n; }
+         __attribute__((noinline)) float *walk(float *x, const float *z, unsigned n) {
+           while (n--) { float u = *x, w = *z++; *x++ = u * w + (u - w) * 0.5F; }
+           return x; }
+         static void slow(volatile float *x, volatile float *y, volatile const float *z, unsigned n) {
+           for (unsigned j = 0; j < n; j++) { float u = x[j], v = y[j]; x[j] = u + v * z[j]; y[j] = u - v; } }
+         static void fill(float *p, float *q) {
+           for (int i = 0; i < 1100; i++) { p[i] = (float)(i % 37) * 0.25F - 3.0F; q[i] = (float)(i % 11) - 5.0F; c[i] = (float)(i % 5) * 0.5F; } }
+         int main(void) {
+           for (int t = 0; t < 12; t++) {
+             unsigned n = counts[t];
+             for (int k = 0; k < 3; k++) {
+               int d = apart[k];
+               fill(a, b); fill(ra, rb);
+               float *end = fk(&a[40], d == 0 ? &b[40] : &a[40 + d], c, n);
+               slow(&ra[40], d == 0 ? &rb[40] : &ra[40 + d], c, n);
+               if (end != &a[40 + n]) return 100 + t;
+               for (int i = 0; i < 1100; i++) if (a[i] != ra[i] || b[i] != rb[i]) return 200 + t * 4 + k;
+             }
+             fill(a, b); fill(ra, rb);
+             float *e = walk(&a[3], c, n);
+             if (e != &a[3 + n]) return 300 + t;
+             volatile float *rp = &ra[3];
+             for (unsigned i = 0; i < n; i++) { float u = rp[i], w = c[i]; rp[i] = u * w + (u - w) * 0.5F; }
+             for (int i = 0; i < 1100; i++) if (a[i] != ra[i]) return 400 + t;
+           }
+           return 1; }";
+    let run = run(src);
+    assert_eq!(run.r0, 1, "{}", run.asm);
+    assert!(run.asm.contains("BIT SET MODE1 0x200000"), "no loop ran in pairs:\n{}", run.asm);
+}
