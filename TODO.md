@@ -83,9 +83,15 @@
      placements whose spread the model does not yet follow (the board has
      fmt_g_round 33608 cycles, the same code shifted, sh_g_round_n00,
      31344).
-   Next: what decides a straddle's cost in mixed code (set 400's 32-bit
-   windows, x4's s 21 free and 30 charged): a set with straight runs of
-   32- and 48-bit code from a jump, stamped as set 398, then the corpus.
+   - Set 401 (set 398 with a 32- or 48-bit load after each stamp, or
+     stamps alone, 96 runs): a run of 2 to 3 lines pays at most one ~19
+     miss, on the stamp at parcel 22 to 27 mod 32, and many runs pay none
+     (stamps alone: 13 of 32 with a miss; 48-bit: 13; 32-bit: 23), so a miss is
+     not a line's fetch.  (The run-to-target map from the selsim trace is
+     doubtful: its tops come in mirrored order; check it before use.)
+   Next: what sets which line, if any, of a straight run pays: the
+   target's place against the line, the time since the jump, or the
+   buffer's state left by the code before; then the corpus.
 
 22. [sim] Blocked: Faults, what is left after 16214a21, 016290ca, 101c2bfa, ee0bc3f1 and
    36d26b2e (void reads 0, the hangs, the aliases, the trap line, the
