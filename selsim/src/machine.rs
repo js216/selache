@@ -889,6 +889,20 @@ pub struct Machine<'p> {
     cjumped_out_of_l2: bool,
     /// The last L2 instruction's address, for how far a jump goes.
     l2_last_pc: u32,
+    /// The IPORT buffer's fetch since the last jump target (parcels): the
+    /// target, the next 3-parcel unit not yet asked for, the end of the
+    /// last instruction run, whether that instruction asked for no unit,
+    /// a miss it reached that the next instruction pays, whether one was
+    /// reached since the target, and the parcels run since it by length.
+    l2b_origin: u32,
+    l2b_next: u32,
+    l2b_end: u32,
+    l2b_idle: bool,
+    l2b_due: u64,
+    l2b_missed: bool,
+    l2b_mix: [u32; 3],
+    /// The 64-byte lines the fetch asked for last, the latest first.
+    l2b_lines: Vec<u32>,
     /// Instruction count of the last operation to set each unit's flags
     /// (FLAGS_ALU, FLAGS_MUL, FLAGS_SHIFT): a condition waits only for
     /// the unit whose flags it tests (xtest/simcal_mb.py set 118).
@@ -1072,22 +1086,38 @@ const L2_REFILL_FROM_L1: u64 = 14;
 /// which comes back to L2 by a jump from the stub (set 397's cl2_call6_l2).
 /// cctest_gcc_dg_long_branch, five such calls a pass: -2.4 % -> -0.0 %.
 const L2_CJUMP_BACK: u64 = 16;
-/// The same charges with SYSCTL's IPORT prefetch buffer on (bit 13; the
-/// boot ROM leaves it off): fitted 2026-12-02 to the corpus's 229 cases
-/// that run L2 code, built with it set at start-up, on the board (mean
-/// |error| 0.04 %; libctest_printf_fmt_g_zeros +3.2 %, gcc_struct_ret_1
-/// -2.2 %, the rest within 2 %; without the buffer's charges up to +70 %).
-/// A jump within L2 further than L2B_FAR parcels misses what the buffer
-/// holds (cctest_gcc_dg_long_branch's 200 KB jumps: -11 % with one
-/// refill for all).  How the buffer fills is not modelled: on its own,
-/// straight code from it costs 1 to 3 cycles a NOP by where it falls,
-/// with misses of 40 to 90 (xtest/simcal_mb.py set 287).
-const L2B_FETCH_16THS: [u64; 4] = [0, 40, 32, 20];
-const L2B_REFILL: u64 = 18;
-const L2B_REFILL_FAR: u64 = 50;
+/// The same with SYSCTL's IPORT prefetch buffer on (bit 13; the boot ROM
+/// leaves it off, libsel's start-up sets it).  From each jump target the
+/// fetch asks for 3-parcel units, up to L2B_LEAD parcels past the start
+/// of the instruction running.  A unit that straddles a 64-byte line, at
+/// least L2B_HIDE parcels past the target, costs L2B_MISS in the next
+/// instruction when the instruction before the one that asked for it
+/// asked for none; the instruction after the last one run before a jump
+/// asks too.  A unit at the target that straddles a line costs
+/// L2B_MISS on the refill, and so does the refill after code that
+/// reached a miss when at least half its parcels since the target were
+/// 16-bit instructions.  xtest/simcal_mb.py sets 398 and 401 (straight
+/// 16-, 32- and 48-bit code from a target moved 0 to 31 parcels): every
+/// late stamp of the 112 runs lands where the rule puts it; sets 399
+/// and 400 (jump loops): 1.7 and 2.1 cycles a pass off.
+const L2B_LEAD: u32 = 11;
+const L2B_UNIT: u32 = 3;
+const L2B_HIDE: u32 = 15;
+const L2B_MISS: u64 = 19;
+/// What an instruction costs past its own cycle (sixteenths, by length)
+/// and a refill, from the same sets; a refill to a line not among the
+/// L2B_LINES the fetch asked for last costs L2B_COLD more, a jump
+/// further than L2B_FAR parcels L2B_REFILL_FAR in place of L2B_REFILL
+/// (cctest_gcc_dg_long_branch's 200 KB jumps), and one from L1 code
+/// L2B_COLD alone (2026-12-03, the corpus's 229 cases that run L2 code:
+/// mean |error| 0.03 %, all within 1.8 %; the 54 printf runs with
+/// libsel's L2 code moved by 0 to 33 parcels, 1.5 %).
+const L2B_FETCH_16THS: [u64; 4] = [0, 28, 24, 20];
+const L2B_REFILL: u64 = 6;
+const L2B_REFILL_FAR: u64 = 20;
 const L2B_FAR: u64 = 1024;
-const L2B_REFILL_FROM_L1: u64 = 6;
-const L2B_CJUMP_BACK: u64 = 16;
+const L2B_COLD: u64 = 46;
+const L2B_LINES: usize = 4;
 
 /// L2 SRAM and ROM.
 fn is_l2(byte: u32) -> bool {
@@ -1224,6 +1254,14 @@ impl<'p> Machine<'p> {
             landed: false,
             cjumped_out_of_l2: false,
             l2_last_pc: 0,
+            l2b_origin: 0,
+            l2b_next: 0,
+            l2b_end: 0,
+            l2b_idle: false,
+            l2b_due: 0,
+            l2b_missed: false,
+            l2b_mix: [0; 3],
+            l2b_lines: Vec::new(),
             trace: false,
             trace_pc: None,
             notes: String::new(),
@@ -2113,6 +2151,31 @@ impl<'p> Machine<'p> {
         if *run {
             *addr += 3;
         }
+    }
+
+    /// The IPORT buffer's fetch for the instruction at `at`: it asks for
+    /// every unit up to `at` + L2B_LEAD; the miss of one that straddles a
+    /// line (L2B_LEAD's comment), or 0.
+    fn l2b_ask(&mut self, at: u32) -> u64 {
+        let mut any = false;
+        let mut cost = 0;
+        while self.l2b_next <= at + L2B_LEAD {
+            let a = self.l2b_next;
+            if self.l2b_idle && a - self.l2b_origin >= L2B_HIDE && a / 32 != (a + L2B_UNIT - 1) / 32 {
+                cost = L2B_MISS;
+            }
+            any = true;
+            for line in [a / 32, (a + L2B_UNIT - 1) / 32] {
+                if self.l2b_lines.first() != Some(&line) {
+                    self.l2b_lines.retain(|&x| x != line);
+                    self.l2b_lines.insert(0, line);
+                    self.l2b_lines.truncate(L2B_LINES);
+                }
+            }
+            self.l2b_next += L2B_UNIT;
+        }
+        self.l2b_idle = !any;
+        cost
     }
 
     /// Run the fetch engine up to the cycle the instruction at `pc` starts
@@ -4379,17 +4442,53 @@ impl<'p> Machine<'p> {
         if is_l2_code(pc) {
             let back = !from_l2 && std::mem::take(&mut self.cjumped_out_of_l2) && landed;
             let buffered = self.mmr.get(&SYSCTL).is_some_and(|v| v & 1 << 13 != 0);
-            if self.refill {
-                self.cycles += match (buffered, from_l2) {
-                    (false, true) => L2_REFILL,
-                    (false, false) => L2_REFILL_FROM_L1 + if back { L2_CJUMP_BACK } else { 0 },
-                    (true, true) if u64::from(pc.abs_diff(self.l2_last_pc)) > L2B_FAR => L2B_REFILL_FAR,
-                    (true, true) => L2B_REFILL,
-                    (true, false) => L2B_REFILL_FROM_L1 + if back { L2B_CJUMP_BACK } else { 0 },
-                };
+            if buffered {
+                if from_l2 {
+                    self.cycles += std::mem::take(&mut self.l2b_due);
+                }
+                self.l2b_due = 0;
+                if self.refill || !from_l2 {
+                    let mut extra = 0;
+                    if from_l2 {
+                        extra += self.l2b_ask(self.l2b_end + 1);
+                        let [p1, p2, p3] = self.l2b_mix;
+                        if self.l2b_missed && 2 * p1 >= p1 + p2 + p3 {
+                            extra += L2B_MISS;
+                        }
+                    }
+                    if pc / 32 != (pc + L2B_UNIT - 1) / 32 {
+                        extra += L2B_MISS;
+                    }
+                    if !self.l2b_lines.contains(&(pc / 32)) {
+                        extra += L2B_COLD;
+                    }
+                    self.l2b_origin = pc;
+                    self.l2b_next = pc;
+                    self.l2b_idle = false;
+                    self.l2b_missed = false;
+                    self.l2b_mix = [0; 3];
+                    if self.refill {
+                        self.cycles += extra + match from_l2 {
+                            true if u64::from(pc.abs_diff(self.l2_last_pc)) > L2B_FAR => L2B_REFILL_FAR,
+                            true => L2B_REFILL,
+                            false => 0,
+                        };
+                    }
+                }
+                let miss = self.l2b_ask(pc);
+                if miss > 0 {
+                    self.l2b_due = miss;
+                    self.l2b_missed = true;
+                }
+                self.l2b_end = pc + dec.len - 1;
+                self.l2b_mix[(dec.len as usize).clamp(1, 3) - 1] += dec.len;
+                self.l2_fetch_part += L2B_FETCH_16THS[(dec.len as usize).min(3)];
+            } else {
+                if self.refill {
+                    self.cycles += if from_l2 { L2_REFILL } else { L2_REFILL_FROM_L1 + if back { L2_CJUMP_BACK } else { 0 } };
+                }
+                self.l2_fetch_part += L2_FETCH_16THS[(dec.len as usize).min(3)];
             }
-            let fetch = if buffered { &L2B_FETCH_16THS } else { &L2_FETCH_16THS };
-            self.l2_fetch_part += fetch[(dec.len as usize).min(3)];
             self.l2_last_pc = pc;
             self.cycles += self.l2_fetch_part / 16;
             self.l2_fetch_part %= 16;
