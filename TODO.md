@@ -42,6 +42,25 @@
    it gave llvm_bench_shootout_nestedloop -24 % (only -2.7 % with it on
    the copies alone, as 170277787 has it) but slowed csmith code
    (3229b68e +14 %).  Find which chains pay.
+   - 2026-12-03, selsim A/B over the corpus (7015 cases): nestedloop's
+     -24 % is gone (whole-function chains now move it 16 cycles; the
+     unrolled copies keep their -2.7 %).  All chains: 649 faster, 498
+     slower, net slower (csmith_808d599f +14 %, 3229b68e +6.6 %,
+     pr82387 +48 %).  The chains that pay are those whose every link is
+     read by the next step alone (the links die: const_loop's acc += 17,
+     += 8, += 2 is one add, -66 %); a link read elsewhere only lengthens
+     the root's life.  With that rule, a lone subtract left as it is (not
+     a constant load and an add), and the clean-up (forward copies, dead
+     code) only where a chain changed the function: 369 faster, 26
+     slower (gcc_dg_ipa_iinline_7 +2.0 %, 8 cycles; the rest at most
+     +0.6 %), net -1.54 M cycles, no answer changed (const_loop -66 %,
+     perf_view_loop -53 %, buf_view -13 %, optx_redundant_load -7.7 %).
+     Also found: running that clean-up once more on every function
+     speeds 400-odd more cases (net -2.4 M with it) but costs op_compound
+     +8.8 %: worth its own look once this lands.
+     Left: the rule into main behind a new switch (chain_offsets over
+     the function, gated before early_unroll), iinline_7's 8 cycles, a
+     perf case, selcc's tests, the changed cases on the board.
 
 26. [perf] The inliner's greedy bottom-up order: a callee that measures
    smaller is inlined into its parent first, the parent's frame then past
