@@ -82,12 +82,15 @@ const BOOT_REGS: [u32; 96] = [
 /// The clock generation unit as the boot ROM leaves it, at its reset
 /// values (Hardware Reference, CGU register list): MSEL 60, DF 0, CSEL 2,
 /// SYSSEL 4, S0SEL 4, so CCLK is the VCO over 2 and SCLK0 over 16, the
-/// eight to one CCLK_PER_SCLK0 stands for.
+/// eight to one CCLK_PER_SCLK0 stands for.  CGU0_STAT reads 0x5 on the
+/// board, not its reset 0xF: the PLL enabled and locked, out of bypass and
+/// the clocks aligned, as the boot ROM's PLL start leaves it (2026-12-04,
+/// read through its byte and its normal-word address).
 const CGU0_CTL: u32 = 0x3108_D000;
 const CGU0_STAT: u32 = 0x3108_D008;
 const CGU0_DIV: u32 = 0x3108_D00C;
 const CGU0_DIVEX: u32 = 0x3108_D040;
-const CGU0_RESET: [(u32, u32); 4] = [(CGU0_CTL, 0x0000_3C00), (CGU0_STAT, 0x0000_000F), (CGU0_DIV, 0x0A03_4482), (CGU0_DIVEX, 0x0020_0030)];
+const CGU0_RESET: [(u32, u32); 4] = [(CGU0_CTL, 0x0000_3C00), (CGU0_STAT, 0x0000_0005), (CGU0_DIV, 0x0A03_4482), (CGU0_DIVEX, 0x0020_0030)];
 /// The housekeeping ADC as far as the thermal monitor needs it: its
 /// control register (reset 0x1AA, powered down) and RDY in its status,
 /// set once a write has powered it up and taken it out of reset.  The two
@@ -849,6 +852,16 @@ pub struct Machine<'p> {
     l2_read_word: (u32, u64),
     /// When the last read from the void past the boot ROM requested.
     l2_void_read: Option<u64>,
+    /// The interval `void_time` gives the void read last.
+    void_interval: u64,
+    /// Whether its region takes a request only once the one before is
+    /// answered (its interval past its cost), and that read's data and
+    /// instruction count.
+    void_serial: bool,
+    void_data: u64,
+    void_read_instret: u64,
+    /// The `void_time` region of the last void read.
+    void_region: u32,
     /// The instruction count at that read.
     l2_read_at: u64,
     /// The load under way goes over the PM bus (DAG2).
@@ -941,13 +954,13 @@ const POISON: u8 = 0xA5;
 
 /// Where an access to an address the part has no memory at lands: such a
 /// read gives 0 and a write is lost (see `phys`).  In the core's private
-/// space, below byte 0x00400000, a load from it costs nothing more.
+/// space, below byte 0x00400000, a load from it costs nothing more, but it
+/// takes the L1 block its address selects as a load from that block does:
+/// VOID_CORE + 4 * block, `core_block`'s.
 const VOID_CORE: u32 = 0xFFFF_FF00;
-/// The window below L1 block 0, normal word 0x80000 to 0x8FFFF (byte
-/// 0x200000, short word 0x100000 and long word 0x40000 on, data sheet table
-/// 2): a load there waits a cycle more than elsewhere in the private space
-/// (simcal_mb sets 286 and 303, one board tick over 16 passes).
-const VOID_LOW: u32 = 0xFFFF_FF04;
+/// A void of the private space that selects no block (normal word below
+/// 0x00030000).
+const VOID_NONE: u32 = 0xFFFF_FEFC;
 /// The same in the system's address space, where a load waits.
 const VOID: u32 = 0xFFFF_FF10;
 /// The same in DMC0's window, whose loads take longer.
@@ -1009,6 +1022,83 @@ const MMR_PAGES: [(u32, u32); 48] = [
     (0x310D_8000, 0x310D_9000), (0x310E_0000, 0x310E_1000), (0x3110_2000, 0x3110_4000),
     (0x3110_C000, 0x3110_E000), (0x3113_0000, 0x3113_2000), (0x3114_0000, 0x3114_2000),
 ];
+
+/// A page of the system MMR window, past DMC0's and DMCPHY0's registers,
+/// that holds none: a load from it at its start, middle or end never
+/// completes on the board, which stops answering until the next boot
+/// (2026-12-04).
+const MMR_HANG_PAGE: u32 = 0x3107_2000;
+
+/// What a load from a void of the system's address space costs, by where
+/// it is: (start, end, cost, interval).  The cost is what a load costs a
+/// pass more than one from L1 in a DO loop of five, EMUCLK over 32 passes
+/// against 16, each loop entered after the same access (xtest/simcal_mb.py
+/// set 402); the interval is how much more a second load right behind it
+/// costs, the soonest its request goes out after the first's.  The data
+/// sheet and the HRM name no completer for these ranges (its figure 4
+/// shows 0x28400000 to 0x2FFFFFFF and 0x40000000 to 0x5FFFFFFF reserved
+/// whole), so the table is the board's, mapped by load: every 1 MB of
+/// byte 0x20200000 to 0x5FFFFFFF, every 4 KB page of the MMR window that
+/// holds no register at its start, and those off their region's cost at
+/// its middle and end too, 200 more places at random, and each region's
+/// ends bisected to the word.  Where the loads pipeline (0x24000000 and
+/// 0x40000000) two back to back cost less than one more; elsewhere the
+/// second waits the first out, and one not right behind it waits for the
+/// first's data.  Normal-word addresses cost what their byte addresses
+/// do.  The first entry that holds the address counts; outside all of
+/// them a load costs VOID_COST, as past the boot ROM, at 0x50000000 to
+/// 0x5FFFFFFF and at 0xC0000000 up; DMC0's window keeps its own.  Two
+/// such loads 3 to 8 NOPs apart at 0x24000000 or 0x40000000 come out up
+/// to 7 cycles a pass off (3 %): there the board's steps go by 8 cycles,
+/// a clock selsim does not model.
+const VOID_TIMES: [(u32, u32, u64, u64); 32] = [
+    (0x2400_0000, 0x2400_0500, 110, 51),
+    (0x2400_0500, 0x2400_2000, 43, 25),
+    (0x2800_0000, 0x2840_0000, 27, 28),
+    (0x2840_0000, 0x3000_0000, 9, 10),
+    // Pages of the MMR window off their region's cost.
+    (0x3000_1000, 0x3000_2000, 916, 921),
+    (0x3005_0000, 0x3005_1000, 916, 921),
+    (0x3005_D000, 0x3006_3000, 1235, 1240),
+    (0x3007_8000, 0x3007_C000, 916, 921),
+    (0x300C_2000, 0x300C_3000, 1275, 1279),
+    (0x3010_1000, 0x3010_2000, 61, 62),
+    (0x3010_4000, 0x3010_5000, 123, 124),
+    (0x3010_5000, 0x3010_6000, 79, 80),
+    (0x3040_3000, 0x3040_4000, 115, 120),
+    (0x3100_6000, 0x3100_7000, 51, 56),
+    (0x3100_7000, 0x3100_8000, 59, 64),
+    (0x3101_5000, 0x3101_6000, 59, 64),
+    (0x3102_8000, 0x3102_9000, 59, 64),
+    (0x3109_1000, 0x3109_2000, 23, 24),
+    (0x3109_2000, 0x3109_3000, 265, 268),
+    (0x310B_1000, 0x310B_2000, 21, 22),
+    (0x310D_1000, 0x310E_0000, 31, 32),
+    (0x3110_0000, 0x3110_5000, 53, 54),
+    (0x3110_B004, 0x3110_B008, 75, 76),
+    (0x3110_8000, 0x3110_C000, 53, 54),
+    (0x3110_F000, 0x3111_0000, 53, 54),
+    (0x3000_0000, 0x3010_0000, 815, 820),
+    (0x3010_0000, 0x3020_0000, 37, 38),
+    (0x3020_0000, 0x3030_0000, 57, 58),
+    (0x3030_0000, 0x3040_0000, 17, 18),
+    (0x3040_0000, 0x3050_0000, 41, 42),
+    (0x3050_0000, 0x4000_0000, 13, 14),
+    (0x4000_0000, 0x5000_0000, 119, 34),
+];
+/// The cost and interval elsewhere (set 284, 285).
+const VOID_COST: u64 = 7;
+const VOID_INTERVAL: u64 = 4;
+
+/// The cost and interval of a load from the void at byte address `b`,
+/// and the start of its entry, which tells the regions apart (0
+/// elsewhere).
+fn void_time(b: u32) -> (u64, u64, u32) {
+    VOID_TIMES
+        .iter()
+        .find(|&&(lo, hi, _, _)| (lo..hi).contains(&b))
+        .map_or((VOID_COST, VOID_INTERVAL, 0), |&(lo, _, c, i)| (c, i, lo))
+}
 
 /// A normal-word address in the system MMR window is the register at its
 /// byte address: on the board SEC0_FCTL reads 0x91 and TMU0_GAIN reads
@@ -1118,6 +1208,22 @@ const L2B_REFILL_FAR: u64 = 20;
 const L2B_FAR: u64 = 1024;
 const L2B_COLD: u64 = 46;
 const L2B_LINES: usize = 4;
+
+/// The L1 block a normal-word address of the private space selects, as
+/// the bank decode reads it whether or not memory is there: long word
+/// 0x40000 to 0x7FFFF by bits 17:16, short word 0x100000 to 0x1FFFFF by
+/// bits 19:18 (normal word 0x80000 to 0xFFFFF is byte space's, see
+/// `memory`).  On the board a load from such a void conflicts with a
+/// fetch from that block as one from the block's memory does
+/// (xtest/simcal_mb.py set 402: code in blocks 0, 1 and 3, loads from
+/// the voids of each space).
+fn core_block(a: u32) -> Option<u32> {
+    match a {
+        0x0004_0000..=0x0007_FFFF => Some((a >> 16) & 3),
+        0x0010_0000..=0x001F_FFFF => Some((a >> 18) & 3),
+        _ => None,
+    }
+}
 
 /// L2 SRAM and ROM.
 fn is_l2(byte: u32) -> bool {
@@ -1235,6 +1341,11 @@ impl<'p> Machine<'p> {
             l2_read_issue: 0,
             l2_read_word: (u32::MAX, 0),
             l2_void_read: None,
+            void_interval: VOID_INTERVAL,
+            void_serial: false,
+            void_data: 0,
+            void_read_instret: 0,
+            void_region: u32::MAX,
             l2_read_at: 0,
             cur_pc: 0,
             l2_pm: false,
@@ -1289,7 +1400,7 @@ impl<'p> Machine<'p> {
     // ------------------------------------------------------------------
 
     fn poke8(&mut self, a: u32, v: u8) {
-        if a >= VOID_CORE {
+        if a >= VOID_NONE {
             return;
         }
         let page = self
@@ -1300,7 +1411,7 @@ impl<'p> Machine<'p> {
     }
 
     fn peek8(&self, a: u32) -> u8 {
-        if a >= VOID_CORE {
+        if a >= VOID_NONE {
             return 0;
         }
         self.pages
@@ -1333,14 +1444,14 @@ impl<'p> Machine<'p> {
         } else {
             match word_to_byte(a) {
                 Some(b) => b,
-                None if (0x0004_0000..0x0004_8000).contains(&a) || (0x0010_0000..0x0012_0000).contains(&a) => {
-                    return Ok(Some(VOID_LOW));
-                }
-                None => return Ok(Some(VOID_CORE)),
+                None => return Ok(Some(core_block(a).map_or(VOID_NONE, |k| VOID_CORE + 4 * k))),
             }
         };
         if (0x3000_0000..0x4000_0000).contains(&b) {
             let page = b & !0xFFF;
+            if page == MMR_HANG_PAGE {
+                return Err(format!("access to 0x{a:08x}: a load from this page of the MMR window hangs the board (a store is not measured)"));
+            }
             return Ok(if MMR_PAGES.iter().any(|&(lo, hi)| (lo..hi).contains(&page)) { None } else { Some(VOID) });
         }
         // L1 seen from the system side, where the DMA reaches it (fir.rs).
@@ -1399,10 +1510,8 @@ impl<'p> Machine<'p> {
             0x0030_0000 + (p - 0x0030_0000) % 0x2_0000
         } else if (0x0038_0000..0x0040_0000).contains(&p) {
             0x0038_0000 + (p - 0x0038_0000) % 0x2_0000
-        } else if (0x0020_0000..0x0024_0000).contains(&p) {
-            VOID_LOW + (p & 3)
         } else if p < 0x0040_0000 {
-            VOID_CORE + (p & 3)
+            VOID_CORE + 4 * ((p >> 19) & 3) + (p & 3)
         } else if (0x8000_0000..0xC000_0000).contains(&p) {
             VOID_DMC + (p & 3)
         } else {
@@ -1429,10 +1538,8 @@ impl<'p> Machine<'p> {
                 self.note_block(p);
                 if is_l2(p) {
                     self.l2_read(p, 4, true, Self::L2_READ_LATENCY);
-                } else if (VOID_LOW..VOID_LOW + 4).contains(&p) {
-                    self.cycles += 1;
                 } else if p >= VOID {
-                    self.l2_read(p, 4, false, if p >= VOID_DMC { Self::DMC_VOID_LATENCY } else { Self::VOID_LATENCY });
+                    self.void_read(a, p, 4);
                 }
                 Ok(u32::from_le_bytes([
                     self.peek8(p),
@@ -1591,12 +1698,12 @@ impl<'p> Machine<'p> {
     const L2_WRITE_LATENCY: u64 = 22;
     const L2_READ_INTERVAL: u64 = 2;
     /// A load from where the part has no memory waits as an L2 read does,
-    /// for less (xtest/simcal_mb.py set 284: in a loop of 5 a load from
-    /// byte 0x20200000 costs 7 cycles a pass, one from normal word
-    /// 0x120DC3D0 11, one from L2 19; a store none; two byte loads in a
-    /// row cost 10, below).
-    const VOID_LATENCY: u64 = 10;
-    const VOID_READ_INTERVAL: u64 = 4;
+    /// for what `void_time` gives (xtest/simcal_mb.py set 284: in a loop of
+    /// 5 a load from byte 0x20200000 costs 7 cycles a pass, one from normal
+    /// word 0x120DC3D0 11, one from L2 19; a store none).  Its data come
+    /// this much past the request more than its cost a pass, off the SCLK0
+    /// grid: 7 a pass is a latency of 10.
+    const VOID_LATENCY_PAST_COST: u64 = 3;
     const DMC_VOID_LATENCY: u64 = 14;
     const L2_HALF_OFF_WAIT: u64 = 2;
     const L2_ODD_OFF_WAIT: u64 = 6;
@@ -1627,6 +1734,26 @@ impl<'p> Machine<'p> {
     /// A read of an L2 word waits for a write of that word still under
     /// way, not of any other (xtest/simcal_mb.py set 33: a load of the
     /// word after the one just stored does not wait).
+    /// A load of `k` bytes from the void `p` that address `a` lands on:
+    /// DMC0's window at its latency, the rest by `void_time`.
+    fn void_read(&mut self, a: u32, p: u32, k: u32) {
+        if p >= VOID_DMC {
+            self.l2_read(p, k, false, Self::DMC_VOID_LATENCY);
+            return;
+        }
+        let b = if is_byte_space(a) { a } else { word_to_byte(a).unwrap_or(a) };
+        // A region paces the loads that follow one of its own; one from
+        // elsewhere goes as past the boot ROM (set 402: a load from
+        // 0x24000000 right after one from 0x20200000 costs what it does
+        // after any other access).
+        let (cost, interval, region) = void_time(b);
+        let same = region == self.void_region;
+        self.void_interval = if same { interval } else { VOID_INTERVAL };
+        self.void_serial = same && interval > cost;
+        self.void_region = region;
+        self.l2_read(p, k, false, cost + Self::VOID_LATENCY_PAST_COST);
+    }
+
     fn l2_read(&mut self, p: u32, k: u32, whole: bool, latency: u64) {
         self.data_blocks |= DATA_L2_READ;
         let word = p >> 2;
@@ -1724,13 +1851,25 @@ impl<'p> Machine<'p> {
         // pace, d2_k*).
         if (VOID..VOID_DMC).contains(&p) {
             if let Some(t) = self.l2_void_read {
-                request = request.max(t + Self::VOID_READ_INTERVAL);
+                request = request.max(t + self.void_interval);
+                // Where the second waits the first out, one not right
+                // behind it requests only once the first's data are back
+                // (set 402: two loads from 0x29000000 1 or 2 NOPs apart
+                // cost 21 cycles a pass, 0 apart 19; 4 to 8 apart 19 and
+                // the NOPs).
+                if self.void_serial && self.instret > self.void_read_instret + 1 {
+                    request = request.max(self.void_data);
+                }
             }
             self.l2_void_read = Some(request);
+            self.void_read_instret = self.instret;
         }
         self.l2_read_word = (word, request);
         self.l2_read_at = self.instret;
         let mut data = sysclk_edge(request + latency).max(self.mmr_done + MMR_L2_GAP);
+        if (VOID..VOID_DMC).contains(&p) {
+            self.void_data = data;
+        }
         // A PM load of the word its instruction's DM half read has it two
         // cycles after the DM half could, and one such load every 11 cycles
         // at most (set 136, l2_same_*: 11, 13, 14 and 26 cycles a pass in
@@ -1824,6 +1963,8 @@ impl<'p> Machine<'p> {
     fn note_block(&mut self, p: u32) {
         if let Some(b) = l1_block(p) {
             self.data_blocks |= 1 << b;
+        } else if (VOID_CORE..VOID).contains(&p) {
+            self.data_blocks |= 1 << ((p - VOID_CORE) >> 2);
         } else if is_l2(p) {
             self.data_blocks |= DATA_IN_L2;
         }
@@ -2401,10 +2542,8 @@ impl<'p> Machine<'p> {
         self.note_block(p);
         if is_l2(p) {
             self.l2_read(p, k, false, Self::L2_READ_LATENCY);
-        } else if (VOID_LOW..VOID_LOW + 4).contains(&p) {
-            self.cycles += 1;
         } else if p >= VOID {
-            self.l2_read(p, k, false, if p >= VOID_DMC { Self::DMC_VOID_LATENCY } else { Self::VOID_LATENCY });
+            self.void_read(a, p, k);
         }
         Ok((0..k).fold(0, |v, j| v | (self.peek8(p + j) as u32) << (8 * j)))
     }
@@ -6418,14 +6557,14 @@ mod tests {
         assert_eq!(m.i[4], 0x200000A0);
     }
 
-    /// The CGU reads what the boot ROM leaves, its reset values, whose
-    /// CCLK to SCLK0 ratio is the one selsim times the system clock by; a
+    /// The CGU reads what the boot ROM leaves, its reset values but for
+    /// CGU0_STAT's PLL status, whose CCLK to SCLK0 ratio is the one selsim times the system clock by; a
     /// write that would change the clocks stops the run.
     #[test]
     fn the_cgu_reads_its_reset_clocks() {
         let m = run(&["I4 = 0x3108D000", "R0 = DM (0, I4)", "R1 = DM (3, I4)", "R2 = DM (2, I4)"]);
         let (ctl, div) = ((m.r[0] >> 8) as u32, (m.r[1] >> 8) as u32);
-        assert_eq!([ctl, div, (m.r[2] >> 8) as u32], [0x3C00, 0x0A03_4482, 0xF]);
+        assert_eq!([ctl, div, (m.r[2] >> 8) as u32], [0x3C00, 0x0A03_4482, 0x5]);
         let (csel, syssel, s0sel) = (div & 0x1F, (div >> 8) & 0x1F, (div >> 5) & 7);
         assert_eq!((ctl >> 8) & 0x3F, 60);
         assert_eq!(u64::from(syssel * s0sel / csel), CCLK_PER_SCLK0);
@@ -6845,16 +6984,69 @@ mod tests {
         assert_eq!(ld("0x120DC3D0", &["R0 = DM(I4, M5)", "R5 = DM(1, I4)"]), dmc + 16 * 2);
     }
 
-    /// A load from the window below L1 block 0, in any of its views, waits a
-    /// cycle; one from the gap between blocks 0 and 1 does not.
+    /// A load from a void of the system space costs by where it is, one
+    /// or two in a row (`VOID_TIMES`, set 402), and one from the page of
+    /// the MMR window that hangs the board stops the run.
     #[test]
-    fn a_load_below_l1_block_0_waits_a_cycle() {
-        let cyc = |a: &str| run(&["NOP", &format!("R0 = DM ({a})"), "NOP", "NOP", "NOP"]).cycles;
-        let base = cyc("0x2A0000");
-        for a in ["0x200000", "0x210000", "0x80000", "0x40000", "0x100000"] {
-            assert_eq!(cyc(a), base + 1, "{a}");
+    fn a_void_load_costs_by_its_region() {
+        let ld = |a: u32, x: &[&str]| {
+            let run = |n: u32| {
+                let lp = format!("LCNTR = {n} , DO (PC, {}) UNTIL LCE", x.len() + 4);
+                let mut v = vec![format!("I4 = 0x{a:08X}"), "NOP".into(), "NOP".into(), "NOP".into(), "NOP".into(), lp];
+                v.extend(x.iter().map(|s| s.to_string()));
+                v.extend(["NOP", "NOP", "NOP", "NOP"].map(String::from));
+                cycles(&v.iter().map(String::as_str).collect::<Vec<_>>())
+            };
+            (run(32) - run(16)) as f64 / 16.0
+        };
+        let one = |a: u32| ld(a, &["R0 = DM(I4, M5)"]) - ld(0x002C_0100, &["R0 = DM(I4, M5)"]);
+        let two = |a: u32| ld(a, &["R0 = DM(I4, M5)", "R5 = DM(4, I4)"]) - ld(0x002C_0100, &["R0 = DM(I4, M5)"]);
+        // The board's costs a pass, EMUCLK over 32 passes against 16, each
+        // loop after a load from 0x20200000 (set 402).
+        for (a, board) in [(0x2020_0000u32, 6.94), (0x2400_0000, 110.31), (0x2400_04FC, 110.31), (0x2400_0500, 42.81),
+                           (0x2400_2000, 6.94), (0x2800_0000, 26.94), (0x2840_0000, 8.94), (0x3000_0000, 815.19),
+                           (0x3005_D000, 1234.69), (0x3010_0000, 36.94), (0x3110_B004, 74.56), (0x3110_B008, 52.94),
+                           (0x3120_0000, 12.94), (0x4000_0000, 118.81), (0x5000_0000, 6.94), (0xC000_0000, 6.94),
+                           (0x0900_0000, 110.31), (0x0C00_0000, 815.19), (0x0100_0000, 118.81)] {
+            let sim = one(a);
+            assert!((sim - board).abs() <= 1.0, "0x{a:08x}: {sim} against the board's {board}");
         }
-        assert_eq!(cyc("0x180000"), base);
+        for (a, board) in [(0x2020_0000u32, 11.0), (0x2400_0000, 161.25), (0x2400_0800, 67.75), (0x2800_0000, 55.0),
+                           (0x3030_0000, 35.0), (0x3120_0000, 27.0), (0x4000_0000, 152.75)] {
+            let sim = two(a);
+            assert!((sim - board).abs() <= 1.5, "two at 0x{a:08x}: {sim} against the board's {board}");
+        }
+        for a in [0x3107_2000u32, 0x3107_2FFC] {
+            let line = format!("I4 = 0x{a:08X}");
+            let p = Box::leak(Box::new(program(&[&line, "R0 = DM(I4, M5)"])));
+            let mut m = zeroed(p);
+            assert!(matches!(m.run(100), Stop::Fault(f) if f.contains("hangs the board")), "0x{a:08x}");
+        }
+    }
+
+    /// A load from a void of the private space conflicts with a fetch from
+    /// the L1 block its address selects, as one from that block's memory
+    /// does, and costs nothing more (set 402: code in blocks 0, 1 and 3).
+    #[test]
+    fn a_void_load_of_the_private_space_takes_its_block() {
+        let cyc = |code: u32, a: &str| {
+            let src = [&format!("I4 = {a}") as &str, "NOP", "NOP", "NOP", "NOP", "LCNTR = 16 , DO (PC, 5) UNTIL LCE",
+                       "R0 = DM(I4, M5)", "NOP", "NOP", "NOP", "NOP"];
+            let p = Box::leak(Box::new(program_at(code, &src)));
+            let mut m = zeroed(p);
+            assert_eq!(m.run(10_000), Stop::Halted);
+            m.cycles
+        };
+        let blocks = [("0x00240100", 0u32), ("0x002C0100", 1), ("0x00380100", 3), ("0x00200000", 0), ("0x00080000", 0),
+                      ("0x00100000", 0), ("0x00040000", 0), ("0x00270000", 0), ("0x00280000", 1), ("0x002A0000", 1),
+                      ("0x000A0000", 1), ("0x00140000", 1), ("0x000F0000", 3), ("0x001D0000", 3), ("0x003A0000", 3),
+                      ("0x000C8000", 2), ("0x00190000", 2)];
+        for (code, cb) in [(0x12_0000u32, 0u32), (0x16_0000, 1), (0x1C_0000, 3)] {
+            let base = cyc(code, "0x002C0100") - if cb == 1 { 16 } else { 0 };
+            for &(a, b) in &blocks {
+                assert_eq!(cyc(code, a), base + if b == cb { 16 } else { 0 }, "code in block {cb}, load from {a}");
+            }
+        }
     }
 
     /// A normal-word address in the system MMR window reads and writes the
@@ -6926,12 +7118,9 @@ mod tests {
 
     /// A load through a normal-word address costs what one through its
     /// byte address does: DMC0's window from normal word 0x00400000 up
-    /// and 0x10000000 up and from byte 0x80000000 alike; in the core's
-    /// private space a load from nothing costs what one from L1 does, but a
-    /// cycle more below block 0 (set 286: normal word 0x00800000 and byte
-    /// 0x80000000 43 SCLK ticks as DMC0's normal-word window, byte
-    /// 0x002A0000 21 as a store's loop; byte 0x00200000 23, and sets 303's
-    /// normal word 0x00040000 and 0x00100000 23).
+    /// and 0x10000000 up and from byte 0x80000000 alike (set 286: normal
+    /// word 0x00800000 and byte 0x80000000 43 SCLK ticks as DMC0's
+    /// normal-word window).
     #[test]
     fn a_load_from_nothing_costs_by_its_byte_address() {
         let ld = |a: u32| {
@@ -6944,13 +7133,8 @@ mod tests {
             assert_eq!(ld(a), dmc, "0x{a:08x}");
         }
         assert_eq!(ld(0x0B000000), ld(0x2C000000));
-        let l1 = ld(0x002C0100);
-        for a in [0x002A0000u32, 0x00280000] {
-            assert_eq!(ld(a), l1, "0x{a:08x}");
-        }
-        for a in [0x00200000u32, 0x00100000, 0x00040000] {
-            assert_eq!(ld(a), l1 + 16, "0x{a:08x}");
-        }
+        assert_eq!(ld(0x01000000), ld(0x40000000));
+        assert_eq!(ld(0x0C000000), ld(0x30000000));
     }
 
     /// Taken branches lose six cycles unconditional, eleven conditional,

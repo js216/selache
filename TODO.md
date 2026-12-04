@@ -1,27 +1,4 @@
-22. [sim] Blocked: Faults, what is left after 16214a21, 016290ca, 101c2bfa, ee0bc3f1 and
-   36d26b2e (void reads 0, the hangs, the aliases, the trap line, the
-   illegal MODIFYs, W2B/B2W and the normal-word map: a normal-word access
-   costs what its byte address does, set 303).  In the reserved byte
-   ranges a load costs by place in a way no data-sheet window explains: 7
-   a pass at 0x20118000, 0x22000000, 0x26000000, 0x50000000, 0xC0000000
-   up, but 113 at 0x24000000, 27 at 0x28000000, 9 at 0x2C000000, 815 at
-   0x30000000 (MMR space, no register), 13 at 0x38000000 and 0x3C000000,
-   121 at 0x40000000; selsim charges 7 everywhere.  A normal-word access
-   to the MMR window (normal word 0x0C000000 up) reads 0 in selsim, not
-   the register.  Normal word 0x00040000 and 0x00100000 and byte
-   0x00200000 cost a cycle a pass more than byte 0x002A0000 (selsim: 0).
-   A store anywhere in DMC0's window hangs the board, through a
-   normal-word or a byte address (2026-12-03, one store a run, the next
-   boot recovering the board): byte 0x80000000 to 0xBFFFFFFF, both ends
-   probed, the earlier note that 0x80000000 does not was wrong;
-   0x7FFFFFFC and 0xC0000000 complete.  selsim stops there now, and lets
-   a store to SPI2/OSPI0's window complete, as the board does.  Two
-   byte-space loads in a row cost 7 or 9 a pass where the board takes 11.
-   Missing: what decodes the reserved byte ranges (a system-fabric target
-   map, not to be had), without which a per-range table would only fit
-   these points.  No corpus case reads there.  3 d  3 d
-
-23. [sim] Blocked: selsim running the DSP firmware as a whole.  Landed: the CGU's
+23. [sim] selsim running the DSP firmware as a whole.  Landed: the CGU's
    reset clocks (0de8e8b1), the HADC and thermal monitor (bc222637),
    UART0's DMA transmit run and receive ring (af277d96), the DAIs'
    routing registers (54394f96), the SPU (33163993), the SPORT halves
@@ -35,7 +12,7 @@
    bench of counting ADC lanes.  Left: a replay of an MPU session and the
    SPORT channels' timing (their latency, FIFO and SYNC, and DMA without
    SYNC: set 302 shows done within ~300 cycles for 8 bytes, depth not
-   established).  Missing: a recorded MPU session (the bytes with their times, and the PA8/PA9
+   established).  Still to record: an MPU session (the bytes with their times, and the PA8/PA9
    levels over time) and board timings of the SPORT channels.  10 d  10 d
 
 26. [perf] The inliner's greedy bottom-up order: a callee that measures
