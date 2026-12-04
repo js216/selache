@@ -36,6 +36,18 @@
      but before the window costs nothing (n = 16, straddle 12 parcels in:
      +0), unlike straight code's 19 (set 398), so the loop's cost is the
      prefetch running past the jump back, not the straddle itself.
+   - Set 398 settled (2026-12-03): with k the first unit (3 parcels,
+     counted from the target) that straddles a 32-parcel line, the ~19
+     falls on the stamp of unit k - 4, in all 16 runs (22 misses), i.e.
+     the fetch runs 4 units (12 parcels) ahead of the core; a straddle
+     whose line boundary is at most 14 parcels past the target costs
+     nothing (k = 1, 2 and 4 at 4, 5, 8 and 14), one at 16 or more costs
+     19.  No run there has the target itself straddling (k = 0); set
+     399's tops at 30 and 31 say that one costs 19 on every pass.
+     Reading of set 399 against this: a straddle in a loop's body costs
+     nothing after the first pass (both lines held), and the 36-42 is a
+     straddling unit the fetch reaches past the jump back (within its
+     12-parcel lead), each pass.
    Next: settle the straddle rule's reach and costs on sets 398 and 399,
    model it in selsim (units of 3 parcels from each jump target, the miss
    charged when the fetch reaches a straddling unit), check it on the
