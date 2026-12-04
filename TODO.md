@@ -1,9 +1,3 @@
-37. [correctness] Fuzz 2026-12-02 22:14 (`run.py fuzz --evb --forever`,
-   selcc 10076812): yarpgen case m=69017490 n=30879 (seed 1235004545)
-   returns 0x5633ca9e where gcc and clang give 0x2f58a786, on the board,
-   the evb and in selsim alike; still wrong on main 29b0c6c8 (`run.py
-   fuzz --sim -1 -s 69017490 -n 30879 -p yarpgen`).
-
 21. [sim] Code in L2 with the IPORT prefetch buffer on, which libsel's
    start-up now sets (SYSCTL bit 13): selsim charges it by length, jump
    and crossing (07851774e), fitted to the corpus's 229 cases that run L2

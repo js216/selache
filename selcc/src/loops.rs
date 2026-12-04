@@ -195,8 +195,9 @@ fn hoist_one_bound_region(ops: &[IrOp]) -> Option<Vec<IrOp>> {
                     }
                     // A flag reader's setter is in the region, in its block.
                     if reads_flags(&ops[i]) {
-                        let setter = (r0..i).rev().find(|&j| op_writes_flags(&ops[j]) || matches!(ops[j], IrOp::Label(_)));
-                        if setter.is_none_or(|j| matches!(ops[j], IrOp::Label(_))) {
+                        let entry = |op: &IrOp| matches!(op, IrOp::Label(_) | IrOp::HardwareLoop { .. } | IrOp::HardwareLoopReg { .. });
+                        let setter = (r0..i).rev().find(|&j| op_writes_flags(&ops[j]) || entry(&ops[j]));
+                        if setter.is_none_or(|j| entry(&ops[j])) {
                             return false;
                         }
                     }
@@ -2753,11 +2754,14 @@ pub fn flag_tests(ops: &[IrOp]) -> Vec<IrOp> {
                     ok = !live[j];
                     break;
                 }
-                other if op_writes_flags(other) => break,
+                // A DO leaves the flags alone: the body's first
+                // conditional may read them, from here and from the
+                // pass before.
                 IrOp::HardwareLoop { .. } | IrOp::HardwareLoopReg { .. } => {
-                    ok = false;
+                    ok = !live[j];
                     break;
                 }
+                other if op_writes_flags(other) => break,
                 _ => {}
             }
         }

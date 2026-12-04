@@ -2318,7 +2318,17 @@ fn flags_live_after(op: &IrOp, live: bool) -> bool {
 
 /// True for the operations that select to an ALU compute and so overwrite
 /// ASTAT.  A memory access, an immediate load or a label does not.
+///
+/// A hardware loop's `LCNTR = n, DO end UNTIL LCE` leaves them alone too:
+/// a loop the pipeliner rotated reads at its top the flags of a compare
+/// its prologue made just before the DO, and with the DO counted as a
+/// write drop_unread_compares removed that compare, and what only it read
+/// (a yarpgen case's `b *= x` on a _Bool global took the flags of the
+/// test of x).  SELCC_NO=do_flags gives the old, wrong code.
 pub(crate) fn op_writes_flags(op: &IrOp) -> bool {
+    if matches!(op, IrOp::HardwareLoop { .. } | IrOp::HardwareLoopReg { .. }) {
+        return crate::switches::off("do_flags");
+    }
     !matches!(
         op,
         IrOp::Load(_, _, _)
@@ -7261,6 +7271,28 @@ mod tests {
         let out = drop_unread_compares(&ops);
         assert!(!out.iter().any(|op| matches!(op, IrOp::Cmp(..) | IrOp::Add(..))), "{out:?}");
         assert!(out.iter().any(|op| matches!(op, IrOp::UCmp(0, 3))), "{out:?}");
+    }
+
+    #[test]
+    fn a_compare_read_past_a_hardware_loops_do_stays() {
+        // A rotated loop's first conditional copy reads the flags of the
+        // compare its prologue made before the DO.
+        let ops = vec![
+            IrOp::LoadImm(1, 0),
+            IrOp::LoadImm(2, 1),
+            IrOp::Mul(3, 0, 2),
+            IrOp::Cmp(3, 1),
+            IrOp::HardwareLoop { count: 9, end_label: 7 },
+            IrOp::CondMove(1, 2, Cond::Ne),
+            IrOp::Mul(3, 1, 2),
+            IrOp::LoadImm(1, 0),
+            IrOp::Cmp(3, 1),
+            IrOp::Label(7),
+            IrOp::CondMove(1, 2, Cond::Ne),
+            IrOp::StoreGlobal(1, "v".into()),
+            IrOp::Ret(None),
+        ];
+        assert_eq!(drop_unread_compares(&ops), ops);
     }
 
     #[test]
