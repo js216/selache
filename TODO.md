@@ -44,6 +44,29 @@
    func_14 into func_1, func_1 then not into test_main; complex_ops +7.7 %,
    csmith_8767216d +3.3 % since 6238598c1).  Weigh an inline by what it
    blocks.
+   - 2026-12-04, parked (not committed).  Tried: in the called-once
+     phase, a callee not taken into a function called once when its frame
+     would then keep that function out of its caller's cap (switch
+     inline_blocks).  41cdd297 -2.2 %, but over the corpus 399 faster,
+     315 slower, net +0.95 M cycles (csmith_0e8c88db +69 %, 7b9b7968
+     +26 %): the callee then stays a call, as the cap that kept the
+     function out keeps it out of the caller too, and in a loop that
+     costs more than the outer inline saves.  Taken only for calls
+     outside a loop, those losers are back, and so is 41cdd297's +2.2 %
+     (its func_14 call is in a loop of func_1): the order needs a measure
+     of what each inline saves, e.g. the loop depth of both call sites.
+   - complex_ops is not the inliner: since frame_objects its complex
+     locals are registers set twice, which constant_fold cannot see
+     through, so t /= b keeps two __fdiv calls.  Float arithmetic folded
+     in ccp (a switch ccp_floats, through fold_float_binary): complex_ops
+     -8.9 %, libsel_math_sqrtf -78 %, fmodf -60 %, no answer changed, but
+     perf_power_x +1.0 % (6560 cycles, net +5 k over the corpus): its two
+     unswitched loop copies each load the folded 0.875 and 0.03125, two
+     registers more and spills, where the computed values were one pair.
+     A constant-load CSE after unswitching made it 8 % slower; sink_inits
+     and remat are not it.
+   - csmith_8767216d is not a frame-cap block: since 6238598c1 func_11 is
+     inlined into func_1 (called once, phase 2), and that is the +3.3 %.
 
 27. [perf] A parameter's slot read through two names, the forwarded copy in
    its first block and promote_frame_slots' home (both live across blocks,
