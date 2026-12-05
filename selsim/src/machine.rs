@@ -110,6 +110,14 @@ const TMU0_GAIN: u32 = 0x3101_6824;
 const TMU0_OFFSET: u32 = 0x3101_682C;
 const TMU_CTL_TMPU: u32 = 1 << 0;
 const TMU_DIE_TEMP: u32 = 25 << 7;
+/// Core cycles from the HADC's reset and power-down let go to its ready
+/// flag (board, 2026-12-04, at CCLK 30 x CLKIN: 98479 with a tight poll).
+const HADC_READY: u64 = 98_400;
+/// Core cycles from the thermal monitor's power-up to its first
+/// conversion; TMU0_TEMP reads 0 before one, and keeps its last reading
+/// while the monitor is off (board, 2026-12-04: the first value 100975
+/// cycles after TMPU, then one each 84048, averaged or not).
+const TMU_FIRST: u64 = 100_900;
 /// The DAIs' signal routing unit, pin buffer enables and SPORT group
 /// enable, and the DAI pads' input enables: configuration registers that
 /// read back their writes, from their reset values (HRM register list).
@@ -738,6 +746,12 @@ pub struct Machine<'p> {
     pending: Option<(u32, u8)>,
     pages: HashMap<u32, Box<[u8; 4096]>>,
     mmr: HashMap<u32, u32>,
+    /// When the HADC came out of reset and power-down, if it has.
+    hadc_up: Option<u64>,
+    /// When the thermal monitor was powered up, if it is on.
+    tmu_up: Option<u64>,
+    /// What TMU0_TEMP reads before the monitor's next conversion.
+    tmu_held: u32,
     pub uart: Vec<u8>,
     /// The cycle each byte of `uart` starts on the line.
     pub uart_at: Vec<u64>,
@@ -1283,6 +1297,9 @@ impl<'p> Machine<'p> {
             pending: None,
             pages: HashMap::new(),
             mmr: HashMap::new(),
+            hadc_up: None,
+            tmu_up: None,
+            tmu_held: 0,
             uart: Vec::new(),
             uart_at: Vec::new(),
             uart_tx: Vec::new(),
@@ -1617,14 +1634,9 @@ impl<'p> Machine<'p> {
                     SEC0_FSTAT => 0,
                     CGU0_CTL | CGU0_STAT | CGU0_DIV | CGU0_DIVEX => CGU0_RESET.iter().find(|r| r.0 == a).map_or(0, |r| r.1),
                     HADC0_CTL => self.mmr.get(&a).copied().unwrap_or(HADC0_CTL_RESET),
-                    HADC0_STAT => {
-                        let ctl = self.mmr.get(&HADC0_CTL).copied().unwrap_or(HADC0_CTL_RESET);
-                        u32::from(ctl & (HADC_CTL_NRST | HADC_CTL_PD) == HADC_CTL_NRST)
-                    }
+                    HADC0_STAT => u32::from(self.hadc_up.is_some_and(|t| self.cycles >= t + HADC_READY)),
                     TMU0_CTL | TMU0_AVG | TMU0_GAIN | TMU0_OFFSET => self.mmr.get(&a).copied().unwrap_or(0),
-                    TMU0_TEMP => {
-                        if self.mmr.get(&TMU0_CTL).copied().unwrap_or(0) & TMU_CTL_TMPU != 0 { self.sports.bench.tmu.unwrap_or(TMU_DIE_TEMP) } else { 0 }
-                    }
+                    TMU0_TEMP => self.tmu_temp(),
                     _ => return Err(format!("read of unmodelled MMR 0x{a:08x}")),
                 };
                 if (0x3000_0000..0x4000_0000).contains(&a) {
@@ -2085,6 +2097,19 @@ impl<'p> Machine<'p> {
                     self.sports = sp;
                     r?;
                 }
+                if a == HADC0_CTL {
+                    let on = v & (HADC_CTL_NRST | HADC_CTL_PD) == HADC_CTL_NRST;
+                    self.hadc_up = if on { self.hadc_up.or(Some(self.cycles)) } else { None };
+                }
+                if a == TMU0_CTL {
+                    let on = v & TMU_CTL_TMPU != 0;
+                    if on && self.tmu_up.is_none() {
+                        self.tmu_up = Some(self.cycles);
+                    } else if !on && self.tmu_up.is_some() {
+                        self.tmu_held = self.tmu_temp();
+                        self.tmu_up = None;
+                    }
+                }
                 if a == UART0_IMSK_SET {
                     let mut d = std::mem::take(&mut self.uart_dma);
                     let r = d.kick(self.cycles, self);
@@ -2095,6 +2120,15 @@ impl<'p> Machine<'p> {
             }
         }
         Ok(())
+    }
+
+    /// What TMU0_TEMP reads now: the bench's temperature once the monitor
+    /// has made a conversion since its power-up, else what it last held.
+    fn tmu_temp(&self) -> u32 {
+        match self.tmu_up {
+            Some(t) if self.cycles >= t + TMU_FIRST => self.sports.bench.tmu.unwrap_or(TMU_DIE_TEMP),
+            _ => self.tmu_held,
+        }
     }
 
     /// A character into UART0's holding register at `at`: from idle it
@@ -6536,10 +6570,14 @@ mod tests {
     }
 
     fn run(lines: &[&str]) -> Machine<'static> {
+        run_for(lines, 10_000)
+    }
+
+    fn run_for(lines: &[&str], budget: u64) -> Machine<'static> {
         let p = Box::leak(Box::new(program(lines)));
         let mut m = zeroed(p);
         m.mode1 = MODE1_CBUFEN | MODE1_RND32;
-        assert_eq!(m.run(10_000), Stop::Halted);
+        assert_eq!(m.run(budget), Stop::Halted);
         m
     }
 
@@ -6585,11 +6623,14 @@ mod tests {
     }
 
     /// The housekeeping ADC is ready once powered up and out of reset, and
-    /// the thermal monitor reads 25 degrees C once powered up.
+    /// the thermal monitor reads 25 degrees C once powered up and through
+    /// its first conversion.
     #[test]
     fn the_thermal_monitor_reads_a_fixed_die() {
-        let m = run(&["I4 = 0x31016000", "R0 = DM (3, I4)", "R4 = DM (0, I4)", "R1 = 0x2001", "DM (0, I4) = R1",
-                      "R1 = DM (3, I4)", "I5 = 0x31016800", "R2 = DM (1, I5)", "R3 = 1", "DM (0, I5) = R3", "R3 = DM (1, I5)"]);
+        let wait = "LCNTR = 60000 , DO (PC, 1) UNTIL LCE";
+        let m = run_for(&["I4 = 0x31016000", "R0 = DM (3, I4)", "R4 = DM (0, I4)", "R1 = 0x2001", "DM (0, I4) = R1", wait, "NOP",
+                      wait, "NOP", "R1 = DM (3, I4)", "I5 = 0x31016800", "R2 = DM (1, I5)", "R3 = 1", "DM (0, I5) = R3", wait,
+                      "NOP", wait, "NOP", "R3 = DM (1, I5)"], 1_000_000);
         assert_eq!([0, 4, 1, 2, 3].map(|k| (m.r[k] >> 8) as u32), [0, 0x1AA, 1, 0, 25 * 128]);
     }
 
@@ -6658,27 +6699,50 @@ mod tests {
         assert_eq!(m.i[4], 0x24000C);
     }
 
-    /// SPORT4A, clocked inside, takes a word a frame from its channel:
-    /// (FSDIV + 1) (CLKDIV + 1) SCLK0 cycles a frame, the first FSDIV + 3
-    /// clocks after the enable, so a stopping run of three words is done
-    /// two frames after the first; an autobuffer channel's address goes
-    /// round its ring.  An externally clocked receiver gets nothing.
+    /// SPORT4A, clocked inside, sends from its channel: the DMA reads
+    /// ahead, so a stopping run of three words without SYNC is done with
+    /// its last read, 340 + 18 j cycles from the start; with SYNC, a run of
+    /// four once its last word has gone on to the SPORT, as the first word
+    /// has gone out (its frame 340 cycles and FSDIV + 5 clocks from the
+    /// start; board: 16 and 4 words at CLKDIV 7, FSDIV 44, done 40276 and
+    /// 5883 cycles from the start).  An
+    /// externally clocked receiver gets nothing.
     #[test]
     fn a_sport_transmits_from_its_channel_frame_by_frame() {
-        let send = |flow: &str| {
-            run(&["I4 = 0x31023000", "R0 = 0x20000000", "DM (1, I4) = R0", "R0 = 3", "DM (3, I4) = R0", "R0 = 4",
+        let send = |n: &str, flow: &str| {
+            run_for(&["I4 = 0x31023000", "R0 = 0x20000000", "DM (1, I4) = R0", n, "DM (3, I4) = R0", "R0 = 4",
                   "DM (4, I4) = R0", flow, "DM (2, I4) = R0", "I5 = 0x31002400", "R0 = 0x40007", "DM (1, I5) = R0",
                   "I6 = 0x31022000", "R5 = 0x20000100", "DM (1, I6) = R5", "R5 = 2", "DM (3, I6) = R5", "R5 = 4",
                   "DM (4, I6) = R5", "R5 = 0x1223", "DM (2, I6) = R5", "I7 = 0x31002000", "R5 = 0x010821F1",
                   "DM (0, I7) = R5", "R0 = 0x020075F1", "R1 = EMUCLK", "DM (0, I5) = R0", "R2 = 1",
                   "R3 = DM (12, I4)", "R3 = R3 AND R2", "IF EQ JUMP (PC, -2)", "R4 = EMUCLK", "R6 = DM (11, I6)",
-                  "R7 = DM (11, I4)"])
+                  "R7 = DM (11, I4)"], 100_000)
         };
-        let m = send("R0 = 0x100221");
+        let m = send("R0 = 3", "R0 = 0x100221");
+        let took = ((m.r[4] - m.r[1]) >> 8) as u64;
+        assert!((340 + 36..340 + 36 + 120).contains(&took), "{took}");
+        assert_eq!([(m.r[6] >> 8) as u32, (m.r[7] >> 8) as u32], [0x20000100, 0x2000000C]);
+        let m = send("R0 = 4", "R0 = 0x100225");
         let clock = 8 * CCLK_PER_SCLK0;
         let took = ((m.r[4] - m.r[1]) >> 8) as u64;
-        assert!((7 * clock + 2 * 5 * clock..7 * clock + 2 * 5 * clock + 2 * clock).contains(&took), "{took}");
-        assert_eq!([(m.r[6] >> 8) as u32, (m.r[7] >> 8) as u32], [0x20000100, 0x2000000C]);
+        let due = 340 + (4 + 5) * clock + 32 * clock;
+        assert!((due..due + 200).contains(&took), "{took}");
+    }
+
+    /// Without SYNC the DMA reads up to nineteen words ahead of the SPORT
+    /// and keeps that lead, one more each frame (board: 64 words at
+    /// CLKDIV 1, FSDIV 31, ADDR_CUR at 19 words by 690 cycles, the 20th
+    /// read as the fourth word goes on to the SPORT, once the first is out).
+    #[test]
+    fn a_transmit_dma_reads_ahead_of_the_sport() {
+        let at = |wait: &str| {
+            run_for(&["I4 = 0x31023000", "R0 = 0x20000000", "DM (1, I4) = R0", "R0 = 64", "DM (3, I4) = R0", "R0 = 4",
+                  "DM (4, I4) = R0", "R0 = 0x100221", "DM (2, I4) = R0", "I5 = 0x31002400", "R0 = 0x1F0001", "DM (1, I5) = R0",
+                  "R0 = 0x020075F1", "DM (0, I5) = R0", wait, "NOP", "R7 = DM (11, I4)"], 100_000).r[7] >> 8
+        };
+        let words = |a: u64| (a - 0x2000_0000) / 4;
+        assert_eq!(words(at("LCNTR = 800 , DO (PC, 1) UNTIL LCE")), 19);
+        assert_eq!(words(at("LCNTR = 1600 , DO (PC, 1) UNTIL LCE")), 20);
     }
 
     /// SPORT0A, clocked from outside through the routing's reset values
@@ -6768,17 +6832,33 @@ mod tests {
     /// a `tmu` line, and nothing until it is powered up.
     #[test]
     fn the_thermal_monitor_reads_the_bench_temperature() {
-        let src = ["R0 = DM (0x31016804)", "R1 = 1", "DM (0x31016800) = R1", "R2 = DM (0x31016804)"];
+        let wait = "LCNTR = 60000 , DO (PC, 1) UNTIL LCE";
+        let src = [
+            "R0 = DM (0x31016804)", "R1 = 1", "DM (0x31016800) = R1", "R2 = DM (0x31016804)", wait, "NOP", wait, "NOP",
+            "R3 = DM (0x31016804)", "R1 = 0", "DM (0x31016800) = R1", "R4 = DM (0x31016804)", "R1 = 1",
+            "DM (0x31016800) = R1", "R5 = DM (0x31016804)",
+        ];
         let p = Box::leak(Box::new(program(&src)));
         let mut m = zeroed(p);
         m.set_bench(sport::Bench::parse("tmu 5500\n").unwrap());
-        assert!(matches!(m.run(1000), Stop::Halted));
-        assert_eq!([(m.r[0] >> 8) as u32, (m.r[2] >> 8) as u32], [0, 5500]);
+        assert!(matches!(m.run(1_000_000), Stop::Halted));
+        // Nothing until the first conversion; off and on again, the last
+        // reading until the next.
+        assert_eq!([0, 2, 3, 4, 5].map(|i| (m.r[i] >> 8) as u32), [0, 0, 5500, 5500, 5500]);
         let mut plain = zeroed(p);
-        assert!(matches!(plain.run(1000), Stop::Halted));
-        assert_eq!((plain.r[2] >> 8) as u32, 25 << 7);
+        assert!(matches!(plain.run(1_000_000), Stop::Halted));
+        assert_eq!((plain.r[3] >> 8) as u32, 25 << 7);
         assert!(sport::Bench::parse("tmu 40000\n").is_err() && sport::Bench::parse("tmu\n").is_err());
         assert_eq!(sport::Bench::parse("tmu -640\n").unwrap().tmu, Some(0xFD80));
+    }
+
+    /// The HADC is ready 98400 cycles after its reset and power-down let go
+    /// (board, 2026-12-04: 98479 cycles with a tight poll).
+    #[test]
+    fn the_hadc_comes_ready_after_its_power_up() {
+        let wait = "LCNTR = 50000 , DO (PC, 1) UNTIL LCE";
+        let m = run_for(&["R0 = DM (0x3101600C)", "R1 = 0x2001", "DM (0x31016000) = R1", "R2 = DM (0x3101600C)", wait, "NOP", wait, "NOP", "R3 = DM (0x3101600C)"], 1_000_000);
+        assert_eq!([0, 2, 3].map(|i| m.r[i] >> 8), [0, 0, 1]);
     }
 
     /// A read of a register selsim does not model faults with its

@@ -193,10 +193,49 @@ struct Channel {
     xmod: u32,
     ycnt: u32,
     ymod: u32,
-    /// Words moved since the enable.
+    /// Words moved since the enable: for a transmitting half, read from
+    /// memory into the DMA's FIFO.
     moved: u64,
     irqdone: bool,
+    /// A transmitting half's run, from when both it and its DMA are on.
+    tx: Option<Tx>,
+    /// When a receiving half's last frame came in.
+    rx_at: u64,
 }
+
+/// Receiving on both lanes, the DMA writes the second lane's word this
+/// many core cycles after the first's (board, 2026-12-04: SPORT0A from the
+/// ADC lanes, ADDR_CUR polled: one word then the other 160 cycles on).
+const RX_SECOND_LANE: u64 = 160;
+
+/// A transmitting channel's words on their way out (board, 2026-12-04,
+/// SPORT4A by DMA10 from L2, 1 to 64 words, CLKDIV 1 and 7, FSDIV 31 to
+/// 44, ADDR_CUR, DMA_STAT and the SPORT's buffer status polled): the DMA
+/// reads ahead into a FIFO of 16 words, the first nineteen 340 + 18 j
+/// cycles from the start; the SPORT takes the first three words at once,
+/// then word j of a lane once word j - 3 has gone out.  Word j goes out in
+/// the frame 340 cycles and FSDIV + 5 clocks from the start, and j frames
+/// on (SPORT4B taking 4A's clock, frame sync and data through the SRU).
+/// Without SYNC the done comes with the last read, with SYNC once the last
+/// word has left the FIFO: 16 words at CLKDIV 7, FSDIV 44, 40276 cycles
+/// from the start (selsim 40304), at CLKDIV 7, FSDIV 31, 29359 to 29475
+/// (29488), at CLKDIV 1, FSDIV 31, 7855 to 7995 (7808).
+#[derive(Debug, Default, Clone)]
+struct Tx {
+    start: u64,
+    /// Core cycles from the start to the end of the first word sent.
+    first: u64,
+    frame: u64,
+    lanes: u64,
+    /// When each word in the FIFO came in from memory.
+    fifo: std::collections::VecDeque<u64>,
+    /// When each of the last FIFO_WORDS words left the FIFO.
+    gone: std::collections::VecDeque<u64>,
+    /// Words passed on to the SPORT.
+    left: u64,
+}
+
+const FIFO_WORDS: usize = 16;
 
 impl Channel {
     fn on(&self) -> bool {
@@ -214,6 +253,64 @@ impl Channel {
     /// Whether it has words left to move.
     fn running(&self) -> bool {
         self.on() && (self.autobuffer() || self.moved < self.per_buffer())
+    }
+
+    /// A transmitting run's fetches and hand-overs due by `now`; the done
+    /// flag at the last fetch, or with SYNC once the last word has gone on
+    /// to the SPORT.
+    fn tx_advance(&mut self, now: u64, bus: &mut dyn Bus) -> Result<(), String> {
+        let Some(mut tx) = self.tx.take() else {
+            return Ok(());
+        };
+        let total = if self.autobuffer() { u64::MAX } else { self.per_buffer() };
+        let int = (self.cfg >> CFG_INT_POS) & 3 != 0;
+        let sync = self.cfg & (1 << 2) != 0;
+        loop {
+            let fetch = (self.moved < total && tx.fifo.len() < FIFO_WORDS).then(|| {
+                let early = tx.start + 340 + 18 * self.moved.min(64);
+                let room = if tx.gone.len() == FIFO_WORDS { tx.gone[0] } else { 0 };
+                early.max(room)
+            });
+            let hand = tx.fifo.front().map(|&f| {
+                let k = tx.left / tx.lanes;
+                if tx.left > 2 * tx.lanes { f.max(tx.start + tx.first + (k - 3) * tx.frame) } else { f }
+            });
+            match (fetch, hand) {
+                (Some(f), h) if f <= now && h.is_none_or(|h| f <= h) => {
+                    bus.dma_read(self.cur())?;
+                    self.moved += 1;
+                    tx.fifo.push_back(f);
+                    if int && (self.moved == total && !sync || total == u64::MAX && self.moved.is_multiple_of(self.per_buffer().max(1))) {
+                        self.irqdone = true;
+                    }
+                }
+                (_, Some(h)) if h <= now => {
+                    tx.fifo.pop_front();
+                    if tx.gone.len() == FIFO_WORDS {
+                        tx.gone.pop_front();
+                    }
+                    tx.gone.push_back(h);
+                    tx.left += 1;
+                    if tx.left == total && int && sync {
+                        self.irqdone = true;
+                    }
+                }
+                _ => break,
+            }
+        }
+        self.tx = Some(tx);
+        Ok(())
+    }
+
+    /// DMA_STAT's RUN field: 2 while it reads, 4 while its FIFO drains, 0
+    /// once empty and done.
+    fn run_state(&self) -> u32 {
+        match &self.tx {
+            Some(_) if self.autobuffer() || self.moved < self.per_buffer() => 2,
+            Some(tx) if tx.left < self.per_buffer() => 4,
+            Some(_) => 0,
+            None => u32::from(self.running()),
+        }
     }
 
     /// The address of word k of the buffer.
@@ -338,7 +435,7 @@ impl Sports {
     /// Whether half i moves words through its channel frame by frame.
     fn active(&self, i: usize) -> bool {
         let h = &self.halves[i];
-        let moving = if h.ctl & CTL_SPTRAN != 0 { h.internal() } else { h.rx.is_some() && !h.held };
+        let moving = h.ctl & CTL_SPTRAN == 0 && h.rx.is_some() && !h.held;
         h.lanes() > 0 && moving && self.channels[i].running()
     }
 
@@ -434,6 +531,7 @@ impl Sports {
                         c.irqdone = (c.cfg >> CFG_INT_POS) & 3 != 0;
                     }
                 }
+                self.channels[i].rx_at = t;
                 let h = &mut self.halves[i];
                 match h.rx.as_mut() {
                     Some(r) => {
@@ -454,6 +552,7 @@ impl Sports {
         let Some((dma, i, off)) = locate(a) else {
             return Err(format!("read of SPORT register 0x{a:08x} is not modelled"));
         };
+        self.channels[i].tx_advance(now, bus)?;
         if !dma {
             let h = &self.halves[i];
             return Ok(match off {
@@ -471,10 +570,19 @@ impl Sports {
             XMOD => c.xmod,
             YCNT => c.ycnt,
             YMOD => c.ymod,
-            ADDR_CUR => c.cur(),
+            ADDR_CUR => {
+                let h = &self.halves[i];
+                if h.rx.is_some() && h.lanes() == 2 && c.moved > 0 && now < c.rx_at + RX_SECOND_LANE {
+                    let n = c.per_buffer().max(1);
+                    let k = c.moved - 1;
+                    c.addr(if c.autobuffer() { k % n } else { k.min(n) })
+                } else {
+                    c.cur()
+                }
+            }
             XCNT_CUR => c.xcnt - (c.moved % u64::from(c.xcnt.max(1))) as u32,
             YCNT_CUR => c.ycnt - ((c.moved / u64::from(c.xcnt.max(1))) % u64::from(c.ycnt.max(1))) as u32,
-            STAT => STAT_RESET | u32::from(c.irqdone) * STAT_IRQDONE | u32::from(c.running()) << STAT_RUN_POS,
+            STAT => STAT_RESET | (u32::from(c.irqdone) * STAT_IRQDONE) | (c.run_state() << STAT_RUN_POS),
             _ => return Err(format!("read of SPORT DMA register 0x{a:08x} is not modelled")),
         })
     }
@@ -484,6 +592,7 @@ impl Sports {
         let Some((dma, i, off)) = locate(a) else {
             return Err(format!("write of SPORT register 0x{a:08x} is not modelled"));
         };
+        self.channels[i].tx_advance(now, bus)?;
         if !dma {
             let h = &mut self.halves[i];
             match off {
@@ -493,6 +602,9 @@ impl Sports {
                     }
                     let was = h.lanes() > 0;
                     h.ctl = v;
+                    if h.lanes() == 0 || v & CTL_SPTRAN == 0 {
+                        self.channels[i].tx = None;
+                    }
                     if h.lanes() == 0 {
                         h.rx = None;
                         h.held = false;
@@ -528,6 +640,7 @@ impl Sports {
                     }
                     c.cfg = v;
                     c.moved = 0;
+                    c.tx = None;
                 }
                 STAT => {
                     if v & STAT_IRQDONE != 0 {
@@ -537,11 +650,14 @@ impl Sports {
                 _ => return Err(format!("write of SPORT DMA register 0x{a:08x} is not modelled")),
             }
         }
-        let (h, c) = (&self.halves[i], &self.channels[i]);
+        let (h, c) = (&self.halves[i], &mut self.channels[i]);
         if h.lanes() > 0 && c.on() {
             let tx = h.ctl & CTL_SPTRAN != 0;
             if tx == (c.cfg & CFG_WNR != 0) || tx != h.internal() {
                 return Err(format!("SPORT half {i} with configuration 0x{:08x} and DMA 0x{:08x} is not modelled", h.ctl, c.cfg));
+            }
+            if tx && c.tx.is_none() {
+                c.tx = Some(Tx { start: now, first: 340 + (u64::from(h.div >> 16) + 5) * h.clock() + h.word_bits() as u64 * h.clock(), frame: h.frame(), lanes: h.lanes(), ..Tx::default() });
             }
         }
         self.reschedule();

@@ -285,15 +285,22 @@ fn load(n: usize, region: Region, data: bool) -> u64 {
 fn preload(p: &Pass, n: usize, region: Region) -> u64 {
     let before = ((p.in_base + 4 * p.in_count).saturating_sub(p.in_index) / 4) as usize;
     let wrapped = if before < n { (n.div_ceil(4) - before.div_ceil(4)) as u64 } else { 0 };
-    let (group, most, skew) = match region {
-        Region::L2 => (104, 820, 5),
-        Region::L1 => (36, 300, 3),
+    let (group, most, page) = match region {
+        Region::L2 => (104, 820, 205),
+        Region::L1 => (36, 300, 82),
     };
-    // A burst of eight costs `skew` more where the index is not on 32
-    // bytes (board, 2026-12-04: 128 to 667 taps from 0x20001000 and
-    // 0x300550 on, the index swept over nine words).
-    let bursts = if n == 0 { 0 } else { ((n - ((n - 1) % 4 + 1)) / 8) as u64 };
-    let skewed = if p.in_index.is_multiple_of(32) { 0 } else { skew * bursts };
+    // From an index off 32 bytes, each 1 KB boundary the words cross
+    // costs `page` (board, 2026-12-04: 172 to 192 taps from 0x20001190,
+    // 205 more than from 0x20001180, 667 taps 410; 128 and 129 taps, not
+    // reaching 0x20001400, nothing; from 0x300550 on, 82 a boundary).
+    let skewed = if p.in_index.is_multiple_of(32) || n == 0 {
+        0
+    } else {
+        // The words before the ring's end, then those from its start.
+        let crossed = |from: u64, words: u64| if words == 0 { 0 } else { (from + 4 * words - 1) / 1024 - from / 1024 };
+        let first = (n as u64).min(before as u64);
+        page * (crossed(u64::from(p.in_index), first) + crossed(u64::from(p.in_base), n as u64 - first))
+    };
     load(n, region, true) + skewed + (group * wrapped).min(most)
 }
 
@@ -878,8 +885,7 @@ mod tests {
 
     /// A preload that wraps its ring moves the rest singly (board: 23 taps,
     /// a ring of 80, 220 cycles from index 0 to 57, 532 from 70, 740 from
-    /// 76, in the model's terms 236, 548 and 756; an index off 32 bytes
-    /// costs its two bursts 5 more each).
+    /// 76, in the model's terms 236, 548 and 756).
     #[test]
     fn a_preload_past_the_rings_end_goes_singly() {
         let at = |k: u32| {
@@ -889,7 +895,7 @@ mod tests {
             let ph = phases(&p).unwrap();
             ph.ppgs - ph.dld
         };
-        assert_eq!((at(0), at(57), at(60), at(64), at(70), at(72), at(76), at(79)), (236, 246, 350, 444, 558, 652, 766, 766));
+        assert_eq!((at(0), at(57), at(60), at(64), at(70), at(72), at(76), at(79)), (236, 236, 340, 444, 548, 652, 756, 756));
     }
 
     /// The coefficient phase against the board's, 1 to 1024 taps: up to
