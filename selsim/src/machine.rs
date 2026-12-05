@@ -5455,13 +5455,25 @@ impl<'p> Machine<'p> {
                     self.mode1_waited = self.instret;
                 }
                 let u = 0x70 | sreg as u32;
-                let cur = self.ureg(u)?;
-                match op {
-                    0 => self.set_ureg(u, cur | data)?,
-                    1 => self.set_ureg(u, cur & !data)?,
-                    2 => self.astat.btf = cur & data == data,
-                    3 => self.set_ureg(u, cur ^ data)?,
-                    _ => return Err(format!("BIT op {op}")),
+                // In SIMD the ASTAT and STKY pairs have a complementary
+                // operand. Read both before changing either lane's BTF.
+                let x = (u, self.ureg(u)?);
+                let y = if self.simd && matches!(sreg, 6..=9) {
+                    Some((u ^ 1, self.ureg(u ^ 1)?))
+                } else {
+                    None
+                };
+                for (lane, (reg, cur)) in std::iter::once(x).chain(y).enumerate() {
+                    match op {
+                        0 => self.set_ureg(reg, cur | data)?,
+                        1 => self.set_ureg(reg, cur & !data)?,
+                        2 | 3 => {
+                            let flags = if lane == 0 { &mut self.astat } else { &mut self.astat_y };
+                            flags.btf = if op == 2 { cur & data == data } else { cur == data };
+                        }
+                        4 => self.set_ureg(reg, cur ^ data)?,
+                        _ => return Err(format!("BIT op {op}")),
+                    }
                 }
             }
             // Bits as selinstr's StackOp: 0x20 POP LOOP, 0x10 PUSH STS,
@@ -6149,6 +6161,38 @@ fn round_to_float_bits(m: f64) -> f64 {
 mod tests {
     use super::*;
     use crate::load::Decoded;
+
+    #[test]
+    fn bit_tgl_writes_the_register_and_bit_xor_compares_it() {
+        let p = program(&["BIT TGL MODE1 3", "BIT XOR MODE1 3"]);
+        let mut m = zeroed(&p);
+        m.mode1 = 0;
+        assert!(matches!(m.run(1000), Stop::Halted));
+        assert_eq!(m.mode1, 3);
+        assert!(m.astat.btf);
+
+        let p = program(&["BIT XOR MODE1 1"]);
+        let mut m = zeroed(&p);
+        m.mode1 = 3;
+        m.astat.btf = true;
+        assert!(matches!(m.run(1000), Stop::Halted));
+        assert_eq!(m.mode1, 3);
+        assert!(!m.astat.btf);
+    }
+
+    #[test]
+    fn simd_bit_operations_use_complementary_status_registers() {
+        let p = program(&["BIT TGL STKYX 1", "BIT XOR STKYX 3"]);
+        let mut m = zeroed(&p);
+        m.mode1 |= MODE1_PEYEN;
+        m.peyen_lag = true;
+        m.stky = 2;
+        m.stky_y = 4;
+        assert!(matches!(m.run(1000), Stop::Halted));
+        assert_eq!((m.stky, m.stky_y), (3, 5));
+        assert!(m.astat.btf);
+        assert!(!m.astat_y.btf);
+    }
 
     /// A write of a B register loads its I register too, as on the board;
     /// an L register write leaves it.

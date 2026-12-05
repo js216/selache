@@ -1003,9 +1003,9 @@ pub enum Instruction {
     EmuIdle,
     /// SYNC instruction.
     Sync,
-    /// Type 18: BIT SET|CLR|TGL|TST sreg data32.
+    /// Type 18: BIT SET|CLR|TGL|TST|XOR sreg data32.
     BitOp {
-        /// 0=SET, 1=CLR, 2=TST, 3=XOR
+        /// 0=SET, 1=CLR, 2=TST, 3=XOR, 4=TGL
         op: u8,
         /// System register 5-bit code
         sreg: u8,
@@ -1308,11 +1308,17 @@ pub fn encode_word(instr: &Instruction) -> Result<u64, EncodeError> {
         Instruction::EmuIdle => Ok((1u64 << 39) | (1u64 << 38)),
         Instruction::Sync => Ok(1u64 << 38),
         Instruction::BitOp { op, sreg, data } => {
-            let op_hi = ((op >> 1) & 1) as u64;
-            let op_lo = (op & 1) as u64;
+            // Programming Reference, BOP (Type 18a), bits 39:37.
+            let bop = match op {
+                0 => 0, // SET
+                1 => 1, // CLR
+                2 => 4, // TST
+                3 => 5, // XOR
+                4 => 2, // TGL
+                _ => return Err(EncodeError { msg: format!("invalid BIT operation {op}") }),
+            };
             let word = (0x14u64 << 40)
-                | (op_hi << 39)
-                | (op_lo << 37)
+                | (bop << 37)
                 | ((sreg as u64 & 0x1F) << 32)
                 | (data as u64);
             Ok(word)
