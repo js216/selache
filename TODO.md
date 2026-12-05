@@ -15,6 +15,20 @@
    established).  Still to record: an MPU session (the bytes with their times, and the PA8/PA9
    levels over time) and board timings of the SPORT channels.  10 d  10 d
 
+37. [sim] A store through normal-word address 0x00596600 (DMC0's window
+   once translated, byte 0x81659800) hangs the board, but selsim completes
+   it.  phys_store checks for DMC0 only on the raw normal-word range
+   0x10000000-0x17FFFFFF and the byte range 0x80000000-0xBFFFFFFF, so a
+   normal-word address in 0x00400000-0x00FFFFFF passes as a void store.
+   The check belongs on the byte address after word_to_byte.  Found by
+   fuzzing (a yarpgen case reduced to a hang).  Probe, built for the evb:
+   `volatile int i; for (i = 0; i < 200000; i++) ; *(volatile unsigned
+   *)0x00596600u = 0u; return 1;` gives got 1 in selsim and times out on
+   the board; the same store to 0x200f0000 passes on both, and the store
+   to byte 0x81659800 hangs on both.  Also check the other word spaces
+   (short word, long word) that translate into DMC0's window, for loads
+   as well as stores.  1 d
+
 26. [perf] The inliner's greedy bottom-up order: a callee that measures
    smaller is inlined into its parent first, the parent's frame then past
    test_main's frame cap for the inline that paid (cctest_csmith_41cdd297's
