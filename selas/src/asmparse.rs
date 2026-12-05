@@ -1911,7 +1911,8 @@ fn parse_bit_op(text: &str, line: u32) -> Result<Instruction> {
         "SET" => 0,
         "CLR" => 1,
         "TST" => 2,
-        "XOR" | "TGL" => 3,
+        "XOR" => 3,
+        "TGL" => 4,
         _ => {
             return Err(Error::Parse {
                 line,
@@ -6662,6 +6663,15 @@ mod tests {
             sreg: 0x05,
             data: 0x0F0F,
         });
+    }
+
+    #[test]
+    fn bit_tgl_and_xor_have_distinct_reference_words() {
+        for (name, word) in [("TGL", 0x1442_0000_0000), ("XOR", 0x14a2_0000_0000)] {
+            let text = format!("BIT {name} MODE1 0x0");
+            assert_eq!(encode::encode_word(&parse_instruction(&text).unwrap()).unwrap(), word);
+            assert_eq!(disasm::decode_instruction(word), text);
+        }
     }
 
     #[test]

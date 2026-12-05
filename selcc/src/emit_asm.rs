@@ -11309,11 +11309,7 @@ fn simd_mode(instrs: &[MachInstr]) -> Vec<bool> {
     let mut out = Vec::with_capacity(instrs.len() + 1);
     for mi in instrs {
         out.push(on);
-        if let Instruction::BitOp { op, sreg: 0x02, data } = mi.instr {
-            if data & target::MODE1_PEYEN != 0 {
-                on = op == 0;
-            }
-        }
+        on = crate::simd::peyen_write(&mi.instr, on).unwrap_or(on);
     }
     out.push(on);
     out
@@ -11324,16 +11320,12 @@ fn simd_mode(instrs: &[MachInstr]) -> Vec<bool> {
 /// register: a spill store there would overwrite the next slot, and a
 /// call would run its callee in SIMD mode.
 fn simd_regions_clean(instrs: &[MachInstr]) -> bool {
-    let mode = |mi: &MachInstr| match mi.instr {
-        Instruction::BitOp { op, sreg: 0x02, data } if data & target::MODE1_PEYEN != 0 => Some(op == 0),
-        _ => None,
-    };
     // A region an `asm` statement opens is its author's: its own
     // instructions are not checked, compiled code after it is.
     let mut inside = false;
     let mut by_asm = false;
     for mi in instrs {
-        if let Some(on) = mode(mi) {
+        if let Some(on) = crate::simd::peyen_write(&mi.instr, inside) {
             inside = on;
             by_asm = on && mi.is_asm();
             continue;
@@ -12281,6 +12273,20 @@ mod tests {
         }));
         let mut labels = HashMap::from([(end, 7), (skip, 4)]);
         assert_eq!(pad_loop_tops(&entered, &mut labels, &[]).len(), 10);
+    }
+
+    #[test]
+    fn tracking_peyen_distinguishes_toggle_and_compare() {
+        let asm = |text| plain_mi(selas::asmparse::parse_standalone(text).unwrap());
+        let code = vec![
+            asm("BIT TGL MODE1 0x200000"),
+            asm("BIT TST MODE1 0x200000"),
+            asm("BIT XOR MODE1 0x200000"),
+            plain_mi(Instruction::Rframe),
+            asm("BIT TGL MODE1 0x200000"),
+        ];
+        assert_eq!(simd_mode(&code), [false, true, true, true, true, false]);
+        assert!(!simd_regions_clean(&code), "RFRAME executes inside the SIMD region");
     }
 
     /// In SIMD mode the computed register's S register is half of a pair:

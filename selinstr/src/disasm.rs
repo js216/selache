@@ -1566,15 +1566,15 @@ fn decode_type17(word: u64) -> String {
 // ---------------------------------------------------------------------------
 
 fn decode_type18(word: u64) -> String {
-    // op = (bit39 << 1) | bit37, sreg from remaining bits
-    let op = ((bits(word, 39, 39) << 1) | bits(word, 37, 37)) as u8;
+    let op = bits(word, 39, 37);
     let sr5 = bits(word, 36, 32) as u8;
 
     let opname = match op {
         0 => "BIT SET",
         1 => "BIT CLR",
-        2 => "BIT TST",
-        3 => "BIT XOR",
+        2 => "BIT TGL",
+        4 => "BIT TST",
+        5 => "BIT XOR",
         _ => "BIT ???",
     };
 

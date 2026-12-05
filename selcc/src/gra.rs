@@ -1252,11 +1252,7 @@ fn colour(
         instrs
             .iter()
             .map(|mi| {
-                if let Instruction::BitOp { op, sreg: 0x02, data } = mi.instr {
-                    if data & target::MODE1_PEYEN != 0 {
-                        on = op == 0;
-                    }
-                }
+                on = crate::simd::peyen_write(&mi.instr, on).unwrap_or(on);
                 on
             })
             .collect()
