@@ -21,8 +21,9 @@ Runs the program, writing the bytes it sends UART0 on stdout as they are.
   -dai BENCH
            drive the DAI pins as the file BENCH says: per line `clock DAI
            PB PERIOD` (core cycles), `frame DAI PB CLOCK EVERY` (clocks),
-           `words DAI PB HEX...`, `count DAI PB START STEP` or
-           `pin A N LEVEL` (PORTA pin N held at 0 or 1)
+           `words DAI PB HEX...`, `count DAI PB START STEP`,
+           `pin A N LEVEL` (PORTA pin N held at 0 or 1) or `tmu TEMP`
+           (what TMU0_TEMP reads, degrees Celsius times 128)
   -uart-in FILE
            send UART0 the bytes of FILE, back to back from the enable of
            its receive DMA channel

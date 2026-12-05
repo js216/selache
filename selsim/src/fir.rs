@@ -276,10 +276,25 @@ fn load(n: usize, region: Region, data: bool) -> u64 {
 /// 79 in, single rate and decimating by 5: 220 cycles while the 23 fit
 /// before the end, then 324, 428, 532, 636 and 740 with 20, 14 to 16, 10,
 /// 8 and 1 to 4 words before it; cctest_fir0_chain's first channel).
+///
+/// The wrap costs no more than 820 from L2, and from L1 36 a group up to
+/// 300 (board, 2026-12-04: 23 to 239 taps from rings of 2048 words, the
+/// index 1 to 238 words before the end: from L2 the cost levels off near
+/// 780 to 860 once some 40 words follow the wrap, from L1 near 250 to
+/// 370; to within the 41 cycles of the probe's DMASTAT poll).
 fn preload(p: &Pass, n: usize, region: Region) -> u64 {
     let before = ((p.in_base + 4 * p.in_count).saturating_sub(p.in_index) / 4) as usize;
     let wrapped = if before < n { (n.div_ceil(4) - before.div_ceil(4)) as u64 } else { 0 };
-    load(n, region, true) + 104 * wrapped
+    let (group, most, skew) = match region {
+        Region::L2 => (104, 820, 5),
+        Region::L1 => (36, 300, 3),
+    };
+    // A burst of eight costs `skew` more where the index is not on 32
+    // bytes (board, 2026-12-04: 128 to 667 taps from 0x20001000 and
+    // 0x300550 on, the index swept over nine words).
+    let bursts = if n == 0 { 0 } else { ((n - ((n - 1) % 4 + 1)) / 8) as u64 };
+    let skewed = if p.in_index.is_multiple_of(32) { 0 } else { skew * bursts };
+    load(n, region, true) + skewed + (group * wrapped).min(most)
 }
 
 /// Preloading an interpolating pass goes a sample at a time: 32 cycles
@@ -314,15 +329,18 @@ fn process(p: &Pass, taps: usize, in_region: Region, out_region: Region) -> u64 
     let comp = taps.div_ceil(4) as u64 + 2;
     let mut dma_total = 0u64;
     let mut total = 0u64;
+    // Decimating by R, only the last of an output's R samples comes in
+    // while its sums are made; the R - 1 before wait for each other.
+    let serial = if p.up { 0 } else { fetch * (p.ratio as u64 - 1) };
     for j in 1..p.outputs() {
         let take = if p.fetches(j) { fetch * if p.up { 1 } else { p.ratio as u64 } } else { 0 };
         let dma = write.max(take);
         dma_total += dma;
-        total += dma.max(comp);
+        total += if serial > 0 { write.max(serial + fetch.max(comp)) } else { dma.max(comp) };
     }
     let w = p.window as u64;
     let fill = if p.up || p.ratio > 1 { 64 } else { 96 };
-    let dma_bound = if w == 0 { write >= comp } else { dma_total >= comp * w };
+    let dma_bound = serial > 0 || if w == 0 { write >= comp } else { dma_total >= comp * w };
     if dma_bound {
         total + (48 + 28 * w).min(fill)
     } else {
@@ -810,9 +828,58 @@ mod tests {
         }
     }
 
+    /// Decimating, an output's samples but the last come in one after
+    /// another before its sums (board, 2026-12-04, the processing phase
+    /// of a window of 30, from L1 to L1 and L2 to L2: 4599 cycles at 400
+    /// taps by 4 and 10749 by 8, 1935 and 8699 at 48 and 128 taps, where
+    /// the samples alone set the pace; the firmware's 113 taps by 5 over a
+    /// window of 188 in L1, 17924).
+    #[test]
+    fn decimating_samples_wait_for_each_other() {
+        let at = |taps: usize, window: usize, ratio: usize, l1: bool| {
+            let mut p = pass(taps, window, ratio, false);
+            if l1 {
+                (p.in_base, p.in_index, p.out_base, p.out_index) = (0x2830_0000, 0x2830_0000, 0x2831_0000, 0x2831_0000);
+            }
+            let ph = phases(&p).unwrap();
+            (ph.wrbk - ph.ppgs) as i64
+        };
+        for (got, board) in [
+            (at(400, 30, 4, true), 4599),
+            (at(400, 30, 8, false), 10749),
+            (at(48, 30, 4, true), 1935),
+            (at(128, 30, 8, false), 8699),
+            (at(113, 188, 5, true), 17924),
+        ] {
+            assert!((got - board).abs() <= 90, "{got} against {board}");
+        }
+    }
+
+    /// A preload wrapping a long ring costs at most 820 more from L2 and
+    /// 300 from L1 (board, 2026-12-04: 181 taps from a ring of 2048, the
+    /// index 1 to 100 words before its end, 1934 and 788 to 871 cycles
+    /// against 1073 and 503 unwrapped).
+    #[test]
+    fn a_long_rings_wrap_costs_a_bounded_amount() {
+        let at = |back: u32, l1: bool| {
+            let mut p = pass(181, 8, 1, false);
+            if l1 {
+                (p.in_base, p.out_base, p.out_index) = (0x2830_0000, 0x2831_0000, 0x2831_0000);
+            }
+            p.in_count = 2048;
+            p.in_index = p.in_base + 4 * (2048 - back);
+            let ph = phases(&p).unwrap();
+            (ph.ppgs - ph.dld) as i64
+        };
+        for (got, board) in [(at(1, false), 1934), (at(100, false), 1934), (at(1, true), 871), (at(100, true), 788)] {
+            assert!((got - board).abs() <= 130, "{got} against {board}");
+        }
+    }
+
     /// A preload that wraps its ring moves the rest singly (board: 23 taps,
     /// a ring of 80, 220 cycles from index 0 to 57, 532 from 70, 740 from
-    /// 76, in the model's terms 236, 548 and 756).
+    /// 76, in the model's terms 236, 548 and 756; an index off 32 bytes
+    /// costs its two bursts 5 more each).
     #[test]
     fn a_preload_past_the_rings_end_goes_singly() {
         let at = |k: u32| {
@@ -822,7 +889,7 @@ mod tests {
             let ph = phases(&p).unwrap();
             ph.ppgs - ph.dld
         };
-        assert_eq!((at(0), at(57), at(60), at(64), at(70), at(72), at(76), at(79)), (236, 236, 340, 444, 548, 652, 756, 756));
+        assert_eq!((at(0), at(57), at(60), at(64), at(70), at(72), at(76), at(79)), (236, 246, 350, 444, 558, 652, 766, 766));
     }
 
     /// The coefficient phase against the board's, 1 to 1024 taps: up to

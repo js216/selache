@@ -1623,7 +1623,7 @@ impl<'p> Machine<'p> {
                     }
                     TMU0_CTL | TMU0_AVG | TMU0_GAIN | TMU0_OFFSET => self.mmr.get(&a).copied().unwrap_or(0),
                     TMU0_TEMP => {
-                        if self.mmr.get(&TMU0_CTL).copied().unwrap_or(0) & TMU_CTL_TMPU != 0 { TMU_DIE_TEMP } else { 0 }
+                        if self.mmr.get(&TMU0_CTL).copied().unwrap_or(0) & TMU_CTL_TMPU != 0 { self.sports.bench.tmu.unwrap_or(TMU_DIE_TEMP) } else { 0 }
                     }
                     _ => return Err(format!("read of unmodelled MMR 0x{a:08x}")),
                 };
@@ -6762,6 +6762,23 @@ mod tests {
         assert_eq!([(m.r[1] >> 8) as u32, (m.r[2] >> 8) as u32], [0x200, 0x1100]);
         let mut undriven = zeroed(p);
         assert!(matches!(undriven.run(1000), Stop::Fault(f) if f.contains("pin 8")));
+    }
+
+    /// The thermal monitor reads what the bench says, 25 degrees without
+    /// a `tmu` line, and nothing until it is powered up.
+    #[test]
+    fn the_thermal_monitor_reads_the_bench_temperature() {
+        let src = ["R0 = DM (0x31016804)", "R1 = 1", "DM (0x31016800) = R1", "R2 = DM (0x31016804)"];
+        let p = Box::leak(Box::new(program(&src)));
+        let mut m = zeroed(p);
+        m.set_bench(sport::Bench::parse("tmu 5500\n").unwrap());
+        assert!(matches!(m.run(1000), Stop::Halted));
+        assert_eq!([(m.r[0] >> 8) as u32, (m.r[2] >> 8) as u32], [0, 5500]);
+        let mut plain = zeroed(p);
+        assert!(matches!(plain.run(1000), Stop::Halted));
+        assert_eq!((plain.r[2] >> 8) as u32, 25 << 7);
+        assert!(sport::Bench::parse("tmu 40000\n").is_err() && sport::Bench::parse("tmu\n").is_err());
+        assert_eq!(sport::Bench::parse("tmu -640\n").unwrap().tmu, Some(0xFD80));
     }
 
     /// A read of a register selsim does not model faults with its

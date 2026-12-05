@@ -111,11 +111,13 @@ pub enum Drive {
 /// levels on port pins.  Each line of its text drives one pin: `clock DAI
 /// PB PERIOD`, `frame DAI PB CLOCK EVERY`, `words DAI PB WORD...`
 /// (hexadecimal), `count DAI PB START STEP` or `pin PORT N LEVEL` (port
-/// A, pin N, 0 or 1); `#` starts a comment.
+/// A, pin N, 0 or 1); `tmu TEMP` has the thermal monitor read TEMP, as
+/// TMU0_TEMP gives it (degrees Celsius times 128); `#` starts a comment.
 #[derive(Debug, Default, Clone)]
 pub struct Bench {
     pins: Vec<((u8, u8), Drive)>,
     levels: Vec<(u8, u8, bool)>,
+    pub tmu: Option<u32>,
 }
 
 impl Bench {
@@ -128,6 +130,14 @@ impl Bench {
             }
             let bad = || format!("bench line {}: `{line}`", n + 1);
             let num = |i: usize| f.get(i).and_then(|v| v.parse::<u32>().ok()).ok_or_else(bad);
+            if f[0] == "tmu" {
+                let t = f.get(1).and_then(|v| v.parse::<i32>().ok()).filter(|t| (-32768..32768).contains(t)).ok_or_else(bad)?;
+                if f.len() != 2 {
+                    return Err(bad());
+                }
+                b.tmu = Some(t as u16 as u32);
+                continue;
+            }
             if f[0] == "pin" {
                 let level = num(3)?;
                 if f.get(1) != Some(&"A") || num(2)? > 15 || level > 1 {
