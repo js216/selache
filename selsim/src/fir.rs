@@ -285,23 +285,41 @@ fn load(n: usize, region: Region, data: bool) -> u64 {
 fn preload(p: &Pass, n: usize, region: Region) -> u64 {
     let before = ((p.in_base + 4 * p.in_count).saturating_sub(p.in_index) / 4) as usize;
     let wrapped = if before < n { (n.div_ceil(4) - before.div_ceil(4)) as u64 } else { 0 };
-    let (group, most, page) = match region {
-        Region::L2 => (104, 820, 205),
-        Region::L1 => (36, 300, 82),
+    let (group, most) = match region {
+        Region::L2 => (104, 820),
+        Region::L1 => (36, 300),
     };
-    // From an index off 32 bytes, each 1 KB boundary the words cross
-    // costs `page` (board, 2026-12-04: 172 to 192 taps from 0x20001190,
-    // 205 more than from 0x20001180, 667 taps 410; 128 and 129 taps, not
-    // reaching 0x20001400, nothing; from 0x300550 on, 82 a boundary).
-    let skewed = if p.in_index.is_multiple_of(32) || n == 0 {
+    let skewed = if p.in_index.is_multiple_of(32) {
         0
     } else {
         // The words before the ring's end, then those from its start.
-        let crossed = |from: u64, words: u64| if words == 0 { 0 } else { (from + 4 * words - 1) / 1024 - from / 1024 };
         let first = (n as u64).min(before as u64);
-        page * (crossed(u64::from(p.in_index), first) + crossed(u64::from(p.in_base), n as u64 - first))
+        pages(p.in_index, first, region) + pages(p.in_base, n as u64 - first, region)
     };
     load(n, region, true) + skewed + (group * wrapped).min(most)
+}
+
+/// Words read from `from` on, off 32 bytes, pay for each 1 KB boundary
+/// they cross with eight words or more past it: 205 cycles in L2, 82 in L1
+/// (board, 2026-12-04: preloads of 172 to 192 taps from 0x20001190, 205
+/// more than from 0x20001180, 667 taps 410; 128 and 129 taps, not
+/// reaching 0x20001400, nothing; from 0x300550 on, 82 a boundary.
+/// Coefficients likewise: 255 from 0x20000024, 205; from 0x2000000C,
+/// two words past 0x20000400, nothing; from 0x2000001C, six, 82).
+fn pages(from: u32, words: u64, region: Region) -> u64 {
+    if from.is_multiple_of(32) || words == 0 {
+        return 0;
+    }
+    let page = match region {
+        Region::L2 => 205,
+        Region::L1 => 82,
+    };
+    let (start, end) = (u64::from(from), u64::from(from) + 4 * words);
+    let mut crossed = (end - 1) / 1024 - start / 1024;
+    if crossed > 0 && (end - (end - 1) / 1024 * 1024) < 32 {
+        crossed -= 1;
+    }
+    page * crossed
 }
 
 /// Preloading an interpolating pass goes a sample at a time: 32 cycles
@@ -380,7 +398,7 @@ pub fn phases(p: &Pass) -> Result<Phases, String> {
     let out_region = region(p.out_base)?;
     let first = p.taps.min(HARD_TAPS);
     let cld = TCB_LOAD;
-    let dld = cld + load(first, coef_region, false);
+    let dld = cld + load(first, coef_region, false) + pages(p.coef, first as u64, coef_region);
     let preload = if p.up {
         up_preload((first - 1).div_ceil(p.ratio), in_region)
     } else {

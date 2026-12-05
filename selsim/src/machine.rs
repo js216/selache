@@ -1223,7 +1223,16 @@ const L2B_REFILL: u64 = 6;
 const L2B_REFILL_FAR: u64 = 20;
 const L2B_FAR: u64 = 1024;
 const L2B_COLD: u64 = 46;
-const L2B_LINES: usize = 4;
+/// Five lines, not four (2026-12-05): a small L2 function called from L1
+/// pays no cold refill on the board when up to 40 NOPs of other L2 code
+/// ran since its last call, one of its two at 48 and both from 56 on
+/// (from 32 NOPs, two and three lines, in another layout); four lines
+/// charged both behind 32, as the DSP firmware's aux_poll paid every pass
+/// in one layout (its segment of the main loop +50 %).  Six fit those
+/// probes as well but took libctest_printf_1e9_oob from -1.6 % to -2.2 %
+/// of the board; five leaves the corpus's L2 cases as they were, within
+/// 0.2 %.
+const L2B_LINES: usize = 5;
 
 /// The L1 block a normal-word address of the private space selects, as
 /// the bank decode reads it whether or not memory is there: long word
@@ -1640,8 +1649,10 @@ impl<'p> Machine<'p> {
                     _ => return Err(format!("read of unmodelled MMR 0x{a:08x}")),
                 };
                 if (0x3000_0000..0x4000_0000).contains(&a) {
-                    let stall = if a == UART0_STAT { Self::UART_READ_STALL } else { Self::SMMR_READ_STALL };
-                    let held = (self.cycles + stall).div_ceil(MMR_GRID) * MMR_GRID - self.cycles;
+                    let held = match Self::smmr_read_stall(a) {
+                        (stall, true) => (self.cycles + stall).div_ceil(MMR_GRID) * MMR_GRID - self.cycles,
+                        (stall, false) => stall,
+                    };
                     self.cycles += held;
                     // The flags set before it are as far from a branch
                     // after it as without the wait: `R2 = R2 - 1; R0 =
@@ -1674,6 +1685,23 @@ impl<'p> Machine<'p> {
     /// reading TIMER0, two reads back to back 128 cycles where TIMER0's
     /// take 144 (xtest/simcal_mb.py set 93).
     const UART_READ_STALL: u64 = 51;
+
+    /// What a read of the system MMR at `a` waits, and whether it ends on
+    /// the system clock's grid.  On the board (2026-12-05, 1000 reads
+    /// back to back of each register a DSP firmware polls) UART0's,
+    /// PORTA's and the DMA channels' registers take 56 cycles a read, as
+    /// UART0_STAT does; SPORT's, TMU0's, HADC0's, TIMER0's and DAI0's 64;
+    /// CGU0's 26 and SPU0's 28, off the grid (10 cycles of other work
+    /// between reads make each pass 10 longer, where the others' passes
+    /// take the next grid step).
+    fn smmr_read_stall(a: u32) -> (u64, bool) {
+        match a {
+            0x3100_3000..=0x3100_30FF | 0x3100_4000..=0x3100_40FF | 0x3102_0000..=0x3102_7FFF => (Self::UART_READ_STALL, true),
+            0x3108_D000..=0x3108_DFFF => (24, false),
+            0x3108_B000..=0x3108_BFFF => (26, false),
+            _ => (Self::SMMR_READ_STALL, true),
+        }
+    }
 
     /// A system MMR read waits for the system MMR writes before it to
     /// land: on the board a TIMER0 read right after a write to TIMER0 or
@@ -8048,6 +8076,21 @@ mod tests {
         };
         assert_eq!(after(4), after(0));
         assert_eq!(after(5), after(0) + 8);
+    }
+
+    /// A system MMR read costs by its peripheral: a DMA channel's register
+    /// a grid step less than TIMER0's, CGU0's a fixed 24 cycles, off the
+    /// grid (board, 2026-12-05: 56, 64 and 26 cycles a pass of 1000
+    /// reads back to back).
+    #[test]
+    fn a_system_mmr_read_costs_by_peripheral() {
+        let read = |a: &'static str| {
+            let i0 = Box::leak(format!("I0 = {a}").into_boxed_str());
+            cycles(&[i0, "R0 = DM(I0, M5)", "R1 = DM(I0, M5)"]) - cycles(&[i0, "R0 = DM(I0, M5)"])
+        };
+        assert_eq!(read("0x31018064"), 64);
+        assert_eq!(read("0x3102202C"), 56);
+        assert_eq!(read("0x3108D000"), 25);
     }
 
     /// Code in L1 block 0 (short-word 0x120000) pays a cycle for data in

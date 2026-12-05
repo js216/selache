@@ -1,20 +1,3 @@
-23. [sim] selsim running the DSP firmware as a whole.  Landed: the CGU's
-   reset clocks (0de8e8b1), the HADC and thermal monitor (bc222637),
-   UART0's DMA transmit run and receive ring (af277d96), the DAIs'
-   routing registers (54394f96), the SPU (33163993), the SPORT halves
-   and their channels transmitting (be53a685), SPORT receive clocked from
-   outside through the SRU from a bench driving the DAI pins (selsim
-   -dai, 3cb37bd0), UART0 receiving host bytes (-uart-in, 37ef6f3f),
-   PORTA's pins held by the bench (1c524a2e), raw UART output (6f54d10e).
-   UART0's transmit DMA done timed against the board, set 302
-   (867df0fc).  Built with selache the firmware passes its self-tests,
-   aligns its ADC halves, answers UART bytes and runs its main loop on a
-   bench of counting ADC lanes.  Left: a replay of an MPU session and the
-   SPORT channels' timing (their latency, FIFO and SYNC, and DMA without
-   SYNC: set 302 shows done within ~300 cycles for 8 bytes, depth not
-   established).  Still to record: an MPU session (the bytes with their times, and the PA8/PA9
-   levels over time) and board timings of the SPORT channels.  10 d  10 d
-
 37. [sim] A store through normal-word address 0x00596600 (DMC0's window
    once translated, byte 0x81659800) hangs the board, but selsim completes
    it.  phys_store checks for DMC0 only on the raw normal-word range
