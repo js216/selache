@@ -577,15 +577,7 @@ fn pair_loop(ops: &[IrOp], facts: &LoopFacts, h: usize, e: usize, end: Label, in
     if jumped_to {
         // A jump past a loop that may run no times lands after the
         // region's exit, not in it: the second halves keep their values.
-        let past = ops
-            .iter()
-            .filter_map(|op| match op {
-                IrOp::Label(l) | IrOp::Branch(l) | IrOp::BranchCond(_, l) => Some(*l),
-                IrOp::HardwareLoop { end_label, .. } | IrOp::HardwareLoopReg { end_label, .. } => Some(*end_label),
-                _ => None,
-            })
-            .max()
-            .map_or(0, |l| l + 1);
+        let past = crate::ir::label_past(ops);
         let exit = out.iter().rposition(|op| *op == IrOp::Simd(false)).expect("the region's exit");
         let resume = exit + 1 + out[exit + 1..].iter().take_while(|op| matches!(op, IrOp::GetTwin(..))).count();
         for (k, op) in out.iter_mut().enumerate() {
@@ -949,16 +941,7 @@ fn jam_of(ops: &[IrOp], facts: &LoopFacts, h: usize, e: usize) -> Option<(Vec<Ir
         fresh += 1;
         fresh - 1
     };
-    let label = ops
-        .iter()
-        .filter_map(|op| match op {
-            IrOp::Label(l) | IrOp::Branch(l) | IrOp::BranchCond(_, l) => Some(*l),
-            IrOp::HardwareLoop { end_label, .. } | IrOp::HardwareLoopReg { end_label, .. } => Some(*end_label),
-            IrOp::JumpTable(_, t) => t.iter().max().copied(),
-            _ => None,
-        })
-        .max()
-        .map_or(0, |l| l + 1);
+    let label = crate::ir::label_past(ops);
     let mut lab = label;
     let mut new_label = || {
         lab += 1;
@@ -1789,16 +1772,7 @@ fn pair_passes_of(ops: &[IrOp], facts: &LoopFacts, h: usize, e: usize) -> Option
         fresh += 1;
         fresh - 1
     };
-    let label = ops
-        .iter()
-        .filter_map(|op| match op {
-            IrOp::Label(l) | IrOp::Branch(l) | IrOp::BranchCond(_, l) => Some(*l),
-            IrOp::HardwareLoop { end_label, .. } | IrOp::HardwareLoopReg { end_label, .. } => Some(*end_label),
-            IrOp::JumpTable(_, t) => t.iter().max().copied(),
-            _ => None,
-        })
-        .max()
-        .map_or(0, |l| l + 1);
+    let label = crate::ir::label_past(ops);
     let (slow, join, end2, pairs_from) = (label, label + 1, label + 2, label + 3);
     let mut out = ops[..h].to_vec();
     let zero = next();

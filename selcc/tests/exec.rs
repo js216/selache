@@ -125,6 +125,30 @@ fn pressure_across_a_loop() {
     assert_eq!(exec(src), 3 * sum + 3);
 }
 
+/// A walk by a step known only at run time, read at a loop's top, splits
+/// the loop on its count, the one-pass copy behind the code under labels
+/// the split makes.  In a function with an `asm` statement those were
+/// numbered past the `asm` statement's own labels, near `Label::MAX`, and
+/// wrapped to label 0: the function's first label moved to the copy.
+#[test]
+fn a_split_loop_beside_an_asm_statement() {
+    let src = "int a[40];
+               static __attribute__((noinline)) int stride(const int *p, int step, int n, int c)
+               { int t = 0; if (c) t = 3; asm(\"NOP;\"); for (int k = 0; k < n; k++) { t = t * 7 + *p; p += step; }
+                 if (c > 1) t += 11; return t; }
+               static int want(int step, int n, int c)
+               { int t = c ? 3 : 0; for (volatile int k = 0; k < n; k++) t = t * 7 + a[step * k]; return t + (c > 1 ? 11 : 0); }
+               int main(void) {
+                 for (int k = 0; k < 40; k++) a[k] = k * k - 5;
+                 int r = 0;
+                 for (int c = 0; c < 3; c++)
+                   for (int n = 0; n < 4; n++)
+                     r = r * 2 + (stride(a, c + 2, n, c) == want(c + 2, n, c));
+                 return r; }";
+    let run = run(src);
+    assert_eq!(run.r0, 0xFFF, "{}", run.asm);
+}
+
 /// Values live across calls, in and out of loops.
 #[test]
 fn values_survive_calls() {

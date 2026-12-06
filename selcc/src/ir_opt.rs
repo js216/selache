@@ -7213,7 +7213,7 @@ mod tests {
                 let out = both(&ops);
                 assert!(!out.iter().any(|op| matches!(op, IrOp::UDiv64(..) | IrOp::UMod64(..))), "c={c:#x}: {out:?}");
                 let mut x: u64 = 0x9e37_79b9_7f4a_7c15;
-                let edges = [0, 1, c as u64 - 1, c as u64, c as u64 + 1, (c as u64).wrapping_mul(2), u64::MAX, u64::MAX - 1];
+                let edges = [0, 1, c as u64 - 1, c as u64, (c as u64).wrapping_add(1), (c as u64).wrapping_mul(2), u64::MAX, u64::MAX - 1];
                 for k in 0..200 {
                     x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
                     let v = if k < edges.len() { edges[k] } else { x };

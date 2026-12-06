@@ -170,15 +170,6 @@ fn max_vreg(ops: &[IrOp]) -> VReg {
     m
 }
 
-fn max_label(ops: &[IrOp]) -> Option<Label> {
-    ops.iter()
-        .filter_map(|op| match op {
-            IrOp::Label(l) | IrOp::Branch(l) | IrOp::BranchCond(_, l) => Some(*l),
-            _ => None,
-        })
-        .max()
-}
-
 /// Where each operation sits in a loop: a backward branch makes every
 /// operation from its target to it part of one.
 fn in_loop(ops: &[IrOp]) -> Vec<bool> {
@@ -228,7 +219,7 @@ fn expand(callee: &LowerResult, s: &Site, out: &mut Vec<IrOp>) {
         IrOp::CallStruct { args, dst_addr, .. } => (None, args, Some(*dst_addr)),
         _ => unreachable!(),
     };
-    let end = s.lbase + max_label(&callee.ops).map_or(0, |l| l + 1);
+    let end = s.lbase + crate::ir::label_past(&callee.ops);
     let nreg = crate::target::ARG_REGS.len();
     let bind = |d: VReg, a: VReg| {
         if s.restricted && callee.restrict.contains(&d) {
@@ -525,7 +516,7 @@ pub fn inline_calls(fns: &mut [Fn], address_taken: &HashSet<String>) {
             }
             let mut out = Vec::with_capacity(ops.len());
             let mut vbase = max_vreg(&ops) + 2;
-            let mut lbase = max_label(&ops).map_or(0, |l| l + 1);
+            let mut lbase = crate::ir::label_past(&ops);
             for (i, op) in ops.iter().enumerate() {
                 let Some(t) = take[i] else {
                     out.push(op.clone());
@@ -574,7 +565,7 @@ pub fn inline_calls(fns: &mut [Fn], address_taken: &HashSet<String>) {
                 caller.saw_volatile |= callee.saw_volatile;
                 caller.volatile_loads.extend(callee.volatile_loads.iter().map(|v| v + site.vbase));
                 vbase += max_vreg(&callee.ops) + 2 + callee_words(callee) + 2;
-                lbase += max_label(&callee.ops).map_or(0, |l| l + 1) + 1;
+                lbase += crate::ir::label_past(&callee.ops) + 1;
             }
             fns[c].ir.ops = tidy(out, &fns[c].ir.frame_objects);
             size[c] = cost(&fns[c].ir.ops);

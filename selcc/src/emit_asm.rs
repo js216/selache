@@ -8297,6 +8297,14 @@ fn pass_floor(instrs: &[MachInstr], label_map: &HashMap<Label, usize>, consts: &
 /// copy costs the whole body again in code.
 const SPLIT_BODY_LIMIT: usize = 64;
 
+/// The highest label of the function's own numbering, past which a pass
+/// may number labels it makes: the labels the `asm` statements' places
+/// get count down from `Label::MAX` and are left out, or the next one
+/// would wrap to label 0 and land on the function's first.
+fn top_label(labels: impl IntoIterator<Item = Label>) -> Label {
+    labels.into_iter().filter(|&l| l < Label::MAX / 2).max().unwrap_or(0)
+}
+
 /// Splits a loop whose top loads only a walk by a step known at run time
 /// on its count: one pass runs as a straight copy of the body, out of
 /// line, so no pass is run again past its end, and two or more take the
@@ -8324,7 +8332,7 @@ fn version_loop_counts(instrs: Vec<MachInstr>, label_map: &mut HashMap<Label, us
     if reads_lcntr {
         return (out, split);
     }
-    let mut fresh = label_map.keys().copied().max().unwrap_or(0).max(piece_bounds().map_or(0, |b| b.label_floor)).max(0x4000_0000) + 1;
+    let mut fresh = top_label(label_map.keys().copied()).max(piece_bounds().map_or(0, |b| b.label_floor)).max(0x4000_0000) + 1;
     let mut tail: Vec<MachInstr> = Vec::new();
     let mut tail_labels: Vec<(Label, usize)> = Vec::new();
     let mut loops = hardware_loops(&out, label_map);
@@ -8817,7 +8825,7 @@ fn pad_loop_tops_in_pieces(instrs: &[MachInstr], label_map: &mut HashMap<Label, 
         return pad_loop_tops(instrs, label_map, saved);
     }
     let live = data_regs_live_in(instrs, &succ, label_map);
-    let mut floor = label_map.keys().copied().max().unwrap_or(0);
+    let mut floor = top_label(label_map.keys().copied());
     let mut out: Vec<MachInstr> = Vec::with_capacity(n + n / 8);
     let mut labels: HashMap<Label, usize> = HashMap::new();
     let mut fixed: [Option<i64>; 32] = [None; 32];
@@ -8859,7 +8867,7 @@ fn pad_loop_tops_in_pieces(instrs: &[MachInstr], label_map: &mut HashMap<Label, 
             if i < done.len() || !label_map.contains_key(&l) {
                 labels.insert(l, out.len() + i);
             }
-            floor = floor.max(l);
+            floor = floor.max(top_label([l]));
         }
         out.extend(done);
     }
@@ -12750,6 +12758,30 @@ mod tests {
         assert_eq!(out[7].instr, inc);
         assert_eq!(out[8].instr, code[1].instr);
         assert_eq!(out.len(), 11);
+    }
+
+    /// The labels an `asm` statement's places get count down from
+    /// `Label::MAX`; the labels a split makes are numbered past the
+    /// function's own, not past those, where they wrapped to label 0 and
+    /// took the place of the function's label 0.
+    #[test]
+    fn a_split_in_a_function_with_asm_makes_labels_of_its_own() {
+        let end = 7;
+        let code = vec![
+            plain_mi(Instruction::DoLoop { counter: encode::LoopCounter::Ureg(4), end_pc: end }),
+            walk_load(1),
+            add_regs(2, 2, 1),
+        ];
+        let mut labels = HashMap::from([(end, 3), (0, 0), (Label::MAX, 3), (Label::MAX - 1, 3)]);
+        let (out, split) = version_loop_counts(code.clone(), &mut labels, &[4]);
+        assert_eq!(split, HashSet::from([3]));
+        assert_eq!(labels[&0], 0);
+        assert_eq!(labels.len(), 4 + 3, "{labels:?}");
+        for mi in &out {
+            if let Instruction::Branch { target: BranchTarget::PcRelative(l), .. } = mi.instr {
+                assert!(l as Label > end && (l as Label) < Label::MAX / 2, "{l:#x}");
+            }
+        }
     }
 
     /// A pipelined loop's guard, `COMPU (R8, R1)` with R1 = 4 and `IF LT

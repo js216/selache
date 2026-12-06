@@ -1894,15 +1894,7 @@ fn pipeline_loop(ops: &[IrOp], facts: &dyn Facts, h: usize, e: usize, end: Label
         }
         out
     };
-    let mut next_label = ops
-        .iter()
-        .filter_map(|op| match op {
-            IrOp::Label(l) | IrOp::Branch(l) | IrOp::BranchCond(_, l) => Some(*l),
-            IrOp::HardwareLoop { end_label, .. } | IrOp::HardwareLoopReg { end_label, .. } => Some(*end_label),
-            _ => None,
-        })
-        .max()
-        .map_or(0, |l| l + 1);
+    let mut next_label = crate::ir::label_past(ops);
     let mut label = || {
         next_label += 1;
         next_label - 1

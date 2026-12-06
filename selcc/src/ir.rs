@@ -553,6 +553,15 @@ impl IrOp {
         }
     }
 
+    /// Every label `self` names: the one it marks, the ones it may jump
+    /// to and a hardware loop's end.
+    pub fn labels(&self) -> Vec<Label> {
+        match self {
+            IrOp::Label(l) | IrOp::HardwareLoop { end_label: l, .. } | IrOp::HardwareLoopReg { end_label: l, .. } => vec![*l],
+            _ => self.targets(),
+        }
+    }
+
     /// The labels `self` may jump to, to retarget.
     pub fn targets_mut(&mut self) -> Vec<&mut Label> {
         match self {
@@ -561,6 +570,14 @@ impl IrOp {
             _ => Vec::new(),
         }
     }
+}
+
+/// One past the largest label `ops` name, from which a pass numbers the
+/// labels it makes, so that none of them is one the code has.  Every pass
+/// over the IR takes its fresh labels from here.  (The machine code's
+/// `asm` labels, counted down from `Label::MAX`, are never in the IR.)
+pub fn label_past(ops: &[IrOp]) -> Label {
+    ops.iter().flat_map(IrOp::labels).max().map_or(0, |l| l + 1)
 }
 
 pub fn check_frame_base(ir: &[IrOp], at: &str) -> crate::error::Result<()> {

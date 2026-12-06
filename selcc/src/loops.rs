@@ -983,15 +983,7 @@ impl Defs {
 /// vreg, it cost a pass over every operation per conversion:
 /// cctest_csmith_b6e579b1's 178,000 operations and 7,000 loops.
 pub fn counted_loops(ops: &[IrOp]) -> Vec<IrOp> {
-    let mut next_label: Label = ops
-        .iter()
-        .filter_map(|op| match op {
-            IrOp::Label(l) | IrOp::Branch(l) | IrOp::BranchCond(_, l) => Some(*l),
-            IrOp::HardwareLoop { end_label, .. } | IrOp::HardwareLoopReg { end_label, .. } => Some(*end_label),
-            _ => None,
-        })
-        .max()
-        .map_or(0, |l| l + 1);
+    let mut next_label: Label = crate::ir::label_past(ops);
     let mut defs = def_counts(ops);
     let mut next_vreg = fresh_vreg(ops);
     let mut out: Vec<IrOp> = Vec::with_capacity(ops.len());
@@ -2298,18 +2290,7 @@ fn thread_tests_once(ops: &[IrOp]) -> Option<Vec<IrOp>> {
     let labels = label_positions(ops);
     let defs = def_counts(ops);
     let flags = flags_live_out(ops);
-    let mut next_label: Label = ops
-        .iter()
-        .flat_map(|op| {
-            let mut v = op.targets();
-            match op {
-                IrOp::Label(l) | IrOp::HardwareLoop { end_label: l, .. } | IrOp::HardwareLoopReg { end_label: l, .. } => v.push(*l),
-                _ => {}
-            }
-            v
-        })
-        .max()
-        .map_or(0, |l| l + 1);
+    let mut next_label: Label = crate::ir::label_past(ops);
     // The innermost hardware loop each operation is in, by its DO.
     let mut region = vec![usize::MAX; ops.len()];
     let mut open: Vec<(usize, Label)> = Vec::new();
@@ -5435,15 +5416,7 @@ fn unswitch_once(ops: &[IrOp], inner: bool) -> Option<Vec<IrOp>> {
                 }
             }
             // Fresh names for the copy's labels.
-            let mut next = ops
-                .iter()
-                .filter_map(|op| match op {
-                    IrOp::Label(l) | IrOp::Branch(l) | IrOp::BranchCond(_, l) => Some(*l),
-                    IrOp::HardwareLoop { end_label, .. } | IrOp::HardwareLoopReg { end_label, .. } => Some(*end_label),
-                    _ => None,
-                })
-                .max()
-                .map_or(0, |l| l + 1);
+            let mut next = crate::ir::label_past(ops);
             let mut rename: HashMap<Label, Label> = HashMap::new();
             for op in &ops[h..=e] {
                 if let IrOp::Label(l) = *op {
@@ -6051,13 +6024,7 @@ pub(crate) struct PieceFacts {
 /// One past the largest label `walk_loop` counts in `ops` (labels, the
 /// targets of branches and the ends of hardware loops), if any.
 fn label_bound(ops: &[IrOp]) -> Option<Label> {
-    ops.iter()
-        .filter_map(|op| match op {
-            IrOp::Label(l) | IrOp::Branch(l) | IrOp::BranchCond(_, l) => Some(*l),
-            IrOp::HardwareLoop { end_label, .. } | IrOp::HardwareLoopReg { end_label, .. } => Some(*end_label),
-            _ => None,
-        })
-        .max()
+    ops.iter().flat_map(IrOp::labels).max()
 }
 
 /// What a `LoopCx` knows of the operations outside its piece.
@@ -7094,7 +7061,9 @@ mod tests {
         let ops = crate::simd::jam_passes(&ops);
         let ops = crate::simd::pair_passes(&ops);
         let ops = crate::swp::pipeline(&ops, &[]);
-        assert!(t.elapsed().as_secs() < 5, "took {:?}", t.elapsed());
+        // Some 1.4 s optimized, past 6 minutes before; unoptimized ten times that.
+        let limit = if cfg!(debug_assertions) { 30 } else { 5 };
+        assert!(t.elapsed().as_secs() < limit, "took {:?}", t.elapsed());
         let reads = ops.iter().filter(|op| matches!(op, IrOp::ReadGlobal(..))).count();
         assert_eq!(reads, n as usize, "the global read once a loop, before it");
     }
