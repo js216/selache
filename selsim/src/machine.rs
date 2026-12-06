@@ -1452,15 +1452,16 @@ impl<'p> Machine<'p> {
     /// a memory-mapped register.  A normal-word address lands where its
     /// byte address does (`WORD_SPACE`).  On the board a load from an
     /// address the part has no memory at gives 0 and raises no fault, and
-    /// a store there is lost: normal-word 0x00040000, 0x00100000 to
-    /// 0x02000000, 0x09000000, byte 0x00280000, 0x20118000 and up,
-    /// 0x40000000, 0x50000000, and the system MMR window outside
+    /// a store there is lost: normal-word 0x00040000, 0x00100000,
+    /// 0x01000000 to 0x02000000, 0x09000000, byte 0x00280000, 0x20118000
+    /// and up, 0x40000000, 0x50000000, and the system MMR window outside
     /// `MMR_PAGES`; loads give 0 in DMC0's window too (normal word
-    /// 0x10000000 to 0x18000000, byte 0x80000000 and 0xA0000000; the
-    /// ADSP-21565 has no DMC).  A load from SPI2/OSPI0's memory window
-    /// and a store to DMC0's never complete: the board stops answering.  (Probes on the board 2026-11-16, one
-    /// load or store a run; xtest/cases/core/cctest_memory_outside_the_map.c
-    /// keeps the gist.)
+    /// 0x00400000 to 0x01000000 and 0x10000000 to 0x18000000, byte
+    /// 0x80000000 and 0xA0000000; the ADSP-21565 has no DMC).  A load
+    /// from SPI2/OSPI0's memory window and a store to DMC0's never
+    /// complete: the board stops answering (`phys_store`).  (Probes on
+    /// the board 2026-11-16, one load or store a run;
+    /// xtest/cases/core/cctest_memory_outside_the_map.c keeps the gist.)
     fn phys(&self, a: u32) -> Result<Option<u32>, String> {
         let b = if is_byte_space(a) {
             a
@@ -1496,21 +1497,23 @@ impl<'p> Machine<'p> {
         Ok(Some(Self::memory(b)))
     }
 
-    /// `phys` for a store: one to DMC0's window never completes on the
-    /// board, through a normal-word address (0x120DC3D0) or a byte one,
-    /// byte 0x80000000 to 0xBFFFFFFF (2026-12-03, one store a run: those
-    /// two ends, 0x80000004, 0x88370F40 and 0xA0000000 hang;
-    /// 0x7FFFFFFC, 0xC0000000 and 0xC0000004 do not).
+    /// `phys` for a store: one to DMC0's window, byte 0x80000000 to
+    /// 0xBFFFFFFF, never completes on the board, through whatever address
+    /// reaches it (2026-12-03, one store a run: those two ends,
+    /// 0x80000004, 0x88370F40 and 0xA0000000 hang; 0x7FFFFFFC,
+    /// 0xC0000000 and 0xC0000004 do not; 2026-12-05: normal word
+    /// 0x00400000, 0x00596600 and 0x00FFFFFF, which W2B puts at byte
+    /// 0x81000000 up, hang too, as do 0x120DC3D0 and 0x81659800 by PM, a
+    /// long word, a short word or a byte; normal word 0x01000000 does
+    /// not).  So the window is checked on the byte address.
     fn phys_store(&self, a: u32) -> Result<Option<u32>, String> {
-        if !is_byte_space(a) && (0x1000_0000..0x1800_0000).contains(&a) {
-            return Err(format!("store to 0x{a:08x}, in DMC0's normal-word window: the board hangs"));
-        }
-        if is_byte_space(a) && (0x8000_0000..0xC000_0000).contains(&a) {
-            return Err(format!("store to 0x{a:08x}, in DMC0's window: the board hangs"));
+        let b = word_to_byte(a);
+        if let Some(b) = b.filter(|b| (0x8000_0000..0xC000_0000).contains(b)) {
+            let at = if a == b { String::new() } else { format!(" (byte 0x{b:08x})") };
+            return Err(format!("store to 0x{a:08x}{at}, in DMC0's window: the board hangs"));
         }
         // A store to SPI2/OSPI0's window completes (byte 0x7FFFFFFC); only
         // a load there hangs.
-        let b = if is_byte_space(a) { Some(a) } else { word_to_byte(a) };
         if b.is_some_and(|b| (0x6000_0000..0x8000_0000).contains(&b)) {
             return Ok(Some(VOID));
         }
@@ -7266,6 +7269,48 @@ mod tests {
             assert!(matches!(m.run(100), Stop::Fault(f) if f.contains("ILADI")), "{op} 0x{a:08x}");
             let m = run(&["BIT CLR IMASK 0x100", &format!("I4 = 0x{a:08X}"), &format!("I4 = {op}(I4)"), "R0 = IRPTL"]);
             assert_eq!((m.i[4], m.r[0] >> 8), (a, 0x100), "{op} 0x{a:08x}");
+        }
+    }
+
+    /// A store into DMC0's window hangs the board through every address
+    /// that reaches it: normal word 0x00400000 to 0x00FFFFFF and 0x10000000
+    /// to 0x17FFFFFF, and byte 0x80000000 up, by DM or PM, a word, a long
+    /// word, a short word or a byte; normal word 0x01000000, past the
+    /// first range, is byte 0x40000000, where a store is lost.  A load
+    /// through any of them gives 0, costing what the same kind of load
+    /// through the byte address does (2026-12-05, one store a run; 256
+    /// loads a run of each kind, the same ticks as selsim).
+    #[test]
+    fn a_store_reaching_dmc0s_window_by_any_address_hangs() {
+        for (a, op) in [(0x00400000u32, "DM(0x0, I4) = R0"), (0x00596600, "DM(0x0, I4) = R0"), (0x00FFFFFF, "DM(0x0, I4) = R0"),
+                        (0x00596600, "DM(0x0, I4) = R0 (LW)"), (0x00596600, "PM(0x0, I12) = R0"), (0x120DC3D0, "PM(0x0, I12) = R0"),
+                        (0x120DC3D0, "DM(0x0, I4) = R0 (LW)"), (0x81659800, "DM(0x0, I4) = R0 (BW)"),
+                        (0x81659800, "DM(0x0, I4) = R0 (SW)"), (0x81659800, "DM(0x0, I4) = R0 (LW)"),
+                        (0x81659800, "PM(0x0, I12) = R0")] {
+            let p = Box::leak(Box::new(program(&[&format!("I4 = 0x{a:08X}"), &format!("I12 = 0x{a:08X}"), "NOP", "NOP", "NOP",
+                                                  "NOP", op])));
+            let mut m = zeroed(p);
+            assert!(matches!(m.run(100), Stop::Fault(f) if f.contains("the board hangs")), "{op} at 0x{a:08x}");
+        }
+        let m = run(&["I4 = 0x01000000", "R0 = 1", "DM(0x0, I4) = R0", "R1 = 1", "R1 = DM(0x0, I4)"]);
+        assert_eq!(m.r[1], 0);
+        let ld = |a: u32, op: &str| {
+            cycles(&[&format!("I4 = 0x{a:08X}"), &format!("I12 = 0x{a:08X}"), "R0 = 1", "NOP", "NOP", "NOP", "NOP",
+                     "LCNTR = 16 , DO (PC, 5) UNTIL LCE", op, "NOP", "NOP", "NOP", "NOP"])
+        };
+        for op in ["R0 = DM(0x0, I4)", "R0 = PM(0x0, I12)", "R0 = DM(0x0, I4) (LW)", "R0 = DM(0x0, I4) (BW)",
+                   "R0 = DM(0x0, I4) (SW)"] {
+            let byte = ld(0x81659800, op);
+            let words: &[u32] = if op.contains('W') && !op.contains("LW") { &[] } else { &[0x00596600, 0x120DC3D0] };
+            for &a in words {
+                assert_eq!(ld(a, op), byte, "{op} at 0x{a:08x}");
+            }
+        }
+        for (a, op) in [(0x00596600u32, "R0 = DM(0x0, I4)"), (0x00596600, "R0 = PM(0x0, I12)"), (0x00596600, "R0 = DM(0x0, I4) (LW)"),
+                        (0x81659800, "R0 = DM(0x0, I4) (BW)"), (0x81659800, "R0 = DM(0x0, I4) (SW)"),
+                        (0x81659800, "R0 = PM(0x0, I12)"), (0x120DC3D0, "R0 = PM(0x0, I12)")] {
+            let m = run(&[&format!("I4 = 0x{a:08X}"), &format!("I12 = 0x{a:08X}"), "R0 = 1", "R1 = 1", op]);
+            assert_eq!((m.r[0], m.r[1] & if op.contains("LW") { !0 } else { 0 }), (0, 0), "{op} at 0x{a:08x}");
         }
     }
 
