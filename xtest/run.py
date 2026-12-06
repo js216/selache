@@ -65,6 +65,7 @@ import os
 import random
 import re
 import resource
+import signal
 import subprocess
 import sys
 import time
@@ -111,6 +112,9 @@ HOST_FLAGS = ["-m32", "-msse2", "-mfpmath=sse", "-std=c99", "-pedantic-errors",
 READY_MAX = 10
 # The largest csmith case seen peaked at 700 MiB in selcc.
 BUILD_MEM_KB = 1 << 20
+# A selcc that runs this long has hung (csmith_b6e579b1 ran over 90
+# minutes): it is killed and the case fails, instead of being waited on.
+COMPILE_TIMEOUT = int(os.environ.get("SEL_COMPILE_TIMEOUT", "900"))
 # A selcc bug on a pathological declaration has twice eaten the machine's
 # memory before it faulted; no real case comes near this.
 VM_CAP = 6 << 30
@@ -154,9 +158,13 @@ def tool(cmd, log, timeout=None):
 def selcc(src, s, log, t=BOARD):
     """selcc on one source for target `t`, its own directory searched for
     headers too; its exit status."""
-    p = subprocess.run([str(REL / "selcc"), *t.flags, f"-I{src.parent}", "-S", "-o", str(s),
-                        os.path.relpath(src, HERE)], cwd=HERE, capture_output=True, text=True,
-                       preexec_fn=capped)
+    try:
+        p = subprocess.run([str(REL / "selcc"), *t.flags, f"-I{src.parent}", "-S", "-o", str(s),
+                            os.path.relpath(src, HERE)], cwd=HERE, capture_output=True, text=True,
+                           preexec_fn=capped, timeout=COMPILE_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        log.append(f"selcc: error: no result in {COMPILE_TIMEOUT} s, killed (a hang)\n")
+        return -signal.SIGKILL
     log.append(p.stdout + p.stderr)
     return p.returncode
 

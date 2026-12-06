@@ -646,10 +646,16 @@ pub fn hoist_invariants(ops: &[IrOp]) -> Vec<IrOp> {
     // SELCC_NO=wide_hoist: 64-bit computations stay in their loops.
     let wide = !crate::switches::off("wide_hoist");
     let mut ops = ops.to_vec();
-    loop {
-        let defs = def_counts(&ops);
-        let mut moved = false;
-        for lp in find_loops(&ops, false) {
+    // The loops are innermost ones, none inside another, and hoisting only
+    // moves operations within a loop's span to before its top: every other
+    // loop keeps its place and body, and no use count changes.  So the
+    // loops are found once and each is emptied of what may go in turn.
+    // Found again after every hoist, they cost a pass over the whole
+    // function per hoist: cctest_csmith_b6e579b1's 178,000 operations and
+    // thousands of loops, some 20 hoists a second.
+    let defs = def_counts(&ops);
+    for mut lp in find_loops(&ops, false) {
+        loop {
             // A compare right before the loop would lose its consumer's
             // flags to anything placed after it.
             if lp.top > 0
@@ -663,7 +669,7 @@ pub fn hoist_invariants(ops: &[IrOp]) -> Vec<IrOp> {
                         | IrOp::UCmp64(..)
                 )
             {
-                continue;
+                break;
             }
             let body: Vec<usize> = (lp.top + 1..lp.back).collect();
             let defined_in: HashSet<VReg> = body.iter().flat_map(|&i| dest_vregs(&ops[i])).collect();
@@ -715,26 +721,18 @@ pub fn hoist_invariants(ops: &[IrOp]) -> Vec<IrOp> {
             let mut keep = keep.into_iter();
             picked.retain(|_| keep.next().unwrap_or(false));
             if picked.is_empty() {
-                continue;
+                break;
             }
             let set: HashSet<usize> = picked.iter().map(|&(i, _)| i).collect();
             let hoist: Vec<IrOp> = picked.into_iter().flat_map(|(_, moves)| moves).collect();
-            let mut out = Vec::with_capacity(ops.len());
-            out.extend_from_slice(&ops[..lp.top]);
-            out.extend(hoist);
-            for (i, op) in ops.iter().enumerate().skip(lp.top) {
-                if !set.contains(&i) {
-                    out.push(op.clone());
-                }
-            }
-            ops = out;
-            moved = true;
-            break;
-        }
-        if !moved {
-            return ops;
+            let n = hoist.len();
+            let mut span = hoist;
+            span.extend((lp.top..=lp.back).filter(|i| !set.contains(i)).map(|i| ops[i].clone()));
+            ops.splice(lp.top..=lp.back, span);
+            lp.top += n;
         }
     }
+    ops
 }
 
 /// How a vreg's value at the loop test relates to the loop's counter.
@@ -6272,6 +6270,45 @@ mod tests {
         let found = find_loops(&two, false);
         assert_eq!(found.len(), 1, "still a loop");
         assert!(!found[0].far && found[0].exit_label == 5, "{found:?}");
+    }
+
+    /// Loops one after another are hoisted from as each would be alone:
+    /// the loops are found once for all of them (cctest_csmith_b6e579b1,
+    /// thousands of loops in one function, took hours finding them again
+    /// after every hoist).
+    #[test]
+    fn loops_side_by_side_hoist_as_each_alone() {
+        let lp = |k: u32| {
+            let (v, l) = (k * 10, k * 10);
+            vec![
+                IrOp::LoadImm(v + 1, 0),
+                IrOp::Label(l + 3),
+                IrOp::Copy(v + 6, v + 1),
+                IrOp::LoadImm(v + 4, 5),
+                IrOp::Cmp(v + 6, v + 4),
+                IrOp::BranchCond(Cond::Ge, l + 5),
+                IrOp::LoadGlobal(v + 7, "tab".into()),
+                IrOp::StoreGlobal(v + 7, "g".into()),
+                IrOp::LoadImm(v + 2, 1),
+                IrOp::Add(v + 8, v + 1, v + 2),
+                IrOp::Copy(v + 1, v + 8),
+                IrOp::Branch(l + 3),
+                IrOp::Label(l + 5),
+            ]
+        };
+        let alone = |k: u32| {
+            let mut ops = lp(k);
+            ops.push(IrOp::Ret(None));
+            let mut out = hoist_invariants(&ops);
+            out.pop();
+            out
+        };
+        let mut ops: Vec<IrOp> = (0..3).flat_map(lp).collect();
+        ops.push(IrOp::Ret(None));
+        let mut want: Vec<IrOp> = (0..3).flat_map(alone).collect();
+        want.push(IrOp::Ret(None));
+        assert_ne!(alone(0), lp(0), "something is hoisted");
+        assert_eq!(hoist_invariants(&ops), want);
     }
 
     /// Nothing is hoisted out of a loop with a loop inside: that loop may

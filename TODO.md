@@ -6,6 +6,19 @@
    end or rebuilds the loop forest once per hoist, fix it, and give the
    fuzzer a compile timeout so a hang is logged rather than waited on.
    Item 30 may share the cause.  1 d
+   - 2026-12-05: test_main makes 7204 transparent_crc calls, each inlined:
+     178,308 operations and thousands of 8-pass crc loops.  Not a hoist
+     without end: hoist_invariants found the loops again after each of
+     its hoists, about 20 a second.  Now found once (the corpus compiles
+     the same, but perf_jam_passes and perf_afft_dif_g, whose code
+     differs from one run of selcc to the next on main as well).  The
+     case still runs past 30 minutes: each pass over the hardware loops
+     (each_hardware_loop: index_walks, dag_walks, address_regs,
+     hoist_from_hardware_loops, pair_lanes, unswitch and the rest) works
+     out label positions, def counts and flag liveness over the whole
+     function for every loop, loops times operations.  run.py now kills
+     a selcc that runs past SEL_COMPILE_TIMEOUT (900 s) and fails the
+     case.
 
 26. [perf] The inliner's greedy bottom-up order: a callee that measures
    smaller is inlined into its parent first, the parent's frame then past
