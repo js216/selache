@@ -23,12 +23,12 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crate::ir::{DagOp, IrOp, Label, VReg};
 use crate::ir_opt::{dest_vregs, source_vregs};
-use crate::loops::{each_hardware_loop, label_positions, straight_body};
+use crate::loops::{each_hardware_loop_with, label_positions, straight_body, LoopFacts};
 
 /// Pair the halves of the hardware loops of `ops` that do the same work
 /// on neighbouring words.
 pub fn pair_lanes(ops: &[IrOp]) -> Vec<IrOp> {
-    each_hardware_loop(ops, &mut |ops, h, e, end| pair_loop(ops, h, e, end, false))
+    each_hardware_loop_with(ops, &mut |ops, h, e, end, facts| pair_loop(ops, facts, h, e, end, false))
 }
 
 /// An operation that may be paired with its twin: same operation, same
@@ -88,6 +88,8 @@ fn scalar_ok(op: &IrOp) -> bool {
 
 struct Pairing<'a> {
     ops: &'a [IrOp],
+    /// Of `ops`: where each vreg is set.
+    facts: &'a LoopFacts,
     lo: usize,
     hi: usize,
     /// First half to second half, and back.
@@ -162,8 +164,13 @@ impl Pairing<'_> {
     /// that reaches `at` (the only one, or the last before it with no label
     /// between), so that two expressions are equal only where their values
     /// are.
+    /// Where `v` is set in the whole function.
+    fn sites(&self, v: VReg) -> &[usize] {
+        self.facts.dag(self.ops).sites.get(&v).map_or(&[], |a| &a[..])
+    }
+
     fn start(&self, v: VReg, at: usize, depth: usize) -> (String, i64) {
-        let defs: Vec<usize> = (0..self.ops.len()).filter(|&j| dest_vregs(&self.ops[j]).contains(&v)).collect();
+        let defs = self.sites(v);
         let reaching = match defs[..] {
             [] => return (format!("p{v}"), 0),
             [j] if j < at => Some(j),
@@ -236,7 +243,7 @@ impl Pairing<'_> {
             }
             _ => return None,
         };
-        let outside: Vec<usize> = (0..self.ops.len()).filter(|&j| (j < self.lo || j >= self.hi) && dest_vregs(&self.ops[j]).contains(&v)).collect();
+        let outside: Vec<usize> = self.sites(v).iter().copied().filter(|&j| j < self.lo || j >= self.hi).collect();
         let [j] = outside[..] else { return None };
         if j >= self.lo || (j + 1..self.lo).any(|m| matches!(self.ops[m], IrOp::Label(_))) {
             return None;
@@ -268,7 +275,7 @@ impl Pairing<'_> {
     }
 
     fn constant(&self, v: VReg) -> Option<i64> {
-        let defs: Vec<&IrOp> = self.ops.iter().filter(|op| dest_vregs(op).contains(&v)).collect();
+        let defs: Vec<&IrOp> = self.sites(v).iter().map(|&j| &self.ops[j]).collect();
         match defs[..] {
             [IrOp::LoadImm(_, c)] => Some(*c),
             _ => None,
@@ -444,20 +451,15 @@ impl Pairing<'_> {
     }
 }
 
-fn pair_loop(ops: &[IrOp], h: usize, e: usize, end: Label, independent: bool) -> Option<Vec<IrOp>> {
+/// `facts` are of `ops`.
+fn pair_loop(ops: &[IrOp], facts: &LoopFacts, h: usize, e: usize, end: Label, independent: bool) -> Option<Vec<IrOp>> {
     let (lo, hi) = (h + 1, e);
     if hi <= lo || !straight_body(ops, lo, hi) {
         return None;
     }
-    let labels = label_positions(ops);
-    let jumped_to = ops
-        .iter()
-        .any(|op| op.targets().contains(&end));
-    if labels.get(&end) != Some(&e) {
-        return None;
-    }
     let mut p = Pairing {
         ops,
+        facts,
         lo,
         hi,
         twin: HashMap::new(),
@@ -496,6 +498,11 @@ fn pair_loop(ops: &[IrOp], h: usize, e: usize, end: Label, independent: bool) ->
     if !seeded || p.op_twin.len() < 2 {
         return None;
     }
+    let labels = facts.labels(ops);
+    let jumped_to = facts.targeted(ops, end);
+    if labels.get(&end) != Some(&e) {
+        return None;
+    }
     // A broadcast load reads its word where the body did: no pair of
     // stores moves its second half past it.
     let bcasts: HashSet<usize> = p.loaded.values().copied().collect();
@@ -517,7 +524,7 @@ fn pair_loop(ops: &[IrOp], h: usize, e: usize, end: Label, independent: bool) ->
             return None;
         }
     }
-    let outside = |v: VReg| (0..ops.len()).any(|k| (k < lo || k >= hi) && source_vregs(&ops[k]).contains(&v));
+    let outside = |v: VReg| facts.reads(ops, v).iter().any(|&k| k < lo || k >= hi);
     let mut before = Vec::new();
     let mut inside = Vec::new();
     let mut after = Vec::new();
@@ -533,7 +540,7 @@ fn pair_loop(ops: &[IrOp], h: usize, e: usize, end: Label, independent: bool) ->
         // sets both (Programming Reference, Type 17).
         // SELCC_NO=simd_edges: SetTwin for those too.
         let consts = !crate::switches::off("simd_edges");
-        match (entry_constant(ops, h, a), entry_constant(ops, h, b)) {
+        match (entry_constant(ops, facts.defs(ops), h, a), entry_constant(ops, facts.defs(ops), h, b)) {
             (Some(x), Some(y)) if consts && live_in && x == y => inside.push(IrOp::LoadImm(a, x)),
             _ if live_in => before.push(IrOp::SetTwin(a, b)),
             _ => {}
@@ -637,11 +644,11 @@ enum Moves {
 /// at a time.
 pub fn jam_passes(ops: &[IrOp]) -> Vec<IrOp> {
     let mut made: HashSet<Label> = HashSet::new();
-    each_hardware_loop(ops, &mut |ops, h, e, end| {
+    each_hardware_loop_with(ops, &mut |ops, h, e, end, facts| {
         if made.contains(&end) {
             return None;
         }
-        let (out, new) = jam_of(ops, h, e)?;
+        let (out, new) = jam_of(ops, facts, h, e)?;
         made.extend(new);
         Some(out)
     })
@@ -703,14 +710,17 @@ fn expr(ops: &[IrOp], lo: usize, hi: usize, v: VReg, depth: usize) -> Option<Str
     }
 }
 
-fn jam_of(ops: &[IrOp], h: usize, e: usize) -> Option<(Vec<IrOp>, [Label; 2])> {
+fn jam_of(ops: &[IrOp], facts: &LoopFacts, h: usize, e: usize) -> Option<(Vec<IrOp>, [Label; 2])> {
     let (lo, hi) = (h + 1, e);
-    if hi <= lo || in_region(ops, h) || (h > 0 && crate::loops::flags_live_out(ops)[h - 1]) {
+    if hi <= lo || in_region(ops, h) {
         return None;
     }
     let inner: Vec<usize> =
         (lo..hi).filter(|&k| matches!(ops[k], IrOp::HardwareLoop { .. } | IrOp::HardwareLoopReg { .. })).collect();
     let [ih] = inner[..] else { return None };
+    if h > 0 && facts.flags_live_after(ops, h - 1) {
+        return None;
+    }
     let (IrOp::HardwareLoop { end_label: iend, .. } | IrOp::HardwareLoopReg { end_label: iend, .. }) = ops[ih] else {
         return None;
     };
@@ -977,7 +987,7 @@ fn jam_of(ops: &[IrOp], h: usize, e: usize) -> Option<(Vec<IrOp>, [Label; 2])> {
         IrOp::HardwareLoop { count, .. } if count >= 2 && count % 2 == 0 => IrOp::HardwareLoop { count: count / 2, end_label: end2 },
         IrOp::HardwareLoopReg { count, .. } => {
             let half = next();
-            match crate::swp::known(ops, &crate::loops::def_counts(ops), count, 0) {
+            match crate::swp::known(ops, facts.defs(ops), count, 0) {
                 Some(n) if n >= 2 && n % 2 == 0 => out.push(IrOp::LoadImm(half, n / 2)),
                 Some(_) => return None,
                 None => {
@@ -1221,7 +1231,7 @@ fn jam_of(ops: &[IrOp], h: usize, e: usize) -> Option<(Vec<IrOp>, [Label; 2])> {
     out.extend_from_slice(&ops[h..=e]);
     out.push(IrOp::Label(join));
     out.extend_from_slice(&ops[e + 1..]);
-    let paired = pair_loop(&out, ih2, ie2, iend2, true)?;
+    let paired = pair_loop(&out, &LoopFacts::default(), ih2, ie2, iend2, true)?;
     Some((paired, [end2, iend2]))
 }
 
@@ -1561,8 +1571,7 @@ pub fn fill_mode_slots(
 
 /// The constant `v` holds on the way into `ops[h]`, as the code falling
 /// through to it sets it: no label on the way, where other paths join.
-fn entry_constant(ops: &[IrOp], h: usize, v: VReg) -> Option<i64> {
-    let defs = crate::loops::def_counts(ops);
+fn entry_constant(ops: &[IrOp], defs: &crate::loops::Defs, h: usize, v: VReg) -> Option<i64> {
     let mut v = v;
     let mut k = h;
     while k > 0 {
@@ -1614,11 +1623,11 @@ pub fn pair_passes(ops: &[IrOp]) -> Vec<IrOp> {
         return ops.to_vec();
     }
     let mut made: HashSet<Label> = HashSet::new();
-    each_hardware_loop(ops, &mut |ops, h, e, end| {
+    each_hardware_loop_with(ops, &mut |ops, h, e, end, facts| {
         if made.contains(&end) {
             return None;
         }
-        let (out, new_end) = pair_passes_of(ops, h, e)?;
+        let (out, new_end) = pair_passes_of(ops, facts, h, e)?;
         made.insert(new_end);
         Some(out)
     })
@@ -1630,12 +1639,12 @@ pub fn pair_passes(ops: &[IrOp]) -> Vec<IrOp> {
 const PAIR_PASSES_WORK: i64 = 128;
 const PAIR_PASSES_BODY: usize = 8;
 
-fn pair_passes_of(ops: &[IrOp], h: usize, e: usize) -> Option<(Vec<IrOp>, Label)> {
+fn pair_passes_of(ops: &[IrOp], facts: &LoopFacts, h: usize, e: usize) -> Option<(Vec<IrOp>, Label)> {
     let (lo, hi) = (h + 1, e);
-    if hi <= lo || !straight_body(ops, lo, hi) || in_region(ops, h) || (h > 0 && crate::loops::flags_live_out(ops)[h - 1]) {
+    if hi <= lo || !straight_body(ops, lo, hi) || in_region(ops, h) || !(lo..hi).all(|k| pairable(&ops[k])) {
         return None;
     }
-    if !(lo..hi).all(|k| pairable(&ops[k])) {
+    if h > 0 && facts.flags_live_after(ops, h - 1) {
         return None;
     }
     // Pairing pays for the test, the mode switches and the registers it
@@ -1647,7 +1656,7 @@ fn pair_passes_of(ops: &[IrOp], h: usize, e: usize) -> Option<(Vec<IrOp>, Label)
     // A count in a register may still be a known constant.
     let passes = match ops[h] {
         IrOp::HardwareLoop { count, .. } => Some(count),
-        IrOp::HardwareLoopReg { count, .. } => crate::swp::known(ops, &crate::loops::def_counts(ops), count, 0),
+        IrOp::HardwareLoopReg { count, .. } => crate::swp::known(ops, facts.defs(ops), count, 0),
         _ => None,
     };
     if passes.is_some_and(|n| n < 2) {
@@ -1749,6 +1758,7 @@ fn pair_passes_of(ops: &[IrOp], h: usize, e: usize) -> Option<(Vec<IrOp>, Label)
     let start = {
         let p = Pairing {
             ops,
+            facts,
             lo,
             hi,
             twin: HashMap::new(),
@@ -1956,7 +1966,7 @@ fn pair_passes_of(ops: &[IrOp], h: usize, e: usize) -> Option<(Vec<IrOp>, Label)
     }
     out.push(IrOp::Label(join));
     out.extend_from_slice(&ops[e + 1..]);
-    let paired = pair_loop(&out, h2, e2, end2, true)?;
+    let paired = pair_loop(&out, &LoopFacts::default(), h2, e2, end2, true)?;
     Some((paired, end2))
 }
 

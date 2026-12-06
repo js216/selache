@@ -21,8 +21,8 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::ir::{DagOp, IrOp, Label, VReg};
-use crate::ir_opt::{dest_vregs, fresh_vreg, source_vregs};
-use crate::loops::{each_hardware_loop, is_pure, label_positions};
+use crate::ir_opt::{dest_vregs, source_vregs};
+use crate::loops::{each_hardware_loop_with, is_pure, LoopFacts};
 
 /// The value `v` holds wherever it is read, worked out of constants by
 /// copies, adds and subtracts, each the only definition of its vreg.
@@ -35,6 +35,27 @@ pub(crate) fn known(ops: &[IrOp], defs: &crate::loops::Defs, v: VReg, depth: usi
         IrOp::Copy(_, s) => known(ops, defs, s, depth + 1),
         IrOp::Add(_, a, b) => known(ops, defs, a, depth + 1)?.checked_add(known(ops, defs, b, depth + 1)?),
         IrOp::Sub(_, a, b) => known(ops, defs, a, depth + 1)?.checked_sub(known(ops, defs, b, depth + 1)?),
+        _ => None,
+    }
+}
+
+/// `known`, with where each vreg is defined (`loops::def_sites`) for the
+/// search for its definition.
+pub(crate) fn known_at(ops: &[IrOp], defs: &crate::loops::Defs, sites: &HashMap<VReg, Vec<usize>>, v: VReg, depth: usize) -> Option<i64> {
+    known_by(defs, &|x| sites.get(&x).and_then(|at| at.first()).map(|&k| &ops[k]), v, depth)
+}
+
+/// `known`, `def` giving each vreg's first definition.
+pub(crate) fn known_by<'a>(defs: &crate::loops::Defs, def: &dyn Fn(VReg) -> Option<&'a IrOp>, v: VReg, depth: usize) -> Option<i64> {
+    if depth > 8 || defs.get(&v) != Some(&1) {
+        return None;
+    }
+    let k = |x: VReg| known_by(defs, def, x, depth + 1);
+    match *def(v)? {
+        IrOp::LoadImm(_, c) => Some(c),
+        IrOp::Copy(_, s) => k(s),
+        IrOp::Add(_, a, b) => k(a)?.checked_add(k(b)?),
+        IrOp::Sub(_, a, b) => k(a)?.checked_sub(k(b)?),
         _ => None,
     }
 }
@@ -113,10 +134,10 @@ type Kernels = HashMap<Label, HashSet<(u8, u8)>>;
 /// unsplit trial's, which has no I13, left the split kernel's store through
 /// it beside no load).  `keep` puts the chosen one's back.
 #[allow(clippy::too_many_arguments)]
-fn pipeline_cost(ops: &[IrOp], h: usize, e: usize, end: Label, restrict: &[VReg], most: usize, one: bool, one_stage_ok: bool) -> Option<(Vec<IrOp>, i64, Kernels)> {
+fn pipeline_cost(ops: &[IrOp], facts: &LoopFacts, h: usize, e: usize, end: Label, restrict: &[VReg], most: usize, one: bool, one_stage_ok: bool) -> Option<(Vec<IrOp>, i64, Kernels)> {
     LAST_COST.with(|c| c.set(i64::MAX));
     let before = APART.with_borrow(|a| a.kernels.clone());
-    let out = pipeline_loop(ops, h, e, end, restrict, most, one, one_stage_ok);
+    let out = pipeline_loop(ops, facts, h, e, end, restrict, most, one, one_stage_ok);
     let made: Kernels = APART.with_borrow_mut(|a| {
         let made = a.kernels.iter().filter(|(k, v)| before.get(k) != Some(v)).map(|(k, v)| (*k, v.clone())).collect();
         a.kernels = before;
@@ -169,11 +190,17 @@ pub fn in_regions<T>(on: bool, f: impl FnOnce() -> T) -> T {
 /// Whether the loop at `h` is in a SIMD region this compilation leaves in
 /// its order.
 pub fn kept_in_order(ops: &[IrOp], h: usize) -> bool {
-    !IN_REGIONS.with(|r| r.get())
-        && ops[..h].iter().rev().find_map(|op| match op {
+    kept_in_order_if(
+        ops[..h].iter().rev().find_map(|op| match op {
             IrOp::Simd(on) => Some(*on),
             _ => None,
-        }) == Some(true)
+        }) == Some(true),
+    )
+}
+
+/// `kept_in_order` of a loop in a SIMD region or not.
+pub fn kept_in_order_if(in_region: bool) -> bool {
+    !IN_REGIONS.with(|r| r.get()) && in_region
 }
 
 /// A value as a sum of invariant vregs, each times a constant, and a
@@ -299,8 +326,7 @@ fn sym_walk(ops: &[IrOp], defs: &crate::loops::Defs, h: usize, body: &[IrOp], i:
 /// `ops` with the loop at `h`..`e`'s constants moved before it: each
 /// `LoadImm` of the body whose register nothing else in the function sets.
 /// The loop's header is then at the index returned.
-fn constants_out(ops: &[IrOp], h: usize, e: usize) -> Option<(Vec<IrOp>, usize)> {
-    let defs = crate::loops::def_counts(ops);
+fn constants_out(ops: &[IrOp], defs: &crate::loops::Defs, h: usize, e: usize) -> Option<(Vec<IrOp>, usize)> {
     let still: Vec<usize> = (h + 1..e).filter(|&k| matches!(ops[k], IrOp::LoadImm(d, _) if defs.get(&d) == Some(&1))).collect();
     if still.is_empty() {
         return None;
@@ -324,35 +350,32 @@ const SIMD_HELD: usize = 16;
 pub fn pipeline(ops: &[IrOp], restrict: &[VReg]) -> Vec<IrOp> {
     // SELCC_NO=restrict_alias: restrict tells nothing apart.
     let off = crate::switches::off("restrict_alias");
-    each_hardware_loop(ops, &mut |ops, h, e, end| {
+    each_hardware_loop_with(ops, &mut |ops, h, e, end, facts| {
         // Restrict pointers of an inlined function or a block too: each
         // a `Restrict` before the loop whose `RestrictEnd` is after it.
         // One set in the loop holds another pointer each pass, and passes
         // overlap here; past its block what is based on it may alias.
         let mut restrict: Vec<VReg> = if off { Vec::new() } else { restrict.to_vec() };
         if !off {
-            restrict.extend(restrict_blocks(ops).into_iter().filter(|&(_, i, j)| i < h && j > e).map(|(d, _, _)| d));
+            restrict.extend(facts.restrict_blocks(ops).iter().filter(|&&(_, i, j)| i < h && j > e).map(|&(d, _, _)| d));
         }
         let restrict = restrict.as_slice();
-        if kept_in_order(ops, h) {
-            return None;
-        }
         // In a SIMD region nothing may spill (a store there writes the
         // next word too): a kernel holds no more than the registers.
-        let simd = ops[..h].iter().rev().find_map(|op| match op {
-            IrOp::Simd(on) => Some(*on),
-            _ => None,
-        }) == Some(true);
+        let simd = facts.in_simd(ops, h);
+        if kept_in_order_if(simd) {
+            return None;
+        }
         let most = if simd && !crate::switches::off("simd_held") { SIMD_HELD } else { usize::MAX };
         let one = simd && ONE_STAGE_IN_REGIONS.with(|r| r.get());
         let split = || {
-            let (mut split, mut h, mut e) = split_walk(ops, h, e)?;
-            while let Some(more) = split_walk(&split, h, e) {
+            let (mut split, mut h, mut e) = split_walk(ops, facts.defs(ops), h, e)?;
+            while let Some(more) = split_walk(&split, &crate::loops::def_counts(&split), h, e) {
                 (split, h, e) = more;
             }
             // In a region the kernel is held to the registers and their
             // groups as it is: no split's estimate besides.
-            pipeline_cost(&split, h, e, end, restrict, if simd { most } else { SPLIT_HELD.min(most) }, one, true)
+            pipeline_cost(&split, &LoopFacts::default(), h, e, end, restrict, if simd { most } else { SPLIT_HELD.min(most) }, one, true)
         };
         // A walk loaded and stored through one register holds each pass's
         // first load behind the last one's store, its schedule no shorter
@@ -367,8 +390,8 @@ pub fn pipeline(ops: &[IrOp], restrict: &[VReg]) -> Vec<IrOp> {
         // multifunction group's (cctest_perf_adec_mix7 slower).
         // SELCC_NO=still_constants.
         if !simd && !crate::switches::off("still_constants") {
-            if let Some((moved, h2)) = constants_out(ops, h, e) {
-                if let Some(out) = pipeline_loop(&moved, h2, e, end, restrict, most, one, true) {
+            if let Some((moved, h2)) = constants_out(ops, facts.defs(ops), h, e) {
+                if let Some(out) = pipeline_loop(&moved, &LoopFacts::default(), h2, e, end, restrict, most, one, true) {
                     return Some(out);
                 }
             }
@@ -378,22 +401,22 @@ pub fn pipeline(ops: &[IrOp], restrict: &[VReg]) -> Vec<IrOp> {
         // entered and saved by the function (cctest_tsvc_s115: its inner
         // loop four instructions a pass either way, the split's register
         // set 35000 times).  SELCC_NO=split_shorter: the split whatever.
-        let splittable = !crate::switches::off("split_before_one") && split_walk(ops, h, e).is_some();
+        let splittable = !crate::switches::off("split_before_one") && split_walk(ops, facts.defs(ops), h, e).is_some();
         if splittable {
             if crate::switches::off("split_shorter") {
                 return split()
                     .map(keep)
-                    .or_else(|| pipeline_loop(ops, h, e, end, restrict, most, one, false))
-                    .or_else(|| pipeline_loop(ops, h, e, end, restrict, most, one, true));
+                    .or_else(|| pipeline_loop(ops, facts, h, e, end, restrict, most, one, false))
+                    .or_else(|| pipeline_loop(ops, facts, h, e, end, restrict, most, one, true));
             }
             // Against what the loop gets unsplit, as where it cannot split.
-            let whole = || pipeline_cost(ops, h, e, end, restrict, most, one, true);
+            let whole = || pipeline_cost(ops, facts, h, e, end, restrict, most, one, true);
             return match (split(), whole()) {
                 (Some(s), Some(w)) => Some(keep(if s.1 < w.1 { s } else { w })),
                 (s, w) => s.or(w).map(keep),
             };
         }
-        pipeline_loop(ops, h, e, end, restrict, most, one, true).or_else(|| split().map(keep))
+        pipeline_loop(ops, facts, h, e, end, restrict, most, one, true).or_else(|| split().map(keep))
     })
 }
 
@@ -519,7 +542,8 @@ fn positions(body: &[IrOp], i: u8, mval: &dyn Fn(u8) -> Option<i64>) -> Option<(
 /// otherwise; the last one, or a MODIFY, takes it on to the next
 /// iteration's first.  The loop, its DO and its end where they are now.
 /// SELCC_NO=split_walks.
-fn split_walk(ops: &[IrOp], h: usize, e: usize) -> Option<(Vec<IrOp>, usize, usize)> {
+/// `defs` are `ops`' (`loops::def_counts`).
+fn split_walk(ops: &[IrOp], defs: &crate::loops::Defs, h: usize, e: usize) -> Option<(Vec<IrOp>, usize, usize)> {
     if crate::switches::off("split_walks") {
         return None;
     }
@@ -528,8 +552,7 @@ fn split_walk(ops: &[IrOp], h: usize, e: usize) -> Option<(Vec<IrOp>, usize, usi
         IrOp::Simd(on) => Some(*on),
         _ => None,
     }) == Some(true);
-    let defs = crate::loops::def_counts(ops);
-    if let Some(out) = split_sym_walk(ops, h, e, &defs) {
+    if let Some(out) = split_sym_walk(ops, h, e, defs) {
         return Some(out);
     }
     if in_region {
@@ -1449,13 +1472,15 @@ fn schedule_as(body: &[IrOp], es: &[Edge], ii: i64, mode: Late) -> Option<Schedu
 
 /// `most`: the data registers the kernel may hold at once, about.
 #[allow(clippy::too_many_arguments)]
-fn pipeline_loop(ops: &[IrOp], h: usize, e: usize, end: Label, restrict: &[VReg], most: usize, one: bool, one_stage_ok: bool) -> Option<Vec<IrOp>> {
+/// `facts` are of `ops`: a fresh `LoopFacts` for operations made here.
+#[allow(clippy::too_many_arguments)]
+fn pipeline_loop(ops: &[IrOp], facts: &LoopFacts, h: usize, e: usize, end: Label, restrict: &[VReg], most: usize, one: bool, one_stage_ok: bool) -> Option<Vec<IrOp>> {
     // A count in a register, or a constant one, in a register or not.
     // SELCC_NO=fixed_counts: a register, tested where the loop runs.
     let fixed = !crate::switches::off("fixed_counts");
     let count = match ops[h] {
         // A known count only as an immediate fits LCNTR's 16 bits.
-        IrOp::HardwareLoopReg { count, .. } if fixed => known(ops, &crate::loops::def_counts(ops), count, 0)
+        IrOp::HardwareLoopReg { count, .. } if fixed => known_at(ops, facts.defs(ops), facts.def_sites(ops), count, 0)
             .filter(|&n| n <= i64::from(u16::MAX))
             .ok_or(count)
             .map_or_else(Ok, Err),
@@ -1468,13 +1493,15 @@ fn pipeline_loop(ops: &[IrOp], h: usize, e: usize, end: Label, restrict: &[VReg]
     if hi <= lo + 2 {
         return None;
     }
-    let labels = label_positions(ops);
+    let labels = facts.labels(ops);
     if labels.get(&end) != Some(&e) || (lo..hi).any(|k| matches!(ops[k], IrOp::Label(_))) {
         return None;
     }
-    let outside: HashSet<VReg> = (0..ops.len())
-        .filter(|&k| k < lo || k >= hi)
-        .flat_map(|k| source_vregs(&ops[k]))
+    // The body's vregs read outside it: all that is asked of the others.
+    let outside: HashSet<VReg> = ops[lo..hi]
+        .iter()
+        .flat_map(|op| source_vregs(op).into_iter().chain(dest_vregs(op)))
+        .filter(|&v| facts.reads(ops, v).iter().any(|&k| k < lo || k >= hi))
         .collect();
     let mut body: Vec<IrOp> = ops[lo..hi].to_vec();
     if body.iter().any(|op| slots(op).is_none()) {
@@ -1483,19 +1510,14 @@ fn pipeline_loop(ops: &[IrOp], h: usize, e: usize, end: Label, restrict: &[VReg]
     fold_copies(&mut body, &outside);
     // Each walk's roots: what its I register was last set to before the
     // loop is made of.
-    let mut defs: HashMap<VReg, Vec<usize>> = HashMap::new();
-    for (k, op) in ops.iter().enumerate() {
-        for d in dest_vregs(op) {
-            defs.entry(d).or_default().push(k);
-        }
-    }
+    let defs = facts.def_sites(ops);
     let walk = |i: u8| -> Roots {
         let mut out = Roots::default();
         match ops[..h].iter().rev().find_map(|op| match op {
             IrOp::Dag(DagOp::Init { i: j, addr, .. }) if *j == i => Some(*addr),
             _ => None,
         }) {
-            Some(addr) => roots_of(addr, &defs, ops, &mut HashSet::new(), &mut out),
+            Some(addr) => roots_of(addr, defs, ops, &mut HashSet::new(), &mut out),
             None => out.unknown = true,
         }
         out
@@ -1518,8 +1540,8 @@ fn pipeline_loop(ops: &[IrOp], h: usize, e: usize, end: Label, restrict: &[VReg]
     // an iteration: where each access is, so which iteration of the one
     // touches what the other did.  SELCC_NO=split_walks: any two walks of
     // a pointer may touch the same word in any iterations.
-    let defs1 = crate::loops::def_counts(ops);
-    let mval = |m: u8| m_value(ops, &defs1, h, m);
+    let defs1 = facts.defs(ops);
+    let mval = |m: u8| m_value(ops, defs1, h, m);
     let placed: HashMap<u8, (VReg, i64, HashMap<usize, i64>, i64)> = if crate::switches::off("split_walks") {
         HashMap::new()
     } else {
@@ -1549,7 +1571,7 @@ fn pipeline_loop(ops: &[IrOp], h: usize, e: usize, end: Label, restrict: &[VReg]
     let sym: HashMap<u8, (Lin, Lin, VReg)> = if crate::switches::off("half_stride") {
         HashMap::new()
     } else {
-        walks.keys().filter_map(|&i| Some((i, sym_walk(ops, &defs1, h, &body, i)?))).collect()
+        walks.keys().filter_map(|&i| Some((i, sym_walk(ops, defs1, h, &body, i)?))).collect()
     };
     let guard: std::cell::RefCell<Vec<VReg>> = std::cell::RefCell::new(Vec::new());
     // Where two such walks meet: at once from one start (the loads and
@@ -1683,7 +1705,7 @@ fn pipeline_loop(ops: &[IrOp], h: usize, e: usize, end: Label, restrict: &[VReg]
     };
     let (sched, unroll, names) = match spread_sched {
         Some(x) => {
-            let (u, names) = expansion(&body, &x, &spread, &mut fresh_vreg(ops))?;
+            let (u, names) = expansion(&body, &x, &spread, &mut facts.fresh_vreg(ops))?;
             (x, u, names)
         }
         None => (base?, 1, HashMap::new()),
@@ -1747,7 +1769,7 @@ fn pipeline_loop(ops: &[IrOp], h: usize, e: usize, end: Label, restrict: &[VReg]
         next_label - 1
     };
     let (small, join, kend) = (label(), label(), label());
-    let mut nv = fresh_vreg(ops) + names.values().map(|n| n.len() as VReg).sum::<VReg>() + 1;
+    let mut nv = facts.fresh_vreg(ops) + names.values().map(|n| n.len() as VReg).sum::<VReg>() + 1;
     let mut fresh = || {
         nv += 1;
         nv - 1

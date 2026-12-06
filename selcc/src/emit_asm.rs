@@ -6697,7 +6697,7 @@ fn emit_function_with(
     };
     optimized = drop_empty_hw_loops(&optimized, &mut label_map);
     optimized = pad_loop_ends(&optimized, &mut label_map);
-    optimized = pad_loop_tops(&optimized, &mut label_map, &used_callee_saved);
+    optimized = pad_loop_tops_in_pieces(&optimized, &mut label_map, &used_callee_saved);
     if debug_fn {
         eprintln!("=== {} after eliminate_copies ===", func.name);
         for (i, mi) in optimized.iter().enumerate() {
@@ -7516,7 +7516,7 @@ fn data_regs_live_in(instrs: &[MachInstr], succ: &[Vec<usize>], label_map: &Hash
         changed = false;
         for i in (0..instrs.len()).rev() {
             let next = match i + 1 {
-                n if n == instrs.len() => AT_END,
+                n if n == instrs.len() => piece_bounds().map_or(AT_END, |b| b.live_out),
                 n if !instr_is_unconditional(&instrs[i].instr) => live[n],
                 _ => 0,
             };
@@ -7592,9 +7592,18 @@ fn rename_loop_top_sources_in(
     let succ = regalloc::compute_successors_pub(instrs, &positions);
     let live = data_regs_live_in(instrs, &succ, label_map);
     let simd = simd_mode(instrs);
+    // Where control comes to each instruction from: for each loop, what
+    // enters its body from outside, without a pass over the function.
+    let mut pred: Vec<Vec<usize>> = vec![Vec::new(); instrs.len()];
+    for (j, ts) in succ.iter().enumerate() {
+        for &t in ts {
+            if t < instrs.len() {
+                pred[t].push(j);
+            }
+        }
+    }
     for (d, e) in loops {
-        let entered = |j: usize| !(d..e).contains(&j) && succ[j].iter().any(|&t| t > d + 1 && t < e);
-        if (0..instrs.len()).any(entered) {
+        if (d + 2..e).any(|t| pred[t].iter().any(|&j| !(d..e).contains(&j))) {
             continue;
         }
         for (p, src, def, _) in stale(&out[d + 1..e]) {
@@ -7988,7 +7997,7 @@ fn register_constants(instrs: &[MachInstr], label_map: &HashMap<Label, usize>) -
     if n == 0 {
         return at;
     }
-    at[0] = Some(fixed);
+    at[0] = piece_bounds().map_or(Some(fixed), |b| b.consts_in);
     let mut work = vec![0usize];
     while let Some(i) = work.pop() {
         let Some(s) = at[i] else { continue };
@@ -8034,17 +8043,39 @@ fn copy_loop_top_sources(instrs: Vec<MachInstr>, label_map: &mut HashMap<Label, 
     let mut loops = hardware_loops(&out, label_map);
     loops.sort_by_key(|&(d, e)| e - d);
     let mut done: HashSet<usize> = HashSet::new();
-    while let Some(&(d, _)) = loops.iter().find(|&&(d, _)| !done.contains(&d)) {
-        done.insert(d);
-        let Some(&(d, e)) = hardware_loops(&out, label_map).iter().find(|&&(x, _)| x == d) else { continue };
+    // What the loops are asked of the whole code, kept until a copy goes
+    // in: worked out again for each loop, each cost a pass or several
+    // over the function (cctest_csmith_b6e579b1).
+    struct Facts {
+        succ: Vec<Vec<usize>>,
+        pred: Vec<Vec<usize>>,
+        consts: std::cell::OnceCell<Vec<Option<[Option<i64>; 32]>>>,
+        live: std::cell::OnceCell<Vec<u16>>,
+        simd: std::cell::OnceCell<Vec<bool>>,
+    }
+    let facts_of = |out: &[MachInstr], label_map: &HashMap<Label, usize>| {
         let positions: Vec<(u32, usize)> = label_map.iter().map(|(&l, &i)| (l, i)).collect();
-        let succ = regalloc::compute_successors_pub(&out, &positions);
-        let entered = |j: usize| !(d..e).contains(&j) && succ[j].iter().any(|&t| t > d + 1 && t < e);
+        let succ = regalloc::compute_successors_pub(out, &positions);
+        let mut pred: Vec<Vec<usize>> = vec![Vec::new(); out.len()];
+        for (j, ts) in succ.iter().enumerate() {
+            for &t in ts {
+                if t < out.len() {
+                    pred[t].push(j);
+                }
+            }
+        }
+        Facts { succ, pred, consts: Default::default(), live: Default::default(), simd: Default::default() }
+    };
+    let mut facts: Option<Facts> = None;
+    while let Some(&(d, e)) = loops.iter().find(|&&(d, _)| !done.contains(&d)) {
+        done.insert(d);
+        let fx = facts.get_or_insert_with(|| facts_of(&out, label_map));
+        let succ = &fx.succ;
         let body = &out[d + 1..e];
-        if (0..out.len()).any(entered) || body.iter().any(|mi| mi.is_asm() || is_any_call(mi)) {
+        if (d + 2..e).any(|t| fx.pred[t].iter().any(|&j| !(d..e).contains(&j))) || body.iter().any(|mi| mi.is_asm() || is_any_call(mi)) {
             continue;
         }
-        let consts = register_constants(&out, label_map);
+        let consts = fx.consts.get_or_init(|| register_constants(&out, label_map));
         let known = |w: usize, r: u32| constant_before(&consts, d + 1 + w, r);
         let data: Vec<Vec<u32>> = body.iter().map(|mi| data_writes(&mi.instr)).collect();
         let data_written = |r: u32| data.iter().flatten().any(|&x| x == r);
@@ -8065,13 +8096,13 @@ fn copy_loop_top_sources(instrs: Vec<MachInstr>, label_map: &mut HashMap<Label, 
         }) else {
             continue;
         };
-        let live = data_regs_live_in(&out, &succ, label_map);
+        let live = fx.live.get_or_init(|| data_regs_live_in(&out, succ, label_map));
         let named = |r: u32| body.iter().any(|mi| source_regs(&mi.instr).contains(&r) || dest_regs(&mi.instr).contains(&r));
         let Some(to) = regs.iter().copied().find(|&r| live[d + 1] & 1 << r == 0 && !named(r)) else { continue };
         let at = d + 1 + p;
         // In SIMD mode the copy would write its S register too.  Nor is a
         // copy any use but where it leaves no load at the top stale.
-        if simd_mode(&out)[at] || stale_window_load(&body[..top], body, &known, passes, label_map, d + 1).is_none() {
+        if fx.simd.get_or_init(|| simd_mode(&out))[at] || stale_window_load(&body[..top], body, &known, passes, label_map, d + 1).is_none() {
             continue;
         }
         let mut copied = body.to_vec();
@@ -8097,6 +8128,7 @@ fn copy_loop_top_sources(instrs: Vec<MachInstr>, label_map: &mut HashMap<Label, 
         done = done.into_iter().map(|x| if x >= at { x + 1 } else { x }).collect();
         loops = hardware_loops(&out, label_map);
         loops.sort_by_key(|&(d, e)| e - d);
+        facts = None;
     }
     out
 }
@@ -8254,11 +8286,12 @@ fn version_loop_counts(instrs: Vec<MachInstr>, label_map: &mut HashMap<Label, us
     if reads_lcntr {
         return (out, split);
     }
-    let mut fresh = label_map.keys().copied().max().unwrap_or(0).max(0x4000_0000) + 1;
+    let mut fresh = label_map.keys().copied().max().unwrap_or(0).max(piece_bounds().map_or(0, |b| b.label_floor)).max(0x4000_0000) + 1;
     let mut tail: Vec<MachInstr> = Vec::new();
     let mut tail_labels: Vec<(Label, usize)> = Vec::new();
     let mut loops = hardware_loops(&out, label_map);
     loops.sort_unstable();
+    let mut consts_cache: Option<Vec<Option<[Option<i64>; 32]>>> = None;
     for n in 0..loops.len() {
         let (d, e) = loops[n];
         let Instruction::DoLoop { counter: encode::LoopCounter::Ureg(c), .. } = out[d].instr else { continue };
@@ -8266,8 +8299,10 @@ fn version_loop_counts(instrs: Vec<MachInstr>, label_map: &mut HashMap<Label, us
         if c >= 0x10 {
             continue;
         }
-        let consts = register_constants(&out, label_map);
-        if loop_passes(&out, label_map, &consts, d) >= 2 {
+        // Kept until a loop is split: once for each loop, a pass or
+        // several over the function each.
+        let consts = &*consts_cache.get_or_insert_with(|| register_constants(&out, label_map));
+        if loop_passes(&out, label_map, consts, d) >= 2 {
             continue;
         }
         let body = &out[d + 1..e];
@@ -8392,6 +8427,7 @@ fn version_loop_counts(instrs: Vec<MachInstr>, label_map: &mut HashMap<Label, us
         tail_labels.push((once, at_copy));
         let ins = pre.len();
         out.splice(p..p, pre);
+        consts_cache = None;
         // A jump to where the test now stands goes to the test.
         for v in label_map.values_mut() {
             if *v > p {
@@ -8660,6 +8696,141 @@ fn hoist_past_loop_top_loads(instrs: Vec<MachInstr>, label_map: &HashMap<Label, 
             consts = register_constants(&out, label_map);
         }
     }
+    out
+}
+
+/// What the code around a piece of a function gives `pad_loop_tops`'s
+/// analyses while it works on that piece alone (`pad_loop_tops_in_pieces`).
+#[derive(Clone, Copy)]
+struct PieceBounds {
+    /// The constants on the way in (`register_constants`), none where
+    /// nothing falls into the piece.
+    consts_in: Option<[Option<i64>; 32]>,
+    /// The data registers live where the piece falls through to the next
+    /// (`data_regs_live_in`).
+    live_out: u16,
+    /// Whether the piece starts in SIMD mode (`simd_mode`).
+    simd_in: bool,
+    /// The largest label of the function (`version_loop_counts`' fresh
+    /// ones come after it).
+    label_floor: Label,
+}
+
+thread_local! {
+    static PIECE_BOUNDS: std::cell::Cell<Option<PieceBounds>> = const { std::cell::Cell::new(None) };
+}
+
+fn piece_bounds() -> Option<PieceBounds> {
+    PIECE_BOUNDS.with(|b| b.get())
+}
+
+/// The pieces of `instrs` control enters only at their first instruction
+/// and leaves only by falling through from their last, or by a jump to
+/// the function's end: each piece but the first starts at a label.
+fn machine_pieces(instrs: &[MachInstr], label_map: &HashMap<Label, usize>, succ: &[Vec<usize>]) -> Vec<std::ops::Range<usize>> {
+    let n = instrs.len();
+    let mut crossed = vec![0i64; n + 2];
+    let mut edge = |a: usize, b: usize| {
+        let (lo, hi) = (a.min(b), a.max(b));
+        crossed[lo + 1] += 1;
+        crossed[hi + 1] -= 1;
+    };
+    for (i, ts) in succ.iter().enumerate() {
+        for &t in ts {
+            if t < n && t != i + 1 {
+                edge(i, t);
+            }
+        }
+    }
+    for (d, e) in hardware_loops(instrs, label_map) {
+        edge(d, e.min(n));
+    }
+    let starts: HashSet<usize> = label_map.values().copied().collect();
+    let mut out = Vec::new();
+    let (mut start, mut depth) = (0, 0i64);
+    for p in 1..n {
+        depth += crossed[p];
+        if depth == 0 && starts.contains(&p) {
+            out.push(start..p);
+            start = p;
+        }
+    }
+    if start < n {
+        out.push(start..n);
+    }
+    out
+}
+
+/// `pad_loop_tops` a piece of the function at a time (`machine_pieces`),
+/// each piece's analyses told what the rest gives it (`PieceBounds`): the
+/// pieces before as done, those after as they came.  Over the whole
+/// function, each of its loops cost a pass over the function, several
+/// for the constants each move recomputed (cctest_csmith_b6e579b1's
+/// thousands of CRC loops).
+fn pad_loop_tops_in_pieces(instrs: &[MachInstr], label_map: &mut HashMap<Label, usize>, saved: &[u32]) -> Vec<MachInstr> {
+    let n = instrs.len();
+    if hardware_loops(instrs, label_map).is_empty() {
+        return pad_loop_tops(instrs, label_map, saved);
+    }
+    let positions: Vec<(u32, usize)> = label_map.iter().map(|(&l, &i)| (l, i)).collect();
+    let succ = regalloc::compute_successors_pub(instrs, &positions);
+    let pieces = machine_pieces(instrs, label_map, &succ);
+    if pieces.len() < 2 {
+        return pad_loop_tops(instrs, label_map, saved);
+    }
+    let live = data_regs_live_in(instrs, &succ, label_map);
+    let mut floor = label_map.keys().copied().max().unwrap_or(0);
+    let mut out: Vec<MachInstr> = Vec::with_capacity(n + n / 8);
+    let mut labels: HashMap<Label, usize> = HashMap::new();
+    let mut fixed: [Option<i64>; 32] = [None; 32];
+    for (m, v) in [(5, 0), (6, 1), (7, -1), (13, 0), (14, 1), (15, -1)] {
+        fixed[16 + m] = Some(v);
+    }
+    let (mut consts_in, mut simd_in) = (Some(fixed), false);
+    for (k, span) in pieces.iter().enumerate() {
+        let last = span.end - 1;
+        let live_out = match pieces.get(k + 1) {
+            Some(next) if succ[last].contains(&next.start) || !instr_is_unconditional(&instrs[last].instr) => live[next.start],
+            _ => 0x7,
+        };
+        let mut local: HashMap<Label, usize> = label_map
+            .iter()
+            .filter_map(|(&l, &i)| {
+                if span.contains(&i) {
+                    Some((l, i - span.start))
+                } else if i >= n {
+                    Some((l, span.len() + (i - n)))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        let bounds = PieceBounds { consts_in, live_out, simd_in, label_floor: floor };
+        PIECE_BOUNDS.with(|b| b.set(Some(bounds)));
+        let part = &instrs[span.clone()];
+        let done = if hardware_loops(part, &local).is_empty() { part.to_vec() } else { pad_loop_tops(part, &mut local, saved) };
+        // What falls out of it into the next.
+        let mut ended = done.clone();
+        ended.push(MachInstr { instr: Instruction::Nop, reloc: None });
+        consts_in = register_constants(&ended, &local)[done.len()];
+        simd_in = simd_mode(&done)[done.len()];
+        PIECE_BOUNDS.with(|b| b.set(None));
+        for (&l, &i) in &local {
+            // The function's end labels stay at its end; a label the piece
+            // made at its own end is the next piece's start.
+            if i < done.len() || !label_map.contains_key(&l) {
+                labels.insert(l, out.len() + i);
+            }
+            floor = floor.max(l);
+        }
+        out.extend(done);
+    }
+    for (&l, &i) in label_map.iter() {
+        if i >= n {
+            labels.insert(l, out.len() + (i - n));
+        }
+    }
+    *label_map = labels;
     out
 }
 
@@ -11322,7 +11493,7 @@ fn pass_repeats_flags(instrs: &[MachInstr], i: usize, targets: &std::collections
 /// by the PEYEN switches in program order as [`simd_regions_clean`] reads
 /// them.
 fn simd_mode(instrs: &[MachInstr]) -> Vec<bool> {
-    let mut on = false;
+    let mut on = piece_bounds().is_some_and(|b| b.simd_in);
     let mut out = Vec::with_capacity(instrs.len() + 1);
     for mi in instrs {
         out.push(on);

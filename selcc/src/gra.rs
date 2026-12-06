@@ -20,7 +20,7 @@
 //!
 //! The input and output match `regalloc::allocate`.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crate::mach::MachInstr;
 use crate::target;
@@ -1417,12 +1417,14 @@ fn colour(
     // The nodes left, least degree first: no node of degree K or more can
     // be trivially coloured.
     let k_most = ALLOCATABLE.len() as i64;
-    let mut by_degree: BTreeSet<(i64, usize)> = (0..nv).filter(|&v| !removed[v]).map(|v| (degree[v], v)).collect();
+    // Of those, the ones of fewer neighbours than the registers they may
+    // take, least degree first: the first of all the nodes by degree that
+    // is, without a pass over the ones held to fewer registers each time.
+    let k_v: Vec<i64> = (0..nv).map(k_of).collect();
+    let mut trivial: BTreeSet<(i64, usize)> = (0..nv).filter(|&v| !removed[v]).map(|v| (degree[v], v)).filter(|&(d, v)| d < k_most && d < k_v[v]).collect();
     for _ in 0..live_nodes {
-        let pick = by_degree
-            .iter()
-            .take_while(|&&(d, _)| d < k_most)
-            .find(|&&(d, v)| d < k_of(v))
+        let pick = trivial
+            .first()
             .map(|&(_, v)| v)
             .or_else(|| {
                 (0..nv).filter(|&v| !removed[v]).min_by(|&a, &b| {
@@ -1433,13 +1435,15 @@ fn colour(
             });
         let Some(v) = pick else { break };
         removed[v] = true;
-        by_degree.remove(&(degree[v], v));
+        trivial.remove(&(degree[v], v));
         stack.push(v);
         for &x in g.adj[v].iter() {
             if !removed[x] {
-                by_degree.remove(&(degree[x], x));
+                trivial.remove(&(degree[x], x));
                 degree[x] -= 1;
-                by_degree.insert((degree[x], x));
+                if degree[x] < k_most && degree[x] < k_v[x] {
+                    trivial.insert((degree[x], x));
+                }
             }
         }
     }
@@ -1685,8 +1689,21 @@ fn spill(
     // what a reload does and no store.  SELCC_NO=remat: frame slots.
     let mut remat: HashMap<u32, MachInstr> = HashMap::new();
     if !crate::switches::off("remat") {
+        // Where each spilled vreg is defined, in order: one pass, not one
+        // per vreg (cctest_csmith_b6e579b1 spills thousands).
+        let mut def_at: HashMap<u32, Vec<usize>> = HashMap::new();
+        for (i, e) in eff.iter().enumerate() {
+            for v in &e.vdefs {
+                if spilled.contains_key(v) {
+                    let at = def_at.entry(*v).or_default();
+                    if at.last() != Some(&i) {
+                        at.push(i);
+                    }
+                }
+            }
+        }
         for &v in spilled.keys() {
-            let defs: Vec<usize> = (0..n).filter(|&i| eff[i].vdefs.contains(&v)).collect();
+            let defs: &[usize] = def_at.get(&v).map_or(&[], |d| d);
             let alone = |i: usize| span[i] == (i, i);
             let same = defs.iter().all(|&i| {
                 alone(i)
@@ -1867,8 +1884,7 @@ pub struct Reload {
 
 /// Where the copy `reload` became is in `stream`, if it is there as it was
 /// made and none of the registers its load reads has gone to the frame.
-fn reload_at(stream: &[MachInstr], reload: &Reload, slots: &BTreeMap<u32, u32>) -> Option<usize> {
-    let copy = MachInstr::compute_pass(reload.dst, reload.src);
+fn reload_at(copies: &HashMap<(u32, u32), (usize, usize)>, reload: &Reload, slots: &BTreeMap<u32, u32>) -> Option<usize> {
     let reads_spilled = reload
         .load
         .iter()
@@ -1877,13 +1893,25 @@ fn reload_at(stream: &[MachInstr], reload: &Reload, slots: &BTreeMap<u32, u32>) 
     if reads_spilled || slots.contains_key(&reload.dst) {
         return None;
     }
-    let mut at = stream.iter().enumerate().filter(|(_, mi)| mi.instr == copy.instr && mi.reloc.is_none()).map(|(i, _)| i);
-    let first = at.next();
     // Made once, by the one copy.
-    if at.next().is_some() {
-        return None;
+    match copies.get(&(reload.dst, reload.src)) {
+        Some(&(at, 1)) => Some(at),
+        _ => None,
     }
-    first
+}
+
+/// Each copy `reload_at` looks for in `stream` (`MachInstr::compute_pass`),
+/// by its two registers: where it first is and how many times.
+fn copies_in(stream: &[MachInstr]) -> HashMap<(u32, u32), (usize, usize)> {
+    let mut out: HashMap<(u32, u32), (usize, usize)> = HashMap::new();
+    for (i, mi) in stream.iter().enumerate() {
+        if let Instruction::Compute { cond, compute: ComputeOp::Alu(AluOp::Pass { rn, rx }) } = mi.instr {
+            if cond == target::COND_TRUE && mi.reloc.is_none() {
+                out.entry((rn, rx)).or_insert((i, 0)).1 += 1;
+            }
+        }
+    }
+    out
 }
 
 /// `stream` with the copy at `at` replaced by `reload`'s load, and the
@@ -2024,9 +2052,10 @@ pub fn try_allocate(
                         depth > 0
                     })
                     .collect();
+                let copies = copies_in(&stream);
                 let outside: Vec<(usize, &Reload)> = held
                     .iter()
-                    .filter_map(|r| reload_at(&stream, r, &slots).filter(|&at| !looped[at]).map(|at| (at, *r)))
+                    .filter_map(|r| reload_at(&copies, r, &slots).filter(|&at| !looped[at]).map(|at| (at, *r)))
                     .collect();
                 if outside.is_empty() || saved_in(&stream, &m) == 0 {
                     break m;
@@ -2040,9 +2069,10 @@ pub fn try_allocate(
                     put_back(&mut trial, &mut trial_index, *at, r);
                 }
                 let trial_labels = labels_at(&trial_index, trial.len());
+                let out_set: HashSet<*const Reload> = outside.iter().map(|(_, o)| *o as *const Reload).collect();
                 let rest: BTreeSet<(u32, u32)> = held
                     .iter()
-                    .filter(|r| !outside.iter().any(|(_, o)| std::ptr::eq(*o, **r)))
+                    .filter(|r| !out_set.contains(&(**r as *const Reload)))
                     .map(|r| (r.dst, r.src))
                     .collect();
                 match colour(&trial, &trial_labels, &unspillable, &temporaries, &rest) {
@@ -2059,17 +2089,19 @@ pub fn try_allocate(
             Err(vs) => {
                 // A value held for a copy that a load can stand in for is
                 // not spilled: the load goes back instead.
-                let mut back: Vec<(usize, &Reload)> = held
-                    .iter()
-                    .filter(|r| vs.contains(&r.dst) || vs.contains(&r.src))
-                    .filter_map(|r| reload_at(&stream, r, &slots).map(|at| (at, *r)))
+                let wanted: Vec<&Reload> = held.iter().copied().filter(|r| vs.contains(&r.dst) || vs.contains(&r.src)).collect();
+                let copies = if wanted.is_empty() { HashMap::new() } else { copies_in(&stream) };
+                let mut back: Vec<(usize, &Reload)> = wanted
+                    .into_iter()
+                    .filter_map(|r| reload_at(&copies, r, &slots).map(|at| (at, r)))
                     .collect();
                 if !back.is_empty() {
                     back.sort_by(|a, b| b.0.cmp(&a.0));
                     for (at, r) in &back {
                         put_back(&mut stream, &mut index, *at, r);
                     }
-                    held.retain(|r| !back.iter().any(|(_, b)| std::ptr::eq(*b, *r)));
+                    let gone: HashSet<*const Reload> = back.iter().map(|(_, b)| *b as *const Reload).collect();
+                    held.retain(|r| !gone.contains(&(*r as *const Reload)));
                     continue;
                 }
                 let mut new_spills = BTreeMap::new();

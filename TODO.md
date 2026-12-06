@@ -19,6 +19,23 @@
      function for every loop, loops times operations.  run.py now kills
      a selcc that runs past SEL_COMPILE_TIMEOUT (900 s) and fails the
      case.
+   - 2026-12-05, later: the passes over the hardware loops work a piece
+     of the function at a time (control enters a piece only at its top
+     and leaves only past its end) or keep what they ask of the whole
+     function until a loop changes, then bring it up to date from the
+     change alone; pad_loop_tops likewise on the machine code, the
+     allocator's spill and colouring without a scan per vreg.  The case
+     now compiles in 154 s (test_main is compiled four times, by the
+     comparison compiles), the corpus to identical assembly (but
+     lacc_c89_macro_predefined's __TIME__, and perf_jam_passes and
+     perf_afft_dif_g, which differ between runs on main too), and a
+     unit test of 4000 counted loops runs the loop passes in about a
+     second (past 6 minutes before).  Item 30's two seeds have the same
+     cause: 50 s to 19 s and 377 s to 166 s, identical output.  Left:
+     still well over a minute; the time is spread over index_walks,
+     dag_gathers, pipeline, dag_walks (a whole-function rebuild of
+     labels and the op vector for each loop a pass changes), the
+     allocator (6-8 s a compile) and the remaining linear passes.
 
 39. [determinism] selcc's output differs from one run to the next on the
    same input: perf_jam_passes gave four different assemblies from four
