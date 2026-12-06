@@ -1,3 +1,12 @@
+38. [hang] selcc never finished compiling csmith_b6e579b1 (csmith seed
+   3068492209, fuzz 2026-12-05, -proc ADSP-21565 -char-size-8 -S): killed
+   after 92 minutes of CPU at 321 MB.  Three stack samples all sit in
+   loops::hoist_invariants calling find_loops (IrOp::targets, the hash-set
+   chain), from emit_function_with.  Find whether hoisting repeats without
+   end or rebuilds the loop forest once per hoist, fix it, and give the
+   fuzzer a compile timeout so a hang is logged rather than waited on.
+   Item 30 may share the cause.  1 d
+
 26. [perf] The inliner's greedy bottom-up order: a callee that measures
    smaller is inlined into its parent first, the parent's frame then past
    test_main's frame cap for the inline that paid (cctest_csmith_41cdd297's
