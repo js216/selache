@@ -41,7 +41,7 @@
 //! of branches on known values (`ccp`) and the removal of dead code and
 //! loops all see the callee's operations among its own.
 
-use std::collections::{HashMap, HashSet};
+use crate::det_hash::{HashMap, HashSet};
 
 use crate::ir::{IrOp, Label, VReg};
 use crate::ir_opt::{dest_vregs, source_vregs};
@@ -400,7 +400,7 @@ pub fn inline_calls(fns: &mut [Fn], address_taken: &HashSet<String>) {
                 .collect()
         })
         .collect();
-    let mut sites: HashMap<usize, usize> = HashMap::new();
+    let mut sites: HashMap<usize, usize> = HashMap::default();
     for c in calls.iter().flatten() {
         *sites.entry(*c).or_default() += 1;
     }
@@ -440,7 +440,7 @@ pub fn inline_calls(fns: &mut [Fn], address_taken: &HashSet<String>) {
             let mut frame = if peaks { frame0 + inlined_peak[c] } else { frame0 };
             let known = constants(&ops);
             let looped = in_loop(&ops);
-            let mut memo: HashMap<(usize, Vec<Option<i64>>), i64> = HashMap::new();
+            let mut memo: HashMap<(usize, Vec<Option<i64>>), i64> = HashMap::default();
             let mut take: Vec<Option<usize>> = vec![None; ops.len()];
             let mut grown = size[c];
             for (i, op) in ops.iter().enumerate() {
@@ -762,7 +762,7 @@ mod tests {
                 0,
             ),
         ];
-        inline_calls(&mut fns, &HashSet::new());
+        inline_calls(&mut fns, &HashSet::default());
         let main = &fns[2].ir.ops;
         assert!(!main.iter().any(|op| matches!(op, IrOp::Call(_, n, _) if n == "once")), "{main:?}");
         assert_eq!(main.iter().filter(|op| matches!(op, IrOp::Call(_, n, _) if n == "twice")).count(), 2);
@@ -790,7 +790,7 @@ mod tests {
             f("small", true, small, 2),
             f("main", false, ops, 6),
         ];
-        inline_calls(&mut fns, &HashSet::new());
+        inline_calls(&mut fns, &HashSet::default());
         let main = &fns[2].ir.ops;
         assert!(!main.iter().any(|op| matches!(op, IrOp::Call(..))), "{main:?}");
     }

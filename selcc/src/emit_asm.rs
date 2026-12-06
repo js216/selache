@@ -12,7 +12,7 @@
 //! final step uses `selinstr::instruction_to_text` and patches relocated
 //! branches and address loads to reference symbolic names.
 
-use std::collections::{HashMap, HashSet};
+use crate::det_hash::{HashMap, HashSet};
 use std::fmt::Write;
 
 use crate::ast::{BinaryOp, Expr, Function, TranslationUnit, UnaryOp};
@@ -108,7 +108,7 @@ impl Scope {
 
 pub fn check_scopes(unit: &TranslationUnit) -> Result<()> {
     let global_types: HashMap<String, crate::types::Type> = unit.globals.iter().map(|g| (g.name.clone(), g.ty.clone())).collect();
-    let mut first_decl: HashMap<&str, usize> = HashMap::new();
+    let mut first_decl: HashMap<&str, usize> = HashMap::default();
     for (i, g) in unit.globals.iter().enumerate() {
         first_decl.entry(g.name.as_str()).or_insert(i);
     }
@@ -211,7 +211,7 @@ pub fn check_scopes(unit: &TranslationUnit) -> Result<()> {
 }
 
 pub fn emit_module(unit: &TranslationUnit) -> Result<AsmModule> {
-    emit_module_sections(&mut unit.clone(), &std::collections::HashMap::new())
+    emit_module_sections(&mut unit.clone(), &crate::det_hash::HashMap::default())
 }
 
 /// libsel's symbol for printf's floating conversions.
@@ -238,7 +238,7 @@ struct CompiledFunction {
 /// lowered.
 pub fn emit_module_sections(
     unit: &mut TranslationUnit,
-    pragma_sections: &std::collections::HashMap<String, String>,
+    pragma_sections: &crate::det_hash::HashMap<String, String>,
 ) -> Result<AsmModule> {
     crate::swp::set_sections(pragma_sections);
     let mut out = String::new();
@@ -390,7 +390,7 @@ pub fn emit_module_sections(
     let mut lowered_types = global_types.clone();
     // Where each global is first declared: a function sees only those
     // declared above it.
-    let mut first_decl: HashMap<&str, usize> = HashMap::new();
+    let mut first_decl: HashMap<&str, usize> = HashMap::default();
     for (i, g) in unit.globals.iter().enumerate() {
         first_decl.entry(g.name.as_str()).or_insert(i);
     }
@@ -440,7 +440,7 @@ pub fn emit_module_sections(
     // SELCC_NO=inline_calls: no call is inlined here.
     if !crate::switches::off("inline_calls") {
         let fn_names: HashSet<String> = lowered.iter().map(|f| f.name.clone()).collect();
-        let mut taken: HashSet<String> = HashSet::new();
+        let mut taken: HashSet<String> = HashSet::default();
         for f in &lowered {
             for op in &f.ir.ops {
                 if let crate::ir::IrOp::LoadGlobal(_, n) = op {
@@ -493,9 +493,9 @@ pub fn emit_module_sections(
     // statements go, which are as large as the IR and would stay for the
     // rest of the unit.
     // SELCC_NO=hot_data: every object equally warm, so declaration order.
-    let hot_tallies = (!crate::switches::off("hot_data")).then(|| crate::hotness::tally(unit, &HashMap::new()));
+    let hot_tallies = (!crate::switches::off("hot_data")).then(|| crate::hotness::tally(unit, &HashMap::default()));
     let place_tallies = auto_place.then(|| {
-        let mut shapes: HashMap<String, crate::hotness::Shape> = HashMap::new();
+        let mut shapes: HashMap<String, crate::hotness::Shape> = HashMap::default();
         let objects = unit
             .globals
             .iter()
@@ -973,7 +973,7 @@ pub fn emit_module_sections(
     data_entries.extend(extra_data);
     // Deduplicate data entries (later entry wins — handles tentative then init).
     {
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::default();
         let mut deduped = Vec::new();
         for e in data_entries.into_iter().rev() {
             if seen.insert(e.name.clone()) {
@@ -1020,7 +1020,7 @@ pub fn emit_module_sections(
     // Skip names already emitted in the data section (tentative + init).
     let data_names: HashSet<String> = data_entries.iter().map(|e| e.name.clone()).collect();
     let mut bss_entries: Vec<(String, u32, bool)> = Vec::new();
-    let mut bss_seen: HashSet<String> = HashSet::new();
+    let mut bss_seen: HashSet<String> = HashSet::default();
     for global in &unit.globals {
         if global.is_extern {
             continue;
@@ -1169,7 +1169,7 @@ pub fn emit_module_sections(
         .collect();
     let heat = match &hot_tallies {
         Some(t) => crate::hotness::data_hotness(unit, t, &machine_refs),
-        None => HashMap::new(),
+        None => HashMap::default(),
     };
     let pinned_l1_bytes: usize = placed
         .iter()
@@ -1242,16 +1242,16 @@ pub fn emit_module_sections(
     // declare.  Dropping a request whose target is neither initialised data
     // nor zero-filled only surfaces as `unresolved symbol` at link time.
     {
-        let bss_names: std::collections::HashSet<&str> =
+        let bss_names: crate::det_hash::HashSet<&str> =
             bss_entries.iter().map(|(name, _, _)| name.as_str()).collect();
-        let extern_names: std::collections::HashSet<&str> = unit
+        let extern_names: crate::det_hash::HashSet<&str> = unit
             .globals
             .iter()
             .filter(|g| g.is_extern)
             .map(|g| g.name.as_str())
             .collect();
         let mut extern_decls: HashSet<String> = externs.iter().cloned().collect();
-        let mut emitted_aliases: HashSet<String> = HashSet::new();
+        let mut emitted_aliases: HashSet<String> = HashSet::default();
         for req in &interior_reqs {
             if data_entries.iter().any(|e| e.name == req.target_global)
                 || bss_names.contains(req.target_global.as_str())
@@ -2262,7 +2262,7 @@ fn readonly_words<'a>(
         is_const && matches!(t, Type::Int | Type::Long | Type::Float | Type::Enum { .. })
             || is_const && matches!(t, Type::Unsigned(inner) if matches!(**inner, Type::Int | Type::Long))
     }
-    let mut out = HashMap::new();
+    let mut out = HashMap::default();
     for (name, ty, init) in objects {
         let Some(init) = init else { continue };
         if !whole_word_const(ty, tctx) {
@@ -6610,7 +6610,7 @@ fn emit_function_with(
     let local_slots_pre = count_local_slots(&allocated);
     let (mut adjusted, adjust_map) = adjust_frame_offsets(&allocated, num_saved, local_slots_pre);
 
-    let mut label_map: HashMap<Label, usize> = HashMap::new();
+    let mut label_map: HashMap<Label, usize> = HashMap::default();
     for &(label, old_idx) in &isel_result.label_positions {
         // Thread the isel-level position through regalloc's spill
         // insertions, then through adjust_frame_offsets's access
@@ -6799,14 +6799,14 @@ fn emit_function_with(
     let return_seq_starts = find_return_sequence_starts(&resolved);
     let (body_with_epilogues, body_index_map) =
         splice_epilogues(resolved, &return_seq_starts, &epilogue);
-    let return_seq_start_set: std::collections::HashSet<usize> =
+    let return_seq_start_set: crate::det_hash::HashSet<usize> =
         return_seq_starts.iter().copied().collect();
 
     // Rebase label_insertions: keys were function-absolute indices
     // (prologue_len + body_index). The prologue is unchanged; only
     // positions inside the body shift, by `body_index_map`.
     let mut rebased_label_insertions: HashMap<usize, Vec<String>> =
-        HashMap::with_capacity(label_insertions.len());
+        HashMap::with_capacity_and_hasher(label_insertions.len(), Default::default());
     for (abs_idx, labels) in label_insertions.drain() {
         let new_abs = if abs_idx >= prologue_len {
             let body_idx = abs_idx - prologue_len;
@@ -6845,7 +6845,7 @@ fn emit_function_with(
     // `.L_ret_*` relocation) and emit the matching return label right
     // after it.
     let mut final_instrs = Vec::with_capacity(instrs.len());
-    let mut new_label_insertions: HashMap<usize, Vec<String>> = HashMap::new();
+    let mut new_label_insertions: HashMap<usize, Vec<String>> = HashMap::default();
 
     let mut insert_after: Vec<usize> = Vec::new();
     for (i, mi) in instrs.iter().enumerate() {
@@ -8080,7 +8080,7 @@ fn copy_loop_top_sources(instrs: Vec<MachInstr>, label_map: &mut HashMap<Label, 
     let mut out = instrs;
     let mut loops = hardware_loops(&out, label_map);
     loops.sort_by_key(|&(d, e)| e - d);
-    let mut done: HashSet<usize> = HashSet::new();
+    let mut done: HashSet<usize> = HashSet::default();
     // What the loops are asked of the whole code, kept until a copy goes
     // in: worked out again for each loop, each cost a pass or several
     // over the function (cctest_csmith_b6e579b1).
@@ -8328,7 +8328,7 @@ fn version_loop_counts(instrs: Vec<MachInstr>, label_map: &mut HashMap<Label, us
         _ => false,
     });
     let mut out = instrs;
-    let mut split: HashSet<usize> = HashSet::new();
+    let mut split: HashSet<usize> = HashSet::default();
     if reads_lcntr {
         return (out, split);
     }
@@ -8403,7 +8403,7 @@ fn version_loop_counts(instrs: Vec<MachInstr>, label_map: &mut HashMap<Label, us
             continue;
         }
         // The labels the body names, each at a place in it or at its end.
-        let mut inside: HashMap<Label, Label> = HashMap::new();
+        let mut inside: HashMap<Label, Label> = HashMap::default();
         let mut copyable = out[p..d].iter().chain(&out[e..after]).all(|mi| mi.reloc.is_none() || !mi.reloc.as_ref().is_some_and(|r| r.symbol.starts_with(".L")));
         for mi in body {
             let named = match mi.instr {
@@ -8827,7 +8827,7 @@ fn pad_loop_tops_in_pieces(instrs: &[MachInstr], label_map: &mut HashMap<Label, 
     let live = data_regs_live_in(instrs, &succ, label_map);
     let mut floor = top_label(label_map.keys().copied());
     let mut out: Vec<MachInstr> = Vec::with_capacity(n + n / 8);
-    let mut labels: HashMap<Label, usize> = HashMap::new();
+    let mut labels: HashMap<Label, usize> = HashMap::default();
     let mut fixed: [Option<i64>; 32] = [None; 32];
     for (m, v) in [(5, 0), (6, 1), (7, -1), (13, 0), (14, 1), (15, -1)] {
         fixed[16 + m] = Some(v);
@@ -8905,7 +8905,7 @@ fn pad_loop_tops(instrs: &[MachInstr], label_map: &mut HashMap<Label, usize>, sa
     };
     let renamed = rename_loop_top_sources(instrs, label_map, &regs, &[]);
     let hoist = !crate::switches::off("loop_top_hoist");
-    let hoisted = if hoist { hoist_past_loop_top_loads(renamed, label_map, &HashSet::new(), true) } else { renamed };
+    let hoisted = if hoist { hoist_past_loop_top_loads(renamed, label_map, &HashSet::default(), true) } else { renamed };
     let copied = copy_loop_top_sources(hoisted, label_map, &caller_saved);
     let (versioned, split) = version_loop_counts(copied, label_map, &caller_saved);
     let versioned = if hoist { hoist_past_loop_top_loads(versioned, label_map, &split, false) } else { versioned };
@@ -9511,7 +9511,7 @@ fn eliminate_fallthrough_frame_reload(
     // access field names no single slot, so nothing can be shown dead then.
     let frame_ureg_i = target::ureg_i(target::FRAME_PTR);
     let frame_ureg_pre = target::ureg_i_pre(target::FRAME_PTR);
-    let mut addr_taken: std::collections::HashSet<i8> = std::collections::HashSet::new();
+    let mut addr_taken: crate::det_hash::HashSet<i8> = crate::det_hash::HashSet::default();
     let mut addr_taken_unknown = false;
 
     for (idx, mi) in instrs.iter().enumerate() {
@@ -9543,7 +9543,7 @@ fn eliminate_fallthrough_frame_reload(
         return instrs.to_vec();
     }
 
-    let branch_targets: std::collections::HashSet<usize> = label_map.values().copied().collect();
+    let branch_targets: crate::det_hash::HashSet<usize> = label_map.values().copied().collect();
     let positions: Vec<(u32, usize)> = label_map.iter().map(|(&l, &i)| (l, i)).collect();
     let succ = regalloc::compute_successors_pub(instrs, &positions);
 
@@ -10105,8 +10105,8 @@ fn pack_multifunction(
     instrs: &[MachInstr],
     label_map: &mut HashMap<Label, usize>,
 ) -> Vec<MachInstr> {
-    let branch_targets: std::collections::HashSet<usize> = label_map.values().copied().collect();
-    let mut delay: std::collections::HashSet<usize> = std::collections::HashSet::new();
+    let branch_targets: crate::det_hash::HashSet<usize> = label_map.values().copied().collect();
+    let mut delay: crate::det_hash::HashSet<usize> = crate::det_hash::HashSet::default();
     for (i, mi) in instrs.iter().enumerate() {
         let delayed = matches!(
             mi.instr,
@@ -10168,8 +10168,8 @@ const SHARED_REACH: i32 = -32;
 /// delay slot, or under a condition stays.
 fn spills_into_reach(instrs: &[MachInstr], label_map: &mut HashMap<Label, usize>, spill_base: i32) -> Vec<MachInstr> {
     let n = instrs.len();
-    let targets: std::collections::HashSet<usize> = label_map.values().copied().collect();
-    let mut delay: std::collections::HashSet<usize> = std::collections::HashSet::new();
+    let targets: crate::det_hash::HashSet<usize> = label_map.values().copied().collect();
+    let mut delay: crate::det_hash::HashSet<usize> = crate::det_hash::HashSet::default();
     for (i, mi) in instrs.iter().enumerate() {
         if matches!(
             mi.instr,
@@ -10239,7 +10239,7 @@ fn spills_into_reach(instrs: &[MachInstr], label_map: &mut HashMap<Label, usize>
     };
     // What the accesses of `from` would share, moved into reach: each
     // access and the compute beside it it would join.
-    let pairs = |from: &[usize], slot: i32, taken: &mut std::collections::HashSet<usize>| -> Vec<(usize, usize, Instruction)> {
+    let pairs = |from: &[usize], slot: i32, taken: &mut crate::det_hash::HashSet<usize>| -> Vec<(usize, usize, Instruction)> {
         let mut out = Vec::new();
         for &i in from {
             let a = access_at(i, slot);
@@ -10267,12 +10267,12 @@ fn spills_into_reach(instrs: &[MachInstr], label_map: &mut HashMap<Label, usize>
         .map(|(&s, v)| (s, v.iter().filter(|&&i| fused(i)).map(|&i| weight(i)).sum()))
         .collect();
     inside.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal).then(b.0.cmp(&a.0)));
-    let mut taken = std::collections::HashSet::new();
+    let mut taken = crate::det_hash::HashSet::default();
     let mut outside: Vec<(i32, f64)> = slots
         .iter()
         .filter(|(&s, _)| s < SHARED_REACH && !fixed.contains(&s))
         .filter_map(|(&s, v)| {
-            let shared: Vec<usize> = pairs(v, SHARED_REACH, &mut std::collections::HashSet::new())
+            let shared: Vec<usize> = pairs(v, SHARED_REACH, &mut crate::det_hash::HashSet::default())
                 .iter()
                 .map(|&(a, b, _)| if v.contains(&a) { a } else { b })
                 .collect();
@@ -10466,7 +10466,7 @@ fn mf_mem_data_regs(instr: &Instruction) -> (Vec<u32>, Vec<u32>) {
 /// access through I4 post-modifies by M5, which holds zero.
 fn reuse_scratch_index(instrs: &[MachInstr], label_map: &mut HashMap<Label, usize>) -> Vec<MachInstr> {
     let i4 = target::ureg_i(target::SCRATCH_I);
-    let targets: std::collections::HashSet<usize> = label_map.values().copied().collect();
+    let targets: crate::det_hash::HashSet<usize> = label_map.values().copied().collect();
     let data = |r: u32| r < 0x10 || (0x50..0x60).contains(&r);
     let mut held: Option<u32> = None;
     let mut removed = Vec::new();
@@ -10530,7 +10530,7 @@ fn reuse_scratch_index(instrs: &[MachInstr], label_map: &mut HashMap<Label, usiz
 /// it (`reuse_scratch_index` forgets it at each label and at anything
 /// outside its list), so what one window sets nothing after it reads.
 fn early_scratch_index(instrs: &[MachInstr], label_map: &HashMap<Label, usize>) -> Vec<MachInstr> {
-    let targets: std::collections::HashSet<usize> = label_map.values().copied().collect();
+    let targets: crate::det_hash::HashSet<usize> = label_map.values().copied().collect();
     let mut out = instrs.to_vec();
     let delayed = |out: &[MachInstr], k: usize| {
         matches!(
@@ -10611,7 +10611,7 @@ fn early_scratch_index(instrs: &[MachInstr], label_map: &HashMap<Label, usize>) 
 /// instead, which the shifter then writes.  Not where the change would
 /// put the ALU compute right after a late result it reads.
 fn early_conditions(instrs: &[MachInstr], label_map: &HashMap<Label, usize>) -> Vec<MachInstr> {
-    let targets: std::collections::HashSet<usize> = label_map.values().copied().collect();
+    let targets: crate::det_hash::HashSet<usize> = label_map.values().copied().collect();
     let mut out = instrs.to_vec();
     let delayed = |out: &[MachInstr], k: usize| {
         matches!(
@@ -10784,12 +10784,12 @@ fn if_convert_once(instrs: &[MachInstr], label_map: &mut HashMap<Label, usize>, 
     if entries.len() > n {
         return None;
     }
-    let mut labels_at: HashMap<usize, Vec<Label>> = HashMap::new();
+    let mut labels_at: HashMap<usize, Vec<Label>> = HashMap::default();
     for (&l, &p) in lm.iter() {
         labels_at.entry(p).or_default().push(l);
     }
-    let mut refs: HashMap<Label, usize> = HashMap::new();
-    let mut tabled: HashSet<Label> = HashSet::new();
+    let mut refs: HashMap<Label, usize> = HashMap::default();
+    let mut tabled: HashSet<Label> = HashSet::default();
     for mi in instrs {
         match mi.instr {
             Instruction::Branch { target: BranchTarget::PcRelative(l), .. } => *refs.entry(l as Label).or_default() += 1,
@@ -11077,7 +11077,7 @@ fn passes_scratch(x: &MachInstr, pm: bool, src: u32) -> bool {
 /// each can go through I12 instead and nothing between touches I12 or
 /// M13-M15: up to the next write of I4, a label, or anything that ends
 /// what `reuse_scratch_index` lets I4 carry.
-fn scratch_window(out: &[MachInstr], j: usize, targets: &std::collections::HashSet<usize>) -> Option<Vec<usize>> {
+fn scratch_window(out: &[MachInstr], j: usize, targets: &crate::det_hash::HashSet<usize>) -> Option<Vec<usize>> {
     let pm_side = |u: u32| matches!(u, 0x1C | 0x2D..=0x2F | 0x3C | 0x4C);
     let i4 = target::ureg_i(target::SCRATCH_I);
     let mut uses = Vec::new();
@@ -11162,7 +11162,7 @@ fn eliminate_dead_adjacent_load_imms(
     instrs: &[MachInstr],
     label_map: &mut HashMap<Label, usize>,
 ) -> Vec<MachInstr> {
-    let branch_targets: std::collections::HashSet<usize> = label_map.values().copied().collect();
+    let branch_targets: crate::det_hash::HashSet<usize> = label_map.values().copied().collect();
     let mut removed = Vec::new();
     let mut result = Vec::with_capacity(instrs.len());
     let mut i = 0;
@@ -11210,7 +11210,7 @@ fn reg_dead_after(
     instrs: &[MachInstr],
     start: usize,
     reg: u32,
-    branch_targets: &std::collections::HashSet<usize>,
+    branch_targets: &crate::det_hash::HashSet<usize>,
 ) -> bool {
     for (idx, mi) in instrs.iter().enumerate().skip(start) {
         if branch_targets.contains(&idx) {
@@ -11241,7 +11241,7 @@ fn forward_frameaddr_spill_to_hidden_arg(
     instrs: &[MachInstr],
     label_map: &mut HashMap<Label, usize>,
 ) -> Vec<MachInstr> {
-    let branch_targets: std::collections::HashSet<usize> = label_map.values().copied().collect();
+    let branch_targets: crate::det_hash::HashSet<usize> = label_map.values().copied().collect();
     let mut result = Vec::with_capacity(instrs.len());
     let mut shifts = Vec::new();
     let mut i = 0;
@@ -11385,7 +11385,7 @@ fn eliminate_dead_copies(
     instrs: &[MachInstr],
     label_map: &mut HashMap<Label, usize>,
 ) -> Vec<MachInstr> {
-    let branch_targets: std::collections::HashSet<usize> = label_map.values().copied().collect();
+    let branch_targets: crate::det_hash::HashSet<usize> = label_map.values().copied().collect();
 
     // `source_regs` / `dest_regs` only enumerate register operands for a
     // subset of instruction forms exhaustively. For the forward liveness scan
@@ -11480,7 +11480,7 @@ fn eliminate_dead_copies(
         return instrs.to_vec();
     }
 
-    let removed_set: std::collections::HashSet<usize> = removed.iter().copied().collect();
+    let removed_set: crate::det_hash::HashSet<usize> = removed.iter().copied().collect();
     let mut result = Vec::with_capacity(instrs.len() - removed.len());
     for (i, mi) in instrs.iter().enumerate() {
         if !removed_set.contains(&i) {
@@ -11498,7 +11498,7 @@ fn eliminate_dead_copies(
 /// instruction to write ASTAT before it was an AND, OR, XOR, NOT or PASS
 /// that produced Rx, and those set AZ, AV, AN, AC, AS and AI exactly as
 /// PASS does (Programming Reference, table 3-2).
-fn pass_repeats_flags(instrs: &[MachInstr], i: usize, targets: &std::collections::HashSet<usize>) -> bool {
+fn pass_repeats_flags(instrs: &[MachInstr], i: usize, targets: &crate::det_hash::HashSet<usize>) -> bool {
     use selinstr::encode::AluOp;
     let Some((x, _)) = is_pass_copy(&instrs[i].instr) else { return false };
     for j in (0..i).rev() {
@@ -11602,7 +11602,7 @@ fn simd_regions_clean(instrs: &[MachInstr]) -> bool {
 }
 
 fn eliminate_copies(instrs: &[MachInstr], label_map: &mut HashMap<Label, usize>) -> Vec<MachInstr> {
-    let mut use_count: HashMap<u32, u32> = HashMap::new();
+    let mut use_count: HashMap<u32, u32> = HashMap::default();
     for mi in instrs {
         for reg in source_regs(&mi.instr) {
             *use_count.entry(reg).or_insert(0) += 1;
@@ -11616,7 +11616,7 @@ fn eliminate_copies(instrs: &[MachInstr], label_map: &mut HashMap<Label, usize>)
     // about to rewrite), a jump from elsewhere lands on an instruction
     // whose operands depend on a value that was never produced on that
     // path. Build the target set once from the label map.
-    let branch_targets: std::collections::HashSet<usize> = label_map.values().copied().collect();
+    let branch_targets: crate::det_hash::HashSet<usize> = label_map.values().copied().collect();
 
     let mut removed = Vec::new();
     let mut result = Vec::with_capacity(instrs.len());
@@ -11731,7 +11731,7 @@ fn eliminate_copies(instrs: &[MachInstr], label_map: &mut HashMap<Label, usize>)
         *pos -= shift;
     }
 
-    let targets: std::collections::HashSet<usize> = label_map.values().copied().collect();
+    let targets: crate::det_hash::HashSet<usize> = label_map.values().copied().collect();
     let mut self_copy_indices = Vec::new();
     for (i, mi) in result.iter().enumerate() {
         if let Some((dst, src)) = is_pass_copy(&mi.instr).filter(|_| {
@@ -12241,7 +12241,7 @@ fn resolve_branches(
     // a numeric offset. selas then resolves the label at assembly time, in
     // whatever unit (words or parcels) the output mode needs, and suppresses
     // VISA compression inside the loop body.
-    let mut label_insertions: HashMap<usize, Vec<String>> = HashMap::new();
+    let mut label_insertions: HashMap<usize, Vec<String>> = HashMap::default();
     for (i, mi) in instrs.iter().enumerate() {
         // An `asm` statement's labels, and its jumps and loops to them,
         // are its own.
@@ -12408,7 +12408,7 @@ mod tests {
                 lw: false,
             })
         };
-        let cost = |v: &[MachInstr]| loop_cost(v, &HashMap::new(), &HashMap::new());
+        let cost = |v: &[MachInstr]| loop_cost(v, &HashMap::default(), &HashMap::default());
         let near = [set_index(1, 0), store(1)];
         let apart = [set_index(1, 0), plain_mi(Instruction::Nop), plain_mi(Instruction::Nop), plain_mi(Instruction::Nop), plain_mi(Instruction::Nop), store(1)];
         assert_eq!(cost(&near), 2.0 + 4.0);
@@ -12449,20 +12449,20 @@ mod tests {
                 add_regs(8, 3, 7),
             ]
         };
-        let mut labels = HashMap::from([(end, 6)]);
+        let mut labels = HashMap::from_iter([(end, 6)]);
         let out = pad_loop_tops(&body(add_regs(0, 13, 15), add_regs(0, 6, 6)), &mut labels, &[]);
         assert_eq!(out.len(), 10);
         assert!(out[1..4].iter().all(|mi| mi.instr == Instruction::Nop));
         assert_eq!(out[6].instr, load_through(false, 4).instr);
         assert_eq!(labels[&end], 9);
         // R0 computed there and not set again: the last pass's value, safe.
-        let mut labels = HashMap::from([(end, 6)]);
+        let mut labels = HashMap::from_iter([(end, 6)]);
         assert_eq!(pad_loop_tops(&body(add_regs(0, 13, 15), add_regs(6, 6, 6)), &mut labels, &[]).len(), 7);
         assert_eq!(labels[&end], 6);
         // R0 not computed there but set later, the next pass's value: with
         // no register free for a copy (R3 and R7 are read after the loop),
         // NOPs.
-        let mut labels = HashMap::from([(end, 6)]);
+        let mut labels = HashMap::from_iter([(end, 6)]);
         assert_eq!(pad_loop_tops(&body(add_regs(1, 13, 15), add_regs(0, 6, 6)), &mut labels, &[]).len(), 10);
         assert_eq!(labels[&end], 9);
     }
@@ -12486,7 +12486,7 @@ mod tests {
             ]
         };
         let pass = |rn, rx| plain_mi(Instruction::Compute { cond: target::COND_TRUE, compute: ComputeOp::Alu(AluOp::Pass { rn, rx }) });
-        let mut labels = HashMap::from([(end, 6)]);
+        let mut labels = HashMap::from_iter([(end, 6)]);
         let out = pad_loop_tops(&body(add_regs(0, 13, 15)), &mut labels, &[]);
         assert_eq!(out.len(), 6);
         assert_eq!(out[1].instr, add_regs(3, 13, 15).instr);
@@ -12494,12 +12494,12 @@ mod tests {
         assert_eq!(labels[&end], 6);
         // `R0 = PASS R0` computes nothing: R0 is the next pass's value at the
         // loop's end, and the transfer takes a copy of its own.
-        let mut labels = HashMap::from([(end, 6)]);
+        let mut labels = HashMap::from_iter([(end, 6)]);
         let out = pad_loop_tops(&body(pass(0, 0)), &mut labels, &[]);
         assert_eq!(out.len(), 7);
         let Instruction::Compute { compute: ComputeOp::Alu(AluOp::Pass { rn, rx: 0 }), .. } = out[2].instr else { panic!("{:?}", out[2].instr) };
         assert_eq!(out[3].instr, set_index(target::SCRATCH_I, rn).instr);
-        let mut labels = HashMap::from([(end, 6)]);
+        let mut labels = HashMap::from_iter([(end, 6)]);
         let mut after = body(add_regs(0, 13, 15));
         after.push(add_regs(8, 3, 7));
         assert_eq!(pad_loop_tops(&after, &mut labels, &[]).len(), 10);
@@ -12513,7 +12513,7 @@ mod tests {
             la: false,
             ci: false,
         }));
-        let mut labels = HashMap::from([(end, 7), (skip, 4)]);
+        let mut labels = HashMap::from_iter([(end, 7), (skip, 4)]);
         assert_eq!(pad_loop_tops(&entered, &mut labels, &[]).len(), 10);
     }
 
@@ -12534,7 +12534,7 @@ mod tests {
             add_regs(0, 6, 6),
             peyen(1),
         ];
-        let mut labels = HashMap::from([(end, 7)]);
+        let mut labels = HashMap::from_iter([(end, 7)]);
         let out = pad_loop_tops(&code, &mut labels, &[]);
         assert_eq!(out.iter().filter(|mi| mi.instr == Instruction::Nop).count(), 3, "{out:?}");
         assert_eq!(out.iter().filter(|mi| mi.instr != Instruction::Nop).map(|mi| mi.instr).collect::<Vec<_>>(), code.iter().map(|mi| mi.instr).collect::<Vec<_>>());
@@ -12558,13 +12558,13 @@ mod tests {
             add_regs(4, 1, 3),
         ];
         let nops = |out: &[MachInstr]| out.iter().filter(|mi| mi.instr == Instruction::Nop).count();
-        let mut labels = HashMap::from([(end, 7)]);
+        let mut labels = HashMap::from_iter([(end, 7)]);
         let out = pad_loop_tops(&code, &mut labels, &[9]);
         assert_eq!(nops(&out), 0, "{out:?}");
         assert_eq!(out[1].instr, add_regs(9, 13, 15).instr);
-        let mut labels = HashMap::from([(end, 7)]);
+        let mut labels = HashMap::from_iter([(end, 7)]);
         assert!(nops(&pad_loop_tops(&code, &mut labels, &[])) > 0);
-        let mut labels = HashMap::from([(end, 7)]);
+        let mut labels = HashMap::from_iter([(end, 7)]);
         assert!(crate::switches::with_off("saved_top_renames", || nops(&pad_loop_tops(&code, &mut labels, &[9]))) > 0);
     }
 
@@ -12586,7 +12586,7 @@ mod tests {
                 add_regs(8, 7, 2),
             ]
         };
-        let labels = HashMap::from([(end, 6)]);
+        let labels = HashMap::from_iter([(end, 6)]);
         let regs: Vec<u32> = target::CALLER_SAVED.iter().map(|&r| r as u32).collect();
         let out = rename_loop_top_sources(&body(3), &labels, &regs, &[9]);
         assert_eq!(out[1].instr, add_regs(9, 13, 15).instr);
@@ -12712,7 +12712,7 @@ mod tests {
             walk_load(1),
             add_regs(2, 2, 1),
         ];
-        let mut labels = HashMap::from([(end, 3), (top, 0)]);
+        let mut labels = HashMap::from_iter([(end, 3), (top, 0)]);
         let out = pad_loop_tops(&code, &mut labels, &[]);
         assert!(out.iter().all(|mi| mi.instr != Instruction::Nop), "{out:?}");
         assert_eq!(out.len(), 9);
@@ -12733,7 +12733,7 @@ mod tests {
         // A known step needs no split.
         let mut known = code.clone();
         known.insert(0, plain_mi(Instruction::LoadImm { ureg: 0x20, value: 1 }));
-        let mut labels = HashMap::from([(end, 4)]);
+        let mut labels = HashMap::from_iter([(end, 4)]);
         assert_eq!(pad_loop_tops(&known, &mut labels, &[]).len(), 4);
     }
 
@@ -12747,9 +12747,9 @@ mod tests {
             walk_load(1),
             add_regs(2, 2, 1),
         ];
-        let mut labels = HashMap::from([(end, 3)]);
+        let mut labels = HashMap::from_iter([(end, 3)]);
         let (out, split) = version_loop_counts(code.clone(), &mut labels, &[4]);
-        assert_eq!(split, HashSet::from([3]));
+        assert_eq!(split, HashSet::from_iter([3]));
         let inc = alu(AluOp::Inc { rn: 4, rx: 4 }).instr;
         assert_eq!(out[0].instr, alu(AluOp::Dec { rn: 4, rx: 4 }).instr);
         assert!(matches!(out[1].instr, Instruction::Branch { cond: target::COND_EQ, .. }));
@@ -12772,9 +12772,9 @@ mod tests {
             walk_load(1),
             add_regs(2, 2, 1),
         ];
-        let mut labels = HashMap::from([(end, 3), (0, 0), (Label::MAX, 3), (Label::MAX - 1, 3)]);
+        let mut labels = HashMap::from_iter([(end, 3), (0, 0), (Label::MAX, 3), (Label::MAX - 1, 3)]);
         let (out, split) = version_loop_counts(code.clone(), &mut labels, &[4]);
-        assert_eq!(split, HashSet::from([3]));
+        assert_eq!(split, HashSet::from_iter([3]));
         assert_eq!(labels[&0], 0);
         assert_eq!(labels.len(), 4 + 3, "{labels:?}");
         for mi in &out {
@@ -12805,14 +12805,14 @@ mod tests {
                 plain_mi(Instruction::Nop),
             ]
         };
-        let mut labels = HashMap::from([(end, 8), (fallback, 8)]);
+        let mut labels = HashMap::from_iter([(end, 8), (fallback, 8)]);
         assert_eq!(pad_loop_tops(&code(4), &mut labels, &[]).len(), 9);
-        let mut labels = HashMap::from([(end, 8), (fallback, 8)]);
+        let mut labels = HashMap::from_iter([(end, 8), (fallback, 8)]);
         let out = pad_loop_tops(&code(2), &mut labels, &[]);
         assert!(matches!(out[5].instr, Instruction::Compute { compute: ComputeOp::Alu(AluOp::Dec { rx: 4, .. }), .. }), "{out:?}");
         let mut entered = code(4);
         entered.push(jump_to(target::COND_TRUE, 20));
-        let mut labels = HashMap::from([(end, 8), (fallback, 8), (20, 3)]);
+        let mut labels = HashMap::from_iter([(end, 8), (fallback, 8), (20, 3)]);
         let out = pad_loop_tops(&entered, &mut labels, &[]);
         assert!(matches!(out[5].instr, Instruction::Compute { compute: ComputeOp::Alu(AluOp::Dec { rx: 4, .. }), .. }), "{out:?}");
     }
@@ -12836,7 +12836,7 @@ mod tests {
             }
             v
         };
-        let mut labels = HashMap::from([(inner, 4), (outer, 5)]);
+        let mut labels = HashMap::from_iter([(inner, 4), (outer, 5)]);
         let out = pad_loop_tops(&code(true), &mut labels, &[]);
         assert!(out.iter().all(|mi| mi.instr != Instruction::Nop), "{out:?}");
         assert!(matches!(out[1].instr, Instruction::Compute { compute: ComputeOp::Alu(AluOp::Dec { rx: 4, .. }), .. }));
@@ -12844,7 +12844,7 @@ mod tests {
         assert_eq!(labels[&outer], 7);
         let Some(Instruction::Branch { target: BranchTarget::PcRelative(after), .. }) = out.last().map(|mi| mi.instr) else { panic!() };
         assert_eq!(labels[&(after as u32)], 6);
-        let mut labels = HashMap::from([(inner, 4), (outer, 4)]);
+        let mut labels = HashMap::from_iter([(inner, 4), (outer, 4)]);
         let out = pad_loop_tops(&code(false), &mut labels, &[]);
         assert!(out.iter().any(|mi| mi.instr == Instruction::Nop), "{out:?}");
         assert!(out.iter().all(|mi| !matches!(mi.instr, Instruction::Compute { compute: ComputeOp::Alu(AluOp::Dec { .. }), .. })));
@@ -12856,7 +12856,7 @@ mod tests {
             add_regs(2, 2, 1),
             add_regs(3, 3, 2),
         ];
-        let mut labels = HashMap::from([(inner, 4), (outer, 5)]);
+        let mut labels = HashMap::from_iter([(inner, 4), (outer, 5)]);
         let out = pad_loop_tops(&code, &mut labels, &[]);
         assert!(out.iter().all(|mi| mi.instr != Instruction::Nop), "{out:?}");
         let copy = out.iter().rposition(|mi| matches!(mi.instr, Instruction::DoLoop { .. })).unwrap();
@@ -12886,7 +12886,7 @@ mod tests {
             peyen(false),
             add_regs(3, 3, 3),
         ];
-        let mut labels = HashMap::from([(end, 4)]);
+        let mut labels = HashMap::from_iter([(end, 4)]);
         let out = pad_loop_tops(&code, &mut labels, &[]);
         assert!(out.iter().all(|mi| mi.instr != Instruction::Nop), "{out:?}");
         assert!(matches!(out[0].instr, Instruction::Compute { compute: ComputeOp::Alu(AluOp::Dec { rx: 4, .. }), .. }), "{out:?}");
@@ -12900,7 +12900,7 @@ mod tests {
         assert!(!simd[0] && !simd[1] && !simd[at] && !simd[at + 4] && !simd[out.len()]);
         let mut entered = code.clone();
         entered.push(jump_to(target::COND_TRUE, into));
-        let mut labels = HashMap::from([(end, 4), (into, 1)]);
+        let mut labels = HashMap::from_iter([(end, 4), (into, 1)]);
         let out = pad_loop_tops(&entered, &mut labels, &[]);
         assert!(out.iter().any(|mi| mi.instr == Instruction::Nop), "{out:?}");
         assert!(!simd_mode(&out).iter().zip(&out).any(|(&s, mi)| s && matches!(mi.instr, Instruction::Compute { compute: ComputeOp::Alu(AluOp::Dec { .. }), .. })));
@@ -12927,7 +12927,7 @@ mod tests {
         let pass = |rn, rx| plain_mi(Instruction::Compute { cond: target::COND_TRUE, compute: ComputeOp::Alu(AluOp::Pass { rn, rx }) });
         for first in [add_regs(0, 13, 15), pass(0, 0)] {
             let code = body(first);
-            let mut labels = HashMap::from([(end, 7)]);
+            let mut labels = HashMap::from_iter([(end, 7)]);
             let out = pad_loop_tops(&code, &mut labels, &[]);
             assert_eq!(out.iter().filter(|mi| mi.instr == Instruction::Nop).count(), 3, "{out:?}");
             assert_eq!(out.iter().filter(|mi| mi.instr != Instruction::Nop).map(|mi| mi.instr).collect::<Vec<_>>(), code.iter().map(|mi| mi.instr).collect::<Vec<_>>());
@@ -12944,19 +12944,19 @@ mod tests {
         let known = |_: usize, r: u32| (r == 9).then_some(4);
         let data = |b: &[MachInstr]| b.iter().map(|mi| data_writes(&mi.instr)).collect::<Vec<_>>();
         let straight = vec![walk_load(1), walk(3)];
-        assert!(steps_by_known(&straight, &data(&straight), 3, &known, 0, &HashMap::new(), 1));
+        assert!(steps_by_known(&straight, &data(&straight), 3, &known, 0, &HashMap::default(), 1));
         let looped = vec![plain_mi(Instruction::DoLoop { counter: encode::LoopCounter::Immediate(2), end_pc: inner }), walk(3), add_regs(2, 2, 1)];
-        let labels = HashMap::from([(inner, 3)]);
+        let labels = HashMap::from_iter([(inner, 3)]);
         assert!(!steps_by_known(&looped, &data(&looped), 3, &known, 0, &labels, 1));
         let back = vec![walk(3), jump_to(target::COND_EQ, top), add_regs(2, 2, 1)];
-        let labels = HashMap::from([(top, 1)]);
+        let labels = HashMap::from_iter([(top, 1)]);
         assert!(!steps_by_known(&back, &data(&back), 3, &known, 0, &labels, 1));
         let call = MachInstr {
             instr: Instruction::Branch { call: true, cond: target::COND_TRUE, target: BranchTarget::Absolute(0), delayed: false, la: false, ci: false },
             reloc: Some(Reloc { symbol: "f.".to_owned(), kind: RelocKind::Addr24 }),
         };
         let code = vec![plain_mi(Instruction::LoadImm { ureg: 9, value: 4 }), plain_mi(Instruction::LoadImm { ureg: 4, value: 4 }), call, add_regs(2, 2, 1)];
-        let consts = register_constants(&code, &HashMap::new());
+        let consts = register_constants(&code, &HashMap::default());
         assert_eq!(constant_before(&consts, 3, 9), Some(4));
         assert_eq!(constant_before(&consts, 3, 4), None);
     }
@@ -12983,11 +12983,11 @@ mod tests {
             v
         };
         let crc = body(vec![imm(1, 0xFFFF_FFE1), alu(AluOp::Pass { rn: 0, rx: 11 }), imm(14, 8)]);
-        let mut labels = HashMap::from([(end, crc.len())]);
+        let mut labels = HashMap::from_iter([(end, crc.len())]);
         let out = pad_loop_tops(&crc, &mut labels, &[]);
         assert!(out.iter().all(|mi| mi.instr != Instruction::Nop), "{out:?}");
         assert_eq!(out[6].instr, load(3).instr);
-        let mut sorted = |v: &[MachInstr]| {
+        let sorted = |v: &[MachInstr]| {
             let mut s: Vec<String> = v.iter().map(|mi| format!("{:?}", mi.instr)).collect();
             s.sort();
             s
@@ -12995,17 +12995,17 @@ mod tests {
         assert_eq!(sorted(&out), sorted(&crc));
         let store = plain_mi(Instruction::UregDagMove { pm: true, write: true, ureg: 9, i_reg: 12, m_reg: 13, cond: target::COND_TRUE, compute: None, post_modify: true, lw: false });
         let loads_after_store = body(vec![store, plain_mi(Instruction::UregDagMove { pm: true, write: false, ureg: 1, i_reg: 13, m_reg: 13, cond: target::COND_TRUE, compute: None, post_modify: false, lw: false }), load(14), add_regs(0, 3, 3)]);
-        let mut labels = HashMap::from([(end, loads_after_store.len())]);
+        let mut labels = HashMap::from_iter([(end, loads_after_store.len())]);
         let out = pad_loop_tops(&loads_after_store, &mut labels, &[]);
         assert!(out.iter().any(|mi| mi.instr == Instruction::Nop), "{out:?}");
         let cond = plain_mi(Instruction::Compute { cond: target::COND_EQ, compute: ComputeOp::Alu(AluOp::Pass { rn: 9, rx: 8 }) });
         let flags = body(vec![cond, alu(AluOp::Pass { rn: 0, rx: 11 }), alu(AluOp::Add { rn: 14, rx: 14, ry: 14 })]);
-        let mut labels = HashMap::from([(end, flags.len())]);
+        let mut labels = HashMap::from_iter([(end, flags.len())]);
         let out = pad_loop_tops(&flags, &mut labels, &[]);
         assert_eq!(out.iter().filter(|mi| mi.instr == Instruction::Nop).count(), 3, "{out:?}");
         let mut entered = crc.clone();
         entered.push(jump_to(target::COND_TRUE, into));
-        let mut labels = HashMap::from([(end, crc.len()), (into, 4)]);
+        let mut labels = HashMap::from_iter([(end, crc.len()), (into, 4)]);
         let out = pad_loop_tops(&entered, &mut labels, &[]);
         assert_eq!(out.iter().filter(|mi| mi.instr == Instruction::Nop).count(), 3, "{out:?}");
     }
@@ -13022,7 +13022,7 @@ mod tests {
     #[test]
     fn the_scratch_index_is_set_early() {
         let code = vec![add_regs(1, 2, 3), add_regs(5, 6, 7), set_index(4, 1), load_through(false, 0)];
-        let out = early_scratch_index(&code, &HashMap::new());
+        let out = early_scratch_index(&code, &HashMap::default());
         assert_eq!(out[1].instr, code[2].instr);
         assert_eq!(out[2].instr, code[1].instr);
     }
@@ -13033,14 +13033,14 @@ mod tests {
     fn a_second_index_goes_through_i12() {
         let code = vec![set_index(4, 1), load_through(false, 0), set_index(4, 3), load_through(false, 6)];
         let instrs = |v: &[MachInstr]| v.iter().map(|m| m.instr).collect::<Vec<_>>();
-        let out = early_scratch_index(&code, &HashMap::new());
+        let out = early_scratch_index(&code, &HashMap::default());
         let want = [set_index(4, 1), set_index(12, 3), load_through(false, 0), load_through(true, 6)];
         assert_eq!(instrs(&out), instrs(&want));
-        let labelled = early_scratch_index(&code, &HashMap::from([(9, 2)]));
+        let labelled = early_scratch_index(&code, &HashMap::from_iter([(9, 2)]));
         assert_eq!(instrs(&labelled), instrs(&code));
         // A DAG2 register cannot go through a PM access.
         let dag2 = vec![set_index(4, 1), load_through(false, 0), set_index(4, 3), load_through(false, 0x18)];
-        assert_eq!(instrs(&early_scratch_index(&dag2, &HashMap::new())), instrs(&dag2));
+        assert_eq!(instrs(&early_scratch_index(&dag2, &HashMap::default())), instrs(&dag2));
     }
 
     /// `I4 = R1` after `R1 = PASS R5` moves above it as `I4 = R5`; behind
@@ -13052,13 +13052,13 @@ mod tests {
         let copy = plain_mi(Instruction::Compute { cond: target::COND_TRUE, compute: ComputeOp::Alu(AluOp::Pass { rn: 1, rx: 5 }) });
         let code = vec![add_regs(6, 6, 7), copy.clone(), set_index(4, 1), load_through(false, 0)];
         let want = [set_index(4, 5), add_regs(6, 6, 7), copy.clone(), load_through(false, 0)];
-        assert_eq!(instrs(&early_scratch_index(&code, &HashMap::new())), instrs(&want));
+        assert_eq!(instrs(&early_scratch_index(&code, &HashMap::default())), instrs(&want));
         let mut behind = vec![set_index(4, 2), load_through(false, 0), copy.clone(), set_index(4, 1), load_through(false, 6)];
         let want = [set_index(4, 2), set_index(12, 5), load_through(false, 0), copy.clone(), load_through(true, 6)];
-        assert_eq!(instrs(&early_scratch_index(&behind, &HashMap::new())), instrs(&want));
+        assert_eq!(instrs(&early_scratch_index(&behind, &HashMap::default())), instrs(&want));
         behind.push(jump_to(target::COND_TRUE, 9));
         let want = [set_index(4, 2), load_through(false, 0), set_index(4, 5), copy, load_through(false, 6), jump_to(target::COND_TRUE, 9)];
-        assert_eq!(instrs(&early_scratch_index(&behind, &HashMap::from([(9, 6)]))), instrs(&want));
+        assert_eq!(instrs(&early_scratch_index(&behind, &HashMap::from_iter([(9, 6)]))), instrs(&want));
     }
 
     fn load_index_through(i_reg: u8) -> MachInstr {
@@ -13077,7 +13077,7 @@ mod tests {
         let set_sym = plain_mi(Instruction::LoadImm { ureg: target::ureg_i(target::SCRATCH_I), value: 0x40 });
         for write in [set_sym, load_index_through(0)] {
             let code = vec![set_index(4, 1), load_through(false, 0), set_index(4, 3), load_through(false, 6), write.clone(), load_through(false, 7)];
-            let out = early_scratch_index(&code, &HashMap::new());
+            let out = early_scratch_index(&code, &HashMap::default());
             let want = [set_index(4, 1), set_index(12, 3), load_through(false, 0), load_through(true, 6), write, load_through(false, 7)];
             assert_eq!(instrs(&out), instrs(&want));
         }
@@ -13087,7 +13087,7 @@ mod tests {
     #[test]
     fn a_load_into_i4_forgets_the_held_index() {
         let code = vec![set_index(4, 1), load_through(false, 0), load_index_through(0), set_index(4, 1), load_through(false, 6)];
-        let out = reuse_scratch_index(&code, &mut HashMap::new());
+        let out = reuse_scratch_index(&code, &mut HashMap::default());
         assert_eq!(out.len(), code.len());
     }
     use crate::parse;
@@ -13119,7 +13119,7 @@ mod tests {
              float cold(float *x, unsigned n) { return hot(x, n) + plain(x, n); }\n",
         )
         .unwrap();
-        let sections: std::collections::HashMap<String, String> = [
+        let sections: crate::det_hash::HashMap<String, String> = [
             ("hot".to_owned(), "seg_l1_block1_swco".to_owned()),
             ("cold".to_owned(), "seg_l2_swco".to_owned()),
         ]
@@ -13394,13 +13394,13 @@ mod tests {
             test.clone(),
             use_flags.clone(),
         ];
-        assert_eq!(eliminate_copies(&after_add, &mut HashMap::new()).len(), 3);
+        assert_eq!(eliminate_copies(&after_add, &mut HashMap::default()).len(), 3);
         let after_or = vec![
             alu(target::COND_TRUE, AluOp::Or { rn: 1, rx: 1, ry: 3 }),
             test,
             use_flags,
         ];
-        assert_eq!(eliminate_copies(&after_or, &mut HashMap::new()).len(), 2);
+        assert_eq!(eliminate_copies(&after_or, &mut HashMap::default()).len(), 2);
     }
 
     /// A frame address's bracket, a spill to slot 0, and the next
@@ -13694,7 +13694,7 @@ mod tests {
                 reloc: None,
             }, // R1 = R5 XOR R9 (reads R5: keeps R5=PASS R1 live)
         ];
-        let mut label_map = HashMap::new();
+        let mut label_map = HashMap::default();
         let out = eliminate_dead_copies(&instrs, &mut label_map);
         let pass_pairs: Vec<(u32, u32)> = out
             .iter()
@@ -13735,7 +13735,7 @@ mod tests {
                 reloc: None,
             }, // R7 = 0xFF
         ];
-        let mut label_map = HashMap::new();
+        let mut label_map = HashMap::default();
         let out = eliminate_dead_copies(&instrs, &mut label_map);
         assert_eq!(out.len(), instrs.len(), "live copy must not be removed");
     }
@@ -13754,7 +13754,7 @@ mod tests {
                 reloc: None,
             },
         ];
-        let mut label_map = HashMap::new();
+        let mut label_map = HashMap::default();
         label_map.insert(0u32, 1usize);
         let out = eliminate_dead_copies(&instrs, &mut label_map);
         assert_eq!(
@@ -13812,7 +13812,7 @@ mod tests {
                 reloc: None,
             },
         ];
-        let mut label_map = HashMap::new();
+        let mut label_map = HashMap::default();
         let optimized = eliminate_fallthrough_frame_reload(&instrs, &mut label_map);
         assert!(
             matches!(optimized.first().map(|mi| mi.instr), Some(Instruction::ComputeLoadStore { access, .. }) if access.write)
@@ -13844,7 +13844,7 @@ mod tests {
             reloc: None,
         };
         let shared = vec![access(true, 2), branch.clone(), access(false, 3), access(true, 4), access(false, 5)];
-        let mut label_map = HashMap::new();
+        let mut label_map = HashMap::default();
         let optimized = eliminate_fallthrough_frame_reload(&shared, &mut label_map);
         assert_eq!(optimized.len(), shared.len() - 1, "{optimized:?}");
         assert!(frame_store(&optimized[0].instr).is_none());
@@ -13907,7 +13907,7 @@ mod tests {
                 reloc: None,
             },
         ];
-        let mut label_map = HashMap::new();
+        let mut label_map = HashMap::default();
         let optimized = eliminate_fallthrough_frame_reload(&instrs, &mut label_map);
         assert_eq!(
             optimized.len(),
@@ -16155,7 +16155,7 @@ mod tests {
         );
         // With the register live, the copy feeding it must survive.
         let instrs = vec![pass_instr(5, 3), store];
-        let mut label_map = HashMap::new();
+        let mut label_map = HashMap::default();
         let out = eliminate_copies(&instrs, &mut label_map);
         assert_eq!(
             out.len(),

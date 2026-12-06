@@ -19,7 +19,8 @@
 //! halves read, loaded in the body -- `c[j]` in `s0 += c[j] * a[0]; s1 +=
 //! c[j] * a[1]` -- is a broadcast load, into both registers.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
+use crate::det_hash::{HashMap, HashSet};
 
 use crate::ir::{DagOp, IrOp, Label, VReg};
 use crate::ir_opt::{dest_vregs, source_vregs};
@@ -462,12 +463,12 @@ fn pair_loop(ops: &[IrOp], facts: &LoopFacts, h: usize, e: usize, end: Label, in
         facts,
         lo,
         hi,
-        twin: HashMap::new(),
-        first: HashMap::new(),
-        op_twin: HashMap::new(),
-        in_pair: HashSet::new(),
-        broadcast: HashSet::new(),
-        loaded: HashMap::new(),
+        twin: HashMap::default(),
+        first: HashMap::default(),
+        op_twin: HashMap::default(),
+        in_pair: HashSet::default(),
+        broadcast: HashSet::default(),
+        loaded: HashMap::default(),
         work: Vec::new(),
         independent,
     };
@@ -626,7 +627,7 @@ enum Moves {
 /// SELCC_NO=jam_passes: the passes of a loop with a loop inside run one
 /// at a time.
 pub fn jam_passes(ops: &[IrOp]) -> Vec<IrOp> {
-    let mut made: HashSet<Label> = HashSet::new();
+    let mut made: HashSet<Label> = HashSet::default();
     each_hardware_loop_with(ops, &mut |ops, h, e, end, facts| {
         if made.contains(&end) {
             return None;
@@ -734,7 +735,7 @@ fn jam_of(ops: &[IrOp], facts: &LoopFacts, h: usize, e: usize) -> Option<(Vec<Ir
     // What carries from one pass to the next: counters the code after the
     // inner loop steps by a constant, `v = t` from `t = v + c` or `t = u +
     // c` from `u = v`, or `v = v + c`.
-    let mut written: HashSet<VReg> = HashSet::new();
+    let mut written: HashSet<VReg> = HashSet::default();
     let mut carried: Vec<VReg> = Vec::new();
     for k in lo..hi {
         for v in source_vregs(&ops[k]) {
@@ -744,10 +745,10 @@ fn jam_of(ops: &[IrOp], facts: &LoopFacts, h: usize, e: usize) -> Option<(Vec<Ir
         }
         written.extend(dest_vregs(&ops[k]));
     }
-    let mut step: HashMap<VReg, i64> = HashMap::new();
+    let mut step: HashMap<VReg, i64> = HashMap::default();
     // The adds of the steps, each with its constant.
     let mut adds: Vec<(usize, i64)> = Vec::new();
-    let mut stepping: HashSet<usize> = HashSet::new();
+    let mut stepping: HashSet<usize> = HashSet::default();
     for &v in &carried {
         let [d] = body_defs(v)[..] else { return None };
         let add_of = |k: usize| match ops[k] {
@@ -781,7 +782,7 @@ fn jam_of(ops: &[IrOp], facts: &LoopFacts, h: usize, e: usize) -> Option<(Vec<Ir
         return None;
     }
     // What the code before the inner loop sets, and how it moves.
-    let mut moves: HashMap<VReg, Moves> = HashMap::new();
+    let mut moves: HashMap<VReg, Moves> = HashMap::default();
     let kind = |v: VReg, moves: &HashMap<VReg, Moves>| -> Option<Moves> {
         if let Some(&m) = moves.get(&v) {
             return Some(m);
@@ -849,7 +850,7 @@ fn jam_of(ops: &[IrOp], facts: &LoopFacts, h: usize, e: usize) -> Option<(Vec<Ir
     let (ilo, ihi) = (ih + 1, ie);
     let inner_defs = |v: VReg| (ilo..ihi).filter(|&k| dest_vregs(&ops[k]).contains(&v)).collect::<Vec<_>>();
     let mut walks: BTreeMap<VReg, VReg> = BTreeMap::new();
-    let mut steps: HashSet<usize> = HashSet::new();
+    let mut steps: HashSet<usize> = HashSet::default();
     let set_before: Vec<VReg> = (lo..ih).flat_map(|k| dest_vregs(&ops[k])).collect();
     for &w in &set_before {
         let [s] = inner_defs(w)[..] else { continue };
@@ -978,7 +979,7 @@ fn jam_of(ops: &[IrOp], facts: &LoopFacts, h: usize, e: usize) -> Option<(Vec<Ir
     };
     // The values pass 0 starts the inner loop with, made again ahead of
     // the loop.
-    let mut made: HashMap<VReg, VReg> = HashMap::new();
+    let mut made: HashMap<VReg, VReg> = HashMap::default();
     fn at_entry(ops: &[IrOp], lo: usize, ih: usize, v: VReg, made: &mut HashMap<VReg, VReg>, out: &mut Vec<IrOp>, next: &mut dyn FnMut() -> VReg) -> Option<VReg> {
         if let Some(&c) = made.get(&v) {
             return Some(c);
@@ -987,7 +988,7 @@ fn jam_of(ops: &[IrOp], facts: &LoopFacts, h: usize, e: usize) -> Option<(Vec<Ir
         if matches!(ops[k], IrOp::Load(..)) {
             return None;
         }
-        let mut map: HashMap<VReg, VReg> = HashMap::new();
+        let mut map: HashMap<VReg, VReg> = HashMap::default();
         for s in source_vregs(&ops[k]) {
             let c = at_entry(ops, lo, ih, s, made, out, next)?;
             map.insert(s, c);
@@ -1037,13 +1038,13 @@ fn jam_of(ops: &[IrOp], facts: &LoopFacts, h: usize, e: usize) -> Option<(Vec<Ir
     }
     let (four, far4) = (next(), next());
     out.extend([IrOp::LoadImm(four, 4), IrOp::Add(far4, far, four)]);
-    let mut tested: HashSet<Lin> = HashSet::new();
+    let mut tested: HashSet<Lin> = HashSet::default();
     // Two walks each made of one global's address, another each, never
     // meet: what C adds to a pointer keeps it in its object (C99 6.5.6p8),
     // as swp's global_apart has it.  cctest_perf_afft_dif_g's passes,
     // through `d->re` and `d->im` forwarded to `pre` and `pim`, tested
     // sixteen pairs a call, 400 cycles.  SELCC_NO=jam_globals: tested.
-    let mut defs: HashMap<VReg, Vec<usize>> = HashMap::new();
+    let mut defs: HashMap<VReg, Vec<usize>> = HashMap::default();
     for (k, op) in ops.iter().enumerate() {
         for d in dest_vregs(op) {
             defs.entry(d).or_default().push(k);
@@ -1051,7 +1052,7 @@ fn jam_of(ops: &[IrOp], facts: &LoopFacts, h: usize, e: usize) -> Option<(Vec<Ir
     }
     let global_of = |v: VReg| -> Option<String> {
         let mut r = crate::swp::Roots::default();
-        crate::swp::roots_of(v, &defs, ops, &mut HashSet::new(), &mut r);
+        crate::swp::roots_of(v, &defs, ops, &mut HashSet::default(), &mut r);
         (r.globals.len() == 1).then(|| r.globals.into_iter().next()).flatten()
     };
     let apart: Vec<(VReg, i64, VReg, i64)> = if crate::switches::off("jam_globals") {
@@ -1137,7 +1138,7 @@ fn jam_of(ops: &[IrOp], facts: &LoopFacts, h: usize, e: usize) -> Option<(Vec<Ir
     let top = out.len();
     out.extend((lo..ih).filter(kept).map(|k| ops[k].clone()));
     // Pass j + 1's own values before the inner loop.
-    let mut second: HashMap<VReg, VReg> = HashMap::new();
+    let mut second: HashMap<VReg, VReg> = HashMap::default();
     for k in (lo..ih).filter(|k| !guards.contains(k)) {
         let [d] = dest_vregs(&ops[k])[..] else { return None };
         if moves[&d] != Moves::Own {
@@ -1467,7 +1468,7 @@ fn reduce_once(ops: &[IrOp]) -> Option<Vec<IrOp>> {
 /// region ends.
 pub fn fill_mode_slots(
     instrs: &[crate::mach::MachInstr],
-    label_map: &mut std::collections::HashMap<crate::ir::Label, usize>,
+    label_map: &mut crate::det_hash::HashMap<crate::ir::Label, usize>,
 ) -> Vec<crate::mach::MachInstr> {
     use selinstr::encode::Instruction as I;
     let switch = |k: usize| match instrs.get(k).map(|mi| &mi.instr) {
@@ -1504,7 +1505,7 @@ pub fn fill_mode_slots(
     };
     // order[k]: the old instruction at new position k.
     let mut order: Vec<usize> = (0..instrs.len()).collect();
-    let mut gone: HashSet<usize> = HashSet::new();
+    let mut gone: HashSet<usize> = HashSet::default();
     for k in 0..instrs.len() {
         if !nop(k + 1) || landed.contains(&k) || landed.contains(&(k + 1)) {
             continue;
@@ -1590,7 +1591,7 @@ pub fn pair_passes(ops: &[IrOp]) -> Vec<IrOp> {
     if crate::switches::off("pair_passes") {
         return ops.to_vec();
     }
-    let mut made: HashSet<Label> = HashSet::new();
+    let mut made: HashSet<Label> = HashSet::default();
     each_hardware_loop_with(ops, &mut |ops, h, e, end, facts| {
         if made.contains(&end) {
             return None;
@@ -1641,8 +1642,8 @@ fn pair_passes_of(ops: &[IrOp], facts: &LoopFacts, h: usize, e: usize) -> Option
     let only_imm = |v: VReg| facts.only_imm(ops, v);
     // The walks: `w = t` from `t = w + 4`, or `w = w + 4`, once each, and
     // after everything else the body does.
-    let mut walks: HashMap<VReg, usize> = HashMap::new();
-    let mut steps: HashSet<usize> = HashSet::new();
+    let mut walks: HashMap<VReg, usize> = HashMap::default();
+    let mut steps: HashSet<usize> = HashSet::default();
     for k in lo..hi {
         match ops[k] {
             IrOp::Add(w, a, c) if a == w && only_imm(c) == Some(4) && body_defs(w).len() == 1 => {
@@ -1670,7 +1671,7 @@ fn pair_passes_of(ops: &[IrOp], facts: &LoopFacts, h: usize, e: usize) -> Option
     // What the body sets otherwise: set once, before it is read, and read
     // nowhere else.
     let outside_uses = |v: VReg| facts.reads(ops, v).iter().any(|&j| j < lo || j >= hi);
-    let mut own: HashSet<VReg> = HashSet::new();
+    let mut own: HashSet<VReg> = HashSet::default();
     for k in (lo..hi).filter(|k| !steps.contains(k)) {
         for d in dest_vregs(&ops[k]) {
             let defs = body_defs(d);
@@ -1723,12 +1724,12 @@ fn pair_passes_of(ops: &[IrOp], facts: &LoopFacts, h: usize, e: usize) -> Option
             facts,
             lo,
             hi,
-            twin: HashMap::new(),
-            first: HashMap::new(),
-            op_twin: HashMap::new(),
-            in_pair: HashSet::new(),
-            broadcast: HashSet::new(),
-            loaded: HashMap::new(),
+            twin: HashMap::default(),
+            first: HashMap::default(),
+            op_twin: HashMap::default(),
+            in_pair: HashSet::default(),
+            broadcast: HashSet::default(),
+            loaded: HashMap::default(),
             work: Vec::new(),
             independent: false,
         };
@@ -1822,8 +1823,8 @@ fn pair_passes_of(ops: &[IrOp], facts: &LoopFacts, h: usize, e: usize) -> Option
         return None;
     };
     // x + 4 is 0 or 8 just where x is -4 or 4: (x + 4) & -9 is zero.
-    let mut diffs: HashMap<(VReg, VReg), VReg> = HashMap::new();
-    let mut consts: HashMap<i64, VReg> = HashMap::new();
+    let mut diffs: HashMap<(VReg, VReg), VReg> = HashMap::default();
+    let mut consts: HashMap<i64, VReg> = HashMap::default();
     let mask = next();
     if !tests.is_empty() {
         out.push(IrOp::LoadImm(mask, -9));
@@ -2053,10 +2054,10 @@ mod tests {
         let mv = I::URegMove { dest: 1, src: 2 };
         let back = I::URegMove { dest: 3, src: 0x52 };
         let instrs = vec![plain(mv), plain(set), plain(I::Nop), plain(I::Nop), plain(clr), plain(I::Nop), plain(back), plain(I::Nop)];
-        let mut labels = HashMap::from([(1, 3), (2, 7)]);
+        let mut labels = HashMap::from_iter([(1, 3), (2, 7)]);
         let out: Vec<I> = fill_mode_slots(&instrs, &mut labels).into_iter().map(|mi| mi.instr).collect();
         assert_eq!(out, vec![set, mv, I::Nop, clr, back, I::Nop]);
-        assert_eq!(labels, HashMap::from([(1, 2), (2, 5)]));
+        assert_eq!(labels, HashMap::from_iter([(1, 2), (2, 5)]));
     }
 
     /// An outer loop of a word a pass around an inner loop of a stride:

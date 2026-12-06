@@ -12,7 +12,7 @@
 //! constants and by `GUESSED_TRIPS` otherwise, and each arm of a branch
 //! runs half as often as the branch.  These are estimates, not a profile.
 
-use std::collections::{HashMap, HashSet};
+use crate::det_hash::{HashMap, HashSet};
 
 use crate::ast::{BinaryOp, Expr, Function, Stmt, TranslationUnit, UnaryOp};
 
@@ -32,7 +32,7 @@ const CALL_ROUNDS: usize = 64;
 /// refers to.  Objects the source cannot name -- string literals, the
 /// templates a local aggregate is copied from -- are counted there, once
 /// per run of the function that refers to them.
-/// `per_fn` is `tally(unit, &HashMap::new())`.
+/// `per_fn` is `tally(unit, &HashMap::default())`.
 pub fn data_hotness(
     unit: &TranslationUnit,
     per_fn: &Tallies,
@@ -46,7 +46,7 @@ pub fn data_hotness(
     let per_fn = &per_fn.0;
     let weights = function_weights(&unit.functions, &per_fn);
 
-    let mut hot: HashMap<String, f64> = HashMap::new();
+    let mut hot: HashMap<String, f64> = HashMap::default();
     for (func, counts) in unit.functions.iter().zip(per_fn) {
         let w = weights.get(func.name.as_str()).copied().unwrap_or(0.0);
         for (sym, n) in &counts.accesses {
@@ -91,13 +91,13 @@ fn tally_all(
             defined,
             scopes: vec![func.params.iter().map(|(n, _)| (n.clone(), None)).collect()],
             freq: 1.0,
-            accesses: HashMap::new(),
-            calls: HashMap::new(),
-            addr_taken: HashSet::new(),
+            accesses: HashMap::default(),
+            calls: HashMap::default(),
+            addr_taken: HashSet::default(),
             work: 0.0,
             shapes,
-            escapes: HashMap::new(),
-            passes: HashMap::new(),
+            escapes: HashMap::default(),
+            passes: HashMap::default(),
         };
         t.stmts(&func.body);
         per_fn.push(t.finish());
@@ -139,7 +139,7 @@ pub fn facts(unit: &TranslationUnit, per_fn: Tallies, machine_refs: &[(String, V
     let globals: HashSet<&str> = unit.globals.iter().map(|g| g.name.as_str()).collect();
     let defined: HashSet<&str> = unit.functions.iter().map(|f| f.name.as_str()).collect();
     let per_fn = per_fn.0;
-    let mut addr_taken = HashSet::new();
+    let mut addr_taken = HashSet::default();
     let mut funcs = Vec::with_capacity(per_fn.len());
     for (func, c) in unit.functions.iter().zip(per_fn) {
         addr_taken.extend(c.addr_taken.iter().cloned());
@@ -287,7 +287,7 @@ impl Tally<'_> {
     }
 
     fn block(&mut self, stmts: &[Stmt]) {
-        self.scopes.push(HashMap::new());
+        self.scopes.push(HashMap::default());
         self.stmts(stmts);
         self.scopes.pop();
     }
@@ -364,7 +364,7 @@ impl Tally<'_> {
                 step,
                 body,
             } => {
-                self.scopes.push(HashMap::new());
+                self.scopes.push(HashMap::default());
                 if let Some(i) = init {
                     self.stmt(i);
                 }
@@ -633,7 +633,7 @@ mod tests {
 
     fn hot(src: &str) -> HashMap<String, f64> {
         let unit = crate::parse::parse(src).expect("parse");
-        data_hotness(&unit, &tally(&unit, &HashMap::new()), &[])
+        data_hotness(&unit, &tally(&unit, &HashMap::default()), &[])
     }
 
     #[test]

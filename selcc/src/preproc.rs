@@ -2,7 +2,7 @@
 // preproc.rs --- C preprocessor
 // Copyright (c) 2026 Jakob Kastelic
 
-use std::collections::{HashMap, HashSet};
+use crate::det_hash::{HashMap, HashSet};
 use std::path::Path;
 
 use crate::error::{Error, Result};
@@ -126,7 +126,7 @@ impl Preprocessor {
             defines: Macros::default(),
             include_dirs: Vec::new(),
             deps: Vec::new(),
-            sections: HashMap::new(),
+            sections: HashMap::default(),
             date,
             time,
             no_std_inc: false,
@@ -1129,7 +1129,7 @@ impl Preprocessor {
             // rest of the line does not close (`#define h f(~`, `h 5` then
             // `)`).
             if let Some(MacroDef::Object(body)) = self.defines.get(name) {
-                let own = HashSet::from([name.to_string()]);
+                let own = HashSet::from_iter([name.to_string()]);
                 if let Some(p) = self.open_call(body, &own) {
                     if let Some(k) = body[p..].find('(') {
                         if !parens_close(format!("{}{}", &body[p..], &line[i..]).as_bytes(), k) {
@@ -1209,7 +1209,7 @@ impl Preprocessor {
     }
 
     fn expand_macros(&self, line: &str, filename: &str, line_num: u32) -> Result<String> {
-        let expanding: HashSet<String> = HashSet::new();
+        let expanding: HashSet<String> = HashSet::default();
         let out = self.expand_macros_inner(line, filename, line_num, &expanding, 0)?;
         self.no_call_left_open(&out, &expanding, filename, line_num)?;
         Ok(unpaint(&out).replace(APART, " "))
@@ -1550,7 +1550,7 @@ impl Preprocessor {
         })?;
 
         // Now expand macros in the expression.
-        let empty_set = HashSet::new();
+        let empty_set = HashSet::default();
         let expanded = unpaint(&self.expand_macros_inner(&with_defined, filename, line, &empty_set, 0)?).replace(APART, " ");
 
         // Replace any remaining identifiers with 0 (per C spec).

@@ -8,6 +8,7 @@
 
 pub mod ast;
 pub mod cli;
+pub mod det_hash;
 pub mod emit_asm;
 pub mod error;
 pub mod frame_layout;
@@ -35,7 +36,7 @@ pub mod token;
 pub mod types;
 
 use crate::error::Result;
-use std::collections::{HashMap, HashSet};
+use crate::det_hash::{HashMap, HashSet};
 
 type UnsignedRangeEnv = HashMap<String, (u64, u64)>;
 
@@ -144,7 +145,7 @@ float __builtin_copysignf(float, float); float __builtin_fminf(float, float); fl
 fn compile_to_asm_in(
     processed: &str,
     filename: &str,
-    sections: &std::collections::HashMap<String, String>,
+    sections: &crate::det_hash::HashMap<String, String>,
 ) -> Result<String> {
     // Past the line markers, a translation unit has a declaration (C99
     // 6.9p1).
@@ -440,7 +441,7 @@ fn prune_initially_false_counted_loops(unit: &mut ast::TranslationUnit) {
             global_objects: &global_objects,
             typedefs: &typedefs,
             struct_defs: &struct_defs,
-            address_taken: HashSet::new(),
+            address_taken: HashSet::default(),
         };
         let mut visible_locals: HashMap<String, types::Type> = f.params.iter().cloned().collect();
         prune_initially_false_counted_loops_in_stmts(&mut f.body, &ctx, &mut visible_locals);
@@ -861,7 +862,7 @@ fn member_counter_max_value(ty: &types::Type, ctx: &LocalObjectCtx<'_>) -> Optio
 }
 
 fn address_taken_local_object_names(f: &ast::Function) -> HashSet<String> {
-    let mut address_taken = HashSet::new();
+    let mut address_taken = HashSet::default();
     collect_addr_taken_roots_in_stmts(&f.body, &mut address_taken);
     address_taken
 }
@@ -3215,8 +3216,8 @@ fn substitute_bool_locals(unit: &mut ast::TranslationUnit) {
     let typedefs: HashMap<String, types::Type> = unit.typedefs.iter().cloned().collect();
     let globals: HashSet<String> = unit.globals.iter().map(|g| g.name.clone()).collect();
     for f in &mut unit.functions {
-        let mut locals = HashSet::new();
-        let mut volatile_locals = HashSet::new();
+        let mut locals = HashSet::default();
+        let mut volatile_locals = HashSet::default();
         collect_local_decl_names(&f.body, &typedefs, &mut locals, &mut volatile_locals);
         locals.extend(f.params.iter().map(|(n, _)| n.clone()));
         if !crate::switches::off("volatile_objects") {
@@ -3227,7 +3228,7 @@ fn substitute_bool_locals(unit: &mut ast::TranslationUnit) {
         // can change unseen: it reads plain locals, whose every write is
         // an assignment the walk below sees.
         let trackable = |e: &ast::Expr| {
-            let mut reads = HashMap::new();
+            let mut reads = HashMap::default();
             count_expr_ident_uses(e, &mut reads);
             !expr_reads_memory(e)
                 && reads.keys().all(|n| {
@@ -3241,7 +3242,7 @@ fn substitute_bool_locals(unit: &mut ast::TranslationUnit) {
         // stands in for it.
         let vol = !crate::switches::off("volatile_objects");
         let kept: HashSet<String> = address_taken.iter().chain(volatile_locals.iter().filter(|_| vol)).cloned().collect();
-        let mut env = HashMap::new();
+        let mut env = HashMap::default();
         let gotos = function_goto_counts(&f.body);
         substitute_bool_locals_in_stmts(&mut f.body, &mut env, &trackable, &kept, &typedefs, &gotos);
     }
@@ -3254,7 +3255,7 @@ fn invalidate_bool_env(env: &mut HashMap<String, ast::Expr>, changed: &[String])
 
 fn substitute_single_use_pure_locals(unit: &mut ast::TranslationUnit) {
     let typedefs: HashMap<String, types::Type> = unit.typedefs.iter().cloned().collect();
-    let volatile_globals: std::collections::HashSet<String> = unit
+    let volatile_globals: crate::det_hash::HashSet<String> = unit
         .globals
         .iter()
         .filter(|g| type_is_volatile(&g.ty, &typedefs))
@@ -3281,19 +3282,19 @@ fn substitute_single_use_pure_locals(unit: &mut ast::TranslationUnit) {
 struct FuncAliasInfo {
     /// Names that are locals or parameters of this function. Anything an init
     /// reads that is NOT in this set is treated as non-local (global).
-    locals: std::collections::HashSet<String>,
+    locals: crate::det_hash::HashSet<String>,
     /// Names whose address is taken anywhere in the function body (aliasable).
-    address_taken: std::collections::HashSet<String>,
+    address_taken: crate::det_hash::HashSet<String>,
     /// Names whose type carries `volatile` anywhere, the pointee included:
     /// reading through one may be a volatile access (C99 5.1.2.3p2: a side
     /// effect), which must stay where the program put it.
-    volatile_names: std::collections::HashSet<String>,
+    volatile_names: crate::det_hash::HashSet<String>,
 }
 
 impl FuncAliasInfo {
     fn for_function(f: &ast::Function, typedefs: &HashMap<String, types::Type>) -> Self {
-        let mut locals = std::collections::HashSet::new();
-        let mut volatile_locals = std::collections::HashSet::new();
+        let mut locals = crate::det_hash::HashSet::default();
+        let mut volatile_locals = crate::det_hash::HashSet::default();
         collect_local_decl_names(&f.body, typedefs, &mut locals, &mut volatile_locals);
         for (param_name, param_ty) in &f.params {
             locals.insert(param_name.clone());
@@ -3301,7 +3302,7 @@ impl FuncAliasInfo {
                 volatile_locals.insert(param_name.clone());
             }
         }
-        let mut address_taken = std::collections::HashSet::new();
+        let mut address_taken = crate::det_hash::HashSet::default();
         for stmt in &f.body {
             collect_stmt_address_taken_idents(stmt, &mut address_taken);
         }
@@ -3323,7 +3324,7 @@ fn simplify_signed_char_unsigned_range_compares(unit: &mut ast::TranslationUnit)
         // at all.
         let address_taken = address_taken_local_object_names(f);
         let function_assigned = stmt_assigned_names_in_stmts(&f.body);
-        let mut env = UnsignedRangeEnv::new();
+        let mut env = UnsignedRangeEnv::default();
         simplify_signed_char_unsigned_range_compares_in_stmts(
             &mut f.body,
             &mut env,
@@ -3342,7 +3343,7 @@ fn simplify_loop_body_known_conditions(unit: &mut ast::TranslationUnit) {
 fn simplify_const_local_conditions(unit: &mut ast::TranslationUnit) {
     let typedefs: HashMap<String, types::Type> = unit.typedefs.iter().cloned().collect();
     for f in &mut unit.functions {
-        let mut env = HashMap::new();
+        let mut env = HashMap::default();
         let gotos = function_goto_counts(&f.body);
         simplify_const_local_conditions_in_stmts(&mut f.body, &mut env, &typedefs, &gotos);
     }
@@ -4162,7 +4163,7 @@ fn fold_const_scalar_block_returns(unit: &mut ast::TranslationUnit) {
                     body: f.body.clone(),
                     free_names: inline_free_names(&f.body, &f.params),
                     own_names: {
-                        let mut own = HashSet::new();
+                        let mut own = HashSet::default();
                         declared_names_in_stmts(&f.body, &mut own);
                         own
                     },
@@ -4324,7 +4325,7 @@ fn function_has_shadowed_address_taken_local(f: &ast::Function) -> bool {
     if address_taken.is_empty() {
         return false;
     }
-    let mut decl_counts = HashMap::<String, usize>::new();
+    let mut decl_counts = HashMap::<String, usize>::default();
     collect_local_decl_counts(&f.body, &mut decl_counts);
     decl_counts
         .into_iter()
@@ -4726,7 +4727,7 @@ fn const_scalar_block_return(
     initial_scope: Option<&HashMap<String, ConstScalarValue>>,
     ctx: &ConstScalarCtx<'_>,
 ) -> Option<i64> {
-    let mut enum_scope = HashMap::<String, ConstScalarValue>::new();
+    let mut enum_scope = HashMap::<String, ConstScalarValue>::default();
     for (name, value) in enum_constants {
         enum_scope.insert(name.clone(), ConstScalarValue::Int(*value));
     }
@@ -4735,7 +4736,7 @@ fn const_scalar_block_return(
         return Some(value);
     }
 
-    let mut enum_scope = HashMap::<String, ConstScalarValue>::new();
+    let mut enum_scope = HashMap::<String, ConstScalarValue>::default();
     for (name, value) in enum_constants {
         enum_scope.insert(name.clone(), ConstScalarValue::Int(*value));
     }
@@ -4758,7 +4759,7 @@ fn eval_const_scalar_goto_block_stmts(
     scopes: &mut Vec<HashMap<String, ConstScalarValue>>,
     ctx: &ConstScalarCtx<'_>,
 ) -> Option<i64> {
-    let mut labels = HashMap::new();
+    let mut labels = HashMap::default();
     for (idx, stmt) in stmts.iter().enumerate() {
         if let ast::Stmt::Label(name, _) = stmt {
             labels.insert(name.clone(), idx);
@@ -4803,7 +4804,7 @@ fn eval_const_scalar_goto_stmt(
             }
         }
         ast::Stmt::Block(body) => {
-            scopes.push(HashMap::new());
+            scopes.push(HashMap::default());
             let result = eval_const_scalar_goto_nested_stmts(body, scopes, ctx);
             scopes.pop();
             result
@@ -4815,7 +4816,7 @@ fn eval_const_scalar_goto_stmt(
             step,
             body,
         } => {
-            scopes.push(HashMap::new());
+            scopes.push(HashMap::default());
             if let Some(init) = init {
                 match eval_const_scalar_goto_stmt(init, scopes, ctx)? {
                     ConstScalarControl::Next => {}
@@ -5369,7 +5370,7 @@ fn eval_const_scalar_block_stmt(
             Some(None)
         }
         ast::Stmt::Block(body) => {
-            scopes.push(HashMap::new());
+            scopes.push(HashMap::default());
             let ret = eval_const_scalar_block_stmts(body, scopes, ctx)?;
             scopes.pop();
             Some(ret)
@@ -5381,7 +5382,7 @@ fn eval_const_scalar_block_stmt(
             step,
             body,
         } => {
-            scopes.push(HashMap::new());
+            scopes.push(HashMap::default());
             if let Some(init) = init {
                 if eval_const_scalar_block_stmt(init, scopes, ctx)?.is_some() {
                     scopes.pop();
@@ -7693,8 +7694,8 @@ fn eval_const_scalar_function_call_exprs(
         return None;
     }
     let mut call_scopes = scopes.to_vec();
-    let mut params = HashMap::new();
-    call_scopes.push(HashMap::new());
+    let mut params = HashMap::default();
+    call_scopes.push(HashMap::default());
     for (((param, ty), vla_dim), arg) in function
         .params
         .iter()
@@ -7992,7 +7993,7 @@ fn eval_const_struct_function_call(
         return None;
     }
     let mut call_scopes = scopes.to_vec();
-    let mut params = HashMap::new();
+    let mut params = HashMap::default();
     for ((param, ty), arg) in function.params.iter().zip(args) {
         let value = eval_scoped_const_int_expr_mut(arg, scopes, ctx)?;
         params.insert(
@@ -8060,7 +8061,7 @@ fn eval_const_struct_block_stmt(
             }
         }
         ast::Stmt::Block(body) => {
-            scopes.push(HashMap::new());
+            scopes.push(HashMap::default());
             let ret = eval_const_struct_block_stmts(body, ret_ty, scopes, ctx);
             scopes.pop();
             ret.map(Some)
@@ -9384,7 +9385,7 @@ fn substitute_const_global_aggregate_reads(unit: &mut ast::TranslationUnit) {
         .iter()
         .map(|g| (g.name.clone(), g.ty.clone()))
         .collect();
-    let mut arrays = HashMap::new();
+    let mut arrays = HashMap::default();
     for global in &unit.globals {
         let has_designator = global.init.as_ref().is_some_and(init_contains_designator);
         let has_const_qualifier = type_has_const_qualifier(&global.ty, &typedefs);
@@ -9442,7 +9443,7 @@ fn substitute_const_global_aggregate_reads(unit: &mut ast::TranslationUnit) {
             );
         }
     }
-    let mut file_names: std::collections::HashSet<String> = unit.globals.iter().map(|g| g.name.clone()).collect();
+    let mut file_names: crate::det_hash::HashSet<String> = unit.globals.iter().map(|g| g.name.clone()).collect();
     file_names.extend(unit.functions.iter().map(|f| f.name.clone()));
     if !arrays.is_empty() {
         for function in &mut unit.functions {
@@ -9475,7 +9476,7 @@ fn substitute_const_global_aggregate_reads(unit: &mut ast::TranslationUnit) {
             }
             once.push((name.clone(), ty.clone(), init.clone()));
         }
-        let mut locals = HashMap::new();
+        let mut locals = HashMap::default();
         for (name, ty, init) in &once {
             if let Some((elem_ty, len)) = const_global_array_info(ty, &typedefs) {
                 locals.insert(
@@ -9584,8 +9585,8 @@ fn init_contains_designator(expr: &ast::Expr) -> bool {
     }
 }
 
-fn global_assigned_names(unit: &ast::TranslationUnit) -> std::collections::HashSet<String> {
-    let mut assigned = std::collections::HashSet::new();
+fn global_assigned_names(unit: &ast::TranslationUnit) -> crate::det_hash::HashSet<String> {
+    let mut assigned = crate::det_hash::HashSet::default();
     for function in &unit.functions {
         for name in stmt_assigned_names_in_stmts(&function.body) {
             assigned.insert(name);
@@ -9611,7 +9612,7 @@ fn is_array_type(ty: &types::Type, typedefs: &HashMap<String, types::Type>) -> b
 /// tbl;` and `f(tbl)` hand out a writable alias without ever writing
 /// `&`, and the reads of `tbl` cannot be answered from its initializer
 /// afterwards.
-fn decayable_global_names(unit: &ast::TranslationUnit) -> std::collections::HashSet<String> {
+fn decayable_global_names(unit: &ast::TranslationUnit) -> crate::det_hash::HashSet<String> {
     let typedefs: HashMap<String, types::Type> = unit.typedefs.iter().cloned().collect();
     unit.globals
         .iter()
@@ -9626,8 +9627,8 @@ fn decayable_global_names(unit: &ast::TranslationUnit) -> std::collections::Hash
 /// address and belongs to `collect_address_taken_idents`.
 fn collect_decayed_array_idents(
     expr: &ast::Expr,
-    decayable: &std::collections::HashSet<String>,
-    out: &mut std::collections::HashSet<String>,
+    decayable: &crate::det_hash::HashSet<String>,
+    out: &mut crate::det_hash::HashSet<String>,
 ) {
     use ast::Expr;
     match expr {
@@ -9705,8 +9706,8 @@ fn collect_decayed_array_idents(
 
 fn collect_decayed_array_idents_in_stmt(
     stmt: &ast::Stmt,
-    decayable: &std::collections::HashSet<String>,
-    out: &mut std::collections::HashSet<String>,
+    decayable: &crate::det_hash::HashSet<String>,
+    out: &mut crate::det_hash::HashSet<String>,
 ) {
     use ast::Stmt;
     match stmt {
@@ -9779,8 +9780,8 @@ fn collect_decayed_array_idents_in_stmt(
     }
 }
 
-fn global_address_taken_names(unit: &ast::TranslationUnit) -> std::collections::HashSet<String> {
-    let mut address_taken = std::collections::HashSet::new();
+fn global_address_taken_names(unit: &ast::TranslationUnit) -> crate::det_hash::HashSet<String> {
+    let mut address_taken = crate::det_hash::HashSet::default();
     for function in &unit.functions {
         for name in stmt_address_taken_names_in_stmts(&function.body) {
             address_taken.insert(name);
@@ -9818,7 +9819,7 @@ fn global_address_taken_names(unit: &ast::TranslationUnit) -> std::collections::
 }
 
 fn stmt_address_taken_names_in_stmts(stmts: &[ast::Stmt]) -> Vec<String> {
-    let mut out = std::collections::HashSet::new();
+    let mut out = crate::det_hash::HashSet::default();
     for stmt in stmts {
         collect_stmt_address_taken_names(stmt, &mut out);
     }
@@ -10232,7 +10233,7 @@ fn substitute_const_global_fnptr_array_calls(unit: &mut ast::TranslationUnit) {
     let typedefs: HashMap<String, types::Type> = unit.typedefs.iter().cloned().collect();
     let assigned = global_assigned_names(unit);
     let address_taken = global_address_taken_names(unit);
-    let mut arrays = HashMap::new();
+    let mut arrays = HashMap::default();
     for global in &unit.globals {
         if !global.is_static
             || assigned.contains(&global.name)
@@ -10611,7 +10612,7 @@ fn const_type_contains_promoted_member(ty: &types::Type, target: &str) -> bool {
 
 fn substitute_const_string_array_indices(unit: &mut ast::TranslationUnit) {
     for f in &mut unit.functions {
-        let mut env = HashMap::new();
+        let mut env = HashMap::default();
         substitute_const_string_array_indices_in_stmts(&mut f.body, &mut env);
     }
 }
@@ -10957,8 +10958,8 @@ struct ConstBytePtrAlias {
 
 fn substitute_const_char_pointer_aliases(unit: &mut ast::TranslationUnit) {
     for f in &mut unit.functions {
-        let mut int_consts = HashMap::new();
-        let mut ptrs = HashMap::new();
+        let mut int_consts = HashMap::default();
+        let mut ptrs = HashMap::default();
         substitute_const_char_pointer_aliases_in_stmts(&mut f.body, &mut int_consts, &mut ptrs);
     }
 }
@@ -11827,8 +11828,8 @@ fn replace_expr(expr: &mut ast::Expr, needle: &ast::Expr, replacement: &ast::Exp
 
 /// The gotos of a function body, counted by label.
 fn function_goto_counts(body: &[ast::Stmt]) -> HashMap<String, usize> {
-    let mut gotos = HashMap::new();
-    crate::lower::collect_labels_and_gotos(body, &mut HashSet::new(), &mut gotos);
+    let mut gotos = HashMap::default();
+    crate::lower::collect_labels_and_gotos(body, &mut HashSet::default(), &mut gotos);
     gotos
 }
 
@@ -11836,7 +11837,7 @@ fn function_goto_counts(body: &[ast::Stmt]) -> HashMap<String, usize> {
 /// function's `gotos`: control then reaches what follows `stmt` without
 /// passing what came before, so no fact recorded before it holds after.
 fn label_entered_from_outside(stmt: &ast::Stmt, gotos: &HashMap<String, usize>) -> bool {
-    let (mut labels, mut inside) = (HashSet::new(), HashMap::new());
+    let (mut labels, mut inside) = (HashSet::default(), HashMap::default());
     crate::lower::collect_labels_and_gotos(std::slice::from_ref(stmt), &mut labels, &mut inside);
     labels.iter().any(|l| gotos.get(l).copied().unwrap_or(0) > inside.get(l).copied().unwrap_or(0))
 }
@@ -12058,7 +12059,7 @@ fn substitute_single_use_pure_locals_in_stmts(
 ) {
     let candidates = single_use_pure_local_candidates(stmts, typedefs, alias);
     if !candidates.is_empty() {
-        let mut substituted = std::collections::HashSet::new();
+        let mut substituted = crate::det_hash::HashSet::default();
         for (idx, stmt) in stmts.iter_mut().enumerate() {
             substitute_single_use_pure_locals_in_stmt_header(
                 stmt,
@@ -12148,7 +12149,7 @@ fn substitute_single_use_pure_locals_in_stmts(
 /// observable).
 fn eliminate_self_assignments(unit: &mut ast::TranslationUnit) {
     let typedefs: HashMap<String, types::Type> = unit.typedefs.iter().cloned().collect();
-    let mut global_volatile: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut global_volatile: crate::det_hash::HashSet<String> = crate::det_hash::HashSet::default();
     for g in &unit.globals {
         if type_is_volatile(&g.ty, &typedefs) {
             global_volatile.insert(g.name.clone());
@@ -12166,7 +12167,7 @@ fn eliminate_self_assignments(unit: &mut ast::TranslationUnit) {
 fn collect_volatile_local_names(
     stmts: &[ast::Stmt],
     typedefs: &HashMap<String, types::Type>,
-    out: &mut std::collections::HashSet<String>,
+    out: &mut crate::det_hash::HashSet<String>,
 ) {
     for stmt in stmts {
         match stmt {
@@ -12214,7 +12215,7 @@ fn comma_tail(expr: &ast::Expr) -> &ast::Expr {
 
 fn self_assign_replacement(
     expr: &ast::Expr,
-    volatile_names: &std::collections::HashSet<String>,
+    volatile_names: &crate::det_hash::HashSet<String>,
 ) -> bool {
     if let ast::Expr::Assign { target, value } = expr {
         if !expr_side_effect_free(target) {
@@ -12230,7 +12231,7 @@ fn self_assign_replacement(
     false
 }
 
-fn rewrite_self_assigns_stmt(stmt: &mut ast::Stmt, vol: &std::collections::HashSet<String>) {
+fn rewrite_self_assigns_stmt(stmt: &mut ast::Stmt, vol: &crate::det_hash::HashSet<String>) {
     use ast::Stmt;
     match stmt {
         Stmt::Return(Some(e)) | Stmt::Expr(e) | Stmt::CaseLabel(e) => {
@@ -12302,7 +12303,7 @@ fn rewrite_self_assigns_stmt(stmt: &mut ast::Stmt, vol: &std::collections::HashS
     }
 }
 
-fn rewrite_self_assigns_expr(expr: &mut ast::Expr, vol: &std::collections::HashSet<String>) {
+fn rewrite_self_assigns_expr(expr: &mut ast::Expr, vol: &crate::det_hash::HashSet<String>) {
     use ast::Expr;
     // Recurse into children first.
     match expr {
@@ -12383,7 +12384,7 @@ fn rewrite_self_assigns_expr(expr: &mut ast::Expr, vol: &std::collections::HashS
 fn promote_readonly_const_aggregate_locals(unit: &mut ast::TranslationUnit) {
     let typedefs: HashMap<String, types::Type> = unit.typedefs.iter().cloned().collect();
     for f in &mut unit.functions {
-        let mut unsafe_names: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut unsafe_names: crate::det_hash::HashSet<String> = crate::det_hash::HashSet::default();
         for s in &f.body {
             collect_unsafe_aggregate_local_names_stmt(s, &mut unsafe_names);
         }
@@ -12396,7 +12397,7 @@ fn promote_readonly_const_aggregate_locals(unit: &mut ast::TranslationUnit) {
 /// index/member access (which would let the array decay to a writable pointer).
 fn collect_unsafe_aggregate_local_names_stmt(
     stmt: &ast::Stmt,
-    out: &mut std::collections::HashSet<String>,
+    out: &mut crate::det_hash::HashSet<String>,
 ) {
     use ast::Stmt;
     match stmt {
@@ -12473,7 +12474,7 @@ fn collect_unsafe_aggregate_local_names_stmt(
 /// read; recurse into index expressions but do not flag the base identifier.
 fn collect_unsafe_aggregate_names_read_base(
     expr: &ast::Expr,
-    out: &mut std::collections::HashSet<String>,
+    out: &mut crate::det_hash::HashSet<String>,
 ) {
     use ast::Expr;
     match expr {
@@ -12491,7 +12492,7 @@ fn collect_unsafe_aggregate_names_read_base(
 
 fn collect_unsafe_aggregate_names_expr(
     expr: &ast::Expr,
-    out: &mut std::collections::HashSet<String>,
+    out: &mut crate::det_hash::HashSet<String>,
 ) {
     use ast::Expr;
     match expr {
@@ -12593,7 +12594,7 @@ fn is_fully_const_initializer(expr: &ast::Expr) -> bool {
 
 fn mark_readonly_const_aggregates_static(
     stmts: &mut [ast::Stmt],
-    unsafe_names: &std::collections::HashSet<String>,
+    unsafe_names: &crate::det_hash::HashSet<String>,
     typedefs: &HashMap<String, types::Type>,
     in_loop: bool,
 ) {
@@ -12706,9 +12707,9 @@ fn prune_dead_local_assignments(unit: &mut ast::TranslationUnit) {
         if stmts_contain_goto_or_label(&f.body) {
             continue;
         }
-        let mut locals: std::collections::HashSet<String> =
+        let mut locals: crate::det_hash::HashSet<String> =
             f.params.iter().map(|(name, _)| name.clone()).collect();
-        let mut volatile_locals: std::collections::HashSet<String> = f
+        let mut volatile_locals: crate::det_hash::HashSet<String> = f
             .params
             .iter()
             .filter(|(_, ty)| type_is_volatile(ty, &typedefs))
@@ -12716,7 +12717,7 @@ fn prune_dead_local_assignments(unit: &mut ast::TranslationUnit) {
             .collect();
         collect_local_decl_names(&f.body, &typedefs, &mut locals, &mut volatile_locals);
 
-        let mut address_taken = std::collections::HashSet::new();
+        let mut address_taken = crate::det_hash::HashSet::default();
         for stmt in &f.body {
             collect_stmt_address_taken_idents(stmt, &mut address_taken);
         }
@@ -12732,8 +12733,8 @@ fn prune_dead_local_assignments(unit: &mut ast::TranslationUnit) {
 fn collect_local_decl_names(
     stmts: &[ast::Stmt],
     typedefs: &HashMap<String, types::Type>,
-    locals: &mut std::collections::HashSet<String>,
-    volatile_locals: &mut std::collections::HashSet<String>,
+    locals: &mut crate::det_hash::HashSet<String>,
+    volatile_locals: &mut crate::det_hash::HashSet<String>,
 ) {
     for stmt in stmts {
         match stmt {
@@ -12828,7 +12829,7 @@ fn type_is_volatile(ty: &types::Type, typedefs: &HashMap<String, types::Type>) -
 
 fn collect_stmt_address_taken_idents(
     stmt: &ast::Stmt,
-    address_taken: &mut std::collections::HashSet<String>,
+    address_taken: &mut crate::det_hash::HashSet<String>,
 ) {
     match stmt {
         ast::Stmt::Return(Some(expr)) | ast::Stmt::Expr(expr) | ast::Stmt::CaseLabel(expr) => {
@@ -12908,11 +12909,11 @@ fn collect_stmt_address_taken_idents(
 
 fn prune_dead_local_assignments_in_stmts(
     stmts: &mut Vec<ast::Stmt>,
-    locals: &std::collections::HashSet<String>,
-    volatile_locals: &std::collections::HashSet<String>,
-    address_taken: &std::collections::HashSet<String>,
+    locals: &crate::det_hash::HashSet<String>,
+    volatile_locals: &crate::det_hash::HashSet<String>,
+    address_taken: &crate::det_hash::HashSet<String>,
 ) {
-    let mut live = std::collections::HashSet::new();
+    let mut live = crate::det_hash::HashSet::default();
     for stmt in stmts.iter() {
         collect_stmt_live_seed(stmt, &mut live);
     }
@@ -12935,9 +12936,9 @@ fn prune_dead_local_assignments_in_stmts(
             }
         }
 
-        let mut uses = HashMap::new();
+        let mut uses = HashMap::default();
         count_stmt_ident_uses(&stmt, &mut uses);
-        let mut assigned = std::collections::HashSet::new();
+        let mut assigned = crate::det_hash::HashSet::default();
         collect_stmt_assigned_name_set_for_dead(&stmt, &mut assigned);
         for name in assigned {
             live.remove(&name);
@@ -12949,10 +12950,10 @@ fn prune_dead_local_assignments_in_stmts(
     *stmts = out;
 }
 
-fn collect_stmt_live_seed(stmt: &ast::Stmt, live: &mut std::collections::HashSet<String>) {
+fn collect_stmt_live_seed(stmt: &ast::Stmt, live: &mut crate::det_hash::HashSet<String>) {
     match stmt {
         ast::Stmt::Return(Some(expr)) | ast::Stmt::CaseLabel(expr) => {
-            let mut uses = HashMap::new();
+            let mut uses = HashMap::default();
             count_expr_ident_uses(expr, &mut uses);
             live.extend(uses.into_keys());
         }
@@ -12961,7 +12962,7 @@ fn collect_stmt_live_seed(stmt: &ast::Stmt, live: &mut std::collections::HashSet
             then_body,
             else_body,
         } => {
-            let mut uses = HashMap::new();
+            let mut uses = HashMap::default();
             count_expr_ident_uses(cond, &mut uses);
             live.extend(uses.into_keys());
             for stmt in then_body {
@@ -12974,7 +12975,7 @@ fn collect_stmt_live_seed(stmt: &ast::Stmt, live: &mut std::collections::HashSet
             }
         }
         ast::Stmt::While { cond, body } | ast::Stmt::DoWhile { cond, body } => {
-            let mut uses = HashMap::new();
+            let mut uses = HashMap::default();
             count_expr_ident_uses(cond, &mut uses);
             live.extend(uses.into_keys());
             for stmt in body {
@@ -12991,12 +12992,12 @@ fn collect_stmt_live_seed(stmt: &ast::Stmt, live: &mut std::collections::HashSet
                 collect_stmt_live_seed(init, live);
             }
             if let Some(expr) = cond {
-                let mut uses = HashMap::new();
+                let mut uses = HashMap::default();
                 count_expr_ident_uses(expr, &mut uses);
                 live.extend(uses.into_keys());
             }
             if let Some(expr) = step {
-                let mut uses = HashMap::new();
+                let mut uses = HashMap::default();
                 count_expr_ident_uses(expr, &mut uses);
                 live.extend(uses.into_keys());
             }
@@ -13010,7 +13011,7 @@ fn collect_stmt_live_seed(stmt: &ast::Stmt, live: &mut std::collections::HashSet
             }
         }
         ast::Stmt::Switch { expr, body } => {
-            let mut uses = HashMap::new();
+            let mut uses = HashMap::default();
             count_expr_ident_uses(expr, &mut uses);
             live.extend(uses.into_keys());
             for stmt in body {
@@ -13048,15 +13049,15 @@ fn count_stmt_ident_uses(stmt: &ast::Stmt, uses: &mut HashMap<String, u32>) {
         _ => collect_same_level_local_facts(
             stmt,
             uses,
-            &mut std::collections::HashSet::new(),
-            &mut std::collections::HashSet::new(),
+            &mut crate::det_hash::HashSet::default(),
+            &mut crate::det_hash::HashSet::default(),
         ),
     }
 }
 
 fn collect_stmt_assigned_name_set_for_dead(
     stmt: &ast::Stmt,
-    assigned: &mut std::collections::HashSet<String>,
+    assigned: &mut crate::det_hash::HashSet<String>,
 ) {
     match stmt {
         ast::Stmt::Return(Some(expr)) | ast::Stmt::Expr(expr) | ast::Stmt::CaseLabel(expr) => {
@@ -13070,9 +13071,9 @@ fn collect_stmt_assigned_name_set_for_dead(
         }
         _ => collect_same_level_local_facts(
             stmt,
-            &mut HashMap::new(),
+            &mut HashMap::default(),
             assigned,
-            &mut std::collections::HashSet::new(),
+            &mut crate::det_hash::HashSet::default(),
         ),
     }
 }
@@ -13090,18 +13091,18 @@ fn single_use_pure_local_candidates(
     typedefs: &HashMap<String, types::Type>,
     alias: &FuncAliasInfo,
 ) -> HashMap<String, PureLocalCandidate> {
-    let mut uses: HashMap<String, u32> = HashMap::new();
-    let mut assigned = std::collections::HashSet::new();
-    let mut address_taken = std::collections::HashSet::new();
-    let mut decl_counts: HashMap<String, u32> = HashMap::new();
-    let mut shadowing_decls = std::collections::HashSet::new();
+    let mut uses: HashMap<String, u32> = HashMap::default();
+    let mut assigned = crate::det_hash::HashSet::default();
+    let mut address_taken = crate::det_hash::HashSet::default();
+    let mut decl_counts: HashMap<String, u32> = HashMap::default();
+    let mut shadowing_decls = crate::det_hash::HashSet::default();
     // Names mentioned in positions the header-only substitution cannot
     // reach (nested control-flow bodies, sibling blocks). Substitution
     // only rewrites same-level statement headers, so a local with any
     // use in such a position must not be a candidate: removing its init
     // after substituting only the reachable uses would orphan the
     // unreachable read, leaving it to load an uninitialised stack slot.
-    let mut unreachable_mentions = std::collections::HashSet::new();
+    let mut unreachable_mentions = crate::det_hash::HashSet::default();
     for stmt in stmts {
         collect_same_level_local_facts(stmt, &mut uses, &mut assigned, &mut address_taken);
         collect_unreachable_mentions(stmt, &mut unreachable_mentions);
@@ -13111,8 +13112,8 @@ fn single_use_pure_local_candidates(
         }
     }
 
-    let mut candidates = HashMap::new();
-    let local_names: std::collections::HashSet<String> = decl_counts.keys().cloned().collect();
+    let mut candidates = HashMap::default();
+    let local_names: crate::det_hash::HashSet<String> = decl_counts.keys().cloned().collect();
     for (idx, stmt) in stmts.iter().enumerate() {
         let ast::Stmt::VarDecl {
             name,
@@ -13165,7 +13166,7 @@ fn single_use_pure_local_candidates(
         // the WRONG value of `a`.) A const-int init reads no operands at all,
         // so it can never be invalidated this way; skip the scan for it.
         if !const_int_init {
-            let mut init_reads: HashMap<String, u32> = HashMap::new();
+            let mut init_reads: HashMap<String, u32> = HashMap::default();
             count_expr_ident_uses(init, &mut init_reads);
             // Direct (textual) modification of an operand between decl and use.
             if init_reads
@@ -13232,8 +13233,8 @@ fn single_use_pure_local_candidates(
     candidates
 }
 
-fn collect_nested_local_decl_names(stmt: &ast::Stmt, out: &mut std::collections::HashSet<String>) {
-    fn collect_body(body: &[ast::Stmt], out: &mut std::collections::HashSet<String>) {
+fn collect_nested_local_decl_names(stmt: &ast::Stmt, out: &mut crate::det_hash::HashSet<String>) {
+    fn collect_body(body: &[ast::Stmt], out: &mut crate::det_hash::HashSet<String>) {
         for stmt in body {
             collect_shadowing_local_decl_names(stmt, out);
         }
@@ -13277,7 +13278,7 @@ fn collect_nested_local_decl_names(stmt: &ast::Stmt, out: &mut std::collections:
 
 fn collect_shadowing_local_decl_names(
     stmt: &ast::Stmt,
-    out: &mut std::collections::HashSet<String>,
+    out: &mut crate::det_hash::HashSet<String>,
 ) {
     match stmt {
         ast::Stmt::VarDecl { name, .. } => {
@@ -13617,7 +13618,7 @@ fn expr_contains_pointer_store(expr: &ast::Expr) -> bool {
 /// True if `name` appears anywhere in `stmt` (header expressions and any
 /// nested bodies). Used to locate a candidate's single use site.
 fn stmt_header_mentions_name(stmt: &ast::Stmt, name: &str) -> bool {
-    let mut mentions = std::collections::HashSet::new();
+    let mut mentions = crate::det_hash::HashSet::default();
     collect_stmt_all_ident_mentions(stmt, &mut mentions);
     mentions.contains(name)
 }
@@ -13632,9 +13633,9 @@ fn stmt_modifies_name(stmt: &ast::Stmt, operand: &str) -> bool {
     if assigned.iter().any(|n| n == operand) {
         return true;
     }
-    let mut uses = HashMap::new();
-    let mut assigned_set = std::collections::HashSet::new();
-    let mut address_taken = std::collections::HashSet::new();
+    let mut uses = HashMap::default();
+    let mut assigned_set = crate::det_hash::HashSet::default();
+    let mut address_taken = crate::det_hash::HashSet::default();
     collect_same_level_local_facts(stmt, &mut uses, &mut assigned_set, &mut address_taken);
     address_taken.contains(operand)
 }
@@ -13706,8 +13707,8 @@ fn resolve_optimizer_typedefs(
 fn collect_same_level_local_facts(
     stmt: &ast::Stmt,
     uses: &mut HashMap<String, u32>,
-    assigned: &mut std::collections::HashSet<String>,
-    address_taken: &mut std::collections::HashSet<String>,
+    assigned: &mut crate::det_hash::HashSet<String>,
+    address_taken: &mut crate::det_hash::HashSet<String>,
 ) {
     match stmt {
         ast::Stmt::Return(Some(expr)) | ast::Stmt::Expr(expr) | ast::Stmt::CaseLabel(expr) => {
@@ -13821,7 +13822,7 @@ fn collect_same_level_local_facts(
 /// these positions cannot be substituted there. Removing its
 /// initializer after substituting only the reachable uses would orphan
 /// such a read, which would then load an uninitialised stack slot.
-fn collect_unreachable_mentions(stmt: &ast::Stmt, out: &mut std::collections::HashSet<String>) {
+fn collect_unreachable_mentions(stmt: &ast::Stmt, out: &mut crate::det_hash::HashSet<String>) {
     match stmt {
         // A VLA typedef's bound is evaluated where the typedef is, and the
         // substitution rewrites statement headers only, so it cannot reach
@@ -13832,7 +13833,7 @@ fn collect_unreachable_mentions(stmt: &ast::Stmt, out: &mut std::collections::Ha
         ast::Stmt::Typedef {
             vla_dim: Some(dim), ..
         } => {
-            let mut m: HashMap<String, u32> = HashMap::new();
+            let mut m: HashMap<String, u32> = HashMap::default();
             for e in dim.exprs() {
                 count_expr_ident_uses(e, &mut m);
             }
@@ -13884,9 +13885,9 @@ fn collect_unreachable_mentions(stmt: &ast::Stmt, out: &mut std::collections::Ha
 
 /// Insert every identifier mentioned anywhere in `stmt` (reads, write
 /// targets, address-of operands, nested statements) into `out`.
-fn collect_stmt_all_ident_mentions(stmt: &ast::Stmt, out: &mut std::collections::HashSet<String>) {
-    fn mention(expr: &ast::Expr, out: &mut std::collections::HashSet<String>) {
-        let mut m: HashMap<String, u32> = HashMap::new();
+fn collect_stmt_all_ident_mentions(stmt: &ast::Stmt, out: &mut crate::det_hash::HashSet<String>) {
+    fn mention(expr: &ast::Expr, out: &mut crate::det_hash::HashSet<String>) {
+        let mut m: HashMap<String, u32> = HashMap::default();
         count_expr_ident_uses(expr, &mut m);
         for name in m.into_keys() {
             out.insert(name);
@@ -13974,7 +13975,7 @@ fn substitute_single_use_pure_locals_in_stmt_header(
     stmt: &mut ast::Stmt,
     stmt_idx: usize,
     candidates: &HashMap<String, PureLocalCandidate>,
-    substituted: &mut std::collections::HashSet<String>,
+    substituted: &mut crate::det_hash::HashSet<String>,
 ) {
     match stmt {
         ast::Stmt::Return(Some(expr)) | ast::Stmt::Expr(expr) | ast::Stmt::CaseLabel(expr) => {
@@ -14052,7 +14053,7 @@ fn substitute_single_use_pure_locals_in_expr(
     expr: &mut ast::Expr,
     stmt_idx: usize,
     candidates: &HashMap<String, PureLocalCandidate>,
-    substituted: &mut std::collections::HashSet<String>,
+    substituted: &mut crate::det_hash::HashSet<String>,
 ) {
     use ast::Expr;
     match expr {
@@ -14219,7 +14220,7 @@ fn count_expr_ident_uses(expr: &ast::Expr, out: &mut HashMap<String, u32>) {
     }
 }
 
-fn collect_expr_assigned_name_set(expr: &ast::Expr, out: &mut std::collections::HashSet<String>) {
+fn collect_expr_assigned_name_set(expr: &ast::Expr, out: &mut crate::det_hash::HashSet<String>) {
     for name in {
         let mut names = Vec::new();
         collect_expr_assigned_names(expr, &mut names);
@@ -14229,7 +14230,7 @@ fn collect_expr_assigned_name_set(expr: &ast::Expr, out: &mut std::collections::
     }
 }
 
-fn collect_address_taken_idents(expr: &ast::Expr, out: &mut std::collections::HashSet<String>) {
+fn collect_address_taken_idents(expr: &ast::Expr, out: &mut crate::det_hash::HashSet<String>) {
     use ast::Expr;
     match expr {
         Expr::AddrOf(inner) => {
@@ -14616,7 +14617,7 @@ fn expr_assigned_names(expr: &ast::Expr) -> Vec<String> {
 }
 
 fn unsigned_integer_range(expr: &ast::Expr) -> Option<(u64, u64)> {
-    unsigned_integer_range_with_env(expr, &UnsignedRangeEnv::new())
+    unsigned_integer_range_with_env(expr, &UnsignedRangeEnv::default())
 }
 
 fn unsigned_integer_range_with_env(expr: &ast::Expr, env: &UnsignedRangeEnv) -> Option<(u64, u64)> {
@@ -14741,7 +14742,7 @@ fn eval_unsigned_range_compare(
 }
 
 fn exact_unsigned_value(expr: &ast::Expr) -> Option<u64> {
-    exact_unsigned_value_with_env(expr, &UnsignedRangeEnv::new())
+    exact_unsigned_value_with_env(expr, &UnsignedRangeEnv::default())
 }
 
 fn exact_unsigned_value_with_env(expr: &ast::Expr, env: &UnsignedRangeEnv) -> Option<u64> {
@@ -14895,12 +14896,12 @@ fn stmt_assigned_names(stmt: &ast::Stmt) -> Vec<String> {
 }
 
 fn stmt_address_taken_names(stmt: &ast::Stmt) -> Vec<String> {
-    let mut out = std::collections::HashSet::new();
+    let mut out = crate::det_hash::HashSet::default();
     collect_stmt_address_taken_names(stmt, &mut out);
     out.into_iter().collect()
 }
 
-fn collect_stmt_address_taken_names(stmt: &ast::Stmt, out: &mut std::collections::HashSet<String>) {
+fn collect_stmt_address_taken_names(stmt: &ast::Stmt, out: &mut crate::det_hash::HashSet<String>) {
     use ast::Stmt;
     match stmt {
         Stmt::Return(Some(expr)) | Stmt::Expr(expr) | Stmt::CaseLabel(expr) => {
@@ -15136,7 +15137,7 @@ fn collect_lvalue_names(expr: &ast::Expr, out: &mut Vec<String>) {
 
 fn prune_unused_side_effect_free_local_inits(unit: &mut ast::TranslationUnit) {
     for f in &mut unit.functions {
-        let mut used = HashMap::new();
+        let mut used = HashMap::default();
         prune_unused_side_effect_free_local_inits_in_stmts(&mut f.body, &mut used);
     }
 }
@@ -15180,7 +15181,7 @@ fn prune_unused_side_effect_free_local_inits_in_stmts(
                 collect_expr_ident_uses(cond, used_after);
             }
             Stmt::While { cond, body } | Stmt::DoWhile { cond, body } => {
-                let mut body_used = HashMap::new();
+                let mut body_used = HashMap::default();
                 prune_unused_side_effect_free_local_inits_in_stmts(body, &mut body_used);
                 collect_expr_ident_uses(cond, used_after);
                 for stmt in body {
@@ -15193,7 +15194,7 @@ fn prune_unused_side_effect_free_local_inits_in_stmts(
                 step,
                 body,
             } => {
-                let mut body_used = HashMap::new();
+                let mut body_used = HashMap::default();
                 if let Some(step) = step.as_ref() {
                     collect_expr_ident_uses(step, &mut body_used);
                 }
@@ -15899,7 +15900,7 @@ fn eval_const_int_expr(expr: &ast::Expr) -> Option<i64> {
 
 fn eval_const_int_expr_with_env(
     expr: &ast::Expr,
-    env: &std::collections::HashMap<&str, i64>,
+    env: &crate::det_hash::HashMap<&str, i64>,
 ) -> Option<i64> {
     use ast::{BinaryOp, Expr, UnaryOp};
     match expr {
@@ -16281,7 +16282,7 @@ fn int_literal_type_for_fold(val: i64, suffix: crate::token::IntSuffix) -> types
 /// `static f(constant_args...)` when `f` is a single switch whose case/default
 /// bodies immediately return integer constants.
 fn fold_const_static_switch_calls(unit: &mut ast::TranslationUnit) {
-    use std::collections::HashMap;
+    use crate::det_hash::HashMap;
 
     let helpers: HashMap<String, ConstSwitchFn> = unit
         .functions
@@ -16372,7 +16373,7 @@ fn parse_const_switch_return_arms(body: &[ast::Stmt]) -> Option<ConstSwitchArms>
 
 fn fold_const_switch_calls_in_stmt(
     stmt: &mut ast::Stmt,
-    helpers: &std::collections::HashMap<String, ConstSwitchFn>,
+    helpers: &crate::det_hash::HashMap<String, ConstSwitchFn>,
 ) {
     use ast::Stmt::*;
     match stmt {
@@ -16451,7 +16452,7 @@ fn fold_const_switch_calls_in_stmt(
 
 fn fold_const_switch_calls_in_expr(
     expr: &mut ast::Expr,
-    helpers: &std::collections::HashMap<String, ConstSwitchFn>,
+    helpers: &crate::det_hash::HashMap<String, ConstSwitchFn>,
 ) {
     use ast::Expr::*;
     match expr {
@@ -16524,7 +16525,7 @@ fn eval_const_switch_call(helper: &ConstSwitchFn, args: &[ast::Expr]) -> Option<
         return None;
     }
 
-    let mut env = std::collections::HashMap::new();
+    let mut env = crate::det_hash::HashMap::default();
     for (param, arg) in helper.params.iter().zip(args) {
         env.insert(param.as_str(), eval_const_int_expr(arg)?);
     }
@@ -16536,7 +16537,7 @@ fn eval_const_switch_call(helper: &ConstSwitchFn, args: &[ast::Expr]) -> Option<
         .find_map(|(case, value)| (*case == switch_value).then(|| value.clone()))
         .or_else(|| helper.default.clone())
 }
-fn collect_real_ident_uses_in_stmt(stmt: &ast::Stmt, uses: &mut std::collections::HashSet<String>) {
+fn collect_real_ident_uses_in_stmt(stmt: &ast::Stmt, uses: &mut crate::det_hash::HashSet<String>) {
     if let ast::Stmt::Expr(ast::Expr::Cast(ty, inner)) = stmt {
         if matches!(ty.unqualified(), crate::types::Type::Void)
             && matches!(inner.as_ref(), ast::Expr::Ident(_))
@@ -16547,7 +16548,7 @@ fn collect_real_ident_uses_in_stmt(stmt: &ast::Stmt, uses: &mut std::collections
     collect_all_ident_uses_in_stmt(stmt, uses);
 }
 
-fn collect_all_ident_uses_in_stmt(stmt: &ast::Stmt, uses: &mut std::collections::HashSet<String>) {
+fn collect_all_ident_uses_in_stmt(stmt: &ast::Stmt, uses: &mut crate::det_hash::HashSet<String>) {
     match stmt {
         ast::Stmt::Return(Some(e)) | ast::Stmt::Expr(e) | ast::Stmt::CaseLabel(e) => {
             collect_all_ident_uses_in_expr(e, uses)
@@ -16621,7 +16622,7 @@ fn collect_all_ident_uses_in_stmt(stmt: &ast::Stmt, uses: &mut std::collections:
     }
 }
 
-fn collect_all_ident_uses_in_expr(expr: &ast::Expr, uses: &mut std::collections::HashSet<String>) {
+fn collect_all_ident_uses_in_expr(expr: &ast::Expr, uses: &mut crate::det_hash::HashSet<String>) {
     use ast::Expr::*;
     match expr {
         Ident(name) => {
@@ -16744,11 +16745,11 @@ pub(crate) fn inline_allowed(f: &ast::Function) -> bool {
 /// is what keeps this correct when an argument has side effects, and what
 /// avoids duplicating a parameter the body uses more than once.
 fn inline_guarded_ternary_calls(unit: &mut ast::TranslationUnit) {
-    use std::collections::HashMap;
+    use crate::det_hash::HashMap;
 
     let typedefs: HashMap<String, types::Type> = unit.typedefs.iter().cloned().collect();
     let call_counts = direct_call_counts(unit);
-    let mut helpers: HashMap<String, GuardedHelper> = HashMap::new();
+    let mut helpers: HashMap<String, GuardedHelper> = HashMap::default();
     for f in &unit.functions {
         if !expression_inline_allowed(f) {
             continue;
@@ -16795,7 +16796,7 @@ fn inline_guarded_ternary_calls(unit: &mut ast::TranslationUnit) {
 
 fn guarded_ternary_helper(
     f: &ast::Function,
-    typedefs: &std::collections::HashMap<String, types::Type>,
+    typedefs: &crate::det_hash::HashMap<String, types::Type>,
 ) -> Option<GuardedHelper> {
     if !f.is_static || f.is_variadic || f.params.is_empty() {
         return None;
@@ -16803,7 +16804,7 @@ fn guarded_ternary_helper(
     let [ast::Stmt::Return(Some(body))] = f.body.as_slice() else {
         return None;
     };
-    let params: std::collections::HashSet<&str> =
+    let params: crate::det_hash::HashSet<&str> =
         f.params.iter().map(|(name, _)| name.as_str()).collect();
     if !guarded_pure_over_params(body, &params) || expr_mentions_name(body, &f.name) {
         return None;
@@ -16817,7 +16818,7 @@ fn guarded_ternary_helper(
 
 /// True when `expr` only reads the given parameters and integer/char
 /// constants through pure operators (no calls, assignments, or memory access).
-fn guarded_pure_over_params(expr: &ast::Expr, params: &std::collections::HashSet<&str>) -> bool {
+fn guarded_pure_over_params(expr: &ast::Expr, params: &crate::det_hash::HashSet<&str>) -> bool {
     use ast::Expr::*;
     match expr {
         Ident(name) => params.contains(name.as_str()),
@@ -16852,12 +16853,12 @@ fn is_trivially_duplicable(arg: &ast::Expr) -> bool {
 }
 
 fn build_guarded_inline(h: &GuardedHelper, args: &[ast::Expr], gen: &mut GuardedGen) -> ast::Expr {
-    use std::collections::HashMap;
+    use crate::det_hash::HashMap;
 
-    let mut uses_map: HashMap<&str, usize> = HashMap::new();
+    let mut uses_map: HashMap<&str, usize> = HashMap::default();
     count_ident_uses(&h.body, &mut uses_map);
 
-    let mut subst: HashMap<&str, ast::Expr> = HashMap::new();
+    let mut subst: HashMap<&str, ast::Expr> = HashMap::default();
     // Side-effect prelude evaluated (left to right) before the body. Each entry
     // is either a temp assignment `t = (T)arg` or a bare side-effecting arg
     // whose value is discarded (parameter unused in the body).
@@ -16902,7 +16903,7 @@ fn build_guarded_inline(h: &GuardedHelper, args: &[ast::Expr], gen: &mut Guarded
 
 fn transform_guarded_expr(
     expr: &mut ast::Expr,
-    helpers: &std::collections::HashMap<String, GuardedHelper>,
+    helpers: &crate::det_hash::HashMap<String, GuardedHelper>,
     gen: &mut GuardedGen,
 ) {
     use ast::Expr::*;
@@ -16977,7 +16978,7 @@ fn transform_guarded_expr(
 
 fn transform_guarded_stmt(
     stmt: &mut ast::Stmt,
-    helpers: &std::collections::HashMap<String, GuardedHelper>,
+    helpers: &crate::det_hash::HashMap<String, GuardedHelper>,
     gen: &mut GuardedGen,
 ) {
     use ast::Stmt::*;
@@ -17070,17 +17071,17 @@ fn transform_guarded_stmt(
 /// * canonical `static void` byte-copy helpers used as expression statements,
 ///   when their call arguments are side-effect-free.
 fn inline_simple_static_fns(unit: &mut ast::TranslationUnit) {
-    use std::collections::HashMap;
+    use crate::det_hash::HashMap;
 
     let call_counts = direct_call_counts(unit);
-    let function_names: std::collections::HashSet<String> =
+    let function_names: crate::det_hash::HashSet<String> =
         unit.functions.iter().map(|f| f.name.clone()).collect();
-    let global_names: std::collections::HashSet<String> =
+    let global_names: crate::det_hash::HashSet<String> =
         unit.globals.iter().map(|g| g.name.clone()).collect();
     let typedefs: HashMap<String, types::Type> = unit.typedefs.iter().cloned().collect();
-    let mut inline_fns: HashMap<String, InlineExprFn> = HashMap::new();
-    let mut inline_indirect_fns: HashMap<String, InlineIndirectFn> = HashMap::new();
-    let mut inline_void_fns: HashMap<String, InlineVoidFn> = HashMap::new();
+    let mut inline_fns: HashMap<String, InlineExprFn> = HashMap::default();
+    let mut inline_indirect_fns: HashMap<String, InlineIndirectFn> = HashMap::default();
+    let mut inline_void_fns: HashMap<String, InlineVoidFn> = HashMap::default();
     for f in &unit.functions {
         if !expression_inline_allowed(f) {
             continue;
@@ -17091,7 +17092,7 @@ fn inline_simple_static_fns(unit: &mut ast::TranslationUnit) {
         let calls = call_counts.get(&f.name).copied().unwrap_or(0);
         if calls <= INLINE_CALL_SITE_LIMIT && f.body.len() == 1 {
             if let ast::Stmt::Return(Some(body)) = &f.body[0] {
-                let params: std::collections::HashSet<&str> =
+                let params: crate::det_hash::HashSet<&str> =
                     f.params.iter().map(|(name, _)| name.as_str()).collect();
                 if expr_side_effect_free(body)
                     && !expr_mentions_name(body, &f.name)
@@ -17160,14 +17161,14 @@ fn inline_simple_static_fns(unit: &mut ast::TranslationUnit) {
     // or local of the caller of the same name.  `return late;` copied
     // into a caller above `late` named nothing, and next to a caller's own
     // `late` it read that.
-    let mut free_names: HashMap<String, HashSet<String>> = HashMap::new();
+    let mut free_names: HashMap<String, HashSet<String>> = HashMap::default();
     for (name, f) in &inline_fns {
         free_names.insert(name.clone(), inline_free_names(&[ast::Stmt::Return(Some(f.body.clone()))], &f.params));
     }
     for (name, f) in &inline_void_fns {
         free_names.insert(name.clone(), inline_free_names(&f.body, &f.params));
     }
-    let mut first_global: HashMap<&str, usize> = HashMap::new();
+    let mut first_global: HashMap<&str, usize> = HashMap::default();
     for (i, g) in unit.globals.iter().enumerate() {
         first_global.entry(g.name.as_str()).or_insert(i);
     }
@@ -17197,7 +17198,7 @@ fn inline_simple_static_fns(unit: &mut ast::TranslationUnit) {
 /// operand included, and its parameters' types name, other than the
 /// parameters and its own declarations: the file-scope ones it refers to.
 fn inline_free_names(body: &[ast::Stmt], params: &[(String, types::Type)]) -> HashSet<String> {
-    let mut names = HashSet::new();
+    let mut names = HashSet::default();
     names_in_stmts(body, &mut names);
     for (_, ty) in params {
         typedef_names_in_type(ty, &mut names);
@@ -17361,7 +17362,7 @@ fn declared_names_in_stmts(stmts: &[ast::Stmt], out: &mut HashSet<String>) {
 
 fn resolve_inline_params(
     params: &[(String, types::Type)],
-    typedefs: &std::collections::HashMap<String, types::Type>,
+    typedefs: &crate::det_hash::HashMap<String, types::Type>,
 ) -> Vec<(String, types::Type)> {
     params
         .iter()
@@ -17371,8 +17372,8 @@ fn resolve_inline_params(
 
 fn expr_idents_are_params_or_globals(
     expr: &ast::Expr,
-    params: &std::collections::HashSet<&str>,
-    globals: &std::collections::HashSet<String>,
+    params: &crate::det_hash::HashSet<&str>,
+    globals: &crate::det_hash::HashSet<String>,
 ) -> bool {
     use ast::Expr::*;
     match expr {
@@ -17433,7 +17434,7 @@ fn expr_idents_are_params_or_globals(
     }
 }
 
-fn count_ident_uses<'a>(expr: &'a ast::Expr, uses: &mut std::collections::HashMap<&'a str, usize>) {
+fn count_ident_uses<'a>(expr: &'a ast::Expr, uses: &mut crate::det_hash::HashMap<&'a str, usize>) {
     use ast::Expr::*;
     match expr {
         Ident(name) => {
@@ -17499,8 +17500,8 @@ fn count_ident_uses<'a>(expr: &'a ast::Expr, uses: &mut std::collections::HashMa
     }
 }
 
-fn direct_call_counts(unit: &ast::TranslationUnit) -> std::collections::HashMap<String, usize> {
-    let mut counts = std::collections::HashMap::new();
+fn direct_call_counts(unit: &ast::TranslationUnit) -> crate::det_hash::HashMap<String, usize> {
+    let mut counts = crate::det_hash::HashMap::default();
     let mut f = |name: &str, _: usize| *counts.entry(name.to_owned()).or_insert(0) += 1;
     for func in &unit.functions {
         for stmt in &func.body {
@@ -17525,13 +17526,13 @@ pub(crate) fn check_call_arity(unit: &ast::TranslationUnit) -> Result<()> {
     // ahead of `static int f(int x, int y) {...}`, with only `f()` declared
     // before it, has no prototype in scope, so its count is no constraint
     // (C99 6.5.2.2p2; a mismatch is undefined behaviour when it runs).
-    let mut declared: std::collections::HashMap<&str, (usize, bool)> = std::collections::HashMap::new();
+    let mut declared: crate::det_hash::HashMap<&str, (usize, bool)> = crate::det_hash::HashMap::default();
     for (name, params) in &unit.declared_param_types {
         if !params.is_empty() {
             declared.insert(name, (params.len(), unit.variadic_functions.contains(name)));
         }
     }
-    let mut defined: std::collections::HashMap<&str, (usize, usize, bool)> = std::collections::HashMap::new();
+    let mut defined: crate::det_hash::HashMap<&str, (usize, usize, bool)> = crate::det_hash::HashMap::default();
     for (k, f) in unit.functions.iter().enumerate() {
         if !f.params.is_empty() {
             defined.insert(&f.name, (k, f.params.len(), f.is_variadic));
@@ -17599,12 +17600,12 @@ fn inline_indirect_call_expr(
     wrapper_name: &str,
     args: &[ast::Expr],
     wrapper: &InlineIndirectFn,
-    function_names: &std::collections::HashSet<String>,
+    function_names: &crate::det_hash::HashSet<String>,
 ) -> Option<ast::Expr> {
     if wrapper.params.len() != args.len() || !args.iter().all(expr_side_effect_free) {
         return None;
     }
-    let mut subst = std::collections::HashMap::new();
+    let mut subst = crate::det_hash::HashMap::default();
     for (param, arg) in wrapper.params.iter().zip(args.iter()) {
         subst.insert(param.as_str(), arg);
     }
@@ -17765,10 +17766,10 @@ fn count_expr_calls(expr: &ast::Expr, counts: &mut dyn FnMut(&str, usize)) {
 
 fn inline_stmt(
     stmt: &mut ast::Stmt,
-    inline_fns: &std::collections::HashMap<String, InlineExprFn>,
-    inline_indirect_fns: &std::collections::HashMap<String, InlineIndirectFn>,
-    inline_void_fns: &std::collections::HashMap<String, InlineVoidFn>,
-    function_names: &std::collections::HashSet<String>,
+    inline_fns: &crate::det_hash::HashMap<String, InlineExprFn>,
+    inline_indirect_fns: &crate::det_hash::HashMap<String, InlineIndirectFn>,
+    inline_void_fns: &crate::det_hash::HashMap<String, InlineVoidFn>,
+    function_names: &crate::det_hash::HashSet<String>,
 ) {
     use ast::Stmt::*;
     match stmt {
@@ -17929,9 +17930,9 @@ struct InlineVoidFn {
 
 fn inline_expr(
     expr: &mut ast::Expr,
-    inline_fns: &std::collections::HashMap<String, InlineExprFn>,
-    inline_indirect_fns: &std::collections::HashMap<String, InlineIndirectFn>,
-    function_names: &std::collections::HashSet<String>,
+    inline_fns: &crate::det_hash::HashMap<String, InlineExprFn>,
+    inline_indirect_fns: &crate::det_hash::HashMap<String, InlineIndirectFn>,
+    function_names: &crate::det_hash::HashSet<String>,
 ) {
     use ast::Expr::*;
 
@@ -17944,7 +17945,7 @@ fn inline_expr(
                 if f.params.len() == args.len()
                     && (f.allow_effect_args || args.iter().all(expr_side_effect_free))
                 {
-                    let mut subst = std::collections::HashMap::new();
+                    let mut subst = crate::det_hash::HashMap::default();
                     for ((param, ty), arg) in f.params.iter().zip(args.iter()) {
                         subst.insert(param.as_str(), inline_arg_expr(ty, arg));
                     }
@@ -18041,9 +18042,9 @@ fn inline_arg_expr(ty: &crate::types::Type, arg: &ast::Expr) -> ast::Expr {
 fn inline_expr_params_are_value_safe(
     body: &ast::Expr,
     params: &[(String, crate::types::Type)],
-    typedefs: &std::collections::HashMap<String, crate::types::Type>,
+    typedefs: &crate::det_hash::HashMap<String, crate::types::Type>,
 ) -> bool {
-    let mut pointer_like = std::collections::HashSet::new();
+    let mut pointer_like = crate::det_hash::HashSet::default();
     for (name, ty) in params {
         let ty = resolve_optimizer_typedefs(ty, typedefs);
         match ty.unqualified() {
@@ -18112,13 +18113,13 @@ fn expr_takes_address_of_any(
 
 fn pointer_like_params_used_as_values_only(
     expr: &ast::Expr,
-    pointer_like: &std::collections::HashSet<&str>,
+    pointer_like: &crate::det_hash::HashSet<&str>,
 ) -> bool {
     use ast::Expr::*;
 
     fn starts_with_pointer_like_param(
         expr: &ast::Expr,
-        pointer_like: &std::collections::HashSet<&str>,
+        pointer_like: &crate::det_hash::HashSet<&str>,
     ) -> bool {
         match expr {
             ast::Expr::Ident(name) => pointer_like.contains(name.as_str()),
@@ -18209,7 +18210,7 @@ fn inline_return_expr(ty: &crate::types::Type, body: ast::Expr) -> ast::Expr {
 
 fn inline_void_call_stmt(
     expr: &ast::Expr,
-    inline_void_fns: &std::collections::HashMap<String, InlineVoidFn>,
+    inline_void_fns: &crate::det_hash::HashMap<String, InlineVoidFn>,
 ) -> Option<Vec<ast::Stmt>> {
     let ast::Expr::Call { name, args } = expr else {
         return None;
@@ -18222,10 +18223,10 @@ fn inline_void_call_stmt(
         return None;
     }
     if f.bind_params {
-        let param_names: std::collections::HashSet<&str> =
+        let param_names: crate::det_hash::HashSet<&str> =
             f.params.iter().map(|(name, _)| name.as_str()).collect();
         let body = inline_void_body_without_void_param_uses(&f.body, &param_names);
-        let mut used_names = std::collections::HashSet::new();
+        let mut used_names = crate::det_hash::HashSet::default();
         for stmt in &body {
             collect_all_ident_uses_in_stmt(stmt, &mut used_names);
         }
@@ -18235,7 +18236,7 @@ fn inline_void_call_stmt(
         for (param, _) in &f.params {
             used_names.insert(param.clone());
         }
-        let mut renamed_params = std::collections::HashMap::new();
+        let mut renamed_params = crate::det_hash::HashMap::default();
         for (idx, (param, _)) in f.params.iter().enumerate() {
             let mut name = format!("__sel_inline_{}_{}", idx, param);
             while used_names.contains(&name) {
@@ -18266,7 +18267,7 @@ fn inline_void_call_stmt(
         return Some(block);
     }
 
-    let mut subst = std::collections::HashMap::new();
+    let mut subst = crate::det_hash::HashMap::default();
     let mut block = Vec::with_capacity(f.body.len());
     for ((param, _), arg) in f.params.iter().zip(args.iter()) {
         subst.insert(param.as_str(), arg.clone());
@@ -18279,7 +18280,7 @@ fn inline_void_call_stmt(
 
 fn inline_void_body_without_void_param_uses(
     body: &[ast::Stmt],
-    params: &std::collections::HashSet<&str>,
+    params: &crate::det_hash::HashSet<&str>,
 ) -> Vec<ast::Stmt> {
     body.iter()
         .filter(|stmt| !is_void_param_use_stmt(stmt, params))
@@ -18287,7 +18288,7 @@ fn inline_void_body_without_void_param_uses(
         .collect()
 }
 
-fn is_void_param_use_stmt(stmt: &ast::Stmt, params: &std::collections::HashSet<&str>) -> bool {
+fn is_void_param_use_stmt(stmt: &ast::Stmt, params: &crate::det_hash::HashSet<&str>) -> bool {
     matches!(
         stmt,
         ast::Stmt::Expr(ast::Expr::Cast(ty, expr))
@@ -18304,7 +18305,7 @@ fn is_simple_void_expr_helper(f: &ast::Function) -> bool {
     {
         return false;
     }
-    let params: std::collections::HashSet<&str> =
+    let params: crate::det_hash::HashSet<&str> =
         f.params.iter().map(|(name, _)| name.as_str()).collect();
     f.body
         .iter()
@@ -18385,7 +18386,7 @@ fn inlineable_no_call_void_stmt(stmt: &ast::Stmt) -> bool {
     }
 }
 
-fn inlineable_void_expr_stmt(stmt: &ast::Stmt, params: &std::collections::HashSet<&str>) -> bool {
+fn inlineable_void_expr_stmt(stmt: &ast::Stmt, params: &crate::det_hash::HashSet<&str>) -> bool {
     let ast::Stmt::Expr(expr) = stmt else {
         return false;
     };
@@ -18443,7 +18444,7 @@ fn expr_contains_call(expr: &ast::Expr) -> bool {
     }
 }
 
-fn expr_mentions_any_name(expr: &ast::Expr, names: &std::collections::HashSet<&str>) -> bool {
+fn expr_mentions_any_name(expr: &ast::Expr, names: &crate::det_hash::HashSet<&str>) -> bool {
     use ast::Expr::*;
     match expr {
         Ident(name) => names.contains(name.as_str()),
@@ -18505,7 +18506,7 @@ fn direct_addr_lvalue(expr: &ast::Expr) -> Option<&ast::Expr> {
 
 fn prune_unused_byte_pointer_alias_inits(unit: &mut ast::TranslationUnit) {
     for f in &mut unit.functions {
-        let mut uses = HashMap::new();
+        let mut uses = HashMap::default();
         for stmt in &f.body {
             collect_stmt_ident_uses(stmt, &mut uses);
         }
@@ -18613,7 +18614,7 @@ fn is_unsigned_char_pointer_type(ty: &crate::types::Type) -> bool {
 
 fn substitute_inline_expr(
     expr: &ast::Expr,
-    subst: &std::collections::HashMap<&str, ast::Expr>,
+    subst: &crate::det_hash::HashMap<&str, ast::Expr>,
 ) -> ast::Expr {
     use ast::Expr::*;
     match expr {
@@ -18703,7 +18704,7 @@ fn substitute_inline_expr(
 
 fn substitute_inline_stmt(
     stmt: &ast::Stmt,
-    subst: &std::collections::HashMap<&str, ast::Expr>,
+    subst: &crate::det_hash::HashMap<&str, ast::Expr>,
 ) -> ast::Stmt {
     use ast::Stmt::*;
     match stmt {
@@ -18919,7 +18920,7 @@ fn discarded_expr_effect_expr(expr: &ast::Expr) -> Option<ast::Expr> {
 /// effect, so moving it moves an observable event.
 fn expr_may_access_volatile(
     expr: &ast::Expr,
-    volatile_names: &std::collections::HashSet<String>,
+    volatile_names: &crate::det_hash::HashSet<String>,
     typedefs: &HashMap<String, types::Type>,
 ) -> bool {
     use ast::Expr::*;
@@ -19113,7 +19114,7 @@ fn prune_write_only_statics(unit: &mut ast::TranslationUnit) {
 /// the loop around them deletable too.
 fn prune_dead_counted_loops(unit: &mut ast::TranslationUnit) {
     let typedefs: HashMap<String, types::Type> = unit.typedefs.iter().cloned().collect();
-    let volatile_globals: std::collections::HashSet<String> = unit
+    let volatile_globals: crate::det_hash::HashSet<String> = unit
         .globals
         .iter()
         .filter(|g| type_is_volatile(&g.ty, &typedefs))
@@ -19123,9 +19124,9 @@ fn prune_dead_counted_loops(unit: &mut ast::TranslationUnit) {
         if stmts_contain_goto_or_label(&f.body) {
             continue;
         }
-        let mut locals: std::collections::HashSet<String> =
+        let mut locals: crate::det_hash::HashSet<String> =
             f.params.iter().map(|(n, _)| n.clone()).collect();
-        let mut volatile_names: std::collections::HashSet<String> = f
+        let mut volatile_names: crate::det_hash::HashSet<String> = f
             .params
             .iter()
             .filter(|(_, ty)| type_is_volatile(ty, &typedefs))
@@ -19133,7 +19134,7 @@ fn prune_dead_counted_loops(unit: &mut ast::TranslationUnit) {
             .collect();
         collect_local_decl_names(&f.body, &typedefs, &mut locals, &mut volatile_names);
         volatile_names.extend(volatile_globals.iter().cloned());
-        let mut address_taken = std::collections::HashSet::new();
+        let mut address_taken = crate::det_hash::HashSet::default();
         for stmt in &f.body {
             collect_stmt_address_taken_idents(stmt, &mut address_taken);
         }
@@ -19141,7 +19142,7 @@ fn prune_dead_counted_loops(unit: &mut ast::TranslationUnit) {
             locals.contains(n) && !volatile_names.contains(n) && !address_taken.contains(n)
         };
         // A counter narrower than 32 bits can wrap before its bound.
-        let mut wide: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut wide: crate::det_hash::HashSet<String> = crate::det_hash::HashSet::default();
         for (n, ty) in &f.params {
             if is_wide_int(ty, &typedefs) {
                 wide.insert(n.clone());
@@ -19154,7 +19155,7 @@ fn prune_dead_counted_loops(unit: &mut ast::TranslationUnit) {
             count_fors(&f.body, &mut count);
             for k in 0..count {
                 let mut body = f.body.clone();
-                let mut written: Option<std::collections::HashSet<String>> = None;
+                let mut written: Option<crate::det_hash::HashSet<String>> = None;
                 let mut left = k;
                 visit_nth_for(&mut body, &mut left, &mut |stmt: &mut ast::Stmt| {
                     if let Some(w) = dead_counted_loop_writes(stmt, &ok_counter, &ok_local, &volatile_names, &typedefs) {
@@ -19272,9 +19273,9 @@ fn dead_counted_loop_writes(
     stmt: &ast::Stmt,
     ok_counter: &dyn Fn(&str) -> bool,
     ok_local: &dyn Fn(&str) -> bool,
-    volatile_names: &std::collections::HashSet<String>,
+    volatile_names: &crate::det_hash::HashSet<String>,
     typedefs: &HashMap<String, types::Type>,
-) -> Option<std::collections::HashSet<String>> {
+) -> Option<crate::det_hash::HashSet<String>> {
     use ast::{BinaryOp::*, Expr::*};
     let ast::Stmt::For {
         init,
@@ -19320,14 +19321,14 @@ fn dead_counted_loop_writes(
     if !bounded {
         return None;
     }
-    let mut written = std::collections::HashSet::new();
+    let mut written = crate::det_hash::HashSet::default();
     written.insert(counter.to_owned());
     if let Some(init) = init {
         if !dead_effects_only(std::slice::from_ref(init.as_ref()), ok_local, volatile_names, typedefs, &mut written) {
             return None;
         }
     }
-    let mut in_body = std::collections::HashSet::new();
+    let mut in_body = crate::det_hash::HashSet::default();
     if !dead_effects_only(body, ok_local, volatile_names, typedefs, &mut in_body) || in_body.contains(counter) {
         return None;
     }
@@ -19351,14 +19352,14 @@ fn is_wide_int(ty: &types::Type, typedefs: &HashMap<String, types::Type>) -> boo
 fn collect_wide_int_locals(
     stmts: &[ast::Stmt],
     typedefs: &HashMap<String, types::Type>,
-    wide: &mut std::collections::HashSet<String>,
+    wide: &mut crate::det_hash::HashSet<String>,
 ) {
-    let mut narrow = std::collections::HashSet::new();
+    let mut narrow = crate::det_hash::HashSet::default();
     fn walk(
         stmts: &[ast::Stmt],
         typedefs: &HashMap<String, types::Type>,
-        wide: &mut std::collections::HashSet<String>,
-        narrow: &mut std::collections::HashSet<String>,
+        wide: &mut crate::det_hash::HashSet<String>,
+        narrow: &mut crate::det_hash::HashSet<String>,
     ) {
         for stmt in stmts {
             if let ast::Stmt::VarDecl { name, ty, .. } = stmt {
@@ -19392,9 +19393,9 @@ fn ident_name(e: &ast::Expr) -> Option<&str> {
 fn dead_effects_only(
     stmts: &[ast::Stmt],
     ok_local: &dyn Fn(&str) -> bool,
-    volatile_names: &std::collections::HashSet<String>,
+    volatile_names: &crate::det_hash::HashSet<String>,
     typedefs: &HashMap<String, types::Type>,
-    written: &mut std::collections::HashSet<String>,
+    written: &mut crate::det_hash::HashSet<String>,
 ) -> bool {
     use ast::{Expr, Stmt};
     let pure = |e: &Expr| expr_side_effect_free(e) && !expr_may_access_volatile(e, volatile_names, typedefs);
@@ -19546,7 +19547,7 @@ fn drop_writes_to(stmts: &mut Vec<ast::Stmt>, name: &str) -> usize {
 /// linker from seeing symbols the user deliberately isn't linking
 /// against.
 fn prune_unused_static_fns(unit: &mut ast::TranslationUnit) {
-    use std::collections::{HashMap, HashSet};
+    use crate::det_hash::{HashMap, HashSet};
     let fn_names: HashSet<String> = unit.functions.iter().map(|f| f.name.clone()).collect();
     let by_name: HashMap<&str, &ast::Function> = unit
         .functions
@@ -19589,8 +19590,8 @@ fn prune_unused_static_fns(unit: &mut ast::TranslationUnit) {
 
 fn collect_stmt_refs(
     stmt: &ast::Stmt,
-    fns: &std::collections::HashSet<String>,
-    out: &mut std::collections::HashSet<String>,
+    fns: &crate::det_hash::HashSet<String>,
+    out: &mut crate::det_hash::HashSet<String>,
 ) {
     use ast::Stmt::*;
     match stmt {
@@ -19669,8 +19670,8 @@ fn collect_stmt_refs(
 
 fn collect_expr_refs(
     expr: &ast::Expr,
-    fns: &std::collections::HashSet<String>,
-    out: &mut std::collections::HashSet<String>,
+    fns: &crate::det_hash::HashSet<String>,
+    out: &mut crate::det_hash::HashSet<String>,
 ) {
     use ast::Expr::*;
     match expr {
@@ -20073,7 +20074,7 @@ mod tests {
     /// Recursively search a statement slice for any read of identifier `name`
     /// (an `Expr::Ident(name)` appearing anywhere, including nested bodies).
     fn stmts_mention_ident(stmts: &[crate::ast::Stmt], name: &str) -> bool {
-        let mut out = std::collections::HashSet::new();
+        let mut out = crate::det_hash::HashSet::default();
         for stmt in stmts {
             crate::collect_stmt_all_ident_mentions(stmt, &mut out);
         }
@@ -20782,7 +20783,7 @@ mod tests {
                    int f(void) { h(); return u; }\n";
         let asm = crate::compile_to_asm(src, "t.c", &Default::default()).expect("compiles");
         let body = &asm[asm.find("f.:").expect("f")..];
-        let mut set = std::collections::HashSet::new();
+        let mut set = crate::det_hash::HashSet::default();
         for line in body.lines().map(str::trim) {
             if let Some(r) = line.strip_prefix("I4=").and_then(|r| r.strip_suffix(';')) {
                 if r.starts_with('R') {
@@ -21314,7 +21315,7 @@ mod tests {
     #[test]
     fn a_const_float_local_keeps_its_type() {
         use crate::{ast::Expr, types::Type};
-        let none = std::collections::HashMap::new();
+        let none = crate::det_hash::HashMap::default();
         let init = Expr::IntLit(97, crate::token::IntSuffix::None);
         let got = crate::const_local_replacement_expr(&Type::Float, &init, &none);
         assert_eq!(got, Some(Expr::Cast(Type::Float, Box::new(init.clone()))));
@@ -22472,7 +22473,7 @@ mod tests {
 
     #[test]
     fn records_address_taken_base_for_member_and_index() {
-        let mut address_taken = std::collections::HashSet::new();
+        let mut address_taken = crate::det_hash::HashSet::default();
         let member_expr = crate::ast::Expr::AddrOf(Box::new(crate::ast::Expr::Member(
             Box::new(crate::ast::Expr::Ident("s".to_string())),
             "a".to_string(),

@@ -18,7 +18,8 @@
 //! so the same register serves every iteration: no value may live longer
 //! than `ii` cycles.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::BTreeMap;
+use crate::det_hash::{HashMap, HashSet};
 
 use crate::ir::{DagOp, IrOp, Label, VReg};
 use crate::ir_opt::{dest_vregs, source_vregs};
@@ -91,7 +92,7 @@ thread_local! {
 
 thread_local! {
     /// The sections `#pragma section` gave the unit's globals, by name.
-    static SECTIONS: std::cell::RefCell<HashMap<String, String>> = std::cell::RefCell::new(HashMap::new());
+    static SECTIONS: std::cell::RefCell<HashMap<String, String>> = std::cell::RefCell::new(HashMap::default());
 }
 
 /// The unit's `#pragma section` placements, for the store pairs.
@@ -281,7 +282,7 @@ thread_local! {
     /// The end labels of the plain loops a pipelined loop keeps for
     /// counts below its threshold, with the threshold: they run only for
     /// those, which `emit_asm::loop_cost` weighs them by.
-    static SHORT_LOOPS: std::cell::RefCell<HashMap<Label, i64>> = std::cell::RefCell::new(HashMap::new());
+    static SHORT_LOOPS: std::cell::RefCell<HashMap<Label, i64>> = std::cell::RefCell::new(HashMap::default());
 }
 
 /// The plain loops this compilation's pipelined loops keep for short
@@ -557,8 +558,8 @@ pub fn pipeline(ops: &[IrOp], restrict: &[VReg]) -> Vec<IrOp> {
 /// from outside lands between them, so each way in runs the `Restrict`:
 /// what is between runs in one execution of the block (C99 6.7.3.1).
 pub(crate) fn restrict_blocks(ops: &[IrOp]) -> Vec<(VReg, usize, usize)> {
-    let mut starts: HashMap<VReg, Vec<usize>> = HashMap::new();
-    let mut ends: HashMap<VReg, Vec<usize>> = HashMap::new();
+    let mut starts: HashMap<VReg, Vec<usize>> = HashMap::default();
+    let mut ends: HashMap<VReg, Vec<usize>> = HashMap::default();
     for (k, op) in ops.iter().enumerate() {
         match op {
             IrOp::Restrict(d, _) => starts.entry(*d).or_default().push(k),
@@ -877,7 +878,7 @@ pub(crate) fn roots_by(v: VReg, sites: &dyn Fn(VReg) -> Vec<usize>, ops: &[IrOp]
             IrOp::Restrict(_, src) => {
                 out.incoming.insert(v);
                 let mut under = Roots::default();
-                roots_by(*src, sites, ops, &mut HashSet::new(), &mut under);
+                roots_by(*src, sites, ops, &mut HashSet::default(), &mut under);
                 out.placed.extend(under.placed);
                 out.placed_unknown |= under.placed_unknown;
             }
@@ -1144,7 +1145,7 @@ fn edges(
     let mut es = Vec::new();
     // A value is made once an iteration, or made and then replaced by
     // conditional copies, each reading the one before.
-    let mut def: HashMap<VReg, Vec<usize>> = HashMap::new();
+    let mut def: HashMap<VReg, Vec<usize>> = HashMap::default();
     for (k, op) in body.iter().enumerate() {
         for d in dest_vregs(op) {
             def.entry(d).or_default().push(k);
@@ -1184,7 +1185,7 @@ fn edges(
     }
     // Each DAG register's accesses keep their order; so does memory
     // around a store.
-    let mut chains: HashMap<u8, Vec<usize>> = HashMap::new();
+    let mut chains: HashMap<u8, Vec<usize>> = HashMap::default();
     for (k, op) in body.iter().enumerate() {
         if let IrOp::Dag(DagOp::Load { i, .. } | DagOp::Store { i, .. } | DagOp::Modify { i, .. }) = op {
             chains.entry(*i).or_default().push(k);
@@ -1320,14 +1321,14 @@ fn packed(body: &[IrOp], es: &[Edge], order: &[usize]) -> Option<i64> {
 /// make, all the way.
 fn held(body: &[IrOp], s: &Schedule) -> usize {
     let ii = s.ii;
-    let mut made: HashMap<VReg, usize> = HashMap::new();
+    let mut made: HashMap<VReg, usize> = HashMap::default();
     for (k, op) in body.iter().enumerate() {
         for d in dest_vregs(op) {
             made.insert(d, k);
         }
     }
-    let mut outside: HashSet<VReg> = HashSet::new();
-    let mut end: HashMap<VReg, i64> = HashMap::new();
+    let mut outside: HashSet<VReg> = HashSet::default();
+    let mut end: HashMap<VReg, i64> = HashMap::default();
     for (u, op) in body.iter().enumerate() {
         for v in source_vregs(op) {
             match made.get(&v) {
@@ -1367,7 +1368,7 @@ fn groups_fit(body: &[IrOp], s: &Schedule) -> bool {
         return true;
     }
     const ROOM: [usize; 4] = [3, 4, 4, 4];
-    let mut want: HashMap<VReg, Option<usize>> = HashMap::new();
+    let mut want: HashMap<VReg, Option<usize>> = HashMap::default();
     let mut vote = |v: VReg, g: usize| {
         let e = want.entry(v).or_insert(Some(g));
         if *e != Some(g) {
@@ -1388,15 +1389,15 @@ fn groups_fit(body: &[IrOp], s: &Schedule) -> bool {
         }
     }
     let ii = s.ii;
-    let mut made: HashMap<VReg, usize> = HashMap::new();
+    let mut made: HashMap<VReg, usize> = HashMap::default();
     for (k, op) in body.iter().enumerate() {
         for d in dest_vregs(op) {
             made.insert(d, k);
         }
     }
-    let mut end: HashMap<VReg, i64> = HashMap::new();
+    let mut end: HashMap<VReg, i64> = HashMap::default();
     let mut outside = [0usize; 4];
-    let mut seen: HashSet<VReg> = HashSet::new();
+    let mut seen: HashSet<VReg> = HashSet::default();
     for (u, op) in body.iter().enumerate() {
         for v in source_vregs(op) {
             match made.get(&v) {
@@ -1656,7 +1657,7 @@ fn pipeline_loop(ops: &[IrOp], facts: &dyn Facts, h: usize, e: usize, end: Label
             IrOp::Dag(DagOp::Init { i: j, addr, .. }) if *j == i => Some(*addr),
             _ => None,
         }) {
-            Some(addr) => roots_by(addr, &|x| facts.sites(x), ops, &mut HashSet::new(), &mut out),
+            Some(addr) => roots_by(addr, &|x| facts.sites(x), ops, &mut HashSet::default(), &mut out),
             None => out.unknown = true,
         }
         out
@@ -1682,7 +1683,7 @@ fn pipeline_loop(ops: &[IrOp], facts: &dyn Facts, h: usize, e: usize, end: Label
     let defs1 = facts.defs();
     let mval = |m: u8| m_value(ops, defs1, h, m);
     let placed: HashMap<u8, (VReg, i64, HashMap<usize, i64>, i64)> = if crate::switches::off("split_walks") {
-        HashMap::new()
+        HashMap::default()
     } else {
         walks
             .keys()
@@ -1708,7 +1709,7 @@ fn pipeline_loop(ops: &[IrOp], facts: &dyn Facts, h: usize, e: usize, end: Label
     // (cctest_perf_afft_dif_g: re[2hg + j] and re[2hg + j + h], the
     // stride 2h words).  SELCC_NO=half_stride.
     let sym: HashMap<u8, (Lin, Lin, VReg)> = if crate::switches::off("half_stride") {
-        HashMap::new()
+        HashMap::default()
     } else {
         walks.keys().filter_map(|&i| Some((i, sym_walk(ops, defs1, h, &body, i)?))).collect()
     };
@@ -1753,8 +1754,8 @@ fn pipeline_loop(ops: &[IrOp], facts: &dyn Facts, h: usize, e: usize, end: Label
     // longer one a cycle from it.  SELCC_NO=near_loads: always ahead.
     // The register pairs no two of whose accesses ever meet, and the
     // stores that meet nothing on the other bus.  SELCC_NO=store_pairs.
-    let mut apart_pairs: HashSet<(u8, u8)> = HashSet::new();
-    let mut bus_free: HashSet<u8> = HashSet::new();
+    let mut apart_pairs: HashSet<(u8, u8)> = HashSet::default();
+    let mut bus_free: HashSet<u8> = HashSet::default();
     if !crate::switches::off("store_pairs") {
         let mem: Vec<usize> = (0..body.len()).filter(|&k| reg(k) != u8::MAX).collect();
         let regs: HashSet<u8> = mem.iter().map(|&k| reg(k)).collect();
@@ -1776,8 +1777,8 @@ fn pipeline_loop(ops: &[IrOp], facts: &dyn Facts, h: usize, e: usize, end: Label
         }
     }
     APART.with_borrow_mut(|a| a.bus_free = bus_free);
-    let es = edges(&body, &alias, true, &HashSet::new())?;
-    let near = edges(&body, &alias, false, &HashSet::new())?;
+    let es = edges(&body, &alias, true, &HashSet::default())?;
+    let near = edges(&body, &alias, false, &HashSet::default())?;
     let n = body.len();
     // Lower bounds on ii: the busiest slot, and each recurrence.
     let mut busy = [0i64; 4];
@@ -1833,7 +1834,7 @@ fn pipeline_loop(ops: &[IrOp], facts: &dyn Facts, h: usize, e: usize, end: Label
     // known only at run time, the test and loop for the iterations past
     // whole kernels cost more than a short loop gains: 16% slower at 7
     // iterations in cctest_perf_broadcast_loads.  SELCC_NO=mve.
-    let spread = if crate::switches::off("mve") || count.is_ok() { HashSet::new() } else { expandable(&body, &outside) };
+    let spread = if crate::switches::off("mve") || count.is_ok() { HashSet::default() } else { expandable(&body, &outside) };
     let spread_sched = if spread.is_empty() {
         None
     } else {
@@ -1847,7 +1848,7 @@ fn pipeline_loop(ops: &[IrOp], facts: &dyn Facts, h: usize, e: usize, end: Label
             let (u, names) = expansion(&body, &x, &spread, &mut facts.fresh_vreg())?;
             (x, u, names)
         }
-        None => (base?, 1, HashMap::new()),
+        None => (base?, 1, HashMap::default()),
     };
     let alone = cycles_alone(&body, &es, &busy)?;
     let stages = sched.t.iter().max().copied().unwrap_or(0) / sched.ii + 1;
@@ -2029,8 +2030,8 @@ const SPREAD: i64 = 4;
 /// than one register: made by one operation, read only after it in the
 /// same iteration, and not read after the loop.
 fn expandable(body: &[IrOp], outside: &HashSet<VReg>) -> HashSet<VReg> {
-    let mut made: HashMap<VReg, usize> = HashMap::new();
-    let mut twice = HashSet::new();
+    let mut made: HashMap<VReg, usize> = HashMap::default();
+    let mut twice = HashSet::default();
     for (k, op) in body.iter().enumerate() {
         for d in dest_vregs(op) {
             if made.insert(d, k).is_some() {
@@ -2038,7 +2039,7 @@ fn expandable(body: &[IrOp], outside: &HashSet<VReg>) -> HashSet<VReg> {
             }
         }
     }
-    let mut early = HashSet::new();
+    let mut early = HashSet::default();
     for (u, op) in body.iter().enumerate() {
         for v in source_vregs(op) {
             if made.get(&v).is_some_and(|&d| d >= u) {
@@ -2056,7 +2057,7 @@ fn expandable(body: &[IrOp], outside: &HashSet<VReg>) -> HashSet<VReg> {
 /// registers each value of `spread` that outlives ii takes, its own first:
 /// None where one would want more than SPREAD.
 fn expansion(body: &[IrOp], s: &Schedule, spread: &HashSet<VReg>, next: &mut VReg) -> Option<(usize, HashMap<VReg, Vec<VReg>>)> {
-    let mut life: HashMap<VReg, (i64, i64)> = HashMap::new();
+    let mut life: HashMap<VReg, (i64, i64)> = HashMap::default();
     for (k, op) in body.iter().enumerate() {
         for d in dest_vregs(op) {
             if spread.contains(&d) {
@@ -2077,7 +2078,7 @@ fn expansion(body: &[IrOp], s: &Schedule, spread: &HashSet<VReg>, next: &mut VRe
         return None;
     }
     let unroll = (most as usize).next_power_of_two();
-    let mut names = HashMap::new();
+    let mut names = HashMap::default();
     if unroll > 1 {
         for (&v, &l) in &life {
             if need(l) > 1 {
@@ -2154,7 +2155,7 @@ mod tests {
             IrOp::Load(23, 8, 0),
             IrOp::Add(24, 22, 23),
         ];
-        let mut defs: HashMap<VReg, Vec<usize>> = HashMap::new();
+        let mut defs: HashMap<VReg, Vec<usize>> = HashMap::default();
         for (k, op) in ops.iter().enumerate() {
             for d in dest_vregs(op) {
                 defs.entry(d).or_default().push(k);
@@ -2162,13 +2163,13 @@ mod tests {
         }
         let of = |v: VReg| {
             let mut out = Roots::default();
-            roots_of(v, &defs, &ops, &mut HashSet::new(), &mut out);
+            roots_of(v, &defs, &ops, &mut HashSet::default(), &mut out);
             out
         };
         let r = of(22);
-        assert!(r.incoming == HashSet::from([4]) && !r.unknown);
+        assert!(r.incoming == HashSet::from_iter([4]) && !r.unknown);
         let r = of(24);
-        assert!(r.incoming == HashSet::from([4]) && r.unknown);
+        assert!(r.incoming == HashSet::from_iter([4]) && r.unknown);
     }
 
     /// A DAG register read back after a loop is made of what its walk
@@ -2208,7 +2209,7 @@ mod tests {
             IrOp::Dag(DagOp::Modify { i: 4, m: Some(3), words: 0 }),
             IrOp::Dag(DagOp::Get { dst: 29, i: 4 }),
         ];
-        let mut defs: HashMap<VReg, Vec<usize>> = HashMap::new();
+        let mut defs: HashMap<VReg, Vec<usize>> = HashMap::default();
         for (k, op) in ops.iter().enumerate() {
             for d in dest_vregs(op) {
                 defs.entry(d).or_default().push(k);
@@ -2216,13 +2217,13 @@ mod tests {
         }
         let of = |v: VReg| {
             let mut out = Roots::default();
-            roots_of(v, &defs, &ops, &mut HashSet::new(), &mut out);
+            roots_of(v, &defs, &ops, &mut HashSet::default(), &mut out);
             out
         };
         let r = of(22);
-        assert!(r.incoming == HashSet::from([4]) && !r.unknown);
+        assert!(r.incoming == HashSet::from_iter([4]) && !r.unknown);
         let r = of(24);
-        assert!(r.incoming == HashSet::from([5]) && r.unknown);
+        assert!(r.incoming == HashSet::from_iter([5]) && r.unknown);
         assert!(of(25).unknown);
         assert!(of(28).unknown);
         assert!(of(29).unknown);

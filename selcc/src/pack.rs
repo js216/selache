@@ -11,7 +11,7 @@
 //! in the run is read before anything in the run writes it, as the merged
 //! instruction reads all its operands first.
 
-use std::collections::{HashMap, HashSet};
+use crate::det_hash::{HashMap, HashSet};
 
 use selinstr::encode::{ComputeOp, DagAccess, FaluOp, Instruction, MemAccess, MemWidth, MulOp, MultiOp};
 
@@ -304,8 +304,8 @@ fn build(p: &Parts, flags_dead: bool, apart: Option<&HashSet<(u8, u8)>>) -> Opti
 /// move the same DAG register.
 fn merge(run: &[MachInstr], flags_dead: bool, apart: Option<&HashSet<(u8, u8)>>) -> Option<Instruction> {
     let mut all = Parts::default();
-    let mut written: HashSet<u32> = HashSet::new();
-    let mut dags: HashSet<(bool, u8)> = HashSet::new();
+    let mut written: HashSet<u32> = HashSet::default();
+    let mut dags: HashSet<(bool, u8)> = HashSet::default();
     for mi in run {
         if mi.reloc.is_some() {
             return None;
@@ -376,7 +376,7 @@ pub fn pack(
 ) -> Vec<MachInstr> {
     let targets: HashSet<usize> = label_map.values().copied().collect();
     let max_run = if crate::switches::off("run_of_five") { 4 } else { 5 };
-    let mut delay: HashSet<usize> = HashSet::new();
+    let mut delay: HashSet<usize> = HashSet::default();
     for (i, mi) in instrs.iter().enumerate() {
         if matches!(
             mi.instr,
@@ -391,7 +391,7 @@ pub fn pack(
     }
     // What runs after instruction i: the loop's first instruction after
     // its last, where it goes round most often.
-    let mut wraps: HashMap<usize, usize> = HashMap::new();
+    let mut wraps: HashMap<usize, usize> = HashMap::default();
     for (d, mi) in instrs.iter().enumerate() {
         if let Instruction::DoLoop { end_pc, .. } = mi.instr {
             if let Some(&e) = label_map.get(&end_pc) {
@@ -587,14 +587,14 @@ mod tests {
     fn an_add_and_its_subtract_are_one_compute() {
         let end = fadd(2, 2, 3);
         let run = vec![fadd(0, 9, 12), load(false, 0, 1, 5), load(true, 0, 1, 6), fsub(1, 9, 12), end];
-        let out = pack(&run, &mut HashMap::new(), &HashMap::new());
+        let out = pack(&run, &mut HashMap::default(), &HashMap::default());
         assert!(
             matches!(out[0].instr, Instruction::DualMove { compute: Some(ComputeOp::Multi(MultiOp::DualAddSub { ra: 0, rs: 1, rx: 9, ry: 12, .. })), .. }),
             "{out:?}"
         );
         // With a multiply too, the add's operands in R8-R11 and R12-R15.
         let run = vec![fmul(4, 0, 4), fadd(0, 9, 12), fsub(1, 9, 12), fadd(2, 2, 3)];
-        let out = pack(&run, &mut HashMap::new(), &HashMap::new());
+        let out = pack(&run, &mut HashMap::default(), &HashMap::default());
         assert!(matches!(out[0].instr, Instruction::Compute { compute: ComputeOp::Multi(MultiOp::MulDualAddSub { .. }), .. }), "{out:?}");
     }
 
@@ -604,13 +604,13 @@ mod tests {
     fn a_dual_add_subtract_leaves_flags_that_are_read() {
         let read = plain(Instruction::Compute { cond: 0, compute: ComputeOp::Falu(FaluOp::Add { rn: 2, rx: 2, ry: 3 }) });
         let run = vec![fadd(0, 9, 12), fsub(1, 9, 12), read];
-        assert_eq!(pack(&run, &mut HashMap::new(), &HashMap::new()).len(), 3);
+        assert_eq!(pack(&run, &mut HashMap::default(), &HashMap::default()).len(), 3);
     }
 
     #[test]
     fn four_become_one() {
         let run = vec![fadd(12, 8, 12), fmul(8, 0, 4), load(false, 0, 1, 0), load(true, 0, 1, 4)];
-        let out = pack(&run, &mut HashMap::new(), &HashMap::new());
+        let out = pack(&run, &mut HashMap::default(), &HashMap::default());
         assert_eq!(out.len(), 1, "{out:?}");
         assert!(matches!(out[0].instr, Instruction::DualMove { compute: Some(ComputeOp::Multi(_)), .. }));
     }
@@ -620,7 +620,7 @@ mod tests {
     #[test]
     fn a_load_joins_the_instruction_before_its_reader() {
         let run = vec![load(false, 0, 1, 1), fmul(8, 0, 4), fadd(12, 9, 1)];
-        let out = pack(&run, &mut HashMap::new(), &HashMap::new());
+        let out = pack(&run, &mut HashMap::default(), &HashMap::default());
         assert_eq!(out.len(), 2, "{out:?}");
     }
 
@@ -631,14 +631,14 @@ mod tests {
     fn what_runs_in_a_dag_wait_stays_there() {
         let i4 = plain(Instruction::URegMove { dest: target::ureg_i(target::SCRATCH_I), src: 1 });
         let run = vec![i4, fmul(0, 0, 8), load(false, target::SCRATCH_I, 5, 1), fadd(0, 0, 1)];
-        assert_eq!(pack(&run, &mut HashMap::new(), &HashMap::new()).len(), 4);
+        assert_eq!(pack(&run, &mut HashMap::default(), &HashMap::default()).len(), 4);
     }
 
     /// An add of the product just made must wait for it.
     #[test]
     fn a_read_after_a_write_stays_apart() {
         let run = vec![fmul(8, 0, 4), fadd(12, 8, 12)];
-        assert_eq!(pack(&run, &mut HashMap::new(), &HashMap::new()).len(), 2);
+        assert_eq!(pack(&run, &mut HashMap::default(), &HashMap::default()).len(), 2);
     }
 
     /// A DM store and a PM store may write one word: each stays its own
@@ -646,7 +646,7 @@ mod tests {
     #[test]
     fn two_stores_stay_apart() {
         let run = vec![store(true, 12, 13, 1), store(false, 4, 5, 0)];
-        assert_eq!(pack(&run, &mut HashMap::new(), &HashMap::new()).len(), 2);
+        assert_eq!(pack(&run, &mut HashMap::default(), &HashMap::default()).len(), 2);
     }
 
     /// Operands outside the multifunction's register groups keep the two
@@ -654,7 +654,7 @@ mod tests {
     #[test]
     fn registers_outside_the_groups() {
         let run = vec![fmul(8, 5, 4), load(false, 0, 1, 1), fadd(12, 9, 3), load(true, 0, 1, 2)];
-        let out = pack(&run, &mut HashMap::new(), &HashMap::new());
+        let out = pack(&run, &mut HashMap::default(), &HashMap::default());
         assert_eq!(out.len(), 2, "{out:?}");
     }
 }

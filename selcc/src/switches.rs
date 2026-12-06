@@ -8,7 +8,7 @@
 //! that the case goes over its `@max_ticks` budget: every optimization is
 //! proven by a case that needs it.  Each name is documented at its gate.
 
-use std::collections::HashSet;
+use crate::det_hash::HashSet;
 use std::sync::OnceLock;
 
 /// Every switch, with what turning it off leaves.
@@ -199,7 +199,7 @@ pub fn off(name: &str) -> bool {
 
 #[cfg(test)]
 thread_local! {
-    static TEST_OFF: std::cell::RefCell<HashSet<String>> = std::cell::RefCell::new(HashSet::new());
+    static TEST_OFF: std::cell::RefCell<HashSet<String>> = std::cell::RefCell::new(HashSet::default());
 }
 
 #[cfg(test)]

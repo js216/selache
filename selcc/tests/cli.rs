@@ -105,3 +105,32 @@ fn unknown_option_errors() {
         "stderr: {stderr}"
     );
 }
+
+/// The same source compiles to the same assembly every time.  The hash
+/// maps' order used to come from a random key per run, and these two
+/// corpus cases came out different from one run to the next (the
+/// software pipeliner's guards and names in another order).
+#[test]
+fn a_source_compiles_to_one_assembly() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
+    let dir = make_workdir("determinism");
+    for case in ["cctest_perf_jam_passes", "cctest_perf_afft_dif_g"] {
+        let src = root.join("xtest/cases/core").join(format!("{case}.c"));
+        let runs: Vec<String> = (0..3)
+            .map(|k| {
+                let s = dir.join(format!("{case}_{k}.s"));
+                let out = Command::new(selcc_bin())
+                    .args(["-proc", "ADSP-21565", "-char-size-8", "-S", "-o"])
+                    .arg(&s)
+                    .arg(format!("-I{}", root.join("libsel/include").display()))
+                    .arg(&src)
+                    .output()
+                    .expect("failed to spawn selcc");
+                assert!(out.status.success(), "{case}: {}", String::from_utf8_lossy(&out.stderr));
+                std::fs::read_to_string(&s).unwrap()
+            })
+            .collect();
+        assert!(runs.iter().all(|r| *r == runs[0]), "{case} compiled to different assembly");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

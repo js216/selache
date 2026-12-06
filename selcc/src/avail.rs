@@ -20,7 +20,8 @@
 //! is loaded again: two accesses off I6 cost what the two copies would,
 //! and the reuse holds two registers to it.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::BTreeSet;
+use crate::det_hash::{HashMap, HashSet};
 
 use crate::ir::{IrOp, VReg};
 use crate::ir_opt::{dest_vregs, source_vregs};
@@ -405,7 +406,7 @@ impl Live {
         // blocks touch, can be live between blocks: the sets are of those,
         // so that a switch's thousand blocks, each loading and reading a
         // constant of its own, keep no set of all of them.
-        let mut home: HashMap<VReg, Option<usize>> = HashMap::new();
+        let mut home: HashMap<VReg, Option<usize>> = HashMap::default();
         for (i, op) in ops.iter().enumerate() {
             let b = block_of[i];
             for v in source_vregs(op) {
@@ -420,7 +421,7 @@ impl Live {
                 }
             }
         }
-        let mut index: HashMap<VReg, usize> = HashMap::new();
+        let mut index: HashMap<VReg, usize> = HashMap::default();
         for (&v, h) in &home {
             if h.is_none() {
                 let k = index.len();
@@ -505,7 +506,7 @@ impl Alias<'_> {
             return k;
         }
         let mut roots = crate::swp::Roots::default();
-        crate::swp::roots_of(v, &self.defs, self.ops, &mut HashSet::new(), &mut roots);
+        crate::swp::roots_of(v, &self.defs, self.ops, &mut HashSet::default(), &mut roots);
         let mask = self.restrict.iter().enumerate().filter(|(_, p)| roots.incoming.contains(p)).fold(0, |m, (k, _)| m | 1 << k);
         self.known.insert(v, (mask, roots.unknown));
         (mask, roots.unknown)
@@ -856,7 +857,7 @@ fn settle(ops: &[IrOp], r: &Reuse) -> (Vec<IrOp>, usize, usize) {
     if restrict.len() > 64 {
         (restrict, blocks) = (Vec::new(), Vec::new());
     }
-    let mut al = Alias { ops, defs: HashMap::new(), restrict, blocks, at: 0, known: HashMap::new(), live: None, then: None };
+    let mut al = Alias { ops, defs: HashMap::default(), restrict, blocks, at: 0, known: HashMap::default(), live: None, then: None };
     for (i, op) in ops.iter().enumerate() {
         for d in dest_vregs(op) {
             al.defs.entry(d).or_default().push(i);
@@ -905,7 +906,7 @@ fn settle(ops: &[IrOp], r: &Reuse) -> (Vec<IrOp>, usize, usize) {
     // The registers read and written in one block only, never read there
     // before it writes them: past that block their facts are dropped, so
     // a chain of blocks does not carry every constant of the ones above.
-    let mut home: HashMap<VReg, Option<usize>> = HashMap::new();
+    let mut home: HashMap<VReg, Option<usize>> = HashMap::default();
     for (i, op) in ops.iter().enumerate() {
         let b = block_of[i];
         for v in source_vregs(op) {
@@ -1073,7 +1074,7 @@ mod tests {
         assert_eq!(reuse(&join, &all()), join);
         let moved = vec![IrOp::Load(3, 1, 0), IrOp::Add(1, 1, 9), IrOp::Load(4, 1, 0), IrOp::Ret(None)];
         assert_eq!(reuse(&moved, &all()), moved);
-        let no_loads = Reuse { values: true, loads: false, plain: &|_| true, restrict: &[], volatile: &HashSet::new(), held: Held::Copy };
+        let no_loads = Reuse { values: true, loads: false, plain: &|_| true, restrict: &[], volatile: &HashSet::default(), held: Held::Copy };
         let plain = vec![IrOp::Load(3, 1, 0), IrOp::Load(4, 1, 0), IrOp::Ret(None)];
         assert_eq!(reuse(&plain, &no_loads), plain);
     }
@@ -1083,7 +1084,7 @@ mod tests {
     /// through a pointer loaded from memory, or with no restrict at all.
     #[test]
     fn restrict_keeps_a_load_past_a_store() {
-        let r = Reuse { values: true, loads: true, plain: &|_| true, restrict: &[1], volatile: &HashSet::new(), held: Held::Copy };
+        let r = Reuse { values: true, loads: true, plain: &|_| true, restrict: &[1], volatile: &HashSet::default(), held: Held::Copy };
         for store in [IrOp::Store(8, 7, 0), IrOp::Store(8, 0, 2), IrOp::StoreGlobal(8, "g".into())] {
             let ops = vec![IrOp::Load(3, 1, 0), store.clone(), IrOp::Load(4, 1, 0), IrOp::Ret(None)];
             assert_eq!(reuse(&ops, &r)[2], IrOp::Copy(4, 3), "{store:?}");

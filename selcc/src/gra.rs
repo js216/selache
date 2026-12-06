@@ -20,7 +20,8 @@
 //!
 //! The input and output match `regalloc::allocate`.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
+use crate::det_hash::{HashMap, HashSet};
 
 use crate::mach::MachInstr;
 use crate::target;
@@ -1727,11 +1728,11 @@ fn spill(
     // A spilled vreg that only ever holds one constant is loaded again
     // where it is read, not kept in the frame: an immediate load costs
     // what a reload does and no store.  SELCC_NO=remat: frame slots.
-    let mut remat: HashMap<u32, MachInstr> = HashMap::new();
+    let mut remat: HashMap<u32, MachInstr> = HashMap::default();
     if !crate::switches::off("remat") {
         // Where each spilled vreg is defined, in order: one pass, not one
         // per vreg (cctest_csmith_b6e579b1 spills thousands).
-        let mut def_at: HashMap<u32, Vec<usize>> = HashMap::new();
+        let mut def_at: HashMap<u32, Vec<usize>> = HashMap::default();
         for (i, e) in eff.iter().enumerate() {
             for v in &e.vdefs {
                 if spilled.contains_key(v) {
@@ -1764,7 +1765,7 @@ fn spill(
     // temporary then lives where the reload's would have.  Not at a
     // label, where another path comes in.
     let reuse = !crate::switches::off("spill_reuse");
-    let mut defined_by: HashMap<u32, (usize, u32)> = HashMap::new();
+    let mut defined_by: HashMap<u32, (usize, u32)> = HashMap::default();
     // A group reloads before its first instruction and stores after its
     // last, so a spilled vreg defined inside one cannot be read later in
     // the same group.
@@ -1794,7 +1795,7 @@ fn spill(
             continue;
         }
         let (a, b) = span[i];
-        let mut rename: HashMap<u32, u32> = HashMap::new();
+        let mut rename: HashMap<u32, u32> = HashMap::default();
         for v in touched {
             if let Some(def) = remat.get(&v) {
                 if e.vdefs.contains(&v) {
@@ -1943,7 +1944,7 @@ fn reload_at(copies: &HashMap<(u32, u32), (usize, usize)>, reload: &Reload, slot
 /// Each copy `reload_at` looks for in `stream` (`MachInstr::compute_pass`),
 /// by its two registers: where it first is and how many times.
 fn copies_in(stream: &[MachInstr]) -> HashMap<(u32, u32), (usize, usize)> {
-    let mut out: HashMap<(u32, u32), (usize, usize)> = HashMap::new();
+    let mut out: HashMap<(u32, u32), (usize, usize)> = HashMap::default();
     for (i, mi) in stream.iter().enumerate() {
         if let Instruction::Compute { cond, compute: ComputeOp::Alu(AluOp::Pass { rn, rx }) } = mi.instr {
             if cond == target::COND_TRUE && mi.reloc.is_none() {
@@ -2130,7 +2131,7 @@ pub fn try_allocate(
                 // A value held for a copy that a load can stand in for is
                 // not spilled: the load goes back instead.
                 let wanted: Vec<&Reload> = held.iter().copied().filter(|r| vs.contains(&r.dst) || vs.contains(&r.src)).collect();
-                let copies = if wanted.is_empty() { HashMap::new() } else { copies_in(&stream) };
+                let copies = if wanted.is_empty() { HashMap::default() } else { copies_in(&stream) };
                 let mut back: Vec<(usize, &Reload)> = wanted
                     .into_iter()
                     .filter_map(|r| reload_at(&copies, r, &slots).map(|at| (at, r)))

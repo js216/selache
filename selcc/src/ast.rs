@@ -287,7 +287,7 @@ pub struct TranslationUnit {
     pub globals: Vec<GlobalDecl>,
     /// File-scope objects declared `__attribute__((aligned(N)))`, with N
     /// in bytes.
-    pub aligned: std::collections::HashMap<String, u32>,
+    pub aligned: crate::det_hash::HashMap<String, u32>,
     pub typedefs: Vec<(String, Type)>,
     pub struct_defs: Vec<(String, Vec<(String, Type)>)>,
     /// Per-tag `#pragma pack(N)` member-alignment caps captured by the
@@ -308,14 +308,14 @@ pub struct TranslationUnit {
     /// Names of functions known to be variadic (declared with `...`),
     /// including forward declarations of externs. Looked up by call
     /// lowering to choose stack-passing for variadic callees.
-    pub variadic_functions: std::collections::HashSet<String>,
+    pub variadic_functions: crate::det_hash::HashSet<String>,
     /// For each variadic function, the number of *named* parameters
     /// (everything before the `...`). The SHARC+ variadic-call ABI
     /// always places the last named arg on the stack and only puts
     /// up to `min(named-1, ARG_REGS.len())` *preceding* named args
     /// in registers, so callers must know the named count to lay out
     /// the call exactly the same way the callee's prologue reads it.
-    pub variadic_named_counts: std::collections::HashMap<String, usize>,
+    pub variadic_named_counts: crate::det_hash::HashMap<String, usize>,
     /// Names of functions whose parameter list contains a `_Complex`
     /// type. The C calling convention passes complex parameters
     /// entirely on the stack (no `R4`/`R8`/`R12` register slots): the
@@ -323,12 +323,12 @@ pub struct TranslationUnit {
     /// `DM(I6+1)` / `DM(I6+2)` from the post-`cjump` swapped-frame
     /// layout. Every call to a function in this set, such as libsel's
     /// `cabsf`, must use the stack-only push path.
-    pub complex_arg_callees: std::collections::HashSet<String>,
+    pub complex_arg_callees: crate::det_hash::HashSet<String>,
     /// Names declared as functions without a body in this unit.  A
     /// function declaration is filed in `globals` under its return
     /// type, so without this nothing downstream can tell `int f(int);`
     /// from an `extern int f;`.
-    pub declared_functions: std::collections::HashSet<String>,
+    pub declared_functions: crate::det_hash::HashSet<String>,
     /// Parameter types of the functions this unit only declares.  The
     /// definitions carry their own in `Function::params`; a declaration
     /// is filed in `globals` under its return type alone, so without
@@ -336,12 +336,12 @@ pub struct TranslationUnit {
     /// C99 6.5.2.2p7 asks for -- `extern void f(float); f(3);` passed
     /// the integer 3, and `extern void g(long long); g(3);` passed one
     /// word where the callee reads two.
-    pub declared_param_types: std::collections::HashMap<String, Vec<Type>>,
+    pub declared_param_types: crate::det_hash::HashMap<String, Vec<Type>>,
     /// The functions with a prototype that has parameters, each with the
     /// `Function::seq` from which on it is in scope: there a call passes
     /// each argument as if assigned to its parameter (C99 6.5.2.2p2).  A
     /// K&R definition gives none.
-    pub prototyped: std::collections::HashMap<String, usize>,
+    pub prototyped: crate::det_hash::HashMap<String, usize>,
     /// Every `asm` statement in the unit, indexed by its call's name.
     pub asm_specs: Vec<AsmSpec>,
 }

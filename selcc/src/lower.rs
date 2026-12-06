@@ -8,7 +8,7 @@
 //! simple stack-slot scheme for local variables and virtual registers for
 //! temporaries.
 
-use std::collections::{HashMap, HashSet};
+use crate::det_hash::{HashMap, HashSet};
 
 use crate::ast::{BinaryOp, Expr, Function, SizeofArg, Stmt, UnaryOp};
 use crate::error::{Error, Result};
@@ -43,10 +43,10 @@ mod empty {
     use super::{HashMap, HashSet, Type};
     use std::sync::LazyLock;
 
-    static SET: LazyLock<HashSet<String>> = LazyLock::new(HashSet::new);
-    static TYPES: LazyLock<HashMap<String, Type>> = LazyLock::new(HashMap::new);
-    static PARAMS: LazyLock<HashMap<String, Vec<Type>>> = LazyLock::new(HashMap::new);
-    static PROTO: LazyLock<HashMap<String, usize>> = LazyLock::new(HashMap::new);
+    static SET: LazyLock<HashSet<String>> = LazyLock::new(HashSet::default);
+    static TYPES: LazyLock<HashMap<String, Type>> = LazyLock::new(HashMap::default);
+    static PARAMS: LazyLock<HashMap<String, Vec<Type>>> = LazyLock::new(HashMap::default);
+    static PROTO: LazyLock<HashMap<String, usize>> = LazyLock::new(HashMap::default);
 
     pub(super) fn set() -> &'static HashSet<String> {
         &SET
@@ -372,34 +372,34 @@ impl LowerCtx<'_> {
             asm_blocks: Vec::new(),
             next_vreg: 0,
             next_label: 0,
-            locals: HashMap::new(),
-            local_types: HashMap::new(),
-            const_locals: HashMap::new(),
-            const_float_locals: HashMap::new(),
-            const_bitfield_locals: HashMap::new(),
-            const_fn_ptr_arrays: HashMap::new(),
+            locals: HashMap::default(),
+            local_types: HashMap::default(),
+            const_locals: HashMap::default(),
+            const_float_locals: HashMap::default(),
+            const_bitfield_locals: HashMap::default(),
+            const_fn_ptr_arrays: HashMap::default(),
             counter_bounds: Vec::new(),
             copysign_nan_absorbed: None,
-            func_address_taken: HashSet::new(),
-            func_storage_taken: HashSet::new(),
-            in_place: HashSet::new(),
+            func_address_taken: HashSet::default(),
+            func_storage_taken: HashSet::default(),
+            in_place: HashSet::default(),
             open_restricts: Vec::new(),
-            safe_ptr_locals: HashSet::new(),
+            safe_ptr_locals: HashSet::default(),
             for_counters: Vec::new(),
-            deref_facts: HashMap::new(),
+            deref_facts: HashMap::default(),
             labels_lowered: Vec::new(),
             gotos_lowered: Vec::new(),
             live_vlas: Vec::new(),
-            label_live_vlas: HashMap::new(),
+            label_live_vlas: HashMap::default(),
             forward_vla_gotos: Vec::new(),
             dropped_vla_restores: Vec::new(),
             open_scopes: 0,
-            const_fn_ptr_aliases: HashMap::new(),
-            const_scalar_ptr_values: HashMap::new(),
-            const_array_literal_ptrs: HashMap::new(),
-            vreg_is_float: HashMap::new(),
-            vreg_is_64bit: HashSet::new(),
-            vreg_is_double: HashSet::new(),
+            const_fn_ptr_aliases: HashMap::default(),
+            const_scalar_ptr_values: HashMap::default(),
+            const_array_literal_ptrs: HashMap::default(),
+            vreg_is_float: HashMap::default(),
+            vreg_is_64bit: HashSet::default(),
+            vreg_is_double: HashSet::default(),
             floating_vararg: false,
             double_objects: Vec::new(),
             long_objects: Vec::new(),
@@ -412,24 +412,24 @@ impl LowerCtx<'_> {
             saw_volatile: false,
             volatile_loads: Vec::new(),
             inner_spans: Vec::new(),
-            globals: Globals { unit: empty::types(), own: HashMap::new() },
+            globals: Globals { unit: empty::types(), own: HashMap::default() },
             strings: Vec::new(),
             wide_strings: Vec::new(),
             loop_stack: Vec::new(),
-            goto_labels: HashMap::new(),
+            goto_labels: HashMap::default(),
             struct_defs: Vec::new(),
             struct_packs: Vec::new(),
             packs_to_bytes: false,
-            enum_constants: HashMap::new(),
+            enum_constants: HashMap::default(),
             typedefs: Vec::new(),
             func_name: String::new(),
             static_locals: Vec::new(),
             const_template_counter: 0,
-            func_goto_counts: HashMap::new(),
-            vla_dims: HashMap::new(),
-            vla_dim_vregs: HashMap::new(),
-            vla_typedefs: HashMap::new(),
-            vla_typedef_dims: HashMap::new(),
+            func_goto_counts: HashMap::default(),
+            vla_dims: HashMap::default(),
+            vla_dim_vregs: HashMap::default(),
+            vla_typedefs: HashMap::default(),
+            vla_typedef_dims: HashMap::default(),
             known_functions: empty::set(),
             declared_functions: empty::set(),
             return_type: Type::Void,
@@ -444,10 +444,10 @@ impl LowerCtx<'_> {
             check_constraints: true,
             struct_ret_slot: None,
             va_named_slot_count: None,
-            escaped: HashSet::new(),
-            escape_at: HashMap::new(),
-            escape_all: HashSet::new(),
-            escape_reach: HashMap::new(),
+            escaped: HashSet::default(),
+            escape_at: HashMap::default(),
+            escape_all: HashSet::default(),
+            escape_reach: HashMap::default(),
             discarded_target: None,
         }
     }
@@ -999,7 +999,7 @@ fn copysign_meets_its_nan(ctx: &LowerCtx, other: &Expr, call: &Expr) -> Option<*
 
 /// Collect all variable names that appear on the left side of an assignment.
 fn assigned_vars(stmts: &[Stmt]) -> HashSet<String> {
-    let mut set = HashSet::new();
+    let mut set = HashSet::default();
     for stmt in stmts {
         collect_assigned(stmt, &mut set);
     }
@@ -1377,14 +1377,14 @@ pub(crate) fn collect_labels_and_gotos(
 
 /// True when any statement in `stmts` defines a named label.
 pub(crate) fn stmts_define_label(stmts: &[Stmt]) -> bool {
-    let mut labels = HashSet::new();
-    let mut gotos = HashMap::new();
+    let mut labels = HashSet::default();
+    let mut gotos = HashMap::default();
     collect_labels_and_gotos(stmts, &mut labels, &mut gotos);
     !labels.is_empty()
 }
 
 fn assigned_in_stmts(stmts: &[Stmt]) -> HashSet<String> {
-    let mut set = HashSet::new();
+    let mut set = HashSet::default();
     for stmt in stmts {
         collect_assigned(stmt, &mut set);
     }
@@ -1425,11 +1425,11 @@ fn read_in_place(stmts: &[Stmt], ctx: &LowerCtx) -> HashSet<String> {
     };
     let mut found = Vec::new();
     decls(stmts, &mut found);
-    let mut once: HashMap<&str, usize> = HashMap::new();
+    let mut once: HashMap<&str, usize> = HashMap::default();
     for (n, _) in &found {
         *once.entry(n.as_str()).or_default() += 1;
     }
-    let mut out = HashSet::new();
+    let mut out = HashSet::default();
     for (name, ty) in &found {
         let Some(rank) = ty.as_ref().and_then(|t| rank_of(t)) else { continue };
         if once[name.as_str()] == 1 && stmts.iter().all(|s| stmt_reads(s, name, rank)) {
@@ -1543,7 +1543,7 @@ fn address_taken_params(stmts: &[Stmt]) -> HashSet<String> {
             _ => None,
         }
     }
-    let mut set = HashSet::new();
+    let mut set = HashSet::default();
     address_roots_in_stmts(stmts, &mut set, storage_root);
     set
 }
@@ -1993,7 +1993,7 @@ fn escape_points(
             let saved = w.floor.clone();
             // A local declared in the body is a new object each pass
             // (C99 6.2.4p5): no pointer from an earlier pass reaches it.
-            let mut fresh = HashSet::new();
+            let mut fresh = HashSet::default();
             if let Stmt::While { body, .. } | Stmt::DoWhile { body, .. } | Stmt::For { body, .. } = s {
                 let mut names = Vec::new();
                 body.iter().for_each(|b| auto_decls(b, &mut names));
@@ -2075,7 +2075,7 @@ fn escape_points(
     body.iter().for_each(|s| decls(s, &mut w, ctx));
     let mut names = Vec::new();
     body.iter().for_each(|s| auto_decls(s, &mut names));
-    let mut counts: HashMap<String, usize> = HashMap::new();
+    let mut counts: HashMap<String, usize> = HashMap::default();
     for n in names {
         *counts.entry(n).or_default() += 1;
     }
@@ -2092,9 +2092,9 @@ fn escape_points(
     // Keyed by name: what using it hands on (an array-holding local
     // itself, and what a chain of pointer locals from it reaches), and,
     // under `&name`, what taking its address hands on besides.
-    let mut reach: HashMap<String, HashSet<String>> = HashMap::new();
+    let mut reach: HashMap<String, HashSet<String>> = HashMap::default();
     for n in w.locals.iter() {
-        let mut seen: HashSet<String> = HashSet::new();
+        let mut seen: HashSet<String> = HashSet::default();
         let mut work = vec![n.clone()];
         while let Some(h) = work.pop() {
             for (holder, target) in &w.edges {
@@ -2111,7 +2111,7 @@ fn escape_points(
             reach.insert(n.clone(), seen);
         }
         if all.contains(n) {
-            reach.insert(format!("&{n}"), HashSet::from([n.clone()]));
+            reach.insert(format!("&{n}"), HashSet::from_iter([n.clone()]));
         }
     }
     (all, w.snaps.into_iter().collect(), reach)
@@ -2262,16 +2262,16 @@ pub fn lower_function(
     enum_constants: &[(String, i64)],
     typedefs: &[(String, Type)],
 ) -> Result<LowerResult> {
-    let known = HashSet::new();
-    let returns = HashMap::new();
-    let params = HashMap::new();
+    let known = HashSet::default();
+    let returns = HashMap::default();
+    let params = HashMap::default();
     let unit = LowerUnitCtx {
         known_functions: &known,
-        declared_functions: &HashSet::new(),
+        declared_functions: &HashSet::default(),
         function_return_types: &returns,
         function_param_types: &params,
-        prototyped: &HashMap::new(),
-        variadic_functions: &HashSet::new(),
+        prototyped: &HashMap::default(),
+        variadic_functions: &HashSet::default(),
         check_constraints: true,
         struct_packs: &[],
         packs_to_bytes: false,
@@ -2451,7 +2451,7 @@ fn check_constraints(ctx: &LowerCtx, expr: &Expr) -> Result<()> {
             crate::ast::SizeofArg::Expr(e) => {
                 // The operand is not evaluated, but its names must be
                 // declared (C99 6.5.1p2).
-                let mut names = HashSet::new();
+                let mut names = HashSet::default();
                 collect_expr_idents(e, &mut names);
                 if let Some(n) = names.iter().find(|n| {
                     !(ctx.locals.contains_key(n.as_str())
@@ -3337,7 +3337,7 @@ pub fn lower_function_with_known(
     unit: &LowerUnitCtx<'_>,
 ) -> Result<LowerResult> {
     let mut ctx = LowerCtx::new();
-    ctx.globals = Globals { unit: global_types, own: HashMap::new() };
+    ctx.globals = Globals { unit: global_types, own: HashMap::default() };
     ctx.struct_defs = struct_defs.to_vec();
     ctx.struct_packs = unit.struct_packs.to_vec();
     ctx.packs_to_bytes = unit.packs_to_bytes;
@@ -3379,7 +3379,7 @@ pub fn lower_function_with_known(
     // does not run.
     let mut reassigned = assigned_vars(&func.body);
     ctx.func_storage_taken = address_taken_params(&func.body);
-    ctx.in_place = if crate::switches::off("in_place_consts") { HashSet::new() } else { read_in_place(&func.body, &ctx) };
+    ctx.in_place = if crate::switches::off("in_place_consts") { HashSet::default() } else { read_in_place(&func.body, &ctx) };
     reassigned.extend(ctx.func_storage_taken.iter().cloned());
     let mut restrict = Vec::new();
     for (name, ty) in &func.params {
@@ -3875,7 +3875,7 @@ pub fn lower_function_with_known(
     }
 
     // Lower the function body.
-    let mut body_labels = HashSet::new();
+    let mut body_labels = HashSet::default();
     collect_labels_and_gotos(&func.body, &mut body_labels, &mut ctx.func_goto_counts);
     add_address_taken_roots_in_stmts(&func.body, &mut ctx.func_address_taken);
     ctx.safe_ptr_locals = safe_pointer_locals(&ctx, func);
@@ -10102,7 +10102,7 @@ fn lower_complex_expr(ctx: &mut LowerCtx, expr: &Expr) -> Result<ComplexPair> {
             ctx.emit(IrOp::Copy(real, else_pair.real));
             ctx.emit(IrOp::Copy(imag, else_pair.imag));
             ctx.emit(IrOp::Label(end_label));
-            let mut assigned = HashSet::new();
+            let mut assigned = HashSet::default();
             collect_assigned_expr(then_expr, &mut assigned);
             collect_assigned_expr(else_expr, &mut assigned);
             invalidate_const_locals(ctx, &assigned);
@@ -10902,7 +10902,7 @@ fn lower_log_and(ctx: &mut LowerCtx, lhs: &Expr, rhs: &Expr) -> Result<VReg> {
     // The right operand runs only when the left did not decide the result,
     // so what it assigns is unknown where the paths join; lowering it just
     // recorded those assignments as if they always happen.
-    let mut rhs_assigned = HashSet::new();
+    let mut rhs_assigned = HashSet::default();
     collect_assigned_expr(rhs, &mut rhs_assigned);
     invalidate_const_locals(ctx, &rhs_assigned);
     lower_compare_scalar_to_zero(ctx, r);
@@ -10965,7 +10965,7 @@ fn lower_log_or(ctx: &mut LowerCtx, lhs: &Expr, rhs: &Expr) -> Result<VReg> {
     // The right operand runs only when the left did not decide the result,
     // so what it assigns is unknown where the paths join; lowering it just
     // recorded those assignments as if they always happen.
-    let mut rhs_assigned = HashSet::new();
+    let mut rhs_assigned = HashSet::default();
     collect_assigned_expr(rhs, &mut rhs_assigned);
     invalidate_const_locals(ctx, &rhs_assigned);
     lower_compare_scalar_to_zero(ctx, r);
@@ -10992,7 +10992,7 @@ fn lower_log_or(ctx: &mut LowerCtx, lhs: &Expr, rhs: &Expr) -> Result<VReg> {
 /// `if (a || (b = -22)) out = b;` stored -22 into `out` even when `a` was
 /// true and the assignment never ran.
 fn invalidate_const_locals_assigned_in(ctx: &mut LowerCtx, expr: &Expr) {
-    let mut assigned = HashSet::new();
+    let mut assigned = HashSet::default();
     collect_assigned_expr(expr, &mut assigned);
     add_address_taken_roots_expr(expr, &mut assigned);
     invalidate_const_locals(ctx, &assigned);
@@ -11991,7 +11991,7 @@ fn note_derefs(ctx: &mut LowerCtx, expr: &Expr, depth: usize) {
 /// Drop what `exprs` may make stale: the facts about every pointer they
 /// assign, and every fact about memory if they may write it.
 fn forget_derefs(ctx: &mut LowerCtx, exprs: &[&Expr]) {
-    let mut assigned = HashSet::new();
+    let mut assigned = HashSet::default();
     for e in exprs {
         collect_assigned_expr(e, &mut assigned);
     }
@@ -12318,7 +12318,7 @@ fn safe_pointer_locals(ctx: &LowerCtx, func: &Function) -> HashSet<String> {
     };
     let size = |t: &Type| u64::from(crate::types::size_bytes_ctx(t, ctx));
     // The candidates, with the size of what each points at.
-    let mut pointee: HashMap<&str, u64> = HashMap::new();
+    let mut pointee: HashMap<&str, u64> = HashMap::default();
     for (&n, decls) in &w.decls {
         let [(ty, Some(_))] = decls.as_slice() else { continue };
         if params.contains(n)
@@ -12563,7 +12563,7 @@ fn const_array_compound_ptr_init(
     {
         return None;
     }
-    let mut deps = HashSet::new();
+    let mut deps = HashSet::default();
     for item in items {
         collect_expr_idents(item, &mut deps);
     }
@@ -13028,8 +13028,8 @@ fn lower_if(
         // so only an outside `goto` forces both arms through the general
         // path; the arm's own gotos are subtracted from the function total.
         let entered_by_goto = discarded.is_some_and(|body| {
-            let mut labels = HashSet::new();
-            let mut inner_gotos = HashMap::new();
+            let mut labels = HashSet::default();
+            let mut inner_gotos = HashMap::default();
             collect_labels_and_gotos(body, &mut labels, &mut inner_gotos);
             labels.iter().any(|l| {
                 let total = ctx.func_goto_counts.get(l).copied().unwrap_or(0);
@@ -13676,7 +13676,7 @@ fn lower_switch(ctx: &mut LowerCtx, expr: &Expr, body: &[Stmt]) -> Result<()> {
     // No two cases alike once converted to the controlling expression's
     // promoted type (C99 6.8.4.2p3, p5): under an int, 0x100000000LL is 0.
     if ctx.check_constraints {
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::default();
         for kind in &labels_info {
             let CaseKind::Value(e) = kind else { continue };
             if let Some(v) = const_i64_expr(e) {
@@ -16646,7 +16646,7 @@ fn lower_ternary(
     then_expr: &Expr,
     else_expr: &Expr,
 ) -> Result<VReg> {
-    let mut branch_assigned = HashSet::new();
+    let mut branch_assigned = HashSet::default();
     collect_assigned_expr(then_expr, &mut branch_assigned);
     collect_assigned_expr(else_expr, &mut branch_assigned);
 
@@ -18377,16 +18377,16 @@ mod tests {
         )
         .unwrap();
         let unit = parse::parse(&processed).unwrap();
-        let known = HashSet::new();
-        let returns = HashMap::new();
-        let params = HashMap::new();
+        let known = HashSet::default();
+        let returns = HashMap::default();
+        let params = HashMap::default();
         let unit_ctx = LowerUnitCtx {
             known_functions: &known,
-            declared_functions: &HashSet::new(),
+            declared_functions: &HashSet::default(),
             function_return_types: &returns,
             function_param_types: &params,
-            prototyped: &HashMap::new(),
-            variadic_functions: &HashSet::new(),
+            prototyped: &HashMap::default(),
+            variadic_functions: &HashSet::default(),
             check_constraints: true,
             struct_packs: &unit.struct_packs,
             packs_to_bytes: unit.packs_to_bytes,
@@ -18394,7 +18394,7 @@ mod tests {
         };
         lower_function_with_known(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -18424,7 +18424,7 @@ mod tests {
         // Load reuse leaves the volatile local's loads (slot 0) be by their
         // registers; the function's other loads stay free to reuse.
         let unit = parse::parse("int f(int c) { volatile int x = c; int a = x; return a + x; }").unwrap();
-        let r = lower_function(&unit.functions[0], &HashMap::new(), &unit.struct_defs, &unit.enum_constants, &unit.typedefs)
+        let r = lower_function(&unit.functions[0], &HashMap::default(), &unit.struct_defs, &unit.enum_constants, &unit.typedefs)
             .unwrap();
         let loads: Vec<VReg> = r
             .ops
@@ -18444,7 +18444,7 @@ mod tests {
         let unit = parse::parse("int main() { return 42; }").unwrap();
         let ops = lower_function(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -18474,7 +18474,7 @@ mod tests {
         .unwrap();
         let ops = lower_function(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -18500,7 +18500,7 @@ mod tests {
         let unit = parse::parse("int f(int a, int b) { return a + b; }").unwrap();
         let ops = lower_function(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -18520,7 +18520,7 @@ mod tests {
         let unit = parse::parse(src).unwrap();
         let ops = lower_function(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -18544,7 +18544,7 @@ mod tests {
         let unit = parse::parse(src).unwrap();
         let ops = lower_function(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -18561,7 +18561,7 @@ mod tests {
         let unit = parse::parse(src).unwrap();
         let ops = lower_function(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -18577,7 +18577,7 @@ mod tests {
         let unit = parse::parse(src).unwrap();
         let ops = lower_function(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -18593,7 +18593,7 @@ mod tests {
         let unit = parse::parse(src).unwrap();
         let ops = lower_function(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -18609,7 +18609,7 @@ mod tests {
         let unit = parse::parse(src).unwrap();
         let ops = lower_function(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -18630,7 +18630,7 @@ mod tests {
         let unit = parse::parse(src).unwrap();
         let ops = lower_function(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -18654,7 +18654,7 @@ mod tests {
         let unit = parse::parse(src).unwrap();
         let ops = lower_function(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -18674,7 +18674,7 @@ mod tests {
         let func = unit.functions.iter().find(|f| f.name == "f").unwrap();
         let ops = lower_function(
             func,
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -18693,7 +18693,7 @@ mod tests {
         let unit = parse::parse("int f(int x, int y) { int z = x / y; return x + z; }").unwrap();
         let ops = lower_function(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -18711,7 +18711,7 @@ mod tests {
         let unit = parse::parse(src).unwrap();
         let ops = lower_function(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -18730,7 +18730,7 @@ mod tests {
         let unit = parse::parse(src).unwrap();
         let ops = lower_function(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -18755,7 +18755,7 @@ mod tests {
         let unit = parse::parse(src).unwrap();
         let ops = lower_function(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -18778,7 +18778,7 @@ mod tests {
         let unit = parse::parse(src).unwrap();
         let ops = lower_function(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -18795,7 +18795,7 @@ mod tests {
         let unit = parse::parse(src).unwrap();
         let ops = lower_function(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -18816,7 +18816,7 @@ mod tests {
         let unit = parse::parse(src).unwrap();
         let ops = lower_function(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -18833,7 +18833,7 @@ mod tests {
         let unit = parse::parse(src).unwrap();
         let ops = lower_function(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -18850,7 +18850,7 @@ mod tests {
         let unit = parse::parse(src).unwrap();
         let ops = lower_function(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -18870,7 +18870,7 @@ mod tests {
         let unit = parse::parse(src).unwrap();
         let ops = lower_function(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -18887,7 +18887,7 @@ mod tests {
         let unit = parse::parse(src).unwrap();
         let ops = lower_function(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -18913,7 +18913,7 @@ mod tests {
         let unit = parse::parse(src).unwrap();
         let ops = lower_function(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -18937,14 +18937,14 @@ mod tests {
         let unit = parse::parse(src).unwrap();
         // As the code is made, after the constraints were checked: the
         // check lowers the arm not taken too.
-        let known = HashSet::new();
-        let none = HashMap::new();
+        let known = HashSet::default();
+        let none = HashMap::default();
         let lower_unit = LowerUnitCtx {
             known_functions: &known,
             declared_functions: &known,
             function_return_types: &none,
-            function_param_types: &HashMap::new(),
-            prototyped: &HashMap::new(),
+            function_param_types: &HashMap::default(),
+            prototyped: &HashMap::default(),
             variadic_functions: &known,
             check_constraints: false,
             struct_packs: &[],
@@ -18976,7 +18976,7 @@ mod tests {
         let unit = parse::parse(src).unwrap();
         let ops = lower_function(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -18996,7 +18996,7 @@ mod tests {
         let unit = parse::parse(src).unwrap();
         let ops = lower_function(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -19017,7 +19017,7 @@ mod tests {
         let unit = parse::parse(src).unwrap();
         let ops = lower_function(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -19034,7 +19034,7 @@ mod tests {
         let unit = parse::parse(src).unwrap();
         let ops = lower_function(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -19051,7 +19051,7 @@ mod tests {
         let unit = parse::parse(src).unwrap();
         let ops = lower_function(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -19076,7 +19076,7 @@ mod tests {
         let unit = parse::parse(src).unwrap();
         let ops = lower_function(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -19097,7 +19097,7 @@ mod tests {
         let unit = parse::parse(src).unwrap();
         let ops = lower_function(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -19114,7 +19114,7 @@ mod tests {
         let unit = parse::parse(src).unwrap();
         let ops = lower_function(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -19130,7 +19130,7 @@ mod tests {
         let unit = parse::parse(src).unwrap();
         let ops = lower_function(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -19169,7 +19169,7 @@ mod tests {
         let unit = parse::parse(src).unwrap();
         lower_function(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -19280,7 +19280,7 @@ mod tests {
         let unit = parse::parse(src).unwrap();
         let ops = lower_function(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -19324,7 +19324,7 @@ mod tests {
         let unit = parse::parse(src).unwrap();
         let ops = lower_function(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -19340,7 +19340,7 @@ mod tests {
         let unit = parse::parse(src).unwrap();
         let ops = lower_function(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -19357,7 +19357,7 @@ mod tests {
         let unit = parse::parse(src).unwrap();
         let ops = lower_function(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -19375,7 +19375,7 @@ mod tests {
         let unit = parse::parse(src).unwrap();
         let ops = lower_function(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -19398,7 +19398,7 @@ mod tests {
         let unit = parse::parse(src).unwrap();
         let ops = lower_function(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -19421,7 +19421,7 @@ mod tests {
         let unit = parse::parse(src).unwrap();
         let ops = lower_function(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -19444,7 +19444,7 @@ mod tests {
         let unit = parse::parse(src).unwrap();
         let ops = lower_function(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -19465,7 +19465,7 @@ mod tests {
         let unit = parse::parse(src).unwrap();
         let ops = lower_function(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -19489,7 +19489,7 @@ mod tests {
         let unit = parse::parse(src).unwrap();
         let ops = lower_function(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -19512,7 +19512,7 @@ mod tests {
         let unit = parse::parse(src).unwrap();
         let ops = lower_function(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -19537,7 +19537,7 @@ mod tests {
         let unit = parse::parse(src).unwrap();
         let ops = lower_function(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -19557,7 +19557,7 @@ mod tests {
         let unit = parse::parse(src).unwrap();
         let ops = lower_function(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -19578,7 +19578,7 @@ mod tests {
         let unit = parse::parse(src).unwrap();
         let ops = lower_function(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -19603,7 +19603,7 @@ mod tests {
         let src = "long long f(int i) { const long long a[2] = {(-1L), (-1L)}; return a[i]; }";
         let unit = parse::parse(src).unwrap();
         let ops = crate::switches::with_off("in_place_consts", || {
-            lower_function(&unit.functions[0], &HashMap::new(), &unit.struct_defs, &unit.enum_constants, &unit.typedefs)
+            lower_function(&unit.functions[0], &HashMap::default(), &unit.struct_defs, &unit.enum_constants, &unit.typedefs)
         })
         .unwrap()
         .ops;
@@ -19629,7 +19629,7 @@ mod tests {
         let unit = parse::parse(src).unwrap();
         let ops = lower_function(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -19652,7 +19652,7 @@ mod tests {
         let unit = parse::parse(src).unwrap();
         let ops = lower_function(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -19707,7 +19707,7 @@ mod tests {
         let unit = parse::parse(src).unwrap();
         let ops = lower_function(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -19730,7 +19730,7 @@ mod tests {
             .collect();
         // Distinct offset count >= 2 means we wrote at least two
         // different slots after the zero-fill (which writes both).
-        let distinct_offsets: std::collections::HashSet<_> =
+        let distinct_offsets: crate::det_hash::HashSet<_> =
             stores.iter().map(|(_, _, off)| *off).collect();
         assert!(
             distinct_offsets.len() >= 2,
@@ -19746,7 +19746,7 @@ mod tests {
         let unit = parse::parse(src).unwrap();
         let ops = lower_function(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -19774,7 +19774,7 @@ mod tests {
         let unit = parse::parse(src).unwrap();
         let ops = lower_function(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -19810,7 +19810,7 @@ mod tests {
         let unit = parse::parse(src).unwrap();
         let ops = lower_function(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -20105,7 +20105,7 @@ mod tests {
         let unit = parse::parse(src).unwrap();
         let ops = lower_function(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -20125,7 +20125,7 @@ mod tests {
         let unit = parse::parse(src).unwrap();
         let ops = lower_function(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -20144,7 +20144,7 @@ mod tests {
                    struct s g(void) { struct s x = { 1, 2, 3 }; return x; }
                    int f(void) { (g(), 1); return 0; }";
         let unit = parse::parse(src).unwrap();
-        let known = HashSet::from(["g".to_string(), "f".to_string()]);
+        let known = HashSet::from_iter(["g".to_string(), "f".to_string()]);
         let returns = unit
             .functions
             .iter()
@@ -20162,11 +20162,11 @@ mod tests {
             .collect::<HashMap<_, Vec<Type>>>();
         let lower_unit = LowerUnitCtx {
             known_functions: &known,
-            declared_functions: &HashSet::new(),
+            declared_functions: &HashSet::default(),
             function_return_types: &returns,
             function_param_types: &params,
-            prototyped: &HashMap::new(),
-            variadic_functions: &HashSet::new(),
+            prototyped: &HashMap::default(),
+            variadic_functions: &HashSet::default(),
             check_constraints: true,
             struct_packs: &unit.struct_packs,
             packs_to_bytes: unit.packs_to_bytes,
@@ -20175,7 +20175,7 @@ mod tests {
         let f = unit.functions.iter().find(|f| f.name == "f").unwrap();
         let ops = lower_function_with_known(
             f,
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -20201,7 +20201,7 @@ mod tests {
         let unit = parse::parse(src).unwrap();
         let ops = lower_function(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -20225,7 +20225,7 @@ mod tests {
         let unit = parse::parse(src).unwrap();
         let ops = lower_function(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -20242,7 +20242,7 @@ mod tests {
         let unit = parse::parse(src).unwrap();
         let ops = lower_function(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -20260,7 +20260,7 @@ mod tests {
         let unit = parse::parse(src).unwrap();
         let ops = lower_function(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -20277,7 +20277,7 @@ mod tests {
         let unit = parse::parse(src).unwrap();
         let ops = lower_function(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -20296,7 +20296,7 @@ mod tests {
         let unit = parse::parse(src).unwrap();
         let ops = lower_function(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -20314,7 +20314,7 @@ mod tests {
         let unit = parse::parse(src).unwrap();
         let ops = lower_function(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -20332,7 +20332,7 @@ mod tests {
         let unit = parse::parse(src).unwrap();
         let ops = lower_function(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -20356,7 +20356,7 @@ mod tests {
         let unit = parse::parse(src).unwrap();
         let result = lower_function(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -20387,7 +20387,7 @@ mod tests {
         let unit = parse::parse(src).unwrap();
         let result = lower_function(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -20414,7 +20414,7 @@ mod tests {
         let unit = parse::parse(src).unwrap();
         let result = lower_function(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -20444,7 +20444,7 @@ mod tests {
         let unit = parse::parse(src).unwrap();
         let result = lower_function(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -20480,7 +20480,7 @@ mod tests {
         let unit = parse::parse(src).unwrap();
         let result = lower_function(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -20516,7 +20516,7 @@ mod tests {
         let unit = parse::parse(&src).unwrap();
         let result = lower_function(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -20546,7 +20546,7 @@ mod tests {
         let unit = parse::parse(&src).unwrap();
         let result = lower_function(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -20570,7 +20570,7 @@ mod tests {
         let unit = parse::parse(src).unwrap();
         let result = lower_function(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -20596,7 +20596,7 @@ mod tests {
         let unit = parse::parse(src).unwrap();
         let ops = lower_function(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -20612,7 +20612,7 @@ mod tests {
         let unit = parse::parse(src).unwrap();
         let ops = lower_function(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -20628,7 +20628,7 @@ mod tests {
         let unit = parse::parse(src).unwrap();
         let ops = lower_function(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -20644,7 +20644,7 @@ mod tests {
         let unit = parse::parse(src).unwrap();
         let ops = lower_function(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -20662,7 +20662,7 @@ mod tests {
         let unit = parse::parse(src).unwrap();
         let ops = lower_function(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -20691,7 +20691,7 @@ mod tests {
         let unit = parse::parse(src).unwrap();
         let ops = lower_function(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -20755,11 +20755,11 @@ mod tests {
             .collect();
         let unit_ctx = LowerUnitCtx {
             known_functions: &known,
-            declared_functions: &HashSet::new(),
+            declared_functions: &HashSet::default(),
             function_return_types: &returns,
             function_param_types: &params,
-            prototyped: &HashMap::new(),
-            variadic_functions: &HashSet::new(),
+            prototyped: &HashMap::default(),
+            variadic_functions: &HashSet::default(),
             check_constraints: true,
             struct_packs: &unit.struct_packs,
             packs_to_bytes: unit.packs_to_bytes,
@@ -20770,7 +20770,7 @@ mod tests {
                 .iter()
                 .find(|f| f.name == "test_main")
                 .unwrap(),
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -20829,7 +20829,7 @@ mod tests {
         let unit = parse::parse(src).unwrap();
         let ops = lower_function(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -20845,7 +20845,7 @@ mod tests {
         let unit = parse::parse(src).unwrap();
         let ops = lower_function(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -20861,7 +20861,7 @@ mod tests {
         let unit = parse::parse(src).unwrap();
         let ops = lower_function(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -20880,7 +20880,7 @@ mod tests {
         let unit = parse::parse(src).unwrap();
         let ops = lower_function(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -20897,7 +20897,7 @@ mod tests {
         let unit = parse::parse(src).unwrap();
         let ops = lower_function(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -20919,7 +20919,7 @@ mod tests {
         let unit = parse::parse(src).unwrap();
         let ops = lower_function(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -20935,7 +20935,7 @@ mod tests {
         let unit = parse::parse(src).unwrap();
         let result = lower_function(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -20954,7 +20954,7 @@ mod tests {
         let unit = parse::parse(src).unwrap();
         let result = lower_function(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -21109,7 +21109,7 @@ mod tests {
     #[test]
     fn static_local_initializer_names_static_locals_by_symbol() {
         let unit = parse::parse("int f(void) { static int gx[4]; static int *hx = gx; return *hx; }").unwrap();
-        let r = lower_function(&unit.functions[0], &HashMap::new(), &unit.struct_defs, &unit.enum_constants, &unit.typedefs)
+        let r = lower_function(&unit.functions[0], &HashMap::default(), &unit.struct_defs, &unit.enum_constants, &unit.typedefs)
             .unwrap();
         let hx = r.static_locals.iter().find(|s| s.symbol == "_f_hx").expect("hx");
         assert_eq!(hx.init, Some(Expr::Ident("_f_gx".into())));
@@ -21209,7 +21209,7 @@ mod tests {
         let func = unit.functions.iter().find(|f| f.name == "f").unwrap();
         let ops = lower_function(
             func,
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -21300,12 +21300,12 @@ mod tests {
         let src = "typedef unsigned short uint16_t; uint16_t g(uint16_t, unsigned int); int f(long long x) { return g(x, 2); }";
         let unit = parse::parse(src).unwrap();
         let func = unit.functions.iter().find(|f| f.name == "f").unwrap();
-        let known = HashSet::from(["g".to_string(), "f".to_string()]);
-        let returns = HashMap::from([
+        let known = HashSet::from_iter(["g".to_string(), "f".to_string()]);
+        let returns = HashMap::from_iter([
             ("g".to_string(), Type::Typedef("uint16_t".to_string())),
             ("f".to_string(), Type::Int),
         ]);
-        let params = HashMap::from([(
+        let params = HashMap::from_iter([(
             "g".to_string(),
             vec![
                 Type::Typedef("uint16_t".to_string()),
@@ -21314,11 +21314,11 @@ mod tests {
         )]);
         let unit_ctx = LowerUnitCtx {
             known_functions: &known,
-            declared_functions: &HashSet::new(),
+            declared_functions: &HashSet::default(),
             function_return_types: &returns,
             function_param_types: &params,
-            prototyped: &HashMap::new(),
-            variadic_functions: &HashSet::new(),
+            prototyped: &HashMap::default(),
+            variadic_functions: &HashSet::default(),
             check_constraints: true,
             struct_packs: &unit.struct_packs,
             packs_to_bytes: unit.packs_to_bytes,
@@ -21326,7 +21326,7 @@ mod tests {
         };
         let ops = lower_function_with_known(
             func,
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -21346,7 +21346,7 @@ mod tests {
         let unit = parse::parse(src).unwrap();
         let ops = lower_function(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -21362,7 +21362,7 @@ mod tests {
         let unit = parse::parse(src).unwrap();
         let ops = lower_function(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -21378,7 +21378,7 @@ mod tests {
         let unit = parse::parse(src).unwrap();
         let ops = lower_function(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -21394,7 +21394,7 @@ mod tests {
         let unit = parse::parse(src).unwrap();
         let ops = lower_function(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -21410,7 +21410,7 @@ mod tests {
         let unit = parse::parse(src).unwrap();
         let ops = lower_function(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -21427,7 +21427,7 @@ mod tests {
         let unit = parse::parse(src).unwrap();
         let ops = lower_function(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -21448,19 +21448,19 @@ mod tests {
             .iter()
             .map(|g| (g.name.clone(), g.ty.clone()))
             .collect();
-        let returns = HashMap::from([
+        let returns = HashMap::from_iter([
             ("h".to_string(), Type::Unsigned(Box::new(Type::Char { signed: false }))),
             ("f".to_string(), Type::Int),
         ]);
-        let known = HashSet::from(["h".to_string(), "f".to_string()]);
-        let params = HashMap::new();
+        let known = HashSet::from_iter(["h".to_string(), "f".to_string()]);
+        let params = HashMap::default();
         let unit_ctx = LowerUnitCtx {
             known_functions: &known,
-            declared_functions: &HashSet::new(),
+            declared_functions: &HashSet::default(),
             function_return_types: &returns,
             function_param_types: &params,
-            prototyped: &HashMap::new(),
-            variadic_functions: &HashSet::new(),
+            prototyped: &HashMap::default(),
+            variadic_functions: &HashSet::default(),
             check_constraints: true,
             struct_packs: &unit.struct_packs,
             packs_to_bytes: unit.packs_to_bytes,
@@ -21498,7 +21498,7 @@ mod tests {
         let unit = parse::parse(src).unwrap();
         let ops = lower_function(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -21515,7 +21515,7 @@ mod tests {
         let unit = parse::parse(src).unwrap();
         let ops = lower_function(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -21535,7 +21535,7 @@ mod tests {
         let unit = parse::parse(src).unwrap();
         let ops = lower_function(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -21554,7 +21554,7 @@ mod tests {
         let unit = parse::parse(src).unwrap();
         let ops = lower_function(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -21570,19 +21570,19 @@ mod tests {
         let src = "typedef unsigned int uint32_t; uint32_t h(void); int f(int p) { return ((h() ^ -1L) < p); }";
         let unit = parse::parse(src).unwrap();
         let func = unit.functions.iter().find(|f| f.name == "f").unwrap();
-        let known = HashSet::from(["h".to_string(), "f".to_string()]);
-        let returns = HashMap::from([
+        let known = HashSet::from_iter(["h".to_string(), "f".to_string()]);
+        let returns = HashMap::from_iter([
             ("h".to_string(), Type::Typedef("uint32_t".to_string())),
             ("f".to_string(), Type::Int),
         ]);
-        let params = HashMap::new();
+        let params = HashMap::default();
         let unit_ctx = LowerUnitCtx {
             known_functions: &known,
-            declared_functions: &HashSet::new(),
+            declared_functions: &HashSet::default(),
             function_return_types: &returns,
             function_param_types: &params,
-            prototyped: &HashMap::new(),
-            variadic_functions: &HashSet::new(),
+            prototyped: &HashMap::default(),
+            variadic_functions: &HashSet::default(),
             check_constraints: true,
             struct_packs: &unit.struct_packs,
             packs_to_bytes: unit.packs_to_bytes,
@@ -21590,7 +21590,7 @@ mod tests {
         };
         let ops = lower_function_with_known(
             func,
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -21607,7 +21607,7 @@ mod tests {
         let unit = parse::parse(src).unwrap();
         let ops = lower_function(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -21623,7 +21623,7 @@ mod tests {
         let unit = parse::parse(src).unwrap();
         let ops = lower_function(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -21640,7 +21640,7 @@ mod tests {
         let unit = parse::parse(src).unwrap();
         let ops = lower_function(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -21657,7 +21657,7 @@ mod tests {
         let unit = parse::parse(src).unwrap();
         let ops = lower_function(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -21673,7 +21673,7 @@ mod tests {
         let unit = parse::parse(src).unwrap();
         let ops = lower_function(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -21697,7 +21697,7 @@ mod tests {
         let unit = parse::parse(src).unwrap();
         let ops = lower_function(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -21714,7 +21714,7 @@ mod tests {
         let unit = parse::parse(src).unwrap();
         let ops = lower_function(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -21733,7 +21733,7 @@ mod tests {
         let unit = parse::parse(src).unwrap();
         let ops = lower_function(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -21749,7 +21749,7 @@ mod tests {
         let unit = parse::parse(src).unwrap();
         let ops = lower_function(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -21765,7 +21765,7 @@ mod tests {
         let unit = parse::parse(src).unwrap();
         let ops = lower_function(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -21782,7 +21782,7 @@ mod tests {
         let unit = parse::parse(src).unwrap();
         let result = lower_function(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -21810,7 +21810,7 @@ mod tests {
         let unit = parse::parse(src).unwrap();
         let result = lower_function(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -21836,7 +21836,7 @@ mod tests {
         let unit = parse::parse(src).unwrap();
         let ops = lower_function(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -21906,7 +21906,7 @@ mod tests {
         let unit = parse::parse(src).unwrap();
         let result = lower_function(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -21927,7 +21927,7 @@ mod tests {
         assert!(func.is_variadic);
         let ops = lower_function(
             func,
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -21961,7 +21961,7 @@ mod tests {
         let func = &unit.functions[0];
         let ops = lower_function(
             func,
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -21984,7 +21984,7 @@ mod tests {
         let unit = parse::parse(src).unwrap();
         let ops = lower_function(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -22006,7 +22006,7 @@ mod tests {
         let func = &unit.functions[0];
         let ops = lower_function(
             func,
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -22025,7 +22025,7 @@ mod tests {
         let unit = parse::parse(src).unwrap();
         let ops = lower_function(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -22046,7 +22046,7 @@ mod tests {
         let unit = parse::parse(src).unwrap();
         let ops = lower_function(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -22082,7 +22082,7 @@ mod tests {
         let unit = parse::parse(src).unwrap();
         let ops = lower_function(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -22101,7 +22101,7 @@ mod tests {
         let unit = parse::parse(src).unwrap();
         let ops = lower_function(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -22121,7 +22121,7 @@ mod tests {
         let unit = parse::parse(src).unwrap();
         let ops = lower_function(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -22142,7 +22142,7 @@ mod tests {
         let unit = parse::parse(src).unwrap();
         let ops = lower_function(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -22163,7 +22163,7 @@ mod tests {
         let unit = parse::parse(src).unwrap();
         let ops = lower_function(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -22180,7 +22180,7 @@ mod tests {
         let unit = parse::parse(src).unwrap();
         let ops = lower_function(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -22218,11 +22218,11 @@ mod tests {
             .collect();
         let unit_ctx = LowerUnitCtx {
             known_functions: &known,
-            declared_functions: &HashSet::new(),
+            declared_functions: &HashSet::default(),
             function_return_types: &returns,
             function_param_types: &params,
-            prototyped: &HashMap::new(),
-            variadic_functions: &HashSet::new(),
+            prototyped: &HashMap::default(),
+            variadic_functions: &HashSet::default(),
             check_constraints: true,
             struct_packs: &unit.struct_packs,
             packs_to_bytes: unit.packs_to_bytes,
@@ -22231,7 +22231,7 @@ mod tests {
         let f = unit.functions.iter().find(|f| f.name == "f").unwrap();
         let ops = lower_function_with_known(
             f,
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -22268,11 +22268,11 @@ mod tests {
             .collect();
         let unit_ctx = LowerUnitCtx {
             known_functions: &known,
-            declared_functions: &HashSet::new(),
+            declared_functions: &HashSet::default(),
             function_return_types: &returns,
             function_param_types: &params,
-            prototyped: &HashMap::new(),
-            variadic_functions: &HashSet::new(),
+            prototyped: &HashMap::default(),
+            variadic_functions: &HashSet::default(),
             check_constraints: true,
             struct_packs: &unit.struct_packs,
             packs_to_bytes: unit.packs_to_bytes,
@@ -22285,7 +22285,7 @@ mod tests {
             .unwrap();
         let ops = lower_function_with_known(
             test_main,
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -22332,11 +22332,11 @@ mod tests {
             .collect();
         let unit_ctx = LowerUnitCtx {
             known_functions: &known,
-            declared_functions: &HashSet::new(),
+            declared_functions: &HashSet::default(),
             function_return_types: &returns,
             function_param_types: &params,
-            prototyped: &HashMap::new(),
-            variadic_functions: &HashSet::new(),
+            prototyped: &HashMap::default(),
+            variadic_functions: &HashSet::default(),
             check_constraints: true,
             struct_packs: &unit.struct_packs,
             packs_to_bytes: unit.packs_to_bytes,
@@ -22349,7 +22349,7 @@ mod tests {
             .unwrap();
         let ops = lower_function_with_known(
             test_main,
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -22392,11 +22392,11 @@ mod tests {
             .collect();
         let unit_ctx = LowerUnitCtx {
             known_functions: &known,
-            declared_functions: &HashSet::new(),
+            declared_functions: &HashSet::default(),
             function_return_types: &returns,
             function_param_types: &params,
-            prototyped: &HashMap::new(),
-            variadic_functions: &HashSet::new(),
+            prototyped: &HashMap::default(),
+            variadic_functions: &HashSet::default(),
             check_constraints: true,
             struct_packs: &unit.struct_packs,
             packs_to_bytes: unit.packs_to_bytes,
@@ -22405,7 +22405,7 @@ mod tests {
         let sum = unit.functions.iter().find(|f| f.name == "sum").unwrap();
         let ops = lower_function_with_known(
             sum,
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -22463,11 +22463,11 @@ mod tests {
             .collect();
         let unit_ctx = LowerUnitCtx {
             known_functions: &known,
-            declared_functions: &HashSet::new(),
+            declared_functions: &HashSet::default(),
             function_return_types: &returns,
             function_param_types: &params,
-            prototyped: &HashMap::new(),
-            variadic_functions: &HashSet::new(),
+            prototyped: &HashMap::default(),
+            variadic_functions: &HashSet::default(),
             check_constraints: true,
             struct_packs: &unit.struct_packs,
             packs_to_bytes: unit.packs_to_bytes,
@@ -22475,7 +22475,7 @@ mod tests {
         };
         let ops = lower_function_with_known(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -22516,11 +22516,11 @@ mod tests {
             .collect();
         let unit_ctx = LowerUnitCtx {
             known_functions: &known,
-            declared_functions: &HashSet::new(),
+            declared_functions: &HashSet::default(),
             function_return_types: &returns,
             function_param_types: &params,
-            prototyped: &HashMap::new(),
-            variadic_functions: &HashSet::new(),
+            prototyped: &HashMap::default(),
+            variadic_functions: &HashSet::default(),
             check_constraints: true,
             struct_packs: &unit.struct_packs,
             packs_to_bytes: unit.packs_to_bytes,
@@ -22528,7 +22528,7 @@ mod tests {
         };
         let ops = lower_function_with_known(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -22547,17 +22547,17 @@ mod tests {
     fn lower_implicit_function_rejected() {
         let src = "int f() { return unknown_func(42); }";
         let unit = parse::parse(src).unwrap();
-        let mut known = HashSet::new();
+        let mut known = HashSet::default();
         known.insert("f".to_string());
-        let returns = HashMap::new();
-        let params = HashMap::new();
+        let returns = HashMap::default();
+        let params = HashMap::default();
         let unit_ctx = LowerUnitCtx {
             known_functions: &known,
-            declared_functions: &HashSet::new(),
+            declared_functions: &HashSet::default(),
             function_return_types: &returns,
             function_param_types: &params,
-            prototyped: &HashMap::new(),
-            variadic_functions: &HashSet::new(),
+            prototyped: &HashMap::default(),
+            variadic_functions: &HashSet::default(),
             check_constraints: true,
             struct_packs: &unit.struct_packs,
             packs_to_bytes: unit.packs_to_bytes,
@@ -22565,7 +22565,7 @@ mod tests {
         };
         let result = lower_function_with_known(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -22587,18 +22587,18 @@ mod tests {
     fn lower_declared_function_accepted() {
         let src = "extern int bar(int);\nint f() { return bar(42); }";
         let unit = parse::parse(src).unwrap();
-        let mut known = HashSet::new();
+        let mut known = HashSet::default();
         known.insert("f".to_string());
         known.insert("bar".to_string());
-        let returns = HashMap::new();
-        let params = HashMap::new();
+        let returns = HashMap::default();
+        let params = HashMap::default();
         let unit_ctx = LowerUnitCtx {
             known_functions: &known,
-            declared_functions: &HashSet::new(),
+            declared_functions: &HashSet::default(),
             function_return_types: &returns,
             function_param_types: &params,
-            prototyped: &HashMap::new(),
-            variadic_functions: &HashSet::new(),
+            prototyped: &HashMap::default(),
+            variadic_functions: &HashSet::default(),
             check_constraints: true,
             struct_packs: &unit.struct_packs,
             packs_to_bytes: unit.packs_to_bytes,
@@ -22606,7 +22606,7 @@ mod tests {
         };
         let result = lower_function_with_known(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -22622,7 +22622,7 @@ mod tests {
         let unit = parse::parse(src).unwrap();
         let result = lower_function(
             &unit.functions[0],
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -22636,16 +22636,16 @@ mod tests {
 
     fn lower_with_asm(src: &str) -> Result<LowerResult> {
         let unit = parse::parse(src).unwrap();
-        let known = HashSet::new();
-        let returns = HashMap::new();
-        let params = HashMap::new();
+        let known = HashSet::default();
+        let returns = HashMap::default();
+        let params = HashMap::default();
         let unit_ctx = LowerUnitCtx {
             known_functions: &known,
-            declared_functions: &HashSet::new(),
+            declared_functions: &HashSet::default(),
             function_return_types: &returns,
             function_param_types: &params,
-            prototyped: &HashMap::new(),
-            variadic_functions: &HashSet::new(),
+            prototyped: &HashMap::default(),
+            variadic_functions: &HashSet::default(),
             check_constraints: true,
             struct_packs: &unit.struct_packs,
             packs_to_bytes: unit.packs_to_bytes,
@@ -22653,7 +22653,7 @@ mod tests {
         };
         lower_function_with_known(
             unit.functions.last().unwrap(),
-            &HashMap::new(),
+            &HashMap::default(),
             &unit.struct_defs,
             &unit.enum_constants,
             &unit.typedefs,
@@ -22889,8 +22889,8 @@ mod tests {
             declared_functions: &unit.declared_functions,
             function_return_types: &returns,
             function_param_types: &params,
-            prototyped: &HashMap::new(),
-            variadic_functions: &HashSet::new(),
+            prototyped: &HashMap::default(),
+            variadic_functions: &HashSet::default(),
             check_constraints: true,
             struct_packs: &unit.struct_packs,
             packs_to_bytes: unit.packs_to_bytes,

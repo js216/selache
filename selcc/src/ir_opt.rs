@@ -5,7 +5,7 @@
 //! IR optimization passes: constant folding, dead code elimination, and
 //! hardware loop detection for the SHARC+ DO/UNTIL LCE instruction.
 
-use std::collections::{HashMap, HashSet};
+use crate::det_hash::{HashMap, HashSet};
 
 use crate::ir::{Cond, IrOp, Label, VReg};
 
@@ -35,21 +35,21 @@ fn w32(v: i64) -> i64 {
 pub fn constant_fold(ops: &[IrOp]) -> Vec<IrOp> {
     let mut next_vreg = fresh_vreg(ops);
     // Map vreg -> known immediate value.
-    let mut known: HashMap<VReg, i64> = HashMap::new();
+    let mut known: HashMap<VReg, i64> = HashMap::default();
     // Map vreg -> a simple one-variable affine expression in 32-bit integer
     // arithmetic: coeff * var + offset. This is intentionally local to the
     // constant folder; it is only used to recognize expressions that collapse
     // back to constants.
-    let mut affine: HashMap<VReg, AffineExpr> = HashMap::new();
+    let mut affine: HashMap<VReg, AffineExpr> = HashMap::default();
     // Map vreg -> a mask it is already known to have been reduced to. A value
     // that has been ANDed with 0xFF only has bits from 0xFF, so a later AND
     // with 0xFF (or any wider mask) cannot change it. Narrowing conversions
     // stack these redundantly: the byte extract masks to 0xFF and the
     // assignment to a `char` masks to 0xFF again.
-    let mut masked_with: HashMap<VReg, i64> = HashMap::new();
+    let mut masked_with: HashMap<VReg, i64> = HashMap::default();
 
     // Count uses of each vreg so we can propagate single-use constants.
-    let mut use_counts: HashMap<VReg, u32> = HashMap::new();
+    let mut use_counts: HashMap<VReg, u32> = HashMap::default();
     for op in ops {
         for vreg in source_vregs(op) {
             *use_counts.entry(vreg).or_insert(0) += 1;
@@ -61,7 +61,7 @@ pub fn constant_fold(ops: &[IrOp]) -> Vec<IrOp> {
     // `CondMove(dst, ...)`) is not a reliable compile-time constant even
     // though one of its definitions is a LoadImm: folding its uses to that
     // immediate would discard the conditional update.
-    let mut def_counts: HashMap<VReg, u32> = HashMap::new();
+    let mut def_counts: HashMap<VReg, u32> = HashMap::default();
     for op in ops {
         for dst in dest_vregs(op) {
             *def_counts.entry(dst).or_insert(0) += 1;
@@ -73,7 +73,7 @@ pub fn constant_fold(ops: &[IrOp]) -> Vec<IrOp> {
     // labels that `emit_asm` synthesises for data initializers never reach a
     // LoadGlobal, so these addresses are 4-aligned.  That makes the alignment
     // arithmetic of a constant-offset byte access foldable.
-    let mut aligned4: HashSet<VReg> = HashSet::new();
+    let mut aligned4: HashSet<VReg> = HashSet::default();
     for op in ops {
         if let IrOp::LoadGlobal(dst, _) = op {
             if def_counts.get(dst).copied().unwrap_or(0) == 1 {
@@ -94,8 +94,8 @@ pub fn constant_fold(ops: &[IrOp]) -> Vec<IrOp> {
     // Second pass: fold.
     let mut result = Vec::with_capacity(ops.len());
     // Track which vregs have been consumed (their LoadImm was inlined).
-    let mut consumed: HashSet<VReg> = HashSet::new();
-    let mut rewritten_immediates: HashMap<VReg, i64> = HashMap::new();
+    let mut consumed: HashSet<VReg> = HashSet::default();
+    let mut rewritten_immediates: HashMap<VReg, i64> = HashMap::default();
 
     for op in ops {
         match op {
@@ -763,8 +763,8 @@ pub fn constant_fold(ops: &[IrOp]) -> Vec<IrOp> {
 }
 
 pub fn strength_reduce_nonnegative_divisions(ops: &[IrOp]) -> Vec<IrOp> {
-    let mut known: HashMap<VReg, i64> = HashMap::new();
-    let mut use_counts: HashMap<VReg, u32> = HashMap::new();
+    let mut known: HashMap<VReg, i64> = HashMap::default();
+    let mut use_counts: HashMap<VReg, u32> = HashMap::default();
     for op in ops {
         for vreg in source_vregs(op) {
             *use_counts.entry(vreg).or_insert(0) += 1;
@@ -772,12 +772,12 @@ pub fn strength_reduce_nonnegative_divisions(ops: &[IrOp]) -> Vec<IrOp> {
     }
 
     let mut result = Vec::with_capacity(ops.len());
-    let mut rewritten_immediates: HashMap<VReg, i64> = HashMap::new();
+    let mut rewritten_immediates: HashMap<VReg, i64> = HashMap::default();
     let mut last_cmp: Option<(VReg, VReg)> = None;
-    let mut le_facts: HashSet<(VReg, VReg)> = HashSet::new();
-    let mut frame_source: HashMap<VReg, i32> = HashMap::new();
-    let mut slot_le_facts: HashSet<(i32, i32)> = HashSet::new();
-    let mut nonnegative: HashSet<VReg> = HashSet::new();
+    let mut le_facts: HashSet<(VReg, VReg)> = HashSet::default();
+    let mut frame_source: HashMap<VReg, i32> = HashMap::default();
+    let mut slot_le_facts: HashSet<(i32, i32)> = HashSet::default();
+    let mut nonnegative: HashSet<VReg> = HashSet::default();
 
     for op in ops {
         for dst in dest_vregs(op) {
@@ -1126,7 +1126,7 @@ impl Known<'_> {
 pub fn strength_reduce_constant_udivmod(ops: &[IrOp]) -> Vec<IrOp> {
     // A vreg set once, to a constant, holds it everywhere it is read: a
     // divisor hoisted out of a loop is still known inside it.
-    let mut def_count: HashMap<VReg, usize> = HashMap::new();
+    let mut def_count: HashMap<VReg, usize> = HashMap::default();
     for op in ops {
         for d in dest_vregs(op) {
             *def_count.entry(d).or_insert(0) += 1;
@@ -1139,13 +1139,13 @@ pub fn strength_reduce_constant_udivmod(ops: &[IrOp]) -> Vec<IrOp> {
             _ => None,
         })
         .collect();
-    let mut known = Known { fixed: &fixed, block: HashMap::new() };
+    let mut known = Known { fixed: &fixed, block: HashMap::default() };
     // vreg -> frame slot it was loaded from (base-0 Load).
-    let mut frame_src: HashMap<VReg, i32> = HashMap::new();
+    let mut frame_src: HashMap<VReg, i32> = HashMap::default();
     // (dividend, divisor) -> vreg holding `dividend / divisor`. Lets
     // repeated `n/d` and a paired `n%d` (computed as n - (n/d)*d) share
     // a single magic sequence.
-    let mut quot: HashMap<(Dividend, u32), VReg> = HashMap::new();
+    let mut quot: HashMap<(Dividend, u32), VReg> = HashMap::default();
     let mut next_vreg: VReg = ops
         .iter()
         .flat_map(|op| dest_vregs(op).into_iter().chain(source_vregs(op)))
@@ -1597,7 +1597,7 @@ pub fn fold_constant_add_chains(ops: &[IrOp]) -> Vec<IrOp> {
     }
     let defs = crate::loops::def_counts(ops);
     let once = |v: VReg| defs.get(&v) == Some(&1);
-    let mut uses: HashMap<VReg, usize> = HashMap::new();
+    let mut uses: HashMap<VReg, usize> = HashMap::default();
     for op in ops {
         for v in source_vregs(op) {
             *uses.entry(v).or_default() += 1;
@@ -1612,7 +1612,7 @@ pub fn fold_constant_add_chains(ops: &[IrOp]) -> Vec<IrOp> {
         .collect();
     // Each single-definition sum of a single-definition base and a
     // constant: where its run starts, the total added, and its length.
-    let mut runs: HashMap<VReg, (VReg, i64, usize)> = HashMap::new();
+    let mut runs: HashMap<VReg, (VReg, i64, usize)> = HashMap::default();
     for op in ops {
         let IrOp::Add(d, a, b) = op else { continue };
         let (base, k) = match (consts.get(b), consts.get(a)) {
@@ -1660,7 +1660,7 @@ pub fn dead_code_eliminate(ops: &[IrOp]) -> Vec<IrOp> {
 fn dead_code_eliminate_once(ops: &[IrOp]) -> Option<Vec<IrOp>> {
     // Collect the set of all vregs that appear as source operands; a
     // conditional move's read of the register it may write keeps nothing.
-    let mut used: HashSet<VReg> = HashSet::new();
+    let mut used: HashSet<VReg> = HashSet::default();
     let cmoves = !crate::switches::off("dead_cmoves");
     for op in ops {
         match op {
@@ -1875,7 +1875,7 @@ fn frame_addr_use_is_internal(op: &IrOp, vreg: VReg, facts: &FrameFacts) -> bool
 
 fn escaped_frame_addr_slots(ops: &[IrOp]) -> HashSet<i32> {
     let mut facts = FrameFacts::default();
-    let mut escaped = HashSet::new();
+    let mut escaped = HashSet::default();
 
     for op in ops {
         for src in source_vregs(op) {
@@ -1964,7 +1964,7 @@ fn mark_escaped_frame_slot_range(escaped: &mut HashSet<i32>, slot: i32) {
 fn used_frame_load_locs(ops: &[IrOp]) -> HashSet<FrameMemLoc> {
     let mut facts = FrameFacts::default();
     let global_facts = frame_facts_without_cfg_clears(ops);
-    let mut used = HashSet::new();
+    let mut used = HashSet::default();
 
     for op in ops {
         match op {
@@ -2027,8 +2027,8 @@ fn frame_facts_without_cfg_clears(ops: &[IrOp]) -> FrameFacts {
 
 fn frame_addr_calc_vregs(ops: &[IrOp]) -> (HashSet<VReg>, HashSet<VReg>) {
     let mut facts = FrameFacts::default();
-    let mut addr_defs = HashSet::new();
-    let mut offset_consts = HashSet::new();
+    let mut addr_defs = HashSet::default();
+    let mut offset_consts = HashSet::default();
 
     for op in ops {
         match op {
@@ -2080,8 +2080,8 @@ fn remove_dead_frame_addr_calcs(current: Vec<IrOp>) -> Vec<IrOp> {
         IrOp::LoadImm(dst, _) if offset_consts.contains(dst) => Some(*dst),
         _ => None,
     };
-    let mut uses: HashMap<VReg, usize> = HashMap::new();
-    let mut defs: HashMap<VReg, Vec<usize>> = HashMap::new();
+    let mut uses: HashMap<VReg, usize> = HashMap::default();
+    let mut defs: HashMap<VReg, Vec<usize>> = HashMap::default();
     for (i, op) in current.iter().enumerate() {
         for v in source_vregs(op) {
             *uses.entry(v).or_default() += 1;
@@ -2183,7 +2183,7 @@ pub fn canonicalize_frame_indirect_accesses(ops: &[IrOp]) -> Vec<IrOp> {
 pub fn forward_stack_loads(ops: &[IrOp]) -> Vec<IrOp> {
     let escaped_slots = escaped_frame_addr_slots(ops);
     let mut facts = FrameFacts::default();
-    let mut slot_values: HashMap<FrameMemLoc, VReg> = HashMap::new();
+    let mut slot_values: HashMap<FrameMemLoc, VReg> = HashMap::default();
     let mut forwarded = Vec::with_capacity(ops.len());
 
     for op in ops {
@@ -2535,12 +2535,12 @@ fn pure_key(op: &IrOp) -> Option<PureKey> {
 
 /// Propagate simple 32-bit copies within a basic block.
 pub fn propagate_copies(ops: &[IrOp]) -> Vec<IrOp> {
-    let mut aliases: HashMap<VReg, VReg> = HashMap::new();
+    let mut aliases: HashMap<VReg, VReg> = HashMap::default();
     let mut out = Vec::with_capacity(ops.len());
     let mut at_block_start = false;
 
     fn resolve(aliases: &HashMap<VReg, VReg>, mut v: VReg) -> VReg {
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::default();
         while let Some(next) = aliases.get(&v).copied() {
             if !seen.insert(v) {
                 break;
@@ -2973,9 +2973,9 @@ fn forget_vreg(live32: &mut HashMap<i64, VReg>, live64: &mut HashMap<i64, VReg>,
 
 pub fn cse_constant_loads(ops: &[IrOp]) -> Vec<IrOp> {
     // Map immediate value -> vreg currently holding it in this block.
-    let mut live32: HashMap<i64, VReg> = HashMap::new();
+    let mut live32: HashMap<i64, VReg> = HashMap::default();
     // Map 64-bit immediate value -> lo vreg of the pair holding it.
-    let mut live64: HashMap<i64, VReg> = HashMap::new();
+    let mut live64: HashMap<i64, VReg> = HashMap::default();
     let mut out = Vec::with_capacity(ops.len());
 
     for op in ops {
@@ -3137,8 +3137,8 @@ pub fn promote_frame_slots(ops: &[IrOp], objects: &[(u32, u32)], doubles: &[u32]
                 | IrOp::DoubleToLongLong(..)
         )
     };
-    let mut across: HashSet<i32> = HashSet::new();
-    let mut called: HashMap<i32, bool> = HashMap::new();
+    let mut across: HashSet<i32> = HashSet::default();
+    let mut called: HashMap<i32, bool> = HashMap::default();
     for op in ops {
         match op {
             IrOp::Store64(_, 0, slot) => {
@@ -3198,7 +3198,7 @@ pub fn promote_frame_slots(ops: &[IrOp], objects: &[(u32, u32)], doubles: &[u32]
         return ops.to_vec();
     }
     let mut next = fresh_vreg(ops);
-    let mut home: HashMap<i32, VReg> = HashMap::new();
+    let mut home: HashMap<i32, VReg> = HashMap::default();
     let mut vreg_of = |slot: i32, words: u32, home: &mut HashMap<i32, VReg>| -> VReg {
         *home.entry(slot).or_insert_with(|| {
             let v = next;
@@ -3228,15 +3228,15 @@ pub fn merge_entry_copies(ops: &[IrOp]) -> Vec<IrOp> {
     if crate::switches::off("entry_copies") {
         return ops.to_vec();
     }
-    let mut defs: HashMap<VReg, usize> = HashMap::new();
+    let mut defs: HashMap<VReg, usize> = HashMap::default();
     for op in ops {
         for d in dest_vregs(op) {
             *defs.entry(d).or_default() += 1;
         }
     }
     let once = |v: VReg| defs.get(&v).copied().unwrap_or(0) <= 1;
-    let mut first: HashMap<VReg, VReg> = HashMap::new();
-    let mut rename: HashMap<VReg, VReg> = HashMap::new();
+    let mut first: HashMap<VReg, VReg> = HashMap::default();
+    let mut rename: HashMap<VReg, VReg> = HashMap::default();
     for op in ops {
         if matches!(
             op,
@@ -3308,7 +3308,7 @@ pub fn select_on_compares(ops: &[IrOp]) -> Vec<IrOp> {
     if crate::switches::off("select_flags") {
         return ops.to_vec();
     }
-    let mut defs: HashMap<VReg, Vec<&IrOp>> = HashMap::new();
+    let mut defs: HashMap<VReg, Vec<&IrOp>> = HashMap::default();
     for op in ops {
         for d in dest_vregs(op) {
             defs.entry(d).or_default().push(op);
@@ -3341,7 +3341,7 @@ pub fn select_on_compares(ops: &[IrOp]) -> Vec<IrOp> {
         Cond::NonZero => None,
     };
     let mut out = ops.to_vec();
-    let mut gone: HashSet<usize> = HashSet::new();
+    let mut gone: HashSet<usize> = HashSet::default();
     for i in 0..ops.len() {
         let IrOp::CondMove(b, one, c) = ops[i] else { continue };
         // b is 0 but where the condition holds, where it is `one`.
@@ -3385,7 +3385,7 @@ pub fn select_on_compares(ops: &[IrOp]) -> Vec<IrOp> {
 
 pub fn detect_hardware_loops(ops: &[IrOp]) -> Vec<IrOp> {
     // Build a map of known immediate values.
-    let mut known: HashMap<VReg, i64> = HashMap::new();
+    let mut known: HashMap<VReg, i64> = HashMap::default();
     for op in ops {
         if let IrOp::LoadImm(dst, val) = op {
             known.insert(*dst, *val);
@@ -3486,7 +3486,7 @@ fn thread_jumps_in(ops: &mut Vec<IrOp>) -> bool {
     // Where a jump to `l` lands: past any labels, and on through any
     // unconditional jumps found there.
     let resolve = |mut l: Label| -> Label {
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::default();
         while seen.insert(l) && !loop_ends.contains(&l) {
             let Some(&start) = at.get(&l) else { break };
             let mut i = start;
@@ -3569,7 +3569,7 @@ pub fn branch_over_jump_in(ops: &mut Vec<IrOp>, forward: bool) -> bool {
     let at: HashMap<Label, usize> = if forward {
         ops.iter().enumerate().filter_map(|(i, op)| if let IrOp::Label(l) = op { Some((*l, i)) } else { None }).collect()
     } else {
-        HashMap::new()
+        HashMap::default()
     };
     let mut out: Vec<IrOp> = Vec::with_capacity(ops.len());
     let mut changed = false;
@@ -3643,7 +3643,7 @@ fn reachable_only(ops: &mut Vec<IrOp>) -> bool {
 
 /// Drop labels that are no longer targeted by any control-flow op.
 pub fn remove_unreferenced_labels(ops: &[IrOp]) -> Vec<IrOp> {
-    let mut referenced = HashSet::new();
+    let mut referenced = HashSet::default();
     for op in ops {
         match op {
             IrOp::Branch(label) | IrOp::BranchCond(_, label) => {
@@ -3702,7 +3702,7 @@ fn hardware_loop_body_is_noop(ops: &[IrOp], body_start: usize, body_end: usize) 
     }
 
     let mut facts = FrameFacts::default();
-    let mut values: HashMap<VReg, TrackedValue> = HashMap::new();
+    let mut values: HashMap<VReg, TrackedValue> = HashMap::default();
     let mut saw_real_op = false;
 
     for op in body {
@@ -3826,7 +3826,7 @@ fn try_detect_one_loop(ops: &[IrOp], known: &HashMap<VReg, i64>) -> Option<Vec<I
     // Where each label is jumped to, in order: a scan ahead from every
     // label for its back edge was quadratic in a run of thousands of
     // case labels.
-    let mut jumps: HashMap<Label, Vec<usize>> = HashMap::new();
+    let mut jumps: HashMap<Label, Vec<usize>> = HashMap::default();
     for (i, op) in ops.iter().enumerate() {
         if let IrOp::Branch(l) = op {
             jumps.entry(*l).or_default().push(i);
@@ -3879,7 +3879,7 @@ fn try_detect_one_loop(ops: &[IrOp], known: &HashMap<VReg, i64>) -> Option<Vec<I
             // SHARC+ hardware DO loops forbid all of these; violating
             // any of them desynchronises the loop-end comparator.
             let body = &ops[info.body_start..info.step_start];
-            let body_labels: std::collections::HashSet<Label> = body
+            let body_labels: crate::det_hash::HashSet<Label> = body
                 .iter()
                 .filter_map(|op| {
                     if let IrOp::Label(l) = op {
@@ -3889,7 +3889,7 @@ fn try_detect_one_loop(ops: &[IrOp], known: &HashMap<VReg, i64>) -> Option<Vec<I
                     }
                 })
                 .collect();
-            let loop_labels: std::collections::HashSet<Label> = ops[label_top_idx..back_edge_idx]
+            let loop_labels: crate::det_hash::HashSet<Label> = ops[label_top_idx..back_edge_idx]
                 .iter()
                 .filter_map(|op| if let IrOp::Label(l) = op { Some(*l) } else { None })
                 .collect();
@@ -4339,7 +4339,7 @@ fn find_hoistable_dynamic_loop_bound(
     counter_vreg: VReg,
 ) -> Option<(usize, VReg)> {
     let max_scan = back_edge_idx.min(start + 8);
-    let mut defined = HashSet::new();
+    let mut defined = HashSet::default();
     for idx in start..max_scan {
         match &ops[idx] {
             IrOp::Cmp(lhs, rhs) if *lhs == counter_vreg => {
@@ -4776,14 +4776,14 @@ fn narrow_divisions(ops: &[IrOp], steps: bool) -> Vec<IrOp> {
     if crate::switches::off("narrow_divisions") {
         return ops.to_vec();
     }
-    let mut defs: HashMap<VReg, usize> = HashMap::new();
+    let mut defs: HashMap<VReg, usize> = HashMap::default();
     for op in ops {
         for d in dest_vregs(op) {
             *defs.entry(d).or_insert(0) += 1;
         }
     }
     let once = |v: &VReg| defs.get(v) == Some(&1);
-    let mut def_at: HashMap<VReg, usize> = HashMap::new();
+    let mut def_at: HashMap<VReg, usize> = HashMap::default();
     for (i, op) in ops.iter().enumerate() {
         for d in dest_vregs(op) {
             if once(&d) {
@@ -5342,16 +5342,16 @@ pub fn fold_readonly_global_loads(ops: &[IrOp], words: &HashMap<String, Vec<u32>
     if words.is_empty() {
         return ops.to_vec();
     }
-    let mut defs: HashMap<VReg, u32> = HashMap::new();
+    let mut defs: HashMap<VReg, u32> = HashMap::default();
     for op in ops {
         for d in dest_vregs(op) {
             *defs.entry(d).or_insert(0) += 1;
         }
     }
     let once = |v: &VReg| defs.get(v) == Some(&1);
-    let mut imm: HashMap<VReg, i64> = HashMap::new();
+    let mut imm: HashMap<VReg, i64> = HashMap::default();
     // vreg -> (object, byte offset) it holds the address of.
-    let mut addr: HashMap<VReg, (&str, i64)> = HashMap::new();
+    let mut addr: HashMap<VReg, (&str, i64)> = HashMap::default();
     let word_at = |name: &str, off: i64| -> Option<u32> {
         if off % 4 != 0 {
             return None;
@@ -7181,7 +7181,7 @@ mod tests {
                     narrowed += 1;
                 }
                 for &x in xs {
-                    let (mut want, mut got) = (HashMap::from([(0, x)]), HashMap::from([(0, x)]));
+                    let (mut want, mut got) = (HashMap::from_iter([(0, x)]), HashMap::from_iter([(0, x)]));
                     run_divisions(&ops, &mut want);
                     run_divisions(&out, &mut got);
                     assert_eq!((got[&14], got[&15]), (want[&14], want[&15]), "x={x:#x} c={c:#x}: {out:?}");
@@ -7217,7 +7217,7 @@ mod tests {
                 for k in 0..200 {
                     x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
                     let v = if k < edges.len() { edges[k] } else { x };
-                    let regs = HashMap::from([(10, v as u32), (11, (v >> 32) as u32)]);
+                    let regs = HashMap::from_iter([(10, v as u32), (11, (v >> 32) as u32)]);
                     let (mut want, mut got) = (regs.clone(), regs);
                     run_divisions(&ops, &mut want);
                     run_divisions(&out, &mut got);
@@ -7250,7 +7250,7 @@ mod tests {
                     if signed && v == 1 << 63 && c == -1 {
                         continue;
                     }
-                    let regs = HashMap::from([(10, v as u32), (11, (v >> 32) as u32)]);
+                    let regs = HashMap::from_iter([(10, v as u32), (11, (v >> 32) as u32)]);
                     let (mut want, mut got) = (regs.clone(), regs);
                     run_divisions(&ops, &mut want);
                     run_divisions(&out, &mut got);
@@ -7276,7 +7276,7 @@ mod tests {
             let out = both(&ops);
             assert!(out.iter().any(|op| matches!(op, IrOp::Div(..) | IrOp::Mod(..))), "{out:?}");
             for x in [0u32, 1, 6, 7, 8, 0xffff_fff9, 0x8000_0000, 0x7fff_ffff] {
-                let (mut want, mut got) = (HashMap::from([(0, x)]), HashMap::from([(0, x)]));
+                let (mut want, mut got) = (HashMap::from_iter([(0, x)]), HashMap::from_iter([(0, x)]));
                 run_divisions(&ops, &mut want);
                 run_divisions(&out, &mut got);
                 assert_eq!((got[&14], got[&15]), (want[&14], want[&15]), "x={x:#x}");

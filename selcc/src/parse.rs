@@ -142,7 +142,7 @@ enum OrdinaryKind {
 #[derive(Default)]
 struct VmJumps {
     next: usize,
-    labels: std::collections::HashMap<String, Vec<usize>>,
+    labels: crate::det_hash::HashMap<String, Vec<usize>>,
     gotos: Vec<(String, Vec<usize>)>,
     switches: Vec<Vec<usize>>,
     bad_case: bool,
@@ -258,8 +258,8 @@ fn expr_children(e: &Expr) -> Vec<&Expr> {
 
 /// The identifiers `stmts` read or write into `used`, and the names they
 /// declare into `locals`.
-fn stmt_idents(stmts: &[Stmt], used: &mut std::collections::HashSet<String>, locals: &mut std::collections::HashSet<String>) {
-    fn expr(e: &Expr, used: &mut std::collections::HashSet<String>) {
+fn stmt_idents(stmts: &[Stmt], used: &mut crate::det_hash::HashSet<String>, locals: &mut crate::det_hash::HashSet<String>) {
+    fn expr(e: &Expr, used: &mut crate::det_hash::HashSet<String>) {
         match e {
             Expr::Ident(n) | Expr::Call { name: n, .. } => {
                 used.insert(n.clone());
@@ -416,9 +416,9 @@ fn is_type_start(t: &Token) -> bool {
 /// `enum { Q = sizeof(struct S) }` came out 0 and `int a[sizeof(struct
 /// S)]` was sized 1 where gcc gives 8.
 struct ParserTypeCtx<'a> {
-    structs: &'a std::collections::HashMap<String, Vec<(String, Type)>>,
-    packs: &'a std::collections::HashMap<String, u8>,
-    typedefs: &'a std::collections::HashMap<String, Type>,
+    structs: &'a crate::det_hash::HashMap<String, Vec<(String, Type)>>,
+    packs: &'a crate::det_hash::HashMap<String, u8>,
+    typedefs: &'a crate::det_hash::HashMap<String, Type>,
 }
 
 impl crate::types::TypeCtx for ParserTypeCtx<'_> {
@@ -444,7 +444,7 @@ struct Parser<'a> {
     /// The typedef names visible here: an object, function or enumerator
     /// of an inner scope hides one from just after its declarator (C99
     /// 6.2.1p4, p7).
-    typedef_names: std::collections::HashSet<String>,
+    typedef_names: crate::det_hash::HashSet<String>,
     /// For each open block, the names its declarations bound, with whether
     /// each was a visible typedef name before: undone as the block ends.
     typedef_undo: Vec<Vec<(String, bool)>>,
@@ -458,14 +458,14 @@ struct Parser<'a> {
     /// apart from every other typedef's, so what it names ends with its
     /// block and is never what a file-scope `T` names (C99 6.2.1p4).  With
     /// what each open block replaced, for its end.
-    typedef_alias: std::collections::HashMap<String, String>,
+    typedef_alias: crate::det_hash::HashMap<String, String>,
     alias_undo: Vec<Vec<(String, Option<String>)>>,
     block_typedef_count: usize,
     /// The `)`s of grouping parentheses dropped around a declarator, each
     /// by the length of the source after it.
     grouping_closes: Vec<usize>,
     /// Target types for typedef names visible to the parser.
-    typedef_types: std::collections::HashMap<String, Type>,
+    typedef_types: crate::det_hash::HashMap<String, Type>,
     /// Enum constants collected during parsing.
     enum_constants: Vec<(String, i64)>,
     /// Depth of nested function bodies / blocks currently being parsed.
@@ -500,37 +500,37 @@ struct Parser<'a> {
     /// source gives them, to the name they go by: a tag defined in a
     /// block is its own type, hiding an outer one of the same name only
     /// until the block ends (C99 6.2.1p4, 6.7.2.3p4).
-    block_tags: Vec<std::collections::HashMap<String, String>>,
+    block_tags: Vec<crate::det_hash::HashMap<String, String>>,
     /// The objects declared so far, file scope first, then each enclosing
     /// function's parameters and blocks, with their storage: what a
     /// redeclaration is checked against.
-    object_types: Vec<std::collections::HashMap<String, (Type, Storage)>>,
+    object_types: Vec<crate::det_hash::HashMap<String, (Type, Storage)>>,
     /// The functions declared with a prototype that has parameters; see
     /// `TranslationUnit::prototyped`.
-    prototyped: std::collections::HashMap<String, usize>,
+    prototyped: crate::det_hash::HashMap<String, usize>,
     /// The external declaration being parsed, counted from the unit's start.
     decl_seq: usize,
     /// The enum tags whose enumerator lists have been read.
-    enum_tags: std::collections::HashSet<String>,
+    enum_tags: crate::det_hash::HashSet<String>,
     /// The enumeration tags each open scope has defined, the file's first.
-    enum_scopes: Vec<std::collections::HashSet<String>>,
+    enum_scopes: Vec<crate::det_hash::HashSet<String>>,
     /// The typedef names each open block has declared.
-    block_typedefs: Vec<std::collections::HashSet<String>>,
+    block_typedefs: Vec<crate::det_hash::HashSet<String>>,
     /// What each file-scope ordinary identifier declared so far names.
-    file_kinds: std::collections::HashMap<String, OrdinaryKind>,
+    file_kinds: crate::det_hash::HashMap<String, OrdinaryKind>,
     /// The composite type of each object with linkage, from every
     /// declaration of it so far, file-scope and block-scope `extern`.
-    linked_types: std::collections::HashMap<String, Type>,
+    linked_types: crate::det_hash::HashMap<String, Type>,
     /// Whether each file-scope name declared so far has internal linkage.
-    file_linkage: std::collections::HashMap<String, bool>,
+    file_linkage: crate::det_hash::HashMap<String, bool>,
     /// The return type each function was first declared with.
-    fn_returns: std::collections::HashMap<String, Type>,
+    fn_returns: crate::det_hash::HashMap<String, Type>,
     /// For each function, its first prototype's parameters and `...`, and
     /// whether a declaration of it had no prototype.
-    fn_shapes: std::collections::HashMap<String, (Option<(Vec<Type>, bool)>, bool)>,
+    fn_shapes: crate::det_hash::HashMap<String, (Option<(Vec<Type>, bool)>, bool)>,
     /// The promoted parameter types of each function an old-style
     /// definition defines, for a prototype after it (C99 6.7.5.3p15).
-    kr_defined: std::collections::HashMap<String, Vec<Type>>,
+    kr_defined: crate::det_hash::HashMap<String, Vec<Type>>,
     /// The block-scope declaration being parsed is `register`.
     decl_register: bool,
     /// Inside a `for` clause's declaration, which declares objects only.
@@ -546,12 +546,12 @@ struct Parser<'a> {
     /// the scope its parameters share (C99 6.2.1p4).
     body_scope: usize,
     /// File-scope objects defined with an initializer.
-    initialized_globals: std::collections::HashSet<String>,
+    initialized_globals: crate::det_hash::HashSet<String>,
     /// Typedef names of function types, `typedef int F(void)`.
-    function_typedefs: std::collections::HashSet<String>,
+    function_typedefs: crate::det_hash::HashSet<String>,
     /// Typedef names of a variably modified type: `sizeof` of one is no
     /// constant.
-    vla_typedef_names: std::collections::HashSet<String>,
+    vla_typedef_names: crate::det_hash::HashSet<String>,
     /// The typedefs a pointer to a variably modified array stands for,
     /// `__vmN`, to be declared ahead of the statement that names them.
     pending_vm_typedefs: Vec<Stmt>,
@@ -562,13 +562,13 @@ struct Parser<'a> {
     /// Arrays of unknown size whose initializer list completes them only
     /// once brace elision has grouped it (`sized_by_list` could not count
     /// it): `sizeof` of one waits for that size.
-    sized_later: std::collections::HashSet<String>,
+    sized_later: crate::det_hash::HashSet<String>,
     vm_typedef_count: u32,
     /// The run-time bounds of the array a parameter `T (*p)[n]` points
     /// at, from its declarator to the parameter list.
     param_ptr_vla: Option<VlaDims>,
     /// File-scope names with internal linkage: static objects and functions.
-    static_names: std::collections::HashSet<String>,
+    static_names: crate::det_hash::HashSet<String>,
     /// `inline` among the current declaration's specifiers.
     spec_inline: bool,
     /// `restrict` among the specifiers of the type being parsed.
@@ -588,37 +588,37 @@ struct Parser<'a> {
     /// Names of block-scope-extern function declarations that were
     /// declared variadic (`...`). Merged into the unit's variadic
     /// set so call-site lowering uses the variadic ABI.
-    pending_block_extern_variadic: std::collections::HashSet<String>,
+    pending_block_extern_variadic: crate::det_hash::HashSet<String>,
     /// Number of named parameters before the `...` for each entry of
     /// `pending_block_extern_variadic`. Used by va_start lowering.
-    pending_block_extern_variadic_named: std::collections::HashMap<String, usize>,
+    pending_block_extern_variadic_named: crate::det_hash::HashMap<String, usize>,
     /// The parameter types of each block-scope function prototype, merged
     /// into the unit's like a file-scope one's, so that a call converts
     /// its arguments to them (C99 6.5.2.2p7).
-    pending_block_param_types: std::collections::HashMap<String, Vec<Type>>,
+    pending_block_param_types: crate::det_hash::HashMap<String, Vec<Type>>,
     /// Block-scope prototypes with a complex parameter.
-    pending_block_complex_callees: std::collections::HashSet<String>,
+    pending_block_complex_callees: crate::det_hash::HashSet<String>,
     /// Names a block-scope declaration declared functions: used as a
     /// value, such a name is the function's address.
-    pending_block_functions: std::collections::HashSet<String>,
+    pending_block_functions: crate::det_hash::HashSet<String>,
     /// Current function name for __func__ (C99 6.4.2.2).
     current_function: String,
     /// The body being parsed reads `__func__`.
     func_name_used: bool,
     /// The `asm` statements parsed so far; see `ast::ASM_CALL_PREFIX`.
     asm_specs: Vec<crate::ast::AsmSpec>,
-    known_struct_defs: std::collections::HashMap<String, Vec<(String, Type)>>,
-    known_struct_packs: std::collections::HashMap<String, u8>,
+    known_struct_defs: crate::det_hash::HashMap<String, Vec<(String, Type)>>,
+    known_struct_packs: crate::det_hash::HashMap<String, u8>,
     /// Tags whose body is being parsed: still incomplete (C99 6.7.2.3p4).
     defining_tags: Vec<String>,
     /// Tags defined with an empty body (a GNU extension): complete.
-    empty_struct_tags: std::collections::HashSet<String>,
+    empty_struct_tags: crate::det_hash::HashSet<String>,
     /// Whether each tag seen names a structure (true) or a union.
-    tag_kinds: std::collections::HashMap<String, bool>,
+    tag_kinds: crate::det_hash::HashMap<String, bool>,
     /// `noinline` seen in an attribute of the declaration being parsed.
     pending_noinline_attr: bool,
     /// Functions declared or defined `noinline`.
-    noinline_names: std::collections::HashSet<String>,
+    noinline_names: crate::det_hash::HashSet<String>,
     /// The size expression of the array parameter `parse_param_array_decay`
     /// last read, when it is not a constant: the adjustment to a pointer
     /// drops it, but it is still evaluated on entry (C99 6.9.1p10).
@@ -644,7 +644,7 @@ struct Parser<'a> {
     /// The specifiers' `aligned`, for the declarators after the first.
     pending_declarator_aligned: u32,
     /// File-scope objects declared `aligned(N)`, with N.
-    aligned_names: std::collections::HashMap<String, u32>,
+    aligned_names: crate::det_hash::HashMap<String, u32>,
     /// Effective `#pragma pack(N)` for the next struct/union declared
     /// at file scope.  `0` means natural alignment.  The preprocessor
     /// surfaces pack state through a synthetic identifier line that
@@ -665,16 +665,16 @@ impl<'a> Parser<'a> {
         Ok(Parser {
             lexer,
             current,
-            typedef_names: std::collections::HashSet::new(),
+            typedef_names: crate::det_hash::HashSet::default(),
             typedef_undo: Vec::new(),
             proto_enums: Vec::new(),
             paren_vla: None,
             body_enums: Vec::new(),
-            typedef_alias: std::collections::HashMap::new(),
+            typedef_alias: crate::det_hash::HashMap::default(),
             alias_undo: Vec::new(),
             block_typedef_count: 0,
             grouping_closes: Vec::new(),
-            typedef_types: std::collections::HashMap::new(),
+            typedef_types: crate::det_hash::HashMap::default(),
             enum_constants: Vec::new(),
             block_depth: 0,
             loop_depth: 0,
@@ -685,51 +685,51 @@ impl<'a> Parser<'a> {
             pending_block_enum_consts: Vec::new(),
             block_enums: Vec::new(),
             block_tags: Vec::new(),
-            object_types: vec![std::collections::HashMap::new()],
-            file_kinds: std::collections::HashMap::new(),
-            enum_tags: std::collections::HashSet::new(),
-            enum_scopes: vec![std::collections::HashSet::new()],
+            object_types: vec![crate::det_hash::HashMap::default()],
+            file_kinds: crate::det_hash::HashMap::default(),
+            enum_tags: crate::det_hash::HashSet::default(),
+            enum_scopes: vec![crate::det_hash::HashSet::default()],
             block_typedefs: Vec::new(),
-            prototyped: std::collections::HashMap::new(),
+            prototyped: crate::det_hash::HashMap::default(),
             decl_seq: 0,
-            linked_types: std::collections::HashMap::new(),
-            file_linkage: std::collections::HashMap::new(),
-            fn_returns: std::collections::HashMap::new(),
-            fn_shapes: std::collections::HashMap::new(),
-            kr_defined: std::collections::HashMap::new(),
+            linked_types: crate::det_hash::HashMap::default(),
+            file_linkage: crate::det_hash::HashMap::default(),
+            fn_returns: crate::det_hash::HashMap::default(),
+            fn_shapes: crate::det_hash::HashMap::default(),
+            kr_defined: crate::det_hash::HashMap::default(),
             body_scope: 0,
             decl_register: false,
             in_for_init: false,
             const_overflow: std::cell::Cell::new(false),
             sizeof_operand: None,
-            initialized_globals: std::collections::HashSet::new(),
-            function_typedefs: std::collections::HashSet::new(),
-            vla_typedef_names: std::collections::HashSet::new(),
+            initialized_globals: crate::det_hash::HashSet::default(),
+            function_typedefs: crate::det_hash::HashSet::default(),
+            vla_typedef_names: crate::det_hash::HashSet::default(),
             pending_vm_typedefs: Vec::new(),
             type_name_depth: 0,
-            sized_later: std::collections::HashSet::new(),
+            sized_later: crate::det_hash::HashSet::default(),
             vm_typedef_count: 0,
             param_ptr_vla: None,
-            static_names: std::collections::HashSet::new(),
+            static_names: crate::det_hash::HashSet::default(),
             spec_inline: false,
             spec_restrict: false,
             block_tag_count: 0,
             pending_block_extern_decls: Vec::new(),
-            pending_block_extern_variadic: std::collections::HashSet::new(),
-            pending_block_extern_variadic_named: std::collections::HashMap::new(),
-            pending_block_param_types: std::collections::HashMap::new(),
-            pending_block_complex_callees: std::collections::HashSet::new(),
-            pending_block_functions: std::collections::HashSet::new(),
+            pending_block_extern_variadic: crate::det_hash::HashSet::default(),
+            pending_block_extern_variadic_named: crate::det_hash::HashMap::default(),
+            pending_block_param_types: crate::det_hash::HashMap::default(),
+            pending_block_complex_callees: crate::det_hash::HashSet::default(),
+            pending_block_functions: crate::det_hash::HashSet::default(),
             current_function: String::new(),
             func_name_used: false,
             asm_specs: Vec::new(),
-            known_struct_defs: std::collections::HashMap::new(),
-            known_struct_packs: std::collections::HashMap::new(),
+            known_struct_defs: crate::det_hash::HashMap::default(),
+            known_struct_packs: crate::det_hash::HashMap::default(),
             defining_tags: Vec::new(),
-            empty_struct_tags: std::collections::HashSet::new(),
-            tag_kinds: std::collections::HashMap::new(),
+            empty_struct_tags: crate::det_hash::HashSet::default(),
+            tag_kinds: crate::det_hash::HashMap::default(),
             pending_noinline_attr: false,
-            noinline_names: std::collections::HashSet::new(),
+            noinline_names: crate::det_hash::HashSet::default(),
             param_outer_size: None,
             param_depth: 0,
             unsupported_attr: None,
@@ -738,7 +738,7 @@ impl<'a> Parser<'a> {
             pending_declarator_aligned: 0,
             pointer_restrict: false,
             params_before: None,
-            aligned_names: std::collections::HashMap::new(),
+            aligned_names: crate::det_hash::HashMap::default(),
             current_pack: 0,
             packs_to_bytes: false,
             pack_stack: Vec::new(),
@@ -908,10 +908,10 @@ impl<'a> Parser<'a> {
     /// `parse` in a block scope of its own, for the tags, typedefs and
     /// objects declared in it, but no block of statements.
     fn in_block_scope<T>(&mut self, parse: fn(&mut Self) -> Result<T, Error>) -> Result<T, Error> {
-        self.block_tags.push(std::collections::HashMap::new());
-        self.enum_scopes.push(std::collections::HashSet::new());
-        self.block_typedefs.push(std::collections::HashSet::new());
-        self.object_types.push(std::collections::HashMap::new());
+        self.block_tags.push(crate::det_hash::HashMap::default());
+        self.enum_scopes.push(crate::det_hash::HashSet::default());
+        self.block_typedefs.push(crate::det_hash::HashSet::default());
+        self.object_types.push(crate::det_hash::HashMap::default());
         self.open_ordinary_scope();
         let r = parse(self);
         self.close_ordinary_scope();
@@ -2516,16 +2516,16 @@ impl<'a> Parser<'a> {
         // `TypeCtx::resolve_tag_pack`.  See `Type::Struct::packed`.
         let mut struct_packs: Vec<(String, u8)> = Vec::new();
         let enum_constants: Vec<(String, i64)> = Vec::new();
-        let mut variadic_decls: std::collections::HashSet<String> =
-            std::collections::HashSet::new();
-        let mut declared_functions: std::collections::HashSet<String> =
-            std::collections::HashSet::new();
-        let mut variadic_named_counts: std::collections::HashMap<String, usize> =
-            std::collections::HashMap::new();
-        let mut complex_arg_callees: std::collections::HashSet<String> =
-            std::collections::HashSet::new();
-        let mut declared_param_types: std::collections::HashMap<String, Vec<Type>> =
-            std::collections::HashMap::new();
+        let mut variadic_decls: crate::det_hash::HashSet<String> =
+            crate::det_hash::HashSet::default();
+        let mut declared_functions: crate::det_hash::HashSet<String> =
+            crate::det_hash::HashSet::default();
+        let mut variadic_named_counts: crate::det_hash::HashMap<String, usize> =
+            crate::det_hash::HashMap::default();
+        let mut complex_arg_callees: crate::det_hash::HashSet<String> =
+            crate::det_hash::HashSet::default();
+        let mut declared_param_types: crate::det_hash::HashMap<String, Vec<Type>> =
+            crate::det_hash::HashMap::default();
         while self.current != Token::Eof {
             self.decl_seq += 1;
             // The `__vm` typedefs a cast in a parameter's bound made: no
@@ -2860,7 +2860,7 @@ impl<'a> Parser<'a> {
                     }
                     let mut labels = Vec::new();
                     body_labels(&body, &mut labels);
-                    let mut seen = std::collections::HashSet::new();
+                    let mut seen = crate::det_hash::HashSet::default();
                     if let Some(l) = labels.iter().find(|l| !seen.insert(**l)) {
                         return Err(self.err(format!("label {l} defined twice in {name} (C99 6.8.1p3)")));
                     }
@@ -2892,8 +2892,8 @@ impl<'a> Parser<'a> {
                         return Err(self.err(format!("a parameter of `{name}`'s definition with no identifier (C99 6.9.1p5)")));
                     }
                     if is_inline && !is_static && !declared_functions.contains(&name) {
-                        let mut used = std::collections::HashSet::new();
-                        let mut locals: std::collections::HashSet<String> = params.iter().map(|(n, _)| n.clone()).collect();
+                        let mut used = crate::det_hash::HashSet::default();
+                        let mut locals: crate::det_hash::HashSet<String> = params.iter().map(|(n, _)| n.clone()).collect();
                         stmt_idents(&body, &mut used, &mut locals);
                         if let Some(n) = used.iter().find(|n| self.static_names.contains(*n) && !locals.contains(*n)) {
                             return Err(self.err(format!(
@@ -3023,8 +3023,8 @@ impl<'a> Parser<'a> {
         // C99 6.2.7p3, 6.9.2p2: the file-scope declarations of one object
         // take their composite type, so `int a[]; int a[32];` is one
         // `int a[32]` whichever declaration storage and sizeof read.
-        let mut array_sizes: std::collections::HashMap<String, Type> =
-            std::collections::HashMap::new();
+        let mut array_sizes: crate::det_hash::HashMap<String, Type> =
+            crate::det_hash::HashMap::default();
         for g in &globals {
             if let Type::Array(_, Some(_)) = g.ty {
                 array_sizes.entry(g.name.clone()).or_insert_with(|| g.ty.clone());
@@ -3043,9 +3043,9 @@ impl<'a> Parser<'a> {
         // globals so call sites resolve and the implicit-declaration
         // check accepts them. Skip duplicates: an outer file-scope
         // forward decl already covers the symbol.
-        let existing_names: std::collections::HashSet<String> =
+        let existing_names: crate::det_hash::HashSet<String> =
             globals.iter().map(|g| g.name.clone()).collect();
-        let function_names: std::collections::HashSet<String> =
+        let function_names: crate::det_hash::HashSet<String> =
             functions.iter().map(|f| f.name.clone()).collect();
         for decl in self.pending_block_extern_decls.drain(..) {
             if !existing_names.contains(&decl.name) && !function_names.contains(&decl.name) {
@@ -3621,7 +3621,7 @@ impl<'a> Parser<'a> {
                     // in it declared once, and nothing else (C99 6.9.1p6).
                     // The list declares them all, so a length may name any:
                     // `int n; int a[][n];`.
-                    let mut declared = std::collections::HashSet::new();
+                    let mut declared = crate::det_hash::HashSet::default();
                     self.params_before = Some(params.iter().map(|(n, _)| n.clone()).collect());
                     while is_type_start(&self.current)
                         || matches!(self.current, Token::Register | Token::Auto)
@@ -4616,8 +4616,8 @@ impl<'a> Parser<'a> {
                 if self.modifies_const(&expr) {
                     return Err(self.err("an array size that modifies a const object (C99 6.5.2.4p1, 6.5.16p2)".to_string()));
                 }
-                let mut names = std::collections::HashSet::new();
-                stmt_idents(&[Stmt::Expr(expr.clone())], &mut names, &mut std::collections::HashSet::new());
+                let mut names = crate::det_hash::HashSet::default();
+                stmt_idents(&[Stmt::Expr(expr.clone())], &mut names, &mut crate::det_hash::HashSet::default());
                 if let Some(before) = &self.params_before {
                     let declared = |n: &str| {
                         before.iter().any(|p| p == n)
@@ -5054,8 +5054,8 @@ impl<'a> Parser<'a> {
     fn check_file_scope_initializer(&self, name: &str, e: &Expr, is_function: impl Fn(&str) -> bool) -> Result<(), Error> {
         self.check_constant_division(e)?;
         self.check_constant_range(e)?;
-        let mut names = std::collections::HashSet::new();
-        stmt_idents(&[Stmt::Expr(e.clone())], &mut names, &mut std::collections::HashSet::new());
+        let mut names = crate::det_hash::HashSet::default();
+        stmt_idents(&[Stmt::Expr(e.clone())], &mut names, &mut crate::det_hash::HashSet::default());
         let declared = |n: &str| {
             n == name || self.object_types[0].contains_key(n) || self.enum_constants.iter().any(|(c, _)| c == n) || is_function(n)
         };
@@ -5247,7 +5247,7 @@ impl<'a> Parser<'a> {
         &self,
         name: &str,
         types: &[Type],
-        declared: &std::collections::HashMap<String, Vec<Type>>,
+        declared: &crate::det_hash::HashMap<String, Vec<Type>>,
     ) -> Result<(), Error> {
         let Some(old) = declared.get(name).filter(|old| !old.is_empty() && !types.is_empty()) else {
             return Ok(());
@@ -5273,10 +5273,10 @@ impl<'a> Parser<'a> {
         // enum table (C99 6.2.1).
         self.block_depth += 1;
         self.block_enums.push(std::mem::take(&mut self.body_enums));
-        self.block_tags.push(std::collections::HashMap::new());
-        self.enum_scopes.push(std::collections::HashSet::new());
-        self.block_typedefs.push(std::collections::HashSet::new());
-        self.object_types.push(std::collections::HashMap::new());
+        self.block_tags.push(crate::det_hash::HashMap::default());
+        self.enum_scopes.push(crate::det_hash::HashSet::default());
+        self.block_typedefs.push(crate::det_hash::HashSet::default());
+        self.object_types.push(crate::det_hash::HashMap::default());
         self.open_ordinary_scope();
         let mut stmts = Vec::new();
         while self.current != Token::RBrace {
@@ -6028,7 +6028,7 @@ impl<'a> Parser<'a> {
         if defaults > 1 {
             return Err(self.err("two default labels in one switch (C99 6.8.4.2p3)".to_string()));
         }
-        let mut seen = std::collections::HashSet::new();
+        let mut seen = crate::det_hash::HashSet::default();
         for v in values.iter().filter_map(|e| self.try_const_eval_with_enums(e)) {
             if !seen.insert(v) {
                 return Err(self.err(format!("case {v} twice in one switch (C99 6.8.4.2p3)")));
@@ -6915,12 +6915,12 @@ const EXTERN_MARK: &str = "\u{1}extern";
 /// looks names up later can take it for the local it hides.  Removes the
 /// marks the declarations left.
 fn bind_block_externs(params: &mut [(String, Type)], body: &mut [Stmt]) {
-    let mut externs = std::collections::HashSet::new();
+    let mut externs = crate::det_hash::HashSet::default();
     collect_extern_marks(body, &mut externs);
     if externs.is_empty() {
         return;
     }
-    let mut scopes = ExternScopes { externs, stack: vec![std::collections::HashMap::new()], fresh: 0 };
+    let mut scopes = ExternScopes { externs, stack: vec![crate::det_hash::HashMap::default()], fresh: 0 };
     for (name, _) in params.iter_mut() {
         scopes.declare(name);
     }
@@ -6931,7 +6931,7 @@ fn is_extern_mark(s: &Stmt) -> bool {
     matches!(s, Stmt::Expr(Expr::Call { name, .. }) if name == EXTERN_MARK)
 }
 
-fn collect_extern_marks(stmts: &[Stmt], out: &mut std::collections::HashSet<String>) {
+fn collect_extern_marks(stmts: &[Stmt], out: &mut crate::det_hash::HashSet<String>) {
     for s in stmts {
         match s {
             Stmt::Expr(Expr::Call { name, args }) if name == EXTERN_MARK => {
@@ -6964,8 +6964,8 @@ fn collect_extern_marks(stmts: &[Stmt], out: &mut std::collections::HashSet<Stri
 /// Each scope maps a name to the local's new name, or to `None` where an
 /// `extern` made it the file-scope object's again.
 struct ExternScopes {
-    externs: std::collections::HashSet<String>,
-    stack: Vec<std::collections::HashMap<String, Option<String>>>,
+    externs: crate::det_hash::HashSet<String>,
+    stack: Vec<crate::det_hash::HashMap<String, Option<String>>>,
     fresh: usize,
 }
 
@@ -6981,7 +6981,7 @@ impl ExternScopes {
     }
 
     fn block(&mut self, stmts: &mut [Stmt]) {
-        self.stack.push(std::collections::HashMap::new());
+        self.stack.push(crate::det_hash::HashMap::default());
         for s in stmts {
             self.stmt(s);
         }
@@ -7032,7 +7032,7 @@ impl ExternScopes {
                 self.block(body);
             }
             Stmt::For { init, cond, step, body } => {
-                self.stack.push(std::collections::HashMap::new());
+                self.stack.push(crate::det_hash::HashMap::default());
                 if let Some(i) = init {
                     self.stmt(i);
                 }

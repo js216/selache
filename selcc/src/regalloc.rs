@@ -2847,7 +2847,7 @@ mod tests {
         // With 9 simultaneously live vregs and 7 caller-saved
         // registers (R0-R1, R3-R7; R2 reserved), at most 7 can land
         // in the caller-saved pool. The majority should be caller-saved.
-        let caller_set: std::collections::HashSet<u32> =
+        let caller_set: crate::det_hash::HashSet<u32> =
             target::CALLER_SAVED.iter().map(|&r| r as u32).collect();
         let n_caller = assigned.iter().filter(|r| caller_set.contains(r)).count();
         let n_callee = assigned.iter().filter(|r| !caller_set.contains(r)).count();

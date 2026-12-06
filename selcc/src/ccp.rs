@@ -13,7 +13,7 @@
 //! `if (0x1187358BB86A017DLL == (c != f(x)))` is never true, and `x & 0`
 //! is zero whatever `x` was.
 
-use std::collections::{HashMap, HashSet};
+use crate::det_hash::{HashMap, HashSet};
 
 use crate::ir::{Cond, IrOp, Label, VReg};
 use crate::ir_opt::dest_vregs;
@@ -531,7 +531,7 @@ fn step(st: &mut State, at: usize, op: &IrOp, cx: &Ctx) {
 /// Frame slots nothing but plain `Load` and `Store` at the slot reach:
 /// every slot of an object whose address is never taken.
 fn tracked_slots(ops: &[IrOp], objects: &[(u32, u32)]) -> HashSet<i32> {
-    let mut taken: HashSet<i32> = HashSet::new();
+    let mut taken: HashSet<i32> = HashSet::default();
     for op in ops {
         match op {
             IrOp::FrameAddr(_, slot) => {
@@ -543,7 +543,7 @@ fn tracked_slots(ops: &[IrOp], objects: &[(u32, u32)]) -> HashSet<i32> {
             _ => {}
         }
     }
-    let mut tracked = HashSet::new();
+    let mut tracked = HashSet::default();
     for &(lo, hi) in objects {
         let (lo, hi) = (lo as i32, hi as i32);
         if !(lo..=hi).any(|s| taken.contains(&s)) {
@@ -620,7 +620,7 @@ pub fn propagate_constants(ops: &[IrOp], objects: &[(u32, u32)], plain: &dyn Fn(
     // edge no op spells.  Whether the end label marks the body's last op
     // or what follows it, the block it starts and every block leading
     // into that one may go back: extra edges cost precision, never truth.
-    let mut back: HashMap<usize, Vec<usize>> = HashMap::new();
+    let mut back: HashMap<usize, Vec<usize>> = HashMap::default();
     for (i, op) in ops.iter().enumerate() {
         let (IrOp::HardwareLoop { end_label, .. } | IrOp::HardwareLoopReg { end_label, .. }) = op else {
             continue;
@@ -713,10 +713,10 @@ pub fn propagate_constants(ops: &[IrOp], objects: &[(u32, u32)], plain: &dyn Fn(
         .collect();
     // Each block's sets as sorted numbers of locations, a few words a
     // block where a set of its own cost hundreds of bytes.
-    let mut ids: HashMap<Loc, u32> = HashMap::new();
+    let mut ids: HashMap<Loc, u32> = HashMap::default();
     let mut uses: Vec<Vec<u32>> = Vec::with_capacity(nb);
     let mut defs: Vec<Vec<u32>> = Vec::with_capacity(nb);
-    let mut def_here: HashSet<u32> = HashSet::new();
+    let mut def_here: HashSet<u32> = HashSet::default();
     for b in 0..nb {
         let mut used = Vec::new();
         def_here.clear();

@@ -15,7 +15,7 @@
 //! order, so a 64-bit pair, an aggregate and an address taken of one
 //! stay what they were; only where each object starts changes.
 
-use std::collections::HashMap;
+use crate::det_hash::HashMap;
 
 use crate::ir::{IrOp, VReg};
 
@@ -114,7 +114,7 @@ fn scope_place(
     // An object the passes left no access to, a scalar now in a register,
     // takes no slots.  A pair access names its deeper word and reaches the
     // one below it.
-    let mut named = std::collections::HashSet::new();
+    let mut named = crate::det_hash::HashSet::default();
     for op in ops {
         if let Some(s) = direct_slot(op) {
             named.insert(s);
@@ -133,7 +133,7 @@ fn scope_place(
     // An inner scope is made after the one around it, so a pass from the
     // last scope back sizes each before its parent.  A separate scope goes
     // after all of its parent's other inner ones.
-    let apart: std::collections::HashSet<usize> = separate.iter().copied().collect();
+    let apart: crate::det_hash::HashSet<usize> = separate.iter().copied().collect();
     let mut size = own.clone();
     let mut inner = vec![0u32; n];
     let mut after = vec![0u32; n];
@@ -282,7 +282,7 @@ pub fn share_live_slots(ops: &[IrOp], objects: &[(u32, u32)], old: &[Option<u32>
     });
     let mut indirect = vec![opaque; objects.len()];
     let derived = derived_addresses(ops, &owner);
-    let mut defs: HashMap<VReg, usize> = HashMap::new();
+    let mut defs: HashMap<VReg, usize> = HashMap::default();
     for op in ops {
         for d in crate::ir_opt::dest_vregs(op) {
             *defs.entry(d).or_insert(0) += 1;
@@ -290,7 +290,7 @@ pub fn share_live_slots(ops: &[IrOp], objects: &[(u32, u32)], old: &[Option<u32>
     }
     // The vregs that hold the address of an object, its deepest slot, and
     // nothing else.
-    let mut start: HashMap<VReg, usize> = HashMap::new();
+    let mut start: HashMap<VReg, usize> = HashMap::default();
     for op in ops {
         if let IrOp::FrameAddr(d, s) = op {
             let k = owner(*s)?;
@@ -566,7 +566,7 @@ fn remap(ops: &[IrOp], objects: &[(u32, u32)], place: &[Option<u32>]) -> Option<
 /// addresses it is computed from.  A loop may carry one back, so this
 /// runs until nothing grows.
 fn derived_addresses(ops: &[IrOp], owner: &dyn Fn(i32) -> Option<usize>) -> HashMap<VReg, Vec<usize>> {
-    let mut derived: HashMap<VReg, Vec<usize>> = HashMap::new();
+    let mut derived: HashMap<VReg, Vec<usize>> = HashMap::default();
     for op in ops {
         if let IrOp::FrameAddr(d, s) = op {
             if let Some(k) = owner(*s) {

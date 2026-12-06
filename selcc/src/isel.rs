@@ -62,9 +62,9 @@ pub fn select(ir: &[IrOp]) -> IselResult {
     select_with_name(
         ir,
         "anon",
-        &std::collections::HashSet::new(),
-        &std::collections::HashMap::new(),
-        &std::collections::HashMap::new(),
+        &crate::det_hash::HashSet::default(),
+        &crate::det_hash::HashMap::default(),
+        &crate::det_hash::HashMap::default(),
         &[],
     )
 }
@@ -72,9 +72,9 @@ pub fn select(ir: &[IrOp]) -> IselResult {
 pub fn select_with_name(
     ir: &[IrOp],
     func_name: &str,
-    variadic_callees: &std::collections::HashSet<String>,
-    variadic_reg_slots: &std::collections::HashMap<String, usize>,
-    complex_arg_callees: &std::collections::HashMap<String, usize>,
+    variadic_callees: &crate::det_hash::HashSet<String>,
+    variadic_reg_slots: &crate::det_hash::HashMap<String, usize>,
+    complex_arg_callees: &crate::det_hash::HashMap<String, usize>,
     asm_blocks: &[crate::ir::AsmBlock],
 ) -> IselResult {
     let mut instrs = Vec::new();
@@ -4789,7 +4789,7 @@ fn const_shift_distance(ir: &[IrOp], before: usize, rhs: VReg, counts: &FarCount
 /// another.
 struct FarCounts {
     defs: crate::loops::Defs,
-    copies: std::collections::HashMap<VReg, VReg>,
+    copies: crate::det_hash::HashMap<VReg, VReg>,
 }
 
 impl FarCounts {
@@ -5117,7 +5117,7 @@ mod tests {
     use super::*;
     use crate::ir::IrOp;
     use selinstr::encode::{Mr, MulAcc, MulDst, MulMod};
-    use std::collections::{HashMap, HashSet};
+    use crate::det_hash::{HashMap, HashSet};
 
     #[test]
     fn select_load_imm() {
@@ -5191,7 +5191,7 @@ mod tests {
     #[test]
     fn direct_call_pops_stack_passed_args() {
         let ir = vec![IrOp::Call(10, "g".to_string(), vec![0, 1, 2, 3])];
-        let result = select_with_name(&ir, "f", &HashSet::new(), &HashMap::new(), &HashMap::new(), &[]);
+        let result = select_with_name(&ir, "f", &HashSet::default(), &HashMap::default(), &HashMap::default(), &[]);
         let cjump_idx = result
             .instrs
             .iter()
@@ -5217,7 +5217,7 @@ mod tests {
             args: vec![0, 1, 2, 3],
             num_words: 2,
         }];
-        let result = select_with_name(&ir, "f", &HashSet::new(), &HashMap::new(), &HashMap::new(), &[]);
+        let result = select_with_name(&ir, "f", &HashSet::default(), &HashMap::default(), &HashMap::default(), &[]);
         let cjump_idx = result
             .instrs
             .iter()
