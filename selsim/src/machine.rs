@@ -1009,6 +1009,22 @@ const WORD_SPACE: [(u32, u32, u32); 8] = [
 
 /// W2B: the byte address of normal-word `a`, `a` itself in byte space,
 /// or `None` where there is none (ILADI).
+/// The L1 block whose 256 KB window byte `b` falls in past the block's
+/// 192 KB (byte 0x270000 to 0x27FFFF in block 0, 0x2F0000 to 0x2FFFFF
+/// in block 1, the ADSP-21565's).  On the board (2026-12-06) a store
+/// there is lost, even one read back by the next instruction, and a load
+/// gives what the program left elsewhere: 0x270000 the frame pointer a
+/// call saved, 0x27FFF0 a return address, 0x2F0000 a word of block 1's
+/// data, each changing as the program's code and data move.  A load
+/// there stops the run, as nothing can say what it would give.
+fn past_l1_end(b: u32) -> Option<u32> {
+    match b {
+        0x0027_0000..=0x0027_FFFF => Some(0),
+        0x002F_0000..=0x002F_FFFF => Some(1),
+        _ => None,
+    }
+}
+
 fn word_to_byte(a: u32) -> Option<u32> {
     if is_byte_space(a) {
         return Some(a);
@@ -1492,6 +1508,9 @@ impl<'p> Machine<'p> {
         if (0x6000_0000..0x8000_0000).contains(&b) {
             return Err(format!("load or store at 0x{a:08x}, in SPI2/OSPI0's memory window: the board hangs"));
         }
+        if let Some(k) = past_l1_end(b) {
+            return Err(format!("load from 0x{a:08x}, past L1 block {k}'s 192 KB: the board gives no value a program put there"));
+        }
         // SISD normal-word accesses have no alignment restriction
         // (Programming Reference table 6-13).
         Ok(Some(Self::memory(b)))
@@ -1513,8 +1532,9 @@ impl<'p> Machine<'p> {
             return Err(format!("store to 0x{a:08x}{at}, in DMC0's window: the board hangs"));
         }
         // A store to SPI2/OSPI0's window completes (byte 0x7FFFFFFC); only
-        // a load there hangs.
-        if b.is_some_and(|b| (0x6000_0000..0x8000_0000).contains(&b)) {
+        // a load there hangs.  One past the 192 KB of L1 block 0 or 1 is
+        // lost (past_l1_end).
+        if b.is_some_and(|b| (0x6000_0000..0x8000_0000).contains(&b) || past_l1_end(b).is_some()) {
             return Ok(Some(VOID));
         }
         self.phys(a)
@@ -1524,15 +1544,14 @@ impl<'p> Machine<'p> {
     /// ROM after it (ADSP-2156x data sheet tables 2 and 3, the 1 MB of L2
     /// the ADSP-21565 has), or a void: VOID_CORE in the core's private
     /// space, VOID_DMC in DMC0's window (data sheet figure 4), VOID
-    /// elsewhere.  Blocks 0 and 1 hold memory to the
-    /// end of their 256 KB windows (a store at 0x270000 reads back;
-    /// 0x278000 and 0x2F0000 hold data); blocks 2 and 3 repeat every 128
+    /// elsewhere.  Blocks 0 and 1 hold 192 KB of their 256 KB windows
+    /// (past_l1_end); blocks 2 and 3 repeat every 128
     /// KB to the end of theirs (0x320000, 0x340000 and 0x360000 read what
     /// 0x300000 holds, 0x3A0000 and 0x3C0000 what 0x380000 does).
     fn memory(p: u32) -> u32 {
         const RAM: [(u32, u32); 4] = [
-            (0x0024_0000, 0x0028_0000),
-            (0x002C_0000, 0x0030_0000),
+            (0x0024_0000, 0x0027_0000),
+            (0x002C_0000, 0x002F_0000),
             (0x2000_0000, 0x2010_0000),
             (0x2010_0000, 0x2011_8000),
         ];
@@ -7194,7 +7213,7 @@ mod tests {
             m.cycles
         };
         let blocks = [("0x00240100", 0u32), ("0x002C0100", 1), ("0x00380100", 3), ("0x00200000", 0), ("0x00080000", 0),
-                      ("0x00100000", 0), ("0x00040000", 0), ("0x00270000", 0), ("0x00280000", 1), ("0x002A0000", 1),
+                      ("0x00100000", 0), ("0x00040000", 0), ("0x00280000", 1), ("0x002A0000", 1),
                       ("0x000A0000", 1), ("0x00140000", 1), ("0x000F0000", 3), ("0x001D0000", 3), ("0x003A0000", 3),
                       ("0x000C8000", 2), ("0x00190000", 2)];
         for (code, cb) in [(0x12_0000u32, 0u32), (0x16_0000, 1), (0x1C_0000, 3)] {
@@ -7235,6 +7254,24 @@ mod tests {
             let p = Box::leak(Box::new(program(hang)));
             let mut m = zeroed(p);
             assert!(matches!(m.run(100), Stop::Fault(f) if f.contains("the board hangs")));
+        }
+    }
+
+    /// L1 blocks 0 and 1 end at 192 KB of their 256 KB windows: a store
+    /// past the end is lost and the run goes on, a load there stops it
+    /// (by byte address and by the normal word that reaches it), and the
+    /// last word of each block is memory.
+    #[test]
+    fn blocks_0_and_1_end_at_192_kb() {
+        let m = run(&["I4 = 0x0026FFFC", "R0 = 0x1234", "DM(I4, M5) = R0", "R1 = DM(I4, M5)", "I4 = 0x002EFFFC",
+                      "DM(I4, M5) = R0", "R2 = DM(I4, M5)", "I4 = 0x00270000", "DM(I4, M5) = R0", "I4 = 0x002FFFFC",
+                      "DM(I4, M5) = R0"]);
+        assert_eq!((m.r[1] >> 8, m.r[2] >> 8), (0x1234, 0x1234));
+        for a in ["0x00270000", "0x0027FFFC", "0x002F0000", "0x002FFFFC", "0x0009C000"] {
+            let line = format!("I4 = {a}");
+            let p = Box::leak(Box::new(program(&[&line, "R0 = DM(I4, M5)"])));
+            let mut m = zeroed(p);
+            assert!(matches!(m.run(100), Stop::Fault(f) if f.contains("192 KB")), "{a}");
         }
     }
 

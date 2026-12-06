@@ -8729,7 +8729,9 @@ def set402():
         for k in (0, 1, 2, 3, 4, 6, 8):
             v(f"vw_{a:08x}_k{k}", B0, "raw", loop(a, "R0 = DM(0x0, I4); " + "NOP; " * k + "R5 = DM(0x4, I4);"))
     for sec, tag in ((B0, "c0"), (B1, "c1"), ("seg_l1_block3_swco", "c3")):
-        for a in (0x002C0100, 0x00200000, 0x00270000, 0x00280000, 0x002A0000, 0x003A0000, 0x00080000, 0x000A0000,
+        # 0x00270000 (vb_*_00270000 in the log) is past block 0's 192 KB,
+        # where a load gives no value a program can know: selsim stops.
+        for a in (0x002C0100, 0x00200000, 0x00280000, 0x002A0000, 0x003A0000, 0x00080000, 0x000A0000,
                   0x000C8000, 0x000F0000, 0x00100000, 0x00140000, 0x00190000, 0x001D0000, 0x00040000):
             v(f"vb_{tag}_{a:08x}", sec, "raw", loop(a, "R0 = DM(0x0, I4);"))
 

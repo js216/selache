@@ -11,10 +11,12 @@
  * a store there is lost, with no fault: normal word 0x120DC3D0 (DMC0's
  * window; the part has no DMC) and byte 0x20200000, past the boot ROM.
  * Normal word 0x08000100 is the L2 word at byte 0x20000400.  L1 blocks 2
- * and 3 repeat every 128 KB to the end of their windows, and block 0's
- * window holds memory past its 192 KB.  selsim stopped on all of them.
- * Each bit of the answer is one check passing; the host has no such
- * addresses and answers the same. */
+ * and 3 repeat every 128 KB to the end of their windows.  Block 0's
+ * window has no memory past its 192 KB: a store at byte 0x270000 is lost
+ * (and a load there gives whatever the program left elsewhere, which no
+ * check can rely on), so it leaves block 0's own words as they were.
+ * selsim stopped on all of them.  Each bit of the answer is one check
+ * passing; the host has no such addresses and answers the same. */
 
 #include <stdint.h>
 
@@ -41,8 +43,9 @@ int test_main(void)
    r |= (load(0x08000100U) == load(0x20000400U)) << 2;
    r |= (load(0x00360010U) == load(0x00300010U)) << 3;
    r |= (load(0x003A0010U) == load(0x00380010U)) << 4;
-   store(0x00270000U, 0x5A5A1234U);
-   r |= (load(0x00270000U) == 0x5A5A1234U) << 5;
+   const uint32_t kept = load(0x00250000U);
+   store(0x00270000U, ~kept);
+   r |= (load(0x00250000U) == kept) << 5;
    return r;
 #else
    return 0x3f;
