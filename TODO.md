@@ -36,6 +36,23 @@
      dag_gathers, pipeline, dag_walks (a whole-function rebuild of
      labels and the op vector for each loop a pass changes), the
      allocator (6-8 s a compile) and the remaining linear passes.
+   - 2026-12-06: index_walks, dag_walks and the pipeline's trials work
+     a piece at a time or ask the function's facts through an overlay of
+     the stretch they rewrote; jam_passes and pair_passes ask the kept
+     facts; hoist_bound_regions no longer asks each end of a stretch for
+     a pass over the loop (23 s in one call on csmith_dd1252f5); the
+     allocator picks spills from a heap; the passes before load reuse
+     run twice, not once per comparison compile.  Identical assembly
+     over the corpus (but the three above), the case and item 30's
+     seeds.  The case: 154 s to 81 s (79 s CPU, on a machine loaded
+     past its cores); item 30's seeds 19 s to 14 s and 166 s to 132 s;
+     fuzz 2026-12-05T20:13:38's slow ones: csmith_dd1252f5 1430 s to
+     172 s, c1979764 523 s to 23 s, e1fbe7ef 430 s to 19 s.  Left: no
+     pass is superlinear any more; of the case's ~16 s a compile the
+     allocator takes 4 s (three rounds over a 9-million-edge graph in
+     the first), the rest is some 40 passes of 0.1-1 s each, times four
+     comparison compiles.  Under 60 s needs fewer compiles or the tail
+     cut as a whole.
 
 39. [determinism] selcc's output differs from one run to the next on the
    same input: perf_jam_passes gave four different assemblies from four

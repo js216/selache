@@ -996,6 +996,24 @@ fn verify_colouring(instrs: &[MachInstr], label_at: &BTreeMap<u32, usize>, map: 
     }
 }
 
+/// A spill cost, ordered: none is NaN.
+#[derive(Clone, Copy, PartialEq)]
+struct Spill(f64);
+
+impl Eq for Spill {}
+
+impl PartialOrd for Spill {
+    fn partial_cmp(&self, o: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(o))
+    }
+}
+
+impl Ord for Spill {
+    fn cmp(&self, o: &Self) -> std::cmp::Ordering {
+        self.0.total_cmp(&o.0)
+    }
+}
+
 struct Graph {
     adj: Vec<BTreeSet<usize>>,
     forbid: Vec<u16>,
@@ -1378,8 +1396,9 @@ fn colour(
         }
         let merged_forbid = g.forbid[ra] | g.forbid[rb];
         let allowed = ALLOCATABLE.iter().filter(|&&r| merged_forbid & (1 << r) == 0).count();
-        let significant = g.adj[ra].union(&g.adj[rb]).filter(|&&n| g.adj[n].len() >= k_all).count();
-        if allowed == 0 || (significant >= allowed && !reload) {
+        // Counted only as far as it matters: up to `allowed`, and not at
+        // all for a load's copy.
+        if allowed == 0 || (!reload && g.adj[ra].union(&g.adj[rb]).filter(|&&n| g.adj[n].len() >= k_all).take(allowed).count() >= allowed) {
             continue;
         }
         // Merge rb into ra.
@@ -1422,26 +1441,47 @@ fn colour(
     // is, without a pass over the ones held to fewer registers each time.
     let k_v: Vec<i64> = (0..nv).map(k_of).collect();
     let mut trivial: BTreeSet<(i64, usize)> = (0..nv).filter(|&v| !removed[v]).map(|v| (degree[v], v)).filter(|&(d, v)| d < k_most && d < k_v[v]).collect();
+    // Where none is, the one of least spill cost for its degree, the
+    // first of those of equal cost.  A node's cost only rises as its
+    // degree falls, so the nodes left wait in a heap by what they cost
+    // when last looked at: one found to cost more now goes back in, the
+    // first that does not is the least.  None is looked at for each pick,
+    // nor for each neighbour that goes.
+    let pinned: Vec<bool> = (0..nv).map(|v| unspillable.contains(&vregs[v])).collect();
+    let spill_cost = |v: usize, d: i64| Spill(if pinned[v] { f64::INFINITY } else { cost[v] / (d + 1) as f64 });
+    let mut by_cost: Option<std::collections::BinaryHeap<std::cmp::Reverse<(Spill, usize)>>> = None;
+    let trivial_at = |d: i64, v: usize| d < k_most && d < k_v[v];
     for _ in 0..live_nodes {
-        let pick = trivial
-            .first()
-            .map(|&(_, v)| v)
-            .or_else(|| {
-                (0..nv).filter(|&v| !removed[v]).min_by(|&a, &b| {
-                    let ca = if unspillable.contains(&vregs[a]) { f64::INFINITY } else { cost[a] / (degree[a] + 1) as f64 };
-                    let cb = if unspillable.contains(&vregs[b]) { f64::INFINITY } else { cost[b] / (degree[b] + 1) as f64 };
-                    ca.partial_cmp(&cb).unwrap_or(std::cmp::Ordering::Equal)
-                })
+        let pick = trivial.first().map(|&(_, v)| v).or_else(|| {
+            let heap = by_cost.get_or_insert_with(|| {
+                (0..nv).filter(|&v| !removed[v]).map(|v| std::cmp::Reverse((spill_cost(v, degree[v]), v))).collect()
             });
+            while let Some(std::cmp::Reverse((c, v))) = heap.pop() {
+                if removed[v] {
+                    continue;
+                }
+                let now = spill_cost(v, degree[v]);
+                if now != c {
+                    heap.push(std::cmp::Reverse((now, v)));
+                    continue;
+                }
+                return Some(v);
+            }
+            None
+        });
         let Some(v) = pick else { break };
         removed[v] = true;
-        trivial.remove(&(degree[v], v));
+        if trivial_at(degree[v], v) {
+            trivial.remove(&(degree[v], v));
+        }
         stack.push(v);
         for &x in g.adj[v].iter() {
             if !removed[x] {
-                trivial.remove(&(degree[x], x));
+                if trivial_at(degree[x], x) {
+                    trivial.remove(&(degree[x], x));
+                }
                 degree[x] -= 1;
-                if degree[x] < k_most && degree[x] < k_v[x] {
+                if trivial_at(degree[x], x) {
                     trivial.insert((degree[x], x));
                 }
             }

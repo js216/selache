@@ -220,6 +220,69 @@ fn hoist_one_bound_region(ops: &[IrOp]) -> Option<Vec<IrOp>> {
                 // Straight code without a flag reader is hoist_invariants'.
                 (r0..=r1).any(|i| matches!(ops[i], IrOp::BranchCond(..) | IrOp::CondMove(..)))
             };
+            // What `ok` asks of each operation alone, for every end at once:
+            // an end past an operation `ok` refuses wherever it is in the
+            // region is refused, as is one short of a label an operation
+            // needs inside; then the ends `ok` itself is asked about are
+            // only those these leave.  A loop of thousands of operations
+            // asked `ok` of each end, a pass over the loop each time.
+            let top = r1;
+            let mut first_at: HashMap<Label, usize> = HashMap::new();
+            for i in r0..=top {
+                if let IrOp::Label(l) = ops[i] {
+                    first_at.entry(l).or_insert(i);
+                }
+            }
+            // `bar`: the first operation no region holds; `need[i]`: the
+            // least end a region through `i` needs.
+            let mut bar = top + 1;
+            let mut need = vec![r0; top + 1 - r0];
+            for i in r0..=top {
+                let mut n = r0;
+                let mut barred = false;
+                for l in ops[i].targets() {
+                    match first_at.get(&l) {
+                        Some(&t) if t > i => n = n.max(t),
+                        _ => barred = true,
+                    }
+                }
+                if let IrOp::Label(l) = ops[i] {
+                    if let Some(rs) = referenced.get(&l) {
+                        if rs.iter().any(|&j| j < r0) {
+                            barred = true;
+                        } else if let Some(&m) = rs.iter().max() {
+                            n = n.max(m);
+                        }
+                    }
+                }
+                if reads_flags(&ops[i]) {
+                    let entry = |op: &IrOp| matches!(op, IrOp::Label(_) | IrOp::HardwareLoop { .. } | IrOp::HardwareLoopReg { .. });
+                    let setter = (r0..i).rev().find(|&j| op_writes_flags(&ops[j]) || entry(&ops[j]));
+                    if setter.is_none_or(|j| entry(&ops[j])) {
+                        barred = true;
+                    }
+                }
+                if barred {
+                    bar = i;
+                    break;
+                }
+                need[i - r0] = n;
+            }
+            let mut most = r0;
+            let mut need_upto = vec![r0; top + 1 - r0];
+            for i in r0..bar.min(top + 1) {
+                most = most.max(need[i - r0]);
+                need_upto[i - r0] = most;
+            }
+            let first_reader = (r0..=top).find(|&i| matches!(ops[i], IrOp::BranchCond(..) | IrOp::CondMove(..)));
+            let may = |r1: usize| -> bool {
+                r1 < bar
+                    && need_upto[r1 - r0] <= r1
+                    && first_reader.is_some_and(|f| f <= r1)
+                    && !matches!(ops[r1], IrOp::Branch(_) | IrOp::BranchCond(..))
+                    && !reads_flags(&ops[r1 + 1])
+            };
+            let ok = |r1: usize| may(r1) && ok(r1);
             while r1 > r0 && !ok(r1) {
                 r1 -= 1;
             }
@@ -3014,6 +3077,7 @@ struct Walk {
 /// is exact there, where `x` could have changed since.
 fn words_of(
     ops: &[IrOp],
+    cx: &LoopCx,
     defs: &Defs,
     v: VReg,
     pre: &mut Vec<IrOp>,
@@ -3030,14 +3094,14 @@ fn words_of(
     // Visibly four times something: through copies, each of a vreg defined
     // once, to what computes it.  `v` itself is shifted below, as a copy's
     // source may change after the copy.
-    fn times_four(ops: &[IrOp], defs: &Defs, v: VReg, depth: usize) -> bool {
+    fn times_four(ops: &[IrOp], cx: &LoopCx, defs: &Defs, v: VReg, depth: usize) -> bool {
         if depth > 8 || defs.get(&v) != Some(&1) {
             return false;
         }
-        let Some(def) = ops.iter().find(|op| dest_vregs(op).contains(&v)) else { return false };
+        let Some(def) = cx.def_of(ops, v) else { return false };
         match *def {
             IrOp::Copy(_, s) => {
-                constant(defs, s).is_some_and(|c| c % 4 == 0) || times_four(ops, defs, s, depth + 1)
+                constant(defs, s).is_some_and(|c| c % 4 == 0) || times_four(ops, cx, defs, s, depth + 1)
             }
             IrOp::Shl(_, _, k) => constant(defs, k).is_some_and(|k| (2..=30).contains(&k)),
             IrOp::Mul(_, x, k) => {
@@ -3046,7 +3110,7 @@ fn words_of(
             _ => false,
         }
     }
-    if !times_four(ops, defs, v, 0) {
+    if !times_four(ops, cx, defs, v, 0) {
         return None;
     }
     let (by, w) = (fresh(), fresh());
@@ -3057,16 +3121,18 @@ fn words_of(
 
 /// Follow `p` through the straight-line body `lo..hi`: what it addresses,
 /// how it moves.  `None` when anything else reads it.
+/// `defined_in`: what the body sets.
+#[allow(clippy::too_many_arguments)]
 fn trace_walk(
     ops: &[IrOp],
-    facts: &LoopFacts,
+    cx: &LoopCx,
     defs: &Defs,
     lo: usize,
     hi: usize,
     top: &[bool],
+    defined_in: &HashSet<VReg>,
     p: VReg,
 ) -> Option<Walk> {
-    let defined_in: HashSet<VReg> = (lo..hi).flat_map(|i| dest_vregs(&ops[i])).collect();
     let invariant = |v: VReg| !defined_in.contains(&v);
     let mut w = Walk {
         p,
@@ -3081,26 +3147,27 @@ fn trace_walk(
     // Whether the walk can follow every use of `d`: steps, accesses
     // through it and other names for it, followed in turn, in the body
     // where every iteration runs them.
-    // Each read of `d`, where `facts` has them, not every operation.
-    fn followed(ops: &[IrOp], facts: &LoopFacts, lo: usize, hi: usize, top: &[bool], p: VReg, d: VReg, depth: usize) -> bool {
+    // Each read of `d`, where `cx` has them, not every operation: one
+    // outside the piece is outside the body.
+    fn followed(ops: &[IrOp], cx: &LoopCx, lo: usize, hi: usize, top: &[bool], p: VReg, d: VReg, depth: usize) -> bool {
         d == p
             || (depth < 8
-                && facts.reads(ops, d).iter().all(|&u| {
+                && cx.reads_in_piece(ops, d).is_some_and(|at| at.iter().all(|&u| {
                     let op = &ops[u];
                     (lo..hi).contains(&u)
                         && top[u - lo]
                         && match op {
-                            IrOp::Copy(n, _) | IrOp::Add(n, ..) | IrOp::Sub(n, ..) => followed(ops, facts, lo, hi, top, p, *n, depth + 1),
+                            IrOp::Copy(n, _) | IrOp::Add(n, ..) | IrOp::Sub(n, ..) => followed(ops, cx, lo, hi, top, p, *n, depth + 1),
                             IrOp::Load(_, a, _) | IrOp::LoadBcast(_, a, _) => *a == d,
                             IrOp::Store(v, a, _) => *a == d && *v != d,
                             IrOp::Call(n, name, args) => {
-                                name == crate::lower::CIRCPTR && args[0] == d && followed(ops, facts, lo, hi, top, p, *n, depth + 1)
+                                name == crate::lower::CIRCPTR && args[0] == d && followed(ops, cx, lo, hi, top, p, *n, depth + 1)
                             }
                             _ => false,
                         }
-                }))
+                })))
     }
-    let followed = |d: VReg| followed(ops, facts, lo, hi, top, p, d, 0);
+    let followed = |d: VReg| followed(ops, cx, lo, hi, top, p, d, 0);
     // Vregs holding the pointer at some offset, `p` itself included.
     let mut at: HashMap<VReg, Offset> = HashMap::from([(p, Offset::ZERO)]);
     let stride_of = |w: &mut Walk, v: VReg, sign: i64| -> Option<Offset> {
@@ -3196,7 +3263,7 @@ fn trace_walk(
     w.total = at[&p];
     // Every other name for the pointer lives and dies in the body.
     let names: HashSet<VReg> = at.keys().copied().filter(|&v| v != p).collect();
-    let outside = names.iter().any(|&v| facts.named(ops, v).iter().any(|&i| i < lo || i >= hi));
+    let outside = names.iter().any(|&v| !cx.named_only_in(ops, v, lo, hi));
     // A walk addresses memory: accessed through, or stepped round a ring
     // whose copies an inner loop reads.
     if outside || (w.accesses.is_empty() && w.circ_steps.is_empty()) {
@@ -3285,13 +3352,15 @@ pub fn dag_walks(ops: &[IrOp]) -> Vec<IrOp> {
     let taken = |before: &[u8], after: &[u8]| -> Vec<u8> {
         before.iter().copied().filter(|r| !after.contains(r)).collect()
     };
-    each_hardware_loop_with(ops, &mut |ops, h, e, end_label, facts| {
+    each_hardware_loop_in_pieces(ops, &mut |ops, h, e, end_label, cx| {
         let (mut i_once, mut m_once) = (i_left.clone(), m_left.clone());
-        let once = walk_loop(ops, facts, h, e, end_label, &mut i_once, &mut m_once);
+        let once = walk_loop(ops, cx, h, e, end_label, &mut i_once, &mut m_once);
         let walks_once = if once.is_some() { i_left.len() - i_once.len() } else { 0 };
         let again = reuse.then(|| {
-            let labels = facts.labels(ops);
-            let header = |l: Label| facts.header(ops, l);
+            // A loop around this one is in its piece: labels of the
+            // pieces before are none of this piece's.
+            let labels = cx.labels(ops);
+            let header = |l: Label| cx.header(ops, l);
             let outer: Vec<&(Label, Vec<u8>, Vec<u8>)> = held
                 .iter()
                 .filter(|(l, ..)| header(*l).is_some_and(|oh| oh < h) && labels.get(l).is_some_and(|&oe| oe > e))
@@ -3301,7 +3370,7 @@ pub fn dag_walks(ops: &[IrOp]) -> Vec<IrOp> {
             };
             let (i_free, m_free) = (free(&i_all, |o| &o.1), free(&m_all, |o| &o.2));
             let (mut i_after, mut m_after) = (i_free.clone(), m_free.clone());
-            let out = walk_loop(ops, facts, h, e, end_label, &mut i_after, &mut m_after);
+            let out = walk_loop(ops, cx, h, e, end_label, &mut i_after, &mut m_after);
             (out, i_free, m_free, i_after, m_after)
         });
         match again {
@@ -3332,18 +3401,20 @@ enum Root {
     Vreg(VReg),
 }
 
-fn root_of(ops: &[IrOp], at: usize, v: VReg, depth: u32) -> Root {
-    let Some(d) = (0..at).rev().find(|&k| dest_vregs(&ops[k]).contains(&v)) else { return Root::Vreg(v) };
+/// `at` counts as `LoopCx::at` does: the definitions are looked for in
+/// `ops`, the piece, and the pieces before it.
+fn root_of(ops: &[IrOp], cx: &LoopCx, at: usize, v: VReg, depth: u32) -> Root {
+    let Some((d, op)) = cx.last_def_before(ops, v, at) else { return Root::Vreg(v) };
     if depth == 0 {
         return Root::Vreg(v);
     }
-    match &ops[d] {
+    match op {
         IrOp::LoadGlobal(_, name) => Root::Global(name.clone()),
         IrOp::FrameAddr(_, slot) => Root::Frame(*slot),
-        IrOp::Copy(_, s) | IrOp::Restrict(_, s) => root_of(ops, d, *s, depth - 1),
-        IrOp::Add(_, a, b) | IrOp::Sub(_, a, b) => match root_of(ops, d, *a, depth - 1) {
+        IrOp::Copy(_, s) | IrOp::Restrict(_, s) => root_of(ops, cx, d, *s, depth - 1),
+        IrOp::Add(_, a, b) | IrOp::Sub(_, a, b) => match root_of(ops, cx, d, *a, depth - 1) {
             r @ (Root::Global(_) | Root::Frame(_)) => r,
-            ra => match (matches!(ops[d], IrOp::Add(..)), root_of(ops, d, *b, depth - 1)) {
+            ra => match (matches!(op, IrOp::Add(..)), root_of(ops, cx, d, *b, depth - 1)) {
                 (true, r @ (Root::Global(_) | Root::Frame(_))) => r,
                 _ => ra,
             },
@@ -3362,17 +3433,18 @@ fn root_of(ops: &[IrOp], at: usize, v: VReg, depth: u32) -> Root {
 /// the taps from another walked alone.  SELCC_NO=same_bus: in turn.
 /// Whether two of the walks walk one object, as `same_object_same_bus`
 /// tells them apart.
-fn shares_object(ops: &[IrOp], h: usize, walks: &[(Walk, u8)], bcast: &dyn Fn(usize) -> bool) -> bool {
+fn shares_object(ops: &[IrOp], cx: &LoopCx, h: usize, walks: &[(Walk, u8)], bcast: &dyn Fn(usize) -> bool) -> bool {
     let roots: Vec<Root> = walks
         .iter()
         .filter(|(w, _)| !w.accesses.iter().any(|&(at, _)| bcast(at)))
-        .map(|(w, _)| root_of(ops, h, w.p, 24))
+        .map(|(w, _)| root_of(ops, cx, cx.at(h), w.p, 24))
         .collect();
     roots.iter().enumerate().any(|(a, r)| roots[a + 1..].contains(r))
 }
 
 fn same_object_same_bus(
     ops: &[IrOp],
+    cx: &LoopCx,
     h: usize,
     walks: &mut [(Walk, u8)],
     bcast: &dyn Fn(usize) -> bool,
@@ -3383,7 +3455,7 @@ fn same_object_same_bus(
         return;
     }
     let movable: Vec<usize> = (0..walks.len()).filter(|&k| !walks[k].0.accesses.iter().any(|&(at, _)| bcast(at))).collect();
-    let roots: Vec<Root> = movable.iter().map(|&k| root_of(ops, h, walks[k].0.p, 24)).collect();
+    let roots: Vec<Root> = movable.iter().map(|&k| root_of(ops, cx, cx.at(h), walks[k].0.p, 24)).collect();
     let mut groups: Vec<(Root, Vec<usize>, usize)> = Vec::new();
     for (n, &k) in movable.iter().enumerate() {
         let acc = walks[k].0.accesses.len();
@@ -3437,7 +3509,7 @@ fn same_object_same_bus(
 
 fn walk_loop(
     ops: &[IrOp],
-    facts: &LoopFacts,
+    cx: &LoopCx,
     h: usize,
     e: usize,
     end_label: Label,
@@ -3448,7 +3520,7 @@ fn walk_loop(
     if hi <= lo {
         return None;
     }
-    let top = every_iteration(ops, facts.labels(ops), lo, hi)?;
+    let top = every_iteration(ops, cx.labels(ops), lo, hi)?;
     let nested = (lo..hi).any(|k| matches!(ops[k], IrOp::HardwareLoop { .. } | IrOp::HardwareLoopReg { .. }));
     // SELCC_NO=outer_walks: walks in innermost loops only.
     if nested && crate::switches::off("outer_walks") {
@@ -3473,26 +3545,27 @@ fn walk_loop(
     // What goes after the loop is for the way through it: a jump past
     // the loop to its end label, as a loop that may run no times has,
     // lands after it.
-    let jumped_to = facts.targeted(ops, end_label);
+    let jumped_to = cx.targeted(ops, end_label);
     // The DAG set-up goes in ahead of the DO, past any compare a branch
     // there still reads.
-    if h > 0 && facts.flags_live_after(ops, h - 1) {
+    if h > 0 && cx.flags_live_after(ops, h as isize - 1) {
         return None;
     }
-    let defs = facts.defs(ops);
+    let defs = cx.defs();
     // Candidates: vregs the body reads before it writes them, the values
     // that carry from one iteration to the next.
     let mut cands: Vec<VReg> = Vec::new();
     let mut written: HashSet<VReg> = HashSet::new();
+    let defined_in: HashSet<VReg> = (lo..hi).flat_map(|i| dest_vregs(&ops[i])).collect();
     for i in lo..hi {
         for v in source_vregs(&ops[i]) {
-            if v != 0 && !written.contains(&v) && !cands.contains(&v) && defined_in_body(ops, lo, hi, v) {
+            if v != 0 && !written.contains(&v) && !cands.contains(&v) && defined_in.contains(&v) {
                 cands.push(v);
             }
         }
         written.extend(dest_vregs(&ops[i]));
     }
-    let mut next = facts.fresh_vreg(ops);
+    let mut next = cx.fresh_vreg(ops);
     let mut fresh = || {
         next += 1;
         next - 1
@@ -3504,7 +3577,7 @@ fn walk_loop(
     let bcast = |k: usize| matches!(ops[k], IrOp::LoadBcast(..));
     let any_bcast = (lo..hi).any(bcast);
     for p in cands {
-        let Some(w) = trace_walk(ops, facts, defs, lo, hi, &top, p) else { continue };
+        let Some(w) = trace_walk(ops, cx, defs, lo, hi, &top, &defined_in, p) else { continue };
         if walks.iter().any(|(o, _)| o.dropped.iter().any(|d| w.dropped.contains(d))) {
             continue;
         }
@@ -3526,7 +3599,7 @@ fn walk_loop(
     // its accesses can pair with theirs from the other DAG
     // (cctest_perf_adec_mix7's taps, `DM(0x2,I2)` beside lo and hi).
     // SELCC_NO=still_walks: accessed at offsets.
-    if !crate::switches::off("still_walks") && !crate::switches::off("same_bus") && shares_object(ops, h, &walks, &bcast) {
+    if !crate::switches::off("still_walks") && !crate::switches::off("same_bus") && shares_object(ops, cx, h, &walks, &bcast) {
         let mut bases: Vec<VReg> = Vec::new();
         for k in lo..hi {
             if let IrOp::Load(_, b, _) | IrOp::Store(_, b, _) = ops[k] {
@@ -3540,7 +3613,7 @@ fn walk_loop(
             if uses < 2 || walks.iter().any(|(w, _)| w.p == b) {
                 continue;
             }
-            let Some(w) = trace_walk(ops, facts, defs, lo, hi, &top, b) else { continue };
+            let Some(w) = trace_walk(ops, cx, defs, lo, hi, &top, &defined_in, b) else { continue };
             if w.total != Offset::ZERO || w.accesses.iter().any(|&(at, o)| bcast(at) || o.steps != 0) {
                 continue;
             }
@@ -3551,7 +3624,7 @@ fn walk_loop(
             walks.push((w, i_free.remove(k)));
         }
     }
-    same_object_same_bus(ops, h, &mut walks, &bcast, i_free, any_bcast);
+    same_object_same_bus(ops, cx, h, &mut walks, &bcast, i_free, any_bcast);
 
     // What each access and the end of each iteration do to I.
     let mut pre: Vec<IrOp> = Vec::new();
@@ -3583,9 +3656,9 @@ fn walk_loop(
                     pre.push(IrOp::LoadImm(v, b / 4));
                     v
                 }
-                (0, 1) => words_of(ops, &defs, w.stride?, pre, &mut fresh)?,
+                (0, 1) => words_of(ops, cx, defs, w.stride?, pre, &mut fresh)?,
                 (0, -1) => {
-                    let up = words_of(ops, &defs, w.stride?, pre, &mut fresh)?;
+                    let up = words_of(ops, cx, defs, w.stride?, pre, &mut fresh)?;
                     let v = fresh();
                     pre.push(IrOp::Neg(v, up));
                     v
@@ -3702,7 +3775,7 @@ fn walk_loop(
             new_op.insert(at, IrOp::Dag(crate::ir::DagOp::Get { dst: d, i }));
         }
         let circ = match w.circ {
-            Some((base, len)) => Some((base, words_of(ops, &defs, len, &mut pre, &mut fresh)?)),
+            Some((base, len)) => Some((base, words_of(ops, cx, defs, len, &mut pre, &mut fresh)?)),
             None => None,
         };
         pre.push(IrOp::Dag(crate::ir::DagOp::Init { i, addr: w.p, circ }));
@@ -3748,15 +3821,7 @@ fn walk_loop(
     }
     out.push(ops[e].clone());
     if jumped_to && !post.is_empty() {
-        let past = ops
-            .iter()
-            .filter_map(|op| match op {
-                IrOp::Label(l) | IrOp::Branch(l) | IrOp::BranchCond(_, l) => Some(*l),
-                IrOp::HardwareLoop { end_label, .. } | IrOp::HardwareLoopReg { end_label, .. } => Some(*end_label),
-                _ => None,
-            })
-            .max()
-            .map_or(0, |l| l + 1);
+        let past = cx.label_bound(ops).map_or(0, |l| l + 1);
         for op in out.iter_mut().take(h) {
             for l in op.targets_mut() {
                 if *l == end_label {
@@ -3865,11 +3930,13 @@ pub(crate) fn free_dag_regs_with(ops: &[IrOp], facts: &LoopFacts, h: usize, e: u
 
 /// `free_dag_regs` of a piece of the function (`each_hardware_loop_in_pieces`).
 pub(crate) fn free_dag_regs_in(ops: &[IrOp], cx: &LoopCx, h: usize, e: usize) -> Vec<u8> {
-    let labels = label_positions(ops);
+    let labels = cx.labels(ops);
     let (mut oh, mut oe) = (h, e);
     let mut passes = Some(1i64);
     let defs = cx.defs();
-    for (k, op) in ops.iter().enumerate() {
+    let (loops, dag_at, piece_bcast) = cx.piece_dag(ops);
+    for &k in loops {
+        let op = &ops[k];
         if let IrOp::HardwareLoop { end_label, .. } | IrOp::HardwareLoopReg { end_label, .. } = op {
             if let Some(&end) = labels.get(end_label) {
                 if k <= h && end >= e {
@@ -3889,14 +3956,14 @@ pub(crate) fn free_dag_regs_in(ops: &[IrOp], cx: &LoopCx, h: usize, e: usize) ->
         }
     }
     let few = passes.is_some_and(|p| p < 4);
-    let bcast = cx.broadcasts_outside() || ops.iter().any(broadcasts);
+    let bcast = cx.broadcasts_outside() || *piece_bcast;
     let high: &[u8] = if crate::switches::off("high_dag_regs") { &[] } else { &[13, 14, 15] };
     let mut free: Vec<(u8, bool)> = [0u8, 1, 2, 3, 5, 8, 9, 10, 11]
         .into_iter()
         .chain(high.iter().copied())
         .filter(|&r| !(bcast && (r == 1 || r == 9)))
         .filter_map(|r| {
-            let at: Vec<usize> = ops.iter().enumerate().filter(|(_, op)| dag_reg(op) == Some(r)).map(|(k, _)| k).collect();
+            let at: &[usize] = dag_at.get(&r).map_or(&[], |a| &a[..]);
             let (before, after) = cx.dag_named(r);
             let held = at.iter().any(|&k| (oh..=oe).contains(&k))
                 || ((before || at.iter().any(|&k| k < oh)) && (after || at.iter().any(|&k| k > oe)));
@@ -4400,21 +4467,61 @@ fn gather_loop(ops: &[IrOp], cx: &LoopCx, h: usize, e: usize, free_m: &mut Vec<u
     }
     out.extend_from_slice(&ops[hi..]);
     let cands: Vec<usize> = made_by.iter().filter_map(|k| pos.get(k).copied()).collect();
-    // Whether an op outside the piece reads what a candidate sets: the
-    // piece counted once for all of them.
+    // How many operations of the whole function read what a candidate
+    // sets, with `out` as the piece: as before but for the loop and what
+    // went in before it, `ops[h..hi]` then, `out[h..]` up to the same
+    // tail now.
     let asked: HashSet<VReg> = cands.iter().flat_map(|&k| dest_vregs(&out[k])).collect();
-    let mut here: HashMap<VReg, usize> = HashMap::new();
-    for op in ops {
-        let mut src = source_vregs(op);
-        src.sort_unstable();
-        src.dedup();
-        for v in src {
-            if asked.contains(&v) {
-                *here.entry(v).or_insert(0) += 1;
+    let mut readers: HashMap<VReg, usize> = asked.iter().map(|&v| (v, cx.reads(v))).collect();
+    let tally = |readers: &mut HashMap<VReg, usize>, part: &[IrOp], add: bool| {
+        for op in part {
+            let mut src = source_vregs(op);
+            src.sort_unstable();
+            src.dedup();
+            for v in src {
+                if let Some(n) = readers.get_mut(&v) {
+                    *n = if add { *n + 1 } else { *n - 1 };
+                }
             }
         }
+    };
+    tally(&mut readers, &ops[h..hi], false);
+    tally(&mut readers, &out[h..out.len() - (ops.len() - hi)], true);
+    Some(drop_unread_counted(out, cands, readers))
+}
+
+/// `drop_unread`, from how many operations of the whole function read
+/// each vreg a candidate sets.
+fn drop_unread_counted(ops: Vec<IrOp>, mut cands: Vec<usize>, mut readers: HashMap<VReg, usize>) -> Vec<IrOp> {
+    let mut gone = vec![false; ops.len()];
+    // A candidate unread goes, and with it its reads: the candidates left
+    // are those read still, as `drop_unread` leaves them.
+    loop {
+        let before = cands.len();
+        cands.retain(|&k| {
+            if gone[k] {
+                return false;
+            }
+            if dest_vregs(&ops[k]).iter().all(|d| readers.get(d).copied().unwrap_or(0) == 0) {
+                gone[k] = true;
+                let mut src = source_vregs(&ops[k]);
+                src.sort_unstable();
+                src.dedup();
+                for v in src {
+                    if let Some(n) = readers.get_mut(&v) {
+                        *n -= 1;
+                    }
+                }
+                false
+            } else {
+                true
+            }
+        });
+        if cands.len() == before {
+            break;
+        }
     }
-    Some(drop_unread(out, cands, &|v| cx.reads(v) > here.get(&v).copied().unwrap_or(0)))
+    ops.into_iter().enumerate().filter(|(k, _)| !gone[*k]).map(|(_, op)| op).collect()
 }
 
 /// Which of a loop body's operations every iteration runs: not those in
@@ -4436,10 +4543,6 @@ fn every_iteration(ops: &[IrOp], labels: &HashMap<Label, usize>, lo: usize, hi: 
         }
     }
     Some(top)
-}
-
-fn defined_in_body(ops: &[IrOp], lo: usize, hi: usize, v: VReg) -> bool {
-    (lo..hi).any(|i| dest_vregs(&ops[i]).contains(&v))
 }
 
 /// Move loop-invariant pure operations out of hardware loops, to just
@@ -5602,8 +5705,8 @@ pub(crate) fn straight_body(ops: &[IrOp], lo: usize, hi: usize) -> bool {
 pub(crate) struct LoopFacts {
     defs: std::cell::OnceCell<Defs>,
     fresh: std::cell::OnceCell<VReg>,
-    reads: std::cell::OnceCell<(HashMap<VReg, Vec<usize>>, HashMap<VReg, Vec<usize>>)>,
-    labels: std::cell::OnceCell<(HashMap<Label, usize>, HashMap<Label, usize>, HashSet<Label>)>,
+    reads: std::cell::OnceCell<HashMap<VReg, Vec<usize>>>,
+    labels: std::cell::OnceCell<(HashMap<Label, usize>, HashMap<Label, Vec<usize>>)>,
     dag: std::cell::OnceCell<DagFacts>,
     simd: std::cell::OnceCell<Vec<bool>>,
     restrict: std::cell::OnceCell<Vec<(VReg, usize, usize)>>,
@@ -5752,14 +5855,9 @@ impl LoopFacts {
             shift_positions(&mut sites, new, lead, old_end, new_end, &dest_vregs);
             let _ = out.sites.set(sites);
         }
-        if let Some((mut reads, mut named)) = self.reads.into_inner() {
+        if let Some(mut reads) = self.reads.into_inner() {
             shift_positions(&mut reads, new, lead, old_end, new_end, &source_vregs);
-            shift_positions(&mut named, new, lead, old_end, new_end, &|op| {
-                let mut v = source_vregs(op);
-                v.extend(dest_vregs(op));
-                v
-            });
-            let _ = out.reads.set((reads, named));
+            let _ = out.reads.set(reads);
         }
         out
     }
@@ -5769,60 +5867,44 @@ impl LoopFacts {
         *self.fresh.get_or_init(|| fresh_vreg(ops))
     }
 
-    fn reads_of(&self, ops: &[IrOp]) -> &(HashMap<VReg, Vec<usize>>, HashMap<VReg, Vec<usize>>) {
+    fn reads_of(&self, ops: &[IrOp]) -> &HashMap<VReg, Vec<usize>> {
         self.reads.get_or_init(|| {
-            let (mut reads, mut named): (HashMap<VReg, Vec<usize>>, HashMap<VReg, Vec<usize>>) = Default::default();
+            let mut reads: HashMap<VReg, Vec<usize>> = HashMap::new();
             for (i, op) in ops.iter().enumerate() {
-                let (src, dst) = (source_vregs(op), dest_vregs(op));
-                for &v in &src {
+                for v in source_vregs(op) {
                     let at = reads.entry(v).or_default();
                     if at.last() != Some(&i) {
                         at.push(i);
                     }
                 }
-                for v in src.into_iter().chain(dst) {
-                    let at = named.entry(v).or_default();
-                    if at.last() != Some(&i) {
-                        at.push(i);
-                    }
-                }
             }
-            (reads, named)
+            reads
         })
     }
 
     /// Where `v` is read, in order.
     pub(crate) fn reads(&self, ops: &[IrOp], v: VReg) -> &[usize] {
-        self.reads_of(ops).0.get(&v).map_or(&[], |a| &a[..])
+        self.reads_of(ops).get(&v).map_or(&[], |a| &a[..])
     }
 
-    /// Where `v` is read or written, in order.
-    pub(crate) fn named(&self, ops: &[IrOp], v: VReg) -> &[usize] {
-        self.reads_of(ops).1.get(&v).map_or(&[], |a| &a[..])
-    }
-
-    fn labels_of(&self, ops: &[IrOp]) -> &(HashMap<Label, usize>, HashMap<Label, usize>, HashSet<Label>) {
+    fn labels_of(&self, ops: &[IrOp]) -> &(HashMap<Label, usize>, HashMap<Label, Vec<usize>>) {
         self.labels.get_or_init(|| {
-            let mut headers: HashMap<Label, usize> = HashMap::new();
-            let mut targeted: HashSet<Label> = HashSet::new();
+            let mut targeted: HashMap<Label, Vec<usize>> = HashMap::new();
             for (i, op) in ops.iter().enumerate() {
-                if let IrOp::HardwareLoop { end_label, .. } | IrOp::HardwareLoopReg { end_label, .. } = op {
-                    headers.entry(*end_label).or_insert(i);
+                for l in op.targets() {
+                    let at = targeted.entry(l).or_default();
+                    if at.last() != Some(&i) {
+                        at.push(i);
+                    }
                 }
-                targeted.extend(op.targets());
             }
-            (label_positions(ops), headers, targeted)
+            (label_positions(ops), targeted)
         })
     }
 
     /// `label_positions(ops)`.
     pub(crate) fn labels(&self, ops: &[IrOp]) -> &HashMap<Label, usize> {
         &self.labels_of(ops).0
-    }
-
-    /// The first hardware loop op that ends at `l`.
-    pub(crate) fn header(&self, ops: &[IrOp], l: Label) -> Option<usize> {
-        self.labels_of(ops).1.get(&l).copied()
     }
 
     pub(crate) fn dag(&self, ops: &[IrOp]) -> &DagFacts {
@@ -5852,7 +5934,23 @@ impl LoopFacts {
 
     /// Whether some branch or jump table goes to `l`.
     pub(crate) fn targeted(&self, ops: &[IrOp], l: Label) -> bool {
-        self.labels_of(ops).2.contains(&l)
+        self.labels_of(ops).1.contains_key(&l)
+    }
+
+    /// The branches and jump tables that go to `l`, in order.
+    pub(crate) fn targeters(&self, ops: &[IrOp], l: Label) -> &[usize] {
+        self.labels_of(ops).1.get(&l).map_or(&[], |a| &a[..])
+    }
+
+    /// The constant `v` is set to, where one `LoadImm` is all that sets it.
+    pub(crate) fn only_imm(&self, ops: &[IrOp], v: VReg) -> Option<i64> {
+        match self.def_sites(ops).get(&v).map(|a| &a[..]) {
+            Some(&[k]) => match ops[k] {
+                IrOp::LoadImm(_, c) => Some(c),
+                _ => None,
+            },
+            _ => None,
+        }
     }
 }
 
@@ -5923,6 +6021,43 @@ pub(crate) struct LoopCx<'a> {
     outside: &'a Outside,
     /// Where this piece starts and ends in the operations as they came.
     span: std::ops::Range<usize>,
+    /// The pieces before this one, as the pass left them.
+    done_ops: &'a [IrOp],
+    /// `label_bound` of the pieces before this one and of those after.
+    labels_before: Option<Label>,
+    labels_after: Option<Label>,
+    /// What is known of this piece as it is now.
+    piece: &'a PieceFacts,
+}
+
+/// What a pass over one piece asks of the piece itself, kept until the
+/// pass changes the piece: a loop then costs no pass over its piece
+/// unless it changes something.
+#[derive(Default)]
+pub(crate) struct PieceFacts {
+    labels: std::cell::OnceCell<HashMap<Label, usize>>,
+    flags: std::cell::OnceCell<Vec<bool>>,
+    reads: std::cell::OnceCell<HashMap<VReg, Vec<usize>>>,
+    sites: std::cell::OnceCell<HashMap<VReg, Vec<usize>>>,
+    fresh: std::cell::OnceCell<VReg>,
+    /// The hardware loop ops, where each I register is named by a DAG
+    /// operation, and whether anything broadcasts.
+    dag: std::cell::OnceCell<(Vec<usize>, HashMap<u8, Vec<usize>>, bool)>,
+    /// The first hardware loop op ending at each label, and the labels
+    /// branched to.
+    headers: std::cell::OnceCell<(HashMap<Label, usize>, HashSet<Label>)>,
+}
+
+/// One past the largest label `walk_loop` counts in `ops` (labels, the
+/// targets of branches and the ends of hardware loops), if any.
+fn label_bound(ops: &[IrOp]) -> Option<Label> {
+    ops.iter()
+        .filter_map(|op| match op {
+            IrOp::Label(l) | IrOp::Branch(l) | IrOp::BranchCond(_, l) => Some(*l),
+            IrOp::HardwareLoop { end_label, .. } | IrOp::HardwareLoopReg { end_label, .. } => Some(*end_label),
+            _ => None,
+        })
+        .max()
 }
 
 /// What a `LoopCx` knows of the operations outside its piece.
@@ -5943,6 +6078,37 @@ pub(crate) struct Outside {
     bcast_done: bool,
     /// The last SIMD mode switch in the pieces done.
     simd_done: Option<bool>,
+    /// Where each vreg is read in the operations as they came, and in the
+    /// pieces done (how far into them that is known): found when first
+    /// asked.
+    reads_at: std::cell::OnceCell<HashMap<VReg, Vec<usize>>>,
+    done_reads: std::cell::RefCell<(usize, HashMap<VReg, Vec<usize>>)>,
+    /// Where each vreg is set in the pieces done, likewise.
+    done_sites: std::cell::RefCell<(usize, HashMap<VReg, Vec<usize>>)>,
+}
+
+/// Where each vreg is set in `ops`, from `base` on.
+fn def_positions(ops: &[IrOp], base: usize, at: &mut HashMap<VReg, Vec<usize>>) {
+    for (i, op) in ops.iter().enumerate() {
+        for v in dest_vregs(op) {
+            let a = at.entry(v).or_default();
+            if a.last() != Some(&(base + i)) {
+                a.push(base + i);
+            }
+        }
+    }
+}
+
+/// Where each vreg is read in `ops`, from `base` on.
+fn read_positions(ops: &[IrOp], base: usize, at: &mut HashMap<VReg, Vec<usize>>) {
+    for (i, op) in ops.iter().enumerate() {
+        for v in source_vregs(op) {
+            let a = at.entry(v).or_default();
+            if a.last() != Some(&(base + i)) {
+                a.push(base + i);
+            }
+        }
+    }
 }
 
 /// The I register a DAG operation names.
@@ -5986,6 +6152,9 @@ impl Outside {
             dag_done: HashSet::new(),
             bcast_done: false,
             simd_done: None,
+            reads_at: Default::default(),
+            done_reads: Default::default(),
+            done_sites: Default::default(),
         }
     }
 
@@ -6062,9 +6231,157 @@ impl LoopCx<'_> {
         self.defs
     }
 
+    /// `label_positions(part)`.
+    pub(crate) fn labels(&self, part: &[IrOp]) -> &HashMap<Label, usize> {
+        self.piece.labels.get_or_init(|| label_positions(part))
+    }
+
+    /// The operations of the whole function that read `v`, with `part`
+    /// as this piece, in no particular order.
+    pub(crate) fn readers<'b>(&'b self, part: &'b [IrOp], v: VReg) -> Vec<&'b IrOp> {
+        let mut out: Vec<&IrOp> = Vec::new();
+        {
+            let mut done = self.outside.done_reads.borrow_mut();
+            let (upto, at) = &mut *done;
+            if *upto < self.done_ops.len() {
+                read_positions(&self.done_ops[*upto..], *upto, at);
+                *upto = self.done_ops.len();
+            }
+            out.extend(at.get(&v).into_iter().flatten().map(|&k| &self.done_ops[k]));
+        }
+        let here = self.piece.reads.get_or_init(|| {
+            let mut at = HashMap::new();
+            read_positions(part, 0, &mut at);
+            at
+        });
+        out.extend(here.get(&v).into_iter().flatten().map(|&k| &part[k]));
+        let after = self.outside.reads_at.get_or_init(|| {
+            let mut at = HashMap::new();
+            read_positions(&self.outside.ops, 0, &mut at);
+            at
+        });
+        if let Some(at) = after.get(&v) {
+            out.extend(at[at.partition_point(|&k| k < self.span.end)..].iter().map(|&k| &self.outside.ops[k]));
+        }
+        out
+    }
+
+    /// The operations of this piece that read `v`, if no other in the
+    /// function does.
+    pub(crate) fn reads_in_piece(&self, part: &[IrOp], v: VReg) -> Option<&[usize]> {
+        let here = self.piece.reads.get_or_init(|| {
+            let mut at = HashMap::new();
+            read_positions(part, 0, &mut at);
+            at
+        });
+        let at: &[usize] = here.get(&v).map_or(&[], |a| &a[..]);
+        (at.len() == self.reads(v)).then_some(at)
+    }
+
+    /// Whether nothing outside `part[lo..hi]` reads or sets `v`.
+    pub(crate) fn named_only_in(&self, part: &[IrOp], v: VReg, lo: usize, hi: usize) -> bool {
+        let Some(at) = self.reads_in_piece(part, v) else { return false };
+        if at.iter().any(|&k| k < lo || k >= hi) {
+            return false;
+        }
+        let set: usize = part[lo..hi].iter().map(|op| dest_vregs(op).iter().filter(|&&d| d == v).count()).sum();
+        set == self.defs.get(&v).copied().unwrap_or(0)
+    }
+
+    /// The first hardware loop op of this piece that ends at `l`.
+    pub(crate) fn header(&self, part: &[IrOp], l: Label) -> Option<usize> {
+        self.headers_of(part).0.get(&l).copied()
+    }
+
+    /// Whether some branch or jump table goes to `l`, a label of this
+    /// piece: none outside it can.
+    pub(crate) fn targeted(&self, part: &[IrOp], l: Label) -> bool {
+        self.headers_of(part).1.contains(&l)
+    }
+
+    fn headers_of(&self, part: &[IrOp]) -> &(HashMap<Label, usize>, HashSet<Label>) {
+        self.piece.headers.get_or_init(|| {
+            let mut headers: HashMap<Label, usize> = HashMap::new();
+            let mut targeted: HashSet<Label> = HashSet::new();
+            for (i, op) in part.iter().enumerate() {
+                if let IrOp::HardwareLoop { end_label, .. } | IrOp::HardwareLoopReg { end_label, .. } = op {
+                    headers.entry(*end_label).or_insert(i);
+                }
+                targeted.extend(op.targets());
+            }
+            (headers, targeted)
+        })
+    }
+
+    /// Where `part[h]` is in the function as the pass has it so far: the
+    /// pieces done, then this one.
+    pub(crate) fn at(&self, h: usize) -> usize {
+        self.done_ops.len() + h
+    }
+
+    /// The last definition of `v` before `at` (as `LoopCx::at` counts),
+    /// in this piece or the ones done, and where it is.
+    pub(crate) fn last_def_before<'b>(&'b self, part: &'b [IrOp], v: VReg, at: usize) -> Option<(usize, &'b IrOp)> {
+        let d = self.done_ops.len();
+        if at > d {
+            let sites = self.piece.sites.get_or_init(|| {
+                let mut at = HashMap::new();
+                def_positions(part, 0, &mut at);
+                at
+            });
+            if let Some(s) = sites.get(&v) {
+                let n = s.partition_point(|&k| k < at - d);
+                if n > 0 {
+                    return Some((d + s[n - 1], &part[s[n - 1]]));
+                }
+            }
+        }
+        let mut done = self.outside.done_sites.borrow_mut();
+        let (upto, sites) = &mut *done;
+        if *upto < d {
+            def_positions(&self.done_ops[*upto..], *upto, sites);
+            *upto = d;
+        }
+        let s = sites.get(&v)?;
+        let n = s.partition_point(|&k| k < at.min(d));
+        (n > 0).then(|| (s[n - 1], &self.done_ops[s[n - 1]]))
+    }
+
+    /// `label_bound` of the whole function, with `part` as this piece.
+    pub(crate) fn label_bound(&self, part: &[IrOp]) -> Option<Label> {
+        [self.labels_before, label_bound(part), self.labels_after].into_iter().flatten().max()
+    }
+
+    /// The first definition of `v` in the whole function, with `part` as
+    /// this piece, if it comes before `part[h]`.
+    pub(crate) fn def_before<'b>(&'b self, part: &'b [IrOp], v: VReg, h: usize) -> Option<&'b IrOp> {
+        if let Some(op) = self.outside.first_def.get(&v) {
+            return Some(op);
+        }
+        part[..h].iter().find(|op| dest_vregs(op).contains(&v))
+    }
+
     /// `fresh_vreg` of the whole function, with `part` as this piece.
     pub(crate) fn fresh_vreg(&self, part: &[IrOp]) -> VReg {
-        fresh_vreg(part).max(self.fresh_outside)
+        (*self.piece.fresh.get_or_init(|| fresh_vreg(part))).max(self.fresh_outside)
+    }
+
+    fn piece_dag(&self, part: &[IrOp]) -> &(Vec<usize>, HashMap<u8, Vec<usize>>, bool) {
+        self.piece.dag.get_or_init(|| {
+            let mut at: HashMap<u8, Vec<usize>> = HashMap::new();
+            let mut loops = Vec::new();
+            let mut bcast = false;
+            for (k, op) in part.iter().enumerate() {
+                if let Some(i) = dag_reg(op) {
+                    at.entry(i).or_default().push(k);
+                }
+                if matches!(op, IrOp::HardwareLoop { .. } | IrOp::HardwareLoopReg { .. }) {
+                    loops.push(k);
+                }
+                bcast |= broadcasts(op);
+            }
+            (loops, at, bcast)
+        })
     }
 
     /// Whether the flags are read after `part[at]` before they are set
@@ -6073,7 +6390,7 @@ impl LoopCx<'_> {
     /// before it.
     pub(crate) fn flags_live_after(&self, part: &[IrOp], at: isize) -> bool {
         if at >= 0 {
-            return flags_live_out_into(part, self.flags_after)[at as usize];
+            return self.piece.flags.get_or_init(|| flags_live_out_into(part, self.flags_after))[at as usize];
         }
         assert_eq!(at, -1);
         if self.prev.is_empty() {
@@ -6100,12 +6417,15 @@ pub(crate) fn each_hardware_loop_in_pieces(
     let live = flags_live_out(ops);
     let mut flags_after = vec![false; spans.len()];
     let mut fresh_after = vec![0; spans.len()];
+    let mut labels_after: Vec<Option<Label>> = vec![None; spans.len()];
     for k in (0..spans.len().saturating_sub(1)).rev() {
         let s = spans[k + 1].start;
         let (reads, writes) = flags_read_written(&ops[s]);
         flags_after[k] = reads || (!writes && live[s]);
         fresh_after[k] = fresh_after[k + 1].max(fresh_vreg(&ops[spans[k + 1].clone()]));
+        labels_after[k] = labels_after[k + 1].max(label_bound(&ops[spans[k + 1].clone()]));
     }
+    let mut labels_before: Option<Label> = None;
     let mut defs = def_counts(ops);
     let tally_reads = |reads: &mut HashMap<VReg, usize>, ops: &[IrOp], add: bool| {
         for op in ops {
@@ -6128,7 +6448,7 @@ pub(crate) fn each_hardware_loop_in_pieces(
     for (k, span) in spans.iter().enumerate() {
         let rest = span.end;
         let mut part = ops[span.clone()].to_vec();
-        let mut labels = label_positions(&part);
+        let mut piece = PieceFacts::default();
         let mut from = 0;
         loop {
             let found = part.iter().enumerate().skip(from).find_map(|(h, op)| match op {
@@ -6142,7 +6462,7 @@ pub(crate) fn each_hardware_loop_in_pieces(
             let Some((h, end_label)) = found else { break };
             done.insert(end_label);
             from = h + 1;
-            let Some(&e) = labels.get(&end_label) else { continue };
+            let Some(&e) = piece.labels.get_or_init(|| label_positions(&part)).get(&end_label) else { continue };
             if e <= h {
                 continue;
             }
@@ -6154,6 +6474,10 @@ pub(crate) fn each_hardware_loop_in_pieces(
                 fresh_outside: fresh_before.max(fresh_after[k]),
                 outside: &outside,
                 span: span.clone(),
+                done_ops: &out,
+                labels_before,
+                labels_after: labels_after[k],
+                piece: &piece,
             };
             let Some(new) = f(&part, h, e, end_label, &cx) else { continue };
             // Only what changed: the piece less what it starts and ends
@@ -6169,10 +6493,11 @@ pub(crate) fn each_hardware_loop_in_pieces(
             tally_reads(&mut reads, was, false);
             tally_reads(&mut reads, now, true);
             part = new;
-            labels = label_positions(&part);
+            piece = PieceFacts::default();
             from = 0;
         }
         fresh_before = fresh_before.max(fresh_vreg(&part));
+        labels_before = labels_before.max(label_bound(&part));
         outside.done(&part);
         prev_start = out.len();
         out.extend(part);
@@ -6185,12 +6510,12 @@ pub(crate) fn each_hardware_loop_in_pieces(
 /// and moved by `step << s` where `k` moves, which `dag_walks` can then
 /// put on a DAG.
 pub fn index_walks(ops: &[IrOp]) -> Vec<IrOp> {
-    each_hardware_loop_with(ops, &mut |ops, h, e, _, facts| index_loop(ops, h, e, facts))
+    each_hardware_loop_in_pieces(ops, &mut |ops, h, e, _, cx| index_loop(ops, h, e, cx))
 }
 
-fn index_loop(ops: &[IrOp], h: usize, e: usize, facts: &LoopFacts) -> Option<Vec<IrOp>> {
+fn index_loop(ops: &[IrOp], h: usize, e: usize, cx: &LoopCx) -> Option<Vec<IrOp>> {
     let (lo, hi) = (h + 1, e);
-    if h > 0 && facts.flags_live_after(ops, h - 1) {
+    if h > 0 && cx.flags_live_after(ops, h as isize - 1) {
         return None;
     }
     // A loop with a loop inside: its counter and the addresses it indexes
@@ -6201,9 +6526,9 @@ fn index_loop(ops: &[IrOp], h: usize, e: usize, facts: &LoopFacts) -> Option<Vec
     } else if crate::switches::off("outer_walks") {
         return None;
     } else {
-        every_iteration(ops, facts.labels(ops), lo, hi)?
+        every_iteration(ops, cx.labels(ops), lo, hi)?
     };
-    let defs = facts.defs(ops);
+    let defs = cx.defs();
     // How many of the body's ops set each vreg.
     let mut set_by: HashMap<VReg, usize> = HashMap::new();
     for op in &ops[lo..hi] {
@@ -6260,8 +6585,7 @@ fn index_loop(ops: &[IrOp], h: usize, e: usize, facts: &LoopFacts) -> Option<Vec
             return base;
         }
         // Its one definition, if before the loop.
-        let at = facts.def_sites(ops).get(&base).and_then(|at| at.first()).copied().filter(|&k| k < h);
-        match at.and_then(|k| match &ops[k] {
+        match cx.def_before(ops, base, h).and_then(|op| match op {
             IrOp::LoadGlobal(_, s) => Some(s.as_str()),
             _ => None,
         }) {
@@ -6311,13 +6635,13 @@ fn index_loop(ops: &[IrOp], h: usize, e: usize, facts: &LoopFacts) -> Option<Vec
             // Unscaled, the walk saves no multiply: it pays only where
             // dag_walks takes it, as the address of loads and stores.  In
             // an R register it holds one more value across the loop.
-            if f.a.abs() == 1 && f.inv.is_none() && !only_addresses(ops, facts, a, 0) {
+            if f.a.abs() == 1 && f.inv.is_none() && !only_addresses(ops, cx, a, 0) {
                 continue;
             }
             // A second value added saves an add a pass, and in an R
             // register the walk holds one more value across the loop than
             // the sum made afresh: only where dag_walks takes it.
-            if f.add[1].is_some() && !dag_addresses(ops, facts, &defined_in, a, 0) {
+            if f.add[1].is_some() && !dag_addresses(ops, cx, &defined_in, a, 0) {
                 continue;
             }
             let Some(&(_, upd)) = ivs.get(&f.k) else { continue };
@@ -6330,7 +6654,7 @@ fn index_loop(ops: &[IrOp], h: usize, e: usize, facts: &LoopFacts) -> Option<Vec
             if f.inv.is_some() && crate::switches::off("derived_walks") {
                 continue;
             }
-            let key = IndexWalk { base: same_address(base, dag_addresses(ops, facts, &defined_in, a, 0)), k: f.k, a: f.a, inv: f.inv, b: f.b, add: f.add };
+            let key = IndexWalk { base: same_address(base, dag_addresses(ops, cx, &defined_in, a, 0)), k: f.k, a: f.a, inv: f.inv, b: f.b, add: f.add };
             match groups.iter_mut().find(|(g, _)| *g == key) {
                 Some((_, v)) => v.push(j),
                 None => groups.push((key, vec![j])),
@@ -6342,7 +6666,7 @@ fn index_loop(ops: &[IrOp], h: usize, e: usize, facts: &LoopFacts) -> Option<Vec
     if groups.is_empty() {
         return None;
     }
-    let mut next = facts.fresh_vreg(ops);
+    let mut next = cx.fresh_vreg(ops);
     let mut fresh = || {
         next += 1;
         next - 1
@@ -6410,15 +6734,15 @@ fn index_loop(ops: &[IrOp], h: usize, e: usize, facts: &LoopFacts) -> Option<Vec
 
 /// Whether `v` is read only as the address of a load or a store, directly
 /// or through copies and adds of the other terms of an address.
-fn only_addresses(ops: &[IrOp], facts: &LoopFacts, v: VReg, depth: usize) -> bool {
+fn only_addresses(ops: &[IrOp], cx: &LoopCx, v: VReg, depth: usize) -> bool {
     // Only the ops that read `v` can fail.
     depth <= 4
-        && facts.reads(ops, v).iter().map(|&i| &ops[i]).all(|op| match *op {
+        && cx.readers(ops, v).into_iter().all(|op| match *op {
             IrOp::Load(_, b, _) | IrOp::Load64(_, b, _) => b == v || !source_vregs(op).contains(&v),
             IrOp::Store(s, _, _) | IrOp::Store64(s, _, _) => s != v,
             IrOp::Dag(DagOp::Init { circ, .. }) => circ.is_none_or(|(b, l)| b != v && l != v),
-            IrOp::Copy(d, s) if s == v => only_addresses(ops, facts, d, depth + 1),
-            IrOp::Add(d, x, y) if (x == v) != (y == v) => only_addresses(ops, facts, d, depth + 1),
+            IrOp::Copy(d, s) if s == v => only_addresses(ops, cx, d, depth + 1),
+            IrOp::Add(d, x, y) if (x == v) != (y == v) => only_addresses(ops, cx, d, depth + 1),
             _ => !source_vregs(op).contains(&v),
         })
 }
@@ -6426,15 +6750,15 @@ fn only_addresses(ops: &[IrOp], facts: &LoopFacts, v: VReg, depth: usize) -> boo
 /// Whether every read of `v` is one dag_walks takes: the address of a
 /// 32-bit load or store, directly or through copies and adds of a value
 /// the loop does not change.
-fn dag_addresses(ops: &[IrOp], facts: &LoopFacts, defined_in: &HashSet<VReg>, v: VReg, depth: usize) -> bool {
+fn dag_addresses(ops: &[IrOp], cx: &LoopCx, defined_in: &HashSet<VReg>, v: VReg, depth: usize) -> bool {
     // Only the ops that read `v` can fail.
     depth <= 4
-        && facts.reads(ops, v).iter().map(|&i| &ops[i]).all(|op| match *op {
+        && cx.readers(ops, v).into_iter().all(|op| match *op {
             IrOp::Load(_, b, _) => b == v || !source_vregs(op).contains(&v),
             IrOp::Store(s, _, _) => s != v,
-            IrOp::Copy(d, s) if s == v => dag_addresses(ops, facts, defined_in, d, depth + 1),
+            IrOp::Copy(d, s) if s == v => dag_addresses(ops, cx, defined_in, d, depth + 1),
             IrOp::Add(d, x, y) if (x == v) != (y == v) && !defined_in.contains(&if x == v { y } else { x }) => {
-                dag_addresses(ops, facts, defined_in, d, depth + 1)
+                dag_addresses(ops, cx, defined_in, d, depth + 1)
             }
             _ => !source_vregs(op).contains(&v),
         })
@@ -6765,9 +7089,30 @@ mod tests {
         let ops = index_walks(&ops);
         let ops = unswitch(&ops, true);
         let ops = dag_walks(&ops);
+        let ops = dag_gathers(&ops);
+        let ops = address_regs(&ops);
+        let ops = crate::simd::jam_passes(&ops);
+        let ops = crate::simd::pair_passes(&ops);
+        let ops = crate::swp::pipeline(&ops, &[]);
         assert!(t.elapsed().as_secs() < 5, "took {:?}", t.elapsed());
         let reads = ops.iter().filter(|op| matches!(op, IrOp::ReadGlobal(..))).count();
         assert_eq!(reads, n as usize, "the global read once a loop, before it");
+    }
+
+    /// A loop of thousands of operations, a test at its top that jumps
+    /// out: no stretch of it is a bound region to hoist, and finding that
+    /// out asks each end of each stretch only what it can, not a pass over
+    /// the loop each (cctest_csmith_dd1252f5: 23 s in one call).
+    #[test]
+    fn a_long_loop_is_searched_for_bound_regions_quickly() {
+        let n = 1500u32;
+        let mut ops = vec![IrOp::LoadImm(1, 0), IrOp::LoadImm(2, 5), IrOp::Label(0), IrOp::Cmp(1, 2), IrOp::BranchCond(Cond::Lt, 1)];
+        ops.extend((0..n).map(|k| IrOp::Add(10 + k, 1, 2)));
+        ops.extend([IrOp::Branch(0), IrOp::Label(1), IrOp::Ret(None)]);
+        let t = std::time::Instant::now();
+        let out = hoist_bound_regions(&ops);
+        assert!(t.elapsed().as_secs() < 5, "took {:?}", t.elapsed());
+        assert_eq!(out, ops);
     }
 
     /// A vreg's constant is its one `LoadImm`'s; set twice, or by

@@ -610,15 +610,6 @@ fn pair_loop(ops: &[IrOp], facts: &LoopFacts, h: usize, e: usize, end: Label, in
     Some(out)
 }
 
-/// Whether `ops[h]` runs inside a SIMD region: a `Simd(true)` before it
-/// with no `Simd(false)` between.
-fn in_region(ops: &[IrOp], h: usize) -> bool {
-    ops[..h].iter().rev().find_map(|op| match op {
-        IrOp::Simd(on) => Some(*on),
-        _ => None,
-    }) == Some(true)
-}
-
 /// What a value the outer body sets before its inner loop is in pass
 /// j + 1, against pass j.
 #[derive(Clone, Copy, PartialEq)]
@@ -712,7 +703,7 @@ fn expr(ops: &[IrOp], lo: usize, hi: usize, v: VReg, depth: usize) -> Option<Str
 
 fn jam_of(ops: &[IrOp], facts: &LoopFacts, h: usize, e: usize) -> Option<(Vec<IrOp>, [Label; 2])> {
     let (lo, hi) = (h + 1, e);
-    if hi <= lo || in_region(ops, h) {
+    if hi <= lo || facts.in_simd(ops, h) {
         return None;
     }
     let inner: Vec<usize> =
@@ -740,20 +731,14 @@ fn jam_of(ops: &[IrOp], facts: &LoopFacts, h: usize, e: usize) -> Option<(Vec<Ir
         .collect();
     if !(lo..ih).filter(|k| !guards.contains(k)).chain(steps_at..hi).all(|k| outer_op(&ops[k]))
         || !(ih + 1..ie).all(|k| pairable(&ops[k]))
-        || ops.iter().any(|op| op.targets().contains(&iend))
-        || (0..ops.len()).any(|k| !guards.contains(&k) && ops[k].targets().iter().any(|l| past.contains(l)))
+        || facts.targeted(ops, iend)
+        || past.iter().any(|&l| facts.targeters(ops, l).iter().any(|k| !guards.contains(k)))
     {
         return None;
     }
-    let imm = |v: VReg| {
-        let defs: Vec<&IrOp> = ops.iter().filter(|op| dest_vregs(op).contains(&v)).collect();
-        match defs[..] {
-            [IrOp::LoadImm(_, c)] => Some(*c),
-            _ => None,
-        }
-    };
+    let imm = |v: VReg| facts.only_imm(ops, v);
     let body_defs = |v: VReg| (lo..hi).filter(|&k| dest_vregs(&ops[k]).contains(&v)).collect::<Vec<_>>();
-    let users = |v: VReg| (0..ops.len()).filter(|&k| source_vregs(&ops[k]).contains(&v)).collect::<Vec<_>>();
+    let users = |v: VReg| facts.reads(ops, v).to_vec();
     // What carries from one pass to the next: counters the code after the
     // inner loop steps by a constant, `v = t` from `t = v + c` or `t = u +
     // c` from `u = v`, or `v = v + c`.
@@ -1641,7 +1626,7 @@ const PAIR_PASSES_BODY: usize = 8;
 
 fn pair_passes_of(ops: &[IrOp], facts: &LoopFacts, h: usize, e: usize) -> Option<(Vec<IrOp>, Label)> {
     let (lo, hi) = (h + 1, e);
-    if hi <= lo || !straight_body(ops, lo, hi) || in_region(ops, h) || !(lo..hi).all(|k| pairable(&ops[k])) {
+    if hi <= lo || !straight_body(ops, lo, hi) || facts.in_simd(ops, h) || !(lo..hi).all(|k| pairable(&ops[k])) {
         return None;
     }
     if h > 0 && facts.flags_live_after(ops, h - 1) {
@@ -1656,7 +1641,7 @@ fn pair_passes_of(ops: &[IrOp], facts: &LoopFacts, h: usize, e: usize) -> Option
     // A count in a register may still be a known constant.
     let passes = match ops[h] {
         IrOp::HardwareLoop { count, .. } => Some(count),
-        IrOp::HardwareLoopReg { count, .. } => crate::swp::known(ops, facts.defs(ops), count, 0),
+        IrOp::HardwareLoopReg { count, .. } => crate::swp::known_at(ops, facts.defs(ops), facts.def_sites(ops), count, 0),
         _ => None,
     };
     if passes.is_some_and(|n| n < 2) {
@@ -1670,13 +1655,7 @@ fn pair_passes_of(ops: &[IrOp], facts: &LoopFacts, h: usize, e: usize) -> Option
         return None;
     }
     let body_defs = |v: VReg| (lo..hi).filter(|&k| dest_vregs(&ops[k]).contains(&v)).collect::<Vec<_>>();
-    let only_imm = |v: VReg| {
-        let defs: Vec<&IrOp> = ops.iter().filter(|op| dest_vregs(op).contains(&v)).collect();
-        match defs[..] {
-            [IrOp::LoadImm(_, c)] => Some(*c),
-            _ => None,
-        }
-    };
+    let only_imm = |v: VReg| facts.only_imm(ops, v);
     // The walks: `w = t` from `t = w + 4`, or `w = w + 4`, once each, and
     // after everything else the body does.
     let mut walks: HashMap<VReg, usize> = HashMap::new();
@@ -1692,7 +1671,7 @@ fn pair_passes_of(ops: &[IrOp], facts: &LoopFacts, h: usize, e: usize) -> Option
                 if d + 1 != k || !matches!(ops[d], IrOp::Add(_, a, c) if a == w && only_imm(c) == Some(4)) {
                     continue;
                 }
-                let users = (0..ops.len()).filter(|&j| source_vregs(&ops[j]).contains(&t)).count();
+                let users = facts.reads(ops, t).len();
                 if users != 1 {
                     continue;
                 }
@@ -1707,7 +1686,7 @@ fn pair_passes_of(ops: &[IrOp], facts: &LoopFacts, h: usize, e: usize) -> Option
     }
     // What the body sets otherwise: set once, before it is read, and read
     // nowhere else.
-    let outside_uses = |v: VReg| (0..ops.len()).any(|j| (j < lo || j >= hi) && source_vregs(&ops[j]).contains(&v));
+    let outside_uses = |v: VReg| facts.reads(ops, v).iter().any(|&j| j < lo || j >= hi);
     let mut own: HashSet<VReg> = HashSet::new();
     for k in (lo..hi).filter(|k| !steps.contains(k)) {
         for d in dest_vregs(&ops[k]) {
