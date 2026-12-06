@@ -456,7 +456,7 @@ pub fn emit_module_sections(
                 collect_init_symbol_refs(init, &fn_names, &mut taken, &mut refs_work);
             }
         }
-        crate::inline::inline_calls(&mut lowered, &taken);
+        crate::inline::inline_calls(&mut lowered, &taken, &|n| plain_global(&global_types, n));
     }
     // A static function nothing names any more is not compiled; its
     // static locals are still defined.
@@ -5985,6 +5985,23 @@ fn loop_cost(instrs: &[MachInstr], label_map: &HashMap<Label, usize>, short: &Ha
                 return None;
             }
             match instrs[j].instr {
+                // The DO of a loop around this one, whose body neither
+                // writes the register nor calls: the count is the same
+                // every pass, what the code before that DO loads.  Charged
+                // ten, csmith's crc32_gentab, eight passes in a loop of
+                // 256, weighed more than the late compilation's copy, which
+                // loads the 8 inside the outer loop, and the early-unroll
+                // trial took the slower function each time copy_runs made
+                // the late one a little cheaper (cctest_csmith_e839c66d
+                // 5.4 %, e3577e25 3.0 % slower).  SELCC_NO=outer_counts.
+                Instruction::DoLoop { end_pc, .. }
+                    if !crate::switches::off("outer_counts")
+                        && label_map.get(&end_pc).is_some_and(|&e| {
+                            e > d
+                                && instrs[j + 1..e.min(instrs.len())].iter().all(|mi| {
+                                    !is_any_call(mi) && !mi.is_asm() && !crate::regalloc::instr_defs(&mi.instr).contains(&u)
+                                })
+                        }) => {}
                 Instruction::Branch { .. }
                 | Instruction::CJump { .. }
                 | Instruction::IndirectBranch { .. }
@@ -6064,6 +6081,20 @@ fn loop_cost(instrs: &[MachInstr], label_map: &HashMap<Label, usize>, short: &Ha
     total
 }
 
+/// A global that is not volatile and one word wide: what a read of it
+/// gives is what was last read or written, while nothing else writes
+/// memory.
+fn plain_global(global_types: &HashMap<String, crate::types::Type>, name: &str) -> bool {
+    fn volatile(t: &crate::types::Type) -> bool {
+        match t {
+            crate::types::Type::Volatile(_) => true,
+            crate::types::Type::Const(inner) | crate::types::Type::Restrict(inner) => volatile(inner),
+            _ => false,
+        }
+    }
+    global_types.get(name).is_some_and(|t| !volatile(t) && t.size_words() == 1)
+}
+
 /// `emit_function_instrs`, with SIMD regions allowed or not.
 fn emit_function_with(
     func: &Function,
@@ -6121,19 +6152,7 @@ fn emit_function_with(
         };
     }
 
-    // A global that is not volatile and one word wide: what a read of it
-    // gives is what was last read or written, while nothing else writes
-    // memory.
-    let plain = |name: &str| {
-        fn volatile(t: &crate::types::Type) -> bool {
-            match t {
-                crate::types::Type::Volatile(_) => true,
-                crate::types::Type::Const(inner) | crate::types::Type::Restrict(inner) => volatile(inner),
-                _ => false,
-            }
-        }
-        global_types.get(name).is_some_and(|t| !volatile(t) && t.size_words() == 1)
-    };
+    let plain = |name: &str| plain_global(global_types, name);
     crate::ir::check_frame_base(&lowered.ops, "after lowering and inlining")?;
     let _objects = ir_opt::FrameObjects::set(&lower_result.frame_objects);
     let no_hw = crate::switches::off("hwloops");
@@ -6429,6 +6448,7 @@ fn emit_function_with(
     ir = if run("dag_walks") && graph && !off("dag_setup") { crate::loops::hoist_dag_setup(&ir) } else { ir };
     // SELCC_NO=unswitch: invariant tests stay in the loops around loops.
     ir = if graph && !off("unswitch") { dead(crate::loops::unswitch(&ir, false)) } else { ir };
+    ir = if graph && !off("number_constants") { dead(crate::loops::number_constants(&ir)) } else { ir };
     // SELCC_NO=simd_edges: sums of lanes after a SIMD region stay after it.
     ir = if graph && !off("simd_edges") { dead(crate::simd::reduce_in_regions(&ir)) } else { ir };
     ir = if graph { crate::loops::unroll_inner_loops(&ir) } else { ir };
@@ -6700,6 +6720,8 @@ fn emit_function_with(
     } else {
         if_convert(&optimized, &mut label_map, &used_callee_saved)
     };
+    // SELCC_NO=m_wait_fill: a compute after a gather stays after it.
+    optimized = if crate::switches::off("m_wait_fill") { optimized } else { fill_m_waits(&optimized, &label_map) };
     // SELCC_NO=fuse: nothing merged; multifunction is gated in `pack`.
     optimized = if crate::switches::off("fuse") {
         optimized
@@ -10600,6 +10622,122 @@ fn early_scratch_index(instrs: &[MachInstr], label_map: &HashMap<Label, usize>) 
     out
 }
 
+/// `Mm = Rn` waits four cycles less one per instruction between before a
+/// gather `DM|PM(Mm, Ii)` through it (selsim's DAG write stall, as
+/// `pack` costs it).  A fixed-point compute after the gather, in the same
+/// straight run, that neither reads nor writes what the instructions it
+/// passes do, goes right before the gather, where it runs in the wait and
+/// `pack` can merge it into the gather (cctest_csmith_8d647fef's
+/// crc32_tab lookups, their counter's add last in the loop: 4 %).  Not
+/// past a label, an `asm` statement or anything that reads the flags;
+/// past a compute that sets them only where nothing reads them after.
+fn fill_m_waits(instrs: &[MachInstr], label_map: &HashMap<Label, usize>) -> Vec<MachInstr> {
+    const STALL: usize = 4;
+    let targets: HashSet<usize> = label_map.values().copied().collect();
+    let mut out = instrs.to_vec();
+    let n = out.len();
+    let loops_read: Vec<(usize, usize)> = out
+        .iter()
+        .enumerate()
+        .filter_map(|(d, mi)| match mi.instr {
+            Instruction::DoLoop { end_pc, .. } => label_map.get(&end_pc).map(|&e| (d, e)),
+            _ => None,
+        })
+        .filter(|&(d, _)| crate::gra::flags_read_after(&out, d))
+        .collect();
+    let m_write = |mi: &MachInstr| match mi.instr {
+        Instruction::URegMove { dest, src } if src < 0x10 && dest & 0x70 == 0x20 && !mi.is_asm() && mi.reloc.is_none() => {
+            Some((dest & 0xF) as u8)
+        }
+        _ => None,
+    };
+    let m_access = |mi: &MachInstr, m: u8| {
+        !mi.is_asm()
+            && matches!(mi.instr, Instruction::UregDagMove { pm, m_reg, post_modify: false, cond: target::COND_TRUE, compute: None, .. } if m_reg == m & 7 && pm == (m >= 8))
+    };
+    // An ALU compute that reads the carry reads the flags.
+    let carry = |mi: &MachInstr| {
+        matches!(
+            mi.instr,
+            Instruction::Compute {
+                compute: ComputeOp::Alu(AluOp::AddCi { .. } | AluOp::SubCi { .. } | AluOp::PassCi { .. } | AluOp::PassCiMinus1 { .. }),
+                ..
+            }
+        )
+    };
+    // A fixed-point compute that may move: unconditional, reading no flags.
+    // It reads and writes data registers alone, so no DAG register, the
+    // loop counter or memory.
+    let movable = |mi: &MachInstr| {
+        !mi.is_asm()
+            && mi.reloc.is_none()
+            && !carry(mi)
+            && matches!(mi.instr, Instruction::Compute { cond: target::COND_TRUE, compute: ComputeOp::Alu(_) | ComputeOp::Shift(_) })
+    };
+    let control = |mi: &MachInstr| {
+        mi.is_asm()
+            || !matches!(
+                mi.instr,
+                Instruction::Compute { .. } | Instruction::URegMove { .. } | Instruction::UregDagMove { .. } | Instruction::LoadImm { .. }
+            )
+    };
+    let sets_flags = |mi: &MachInstr| matches!(mi.instr, Instruction::Compute { .. });
+    let disjoint = |a: &[u32], b: &[u32]| a.iter().all(|r| !b.contains(r));
+    for w in 0..n {
+        let Some(m) = m_write(&out[w]) else { continue };
+        let Some(a) = (w + 1..n.min(w + 1 + STALL))
+            .take_while(|&k| !targets.contains(&k) && m_write(&out[k]) != Some(m))
+            .find(|&k| m_access(&out[k], m))
+        else {
+            continue;
+        };
+        // Not into a delayed branch's slots.
+        if a - w - 1 >= STALL || targets.contains(&a) || out[a.saturating_sub(2)..a].iter().any(control) {
+            continue;
+        }
+        // The first compute after the gather that may come before it.
+        let mut found = None;
+        for k in a + 1..n.min(a + 1 + STALL) {
+            if targets.contains(&k) {
+                break;
+            }
+            let mi = &out[k];
+            let (dk, sk) = (dest_regs(&mi.instr), source_regs(&mi.instr));
+            let passed = &out[a..k];
+            let clear = passed.iter().all(|x| {
+                let (dx, sx) = (dest_regs(&x.instr), source_regs(&x.instr));
+                disjoint(&dk, &dx) && disjoint(&dk, &sx) && disjoint(&sk, &dx)
+            });
+            if movable(mi) && clear {
+                found = Some(k);
+                break;
+            }
+            // What the next candidate would pass: a compute or a register
+            // move, reading no flags.
+            let plain = !mi.is_asm()
+                && !carry(mi)
+                && match mi.instr {
+                    Instruction::Compute { cond, .. } => cond == target::COND_TRUE,
+                    Instruction::UregDagMove { cond, compute, .. } => cond == target::COND_TRUE && compute.is_none(),
+                    Instruction::URegMove { .. } => true,
+                    _ => false,
+                };
+            if !plain {
+                break;
+            }
+        }
+        let Some(k) = found else { continue };
+        // The flags the passed computes set are then the last.
+        let flags_read = loops_read.iter().any(|&(d, e)| d < k && k < e) || crate::gra::flags_read_after(&out, k);
+        if out[a..k].iter().any(sets_flags) && flags_read {
+            continue;
+        }
+        let moved = out.remove(k);
+        out.insert(a, moved);
+    }
+    out
+}
+
 /// A conditional compute whose condition the instruction just before set
 /// leaves its result a cycle late for the next compute (Programming
 /// Reference, table 4-36).  Where a shifter compute stands before the
@@ -11704,6 +11842,77 @@ fn eliminate_copies(instrs: &[MachInstr], label_map: &mut HashMap<Label, usize>)
                 continue;
             }
 
+            // A short straight run after the copy that reads `dst` and then
+            // writes it, unconditionally, with `src` left alone until then:
+            // every read takes `src` and the copy goes (cctest_csmith_7e491368's
+            // crc table loop, `crc = i` read by the first step's mask and
+            // shift, then written).  SELCC_NO=copy_runs: the next
+            // instruction only.
+            if dst != src && !pass_is_target && !crate::switches::off("copy_runs") {
+                let mut end = None;
+                for k in i + 1..instrs.len().min(i + 7) {
+                    let mi = &instrs[k];
+                    let plain = !mi.is_asm()
+                        && matches!(
+                            mi.instr,
+                            Instruction::Compute { .. }
+                                | Instruction::UregDagMove { .. }
+                                | Instruction::URegMove { .. }
+                                | Instruction::ComputeLoadStore { .. }
+                                | Instruction::LoadImm { .. }
+                        );
+                    if branch_targets.contains(&k) || !plain {
+                        break;
+                    }
+                    let (reads, writes) = (source_regs(&mi.instr), dest_regs(&mi.instr));
+                    // A read only in a fixed-point ALU or shifter compute, a
+                    // register move or a plain access, never in a multiply or
+                    // multifunction compute (whose operands come from fixed
+                    // register groups) or a float one; and the rewritten
+                    // instruction must still encode.
+                    let reader = match mi.instr {
+                        Instruction::Compute { compute, .. } => matches!(compute, ComputeOp::Alu(_) | ComputeOp::Shift(_)),
+                        Instruction::URegMove { .. } => true,
+                        Instruction::UregDagMove { compute, .. } => compute.is_none(),
+                        _ => false,
+                    };
+                    let encodes = |m: &MachInstr| selinstr::encode::encode(&m.instr).is_ok();
+                    if reads.contains(&dst)
+                        && (!reader || !remap_sources_is_faithful(mi, dst, src) || !(encodes(mi) && encodes(&remap_sources(mi, dst, src))))
+                    {
+                        break;
+                    }
+                    if writes.contains(&dst) {
+                        let whole = !matches!(mi.instr, Instruction::Compute { cond, .. } if cond != target::COND_TRUE)
+                            && !matches!(mi.instr, Instruction::UregDagMove { cond, .. } if cond != target::COND_TRUE)
+                            && !matches!(mi.instr, Instruction::ComputeLoadStore { cond, .. } if cond != target::COND_TRUE);
+                        if whole && k > i + 1 && (i + 1..=k).any(|q| source_regs(&instrs[q].instr).contains(&dst)) {
+                            end = Some(k);
+                        }
+                        break;
+                    }
+                    if writes.contains(&src) {
+                        break;
+                    }
+                }
+                // The copy's flags: `flags_read_after` looks on in a straight
+                // line, so one that ends its look inside the run, at an
+                // ALU compute that sets them again, holds whatever loop the
+                // run is in.
+                let reset = |k: usize| {
+                    matches!(instrs[k].instr, Instruction::Compute { cond: target::COND_TRUE, compute: ComputeOp::Alu(_) | ComputeOp::Falu(_) })
+                };
+                let end = end.filter(|&e| (i + 1..=e).any(reset));
+                if let Some(end) = end {
+                    removed.push(i);
+                    for k in i + 1..=end {
+                        result.push(if source_regs(&instrs[k].instr).contains(&dst) { remap_sources(&instrs[k], dst, src) } else { instrs[k].clone() });
+                    }
+                    i = end + 1;
+                    continue;
+                }
+            }
+
             let src_count = use_count.get(&src).copied().unwrap_or(0);
             let dst_is_return_reg = dst == target::RETURN_REG as u32;
             if dst != src
@@ -12416,6 +12625,28 @@ mod tests {
         assert_eq!(crate::switches::with_off("dag_set_waits", || cost(&near)), 2.0);
     }
 
+    /// A loop count loaded before the DO of a loop around the loop is
+    /// that count every pass, while the outer body leaves its register
+    /// alone; written in that body, it is not known.  SELCC_NO=outer_counts:
+    /// charged ten.
+    #[test]
+    fn loop_cost_reads_a_count_loaded_before_an_outer_loop() {
+        let imm = |ureg: u32, value: u32| plain_mi(Instruction::LoadImm { ureg, value });
+        let nop = || plain_mi(Instruction::Nop);
+        let do_ = |u: u32, end_pc: u32| plain_mi(Instruction::DoLoop { counter: selinstr::encode::LoopCounter::Ureg(u), end_pc });
+        let labels: HashMap<Label, usize> = [(100, 6), (101, 6)].into_iter().collect();
+        let cost = |v: &[MachInstr]| loop_cost(v, &labels, &HashMap::default());
+        let kept = [imm(5, 8), imm(9, 4), do_(9, 100), nop(), do_(5, 101), nop()];
+        assert_eq!(cost(&kept), 3.0 + 4.0 + 4.0 + 32.0);
+        assert_eq!(crate::switches::with_off("outer_counts", || cost(&kept)), 3.0 + 4.0 + 4.0 + 40.0);
+        let written = [imm(5, 8), imm(9, 4), do_(9, 100), imm(5, 2), do_(5, 101), nop()];
+        assert_eq!(cost(&written), 3.0 + 4.0 + 4.0 + 8.0);
+        // Written in the inner body, after the inner DO.
+        let after = [imm(5, 8), imm(9, 4), do_(9, 100), nop(), do_(5, 101), imm(5, 3), nop()];
+        let labels7: HashMap<Label, usize> = [(100, 7), (101, 6)].into_iter().collect();
+        assert_eq!(loop_cost(&after, &labels7, &HashMap::default()), 3.0 + 4.0 + 4.0 + 40.0 + 4.0);
+    }
+
     fn load_through(pm: bool, ureg: u32) -> MachInstr {
         plain_mi(Instruction::UregDagMove {
             pm,
@@ -13017,6 +13248,43 @@ mod tests {
         })
     }
 
+    /// A counter's add after a gather through M0 just set goes into the
+    /// wait before the gather; not one that reads what the gather loads,
+    /// nor one past a label.
+    #[test]
+    fn a_compute_fills_the_wait_for_an_m_register() {
+        let set_m = plain_mi(Instruction::URegMove { dest: 0x20, src: 8 });
+        let gather = plain_mi(Instruction::UregDagMove { pm: false, write: false, ureg: 1, i_reg: 0, m_reg: 0, cond: target::COND_TRUE, compute: None, post_modify: false, lw: false });
+        let instrs = |v: &[MachInstr]| v.iter().map(|m| m.instr).collect::<Vec<_>>();
+        let code = vec![set_m.clone(), add_regs(10, 1, 7), gather.clone(), add_regs(1, 10, 1), add_regs(0, 0, 5)];
+        let want = [set_m.clone(), add_regs(10, 1, 7), add_regs(0, 0, 5), gather.clone(), add_regs(1, 10, 1)];
+        assert_eq!(instrs(&fill_m_waits(&code, &HashMap::default())), instrs(&want));
+        let reads = vec![set_m.clone(), add_regs(10, 1, 7), gather.clone(), add_regs(1, 10, 1), add_regs(0, 1, 5)];
+        assert_eq!(instrs(&fill_m_waits(&reads, &HashMap::default())), instrs(&reads));
+        assert_eq!(instrs(&fill_m_waits(&code, &HashMap::from_iter([(9, 4)]))), instrs(&code));
+        // Not past a conditional, which reads the flags the add would set
+        // ahead of it.
+        let cond = plain_mi(Instruction::Compute { cond: target::COND_EQ, compute: ComputeOp::Alu(AluOp::Pass { rn: 3, rx: 4 }) });
+        let flagged = vec![set_m.clone(), add_regs(10, 1, 7), gather.clone(), cond, add_regs(0, 0, 5)];
+        assert_eq!(instrs(&fill_m_waits(&flagged, &HashMap::default())), instrs(&flagged));
+        // Not past a compare whose flags a conditional after reads: they
+        // would be the add's.
+        let comp = alu(AluOp::Comp { rx: 1, ry: 2 });
+        let tested = plain_mi(Instruction::Compute { cond: target::COND_EQ, compute: ComputeOp::Alu(AluOp::Pass { rn: 3, rx: 4 }) });
+        let compared = vec![set_m.clone(), add_regs(10, 1, 7), gather.clone(), comp, add_regs(0, 0, 5), tested];
+        assert_eq!(instrs(&fill_m_waits(&compared, &HashMap::default())), instrs(&compared));
+        // Not one reading what a post-modify load it would pass loads.
+        let walk = plain_mi(Instruction::UregDagMove { pm: false, write: false, ureg: 2, i_reg: 1, m_reg: 6, cond: target::COND_TRUE, compute: None, post_modify: true, lw: false });
+        let walked = vec![set_m.clone(), add_regs(10, 1, 7), gather.clone(), walk, add_regs(0, 2, 5)];
+        assert_eq!(instrs(&fill_m_waits(&walked, &HashMap::default())), instrs(&walked));
+        // Not out of the code after a loop's end into the loop: the end's
+        // label lands one past its last instruction.
+        let do_loop = plain_mi(Instruction::DoLoop { end_pc: 7, counter: selinstr::encode::LoopCounter::Immediate(8) });
+        let mut looped = vec![do_loop, set_m.clone(), add_regs(10, 1, 7), gather.clone()];
+        looped.push(add_regs(0, 0, 5));
+        assert_eq!(instrs(&fill_m_waits(&looped, &HashMap::from_iter([(7, 4)]))), instrs(&looped));
+    }
+
     /// `I4 = R1` moves up past what leaves R1 and I4 alone, and stops at
     /// the instruction that sets R1.
     #[test]
@@ -13401,6 +13669,58 @@ mod tests {
             use_flags,
         ];
         assert_eq!(eliminate_copies(&after_or, &mut HashMap::default()).len(), 2);
+    }
+
+    /// `R1 = PASS R0` read by the two instructions after it and then
+    /// written: both read R0 and the copy goes.  Not where the run writes
+    /// R0 first, nor where the write of R1 is conditional, nor over a
+    /// label.
+    #[test]
+    fn a_copy_is_forwarded_into_a_run() {
+        use selinstr::encode::AluOp;
+        let alu = |cond, op| MachInstr { instr: Instruction::Compute { cond, compute: ComputeOp::Alu(op) }, reloc: None };
+        let t = target::COND_TRUE;
+        let copy = alu(t, AluOp::Pass { rn: 1, rx: 0 });
+        let run = |last: MachInstr| {
+            vec![copy.clone(), alu(t, AluOp::And { rn: 3, rx: 1, ry: 4 }), alu(t, AluOp::Add { rn: 5, rx: 1, ry: 3 }), last, alu(t, AluOp::Add { rn: 6, rx: 1, ry: 5 })]
+        };
+        let code = run(alu(t, AluOp::And { rn: 1, rx: 3, ry: 4 }));
+        let out = eliminate_copies(&code, &mut HashMap::default());
+        assert_eq!(out.len(), 4, "{out:?}");
+        assert_eq!(out[0].instr, alu(t, AluOp::And { rn: 3, rx: 0, ry: 4 }).instr);
+        assert_eq!(out[1].instr, alu(t, AluOp::Add { rn: 5, rx: 0, ry: 3 }).instr);
+        assert_eq!(out[3].instr, code[4].instr);
+        let mut clobbered = code.clone();
+        clobbered[2] = alu(t, AluOp::Add { rn: 0, rx: 1, ry: 3 });
+        assert_eq!(eliminate_copies(&clobbered, &mut HashMap::default()).len(), 5);
+        let conditional = run(alu(target::COND_EQ, AluOp::And { rn: 1, rx: 3, ry: 4 }));
+        assert_eq!(eliminate_copies(&conditional, &mut HashMap::default()).len(), 5);
+        assert_eq!(eliminate_copies(&code, &mut HashMap::from_iter([(9, 2)])).len(), 5);
+        // A multifunction compute takes R9 as its ALU's Rxa, from R8-R11:
+        // R1 there does not encode, so the copy stays.
+        let multi = MachInstr {
+            instr: Instruction::Compute {
+                cond: t,
+                compute: ComputeOp::Multi(selinstr::encode::MultiOp::MulAlu { fp: false, mul_sel: 0, alu_sel: 0, rm: 0, ra: 13, rxm: 0, rym: 0, rxa: 1, rya: 0 }),
+            },
+            reloc: None,
+        };
+        let grouped = vec![
+            alu(t, AluOp::Pass { rn: 9, rx: 1 }),
+            multi,
+            alu(t, AluOp::And { rn: 3, rx: 9, ry: 4 }),
+            alu(t, AluOp::And { rn: 9, rx: 3, ry: 4 }),
+            alu(t, AluOp::Add { rn: 6, rx: 9, ry: 5 }),
+        ];
+        assert_eq!(eliminate_copies(&grouped, &mut HashMap::default()).len(), 5);
+        // A run of shifts sets no ALU flags again: in a loop the PASS's
+        // could be read at the top, so it stays.
+        let shift = |rn, rx| MachInstr {
+            instr: Instruction::Compute { cond: t, compute: ComputeOp::Shift(selinstr::encode::ShiftOp::Lshift { rn, rx, ry: 4 }) },
+            reloc: None,
+        };
+        let shifted = vec![copy.clone(), shift(3, 1), shift(5, 1), shift(1, 3)];
+        assert_eq!(eliminate_copies(&shifted, &mut HashMap::default()).len(), 4);
     }
 
     /// A frame address's bracket, a spill to slot 0, and the next

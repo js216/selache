@@ -1481,10 +1481,21 @@ pub fn remove_dead(ops: &[IrOp]) -> Vec<IrOp> {
     };
     // Mark from what is observable back through the definitions each
     // read can see.
-    // Reading an S or I register back has no effect but its result.
+    // Reading an S or I register back has no effect but its result.  A
+    // conditional move has none but its destination either: one whose
+    // value no read sees goes, though a read before it in its block (the
+    // compare that sets its flags, testing the 0 it may overwrite) names
+    // its register, which keeps it for dead_code_eliminate
+    // (cctest_csmith_a66a3508, `(x % y) || g` computed for nothing, 2.4 %
+    // slower).  SELCC_NO=dead_cmoves.
+    let cmoves = !crate::switches::off("dead_cmoves");
     let mut live: Vec<bool> = ops
         .iter()
-        .map(|op| !is_pure(op) && !matches!(op, IrOp::GetTwin(..) | IrOp::Dag(DagOp::Get { .. })))
+        .map(|op| {
+            !is_pure(op)
+                && !matches!(op, IrOp::GetTwin(..) | IrOp::Dag(DagOp::Get { .. }))
+                && !(cmoves && matches!(op, IrOp::CondMove(..)))
+        })
         .collect();
     // For each operand, the definitions earlier in its own block that it
     // can see, and whether one of them kills every older one: found in one
@@ -1870,6 +1881,75 @@ fn immediate_dominators(nb: usize, succ: &[Vec<usize>], pred: &[Vec<usize>]) -> 
 /// An inlined function computes an argument once for every time its
 /// body names it.
 pub fn number_values(ops: &[IrOp]) -> Vec<IrOp> {
+    number_values_of(ops, false)
+}
+
+/// `number_values` for constant loads alone: the loads of one constant
+/// that sibling loops (an unswitched loop's copies, or the arms of a test
+/// around two loops) each took out of themselves meet in the block before
+/// them, where each held a register of its own across all of them
+/// (cctest_perf_power_x's two pairs of folded float coefficients, and its
+/// hash then spilled).
+/// The later load is dropped and its register named by the first, as
+/// both are written once: a copy left in its place is a register move
+/// the allocator does not always coalesce.
+pub fn number_constants(ops: &[IrOp]) -> Vec<IrOp> {
+    let numbered = number_values_of(ops, true);
+    let defs = def_counts(ops);
+    // A 64-bit operation names a pair by its low half and reads the high
+    // half at the next vreg: renaming either half would split the pair.
+    let paired: HashSet<VReg> = ops
+        .iter()
+        .filter(|op| format!("{op:?}").split('(').next().is_some_and(|n| n.ends_with("64")))
+        .flat_map(|op| dest_vregs(op).into_iter().chain(source_vregs(op)).flat_map(|v| [v, v + 1]).collect::<Vec<_>>())
+        .collect();
+    let once = |v: VReg| defs.get(&v) == Some(&1) && !paired.contains(&v);
+    // Only where the first is still read past the second: else the two
+    // follow each other, and one register taken across both lengthens
+    // its life (over calls, cctest_st_0bcfc174 +31 %) for nothing.
+    // Nor where one loop reads both: the merged register is then no
+    // fewer in it, only harder to colour (cctest_csmith_7e491368's crc
+    // table loop, its mask and its counter's step both 1: `crc = i`
+    // stayed a copy each pass, 2 %).  Each read's innermost loop.
+    let ends = loop_ends(ops);
+    let mut inner: Vec<Option<usize>> = vec![None; ops.len()];
+    for (h, e) in ends.iter().enumerate() {
+        if let Some(e) = *e {
+            for x in inner.iter_mut().take(e + 1).skip(h) {
+                *x = Some(h);
+            }
+        }
+    }
+    let mut last_read: HashMap<VReg, usize> = HashMap::default();
+    let mut read_in: HashMap<VReg, HashSet<Option<usize>>> = HashMap::default();
+    for (i, op) in ops.iter().enumerate() {
+        for v in source_vregs(op) {
+            last_read.insert(v, i);
+            read_in.entry(v).or_default().insert(inner[i]);
+        }
+    }
+    let apart = |d: VReg, s: VReg| match (read_in.get(&d), read_in.get(&s)) {
+        (Some(x), Some(y)) => x.is_disjoint(y),
+        _ => true,
+    };
+    let to: HashMap<VReg, VReg> = ops
+        .iter()
+        .zip(&numbered)
+        .enumerate()
+        .filter_map(|(i, (old, new))| match (old, new) {
+            (IrOp::LoadImm(..), IrOp::Copy(d, s)) if once(*d) && once(*s) && last_read.get(s).is_some_and(|&r| r > i) && apart(*d, *s) => {
+                Some((*d, *s))
+            }
+            _ => None,
+        })
+        .collect();
+    ops.iter()
+        .filter(|op| !matches!(op, IrOp::LoadImm(d, _) if to.contains_key(d)))
+        .map(|op| crate::ir::map_vregs(op, &|v| to.get(&v).copied().unwrap_or(v)))
+        .collect()
+}
+
+fn number_values_of(ops: &[IrOp], constants: bool) -> Vec<IrOp> {
     // Each vreg's definition count so far: a result or an operand
     // written since the first computation voids the match.
     let mut version: HashMap<VReg, u32> = HashMap::default();
@@ -1888,7 +1968,12 @@ pub fn number_values(ops: &[IrOp]) -> Vec<IrOp> {
         let ds = dest_vregs(op);
         let srcs = source_vregs(op);
         let mut replaced = None;
-        if is_pure(op) && ds.len() == 1 && !srcs.contains(&ds[0]) && !matches!(op, IrOp::Copy(..)) {
+        if is_pure(op)
+            && ds.len() == 1
+            && !srcs.contains(&ds[0])
+            && !matches!(op, IrOp::Copy(..))
+            && (!constants || matches!(op, IrOp::LoadImm(..)))
+        {
             let d = ds[0];
             let key = format!("{:?}", crate::ir::map_vregs(op, &|v| if v == d { u32::MAX } else { v }));
             let current = |v: VReg, version: &HashMap<VReg, u32>| version.get(&v).copied().unwrap_or(0);
@@ -7842,6 +7927,31 @@ mod tests {
         assert_eq!(remove_dead(&looped), looped);
     }
 
+    /// A conditional move whose value nothing reads goes, though the
+    /// compare before it reads the register it may write (the 0 it
+    /// tests against); then the compare is unread, and drop_unread_compares
+    /// takes it and what fed it.  One whose value is stored stays.
+    /// SELCC_NO=dead_cmoves: kept.
+    #[test]
+    fn an_unread_conditional_move_goes() {
+        let ops = vec![
+            IrOp::ReadGlobal(1, "x".into()),
+            IrOp::LoadImm(2, 1),
+            IrOp::LoadImm(3, 0),
+            IrOp::Cmp(1, 3),
+            IrOp::CondMove(3, 2, crate::ir::Cond::Ne),
+            IrOp::Ret(None),
+        ];
+        let out = remove_dead(&ops);
+        assert!(!out.iter().any(|op| matches!(op, IrOp::CondMove(..))), "{out:?}");
+        let out = crate::ir_opt::drop_unread_compares(&out);
+        assert!(!out.iter().any(|op| matches!(op, IrOp::Cmp(..) | IrOp::LoadImm(..))), "{out:?}");
+        assert_eq!(crate::switches::with_off("dead_cmoves", || remove_dead(&ops)), ops);
+        let mut stored = ops.clone();
+        stored.insert(5, IrOp::StoreGlobal(3, "y".into()));
+        assert_eq!(remove_dead(&stored), stored);
+    }
+
     /// A vreg defined in each of many blocks, read where they all join:
     /// every definition stays, as many as the reaching sets hold and past
     /// that; one made after the join and read by nothing goes.
@@ -7985,6 +8095,44 @@ mod tests {
         assert_eq!(out[1], IrOp::Copy(4, 3));
         assert_eq!(out[3], IrOp::FMul(6, 1, 2));
     }
+
+    /// Two loops' loads of one constant, met before them, are one
+    /// register; another constant, a computation, a constant written
+    /// twice and two loads one loop reads keep theirs.
+    #[test]
+    fn constants_two_loops_took_out_are_one() {
+        let k = 0.875f32.to_bits() as i64;
+        let ops = vec![
+            IrOp::LoadImm(1, k),
+            IrOp::LoadImm(2, k),
+            IrOp::LoadImm(3, 5),
+            IrOp::LoadImm(4, 5),
+            IrOp::LoadImm(4, 6),
+            IrOp::LoadImm(9, 1),
+            IrOp::LoadImm(10, 1),
+            IrOp::FMul(5, 1, 1),
+            IrOp::FMul(6, 1, 1),
+            IrOp::HardwareLoop { count: 4, end_label: 1 },
+            IrOp::FMul(7, 7, 1),
+            IrOp::Add(11, 11, 9),
+            IrOp::Add(11, 11, 10),
+            IrOp::Label(1),
+            IrOp::HardwareLoop { count: 4, end_label: 2 },
+            IrOp::FMul(7, 7, 2),
+            IrOp::Label(2),
+            IrOp::FAdd(8, 5, 6),
+            IrOp::FAdd(8, 8, 3),
+            IrOp::FAdd(8, 8, 4),
+            IrOp::Ret(Some(8)),
+        ];
+        let out = number_constants(&ops);
+        assert_eq!(out.iter().filter(|op| matches!(op, IrOp::LoadImm(_, v) if *v == k)).count(), 1, "{out:?}");
+        assert!(out.contains(&IrOp::FMul(7, 7, 1)) && !out.contains(&IrOp::FMul(7, 7, 2)), "{out:?}");
+        assert!(out.contains(&IrOp::LoadImm(4, 5)) && out.contains(&IrOp::FMul(6, 1, 1)), "{out:?}");
+        // Both read in one loop: kept apart.
+        assert!(out.contains(&IrOp::LoadImm(10, 1)) && out.contains(&IrOp::Add(11, 11, 10)), "{out:?}");
+    }
+
     #[test]
     fn a_packed_pair_is_a_deposit() {
         let ops = vec![

@@ -323,6 +323,8 @@ struct Ctx<'a> {
     tracked: HashSet<i32>,
     /// Globals of one word that are not volatile.
     plain: &'a dyn Fn(&str) -> bool,
+    /// Whether float arithmetic on known values is worked out.
+    floats: bool,
 }
 
 /// The memory location a load reads or a store writes, when it is one
@@ -410,6 +412,16 @@ fn step(st: &mut State, at: usize, op: &IrOp, cx: &Ctx) {
         }))),
         IrOp::BitXor(d, a, b) => Some((*d, map2(st.get(r(a)), st.get(r(b)), |x, y| Some(w32(x ^ y))))),
         IrOp::Neg(d, a) => Some((*d, map1(st.get(r(a)), |x| w32(x.wrapping_neg())))),
+        // A float add, subtract, multiply or divide of known values, as
+        // constant_fold makes it: the complex locals promote_frame_slots
+        // gives registers are set more than once, which constant_fold
+        // cannot see through (cctest_complex_ops's t /= b two calls to
+        // __fdiv).  SELCC_NO=ccp_floats: computed.
+        IrOp::FAdd(d, a, b) | IrOp::FSub(d, a, b) | IrOp::FMul(d, a, b) | IrOp::FDiv(d, a, b) if cx.floats => {
+            Some((*d, map2(st.get(r(a)), st.get(r(b)), |x, y| {
+                crate::ir_opt::fold_float_binary(op, x as u32, y as u32).map(|f| w32(i64::from(f)))
+            })))
+        }
         IrOp::BitNot(d, a) => Some((*d, map1(st.get(r(a)), |x| w32(!x)))),
         IrOp::Add64(d, a, b) => Some((*d, map2(st.get(r(a)), st.get(r(b)), |x, y| Some(x.wrapping_add(y))))),
         IrOp::Sub64(d, a, b) => Some((*d, map2(st.get(r(a)), st.get(r(b)), |x, y| Some(x.wrapping_sub(y))))),
@@ -582,7 +594,7 @@ pub fn propagate_constants(ops: &[IrOp], objects: &[(u32, u32)], plain: &dyn Fn(
     }) {
         return ops.to_vec();
     }
-    let cx = Ctx { tracked: tracked_slots(ops, objects), plain };
+    let cx = Ctx { tracked: tracked_slots(ops, objects), plain, floats: !crate::switches::off("ccp_floats") };
 
     // Blocks: a label starts one, and so does whatever follows a jump or a
     // return.
@@ -824,6 +836,7 @@ pub fn propagate_constants(ops: &[IrOp], objects: &[(u32, u32)], plain: &dyn Fn(
         }
     }
 
+    let flags_read = crate::loops::flags_live_out(ops);
     let mut out = Vec::with_capacity(ops.len());
     for (b, &start) in starts.iter().enumerate() {
         let Some(e) = &entry[b] else {
@@ -849,6 +862,17 @@ pub fn propagate_constants(ops: &[IrOp], objects: &[(u32, u32)], plain: &dyn Fn(
                     match st.get_ref(&loc) {
                         Some(v) if v.len() == 1 => Some(IrOp::LoadImm(d, v[0])),
                         _ => Some(op.clone()),
+                    }
+                }
+                // A float result known, where nothing reads the flags it
+                // sets, is loaded.
+                IrOp::FAdd(d, a, b) | IrOp::FSub(d, a, b) | IrOp::FMul(d, a, b) | IrOp::FDiv(d, a, b)
+                    if cx.floats && !flags_read[start + i] =>
+                {
+                    let known = |v: &VReg| st.get(Loc::Reg(*v)).filter(|s| s.len() == 1).map(|s| s[0] as u32);
+                    match known(a).zip(known(b)).and_then(|(x, y)| crate::ir_opt::fold_float_binary(op, x, y)) {
+                        Some(f) => Some(IrOp::LoadImm(*d, w32(i64::from(f)))),
+                        None => Some(op.clone()),
                     }
                 }
                 _ => Some(op.clone()),
@@ -886,6 +910,77 @@ mod tests {
 
     fn call(d: VReg, name: &str, args: Vec<VReg>) -> IrOp {
         IrOp::Call(d, name.into(), args)
+    }
+
+    #[test]
+    fn a_float_quotient_of_known_values_set_twice_is_loaded() {
+        // t = 6.0f; if (c) t = 6.0f; return t / 2.0f;  t set twice.
+        let six = 6.0f32.to_bits() as i64;
+        let ops = vec![
+            IrOp::LoadImm(1, six),
+            call(2, "f", vec![]),
+            IrOp::Test(2),
+            IrOp::BranchCond(Cond::Eq, 0),
+            IrOp::LoadImm(1, six),
+            IrOp::Label(0),
+            IrOp::LoadImm(3, 2.0f32.to_bits() as i64),
+            IrOp::FDiv(4, 1, 3),
+            IrOp::Ret(Some(4)),
+        ];
+        let out = propagate_constants(&ops, &[], &|_| true);
+        assert!(out.contains(&IrOp::LoadImm(4, 3.0f32.to_bits() as i64)), "{out:?}");
+        assert!(!out.iter().any(|op| matches!(op, IrOp::FDiv(..))), "{out:?}");
+    }
+
+    /// Only what fold_float_binary gives the part's bits for: a denormal
+    /// operand (the part flushes it), a result past FLT_MAX, a NaN made
+    /// from infinities and a quotient by zero stay computed.
+    #[test]
+    fn a_float_the_part_may_give_other_bits_stays() {
+        let f = |x: f32| x.to_bits() as i64;
+        let cases = [
+            IrOp::FMul(3, 1, 2),
+            IrOp::FAdd(3, 1, 2),
+            IrOp::FSub(3, 1, 2),
+            IrOp::FDiv(3, 1, 2),
+        ];
+        let pairs = [
+            (f(1e-40), f(2.0)),
+            (f(f32::MAX), f(4.0)),
+            (f(f32::INFINITY), f(f32::INFINITY)),
+            (f(1.0), f(0.0)),
+            (f(f32::NAN), f(1.0)),
+        ];
+        for op in &cases {
+            for &(a, b) in &pairs {
+                let ops = vec![IrOp::LoadImm(1, a), IrOp::LoadImm(2, b), op.clone(), IrOp::Ret(Some(3))];
+                let out = propagate_constants(&ops, &[], &|_| true);
+                let folded = matches!(fold_float(op, a as u32, b as u32), Some(_));
+                assert_eq!(out.contains(op), !folded, "{op:?} {a:#x} {b:#x}: {out:?}");
+            }
+        }
+        // FLT_MAX * 4 overflows, 1e-40 is denormal, inf - inf is NaN, 1 / 0:
+        // none folds.
+        for &(a, b) in &pairs {
+            let ops = vec![IrOp::LoadImm(1, a), IrOp::LoadImm(2, b), IrOp::FMul(3, 1, 2), IrOp::Ret(Some(3))];
+            assert!(propagate_constants(&ops, &[], &|_| true).contains(&IrOp::FMul(3, 1, 2)) || (a, b) == (f(1.0), f(0.0)));
+        }
+    }
+
+    fn fold_float(op: &IrOp, a: u32, b: u32) -> Option<u32> {
+        crate::ir_opt::fold_float_binary(op, a, b)
+    }
+
+    #[test]
+    fn a_float_result_whose_flags_are_read_stays() {
+        let ops = vec![
+            IrOp::LoadImm(1, 6.0f32.to_bits() as i64),
+            IrOp::FAdd(2, 1, 1),
+            IrOp::CondMove(2, 1, Cond::Eq),
+            IrOp::Ret(Some(2)),
+        ];
+        let out = propagate_constants(&ops, &[], &|_| true);
+        assert!(out.iter().any(|op| matches!(op, IrOp::FAdd(..))), "{out:?}");
     }
 
     #[test]

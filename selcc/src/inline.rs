@@ -334,9 +334,13 @@ fn instance_scopes(caller: &mut LowerResult, callee: &LowerResult) -> Vec<usize>
 
 /// What the early passes make of `ops`: the ones every function is given
 /// first, so that what is measured is what will be compiled.  `objects`
-/// are its frame objects.  Globals are left to the full pipeline, which
-/// knows which are volatile.
-fn tidy(ops: Vec<IrOp>, objects: &[(u32, u32)]) -> Vec<IrOp> {
+/// are its frame objects; `plain` says which globals the full pipeline
+/// follows through their loads and stores, so that a call it will find
+/// dead, in a loop on a global that never runs, is not measured either
+/// (cctest_csmith_41cdd297's func_14, whose frame inlined into func_1
+/// kept func_1 out of test_main).  SELCC_NO=tidy_globals: no global is
+/// followed here.
+fn tidy(ops: Vec<IrOp>, objects: &[(u32, u32)], plain: &dyn std::ops::Fn(&str) -> bool) -> Vec<IrOp> {
     use crate::ir_opt as o;
     let _objects = o::FrameObjects::set(objects);
     let mut ir = o::canonicalize_frame_indirect_accesses(&ops);
@@ -346,7 +350,8 @@ fn tidy(ops: Vec<IrOp>, objects: &[(u32, u32)]) -> Vec<IrOp> {
     ir = o::forward_stack_loads(&ir);
     ir = o::propagate_copies(&ir);
     ir = o::constant_fold(&ir);
-    ir = crate::ccp::propagate_constants(&ir, objects, &|_| false);
+    let globals = !crate::switches::off("tidy_globals");
+    ir = crate::ccp::propagate_constants(&ir, objects, &|n| globals && plain(n));
     ir = o::remove_unreachable(&ir);
     o::dead_code_eliminate(&ir)
 }
@@ -364,7 +369,7 @@ fn constants(ops: &[IrOp]) -> HashMap<VReg, i64> {
 
 /// The callee's cost at a call passing `known` constants: its incoming
 /// arguments set to them, folded and tidied.
-fn specialised_cost(callee: &LowerResult, pinned: u32, known: &[Option<i64>]) -> i64 {
+fn specialised_cost(callee: &LowerResult, pinned: u32, known: &[Option<i64>], plain: &dyn std::ops::Fn(&str) -> bool) -> i64 {
     let mut ops = Vec::with_capacity(callee.ops.len() + known.len());
     for (i, k) in known.iter().enumerate().take(pinned as usize) {
         if let Some(x) = k {
@@ -381,11 +386,11 @@ fn specialised_cost(callee: &LowerResult, pinned: u32, known: &[Option<i64>]) ->
             _ => ops.push(op.clone()),
         }
     }
-    cost(&tidy(ops, &callee.frame_objects))
+    cost(&tidy(ops, &callee.frame_objects, plain))
 }
 
 /// Inline calls across `fns`.
-pub fn inline_calls(fns: &mut [Fn], address_taken: &HashSet<String>) {
+pub fn inline_calls(fns: &mut [Fn], address_taken: &HashSet<String>, plain: &dyn std::ops::Fn(&str) -> bool) {
     let index: HashMap<String, usize> = fns
         .iter()
         .enumerate()
@@ -411,7 +416,7 @@ pub fn inline_calls(fns: &mut [Fn], address_taken: &HashSet<String>) {
         .map(|f| f.may_inline && copyable(&f.ir))
         .collect();
     for f in fns.iter_mut().filter(|f| f.may_take) {
-        f.ir.ops = tidy(std::mem::take(&mut f.ir.ops), &f.ir.frame_objects);
+        f.ir.ops = tidy(std::mem::take(&mut f.ir.ops), &f.ir.frame_objects, plain);
     }
     let mut size: Vec<i64> = fns.iter().map(|f| cost(&f.ir.ops)).collect();
     let size0 = size.clone();
@@ -476,7 +481,7 @@ pub fn inline_calls(fns: &mut [Fn], address_taken: &HashSet<String>) {
                     let b = match memo.get(&key) {
                         Some(&b) => b,
                         None => {
-                            let b = specialised_cost(callee, pinned, &key.1);
+                            let b = specialised_cost(callee, pinned, &key.1, plain);
                             memo.insert(key, b);
                             b
                         }
@@ -567,7 +572,7 @@ pub fn inline_calls(fns: &mut [Fn], address_taken: &HashSet<String>) {
                 vbase += max_vreg(&callee.ops) + 2 + callee_words(callee) + 2;
                 lbase += crate::ir::label_past(&callee.ops) + 1;
             }
-            fns[c].ir.ops = tidy(out, &fns[c].ir.frame_objects);
+            fns[c].ir.ops = tidy(out, &fns[c].ir.frame_objects, plain);
             size[c] = cost(&fns[c].ir.ops);
         }
     }
@@ -762,7 +767,7 @@ mod tests {
                 0,
             ),
         ];
-        inline_calls(&mut fns, &HashSet::default());
+        inline_calls(&mut fns, &HashSet::default(), &|_| false);
         let main = &fns[2].ir.ops;
         assert!(!main.iter().any(|op| matches!(op, IrOp::Call(_, n, _) if n == "once")), "{main:?}");
         assert_eq!(main.iter().filter(|op| matches!(op, IrOp::Call(_, n, _) if n == "twice")).count(), 2);
@@ -790,8 +795,51 @@ mod tests {
             f("small", true, small, 2),
             f("main", false, ops, 6),
         ];
-        inline_calls(&mut fns, &HashSet::default());
+        inline_calls(&mut fns, &HashSet::default(), &|_| false);
         let main = &fns[2].ir.ops;
         assert!(!main.iter().any(|op| matches!(op, IrOp::Call(..))), "{main:?}");
+    }
+
+    /// A call in a loop on a global that never runs is dead to the
+    /// inliner's measure, as to the full pipeline: its callee does not go
+    /// in.  With no global followed it would.
+    #[test]
+    fn a_call_in_a_loop_on_a_global_that_never_runs_is_not_taken() {
+        let f = |name: &str, ops: Vec<IrOp>| Fn {
+            name: name.into(),
+            is_static: name != "main",
+            may_inline: true,
+            may_take: true,
+            section: None,
+            ir: lowered(ops, 0, 0),
+        };
+        let leaf: Vec<IrOp> = [IrOp::ReadGlobal(1, "h".into())]
+            .into_iter()
+            .chain((0..20).map(|k| IrOp::Add(2 + k, 1 + k, 1)))
+            .chain([IrOp::StoreGlobal(21, "out".into()), IrOp::Ret(None)])
+            .collect();
+        // g = 5; while (g <= 2) leaf(); with the test before the loop as
+        // well as at its end.
+        let main = vec![
+            IrOp::LoadImm(0, 5),
+            IrOp::StoreGlobal(0, "g".into()),
+            IrOp::ReadGlobal(1, "g".into()),
+            IrOp::LoadImm(2, 2),
+            IrOp::Cmp(1, 2),
+            IrOp::BranchCond(crate::ir::Cond::Gt, 2),
+            IrOp::Label(1),
+            IrOp::Call(3, "leaf".into(), vec![]),
+            IrOp::ReadGlobal(4, "g".into()),
+            IrOp::Cmp(4, 2),
+            IrOp::BranchCond(crate::ir::Cond::Le, 1),
+            IrOp::Label(2),
+            IrOp::Ret(None),
+        ];
+        let adds = |plain: bool| {
+            let mut fns = vec![f("leaf", leaf.clone()), f("main", main.clone())];
+            inline_calls(&mut fns, &HashSet::default(), &|_| plain);
+            fns[1].ir.ops.iter().filter(|op| matches!(op, IrOp::Add(..))).count()
+        };
+        assert_eq!((adds(true), adds(false) > 0), (0, true));
     }
 }

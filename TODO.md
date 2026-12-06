@@ -1,32 +1,22 @@
-26. [perf] The inliner's greedy bottom-up order: a callee that measures
-   smaller is inlined into its parent first, the parent's frame then past
-   test_main's frame cap for the inline that paid (cctest_csmith_41cdd297's
-   func_14 into func_1, func_1 then not into test_main; complex_ops +7.7 %,
-   csmith_8767216d +3.3 % since 6238598c1).  Weigh an inline by what it
-   blocks.
-   - 2026-12-04, parked (not committed).  Tried: in the called-once
-     phase, a callee not taken into a function called once when its frame
-     would then keep that function out of its caller's cap (switch
-     inline_blocks).  41cdd297 -2.2 %, but over the corpus 399 faster,
-     315 slower, net +0.95 M cycles (csmith_0e8c88db +69 %, 7b9b7968
-     +26 %): the callee then stays a call, as the cap that kept the
-     function out keeps it out of the caller too, and in a loop that
-     costs more than the outer inline saves.  Taken only for calls
-     outside a loop, those losers are back, and so is 41cdd297's +2.2 %
-     (its func_14 call is in a loop of func_1): the order needs a measure
-     of what each inline saves, e.g. the loop depth of both call sites.
-   - complex_ops is not the inliner: since frame_objects its complex
-     locals are registers set twice, which constant_fold cannot see
-     through, so t /= b keeps two __fdiv calls.  Float arithmetic folded
-     in ccp (a switch ccp_floats, through fold_float_binary): complex_ops
-     -8.9 %, libsel_math_sqrtf -78 %, fmodf -60 %, no answer changed, but
-     perf_power_x +1.0 % (6560 cycles, net +5 k over the corpus): its two
-     unswitched loop copies each load the folded 0.875 and 0.03125, two
-     registers more and spills, where the computed values were one pair.
-     A constant-load CSE after unswitching made it 8 % slower; sink_inits
-     and remat are not it.
-   - csmith_8767216d is not a frame-cap block: since 6238598c1 func_11 is
-     inlined into func_1 (called once, phase 2), and that is the +3.3 %.
+26. [perf] The inliner's greedy bottom-up order and what came with it.
+   - 2026-12-06, the compiler part landed: copy_runs, m_wait_fill,
+     number_constants, ccp_floats, tidy_globals, outer_counts and unread
+     conditional moves in remove_dead (selsim: net -8.2 M cycles, 1692
+     cases faster, 183 slower, none over 1 %, no answer changed; board:
+     no wrong answer).  Weighing an inline by what it blocks
+     (inline_blocks) came out a noise-level trade with large losers and
+     was dropped; cctest_csmith_41cdd297, complex_ops and 8767216d are
+     settled by tidy_globals, ccp_floats and the current inliner.
+   - Left: selsim's L2 fetch model (item 21's IPORT rules) misses by
+     placement.  cctest_gcc_dg_long_branch's code, moved by 2 to 34
+     parcels with L2 data before it, is 0 to 10 % slower on the board than
+     in selsim (repeatable to the tick), its layout on main one of the two
+     placements of 17 within 2 %; now -10.2 %.  EMUCLK stamps after every
+     label put the misses in every segment, 5 to 75 cycles each, and a
+     shift by one whole 64-byte line still changes them: the rule depends
+     on more than where a line starts.  Probe the far jumps, the calls
+     out to L1 and the returns into L2 by absolute place; every measured
+     placement within 2 %, then A/B the corpus's board cases.
 
 27. [perf] A parameter's slot read through two names, the forwarded copy in
    its first block and promote_frame_slots' home (both live across blocks,

@@ -12,7 +12,7 @@ use crate::det_hash::HashSet;
 use std::sync::OnceLock;
 
 /// Every switch, with what turning it off leaves.
-pub const SWITCHES: [(&str, &str); 156] = [
+pub const SWITCHES: [(&str, &str); 162] = [
     ("add_chains", "a run of constant adds whose intermediate sums nothing else reads stays one add per step"),
     ("address_regs", "a load or store through an address a loop computes or keeps goes by way of I4, set right before it"),
     ("all_late", "a loop pipelined in a SIMD region places only its loads as late as their readers let them"),
@@ -30,6 +30,7 @@ pub const SWITCHES: [(&str, &str); 156] = [
     ("broadcast_hoist", "a SIMD region switches broadcasting on and off itself, each pass of the loops around it"),
     ("broadcast_loads", "a word both SIMD lanes read, loaded in the body, stops the pairing"),
     ("ccp", "a branch the constants decide is still tested, and the code only it reached is kept"),
+    ("ccp_floats", "constant propagation leaves float adds, subtracts, multiplies and divides of the values it knows computed"),
     ("circ_offsets", "circular walks accessed at offsets from the pointer stay off the DAGs"),
     ("circptr", "__builtin_circptr is computed in integer arithmetic, not by B/L registers"),
     ("compare_loops", "a loop with a compare and a conditional copy in it is not pipelined"),
@@ -37,6 +38,7 @@ pub const SWITCHES: [(&str, &str); 156] = [
     ("conditional_arith", "a conditional add or subtract is a branch around it"),
     ("constant_tests", "a path that sets a value to a constant goes on to the test of it where paths join, branching twice"),
     ("copy_lookahead", "the allocator gives a value the register an uncoloured neighbour's copy partner holds, keeping the copy, though another is free"),
+    ("copy_runs", "a register copy is forwarded into the next instruction only, not into a short run that reads the copy and then writes it"),
     ("dag2", "pointer walks use DAG1 only"),
     ("dag2_saves", "a DAG2 register the function keeps for its caller is saved by way of R0, not stored through I6"),
     ("dag_gathers", "a load off a base fixed for a loop, at an index the loop works out, goes through an I register set to the address each pass, not the base in I and the index in M"),
@@ -109,17 +111,20 @@ pub const SWITCHES: [(&str, &str); 156] = [
     ("late_loads", "a modulo-scheduled load stays as early as it can go, its register held past ii"),
     ("load_remat", "a load whose value a dead register holds is a copy of that register, never loaded again where holding it costs a spill or a register saved for the caller"),
     ("loop_top_hoist", "a stale load at a loop's top is padded past the fifth instruction, not moved there by the independent instructions after it"),
+    ("m_wait_fill", "a fixed-point compute after a gather through an M register just set stays after the gather, not in its wait"),
     ("minus_walks", "an index taken from a base in a loop, `p - k`, is computed afresh each pass, not walked down"),
     ("multifunction", "no multiply and ALU operation share an instruction, nor two data moves"),
     ("mve", "a pipelined value lives at most ii cycles, in one register, the kernel not unrolled"),
     ("narrow_compares", "a 64-bit compare of two values widened from 32 bits compares both words of each"),
     ("narrow_divisions", "a 64-bit division or remainder by a constant is a runtime call, whatever its operands"),
     ("near_loads", "a pipelined load stays two cycles ahead of its reader even where that lengthens the kernel"),
+    ("number_constants", "the loads of one constant that sibling loops each took out of themselves, meeting in one block, each keep a register of their own"),
     ("number_values", "no value numbering: a value computed twice is computed twice"),
     ("offset_chains", "an access folds the one constant add that makes its address into its offset, not a chain of them"),
     ("offset_walks", "an address that adds a value the loop does not change to its counter is computed afresh each pass"),
     ("one_pass_loops", "a hardware loop of one pass stays a loop"),
     ("one_stage", "a loop whose modulo schedule takes one stage keeps its order, stalls and all"),
+    ("outer_counts", "a loop count loaded before the DO of a loop around the loop is charged ten passes, as one not known"),
     ("outer_loops", "a loop with a hardware loop inside stays a compare-and-branch loop"),
     ("outer_walks", "pointers in a loop with a loop inside are not walked in DAG registers"),
     ("pair_blocks", "a store is paired with an access of a walk of another global in its own declared section"),
@@ -157,6 +162,7 @@ pub const SWITCHES: [(&str, &str); 156] = [
     ("sub_word", "a char or short in memory is read as its word and the lane taken out, and written by a read-modify-write of the word"),
     ("switch_search", "a switch on many constant cases tests them one after another, never halving them"),
     ("thread_jumps", "a jump to a jump is taken twice, and a jump to the next op is kept"),
+    ("tidy_globals", "the inliner measures a function with no global followed through its loads and stores, so a call in a loop on a global that never runs counts"),
     ("twins", "no SIMD pair is carried into or out of its loop in an S register"),
     ("two_offsets", "an address that adds two values its loop does not change to its counter is computed afresh each pass"),
     ("unreachable", "code no path reaches is compiled and emitted"),

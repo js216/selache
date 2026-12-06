@@ -3,10 +3,10 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0xf3f531f8 */
-/* @exp_ticks 0x8c18 */
+/* @exp_ticks 0x8017 */
 /* @sim_err 5739 */
-/* @max_ticks 0x4d000 */
-/* @slow_without auto_place */
+/* @max_ticks 266000 */
+/* @slow_without auto_place,m_wait_fill */
 
 /* Two 96 KiB tables looked up at random.  One unit's own L1 budget holds
    only one of them and sends the other to L2, where each read waits about

@@ -3,7 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x8e721e11 */
-/* @exp_ticks 0x3bb3 */
+/* @exp_ticks 0x39bf */
+/* @sim_err 2365 */
 /* @max_ticks 250000 */
 /* @slow_without frame_peaks */
 

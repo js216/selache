@@ -3,8 +3,10 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x55 */
-/* @exp_ticks 0x81 */
+/* @exp_ticks 0x1c */
 /* @sim_err 21 */
+/* @max_ticks 600 */
+/* @slow_without ccp_floats */
 
 #include <math.h>
 #include <stddef.h>

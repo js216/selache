@@ -3,10 +3,10 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0xa85d7c78 */
-/* @exp_ticks 0x2956 */
+/* @exp_ticks 0x189d */
 /* @sim_err 1694 */
-/* @max_ticks 95000 */
-/* @slow_without far_shift_counts */
+/* @max_ticks 51700 */
+/* @slow_without copy_runs,far_shift_counts */
 
 // Each 64-bit value's halves folded together and its top bits added in:
 // the distances are loaded once, before the loop, and are constants at

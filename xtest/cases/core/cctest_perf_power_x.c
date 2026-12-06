@@ -3,10 +3,10 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x63b6646b */
-/* @exp_ticks 0x19acc */
+/* @exp_ticks 0x143fb */
 /* @sim_err 16827 */
-/* @max_ticks 700000 */
-/* @slow_without dag_gathers,dag_walks,early_index,far_exits,forward_copies,graph,hoist,hwloops,index_walks,inner_unswitch,remat */
+/* @max_ticks 668000 */
+/* @slow_without dag_gathers,dag_walks,far_exits,forward_copies,graph,hoist,hwloops,index_walks,inner_unswitch,number_constants */
 
 /* An FFT analyzer's linear averaging (dsp/fftk_asm.s's afft_power_x
    in C, its PX_LINEAR mode): count bins of A's and B's powers, and with
