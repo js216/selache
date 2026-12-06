@@ -20,6 +20,14 @@
      a selcc that runs past SEL_COMPILE_TIMEOUT (900 s) and fails the
      case.
 
+39. [determinism] selcc's output differs from one run to the next on the
+   same input: perf_jam_passes gave four different assemblies from four
+   identical runs, and perf_afft_dif_g differs too (main 7a9533f2a does
+   not reproduce its own earlier output).  Likely a randomly seeded hash
+   map's iteration order reaching code generation.  Find every such
+   place, make the output a function of the input alone, and add a test
+   that compiles these cases twice and compares.  1 d
+
 26. [perf] The inliner's greedy bottom-up order: a callee that measures
    smaller is inlined into its parent first, the parent's frame then past
    test_main's frame cap for the inline that paid (cctest_csmith_41cdd297's
