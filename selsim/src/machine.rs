@@ -4598,6 +4598,12 @@ impl<'p> Machine<'p> {
                 let v = if sub_op & 0x8 != 0 { v | self.rf(rn) } else { v };
                 self.set_shift(rn, v, sv);
             }
+            // ROT by an immediate, as by a register (found by
+            // xtest/insn_fuzz.py: selsim stopped on it).
+            4 => {
+                let n = (imm as i8 as i32).rem_euclid(32) as u32;
+                self.set_shift(rn, x.rotate_left(n), false);
+            }
             1 => {
                 let pos = (imm & 0x3F) as u32;
                 let len = ((imm >> 6) as u32) | ((data_hi as u32 & 0xF) << 2);
@@ -6980,6 +6986,16 @@ mod tests {
                 Some(w) => assert_eq!(m.rf(0), w, "{x} by {y}"),
                 None => assert!(f32::from_bits(m.rf(0)).is_nan(), "{x} by {y}: {:x}", m.rf(0)),
             }
+        }
+    }
+
+    /// ROT by an immediate rotates as ROT by a register: selsim used to
+    /// stop on it.
+    #[test]
+    fn rot_by_an_immediate_rotates() {
+        for (n, want) in [(1, 0x0000_0003u32), (-1, 0xC000_0000), (31, 0xC000_0000), (-33, 0xC000_0000), (127, 0xC000_0000)] {
+            let m = run(&["R1 = 0x80000001", &format!("R0 = ROT R1 BY {n}")]);
+            assert_eq!(m.rf(0), want, "BY {n}");
         }
     }
 
