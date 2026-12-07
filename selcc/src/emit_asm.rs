@@ -1661,11 +1661,14 @@ fn estimated_sw_bytes(
             }
         }
 
-        let isa_bytes = selinstr::encode::encode(&mi.instr).expect("instruction encoding failed");
         let force_isa = no_compress_label.is_some() || mi.reloc.is_some();
-        let len = if force_isa {
+        // RFRAME has its 16-bit parcel only (selinstr's `Rframe`).
+        let len = if matches!(mi.instr, Instruction::Rframe) {
+            2
+        } else if force_isa {
             6
         } else {
+            let isa_bytes = selinstr::encode::encode(&mi.instr).expect("instruction encoding failed");
             selinstr::visa_encode::visa_encode(&mi.instr, &isa_bytes).len()
         };
         bytes = bytes.saturating_add(len);
@@ -13506,7 +13509,8 @@ mod tests {
     /// full selas path, proving that the text is valid assembly.
     fn round_trip_disasm(src: &str) -> Vec<String> {
         let m = compile(src);
-        let doj = selas::assemble_text(&m.text, None, &[], &[], false)
+        // VISA, as the board's code is: RFRAME has no 48-bit form.
+        let doj = selas::assemble_text(&m.text, None, &[], &[], true)
             .unwrap_or_else(|e| panic!("selas rejected selcc asm: {e}\nasm:\n{}", m.text));
         let hdr = selelf::elf::parse_header(&doj).unwrap();
         let code = [
@@ -13519,9 +13523,11 @@ mod tests {
         .into_iter()
         .find_map(|section| code_section_bytes(&doj, &hdr, section))
         .unwrap_or_default();
-        selinstr::disasm::disassemble(&code, 0, false)
+        // The VISA disassembler writes lower case; the checks below
+        // read the 48-bit disassembler's upper case.
+        selinstr::visa::disassemble_visa(&code, 0, selinstr::disasm::decode_instruction)
             .into_iter()
-            .map(|l| l.text)
+            .map(|l| l.text.to_uppercase().replace("0X", "0x"))
             .collect()
     }
 
@@ -15993,7 +15999,9 @@ mod tests {
             let close = line[open..].find(')').unwrap() + open;
             let hex = &line[open + 6..close];
             let offset = u32::from_str_radix(hex, 16).unwrap() as usize;
-            let end_idx = do_idx + offset;
+            // RELADDR counts 16-bit parcels; the DO and its body are
+            // 48 bits each.
+            let end_idx = do_idx + offset / 3;
             assert!(
                 end_idx < text.len(),
                 "DO at {do_idx} with offset 0x{offset:x} points past end ({})",
@@ -16007,7 +16015,7 @@ mod tests {
             // (a frame-relative DM write), not a specific offset.
             assert!(
                 (end_line.contains("DM (-0x") && end_line.contains(",I6)="))
-                    || (end_line.contains(" + ") && !end_line.contains("JUMP")),
+                    || (end_line.contains('+') && !end_line.contains("JUMP")),
                 "DO at {do_idx}: end at {end_idx} is {end_line:?}, expected the accumulator update"
             );
         }
@@ -16073,8 +16081,9 @@ mod tests {
                }"#,
         );
         let text = lines.join("\n");
-        for want in ["F3 = F5 * F5", "LSHIFT R6 BY", "EMUCLK2"] {
-            assert!(text.contains(want), "{want} missing from\n{text}");
+        let squeezed = text.replace(' ', "");
+        for want in ["F3=F5*F5", "LSHIFTR6BY", "EMUCLK2"] {
+            assert!(squeezed.contains(want), "{want} missing from\n{text}");
         }
     }
 
@@ -16355,7 +16364,7 @@ mod tests {
         // true arm still copies its one into the merge register; what the
         // program computes is checked in tests/exec.rs.
         let text = round_trip_disasm("volatile int va, vb; int f(void) { int a = va; int b = vb; return !a + !b; }");
-        let pass_count = text.iter().filter(|t| t.contains("= PASS ")).count();
+        let pass_count = text.iter().filter(|t| t.contains("PASS ")).count();
         assert!(
             pass_count >= 2,
             "expected a PASS copy per LNot, got {pass_count} in: {text:?}"
@@ -16440,7 +16449,7 @@ mod tests {
             m.text
         );
         // Still round-trips.
-        let _ = selas::assemble_text(&m.text, None, &[], &[], false).unwrap();
+        let _ = selas::assemble_text(&m.text, None, &[], &[], true).unwrap();
     }
 
     #[test]
@@ -16454,7 +16463,7 @@ mod tests {
             "expected packed hello bytes in asm, got:\n{}",
             m.text
         );
-        let _ = selas::assemble_text(&m.text, None, &[], &[], false).unwrap();
+        let _ = selas::assemble_text(&m.text, None, &[], &[], true).unwrap();
     }
 
     #[test]
@@ -16501,7 +16510,8 @@ mod tests {
         // After the round trip the .doj must contain a relocation against
         // the external symbol, not a hard-coded zero address.
         let m = compile("int ext(int); int f() { return ext(2) + 1; }");
-        let doj = selas::assemble_text(&m.text, None, &[], &[], false).unwrap();
+        // VISA, as the board's code is: RFRAME has no 48-bit form.
+        let doj = selas::assemble_text(&m.text, None, &[], &[], true).unwrap();
         let syms = selelf::elf::extract_global_symbols(&doj).unwrap();
         // `ext.` should appear as an undefined symbol in the object.
         assert!(

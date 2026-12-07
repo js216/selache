@@ -536,7 +536,17 @@ fn assemble_source_inner(raw_src: &str, visa: bool) -> Result<Vec<u8>> {
             } else {
                 sec.word_offset()
             };
-            if sec.is_visa {
+            if sec.is_visa && matches!(instr, selinstr::encode::Instruction::Rframe) {
+                // RFRAME has its 16-bit parcel only (selinstr's `Rframe`).
+                if !open_loops.is_empty() || no_compress_dir {
+                    return Err(crate::error::Error::Assemble(format!(
+                        "RFRAME has no 48-bit form, and here it would be 48 bits ({})",
+                        if no_compress_dir { ".NOCOMPRESS" } else { "a DO loop body" }
+                    )));
+                }
+                sec.parcel_count += 1;
+                sec.code.extend_from_slice(&[0x19, 0x01]);
+            } else if sec.is_visa {
                 let isa_bytes =
                     selinstr::encode::encode(instr).map_err(|e| crate::error::Error::Assemble(format!("{e}")))?;
                 // Force the 48-bit ISA form under either of two
