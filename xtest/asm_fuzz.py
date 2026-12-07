@@ -14,10 +14,16 @@ tables alone (each field cites its Type, figure or table), and the two
 assemble to the same word again.  A refusal by selas of something the
 Programming Reference allows is a difference too.
 
+Each instruction is assembled twice: in 48 bits (.NOCOMPRESS) and as
+VISA code, where selas may choose any of the 16-, 32- or 48-bit words the
+Programming Reference has for it, and the word it chooses must be one of
+them; the summary counts the widths it chose.
+
 Where the Programming Reference leaves a field open or gives it wrong, the
-board decided (the probes of item 12, 2026-12-07), and the comment says
-so: Type 2's fixed bits, the multifunction operation numbers, Type 7's
-idis, (SW) and (NW), OR FDEP's immediate codes.
+board decided (the probes of items 12 and 40, 2026-12-07), and the comment
+says so: Type 2's fixed bits, the multifunction operation numbers, Type
+7's idis, (SW) and (NW), OR FDEP's immediate codes, the fixed bits of
+several VISA figures, RFRAME's only word.
 
 -s seeds the run (random unless given, always printed); -n COUNT
 instructions (default 2000); --forever keeps going, appending each
@@ -133,9 +139,53 @@ def mul_op(kind, mr, m):
     return (top << 6) | (yx << 4) | (f << 3) | (mr << 1) | r
 
 
+# Short compute (Table 18-2, Figure 18-2, the opcode table after it):
+# 1100 opcode[3:0] rn[3:0] rx[3:0], "one source register and one
+# destination register must be identical".  Keyed by the generator's
+# syntax template; (opcode, needs n == x, fields from (n, x, y)).
+SHORT = {("alu", "{n} = {x} + {y}"): (0x0, 1, lambda n, x, y: (n, y)),
+         ("alu", "{n} = {x} - {y}"): (0x1, 1, lambda n, x, y: (n, y)),
+         ("alu", "{n} = PASS {x}"): (0x2, 0, lambda n, x, y: (n, x)),
+         ("alu", "COMP({x}, {y})"): (0x3, 0, lambda n, x, y: (x, y)),
+         ("alu", "{n} = NOT {x}"): (0x4, 0, lambda n, x, y: (n, x)),
+         ("alu", "{n} = {x} + 1"): (0x5, 0, lambda n, x, y: (n, x)),
+         ("alu", "{n} = {x} - 1"): (0x6, 0, lambda n, x, y: (n, x)),
+         ("falu", "{n} = {x} + {y}"): (0x8, 1, lambda n, x, y: (n, y)),
+         ("falu", "{n} = {x} - {y}"): (0x9, 1, lambda n, x, y: (n, y)),
+         ("falu", "{n} = FLOAT {rx}"): (0xA, 0, lambda n, x, y: (n, x)),
+         ("falu", "COMP({x}, {y})"): (0xB, 0, lambda n, x, y: (x, y)),
+         ("alu", "{n} = {x} AND {y}"): (0xC, 1, lambda n, x, y: (n, y)),
+         ("alu", "{n} = {x} OR {y}"): (0xD, 1, lambda n, x, y: (n, y)),
+         ("alu", "{n} = {x} XOR {y}"): (0xE, 1, lambda n, x, y: (n, y))}
+
+# VISA words, each (bytes, word, mask) with the 32-bit forms as bits
+# 47:16 and the 16-bit ones as bits 47:32 of their figures.  Where a
+# figure's fixed (grey) bits are a placeholder -- Types 2b, 5b's move,
+# 9b, 11c, 17b, 19a's BITREV, 22c, 25c draw fixed bits that are another
+# type's, or that would read as a 48-bit word -- the board decided, as
+# the comment there says: a probe ran each of selas's words for 2b, 5b,
+# 9b, 11c, 17b, BITREV and CJUMP (PC, n) and got the instruction's result
+# (item 40, 2026-12-07).
+M32V = 0xFFFFFFFF
+
+
+def v2b(cf, mask=0xFFFFFFFFFFFF):
+    """Type 2b (Figure 14-4): 000000011 in 31:23 (board; the figure
+    draws Type 2c's 1100), compute[22:0]."""
+    return (4, (0b000000011 << 23) | cf, 0xFF800000 | (mask & 0x7FFFFF))
+
+
+def vtop(w48, low7):
+    """A 32-bit form that is its 48-bit type's bits 47:23 and seven bits
+    below them where the compute was: 0111111 (Figures 14-2, 14-7, 14-15,
+    14-16, 14-20), or BH and BHSE codes (Figures 14-7, 14-11)."""
+    return (4, ((w48 >> 16) & 0xFFFFFF80) | low7, M32V)
+
+
 class Gen:
     def __init__(self, r):
         self.r = r
+        self.v = []
 
     def reg(self, lo=0, hi=15):
         return self.r.randrange(lo, hi + 1)
@@ -160,6 +210,7 @@ class Gen:
         """(text, word, mask): mask has the bits the Programming Reference
         fixes; others are open."""
         r = self.r
+        self.v = []
         k = r.randrange(12)
         if k == 0:  # Type 2a, ALU fixed
             t, op, usey = r.choice(ALU)
@@ -170,6 +221,7 @@ class Gen:
             mask = 0xFFFFFFFFFFFF if usey else 0xFFFFFFFFFFF0
             if t.startswith("COMP"):
                 mask &= ~0xF00
+            self.short("alu", t, cv, ("alu", op, nn, x, y), n, x, y, mask)
             # Type 2a: 0x01 in bits 47:40 and the condition in 37:33 (board:
             # the Type 2a figure repeats Type 1's fixed bits).
             return text, (0x01 << 40) | (cv << 33) | compute(("alu", op, nn, x, y)), mask
@@ -182,6 +234,7 @@ class Gen:
             mask = 0xFFFFFFFFFFFF if usey else 0xFFFFFFFFFFF0
             if t.startswith("COMP"):
                 mask &= ~0xF00
+            self.short("falu", t, cv, ("alu", op, nn, x, y), n, x, y, mask)
             return text, (0x01 << 40) | (cv << 33) | compute(("alu", op, nn, x, y)), mask
         if k == 2:  # Type 2a, multiplier
             m = r.choice(MODS)
@@ -208,6 +261,10 @@ class Gen:
             if "I" in m and m.endswith("R"):
                 return None
             cv, ct = self.cond()
+            if cv == 31:
+                self.v.append(v2b(compute(("mul", op, n, x, y))))
+                if text == f"R{n} = R{x} * R{y} (SSI)" and n == x:
+                    self.v.append((2, 0xC000 | (0x7 << 8) | (n << 4) | y, 0xFFFF))  # Figure 18-2, opcode 0111
             return ct + text, (0x01 << 40) | (cv << 33) | compute(("mul", op, n, x, y)), 0xFFFFFFFFFFFF
         if k == 3:  # Type 2a, shifter by a register
             t, op = r.choice(SHIFT)
@@ -218,6 +275,8 @@ class Gen:
             mask = 0xFFFFFFFFFFFF if "{y}" in t else 0xFFFFFFFFFFF0
             if t.startswith("BTST"):
                 mask &= ~0xF00
+            if cv == 31:
+                self.v.append(v2b(compute(("shift", op, nn, x, y)), mask))
             return text, (0x01 << 40) | (cv << 33) | compute(("shift", op, nn, x, y)), mask
         if k == 4:  # Type 6a (no memory): immediate shift, bit or field op
             n, x = self.reg(), self.reg()
@@ -249,6 +308,7 @@ class Gen:
         if k == 5:  # Type 17a: ureg = data32
             u = r.choice(sorted(UREG))
             v = r.getrandbits(32) if r.random() < 0.6 else r.randrange(-40000, 40000)
+            self.v17b(u, v)
             return f"{u} = {self.num(v)}", (0x0F << 40) | (UREG[u] << 32) | (v & M32), 0xFFFFFFFFFFFF
         if k == 6:  # Type 18a: BIT op sreg data32
             ops = {"SET": 0, "CLR": 1, "TGL": 2, "TST": 4, "XOR": 5}  # BOP Encode Table
@@ -290,12 +350,35 @@ class Gen:
             # BHSE table (bw 0 0 0, bwse 0 1 0, sw 1 0 0, swse 1 1 0).
             return text, (0x0D << 41) | (d << 40) | (l << 38) | (x << 36) | (n << 32) | a, 0xFFFFFFFFFFFF
         if k == 10:
-            return self.more()
+            it = self.more()
+            if it and isinstance(it[1], int) and it[1] >> 40 == 0x01 and (it[1] >> 33) & 0x1F == 31 \
+                    and not any(n == 4 for n, _, _ in self.v):
+                self.v.append(v2b(it[1] & 0x7FFFFF, it[2]))  # Type 2b of a multifunction
+            return it
         # Type 17a again with a word-sized negative literal
         u = f"R{self.reg()}"
-        v = -r.randrange(1, 1 << 31)
+        v = -r.randrange(1, 1 << 31) if r.random() < 0.7 else -r.randrange(1, 1 << 15)
+        self.v17b(u, v)
         return f"{u} = 0x{v & M32:X}", (0x0F << 40) | (UREG[u] << 32) | (v & M32), 0xFFFFFFFFFFFF
 
+
+    def short(self, unit, t, cv, c, n, x, y, mask):
+        """Type 2b and, where Table 18-2's list has the operation, 2c."""
+        if cv != 31:
+            return
+        self.v.append(v2b(compute(c), mask))
+        sc = SHORT.get((unit, t))
+        if sc and (not sc[1] or n == x):
+            a, b = sc[2](n, x, y)
+            self.v.append((2, 0xC000 | (sc[0] << 8) | (a << 4) | b, 0xFFFF))
+
+    def v17b(self, u, v):
+        """Type 17b (Figure 16-8): 000011111 in 31:23 (board; the figure
+        draws Type 16b's 1001), ureg[6:0], data16 sign-extended
+        (imm16visa, -0x8000:0x7fff)."""
+        sv = v - (1 << 32) if v >= 1 << 31 else v
+        if -0x8000 <= sv < 0x8000:
+            self.v.append((4, (0b000011111 << 23) | (UREG[u] << 16) | (sv & 0xFFFF), M32V))
 
     def comp_opt(self):
         """An optional compute for Types 3a, 4a, 7a and 9a: (text, field)."""
@@ -310,7 +393,7 @@ class Gen:
 
     def more(self):
         r = self.r
-        k = r.randrange(19)
+        k = r.randrange(28)
         cv, ct = self.cond()
         if k == 0:  # Type 3a: ureg <-> DM/PM(Ii,Mm), with a compute
             g, d, u, lw = r.randrange(2), r.randrange(2), r.randrange(2), r.randrange(2)
@@ -323,8 +406,16 @@ class Gen:
             t = ct + ct2 + (f"{mem} = {reg}" if d else f"{reg} = {mem}") + (" (LW)" if lw else "")
             # Type 3a (ACCESS Encode Table; the figure is Type 1a's): 010 u i
             # m cond g d l ureg compute.
-            return t, ((2 << 45) | (u << 44) | (i << 41) | (m << 38) | (cv << 33) | (g << 32) | (d << 31)
-                       | (lw << 30) | (UREG[reg] << 23) | cf), 0xFFFFFFFFFFFF
+            w = ((2 << 45) | (u << 44) | (i << 41) | (m << 38) | (cv << 33) | (g << 32) | (d << 31)
+                 | (lw << 30) | (UREG[reg] << 23) | cf)
+            if not ct2:
+                # Type 3b (Figure 14-7, ACCESS and BH tables): 01111 in
+                # 22:18, w x 11 for a word (and for (LW), l 1).
+                self.v.append(vtop(w, 0x3F))
+                if u and not g and not lw and cv == 31 and reg.startswith("R"):
+                    # Type 3c (Figure 14-8): 1001 dmi dmm d 1 dreg.
+                    self.v.append((2, 0x9000 | (i << 9) | (m << 6) | (d << 5) | 0x10 | UREG[reg], 0xFFFF))
+            return t, w, 0xFFFFFFFFFFFF
         if k == 1:  # Type 3d: Dreg sub-word through Ii, Mm
             wd = r.choice(["BW", "BWSE", "SW", "SWSE"])
             d = 0 if wd.endswith("SE") else r.randrange(2)
@@ -334,8 +425,12 @@ class Gen:
             t = ct + (f"{mem} = R{n} ({wd})" if d else f"R{n} = {mem} ({wd})")
             l, x = int(wd.startswith("SW")), int(wd.endswith("SE"))
             # Figure 14-9: 22:19 0110, ex 18, w 17, x 16; l in bit 30.
-            return t, ((2 << 45) | (u << 44) | (i << 41) | (m << 38) | (cv << 33) | (g << 32) | (d << 31)
-                       | (l << 30) | (n << 23) | (0b0110 << 19) | (x << 16)), 0xFFFFFFFFFFFF
+            w = ((2 << 45) | (u << 44) | (i << 41) | (m << 38) | (cv << 33) | (g << 32) | (d << 31)
+                 | (l << 30) | (n << 23) | (0b0110 << 19) | (x << 16))
+            # Type 3b (Figure 14-7; BH and BHSE tables: (bw) l0 x0 w0,
+            # (bwse) l0 x1 w0, (sw) l1 x0 w0, (swse) l1 x1 w0).
+            self.v.append(vtop(w, 0x3C | x))
+            return t, w, 0xFFFFFFFFFFFF
         if k == 2:  # Type 4a: Dreg <-> DM/PM(Ii, data6), with a compute
             g, d, u = r.randrange(2), r.randrange(2), r.randrange(2)
             i, n, v = self.reg(0, 7), self.reg(), r.randrange(-32, 32)
@@ -346,6 +441,14 @@ class Gen:
             # Figure 14-10: 0110 i g d u cond data[5] data[4:0] dreg compute.
             w4 = ((0b0110 << 44) | (i << 41) | (g << 40) | (d << 39) | (u << 38) | (cv << 33)
                   | (((v >> 5) & 1) << 32) | ((v & 0x1F) << 27) | (n << 23) | cf)
+            if not ct2:
+                # Type 4b (Figure 14-11): 0111 in 22:19, l x w 111 for a word.
+                self.v.append(vtop(w4, 0x3F))
+                if u == 0 and cv == 31:
+                    # Type 15b, the same access (Figure 16-4): 1001 i d l 0 g
+                    # 01000, 00 ureg[6:0] data[6:0].
+                    self.v.append((4, (0b1001 << 28) | (i << 25) | (d << 24) | (g << 21) | (0b01000 << 16)
+                                   | (n << 7) | (v & 0x7F), M32V))
             if u == 0 and not cf and cv == 31:
                 # The same access is Type 15a too (data32, Ii), a choice
                 # either table allows.
@@ -361,15 +464,24 @@ class Gen:
             t = ct + (f"{mem} = R{n} ({wd})" if d else f"R{n} = {mem} ({wd})")
             l, x = int(wd.startswith("SW")), int(wd.endswith("SE"))
             # Figure 14-12: 22:19 0110, l 18, w 17, x 16.
-            return t, ((0b0110 << 44) | (i << 41) | (g << 40) | (d << 39) | (u << 38) | (cv << 33)
-                       | (((v >> 5) & 1) << 32) | ((v & 0x1F) << 27) | (n << 23) | (0b0110 << 19) | (l << 18)
-                       | (x << 16)), 0xFFFFFFFFFFFF
+            w = ((0b0110 << 44) | (i << 41) | (g << 40) | (d << 39) | (u << 38) | (cv << 33)
+                 | (((v >> 5) & 1) << 32) | ((v & 0x1F) << 27) | (n << 23) | (0b0110 << 19) | (l << 18)
+                 | (x << 16))
+            # Type 4b (Figure 14-11; BH and BHSE: (bw) l0 x0 w0, (sw) l1 x0
+            # w0, (bwse) l0 x1 w0, (swse) l1 x1 w0).
+            self.v.append(vtop(w, 0x38 | (l << 2) | x))
+            return t, w, 0xFFFFFFFFFFFF
         if k == 4:  # Type 15a: ureg <-> DM/PM(data32, Ii)
             g, d, lw = r.randrange(2), r.randrange(2), r.randrange(2)
             i, v = self.reg(0, 7), r.randrange(-(1 << 31), 1 << 31)
             reg = f"R{self.reg()}" if lw or r.random() < 0.7 else r.choice(["USTAT1", "ASTATX", "S7", "MODE1"])
             mem = f"{'PM' if g else 'DM'}({self.num(v)}, I{i + 8 * g})"
             t = (f"{mem} = {reg}" if d else f"{reg} = {mem}") + (" (LW)" if lw else "")
+            if -64 <= v < 64:
+                # Type 15b (Figure 16-4): 1001 i d l 0 g 01000, 00 ureg data7
+                # (imm7visa).
+                self.v.append((4, (0b1001 << 28) | (i << 25) | (d << 24) | (lw << 23) | (g << 21) | (0b01000 << 16)
+                               | (UREG[reg] << 7) | (v & 0x7F), M32V))
             # Figure 16-3: 101 g i d l ureg data32.
             return t, ((0b101 << 45) | (g << 44) | (i << 41) | (d << 40) | (lw << 39) | (UREG[reg] << 32)
                        | (v & M32)), 0xFFFFFFFFFFFF
@@ -377,6 +489,11 @@ class Gen:
             g, i, m = r.randrange(2), self.reg(0, 7), self.reg(0, 7)
             v = r.getrandbits(32)
             t = f"{'PM' if g else 'DM'}(I{i + 8 * g}, M{m + 8 * g}) = {self.num(v)}"
+            sv = v - (1 << 32) if v >= 1 << 31 else v
+            if -0x8000 <= sv < 0x8000:
+                # Type 16b (Figure 16-6): 1001 i m g 00100, data16 (imm16visa).
+                self.v.append((4, (0b1001 << 28) | (i << 25) | (m << 22) | (g << 21) | (0b00100 << 16)
+                               | (sv & 0xFFFF), M32V))
             # Figure 16-5: 1001 i m g 000 sl by data32.
             return t, (0b1001 << 44) | (i << 41) | (m << 38) | (g << 37) | v, 0xFFFFFFFFFFFF
         if k == 6:  # Type 7a: MODIFY (Ii, Mm), a destination, a compute
@@ -388,6 +505,10 @@ class Gen:
             if body.startswith("MODIFY"):
                 dst = i
             nw, sw = int(width == " (NW)"), int(width == " (SW)")
+            if not ct2 and not width:
+                # Type 7b (Figure 14-20): Type 7a's 47:24, 00111111 in 23:16.
+                self.v.append((4, (0x04 << 24) | (g << 22) | (cv << 17) | (i << 14) | (m << 11) | ((dst ^ i) << 8)
+                               | 0x3F, M32V))
             # Figure 14-19: 0x04 in 47:40, g 38, cond, is 32:30, m 29:27,
             # compute; idis (26:24) is the destination XOR the source, (NW)
             # bit 39 and (SW) bit 23 (board, item 12).
@@ -408,6 +529,12 @@ class Gen:
             if dst == src:
                 return None
             sv, dv = UREG[src], UREG[dst]
+            if not ct2:
+                # Type 5b (Figure 14-15): Type 5a's 47:23, and 0111111 in
+                # 22:16 as every 32-bit form without its compute has it
+                # (board; the figure draws 0000000).
+                self.v.append((4, (0b01110 << 27) | ((sv >> 2) << 22) | (cv << 17) | (((sv >> 1) & 1) << 16)
+                               | ((sv & 1) << 15) | (dv << 7) | 0x3F, M32V))
             # Figure 14-13: 01110 src[6:2] cond src[1] (32) src[0] (31) dst
             # (29:23) compute.
             return ct + ct2 + f"{dst} = {src}", ((0b01110 << 43) | ((sv >> 2) << 38) | (cv << 33) | (((sv >> 1) & 1) << 32)
@@ -419,20 +546,25 @@ class Gen:
             t = ct + ("RTI" if x else "RTS") + (f" ({', '.join(opts)})" if opts else "")
             if ct2:
                 t += ", " + ct2[:-2]
+            if not ct2:
+                # Type 11c (Figure 15-6): x 8, 1 in 7, j 6, cond 5:1, lr 0;
+                # 0000101 in 15:9, Type 11a's (board; the figure draws 1100000).
+                self.v.append((2, (0b0000101 << 9) | (x << 8) | 0x80 | (("DB" in opts) << 6) | (cv << 1)
+                               | ("LR" in opts), 0xFFFF))
             # Figure 15-5: 0000101 x cond, j 26, e 25, lr 24, compute.
             return t, ((0b0000101 << 41) | (x << 40) | (cv << 33) | (("DB" in opts) << 26) | (("LR" in opts) << 24)
                        | cf), 0xFFFFFFFFFFFF
         if k == 11:  # Type 12a: LCNTR = data16, DO (PC, reladdr) UNTIL LCE
             n, rel = r.randrange(1, 1 << 16), r.randrange(1, 1 << 15)
             # Figure 15-7: 00001100 data[15:0] in 39:24, mode 23, reladdr.
-            return (f"LCNTR = {self.num(n)}, DO (PC, {self.num(rel)}) UNTIL LCE",
+            return (f"LCNTR = {self.num(n)}, DO (PC, {self.num(rel, 24)}) UNTIL LCE",
                     (0x0C << 40) | (n << 24) | rel, 0xFFFFFFFFFFFF)
         if k == 12:  # Type 13a: DO (PC, reladdr) UNTIL term
             c = r.choice([c for c in COND if c not in ("TF", "BM") and "FLAG" not in c] + ["LCE"])
             term = 15 if c == "LCE" else COND[c]
             rel = r.randrange(1, 1 << 15)
             # Figure 15-9: 00001110 term (37:33), mode 23, reladdr.
-            return f"DO (PC, {self.num(rel)}) UNTIL {c}", (0x0E << 40) | (term << 33) | rel, 0xFFFFFFFFFFFF
+            return f"DO (PC, {self.num(rel, 24)}) UNTIL {c}", (0x0E << 40) | (term << 33) | rel, 0xFFFFFFFFFFFF
         if k == 13:  # Type 20a: PUSH and POP of the stacks, FLUSH CACHE
             bits = {"PUSH LOOP": 39, "POP LOOP": 38, "PUSH STS": 37, "POP STS": 36, "PUSH PCSTK": 35, "POP PCSTK": 34,
                     "FLUSH CACHE": 33}
@@ -454,6 +586,10 @@ class Gen:
             pmv = f"PM(I{pi + 8}, M{pm + 8}) = R{pr}" if pd else f"R{pr} = PM(I{pi + 8}, M{pm + 8})"
             if not dd and not pd and dr == pr:
                 return None
+            if not ct2:
+                # Type 1b (Figure 14-2): Type 1a's 47:23, 0111111 in 22:16.
+                self.v.append((4, (1 << 29) | (dd << 28) | (di << 25) | (dm << 22) | (pd << 21) | (dr << 17)
+                               | (pi << 14) | (pm << 11) | (pr << 7) | 0x3F, M32V))
             # Figure 14-1: 001 dmd dmi dmm pmd dmdreg pmi pmm pmdreg compute.
             return (ct2 + dmv + ", " + pmv, (1 << 45) | (dd << 44) | (di << 41) | (dm << 38) | (pd << 37) | (dr << 33)
                     | (pi << 30) | (pm << 27) | (pr << 23) | cf, 0xFFFFFFFFFFFF)
@@ -529,14 +665,37 @@ class Gen:
             a = r.getrandbits(24)
             # Figure 17-9: 00011000, bit 34 (the figure's (DB)), addr24.
             return f"CJUMP 0x{a:X} (DB)", (0x18 << 40) | (1 << 34) | a, 0xFFFFFFFFFFFF
-        # Type 9a: JUMP/CALL (Mm, Ii)
+        # Type 9a: JUMP/CALL (Mm, Ii) or (PC, reladdr6), with a compute or an
+        # ELSE compute
         b, i, m = r.randrange(2), self.reg(0, 7), self.reg(0, 7)
-        opts = r.choice([[], ["DB"], ["LA"], ["CI"], ["DB", "LA"]] if not b else [[], ["DB"]])
-        t = ct + ("CALL" if b else "JUMP") + f" (M{m + 8}, I{i + 8})" + (f" ({', '.join(opts)})" if opts else "")
-        # Figure 15-2: 0000100 rel b a cond pmi pmm j e ci compute.
-        return t, ((0b0000100 << 41) | (b << 39) | (("LA" in opts) << 38) | (cv << 33) | (i << 30) | (m << 27)
-                   | (("DB" in opts) << 26) | (("CI" in opts) << 24)), 0xFFFFFFFFFFFF
-
+        # JUMPCLAUSE Encode Table (Type 9a): (ci), (db), (db,ci), (la),
+        # (db,la); a CALL (db) only.
+        opts = r.choice([[], ["DB"], ["LA"], ["CI"], ["DB", "LA"], ["DB", "CI"]] if not b else [[], ["DB"]])
+        rel = int(r.random() < 0.3)
+        if rel:
+            off = r.randrange(-32, 32)
+            tgt, f = f"(PC, {self.num(off, 6)})", off & 0x3F
+        else:
+            tgt, f = f"(M{m + 8}, I{i + 8})", (i << 3) | m
+        ct2, cf = self.comp_opt()
+        e = int(bool(ct2) and bool(ct) and r.random() < 0.5)
+        t = ct + ("CALL" if b else "JUMP") + f" {tgt}" + (f" ({', '.join(opts)})" if opts else "")
+        if ct2:
+            t += ", " + ("ELSE " if e else "") + ct2[:-2]
+        if not ct2 and not rel:
+            # Type 9b (Figure 15-3): Type 9a's 47:24, and bits 23:16 0x3F
+            # (board; the figure draws 0).
+            self.v.append((4, (0b0000100 << 25) | (b << 23) | (("LA" in opts) << 22) | (cv << 17) | (i << 14)
+                           | (m << 11) | (("DB" in opts) << 10) | (("CI" in opts) << 8) | 0x3F, M32V))
+        # Figure 15-2: 0000100 rel b a cond pmi pmm j e ci compute; with rel
+        # the offset where pmi and pmm are (ADDRCLAUSE Encode Table).
+        w = ((0b0000100 << 41) | (rel << 40) | (b << 39) | (("LA" in opts) << 38) | (cv << 33) | (f << 27)
+             | (("DB" in opts) << 26) | (e << 25) | (("CI" in opts) << 24) | cf)
+        if rel and not ct2:
+            # Without a compute it is Type 8a's (PC, reladdr24) too (Figure 15-1).
+            return t, [w, (0b0000011 << 41) | (1 << 40) | (b << 39) | (("LA" in opts) << 38) | (cv << 33)
+                       | (("DB" in opts) << 26) | (("CI" in opts) << 24) | (off & 0xFFFFFF)], 0xFFFFFFFFFFFF
+        return t, w, 0xFFFFFFFFFFFF
 
 def respell(text, r):
     """The same instruction with random case and spacing."""
@@ -551,13 +710,15 @@ def respell(text, r):
     return t
 
 
-def assemble(lines, d):
-    """selas's 48-bit word for each line (None where it refuses)."""
+def assemble(lines, d, visa=False):
+    """selas's word for each line, (bytes, word) (None where it refuses):
+    48 bits under .NOCOMPRESS, else the VISA word it chooses."""
     out = []
+    nc = "" if visa else "\n.NOCOMPRESS;"
     for t in lines:
         # Type 10a is ISA code only (selas refuses it in VISA space).
         sec = "seg_isa" if re.search(r"JUMP.*ELSE.*DM\s*\(", t, re.I) else "seg_l1_block0_swco"
-        head = ".SECTION/PM/NW seg_isa;" if sec == "seg_isa" else f".SECTION/SW {sec};\n.NOCOMPRESS;"
+        head = ".SECTION/PM/NW seg_isa;" if sec == "seg_isa" else f".SECTION/SW {sec};{nc}"
         (d / "a.s").write_text(f"{head}\nx.: {t};\n")
         p = subprocess.run([str(REL / "selas"), "-proc", PROC, "-o", str(d / "a.doj"), str(d / "a.s")],
                            capture_output=True, text=True)
@@ -566,8 +727,8 @@ def assemble(lines, d):
             continue
         q = subprocess.run([str(REL / "seldump"), "-ni", sec, str(d / "a.doj")],
                            capture_output=True, text=True)
-        m = re.search(r"^\s+[0-9a-f]+\s+([0-9a-f]{12})\s+(.*)$", q.stdout, re.M)
-        out.append((int(m.group(1), 16), m.group(2).strip()) if m else (None, "no word"))
+        m = re.search(r"^\s+[0-9a-f]+\s+([0-9a-f]{4}|[0-9a-f]{8}|[0-9a-f]{12})\s+(.*)$", q.stdout, re.M)
+        out.append(((len(m.group(1)) // 2, int(m.group(1), 16)), m.group(2).strip()) if m else (None, "no word"))
     return out
 
 
@@ -587,6 +748,7 @@ def main(argv):
     print(f"seed {seed}", flush=True)
     bad = 0
     rnd = 0
+    widths = {}
     d = Path(tempfile.mkdtemp(prefix="asmfz"))
     while True:
         r = random.Random(seed + rnd)
@@ -595,31 +757,44 @@ def main(argv):
         while len(items) < (500 if args.forever else args.n):
             it = g.item()
             if it:
-                items.append((respell(it[0], r), it[1], it[2], it[0]))
-        got = assemble([t for t, _, _, _ in items], d)
-        again = assemble([txt if w is not None else "NOP" for (w, txt) in got], d)
-        for (t, want, mask, canon), (w, txt), (w2, _) in zip(items, got, again):
-            why = None
-            if w is None:
-                why = f"selas refuses it: {txt}"
-            elif all((w ^ x) & mask for x in (want if isinstance(want, list) else [want])):
-                x = want[0] if isinstance(want, list) else want
-                why = f"selas 0x{w:012x}, tables 0x{x:012x} (differ 0x{(w ^ x) & mask:012x})"
-            elif w2 != w:
-                why = f"disassembles to `{txt}`, which assembles to {('0x%012x' % w2) if w2 is not None else 'nothing'}"
-            if why:
-                bad += 1
-                line = f"{time.strftime('%F %T')} seed={seed + rnd} `{t}` ({canon}): {why}"
-                print(line, flush=True)
-                if args.forever:
-                    with open(args.l, "a") as f:
-                        f.write(line + "\n")
-            elif args.v:
-                print(f"ok `{t}` 0x{w:012x}")
+                want = it[1] if isinstance(it[1], list) else [] if it[1] is None else [it[1]]
+                cands = [(6, x, it[2]) for x in want]
+                items.append((respell(it[0], r), cands, cands + g.v, it[0]))
+        for visa in (False, True):
+            got = assemble([t for t, _, _, _ in items], d, visa)
+            again = assemble([txt if w is not None else "NOP" for (w, txt) in got], d, visa)
+            for (t, isa, vis, canon), (w, txt), (w2, _) in zip(items, got, again):
+                cands = vis if visa else isa
+                why = None
+                if not cands:
+                    if w is not None:
+                        why = f"selas 0x{w[1]:0{2 * w[0]}x}, where it has no form"
+                elif w is None:
+                    why = f"selas refuses it: {txt}"
+                elif not any(w[0] == n and not (w[1] ^ x) & m for n, x, m in cands):
+                    n, x, m = next((c for c in cands if c[0] == w[0]), cands[0])
+                    why = (f"selas 0x{w[1]:0{2 * w[0]}x}, tables 0x{x:0{2 * n}x}"
+                           + (f" (differ 0x{(w[1] ^ x) & m:0{2 * n}x})" if n == w[0] else ""))
+                elif w is not None and w2 != w:
+                    why = (f"disassembles to `{txt}`, which assembles to "
+                           + (f"0x{w2[1]:0{2 * w2[0]}x}" if w2 is not None else "nothing"))
+                if why:
+                    bad += 1
+                    line = (f"{time.strftime('%F %T')} seed={seed + rnd} {'VISA' if visa else 'ISA'} `{t}` "
+                            f"({canon}): {why}")
+                    print(line, flush=True)
+                    if args.forever:
+                        with open(args.l, "a") as f:
+                            f.write(line + "\n")
+                elif args.v:
+                    print(f"ok {'VISA' if visa else 'ISA'} `{t}` 0x{w[1]:0{2 * w[0]}x}")
+                if visa and w is not None:
+                    widths[w[0]] = widths.get(w[0], 0) + 1
         rnd += 1
         if not args.forever:
             break
-    print(f"{len(items) * rnd} instructions, {bad} differences", flush=True)
+    print(f"{len(items) * rnd} instructions, each in 48 bits and as VISA "
+          f"({', '.join(f'{widths[k]} in {8 * k} bits' for k in sorted(widths))}), {bad} differences", flush=True)
     return 1 if bad else 0
 
 
