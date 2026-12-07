@@ -2013,7 +2013,7 @@ impl Allocator {
             }
 
             // Assembly-only instruction types not produced by selcc
-            Instruction::ImmShiftMem { .. } => mi.instr,
+            Instruction::ImmShiftMem { .. } | Instruction::JumpElseMove { .. } => mi.instr,
         };
 
         // Emit any spill/reload instructions before the main instruction.

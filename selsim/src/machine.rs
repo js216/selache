@@ -10,7 +10,7 @@
 use std::collections::HashMap;
 
 use selinstr::encode::{
-    AluOp, BranchTarget, ComputeOp, DfaluOp, DmulOp, FaluOp, Instruction, LoopCounter, MemWidth, Mr, MulAcc, MulDst,
+    AluOp, BranchTarget, ComputeOp, DfaluOp, DmulOp, FaluOp, Instruction, JumpVia, LoopCounter, MemWidth, Mr, MulAcc, MulDst,
     MulOp, MultiOp,
     SubAddr, ShiftOp,
 };
@@ -384,6 +384,7 @@ fn load_i_regs(instr: &Instruction) -> Vec<u32> {
             [(!dm.write).then_some(dm.i_reg as u32), (!pm.write).then_some(pm.i_reg as u32 + 8)].into_iter().flatten().collect()
         }
         Instruction::ImmShiftMem { i_reg, write: false, .. } => vec![i_reg as u32],
+        Instruction::JumpElseMove { dm, .. } if !dm.write => vec![dm.i_reg as u32],
         Instruction::SubWordMove { write: false, addr: SubAddr::Dag { pm, i_reg, .. } | SubAddr::Imm { pm, i_reg, .. }, .. } => {
             vec![i_reg as u32 + g(pm)]
         }
@@ -841,6 +842,9 @@ pub struct Machine<'p> {
     restart_at: u32,
     seq_next: u32,
     branch_at: u64,
+    /// The instruction count of the last taken branch that carried a
+    /// compute, run or skipped (`flag_wait`).
+    compute_branch_at: Option<u64>,
     /// Cycles the conflict cache's misses have cost.
     conflict_misses: u64,
     /// Taken branches so far.
@@ -1388,6 +1392,7 @@ impl<'p> Machine<'p> {
             restart_at: 0,
             seq_next: 0,
             branch_at: 0,
+            compute_branch_at: None,
             conflict_misses: 0,
             flushes: 0,
             dag_immediate: false,
@@ -3923,7 +3928,8 @@ impl<'p> Machine<'p> {
             | UregDagMove { compute: Some(c), .. }
             | DagModify { compute: Some(c), .. }
             | AddrSwitch { compute: Some(c), .. }
-            | UregTransfer { compute: Some(c), .. } => Self::compute_reads(c),
+            | UregTransfer { compute: Some(c), .. }
+            | JumpElseMove { compute: Some(c), .. } => Self::compute_reads(c),
             ImmShift { rx, .. } | ImmShiftMem { rx, .. } => vec![*rx],
             _ => Vec::new(),
         }
@@ -3943,6 +3949,7 @@ impl<'p> Machine<'p> {
             | UregTransfer { compute, .. } => compute,
             BranchCompute { compute, .. } => Some(compute.op),
             IndirectBranch { compute, .. } => compute.map(|c| c.op),
+            JumpElseMove { compute, .. } => compute,
             _ => None,
         }
     }
@@ -4702,6 +4709,7 @@ impl<'p> Machine<'p> {
             Instruction::Branch { cond, .. }
             | Instruction::BranchCompute { cond, .. }
             | Instruction::IndirectBranch { cond, .. }
+            | Instruction::JumpElseMove { cond, .. }
             | Instruction::Return { cond, .. } => cond,
             _ => return,
         };
@@ -4711,6 +4719,16 @@ impl<'p> Machine<'p> {
         let set = Self::cond_flags(cond).iter().map(|&g| self.flags_before[g]).max().unwrap_or(0);
         let since = self.cycles.saturating_sub(set + 1);
         self.flag_held = 5u64.saturating_sub(since);
+        // Right after a taken branch with a compute beside it, of any
+        // unit, run or skipped, a conditional branch waits a cycle; after
+        // one without a compute it does not, nor does an unconditional
+        // branch or another instruction (board, 2026-12-07, chains of
+        // taken `IF EQ JUMP (PC,1)` with `, R0 = PASS R0`, `, ELSE R6 =
+        // R6 + R7` or `, ELSE R6 = R6 * R7 (SSI)`, and Type 9a and 10a
+        // ones through (M8-M15,I8): a cycle a branch more than without).
+        if self.compute_branch_at.is_some_and(|at| at + 1 == self.instret) {
+            self.flag_held = self.flag_held.max(1);
+        }
         self.cycles += self.flag_held;
     }
 
@@ -5550,7 +5568,12 @@ impl<'p> Machine<'p> {
         use Instruction::*;
         let is_branch = matches!(
             instr,
-            Branch { .. } | BranchCompute { .. } | IndirectBranch { .. } | CJump { .. } | Return { .. }
+            Branch { .. }
+                | BranchCompute { .. }
+                | IndirectBranch { .. }
+                | JumpElseMove { .. }
+                | CJump { .. }
+                | Return { .. }
         );
         if in_delay && is_branch {
             return Err("branch in a delay slot".into());
@@ -5693,6 +5716,7 @@ impl<'p> Machine<'p> {
                     self.compute(&compute.op)?;
                 }
                 if taken {
+                    self.compute_branch_at = Some(self.instret);
                     self.flush(delayed);
                     let t = (pc as i64 + offset as i64) as u32;
                     if call {
@@ -5887,6 +5911,9 @@ impl<'p> Machine<'p> {
                     if self.pm_store_load[8 + (pm_i & 7) as usize] + 1 == self.instret {
                         self.cycles += 1;
                     }
+                    if compute.is_some() {
+                        self.compute_branch_at = Some(self.instret);
+                    }
                     self.flush(delayed);
                     let t = self.i[8 + (pm_i & 7) as usize].wrapping_add(self.m[8 + (pm_m & 7) as usize]);
                     if call {
@@ -5897,6 +5924,57 @@ impl<'p> Machine<'p> {
                         self.pending = Some((t, 2));
                     } else {
                         self.pc = t;
+                    }
+                }
+            }
+            JumpElseMove {
+                cond,
+                target,
+                compute,
+                dm,
+            } => {
+                // Programming Reference, Type 10a: the jump when the
+                // condition is true; when it is false, the compute and the
+                // DM access, post-modify, as a dual move's DM half.
+                let late = self.cond_set_just_before(cond);
+                if self.cond(cond)? {
+                    if compute.is_some() {
+                        self.compute_branch_at = Some(self.instret);
+                    }
+                    let t = match target {
+                        JumpVia::Dag { pm_i, pm_m } => {
+                            self.dag_wait(8 + (pm_i & 7) as usize);
+                            self.dag_wait(24 + (pm_m & 7) as usize);
+                            self.i[8 + (pm_i & 7) as usize].wrapping_add(self.m[8 + (pm_m & 7) as usize])
+                        }
+                        JumpVia::PcRelative(off) => (pc as i64 + off as i64) as u32,
+                    };
+                    self.flush(false);
+                    self.pc = t;
+                } else {
+                    let n = (dm.i_reg & 7) as usize;
+                    let stored = if dm.write { Some(self.rf(dm.dreg)) } else { None };
+                    self.dag_wait(16 + (dm.m_reg & 7) as usize);
+                    let addr = self.post_modify(n, self.m[(dm.m_reg & 7) as usize] as i32);
+                    if let Some(c) = compute {
+                        self.compute(&c)?;
+                    }
+                    match stored {
+                        Some(v) => self.write32(addr, v)?,
+                        None => {
+                            self.load_via(n, dm.dreg, addr, false)?;
+                            // Under a condition the instruction before
+                            // set, the load comes a cycle late for the
+                            // next compute; the compute beside it does not
+                            // (board, 2026-12-07: eight `IF EQ JUMP
+                            // (M8,I8), ELSE R5 = DM(I1,M1); R6 = R5 + R7`
+                            // not taken, 63 cycles, where selsim had 56;
+                            // 32 `IF EQ JUMP (M8,I8), ELSE R6 = R6 + R7,
+                            // R5 = DM(I1,M1)` in a row, 192).
+                            if late {
+                                self.producers[(dm.dreg & 15) as usize].cond = true;
+                            }
+                        }
                     }
                 }
             }
@@ -6398,6 +6476,7 @@ impl<'p> Machine<'p> {
                 Instruction::Branch { .. }
                     | Instruction::BranchCompute { .. }
                     | Instruction::IndirectBranch { .. }
+                    | Instruction::JumpElseMove { .. }
                     | Instruction::CJump { .. }
                     | Instruction::Return { .. }
                     | Instruction::CJumpPc { .. }
@@ -6514,6 +6593,7 @@ impl<'p> Machine<'p> {
             Some(Ok(Instruction::Branch { .. }
                 | Instruction::BranchCompute { .. }
                 | Instruction::IndirectBranch { .. }
+                | Instruction::JumpElseMove { .. }
                 | Instruction::CJump { .. }
                 | Instruction::Return { .. }
                 | Instruction::CJumpPc { .. }
@@ -6705,6 +6785,75 @@ mod tests {
         assert_eq!((m.stky, m.stky_y), (3, 5));
         assert!(m.astat.btf);
         assert!(!m.astat_y.btf);
+    }
+
+    /// Type 10a (Programming Reference, Figure 15-4): the condition true,
+    /// the jump, through I8 + M8 with I8 unchanged, and neither the
+    /// compute nor the DM access, I1 unmoved; false, the compute and the
+    /// access, I1 post-modified.  As on the board (2026-12-07, a probe
+    /// of each form, condition true and false, loads and stores).
+    #[test]
+    fn type_10a_jumps_or_runs_its_else_clause() {
+        let run = |r0: &str, insn: &str| {
+            let p = Box::leak(Box::new(program(&[
+                "I1 = 0x2C0200", "M1 = 1", "R1 = 0x77", "DM(I1,M1) = R1", "I1 = 0x2C0200", "I8 = 0x10E", "M8 = 1",
+                "R6 = 10", "R7 = 3", "R8 = 0", "R9 = 2", r0, "R0 = PASS R0",
+                insn, // 0x10D
+                "R8 = 1",
+                "R8 = R8 + R9", // 0x10F
+            ])));
+            let mut m = zeroed(p);
+            assert!(matches!(m.run(1000), Stop::Halted), "{insn}");
+            let mem = m.read32(0x2C0200).unwrap();
+            (m.rf(5), m.rf(6), m.rf(8), m.i[1], m.i[8], mem)
+        };
+        for jump in ["IF EQ JUMP (M8,I8)", "IF EQ JUMP (PC,2)"] {
+            let load = format!("{jump}, ELSE R6 = R6 + R7, R5 = DM(I1,M1)");
+            assert_eq!(run("R0 = 1", &load), (0x77, 13, 3, 0x2C0204, 0x10E, 0x77), "{load}");
+            assert_eq!(run("R0 = 0", &load), (0, 10, 2, 0x2C0200, 0x10E, 0x77), "{load}");
+            let store = format!("{jump}, ELSE DM(I1,M1) = R7");
+            assert_eq!(run("R0 = 1", &store), (0, 10, 3, 0x2C0204, 0x10E, 3), "{store}");
+            assert_eq!(run("R0 = 0", &store), (0, 10, 2, 0x2C0200, 0x10E, 0x77), "{store}");
+        }
+        // With no condition the jump is always taken.
+        assert_eq!(run("R0 = 1", "JUMP (M8,I8), ELSE R5 = DM(I1,M1)").2, 2);
+    }
+
+    /// Type 10a's timing, against EMUCLK on the board (2026-12-07): a
+    /// conditional branch right after a taken one with a compute beside
+    /// it, run or not, waits a cycle (16 `IF EQ JUMP (PC,1), ELSE R6 =
+    /// R6 + R7, R5 = DM(I1,M1)` taken, 132 cycles; without the compute
+    /// 117; the same with Type 11's `, ELSE R6 = R6 + R7` 132 and with
+    /// an unconditional JUMP between 117 for 8 pairs, 125 conditional);
+    /// a load under a condition the instruction before set is a cycle
+    /// late for the next compute (8 not taken loads each read by an add
+    /// 63, each not read 56).
+    #[test]
+    fn type_10a_times_as_on_the_board() {
+        let cycles = |body: &[&str], r0: &str| {
+            let mut src = vec!["I1 = 0x2C0200", "M1 = 0", "I8 = 0x200", "M8 = 0", "R7 = 3", r0, "R0 = PASS R0", "NOP"];
+            // The NOP stands for the probe's EMUCLK read.
+            src.extend_from_slice(body);
+            let p = Box::leak(Box::new(program(&src)));
+            let mut m = zeroed(p);
+            assert!(matches!(m.run(1000), Stop::Halted));
+            m.cycles
+        };
+        let n = |s: &'static str, k: usize| vec![s; k];
+        let with = cycles(&n("IF EQ JUMP (PC,1), ELSE R6 = R6 + R7, R5 = DM(I1,M1)", 16), "R0 = 0");
+        let without = cycles(&n("IF EQ JUMP (PC,1), ELSE R5 = DM(I1,M1)", 16), "R0 = 0");
+        assert_eq!(with, without + 132 - 117);
+        assert_eq!(cycles(&n("IF EQ JUMP (PC,1), ELSE R6 = R6 + R7", 16), "R0 = 0"), with);
+        let pairs = |b: &'static str| {
+            let body: Vec<&str> = (0..16).map(|k| if k % 2 == 0 { "IF EQ JUMP (PC,1), ELSE R6 = R6 + R7" } else { b }).collect();
+            cycles(&body, "R0 = 0")
+        };
+        assert_eq!(pairs("IF EQ JUMP (PC,1)"), pairs("JUMP (PC,1)") + 0x7D - 0x75);
+        let loads = |b: &'static str| {
+            let body: Vec<&str> = (0..16).map(|k| if k % 2 == 0 { "IF EQ JUMP (M8,I8), ELSE R5 = DM(I1,M1)" } else { b }).collect();
+            cycles(&body, "R0 = 1")
+        };
+        assert_eq!(loads("R6 = R5 + R7"), loads("R6 = R7 + R7") + 63 - 56);
     }
 
     /// A write of a B register loads its I register too, as on the board;

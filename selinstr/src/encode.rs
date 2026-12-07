@@ -904,6 +904,15 @@ pub struct MemAccess {
     pub post_modify: bool,
 }
 
+/// The target of a Type 10a jump (its rel bit, 45).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JumpVia {
+    /// `(Md,Ic)`: DAG2's I plus M, I unchanged; indices 0-7 within DAG2.
+    Dag { pm_i: u8, pm_m: u8 },
+    /// `(PC,n)`: a 6-bit signed offset, -32..31.
+    PcRelative(i8),
+}
+
 /// A machine instruction to encode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Instruction {
@@ -1004,6 +1013,18 @@ pub enum Instruction {
         /// `(CI)`, as for `Branch`.
         ci: bool,
         compute: Option<CondCompute>,
+    },
+    /// Type 10a: `IF cond JUMP (Md,Ic), ELSE [compute,] DM(Ia,Mb) = dreg`
+    /// (or `dreg = DM(Ia,Mb)`, or `JUMP (PC,n)` for the target).  The
+    /// jump runs when the condition is true; the compute and the DM
+    /// access, post-modify only, when it is false (Programming
+    /// Reference, Type 10a, Figure 15-4).
+    JumpElseMove {
+        cond: u8,
+        target: JumpVia,
+        compute: Option<ComputeOp>,
+        /// The DM access through DAG1 (I0-I7, M0-M7).
+        dm: DagAccess,
     },
     /// EMUIDLE instruction (used by debugger).
     EmuIdle,
@@ -1309,6 +1330,12 @@ pub fn encode_word(instr: &Instruction) -> Result<u64, EncodeError> {
             ci,
             compute,
         } => encode_type9a(call, cond, pm_i, pm_m, delayed, la, ci, &compute),
+        Instruction::JumpElseMove {
+            cond,
+            target,
+            compute,
+            dm,
+        } => encode_type10a(cond, target, &compute, dm),
         Instruction::EmuIdle => Ok((1u64 << 39) | (1u64 << 38)),
         Instruction::Sync => Ok(1u64 << 38),
         Instruction::BitOp { op, sreg, data } => {
@@ -2109,6 +2136,65 @@ fn encode_type9a(
 }
 
 // ---------------------------------------------------------------------------
+// Type 10a (Figure 15-4)
+// bits[47:46] = 11
+// bit[45]     = rel (0: JUMP (Md,Ic), 1: JUMP (PC,n))
+// bit[44]     = d (0: dreg = DM, 1: DM = dreg)
+// bits[43:41] = dmi, bits[40:38] = dmm (DAG1)
+// bits[37:33] = cond
+// bits[32:30] = pmi, bits[29:27] = pmm (DAG2); with rel, the offset
+// bits[26:23] = dreg
+// bits[22:0]  = compute
+// ---------------------------------------------------------------------------
+
+fn encode_type10a(
+    cond: u8,
+    target: JumpVia,
+    compute: &Option<ComputeOp>,
+    dm: DagAccess,
+) -> Result<u64, EncodeError> {
+    let (rel, jump) = match target {
+        JumpVia::Dag { pm_i, pm_m } => {
+            if pm_i > 7 || pm_m > 7 {
+                return Err(EncodeError {
+                    msg: format!("Type 10a's jump is through I8-I15 and M8-M15 (index {pm_i}, {pm_m})"),
+                });
+            }
+            (0u64, ((pm_i as u64) << 30) | ((pm_m as u64) << 27))
+        }
+        JumpVia::PcRelative(off) => {
+            if !(-32..=31).contains(&off) {
+                return Err(EncodeError {
+                    msg: format!(
+                        "PC-relative offset {off} does not fit the 6 bits a jump \
+                         with an ELSE access has for it (-32..31)"
+                    ),
+                });
+            }
+            (1u64, ((off as u64) & 0x3F) << 27)
+        }
+    };
+    if dm.i_reg > 7 || dm.m_reg > 7 || dm.dreg > 15 {
+        return Err(EncodeError {
+            msg: "Type 10a's access is DM(I0-I7, M0-M7) with R0-R15".into(),
+        });
+    }
+    let comp = match compute {
+        Some(c) => encode_compute(c)? as u64,
+        None => 0,
+    };
+    Ok((0b11u64 << 46)
+        | (rel << 45)
+        | ((dm.write as u64) << 44)
+        | ((dm.i_reg as u64) << 41)
+        | ((dm.m_reg as u64) << 38)
+        | ((cond as u64 & 0x1F) << 33)
+        | jump
+        | ((dm.dreg as u64) << 23)
+        | comp)
+}
+
+// ---------------------------------------------------------------------------
 // Type 4: Compute, dreg<->DM/PM, immediate offset
 // bits[47:45] = 011, bit[44] = 0
 // bit[43] = G (0=DM, 1=PM)
@@ -2738,6 +2824,27 @@ fn encode_type6b(
 mod tests {
     use super::*;
     use crate::disasm;
+
+    /// Type 10a's fields where Figure 15-4 puts them, and the forms with
+    /// no field refused rather than masked.
+    #[test]
+    fn type_10a_fields_and_limits() {
+        let dm = DagAccess { write: false, i_reg: 6, m_reg: 1, dreg: 6 };
+        let j = |cond, target, compute, dm| encode_word(&Instruction::JumpElseMove { cond, target, compute, dm });
+        let via = JumpVia::Dag { pm_i: 0, pm_m: 0 };
+        assert_eq!(j(13, via, None, dm).unwrap(), 0xCC5A_0300_0000);
+        let add = Some(ComputeOp::Alu(AluOp::Add { rn: 0, rx: 1, ry: 2 }));
+        let st = DagAccess { write: true, i_reg: 7, m_reg: 7, dreg: 15 };
+        let got = j(0, JumpVia::Dag { pm_i: 7, pm_m: 7 }, add, st).unwrap();
+        assert_eq!(got, 0xDFC1_FF80_1012);
+        assert_eq!(disasm::decode_instruction(got), "IF EQ JUMP (M15,I15) , ELSE R0 = R1 + R2 , DM(I7,M7) = R15");
+        assert_eq!(j(16, JumpVia::PcRelative(-32), None, dm).unwrap() >> 27 & 0x3F, 0x20);
+        assert!(j(16, JumpVia::PcRelative(32), None, dm).is_err());
+        assert!(j(16, JumpVia::PcRelative(-33), None, dm).is_err());
+        assert!(j(16, JumpVia::Dag { pm_i: 8, pm_m: 0 }, None, dm).is_err());
+        assert!(j(16, via, None, DagAccess { i_reg: 8, ..dm }).is_err());
+        assert!(j(16, via, None, DagAccess { dreg: 16, ..dm }).is_err());
+    }
 
     /// Every immediate shift spelling, with its op field, which is four
     /// bits wide, so masking it

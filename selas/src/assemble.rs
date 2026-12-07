@@ -396,6 +396,32 @@ fn resolve_labels(
             ci,
         },
         Instruction::CJumpPc { offset: 0 } => Instruction::CJumpPc { offset },
+        // Types 9a and 10a, `(PC, label)` with an ELSE clause: the 6-bit
+        // field, its range checked in pass 2 (`six_bit_label`).
+        Instruction::BranchCompute {
+            call,
+            cond,
+            offset: 0,
+            delayed,
+            compute,
+        } => Instruction::BranchCompute {
+            call,
+            cond,
+            offset: offset as i8,
+            delayed,
+            compute,
+        },
+        Instruction::JumpElseMove {
+            cond,
+            target: selinstr::encode::JumpVia::PcRelative(0),
+            compute,
+            dm,
+        } => Instruction::JumpElseMove {
+            cond,
+            target: selinstr::encode::JumpVia::PcRelative(offset as i8),
+            compute,
+            dm,
+        },
         // Bit 23, `(F)`, stays: the offset fills the address below it.
         Instruction::DoLoop { counter, end_pc } if end_pc & !(1 << 23) == 0 => Instruction::DoLoop {
             counter,
@@ -408,6 +434,45 @@ fn resolve_labels(
         other => other,
     };
     Some(resolved)
+}
+
+/// A `(PC, label)` target of Type 9a or 10a with an ELSE clause
+/// (`BranchCompute`, `JumpElseMove`), whose 6-bit offset field no
+/// relocation reaches: the label must be in the instruction's section
+/// and within -32..31 instructions of it.  `None` for any other
+/// instruction or a label that fits.
+fn six_bit_label(
+    instr: &selinstr::encode::Instruction,
+    label_name: &str,
+    label_map: &std::collections::HashMap<String, (usize, u32)>,
+    instr_section_idx: usize,
+    instr_word_offset: u32,
+) -> Option<crate::error::Error> {
+    use selinstr::encode::{Instruction, JumpVia};
+    if !matches!(
+        instr,
+        Instruction::BranchCompute { offset: 0, .. }
+            | Instruction::JumpElseMove { target: JumpVia::PcRelative(0), .. }
+    ) {
+        return None;
+    }
+    let msg = match label_map.get(label_name) {
+        Some(&(sec, at)) if sec == instr_section_idx => {
+            let offset = at as i64 - instr_word_offset as i64;
+            if (-32..=31).contains(&offset) {
+                return None;
+            }
+            format!(
+                "`{label_name}` is {offset} from a jump with an ELSE clause, \
+                 whose 6-bit offset holds -32..31"
+            )
+        }
+        _ => format!(
+            "`{label_name}` is not in this section: a jump with an ELSE clause has \
+             a 6-bit offset, and no relocation patches it"
+        ),
+    };
+    Some(crate::error::Error::Assemble(msg))
 }
 
 /// Assemble an input .s file to an output .doj ELF object.
@@ -564,6 +629,16 @@ fn assemble_source_inner(raw_src: &str, visa: bool) -> Result<Vec<u8>> {
                 }
                 sec.parcel_count += 1;
                 sec.code.extend_from_slice(&[0x19, 0x01]);
+            } else if sec.is_visa && matches!(instr, selinstr::encode::Instruction::JumpElseMove { .. }) {
+                // Programming Reference, "IF Conditional Branch
+                // Limitations in VISA": VISA space reads Type 10's opcode
+                // as other instructions (a parcel starting 110 is a 16-bit
+                // Type 2c compute), so Type 10a lives in ISA (NW) code only.
+                return Err(crate::error::Error::Assemble(
+                    "Type 10a (JUMP ..., ELSE ... DM access) is not supported in VISA (SW) code; \
+                     put it in a /NW section"
+                        .into(),
+                ));
             } else if sec.is_visa {
                 let isa_bytes =
                     selinstr::encode::encode(instr).map_err(|e| crate::error::Error::Assemble(format!("{e}")))?;
@@ -653,6 +728,9 @@ fn assemble_source_inner(raw_src: &str, visa: bool) -> Result<Vec<u8>> {
     if !pending.is_empty() {
         let label_map = build_label_map(&sections);
         for pi in &pending {
+            if let Some(e) = six_bit_label(&pi.instr, &pi.label_ref, &label_map, pi.section_idx, pi.word_offset) {
+                return Err(e);
+            }
             match resolve_labels(
                 &pi.instr,
                 &pi.label_ref,
@@ -1708,6 +1786,70 @@ mod tests {
         }
         let src = ".EXTERN a., b.;\n.SECTION/SW seg_swco;\nf.:\n   R0 = a. - b.;\n.ENDSEG;\n";
         assert!(assemble_source(src, false).is_err());
+    }
+
+    /// `(PC, label)` with an ELSE clause, Types 9a (Figure 15-2, rel set,
+    /// reladdr6 at bits 32:27) and 10a (Figure 15-4, rel set, the offset
+    /// where pmi and pmm are): the label's distance, not the placeholder 0 it was,
+    /// and an error where the six bits cannot hold it or the label is in
+    /// another section.  The board ran the Type 10a form (2026-12-07).
+    #[test]
+    fn a_pc_relative_label_with_else_is_its_distance() {
+        let data = assemble_str(
+            ".SECTION/PM/NW seg_isa;\n\
+             c.: NOP;\n\
+             a.: IF EQ JUMP (PC, b.), ELSE R0 = R1 + R2;\n\
+             IF EQ JUMP (PC, b.), ELSE R6 = DM(I1,M1);\n\
+             IF NE JUMP (PC, c.), ELSE R0 = R1 + R2, DM(I1,M1) = R6;\n\
+             b.: NOP;\n\
+             .ENDSEG;\n",
+        );
+        let hdr = selelf::elf::parse_header(&data).unwrap();
+        let shdr = find_section_by_name(&data, &hdr, "seg_isa").expect("seg_isa");
+        let code = &data[shdr.sh_offset as usize..][..30];
+        let word = |k: usize| code[6 * k..6 * k + 6].iter().fold(0u64, |w, &b| w << 8 | b as u64);
+        assert_eq!(word(1), 0x0900_1A00_1012); // offset 3, ELSE (bit 25)
+        assert_eq!(word(2), 0xE240_1300_0000); // rel, dmi 1, dmm 1, offset 2, R6
+        assert_eq!(word(3), 0xF261_EB00_1012); // NE, offset -3
+        for (src, why) in [
+            ("a.: IF EQ JUMP (PC, b.), ELSE R0 = R1 + R2;\n", "out of range"),
+            ("a.: IF EQ JUMP (PC, x.), ELSE R6 = DM(I1,M1);\n", "external"),
+        ] {
+            let mut text = format!(".SECTION/PM/NW seg_isa;\n.EXTERN x.;\n{src}");
+            if why == "out of range" {
+                text.push_str(&"NOP;\n".repeat(31));
+                text.push_str("b.: NOP;\n");
+            }
+            text.push_str(".ENDSEG;\n");
+            assert!(assemble_source(&text, true).is_err(), "{why}");
+        }
+        // 31 on is the last that fits.
+        let mut text = ".SECTION/PM/NW seg_isa;\na.: IF EQ JUMP (PC, b.), ELSE R0 = R1 + R2;\n".to_string();
+        text.push_str(&"NOP;\n".repeat(30));
+        text.push_str("b.: NOP;\n.ENDSEG;\n");
+        assert!(assemble_source(&text, true).is_ok());
+    }
+
+    /// Type 10a is ISA code only (Programming Reference, "IF Conditional
+    /// Branch Limitations in VISA"): in VISA space a parcel starting 110
+    /// is a 16-bit Type 2c compute, so `IF TF JUMP (M8,I8), ELSE R6 =
+    /// DM(I6,M1)` there would run as `R5 = R5 AND R10` and more.  A /NW
+    /// section takes it, 48 bits as written (the board ran these words
+    /// from one, 2026-12-07).
+    #[test]
+    fn type_10a_is_isa_code_only() {
+        let insn = "IF TF JUMP (M8,I8), ELSE R6 = DM(I6,M1)";
+        for (q, visa) in [("SW", true), ("PM", true)] {
+            let src = format!(".SECTION/{q} seg_swco;\n.NOCOMPRESS;\nf.:\n   {insn};\n.ENDSEG;\n");
+            assert!(assemble_source(&src, visa).is_err(), "/{q}, visa {visa}");
+        }
+        let src = format!(".SECTION/PM/NW seg_isa;\nf.:\n   {insn};\n.ENDSEG;\n");
+        let data = assemble_source(&src, true).expect("assemble");
+        let hdr = selelf::elf::parse_header(&data).unwrap();
+        let seg = find_section_by_name(&data, &hdr, "seg_isa").expect("seg_isa");
+        let off = seg.sh_offset as usize;
+        assert_eq!(seg.sh_size, 6);
+        assert_eq!(&data[off..off + 6], &0xCC5A_0300_0000u64.to_be_bytes()[2..]);
     }
 
     /// `.ADDR32 base + n, target` puts a 32-bit address at a byte that

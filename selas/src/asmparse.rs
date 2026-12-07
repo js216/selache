@@ -9,8 +9,8 @@
 
 use crate::error::{Error, Result};
 use selinstr::encode::{
-    AluOp, BranchTarget, ComputeOp, CondCompute, DagAccess, DfaluOp, DmulOp, FaluOp, Instruction, LoopCounter,
-    MemAccess, MemWidth, Mr, MulAcc, MulDst, MulMod, MulOp, MultiOp, ShiftOp, SubAddr, SubWord, Ureg,
+    AluOp, BranchTarget, ComputeOp, CondCompute, DagAccess, DfaluOp, DmulOp, FaluOp, Instruction, JumpVia,
+    LoopCounter, MemAccess, MemWidth, Mr, MulAcc, MulDst, MulMod, MulOp, MultiOp, ShiftOp, SubAddr, SubWord, Ureg,
 };
 
 // ---------------------------------------------------------------------------
@@ -1163,7 +1163,18 @@ fn parse_branch(text: &str, line: u32) -> Result<(Instruction, Option<String>)> 
                 } else {
                     (p1, p0)
                 };
-                if let (Some(m_code), Some(i_code)) = (ureg_code(m_str), ureg_code(i_str)) {
+                if let (Some(_), Some(_)) = (ureg_code(m_str), ureg_code(i_str)) {
+                    // Only (Md,Ic), DAG2's registers (Figures 15-2 and
+                    // 15-4): `(M0,I0)` used to be masked into (M8,I8)
+                    // and `(I8,M8)` swapped, a jump somewhere else.
+                    if !p0.starts_with('M') || !p1.starts_with('I') {
+                        return Err(Error::Parse {
+                            line,
+                            msg: format!("an indirect jump or call is through (Md,Ic): ({inner})"),
+                        });
+                    }
+                    let pm_i = dag_field(true, 'I', parse_reg_index(i_str, 'I', line)?, line)?;
+                    let pm_m = dag_field(true, 'M', parse_reg_index(m_str, 'M', line)?, line)?;
                     // (DB), (LA), (CI) after the closing paren
                     let after = rest[close + 1..].trim();
                     let (db_part, else_text) = split_top_level_comma(after);
@@ -1173,6 +1184,12 @@ fn parse_branch(text: &str, line: u32) -> Result<(Instruction, Option<String>)> 
                             line,
                             msg: format!("unexpected text after an indirect branch: {leftover}"),
                         });
+                    }
+                    if let Some(t) = else_text {
+                        let via = JumpVia::Dag { pm_i, pm_m };
+                        if let Some(instr) = parse_jump_else_move(call, via, delayed || la || ci, t, line)? {
+                            return Ok((instr, None));
+                        }
                     }
                     let compute = match else_text {
                         Some(t) => {
@@ -1188,8 +1205,8 @@ fn parse_branch(text: &str, line: u32) -> Result<(Instruction, Option<String>)> 
                         Instruction::IndirectBranch {
                             call,
                             cond: 31,
-                            pm_i: (i_code & 0xF) as u8,
-                            pm_m: (m_code & 0xF) as u8,
+                            pm_i,
+                            pm_m,
                             delayed,
                             la,
                             ci,
@@ -1222,6 +1239,23 @@ fn parse_branch(text: &str, line: u32) -> Result<(Instruction, Option<String>)> 
     // so a symbolic target -- whose distance is not known until the
     // label is placed -- has no form to be encoded in.
     if let Some(else_text) = else_text {
+        if let BranchTarget::PcRelative(off) = target {
+            if !(-32..=31).contains(&off) && else_access(else_text).is_some() {
+                return Err(Error::Parse {
+                    line,
+                    msg: format!(
+                        "PC-relative offset {off} does not fit the 6 bits a jump \
+                         with an ELSE access has for it (-32..31)"
+                    ),
+                });
+            }
+            if let Ok(off) = i8::try_from(off) {
+                let via = JumpVia::PcRelative(off);
+                if let Some(instr) = parse_jump_else_move(call, via, delayed || la || ci, else_text, line)? {
+                    return Ok((instr, label_ref));
+                }
+            }
+        }
         let (els, compute_text) = split_else(else_text);
         let compute = CondCompute {
             op: parse_compute_op(compute_text, line)?,
@@ -1272,6 +1306,60 @@ fn parse_branch(text: &str, line: u32) -> Result<(Instruction, Option<String>)> 
         },
         label_ref,
     ))
+}
+
+/// The DM access that ends the clause after a jump, if it ends in
+/// one: (the compute before it, if any, and the access).
+fn else_access(text: &str) -> Option<(Option<&str>, &str)> {
+    let t = split_else(text).1;
+    let (comp, acc) = match last_comma_outside_parens(t) {
+        Some(i) => (Some(t[..i].trim()), t[i + 1..].trim()),
+        None => (None, t),
+    };
+    let eq = find_eq_outside_parens(acc)?;
+    if has_mem_prefix(acc[..eq].trim()) || has_mem_prefix(acc[eq + 1..].trim()) {
+        Some((comp, acc))
+    } else {
+        None
+    }
+}
+
+/// Type 10a (Figure 15-4): `IF cond JUMP (Md,Ic), ELSE [compute,]
+/// DM(Ia,Mb) = dreg` or `dreg = DM(Ia,Mb)`, and the same with `JUMP
+/// (PC,n)`.  `None` when the clause after the jump ends in no memory
+/// access, which leaves it to Types 9a and 11a.  The compute and the
+/// access run only when the condition is false, so the ELSE is not
+/// optional, and the jump takes no (DB), (LA) or (CI) and is no CALL.
+fn parse_jump_else_move(call: bool, via: JumpVia, mods: bool, text: &str, line: u32) -> Result<Option<Instruction>> {
+    let Some((comp, acc)) = else_access(text) else {
+        return Ok(None);
+    };
+    let err = |msg: String| Err(Error::Parse { line, msg });
+    if !split_else(text).0 {
+        return err(format!("a jump with a memory access needs ELSE before it (Type 10a): {text}"));
+    }
+    if call {
+        return err("Type 10a is a JUMP: a CALL takes no ELSE memory access".into());
+    }
+    if mods {
+        return err("Type 10a's jump takes no (DB), (LA) or (CI)".into());
+    }
+    let eq = find_eq_outside_parens(acc).expect("else_access found it");
+    let mem = if has_mem_prefix(acc[..eq].trim()) { acc[..eq].trim() } else { acc[eq + 1..].trim() };
+    if extract_mem_inner(mem, line)?.0 {
+        return err(format!("Type 10a's access is DM, not PM: {acc}"));
+    }
+    let dm = parse_dag_access(acc, false, line)?;
+    let compute = match comp {
+        Some(c) => Some(parse_compute_op(c, line)?),
+        None => None,
+    };
+    Ok(Some(Instruction::JumpElseMove {
+        cond: 31,
+        target: via,
+        compute,
+        dm,
+    }))
 }
 
 /// Peel the modifier groups off the end of a branch: `(DB)`, `(LA)`,
@@ -1373,6 +1461,7 @@ fn parse_conditional(text: &str, line: u32) -> Result<(Instruction, Option<Strin
             Instruction::Branch { cond, .. } => *cond = cond_code,
             Instruction::BranchCompute { cond, .. } => *cond = cond_code,
             Instruction::IndirectBranch { cond, .. } => *cond = cond_code,
+            Instruction::JumpElseMove { cond, .. } => *cond = cond_code,
             _ => {}
         }
         return Ok((instr, label_ref));
@@ -2602,6 +2691,12 @@ fn parse_mem_store(
         let is_imm = parse_signed_number(rhs).is_some()
             || has_label_ident(rhs)
             || has_label_with_addend(rhs);
+        if is_imm && is_lw {
+            return Err(Error::Parse {
+                line,
+                msg: "Type 16's store has no (LW) form (Figure 16-5)".into(),
+            });
+        }
         if is_imm {
             // Post-modify only (Figure 16-5): `DM(Mm,Ii) = imm`, the
             // pre-modify spelling, used to be swapped into `DM(Ii,Mm)`
@@ -2887,10 +2982,16 @@ fn try_parse_compound_mem(text: &str, is_lw: bool, line: u32) -> Result<Option<I
             ..
         }) = imm_shift
         {
+            if is_lw {
+                return Err(Error::Parse {
+                    line,
+                    msg: "Type 6a's access has no (LW) form (Figure 14-17)".into(),
+                });
+            }
             let (pm, inner) = if lhs_has_mem {
-                extract_mem_inner(mem_lhs, line)?
+                extract_mem_only(mem_lhs, line)?
             } else {
-                extract_mem_inner(mem_rhs, line)?
+                extract_mem_only(mem_rhs, line)?
             };
             if pm {
                 return Err(Error::Parse {
@@ -3116,7 +3217,7 @@ fn parse_dag_access(text: &str, expect_pm: bool, line: u32) -> Result<DagAccess>
         (false, rhs, lhs)
     };
 
-    let (_, inner) = extract_mem_inner(mem_part, line)?;
+    let (_, inner) = extract_mem_only(mem_part, line)?;
     let parts: Vec<&str> = inner.split(',').map(str::trim).collect();
     if parts.len() != 2 {
         return Err(Error::Parse {
@@ -3194,6 +3295,22 @@ fn find_all_commas_outside_parens(text: &str) -> Vec<usize> {
         }
     }
     result
+}
+
+/// `extract_mem_inner` for an access that takes no modifier after its
+/// parenthesis: a `(LW)` there used to be dropped, leaving a 32-bit
+/// access (Types 1, 6a and 10a have no long-word form).
+fn extract_mem_only(expr: &str, line: u32) -> Result<(bool, &str)> {
+    let (pm, inner) = extract_mem_inner(expr, line)?;
+    let end = inner.as_ptr() as usize - expr.as_ptr() as usize + inner.len() + 1;
+    let rest = expr.get(end..).unwrap_or("").trim();
+    if !rest.is_empty() {
+        return Err(Error::Parse {
+            line,
+            msg: format!("this access takes no {rest}: {expr}"),
+        });
+    }
+    Ok((pm, inner))
 }
 
 fn extract_mem_inner(expr: &str, line: u32) -> Result<(bool, &str)> {
@@ -6199,6 +6316,88 @@ mod tests {
     #[test]
     fn roundtrip_nop() {
         roundtrip(&Instruction::Nop);
+    }
+
+    /// Type 10a, Figure 15-4: 11, rel, d, dmi, dmm, cond, pmi (or the
+    /// 6-bit offset with rel), pmm, dreg, compute.  The words ran on the
+    /// board (2026-12-07), each with the condition true and false.
+    #[test]
+    fn type_10a_assembles_every_spelling() {
+        let w = |rel: u64, d: u64, dmi: u64, dmm: u64, cond: u64, pm: u64, dreg: u64, comp: u64| {
+            (0b11 << 46) | (rel << 45) | (d << 44) | (dmi << 41) | (dmm << 38) | (cond << 33) | (pm << 27) | (dreg << 23) | comp
+        };
+        let add = 0x1012; // R0 = R1 + R2
+        for (text, want) in [
+            // The Programming Reference's own example (Type 10a, Example).
+            ("IF TF JUMP(M8, I8),          ELSE R6=DM(I6, M1)", 0xCC5A_0300_0000u64),
+            ("IF TF JUMP (M8,I8), ELSE R6 = DM(I6,M1)", w(0, 0, 6, 1, 13, 0, 6, 0)),
+            ("if eq jump (m9 , i10) , else r0 = r1 + r2 , r3 = dm (i2 , m3)", w(0, 0, 2, 3, 0, (2 << 3) | 1, 3, add)),
+            ("IF EQ JUMP (M15,I15), ELSE R0=R1+R2, DM(I7,M7)=R15", w(0, 1, 7, 7, 0, 0x3F, 15, add)),
+            ("IF NOT AC JUMP (M8,I8), ELSE DM(I0,M0) = F4", w(0, 1, 0, 0, 0x13, 0, 4, 0)),
+            ("JUMP (M8,I8), ELSE R1 = DM(I0,M0)", w(0, 0, 0, 0, 31, 0, 1, 0)),
+            ("IF NE JUMP (PC,0x1F), ELSE R6 = DM(I5,M0)", w(1, 0, 5, 0, 16, 0x1F, 6, 0)),
+            ("IF NE JUMP (PC,-32), ELSE R0 = R1 + R2, DM(I5,M0) = R6", w(1, 1, 5, 0, 16, 0x20, 6, add)),
+            ("IF EQ JUMP (PC, 3), ELSE R5 = DM(I1, M1)", w(1, 0, 1, 1, 0, 3, 5, 0)),
+        ] {
+            let instr = parse_instruction(text).unwrap_or_else(|e| panic!("{text}: {e}"));
+            assert_eq!(encode::encode_word(&instr).expect("encode"), want, "{text}");
+            roundtrip(&instr);
+        }
+        // The Programming Reference's second example, `IF NE JUMP(PC,
+        // 0x20), ELSE F12=FLOAT R10 BY R3, R6=DM(I5, M0)`, has an offset
+        // the 6-bit field cannot hold.
+        for text in [
+            "IF NE JUMP (PC,0x20), ELSE F12 = FLOAT R10 BY R3, R6 = DM(I5,M0)",
+            "IF NE JUMP (PC,-33), ELSE R6 = DM(I5,M0)",
+            "IF NE JUMP (PC,40), ELSE R0 = R1 + R2",
+            // ELSE is not optional; no CALL, (DB), (LA) or (CI).
+            "IF EQ JUMP (M8,I8), R6 = DM(I1,M1)",
+            "IF EQ CALL (M8,I8), ELSE R6 = DM(I1,M1)",
+            "IF EQ JUMP (M8,I8) (DB), ELSE R6 = DM(I1,M1)",
+            "IF EQ JUMP (PC,2) (LA), ELSE R6 = DM(I1,M1)",
+            // (Md,Ic) of DAG2, an access of DM through DAG1, post-modify,
+            // a data register, no width.
+            "IF EQ JUMP (I8,M8), ELSE R6 = DM(I1,M1)",
+            "IF EQ JUMP (M0,I8), ELSE R6 = DM(I1,M1)",
+            "IF EQ JUMP (M8,I8), ELSE R6 = DM(I9,M1)",
+            "IF EQ JUMP (M8,I8), ELSE R6 = PM(I9,M9)",
+            "IF EQ JUMP (M8,I8), ELSE R6 = DM(M1,I1)",
+            "IF EQ JUMP (M8,I8), ELSE R6 = DM(I1,M1) (LW)",
+            "IF EQ JUMP (M8,I8), ELSE I6 = DM(I1,M1)",
+            "IF EQ JUMP lbl, ELSE R6 = DM(I1,M1)",
+        ] {
+            assert!(parse_instruction(text).is_err(), "{text}");
+        }
+    }
+
+    /// Type 9a's jump is through (Md,Ic) of DAG2 (Figure 15-2's pmi and
+    /// pmm are three bits): `(M0,I0)` was masked into `(M8,I8)` and
+    /// `(I8,M8)` swapped, both a jump somewhere else.
+    #[test]
+    fn an_indirect_branch_takes_md_ic_of_dag2() {
+        for text in ["IF EQ JUMP (M0,I0)", "JUMP (M8,I0)", "JUMP (M0,I8)", "IF EQ JUMP (I8,M8)", "CALL (I12,M13) (DB)"] {
+            assert!(parse_instruction(text).is_err(), "{text}");
+        }
+        let instr = parse_instruction("JUMP (M14,I12) (DB)").unwrap();
+        assert_eq!(encode::encode_word(&instr).unwrap(), 0x083F_3400_0000);
+    }
+
+    /// Types 1, 6a and 16 have no long-word form (Figures 14-1, 14-17
+    /// and 16-5): a `(LW)` after the access was dropped, a 32-bit access.
+    #[test]
+    fn post_modify_only_accesses_refuse_lw() {
+        for text in [
+            "R0 = DM(I1,M0) (LW), R1 = PM(I8,M8)",
+            "R0 = DM(I1,M0), R1 = PM(I8,M8) (LW)",
+            "R0 = LSHIFT R1 BY 3, R1 = DM(I1,M0) (LW)",
+            "R0 = LSHIFT R1 BY 3, DM(I1,M0) = R1 (LW)",
+            "DM(I4,M0) = 5 (LW)",
+        ] {
+            assert!(parse_instruction(text).is_err(), "{text}");
+        }
+        // Type 3 has the field (Figure 14-6, L).
+        let instr = parse_instruction("R0 = R1 + R2, R1 = DM(I1,M0) (LW)").unwrap();
+        assert_eq!(encode::encode_word(&instr).unwrap(), 0x523E_4080_1012);
     }
 
     // `DM(Mm,Ii)` is the pre-modify spelling: the address is I + M and
