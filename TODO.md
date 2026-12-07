@@ -14,6 +14,16 @@
    background like the fuzzers; each mismatch is reduced, fixed with a
    sweep of its whole class, and becomes a selas test whose words cite
    the Programming Reference's Type and field or the board run.
+   - 2026-12-07: xtest/asm_fuzz.py, 48-bit words of Types 1, 2 (ALU,
+     float ALU, multiplier, shifter, multifunctions, dual add/subtract),
+     3a, 3d, 4a, 4d, 5a, 6a (with and without a DM move), 7a, 8a, 9a,
+     11a, 12a, 13a, 14a, 14d, 15a, 16a, 17a, 18a, 19a, 20a, 25a; fixed
+     from it: a04cf1b1b, 5cf08529b.  Left: the VISA words (Types 2b/2c,
+     3b/3c, 4b, 7b, 9b, 11c, 15b, 16b, 17b, 25c) against their figures;
+     Types 12b, 19a (bit-reverse), 21, 22, 23, 24; selas has no Type 10a
+     (`IF cond JUMP (Md,Ic), ELSE compute, DM move`), which the
+     disassembler reads and selsim cannot run: add it to selas, the
+     encoder and selsim.  Then run it in the background.
 
 41. [correctness] An instruction-level fuzzer, selsim against the board,
    below selcc.  Generated instruction sequences (not C), each from random
