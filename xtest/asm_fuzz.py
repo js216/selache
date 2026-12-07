@@ -310,8 +310,7 @@ class Gen:
 
     def more(self):
         r = self.r
-        # 18, Type 10a, is left out: selas has no Type 10a (TODO.md, item 40).
-        k = r.randrange(18)
+        k = r.randrange(19)
         cv, ct = self.cond()
         if k == 0:  # Type 3a: ureg <-> DM/PM(Ii,Mm), with a compute
             g, d, u, lw = r.randrange(2), r.randrange(2), r.randrange(2), r.randrange(2)
@@ -511,15 +510,21 @@ class Gen:
             return ct + sh + ", " + mv, ((0b100 << 45) | (i << 41) | (m << 38) | (cv << 33) | (d << 31)
                                        | (((c >> 8) & 0xF) << 27) | (dreg << 23) | (SHIFTIMM[kind] << 16)
                                        | ((c & 0xFF) << 8) | (n << 4) | x), 0xFFFFFFFFFFFF
-        if k == 18:  # Type 10a: IF cond JUMP (Md, Ic), ELSE compute, DM move
-            c = r.choice([c for c in COND])
+        if k == 18:  # Type 10a: IF cond JUMP (Md, Ic) or (PC, n), ELSE compute, DM move
             pi, pm, di, dm, dreg, d = self.reg(0, 7), self.reg(0, 7), self.reg(0, 7), self.reg(0, 7), self.reg(), r.randrange(2)
             ct2, cf = self.comp_opt()
             mv = f"DM(I{di}, M{dm}) = R{dreg}" if d else f"R{dreg} = DM(I{di}, M{dm})"
-            t = f"IF {c} JUMP (M{pm + 8}, I{pi + 8}), ELSE " + ct2 + mv
-            # Figure 15-4: 11 rel d dmi dmm cond pmi pmm dreg compute.
-            return t, ((0b11 << 46) | (d << 44) | (di << 41) | (dm << 38) | (COND[c] << 33) | (pi << 30)
-                       | (pm << 27) | (dreg << 23) | cf), 0xFFFFFFFFFFFF
+            rel = r.randrange(2)
+            if rel:
+                off = r.randrange(-32, 32)
+                jt, jf = f"(PC, {self.num(off, 6)})", off & 0x3F
+            else:
+                jt, jf = f"(M{pm + 8}, I{pi + 8})", (pi << 3) | pm
+            t = ct + f"JUMP {jt}, ELSE " + ct2 + mv
+            # Figure 15-4: 11 rel d dmi dmm cond pmi pmm (rel: the
+            # offset) dreg compute.
+            return t, ((0b11 << 46) | (rel << 45) | (d << 44) | (di << 41) | (dm << 38) | (cv << 33)
+                       | (jf << 27) | (dreg << 23) | cf), 0xFFFFFFFFFFFF
         if k == 14:  # Type 25a: CJUMP addr24 (DB)
             a = r.getrandbits(24)
             # Figure 17-9: 00011000, bit 34 (the figure's (DB)), addr24.
@@ -550,13 +555,16 @@ def assemble(lines, d):
     """selas's 48-bit word for each line (None where it refuses)."""
     out = []
     for t in lines:
-        (d / "a.s").write_text(f".SECTION/SW seg_l1_block0_swco;\n.NOCOMPRESS;\nx.: {t};\n")
+        # Type 10a is ISA code only (selas refuses it in VISA space).
+        sec = "seg_isa" if re.search(r"JUMP.*ELSE.*DM\s*\(", t, re.I) else "seg_l1_block0_swco"
+        head = ".SECTION/PM/NW seg_isa;" if sec == "seg_isa" else f".SECTION/SW {sec};\n.NOCOMPRESS;"
+        (d / "a.s").write_text(f"{head}\nx.: {t};\n")
         p = subprocess.run([str(REL / "selas"), "-proc", PROC, "-o", str(d / "a.doj"), str(d / "a.s")],
                            capture_output=True, text=True)
         if p.returncode:
             out.append((None, (p.stderr or p.stdout).strip()))
             continue
-        q = subprocess.run([str(REL / "seldump"), "-ni", "seg_l1_block0_swco", str(d / "a.doj")],
+        q = subprocess.run([str(REL / "seldump"), "-ni", sec, str(d / "a.doj")],
                            capture_output=True, text=True)
         m = re.search(r"^\s+[0-9a-f]+\s+([0-9a-f]{12})\s+(.*)$", q.stdout, re.M)
         out.append((int(m.group(1), 16), m.group(2).strip()) if m else (None, "no word"))
