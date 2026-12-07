@@ -19,13 +19,31 @@
    has none; (5) GitHub contributions: applying a PR takes its code and
    tests only after the same check, never its vendor-tool words, and
    the commit message cites the Programming Reference or the board.
+   - 2026-12-07, done: items 25 and 40 reworded (40 rebuilt on an
+     encoder from the Programming Reference and board runs); startup.s's
+     BTB rule cites the Programming Reference's BTB Registers warning;
+     two comments that named a tool's dialect now cite Type 5a or say
+     what is meant.
+   - Left: 58 selas/selinstr tests whose hex words cite no source, the
+     sub-word access table (ACCESSES) and spaced_width_modifiers: each
+     word from its Type's opcode figure, confirmed on the board.
+     selload's CRC32 init block calls a boot ROM address that neither
+     the Hardware Reference nor its boot ROM note gives: rework (the
+     address from the user, or no CRC option).  selload's block
+     layout, flags and word conversions: cite the Hardware Reference's
+     boot chapter (Tables 40-27 on).  startup.s's "the boot ROM leaves
+     the conflict cache disabled": measure MODE2 at entry on the board.
+     The shift-immediate sign rule: Type 6a's fields, then the board
+     (with item 25).
 
 25. [correctness] GitHub PR #7 by Leomayoral (45ff3970f, branch
    fix/hex-negative-shift-20261205, against 29b0c6c80): a shift count
    spelled as a 32-bit word is not sign-extended:
    `R0 = LSHIFT R10 BY 0xFFFFFFFF, DM(I7,M7) = R2;` assembles to
-   8ffe8100ff0a, while `BY -1` gives the reference word 8ffef900ff0a
-   (the decimal form was issue #1, fixed by e1d4ed9cd).  Out-of-range
+   8ffe8100ff0a, while selas gives `BY -1` 8ffef900ff0a (the decimal
+   form was issue #1, fixed by e1d4ed9cd); the expected words
+   come from the Programming Reference's Type 6a fields and a run on
+   the board, never from another assembler.  Out-of-range
    counts such as 0x100 assemble as zero instead of an error.  The PR
    reads the word as signed before the range check and encoding, with
    exact-word tests at the signed-byte bounds and rejection tests.  Check
@@ -41,11 +59,14 @@
    (1-25) and each operand class, in every spelling the syntax allows
    (spaces and tabs, case, decimal, hex, negative and word-sized literals,
    every modifier and its combinations), assemble each with selas and with
-   the reference assembler and compare the words; disassemble every
-   reference word with selinstr and assemble it again.  Runs in the
-   background like the fuzzers (the reference assembler's driver stays
-   outside the repo); each mismatch is reduced, fixed with a sweep of its
-   whole class, and its reference words become selas tests.
+   an independent encoder written from the Programming Reference's
+   encoding tables alone, and compare the words; disassemble every word
+   with selinstr and assemble it again; where the two disagree, or the
+   table leaves a field open, run the instruction on the board (item 41)
+   and let its behaviour decide.  No vendor tool at all.  Runs in the
+   background like the fuzzers; each mismatch is reduced, fixed with a
+   sweep of its whole class, and becomes a selas test whose words cite
+   the Programming Reference's Type and field or the board run.
 
 41. [correctness] An instruction-level fuzzer, selsim against the board,
    below selcc.  Generated instruction sequences (not C), each from random

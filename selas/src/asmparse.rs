@@ -7419,10 +7419,9 @@ mod tests {
 
     #[test]
     fn test_unary_plus_in_const_expr() {
-        // `M6 = +1;` must encode the same as `M6 = 1;` — the SHARC+
-        // Tools dialect lets explicit positive signs annotate the
-        // M-register defaults libsel/startup.s sets up before
-        // entering main().
+        // `M6 = +1;` must encode the same as `M6 = 1;`: an explicit
+        // positive sign on a constant, as libsel/startup.s writes the
+        // M-register defaults it sets up before entering main().
         let plus = parse_instruction("M6 = +1").unwrap();
         let bare = parse_instruction("M6 = 1").unwrap();
         assert_eq!(plus, bare);

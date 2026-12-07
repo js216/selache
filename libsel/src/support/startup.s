@@ -92,12 +92,11 @@ ___interrupt_table:
 
 .GLOBAL start;
 start:
-      // Disable the SHARC+ branch target buffer (BTB). With BTB
-      // enabled, speculative branches into freshly written code can
-      // fire spurious branches and replay calls. The boot ROM may
-      // have left its predictions in a stale state. After writing
-      // SHBTB_CFG, the SHARC+ errata require >= 12 uncompressed
-      // instructions before another change of flow.  The first four
+      // Disable the SHARC+ branch target buffer (BTB): its
+      // predictions are of code that may since have been loaded over.
+      // After a write to SHBTB_CFG at least twelve 48-bit instructions
+      // must come without a change of flow (Programming Reference,
+      // BTB Registers, the warning under it).  The first four
       // keep the core's cycle count, EMUCLK2:EMUCLK, which no reset
       // clears, as the program's start in __sel_start_cycles.
       R0 = DM(REG_SHBTB_CFG);

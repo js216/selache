@@ -1099,11 +1099,11 @@ pub enum Instruction {
         src_ureg: Ureg,
         /// Destination universal register code
         dst_ureg: Ureg,
-        /// Condition code (31 = TRUE for unconditional).  The SHARC+
-        /// Tools dialect lets the body of a hardware DO loop guard a
-        /// commit-on-borrow with `IF AC R1 = R12;`; before this field
-        /// existed the parser silently dropped the condition and the
-        /// loop wrote unconditionally on every iteration.
+        /// Condition code (31 = TRUE for unconditional): a register
+        /// move may be conditional (Programming Reference, Type 5a),
+        /// as in `IF AC R1 = R12;`; before this field existed the
+        /// parser silently dropped the condition and the move happened
+        /// unconditionally.
         cond: u8,
         /// Optional compute
         compute: Option<ComputeOp>,
