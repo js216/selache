@@ -1452,7 +1452,7 @@ pub fn encode_word(instr: &Instruction) -> Result<u64, EncodeError> {
                 | ((m_reg as u64 & 0x7) << 38)
                 | ((cond as u64 & 0x1F) << 33)
                 | (d << 31)
-                | ((len_hi as u64 & 0xF) << 27)
+                | (type6_dataex(shift_type, imm, len_hi) << 27)
                 | ((dreg as u64 & 0xF) << 23)
                 | (op_field << 16)
                 | ((imm as u64) << 8)
@@ -2673,6 +2673,24 @@ pub(crate) fn imm_shift_op_field(shift_type: u8, sub_op: u8) -> u64 {
     (base | (sub_op & 0x0F)) as u64
 }
 
+/// Type 6a's dataex, bits 30:27: a shift count's sign (imm8c12: the
+/// board traps ILOPI on any other dataex, 2026-12-07), otherwise the
+/// field length's high bits (`data_hi`).  A shift's `data_hi` is not
+/// trusted: selcc builds `BY -31` with 0 there, which encoded a word the
+/// board refuses until 7459e9885 made the disassembler say so.
+fn type6_dataex(shift_type: u8, imm: u8, data_hi: u8) -> u64 {
+    match shift_type {
+        0 | 2 | 4 => {
+            if imm & 0x80 != 0 {
+                0xF
+            } else {
+                0
+            }
+        }
+        _ => data_hi as u64 & 0xF,
+    }
+}
+
 fn encode_type6b(
     shift_type: u8,
     sub_op: u8,
@@ -2685,7 +2703,7 @@ fn encode_type6b(
     let op_field = imm_shift_op_field(shift_type, sub_op);
     let word = (0x02u64 << 40)
         | ((cond as u64 & 0x1F) << 33)
-        | ((data_hi as u64 & 0x1F) << 27)
+        | (type6_dataex(shift_type, imm, data_hi) << 27)
         | (op_field << 16)
         | ((imm as u64) << 8)
         | ((rn as u64 & 0xF) << 4)
@@ -4273,10 +4291,13 @@ mod tests {
         };
         assert_eq!(encode_word(&instr).unwrap(), 0x023e_7800_ff01);
         assert_eq!(roundtrip(&instr), "R0=LSHIFT R1 BY -0x1");
+        // data_hi does not make a shift's dataex: selcc builds `BY -1`
+        // with 0 there, and the word must be the same.
         if let Instruction::ImmShift { ref mut data_hi, .. } = instr {
             *data_hi = 0;
         }
-        assert!(roundtrip(&instr).starts_with("ILLEGAL"));
+        assert_eq!(encode_word(&instr).unwrap(), 0x023e_7800_ff01);
+        assert!(disasm::decode_instruction(0x023e_0000_ff01).starts_with("ILLEGAL"));
     }
 
     /// Every count from -128 to 127 of the five signed shifts: the
@@ -4545,6 +4566,22 @@ mod tests {
 
     /// RFRAME is the 16-bit parcel 0x1901 (Type 25c), which restores
     /// the frame on the board, and has no 48-bit word (see `Rframe`).
+    /// A shift count's dataex is its sign whatever `data_hi` says:
+    /// selcc builds `BY -31` with 0 there, and dataex 0 with a negative
+    /// count traps ILOPI on the board (2026-12-07).
+    #[test]
+    fn a_shift_counts_dataex_is_its_sign() {
+        for (shift_type, imm, want, text) in [
+            (0u8, 0xE1u8, 0x023e7800e188u64, "R8=LSHIFT R8 BY -0x1F"),
+            (2, 0xFB, 0x023e7801fb88, "R8=ASHIFT R8 BY -0x5"),
+            (0, 0x05, 0x023e00000588, "R8=LSHIFT R8 BY 0x5"),
+        ] {
+            let i = Instruction::ImmShift { shift_type, sub_op: 0, imm, rn: 8, rx: 8, data_hi: 0, cond: 31 };
+            assert_eq!(encode_word(&i).unwrap(), want, "{text}");
+            assert_eq!(disasm::decode_instruction(want), text);
+        }
+    }
+
     #[test]
     fn rframe_has_only_its_16_bit_form() {
         assert!(encode_word(&Instruction::Rframe).is_err());
