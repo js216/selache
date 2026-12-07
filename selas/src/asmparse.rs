@@ -1911,7 +1911,8 @@ fn parse_bit_op(text: &str, line: u32) -> Result<Instruction> {
         "SET" => 0,
         "CLR" => 1,
         "TST" => 2,
-        "XOR" | "TGL" => 3,
+        "XOR" => 3,
+        "TGL" => 4,
         _ => {
             return Err(Error::Parse {
                 line,
@@ -1978,6 +1979,8 @@ fn parse_bit_op(text: &str, line: u32) -> Result<Instruction> {
 /// Map system register name to the 5-bit sreg code used in BIT ops (Type 18).
 fn bit_op_sreg_code(name: &str) -> Option<u8> {
     match name {
+        "USTAT1" => Some(0x00),
+        "USTAT2" => Some(0x01),
         "MODE1" => Some(0x02),
         "MMASK" => Some(0x03),
         "MODE2" => Some(0x04),
@@ -1990,6 +1993,8 @@ fn bit_op_sreg_code(name: &str) -> Option<u8> {
         "IMASK" => Some(0x0B),
         "IMASKP" => Some(0x0C),
         "MODE1STK" => Some(0x0D),
+        "USTAT3" => Some(0x0E),
+        "USTAT4" => Some(0x0F),
         _ => None,
     }
 }
@@ -6661,6 +6666,40 @@ mod tests {
             sreg: 0x05,
             data: 0x0F0F,
         });
+    }
+
+    /// Type 18's BOP field (bits 39:37, Programming Reference, Type 18a,
+    /// BOP Encode Table): TGL is 010 and XOR 101; on the board each acts
+    /// as its own operation.
+    #[test]
+    fn bit_tgl_and_xor_have_distinct_encodings() {
+        for (name, word) in [("TGL", 0x1442_0000_0000), ("XOR", 0x14a2_0000_0000)] {
+            let text = format!("BIT {name} MODE1 0x0");
+            assert_eq!(encode::encode_word(&parse_instruction(&text).unwrap()).unwrap(), word);
+            assert_eq!(disasm::decode_instruction(word), text);
+        }
+    }
+
+    /// Every BIT operation and every system register of the 0x7 group by
+    /// its BOP (bits 39:37) and register (bits 36:32) fields
+    /// (Programming Reference, Type 18a's BOP Encode Table and the
+    /// universal register codes of group 0x7); the USTAT registers were
+    /// refused.
+    #[test]
+    fn bit_operations_cover_every_system_register() {
+        let regs = [
+            ("USTAT1", 0x0), ("USTAT2", 0x1), ("MODE1", 0x2), ("MMASK", 0x3), ("MODE2", 0x4), ("FLAGS", 0x5),
+            ("ASTATx", 0x6), ("ASTATy", 0x7), ("STKYX", 0x8), ("STKYY", 0x9), ("IRPTL", 0xA), ("IMASK", 0xB),
+            ("IMASKP", 0xC), ("MODE1STK", 0xD), ("USTAT3", 0xE), ("USTAT4", 0xF),
+        ];
+        for (op, bop) in [("SET", 0u64), ("CLR", 1), ("TGL", 2), ("TST", 4), ("XOR", 5)] {
+            for (reg, code) in regs {
+                let text = format!("BIT {op} {reg} 0x11");
+                let word = 0x14 << 40 | bop << 37 | code << 32 | 0x11;
+                assert_eq!(encode::encode_word(&parse_instruction(&text).unwrap()).unwrap(), word, "{text}");
+                assert_eq!(disasm::decode_instruction(word), text);
+            }
+        }
     }
 
     #[test]

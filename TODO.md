@@ -1,18 +1,3 @@
-20. [correctness] GitHub PR #6 by Leomayoral (5b96cbb34, branch
-   fix/type18-bit-toggle, against 29b0c6c80): Type 18 BIT TGL and BIT
-   XOR are one instruction in selache.  The reference assembler gives
-   144200000000 for `BIT TGL MODE1 0` and 14a200000000 for
-   `BIT XOR MODE1 0`; selas emits the XOR word for both, the
-   disassembler reads the TGL word as SET, and selsim cannot toggle.
-   The PR decodes all three BOP bits, gives TGL its own operation (selsim
-   flips the masked bits; XOR compares and sets BTF; SIMD status
-   registers read both operands) and makes selcc's MODE1.PEYEN tracking
-   tell TGL from XOR in inline assembly (Programming Reference, Type
-   18a).  Check it on main first, and on the board (toggle and compare,
-   BTF).  If valid, apply it by hand on main, Leomayoral as the commit's
-   author if their code is used, otherwise a Co-authored-by trailer;
-   mention PR #6.
-
 25. [correctness] GitHub PR #7 by Leomayoral (45ff3970f, branch
    fix/hex-negative-shift-20261205, against 29b0c6c80): a shift count
    spelled as a 32-bit word is not sign-extended:

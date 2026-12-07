@@ -1461,6 +1461,20 @@ fn reduce_once(ops: &[IrOp]) -> Option<Vec<IrOp>> {
     None
 }
 
+/// Mode after a Type 18 write to PEYEN. TST and XOR only compare.
+pub(crate) fn peyen_write(instr: &selinstr::encode::Instruction, on: bool) -> Option<bool> {
+    use selinstr::encode::Instruction;
+    match *instr {
+        Instruction::BitOp { op, sreg: 0x02, data } if data & crate::target::MODE1_PEYEN != 0 => match op {
+            0 => Some(true),
+            1 => Some(false),
+            4 => Some(!on),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 /// Fill the NOP after each switch of MODE1.PEYEN, which takes effect an
 /// instruction late: the SISD instruction before `BIT SET` runs there
 /// just as well, and so does a register move after `BIT CLR` -- in SIMD
@@ -1472,7 +1486,7 @@ pub fn fill_mode_slots(
 ) -> Vec<crate::mach::MachInstr> {
     use selinstr::encode::Instruction as I;
     let switch = |k: usize| match instrs.get(k).map(|mi| &mi.instr) {
-        Some(I::BitOp { op, sreg: 0x02, data }) if data & crate::target::MODE1_PEYEN != 0 => Some(*op == 0),
+        Some(I::BitOp { op: op @ (0 | 1), sreg: 0x02, data }) if data & crate::target::MODE1_PEYEN != 0 => Some(*op == 0),
         _ => None,
     };
     let nop = |k: usize| matches!(instrs.get(k).map(|mi| &mi.instr), Some(I::Nop));

@@ -45,6 +45,30 @@ const STKY_MOS: u32 = 1 << 6;
 const STKY_MVS: u32 = 1 << 7;
 const STKY_MUS: u32 = 1 << 8;
 const STKY_MIS: u32 = 1 << 9;
+/// STKY's stack-empty flags (PCEM, SSEM, LSEM): read-only, each set
+/// while its stack is empty; STKYx and STKYy both read them (on the
+/// board both read 0x5400000 or'ed in with no stack in use).
+const STKY_PCEM: u32 = 1 << 22;
+const STKY_SSEM: u32 = 1 << 24;
+const STKY_LSEM: u32 = 1 << 26;
+const STKY_STACKS: u32 = STKY_PCEM | STKY_SSEM | STKY_LSEM;
+/// MODE1, MMASK, MODE2 and FLAGS as the boot ROM leaves them (all reset
+/// to 0, Programming Reference register list; on the board 2026-12-07):
+/// MODE1 with IRPTEN and the three parity enables (IPERREN, DPERREN,
+/// SPERREN) on, MMASK clearing BR8, BR0, IRPTEN, ALUSAT, TRUNCATE,
+/// PEYEN, BDCST9 and BDCST1 on a status push, and FLAG0 to FLAG3
+/// inputs reading high.
+const BOOT_MODE1: u32 = 0x3800_1000;
+const BOOT_MMASK: u32 = 0x00E0_B003;
+const BOOT_FLAGS: u32 = 0x55;
+/// The MMASK bits that hold what is written (on the board, all ones
+/// written reads this).
+const MMASK_BITS: u32 = 0xF9F7_FCFF;
+/// MODE2's bits 30 and 25 read 1 whatever is written, and only these
+/// others hold what is written (on the board, 0 written reads
+/// 0x42000000, all ones 0x423801F9).
+const MODE2_FIXED: u32 = 0x4200_0000;
+const MODE2_BITS: u32 = 0x0038_01F9;
 
 // Memory-mapped registers the harness uses.
 const UART0_STAT: u32 = 0x3100_3008;
@@ -727,6 +751,13 @@ pub struct Machine<'p> {
     stky: u32,
     pub mode1: u32,
     mode2: u32,
+    /// MODE1's bits cleared on a status push.
+    mmask: u32,
+    /// FLAGS as written, of FLAG4 to FLAG15 only the direction bits.
+    flags: u32,
+    /// MODE1STK with the status stack empty: it holds what is written
+    /// (on the board 0 at the start, 5 after `MODE1STK = 5`).
+    mode1stk: u32,
     /// IMASK and IRPTL, of which only ILADI's bit is acted on: unmasked
     /// an ILADI stops the run where the board traps, masked it is latched.
     imask: u32,
@@ -1306,8 +1337,11 @@ impl<'p> Machine<'p> {
             stky_y: 0,
             astat: Astat::default(),
             stky: 0,
-            mode1: 0,
-            mode2: 0,
+            mode1: BOOT_MODE1,
+            mode2: MODE2_FIXED,
+            mmask: BOOT_MMASK,
+            flags: BOOT_FLAGS,
+            mode1stk: 0,
             // As the boot ROM leaves it (libsel/src/support/startup.s).
             imask: 0x1FB,
             irptl: 0,
@@ -2274,14 +2308,16 @@ impl<'p> Machine<'p> {
                 0x0 => self.ustat[0],
                 0x1 => self.ustat[1],
                 0x2 => self.mode1,
+                0x3 => self.mmask,
                 0x4 => self.mode2,
-                0x5 => 0,
+                0x5 => self.flags_read(),
                 0x6 => self.astat_x(),
                 0x7 => self.astat_y.to_u32(),
-                0x8 => self.stky,
-                0x9 => self.stky_y,
+                0x8 => self.stky | self.stack_flags(),
+                0x9 => self.stky_y | self.stack_flags(),
                 0xA => self.irptl,
                 0xB => self.imask,
+                0xD => self.sts.last().map_or(self.mode1stk, |s| s.0),
                 0xE => self.ustat[2],
                 0xF => self.ustat[3],
                 _ => 0,
@@ -2334,13 +2370,21 @@ impl<'p> Machine<'p> {
                 0x0 => self.ustat[0] = v,
                 0x1 => self.ustat[1] = v,
                 0x2 => self.mode1 = v,
-                0x4 => self.mode2 = v,
+                0x3 => self.mmask = v & MMASK_BITS,
+                0x4 => self.mode2 = MODE2_FIXED | v & MODE2_BITS,
+                0x5 => self.flags = v & 0xAAAA_AAFF,
                 0x6 => self.astat = Astat::from_u32(v),
                 0x7 => self.astat_y = Astat::from_u32(v),
-                0x8 => self.stky = v,
-                0x9 => self.stky_y = v,
+                0x8 => self.stky = v & !STKY_STACKS,
+                0x9 => self.stky_y = v & !STKY_STACKS,
                 0xA => self.irptl = v,
                 0xB => self.imask = v,
+                0xD => {
+                    match self.sts.last_mut() {
+                        Some(top) => top.0 = v,
+                        None => self.mode1stk = v,
+                    }
+                }
                 0xE => self.ustat[2] = v,
                 0xF => self.ustat[3] = v,
                 _ => {}
@@ -2465,6 +2509,27 @@ impl<'p> Machine<'p> {
         self.trace && self.trace_pc.as_ref().is_none_or(|r| r.contains(&pc))
     }
 
+    /// FLAGS as read: FLAG0 to FLAG3 read what is driven when outputs
+    /// and high when inputs (nothing pulls them low on the board), FLAG4
+    /// to FLAG15 low whatever is written (on the board, 0 written reads
+    /// 0x55, 0xFF 0xFF, all ones 0xAAAAAAFF).
+    fn flags_read(&self) -> u32 {
+        let mut v = self.flags;
+        for i in 0..4 {
+            if v & 2 << (2 * i) == 0 {
+                v |= 1 << (2 * i);
+            }
+        }
+        v
+    }
+
+    /// STKY's stack-empty flags as the stacks stand.
+    fn stack_flags(&self) -> u32 {
+        (if self.pcstk.is_empty() { STKY_PCEM } else { 0 })
+            | (if self.sts.is_empty() { STKY_SSEM } else { 0 })
+            | (if self.loops.is_empty() { STKY_LSEM } else { 0 })
+    }
+
     /// The F1 address `d` cycles after the current instruction's start.
     fn fetch_peek(&self, d: u64) -> u32 {
         let (mut a, mut r) = (self.fetch_addr, self.fetch_run);
@@ -2525,7 +2590,8 @@ impl<'p> Machine<'p> {
                 6 => a.mn,
                 7 => a.sv,
                 8 => a.sz,
-                9..=12 => false,
+                // FLAG0_IN to FLAG3_IN: the pins' state in FLAGS.
+                9..=12 => self.flags_read() & 1 << (2 * (c - 9)) != 0,
                 13 => a.btf,
                 14 => false,
                 _ => return Err(format!("condition code {c}")),
@@ -5800,13 +5866,25 @@ impl<'p> Machine<'p> {
                     self.mode1_waited = self.instret;
                 }
                 let u = 0x70 | sreg as u32;
-                let cur = self.ureg(u)?;
-                match op {
-                    0 => self.set_ureg(u, cur | data)?,
-                    1 => self.set_ureg(u, cur & !data)?,
-                    2 => self.astat.btf = cur & data == data,
-                    3 => self.set_ureg(u, cur ^ data)?,
-                    _ => return Err(format!("BIT op {op}")),
+                // In SIMD the ASTAT and STKY pairs have a complementary
+                // operand. Read both before changing either lane's BTF.
+                let x = (u, self.ureg(u)?);
+                let y = if self.simd && matches!(sreg, 6..=9) {
+                    Some((u ^ 1, self.ureg(u ^ 1)?))
+                } else {
+                    None
+                };
+                for (lane, (reg, cur)) in std::iter::once(x).chain(y).enumerate() {
+                    match op {
+                        0 => self.set_ureg(reg, cur | data)?,
+                        1 => self.set_ureg(reg, cur & !data)?,
+                        2 | 3 => {
+                            let flags = if lane == 0 { &mut self.astat } else { &mut self.astat_y };
+                            flags.btf = if op == 2 { cur & data == data } else { cur == data };
+                        }
+                        4 => self.set_ureg(reg, cur ^ data)?,
+                        _ => return Err(format!("BIT op {op}")),
+                    }
                 }
             }
             // Bits as selinstr's StackOp: 0x20 POP LOOP, 0x10 PUSH STS,
@@ -5829,7 +5907,9 @@ impl<'p> Machine<'p> {
                     self.pcstk.pop().ok_or("POP PCSTK with an empty PC stack")?;
                 }
                 if ops & 0x10 != 0 {
+                    // A status push clears MODE1's bits MMASK names.
                     self.sts.push((self.mode1, self.astat_x()));
+                    self.mode1 &= !self.mmask;
                 }
                 if ops & 0x08 != 0 {
                     let (m1, a) = self.sts.pop().ok_or("POP STS with an empty stack")?;
@@ -6494,6 +6574,81 @@ fn round_to_float_bits(m: f64) -> f64 {
 mod tests {
     use super::*;
     use crate::load::Decoded;
+
+    /// STKY reads its stack-empty flags, PCEM, SSEM and LSEM, from the
+    /// stacks, in both STKYx and STKYy, and a write leaves them; on the
+    /// board `BIT XOR STKYX 3` after `STKYX = 3` clears BTF.
+    #[test]
+    fn stky_reads_the_stack_empty_flags() {
+        let p = program(&["STKYX = 3", "STKYY = 1", "R0 = STKYX", "R1 = STKYY", "BIT XOR STKYX 3", "PUSH STS", "R2 = STKYX", "POP STS"]);
+        let mut m = zeroed(&p);
+        assert!(matches!(m.run(1000), Stop::Halted));
+        assert_eq!(m.rf(0), 0x540_0003);
+        assert_eq!(m.rf(1), 0x540_0001);
+        assert!(!m.astat.btf);
+        assert_eq!(m.rf(2), 0x440_0003);
+        assert_eq!(m.stky, 3);
+    }
+
+    /// The system registers as the boot ROM leaves them and as they take
+    /// writes, read on the board (2026-12-07): MODE2 keeps bits 30 and
+    /// 25, MMASK and FLAGS hold only some bits, a status push clears
+    /// MODE1's bits MMASK names, MODE1STK is the top entry (with none,
+    /// what is written), and FLAG0_IN reads the pin high.
+    #[test]
+    fn system_registers_start_and_take_writes_as_on_the_board() {
+        let p = program(&[
+            "R0 = MODE1", "R1 = MMASK", "R2 = MODE2", "R3 = FLAGS",
+            "MODE2 = 0", "R4 = MODE2", "MODE2 = 0xFFFFFFFF", "R5 = MODE2",
+            "FLAGS = 0xFFFFFFFF", "R6 = FLAGS", "FLAGS = 0", "R7 = FLAGS",
+            "MMASK = 0xFFFFFFFF", "R8 = MMASK", "MMASK = 0xE0B003",
+            "MODE1STK = 5", "R9 = MODE1STK",
+            "BIT SET MODE1 0x2000", "PUSH STS", "R10 = MODE1", "R11 = MODE1STK",
+            "MODE1STK = 0x1012800", "POP STS", "R12 = MODE1",
+            "R13 = 0", "R14 = 1", "IF FLAG0_IN R13 = R13 + R14",
+        ]);
+        let mut m = zeroed(&p);
+        assert!(matches!(m.run(1000), Stop::Halted));
+        let want = [
+            0x3800_1000, 0x00E0_B003, 0x4200_0000, 0x55, 0x4200_0000, 0x4238_01F9, 0xAAAA_AAFF, 0x55,
+            0xF9F7_FCFF, 5, 0x3800_0000, 0x3800_3000, 0x0101_2800, 1,
+        ];
+        for (n, &w) in want.iter().enumerate() {
+            assert_eq!(m.rf(n as u32), w, "R{n}");
+        }
+    }
+
+    #[test]
+    fn bit_tgl_writes_the_register_and_bit_xor_compares_it() {
+        let p = program(&["BIT TGL MODE1 3", "BIT XOR MODE1 3"]);
+        let mut m = zeroed(&p);
+        m.mode1 = 0;
+        assert!(matches!(m.run(1000), Stop::Halted));
+        assert_eq!(m.mode1, 3);
+        assert!(m.astat.btf);
+
+        let p = program(&["BIT XOR MODE1 1"]);
+        let mut m = zeroed(&p);
+        m.mode1 = 3;
+        m.astat.btf = true;
+        assert!(matches!(m.run(1000), Stop::Halted));
+        assert_eq!(m.mode1, 3);
+        assert!(!m.astat.btf);
+    }
+
+    #[test]
+    fn simd_bit_operations_use_complementary_status_registers() {
+        let p = program(&["BIT TGL STKYX 1", "BIT XOR STKYX 0x5400003"]);
+        let mut m = zeroed(&p);
+        m.mode1 |= MODE1_PEYEN;
+        m.peyen_lag = true;
+        m.stky = 2;
+        m.stky_y = 4;
+        assert!(matches!(m.run(1000), Stop::Halted));
+        assert_eq!((m.stky, m.stky_y), (3, 5));
+        assert!(m.astat.btf);
+        assert!(!m.astat_y.btf);
+    }
 
     /// A write of a B register loads its I register too, as on the board;
     /// an L register write leaves it.
