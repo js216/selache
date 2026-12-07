@@ -1,18 +1,3 @@
-25. [correctness] GitHub PR #7 by Leomayoral (45ff3970f, branch
-   fix/hex-negative-shift-20261205, against 29b0c6c80): a shift count
-   spelled as a 32-bit word is not sign-extended:
-   `R0 = LSHIFT R10 BY 0xFFFFFFFF, DM(I7,M7) = R2;` assembles to
-   8ffe8100ff0a, while selas gives `BY -1` 8ffef900ff0a (the decimal
-   form was issue #1, fixed by e1d4ed9cd); the expected words
-   come from the Programming Reference's Type 6a fields and a run on
-   the board, never from another assembler.  Out-of-range
-   counts such as 0x100 assemble as zero instead of an error.  The PR
-   reads the word as signed before the range check and encoding, with
-   exact-word tests at the signed-byte bounds and rejection tests.  Check
-   it on main first.  If valid, apply it by hand on main, Leomayoral as
-   the commit's author if their code is used, otherwise a Co-authored-by
-   trailer; `Fixes` nothing (no issue), mention PR #7 and Refs #1.
-
 40. [correctness] A differential assembler fuzzer.  Every GitHub report so
    far (#1, #2, #5, #6, #7) is an encoding or syntax bug that selas,
    selinstr and selsim share, so round trips and selsim agree with it, and

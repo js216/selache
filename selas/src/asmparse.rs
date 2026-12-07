@@ -3849,11 +3849,22 @@ fn try_parse_imm_shift(text: &str, line: u32) -> Result<Option<Instruction>> {
         // so dataex is data's sign and `BY -5` is 0xF:0xFB.  On the board
         // (2026-12-07) these words shift as the Computation Reference says
         // at every count from -128 to 127, conditional or with a memory
-        // move, and a dataex that is not the sign traps ILOPI.
-        let data_hi = if imm_val < 0 { 0x0F } else { 0x00 };
-        if shift_type == 3 {
+        // move, and a dataex that is not the sign traps ILOPI.  A 32-bit
+        // word literal spells a negative count (0xFFFFFFFF for -1); a
+        // count outside -128..127 is refused, where it used to wrap
+        // (`BY 0x80` shifted by -128, `BY 0x100` by 0).  Bit positions
+        // are checked on their own.
+        let imm_val = if shift_type == 3 {
             check_bit_position(imm_val, line)?;
-        }
+            imm_val
+        } else {
+            let signed = u32::try_from(imm_val).map_or(imm_val, |word| i64::from(word as i32));
+            i64::from(i8::try_from(signed).map_err(|_| Error::Parse {
+                line,
+                msg: format!("shift count {by_trimmed} is out of range"),
+            })?)
+        };
+        let data_hi = if imm_val < 0 { 0x0F } else { 0x00 };
         return Ok(Some(Instruction::ImmShift {
             shift_type,
             sub_op,
@@ -5813,6 +5824,34 @@ mod tests {
     use super::*;
     use selinstr::disasm;
     use selinstr::encode;
+
+    /// A shift count spelled as a 32-bit word is read as signed, and a
+    /// count outside imm8c12's -128..127 is refused (PR #7).  The words
+    /// are Type 6a's fields (Figure 14-17: i, m, d, dataex the sign,
+    /// dreg, the LSHIFT code, data, rn, rx), the form 7459e9885's board
+    /// probe ran at every count from -128 to 127.
+    #[test]
+    fn immediate_shift_counts_accept_signed_word_literals() {
+        for text in [
+            "R0 = LSHIFT R10 BY 0xFFFFFFFF, DM(I7,M7) = R2",
+            "R0 = LSHIFT R10 BY -1, DM(I7,M7) = R2",
+        ] {
+            let instr = parse_instruction(text).unwrap();
+            assert_eq!(encode::encode_word(&instr).unwrap(), 0x8ffe_f900_ff0a, "{text}");
+        }
+        for (literal, decimal) in [("0xFFFFFF80", "-128"), ("0x7F", "127")] {
+            let word = |count| {
+                let instr = parse_instruction(&format!("IF EQ R1 = ASHIFT R2 BY {count}")).unwrap();
+                encode::encode_word(&instr).unwrap()
+            };
+            assert_eq!(word(literal), word(decimal));
+        }
+        for count in ["0x100", "-129", "0xFFFFFF7F", "0x100000000", "0x80", "255"] {
+            assert!(parse_instruction(&format!("R0 = LSHIFT R10 BY {count}")).is_err(), "{count}");
+            assert!(parse_instruction(&format!("R0 = ROT R10 BY {count}")).is_err(), "ROT {count}");
+            assert!(parse_instruction(&format!("R0 = R0 OR ASHIFT R10 BY {count}")).is_err(), "OR {count}");
+        }
+    }
 
     /// Round-trip: encode -> disassemble -> parse -> re-encode, assert bytes match.
     fn roundtrip(instr: &Instruction) {
