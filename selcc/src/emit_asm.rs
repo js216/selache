@@ -13443,7 +13443,7 @@ mod tests {
         let mut loops = 0;
         let mut inside = false;
         for l in m.text.lines() {
-            if l.contains(" DO .L_doloop_end") {
+            if l.contains(" DO .L_doloop_end") || l.contains(" DO (PC,.L_doloop_end") {
                 (inside, loops) = (true, loops + 1);
             } else if l.starts_with(".L_doloop_end") {
                 inside = false;
@@ -13478,7 +13478,7 @@ mod tests {
         let mut inside = false;
         let mut walked = false;
         for l in m.text.lines() {
-            if l.contains(" DO .L_doloop_end") {
+            if l.contains(" DO .L_doloop_end") || l.contains(" DO (PC,.L_doloop_end") {
                 inside = true;
             } else if inside && l.starts_with(".L_doloop_end") {
                 inside = false;
