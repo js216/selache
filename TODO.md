@@ -1,17 +1,3 @@
-19. [correctness] GitHub PR #5 by Leomayoral (e53762a51, branch
-   fix/spaced-width-qualifiers, against 29b0c6c80): selas drops a width
-   modifier written with spaces inside its parentheses:
-   `r0 = dm (0x252718) ( bw )` assembles as a plain word load
-   (100000252718) where the reference assembler gives the byte load
-   1a0000252718; `(bw)` works.  The PR normalizes whitespace just inside
-   parentheses where the parser collapses spaces, with six exact-word
-   tests (BW, BWSE, SW, SWSE, LW, NW, one tab-separated).  Check it on
-   main first.  If valid, apply it by hand on main (not the PR's merge),
-   Leomayoral as the commit's author if their code is used, otherwise a
-   Co-authored-by trailer for them; mention PR #5 in the message.
-   Check the other parenthesized modifiers ((LW), (DB), (LA), (CI)...)
-   the same way.
-
 20. [correctness] GitHub PR #6 by Leomayoral (5b96cbb34, branch
    fix/type18-bit-toggle, against 29b0c6c80): Type 18 BIT TGL and BIT
    XOR are one instruction in selache.  The reference assembler gives

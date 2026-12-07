@@ -5034,20 +5034,19 @@ fn normalize_compute_spacing(text: &str) -> String {
         }
         i += 1;
     }
-    // Collapse runs of whitespace into a single space.
-    // Preprocessor macro expansion can leave double-spaces (e.g.
-    // "R2 -  1") which break suffix-based pattern matching in parse_assign.
-    let mut prev_space = false;
+    // Collapse runs of whitespace and remove it just inside parentheses.
+    // A modifier such as ( BW ) has the same meaning as (BW).
+    let mut pending_space = false;
     let mut collapsed = String::with_capacity(result.len());
     for c in result.chars() {
-        if c == ' ' {
-            if !prev_space {
+        if c.is_ascii_whitespace() {
+            pending_space = true;
+        } else {
+            if pending_space && c != ')' && !collapsed.ends_with('(') {
                 collapsed.push(' ');
             }
-            prev_space = true;
-        } else {
             collapsed.push(c);
-            prev_space = false;
+            pending_space = false;
         }
     }
     let mut result = collapsed;
@@ -7443,6 +7442,23 @@ mod tests {
             let instr = parse_standalone(text).unwrap();
             assert_eq!(encode::encode(&instr).unwrap(), ours.to_be_bytes()[2..], "{text}");
             assert_eq!(parse_standalone(&disasm::decode_instruction(zero_ry)).unwrap(), instr, "{text}");
+        }
+    }
+
+    #[test]
+    fn spaced_width_modifiers_keep_the_reference_encoding() {
+        // SHARC+ reference assembler bytes, including the VISA forms.
+        for (text, expected) in [
+            ("r0 = dm (0x252718) ( bw )", &[0x1a, 0x00, 0x00, 0x25, 0x27, 0x18][..]),
+            ("r0 = dm (0x2d721c) ( bwse )", &[0x1a, 0x10, 0x00, 0x2d, 0x72, 0x1c]),
+            ("dm (1) = r4 ( sw )", &[0x1b, 0x44, 0, 0, 0, 1]),
+            ("r0 = dm (i4, 2) (\tswse\t)", &[0x68, 0x7e, 0x10, 0x3d]),
+            ("r0 = dm (1) ( lw )", &[0x10, 0x80, 0, 0, 0, 1]),
+            ("modify (i0, 7) ( nw )", &[0x15, 0x80, 0, 0, 0, 7]),
+        ] {
+            let instr = parse_standalone(text).unwrap();
+            let word = encode::encode(&instr).unwrap();
+            assert_eq!(selinstr::visa_encode::visa_encode(&instr, &word).to_bytes(), expected, "{text}");
         }
     }
 
