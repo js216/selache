@@ -180,7 +180,7 @@ fn compute_fields(op: &ComputeOp, out: &mut Vec<(u32, Role)>) {
             use ShiftOp::*;
             match s {
                 Btst { rx, ry } => out.extend([(rx, Use), (ry, Use)]),
-                OrLshift { rn, rx, ry } | OrAshift { rn, rx, ry } | OrFdep { rn, rx, ry } => {
+                OrLshift { rn, rx, ry } | OrAshift { rn, rx, ry } | OrFdep { rn, rx, ry } | OrFdepSe { rn, rx, ry } => {
                     out.extend([(rn, UseDef), (rx, Use), (ry, Use)])
                 }
                 Lshift { rn, rx, ry }
@@ -447,6 +447,7 @@ fn map_compute(op: &ComputeOp, f: &mut dyn FnMut(u32) -> u32) -> ComputeOp {
                 Fdep { rn, rx, ry } => Fdep { rn: r(rn), rx: r(rx), ry: r(ry) },
                 FextSe { rn, rx, ry } => FextSe { rn: r(rn), rx: r(rx), ry: r(ry) },
                 OrFdep { rn, rx, ry } => OrFdep { rn: r(rn), rx: r(rx), ry: r(ry) },
+                OrFdepSe { rn, rx, ry } => OrFdepSe { rn: r(rn), rx: r(rx), ry: r(ry) },
                 FdepSe { rn, rx, ry } => FdepSe { rn: r(rn), rx: r(rx), ry: r(ry) },
                 Exp { rn, rx } => Exp { rn: r(rn), rx: r(rx) },
                 ExpEx { rn, rx } => ExpEx { rn: r(rn), rx: r(rx) },

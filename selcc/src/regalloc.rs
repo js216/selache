@@ -553,7 +553,8 @@ fn collect_shift_refs(shift: &ShiftOp, refs: &mut VRegRefs) {
         | Fdep { rn, rx, ry }
         | FextSe { rn, rx, ry }
         | FdepSe { rn, rx, ry }
-        | OrFdep { rn, rx, ry } => {
+        | OrFdep { rn, rx, ry }
+        | OrFdepSe { rn, rx, ry } => {
             add_vreg_def(refs, rn);
             add_vreg_use(refs, rx);
             add_vreg_use(refs, ry);
@@ -2445,6 +2446,11 @@ impl Allocator {
                 ry: self.get_phys(ry, spill),
             },
             OrFdep { rn, rx, ry } => OrFdep {
+                rn: self.get_phys(rn, spill),
+                rx: self.get_phys(rx, spill),
+                ry: self.get_phys(ry, spill),
+            },
+            OrFdepSe { rn, rx, ry } => OrFdepSe {
                 rn: self.get_phys(rn, spill),
                 rx: self.get_phys(rx, spill),
                 ry: self.get_phys(ry, spill),

@@ -1732,7 +1732,9 @@ fn cond_code_base(name: &str) -> Option<u8> {
         "FLAG2_IN" => Some(11),
         "FLAG3_IN" => Some(12),
         "TF" => Some(13),
-        "SF" => Some(14),
+        // 01110 is both bm and sf (Programming Reference, TERM Encode
+        // Table, Type 13a).
+        "SF" | "BM" => Some(14),
         "LCE" => Some(15),
         "NE" => Some(16),
         "GE" => Some(17),
@@ -1751,7 +1753,7 @@ fn cond_code_base(name: &str) -> Option<u8> {
         // The N-prefixed spellings are selas's own, beside `NOT TF`
         // and the rest.  Both reach the same code, and this one is kept
         // in the family.
-        "NSF" => Some(30),
+        "NSF" | "NBM" => Some(30),
         "TRUE" => Some(31),
         _ => None,
     }
@@ -4587,17 +4589,22 @@ fn parse_float_unary(rn: Ureg, rhs: &str, line: u32) -> Result<ComputeOp> {
         } else {
             rest
         };
-        // Try parsing as a single register first; if not, it's an
-        // expression like "F1 - F2" — encode ABS of the first register
-        // (sufficient for P1G; P1 will need a two-instruction sequence).
-        let rx = if let Ok(r) = parse_dreg(inner, line) {
-            r
-        } else if let Some(space_or_minus) = inner.find([' ', '-', '+']) {
-            parse_dreg(inner[..space_or_minus].trim(), line)?
-        } else {
-            parse_dreg(inner, line)?
-        };
-        return Ok(ComputeOp::Falu(FaluOp::Abs { rn, rx }));
+        // A register, or `Fx + Fy` / `Fx - Fy` (Table 18-5: ABS (Fx +
+        // Fy) 0x91, ABS (Fx - Fy) 0x92).  An expression used to be
+        // encoded as ABS of its first register, without an error.
+        if let Ok(rx) = parse_dreg(inner, line) {
+            return Ok(ComputeOp::Falu(FaluOp::Abs { rn, rx }));
+        }
+        if let Some(op) = inner.find(['+', '-']) {
+            let rx = parse_dreg(inner[..op].trim(), line)?;
+            let ry = parse_dreg(inner[op + 1..].trim(), line)?;
+            return Ok(ComputeOp::Falu(if inner.as_bytes()[op] == b'+' {
+                FaluOp::AbsAdd { rn, rx, ry }
+            } else {
+                FaluOp::AbsSub { rn, rx, ry }
+            }));
+        }
+        return Err(Error::Parse { line, msg: format!("not an ABS operand: {inner}") });
     }
 
     // Binary: Fn = Fx + Fy, Fn = Fx - Fy
@@ -4682,33 +4689,14 @@ fn parse_float_unary(rn: Ureg, rhs: &str, line: u32) -> Result<ComputeOp> {
         return Ok(ComputeOp::Falu(FaluOp::Trunc { rn, rx }));
     }
 
-    // ABS(Fx + Fy) / ABS(Fx - Fy)
-    if rhs.starts_with("ABS(") {
-        let inner = rhs
-            .strip_prefix("ABS(")
-            .and_then(|s| s.strip_suffix(')'))
-            .ok_or_else(|| Error::Parse {
-                line,
-                msg: "malformed ABS(...)".into(),
-            })?;
-        if let Some(plus) = inner.find(" + ") {
-            let rx = parse_dreg(inner[..plus].trim(), line)?;
-            let ry = parse_dreg(inner[plus + 3..].trim(), line)?;
-            return Ok(ComputeOp::Falu(FaluOp::AbsAdd { rn, rx, ry }));
+    // MIN/MAX/CLIP, with or without a space before the parenthesis
+    for kw in ["MIN", "MAX"] {
+        if let Some(rest) = rhs.strip_prefix(kw) {
+            if rest.trim_start().starts_with('(') {
+                let joined = format!("{kw}{}", rest.trim_start());
+                return parse_min_max_clip(rn, &joined, kw, true, line);
+            }
         }
-        if let Some(minus) = inner.find(" - ") {
-            let rx = parse_dreg(inner[..minus].trim(), line)?;
-            let ry = parse_dreg(inner[minus + 3..].trim(), line)?;
-            return Ok(ComputeOp::Falu(FaluOp::AbsSub { rn, rx, ry }));
-        }
-    }
-
-    // MIN/MAX/CLIP
-    if rhs.starts_with("MIN(") {
-        return parse_min_max_clip(rn, rhs, "MIN", true, line);
-    }
-    if rhs.starts_with("MAX(") {
-        return parse_min_max_clip(rn, rhs, "MAX", true, line);
     }
     if rhs.starts_with("CLIP ") {
         return parse_clip(rn, rhs, true, line);
@@ -4863,8 +4851,12 @@ fn parse_or_fext_fdep(rn: Ureg, rhs: &str, kind: &str, line: u32) -> Result<Comp
     let has_se = ry_part.contains("(SE)");
 
     match (kind, has_se) {
-        ("FEXT", true) => Ok(ComputeOp::Shift(ShiftOp::FextSe { rn, rx, ry })),
-        ("FDEP", _) => Ok(ComputeOp::Shift(ShiftOp::OrFdep { rn, rx, ry })),
+        // OR FDEP (SE) is Table 18-9's 0x6C, which the board runs as the
+        // sign-extending deposit (2026-12-07); the (SE) used to be
+        // dropped, and `Rn = Rn OR FEXT ... (SE)` read as a plain FEXT
+        // (SE): there is no OR FEXT.
+        ("FDEP", true) => Ok(ComputeOp::Shift(ShiftOp::OrFdepSe { rn, rx, ry })),
+        ("FDEP", false) => Ok(ComputeOp::Shift(ShiftOp::OrFdep { rn, rx, ry })),
         _ => Err(Error::UnknownMnemonic {
             line,
             text: rhs.to_string(),
@@ -5896,6 +5888,32 @@ mod tests {
     /// uimm6len).  `BY 32` assembled to a word that traps ILOPI on the
     /// board, `BY 256` to `BY 0`, `BY 3:64` set bit 31 and `BY 64:3`
     /// read as `BY 0:3`.
+    /// Found by xtest/asm_fuzz.py against Table 18-5 and 18-9 (item 40):
+    /// `Fn = ABS (Fx + Fy)` and `ABS (Fx - Fy)` were ABS of Fx alone,
+    /// `OR FDEP ... (SE)` by a register dropped its (SE) (0x6C; on the
+    /// board it sign-extends, 2026-12-07), `OR FEXT ... (SE)` was read as
+    /// FEXT (SE), `MIN (` with a space was refused for floats, and BM was
+    /// no condition (TERM table 01110).
+    #[test]
+    fn float_alu_and_field_forms_keep_their_operands() {
+        for (text, want) in [
+            ("F13 = ABS (F1 + F3)", 0x013e00091d13u64),
+            ("F13 = ABS (F1 - F3)", 0x013e00092d13),
+            ("F13 = ABS(F1-F3)", 0x013e00092d13),
+            ("F13 = ABS F1", 0x013e000b0d11),
+            ("R2 = R2 OR FDEP R1 BY R3 (SE)", 0x013e0026c213),
+            ("R2 = R2 OR FDEP R1 BY R3", 0x013e00264213),
+            ("F2 = MIN (F3, F4)", 0x013e000e1234),
+            ("IF BM R1 = R2 + R3", 0x011c00001123),
+        ] {
+            let instr = parse_instruction(text).unwrap_or_else(|e| panic!("{text}: {e}"));
+            assert_eq!(encode::encode_word(&instr).unwrap(), want, "{text}");
+        }
+        for text in ["R2 = R2 OR FEXT R1 BY R3 (SE)", "F1 = ABS (F2 * F3)"] {
+            assert!(parse_instruction(text).is_err(), "{text} was accepted");
+        }
+    }
+
     #[test]
     fn bit_and_field_immediates_stay_in_range() {
         for text in ["R2 = BSET R1 BY 32", "R2 = BCLR R1 BY 256", "R2 = BTGL R1 BY -1", "BTST R1 BY 40",

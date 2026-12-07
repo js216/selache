@@ -3706,9 +3706,9 @@ impl<'p> Machine<'p> {
                 let v = Self::fdep(self.rf(rx), pos, len, matches!(op, FdepSe { .. }));
                 self.set_shift(rn, v, pos + len > 32);
             }
-            OrFdep { rn, rx, ry } => {
+            OrFdep { rn, rx, ry } | OrFdepSe { rn, rx, ry } => {
                 let (pos, len) = field(self.rf(ry));
-                let v = Self::fdep(self.rf(rx), pos, len, false) | self.rf(rn);
+                let v = Self::fdep(self.rf(rx), pos, len, matches!(op, OrFdepSe { .. })) | self.rf(rn);
                 self.set_shift(rn, v, pos + len > 32);
             }
             Leftz { rn, rx } => {
@@ -3894,7 +3894,7 @@ impl<'p> Machine<'p> {
                     Lshift { rx, ry, .. } | OrLshift { rx, ry, .. } | Ashift { rx, ry, .. }
                     | OrAshift { rx, ry, .. } | Rot { rx, ry, .. } | Btst { rx, ry } | Bclr { rx, ry, .. }
                     | Bset { rx, ry, .. } | Btgl { rx, ry, .. } | Fext { rx, ry, .. } | Fdep { rx, ry, .. }
-                    | FextSe { rx, ry, .. } | OrFdep { rx, ry, .. } | FdepSe { rx, ry, .. } => v.extend([rx, ry]),
+                    | FextSe { rx, ry, .. } | OrFdep { rx, ry, .. } | OrFdepSe { rx, ry, .. } | FdepSe { rx, ry, .. } => v.extend([rx, ry]),
                     Exp { rx, .. } | ExpEx { rx, .. } | Leftz { rx, .. } | Lefto { rx, .. }
                     | Fpack { rx, .. } | Funpack { rx, .. } => v.push(rx),
                 }
@@ -4006,7 +4006,7 @@ impl<'p> Machine<'p> {
                     Lshift { rn, .. } | OrLshift { rn, .. } | Ashift { rn, .. }
                     | OrAshift { rn, .. } | Rot { rn, .. } | Bclr { rn, .. } | Bset { rn, .. }
                     | Btgl { rn, .. } | Fext { rn, .. } | Fdep { rn, .. } | FextSe { rn, .. }
-                    | OrFdep { rn, .. } | FdepSe { rn, .. } | Exp { rn, .. } | ExpEx { rn, .. }
+                    | OrFdep { rn, .. } | OrFdepSe { rn, .. } | FdepSe { rn, .. } | Exp { rn, .. } | ExpEx { rn, .. }
                     | Leftz { rn, .. } | Lefto { rn, .. } | Fpack { rn, .. }
                     | Funpack { rn, .. } => vec![rn],
                 }

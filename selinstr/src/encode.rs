@@ -458,6 +458,8 @@ pub enum ShiftOp {
     FextSe { rn: Ureg, rx: Ureg, ry: Ureg },
     /// Rn = Rn OR FDEP Rx BY Ry
     OrFdep { rn: Ureg, rx: Ureg, ry: Ureg },
+    /// `Rn = Rn OR FDEP Rx BY Ry (SE)`, Table 18-9's 0x6C.
+    OrFdepSe { rn: Ureg, rx: Ureg, ry: Ureg },
     /// `Rn = FDEP Rx BY Ry (SE)`, shift opcode 0x4C.
     FdepSe { rn: Ureg, rx: Ureg, ry: Ureg },
     /// Rn = EXP Rx
@@ -1799,6 +1801,7 @@ fn encode_shift(op: &ShiftOp) -> Result<u32, EncodeError> {
         ShiftOp::Fdep { rn, rx, ry } => (0x44, rn, rx, ry),
         ShiftOp::FextSe { rn, rx, ry } => (0x48, rn, rx, ry),
         ShiftOp::OrFdep { rn, rx, ry } => (0x64, rn, rx, ry),
+        ShiftOp::OrFdepSe { rn, rx, ry } => (0x6C, rn, rx, ry),
         ShiftOp::FdepSe { rn, rx, ry } => (0x4C, rn, rx, ry),
         ShiftOp::Exp { rn, rx } => (0x80, rn, rx, 0),
         ShiftOp::ExpEx { rn, rx } => (0x84, rn, rx, 0),
