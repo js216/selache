@@ -3776,6 +3776,7 @@ fn try_parse_imm_shift(text: &str, line: u32) -> Result<Option<Instruction>> {
             Err(_) => return Ok(None),
         };
         if let Some(imm_val) = parse_signed_number(by_str.trim()) {
+            check_bit_position(imm_val, line)?;
             return Ok(Some(Instruction::ImmShift {
                 shift_type: 3,
                 sub_op: 3,
@@ -3850,6 +3851,9 @@ fn try_parse_imm_shift(text: &str, line: u32) -> Result<Option<Instruction>> {
         // at every count from -128 to 127, conditional or with a memory
         // move, and a dataex that is not the sign traps ILOPI.
         let data_hi = if imm_val < 0 { 0x0F } else { 0x00 };
+        if shift_type == 3 {
+            check_bit_position(imm_val, line)?;
+        }
         return Ok(Some(Instruction::ImmShift {
             shift_type,
             sub_op,
@@ -3862,6 +3866,20 @@ fn try_parse_imm_shift(text: &str, line: u32) -> Result<Option<Instruction>> {
     }
 
     Ok(None)
+}
+
+/// BSET, BCLR, BTGL and BTST take a bit position of 0 to 31 (uimm5c12,
+/// Programming Reference, Register Types).  On the board (2026-12-07) a
+/// word with a larger one, or with dataex set, traps ILOPI; `BY 256`
+/// used to assemble as `BY 0`.
+fn check_bit_position(imm_val: i64, line: u32) -> Result<()> {
+    if !(0..=31).contains(&imm_val) {
+        return Err(Error::Parse {
+            line,
+            msg: format!("a bit position is 0 to 31, not {imm_val}"),
+        });
+    }
+    Ok(())
 }
 
 /// Try to parse FEXT/FDEP with pos:len notation: Rn = FEXT Rx BY pos:len
@@ -3933,19 +3951,25 @@ fn try_parse_imm_fext_fields(text: &str, line: u32) -> Result<Option<ImmFextFiel
     if se_suffix {
         len_str = len_str.strip_suffix("(SE)").unwrap().trim();
     }
-    let pos = match parse_number(pos_str) {
-        Some(v) => v as u8,
-        None => return Ok(None),
+    let (pos, len) = match (parse_number(pos_str), parse_number(len_str)) {
+        (Some(p), Some(l)) => (p, l),
+        _ => return Ok(None),
     };
-    let len = match parse_number(len_str) {
-        Some(v) => v as u8,
-        None => return Ok(None),
-    };
+    // uimm6bit and uimm6len: 0 to 63 each (Programming Reference, FEXT
+    // and FDEP, Register Types).  A larger one used to spill into the
+    // other field or past dataex into bit 31.
+    if pos > 63 || len > 63 {
+        return Err(Error::Parse {
+            line,
+            msg: format!("{keyword} position and length are 0 to 63: {by_trimmed}"),
+        });
+    }
+    let (pos, len) = (pos as u8, len as u8);
     // (SE) sets the sign-extending bit; it does not replace the code.
     let sub_op = if se_suffix { sub_op | 0x2 } else { sub_op };
 
     let imm = (pos & 0x3F) | ((len & 0x3) << 6);
-    let len_hi = (len >> 2) & 0x1F;
+    let len_hi = (len >> 2) & 0xF;
 
     Ok(Some(ImmFextFields {
         sub_op,
@@ -5828,6 +5852,22 @@ mod tests {
     /// `a + b - 8` has no relocation that computes it.  It used to be
     /// taken as `label - 8` for a symbol named `a + b`, which assembled and
     /// left the linker an unresolved symbol.
+    /// BSET, BCLR, BTGL and BTST take 0 to 31, FEXT and FDEP a position
+    /// and a length of 0 to 63 each (Register Types uimm5c12, uimm6bit,
+    /// uimm6len).  `BY 32` assembled to a word that traps ILOPI on the
+    /// board, `BY 256` to `BY 0`, `BY 3:64` set bit 31 and `BY 64:3`
+    /// read as `BY 0:3`.
+    #[test]
+    fn bit_and_field_immediates_stay_in_range() {
+        for text in ["R2 = BSET R1 BY 32", "R2 = BCLR R1 BY 256", "R2 = BTGL R1 BY -1", "BTST R1 BY 40",
+                     "R2 = FEXT R1 BY 3:64", "R2 = FDEP R1 BY 64:3", "R2 = R2 OR FDEP R1 BY 0:100"] {
+            assert!(parse_instruction(text).is_err(), "{text} was accepted");
+        }
+        for text in ["R2 = BSET R1 BY 31", "BTST R1 BY 0", "R2 = FEXT R1 BY 63:63", "R2 = FDEP R1 BY 40:20 (SE)"] {
+            assert!(parse_instruction(text).is_ok(), "{text} was refused");
+        }
+    }
+
     #[test]
     fn bit_data_must_be_a_constant() {
         for text in ["BIT SET USTAT1 v.", "BIT CLR MODE1 UNDEFINED_MASK", "BIT TST STKYX v. + 4"] {

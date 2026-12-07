@@ -3670,7 +3670,9 @@ impl<'p> Machine<'p> {
                 let n = self.rf(ry);
                 let bit = n < 32 && (self.rf(rx) >> n) & 1 == 1;
                 self.astat.sz = !bit;
-                self.astat.sv = false;
+                // SV: a bit position past 31 (Programming Reference, BTST;
+                // board 2026-12-07, BY 40).
+                self.astat.sv = n > 31;
             }
             Bclr { rn, rx, ry } | Bset { rn, rx, ry } | Btgl { rn, rx, ry } => {
                 let n = self.rf(ry);
@@ -3681,22 +3683,24 @@ impl<'p> Machine<'p> {
                     Bset { .. } => x | bit,
                     _ => x ^ bit,
                 };
-                self.set_shift(rn, v, false);
+                // SV: a bit position past 31 (Programming Reference, BSET;
+                // board 2026-12-07, BY 40 and BY 0x105 for all three).
+                self.set_shift(rn, v, n > 31);
             }
             Fext { rn, rx, ry } | FextSe { rn, rx, ry } => {
                 let (pos, len) = field(self.rf(ry));
                 let v = Self::fext(self.rf(rx), pos, len, matches!(op, FextSe { .. }));
-                self.set_shift(rn, v, false);
+                self.set_shift(rn, v, pos + len > 32);
             }
             Fdep { rn, rx, ry } | FdepSe { rn, rx, ry } => {
                 let (pos, len) = field(self.rf(ry));
                 let v = Self::fdep(self.rf(rx), pos, len, matches!(op, FdepSe { .. }));
-                self.set_shift(rn, v, false);
+                self.set_shift(rn, v, pos + len > 32);
             }
             OrFdep { rn, rx, ry } => {
                 let (pos, len) = field(self.rf(ry));
                 let v = Self::fdep(self.rf(rx), pos, len, false) | self.rf(rn);
-                self.set_shift(rn, v, false);
+                self.set_shift(rn, v, pos + len > 32);
             }
             Leftz { rn, rx } => {
                 // SV when the result is 32 (Programming Reference, ASTATX.SV).
@@ -4597,7 +4601,10 @@ impl<'p> Machine<'p> {
                     0xB => Self::fdep(x, pos, len, true) | self.rf(rn),
                     _ => return Err(format!("immediate field op {sub_op:#x}")),
                 };
-                self.set_shift(rn, v, false);
+                // SV: a field past bit 31, len6 + bit6 > 32 (Programming
+                // Reference, FEXT and FDEP; board 2026-12-07, register and
+                // immediate forms).
+                self.set_shift(rn, v, pos + len > 32);
             }
             3 => {
                 let n = imm as u32;
@@ -4724,7 +4731,8 @@ impl<'p> Machine<'p> {
             // traps ILOPI there, which libsel's table reports and ends
             // the run on (board, 2026-12-07: Type 6a shift counts whose
             // dataex is not their sign).
-            Err(t) if t.starts_with("ILLEGAL") => {
+            // (The VISA disassembler writes it in lower case.)
+            Err(t) if t.to_ascii_uppercase().starts_with("ILLEGAL") => {
                 return Err(Self::stop(format!(
                     "illegal opcode `{t}` at 0x{pc:x} ({}): ILOPI",
                     self.prog.locate(pc)
@@ -6915,6 +6923,56 @@ mod tests {
             let mut m = zeroed(p);
             let stop = m.run(100);
             assert_eq!(matches!(&stop, Stop::Fault(f) if f.contains("ILOPI")), !legal, "{word:012x}");
+        }
+    }
+
+    /// The bit and field words the board refuses (2026-12-07): BSET bit
+    /// 32 and 0xFF, BSET 5 with dataex 1, BTST bit 32, field codes 0x1D and
+    /// 0x14, all ILOPI there, in a VISA section (lower-case text) or not;
+    /// BSET 5 and OR FDEP (0x19) run.
+    #[test]
+    fn bit_and_field_words_the_board_refuses_trap_ilopi() {
+        for (word, legal) in [(0x023e00302021u64, false), (0x023e0030ff21, false), (0x023e08300521, false),
+                              (0x023e00332001, false), (0x023e101d1421, false), (0x023e10141421, false),
+                              (0x023e00300521, true), (0x023e10191421, true)] {
+            for visa in [false, true] {
+                let mut text = selinstr::disasm::disassemble(&word.to_be_bytes()[2..], 0x100, false)[0].text.clone();
+                if visa {
+                    text = text.to_lowercase();
+                }
+                let mut p = program(&[]);
+                let instr = selas::asmparse::parse_standalone(&text).map_err(|_| text.clone());
+                assert_eq!(instr.is_ok(), legal, "{word:012x} reads `{text}`");
+                p.code.insert(0x100, Decoded { instr, len: 1, ry: None, text: text.clone() });
+                p.code.insert(0x101, Decoded { instr: selas::asmparse::parse_standalone("IDLE").map_err(|_| String::new()),
+                                               len: 1, ry: None, text: "IDLE".into() });
+                let p = Box::leak(Box::new(p));
+                let mut m = zeroed(p);
+                let stop = m.run(100);
+                assert_eq!(matches!(&stop, Stop::Fault(f) if f.contains("ILOPI")), !legal, "{word:012x} {text}");
+            }
+        }
+    }
+
+    /// SV after a bit position past 31 or a field past bit 31, as on the
+    /// board (2026-12-07): R1 = 0xB4000081.
+    #[test]
+    fn bit_and_field_ops_past_bit_31_set_sv() {
+        for (code, want, sv) in [
+            (&["R3 = 40", "R2 = BSET R1 BY R3"][..], 0xB400_0081u32, true),
+            (&["R3 = 0x105", "R2 = BTGL R1 BY R3"], 0xB400_0081, true),
+            (&["R3 = 5", "R2 = BSET R1 BY R3"], 0xB400_00A1, false),
+            (&["R3 = 0x514", "R2 = FEXT R1 BY R3"], 0xB40, true),
+            (&["R3 = 0xA03", "R2 = FDEP R1 BY R3"], 0xA000_0408, true),
+            (&["R2 = FEXT R1 BY 20:20"], 0xB40, true),
+            (&["R2 = FDEP R1 BY 20:8"], 0x0810_0000, false),
+            (&["R2 = R2 OR FDEP R1 BY 20:20"], 0x0810_0000, true),
+        ] {
+            let mut all = vec!["R1 = 0xB4000081", "R2 = 0"];
+            all.extend_from_slice(code);
+            let m = run(&all);
+            assert_eq!(m.rf(2), want, "{code:?}");
+            assert_eq!(m.astat.sv, sv, "{code:?}");
         }
     }
 

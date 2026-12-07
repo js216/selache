@@ -1064,6 +1064,21 @@ fn imm_shift_text(op_field: u8, imm8: u8, len_hi: u32, rn: u32, rx: u32) -> Stri
     };
 
     match op_field {
+        // A bit position is uimm5c12, 0 to 31 with dataex 0 (Programming
+        // Reference, Register Types); on the board (2026-12-07) a larger
+        // one, or dataex set, traps ILOPI for all four.
+        0x30..=0x33 if imm8 > 31 || len_hi != 0 => {
+            format!("ILLEGAL SHIFT(0x{op_field:02X}) R{rn},R{rx} BY 0x{imm8:X} DATAEX 0x{len_hi:X}")
+        }
+        // Table 18-9's field codes: FEXT 0x10, FDEP 0x11, FEXT (SE) 0x12,
+        // FDEP (SE) 0x13, OR FDEP 0x19, OR FDEP (SE) 0x1B (the table's
+        // shiftimm column gives the OR FDEP rows one row low, 0x1B and
+        // 0x1D; its shiftop column and the board agree on 0x19 and 0x1B).
+        // On the board (2026-12-07) every other code from 0x14 to 0x1F
+        // traps ILOPI.
+        0x10..=0x1F if !matches!(op_field, 0x10..=0x13 | 0x19 | 0x1B) => {
+            format!("ILLEGAL SHIFT(0x{op_field:02X}) R{rn},R{rx} BY 0x{imm8:X} DATAEX 0x{len_hi:X}")
+        }
         0x30..=0x33 => match op_field & 3 {
             0 => format!("R{rn}=BSET R{rx} BY 0x{imm8:X}"),
             1 => format!("R{rn}=BCLR R{rx} BY 0x{imm8:X}"),
@@ -1077,12 +1092,6 @@ fn imm_shift_text(op_field: u8, imm8: u8, len_hi: u32, rn: u32, rx: u32) -> Stri
             let len = (len_hi << 2) | ((imm8 >> 6) & 3) as u32;
             let name = if op_field & 1 != 0 { "FDEP" } else { "FEXT" };
             let se = if op_field & 2 != 0 { " (SE)" } else { "" };
-            // There is no `Rn = Rn OR FEXT`, so an OR prefix on the
-            // extract form is not an instruction; say so rather than
-            // print a spelling that will not reassemble.
-            if or_prefix && op_field & 1 == 0 {
-                return format!("SHIFT(0x{op_field:02X}) R{rn},R{rx} BY 0x{pos:X}:0x{len:X}");
-            }
             format!("{}{name} R{rx} BY 0x{pos:X}:0x{len:X}{se}", pfx(rn))
         }
         _ => {
@@ -2315,6 +2324,21 @@ mod tests {
         assert_eq!(result.len(), 1);
         // BE: MSB first, 0x8000000000 = 0x00_80_00_00_00_00
         assert_eq!(result[0].raw, [0x00, 0x80, 0x00, 0x00, 0x00, 0x00]);
+    }
+
+    /// The bit and field words the board traps ILOPI on (2026-12-07)
+    /// read ILLEGAL: BSET past bit 31 or with dataex set, BTST bit 32,
+    /// and every field code but Table 18-9's six.
+    #[test]
+    fn bit_and_field_words_the_board_refuses_read_illegal() {
+        for w in [0x023e00302021u64, 0x023e0030ff21, 0x023e08300521, 0x023e78300521, 0x023e00332001,
+                  0x023e101d1421, 0x023e101f1421, 0x023e10141421, 0x023e10181421, 0x023e101a1421] {
+            assert!(decode_instruction(w).starts_with("ILLEGAL"), "{w:012x}: {}", decode_instruction(w));
+        }
+        for (w, t) in [(0x023e00300521u64, "R2=BSET R1 BY 0x5"), (0x023e10191421, "R2=R2 OR FDEP R1 BY 0x14:0x8"),
+                       (0x023e101b1421, "R2=R2 OR FDEP R1 BY 0x14:0x8 (SE)"), (0x023e28102821, "R2=FEXT R1 BY 0x28:0x14")] {
+            assert_eq!(decode_instruction(w), t);
+        }
     }
 
     // Type 14a's l (bit 39); the words ran on the board (2026-12-07),
