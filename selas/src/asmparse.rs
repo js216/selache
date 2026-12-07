@@ -1226,13 +1226,6 @@ fn parse_branch(text: &str, line: u32) -> Result<(Instruction, Option<String>)> 
     let (target_text, delayed, la, ci) = strip_branch_mods(branch_text);
     let target_text = target_text.to_string();
     let (target, label_ref) = parse_branch_target(&target_text, line)?;
-    if (la || ci) && else_text.is_some() {
-        return Err(Error::Parse {
-            line,
-            msg: "a branch with an ELSE compute takes no (LA) or (CI)".into(),
-        });
-    }
-
     // `IF cond JUMP (PC,n), ELSE compute` runs the compute when the
     // condition is false.  Only the literal `(PC,n)` form can carry one:
     // the offset field shrinks to 6 bits to make room for the compute,
@@ -1289,6 +1282,8 @@ fn parse_branch(text: &str, line: u32) -> Result<(Instruction, Option<String>)> 
                 cond: 31,
                 offset,
                 delayed,
+                la,
+                ci,
                 compute,
             },
             label_ref,
@@ -6450,6 +6445,8 @@ mod tests {
                 cond,
                 offset,
                 delayed: false,
+                la: false,
+                ci: false,
                 compute: CondCompute {
                     op: ComputeOp::Alu(AluOp::Add {
                         rn: 5,
@@ -7240,6 +7237,22 @@ mod tests {
         assert_eq!(w("CJUMP 0x1234 (DB)"), [0x18, 0x04, 0x00, 0x00, 0x12, 0x34]);
         assert!(parse_instruction("CJUMP (PC, 0x800000) (DB)").is_err());
         assert!(parse_instruction("CJUMP 0x1000000 (DB)").is_err());
+    }
+
+    /// Type 9a's JUMPCLAUSE Encode Table has (LA), (CI), (DB, LA) and
+    /// (DB, CI) beside a compute or an ELSE compute: a bit 38, ci bit 24
+    /// (Figure 15-2), on the (PC, reladdr6) form as on (Md, Ic).
+    #[test]
+    fn a_pc_relative_jump_with_a_compute_takes_la_and_ci() {
+        let w = |t: &str| encode::encode(&parse_instruction(t).unwrap()).unwrap();
+        assert_eq!(w("IF EQ JUMP (PC, 0xC) (LA), R2 = R2 + R4"), [0x09, 0x40, 0x60, 0x00, 0x12, 0x24]);
+        assert_eq!(w("IF EQ JUMP (PC, 0xC) (DB, LA), ELSE R5 = R5 + R4"), [0x09, 0x40, 0x66, 0x00, 0x15, 0x54]);
+        assert_eq!(w("JUMP (PC, -3) (DB, CI), R1 = R1 + R2"), [0x09, 0x3F, 0xED, 0x00, 0x11, 0x12]);
+        for t in ["IF EQ JUMP (PC, 0xC) (LA), R2 = R2 + R4", "JUMP (PC, -3) (DB, CI), ELSE R1 = R1 + R2"] {
+            let bytes = w(t);
+            let text = &disasm::disassemble(&bytes, 0, false)[0].text;
+            assert_eq!(w(text), bytes, "{text}");
+        }
     }
 
     /// The offset of `(PC, n)` (Types 8a and 25a, reladdr24) is a constant

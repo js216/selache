@@ -5709,9 +5709,17 @@ impl<'p> Machine<'p> {
                 cond,
                 offset,
                 delayed,
+                la,
+                ci,
                 compute,
             } => {
+                if ci {
+                    return Err("(CI) is not modelled".into());
+                }
                 let taken = self.cond(cond)?;
+                if taken && la {
+                    self.loop_abort()?;
+                }
                 if !compute.els || !taken {
                     self.compute(&compute.op)?;
                 }
@@ -9003,6 +9011,30 @@ mod tests {
             "R5 = 7",
         ]);
         assert_eq!((m.rf(0), m.rf(5)), (2, 7));
+        assert!(m.loops.is_empty());
+    }
+
+    /// (LA) on Type 9a's PC-relative form with an ELSE compute (Figure
+    /// 15-2, bit 38): the compute runs on the passes the jump is not
+    /// taken, and the jump leaves the loop (board, item 40, 2026-12-07:
+    /// R1 3, R5 2).
+    #[test]
+    fn a_loop_abort_with_an_else_compute() {
+        let m = run(&[
+            "R1 = 0",
+            "R3 = 3",
+            "R4 = 1",
+            "R5 = 0",
+            "LCNTR = 10 , DO (PC, 6) UNTIL LCE",
+            "R1 = R1 + R4",
+            "COMP (R1, R3)",
+            "IF EQ JUMP (PC, 4) (DB, LA), ELSE R5 = R5 + R4",
+            "NOP",
+            "NOP",
+            "NOP",
+            "R6 = 7",
+        ]);
+        assert_eq!((m.rf(1), m.rf(5), m.rf(6)), (3, 2, 7));
         assert!(m.loops.is_empty());
     }
 

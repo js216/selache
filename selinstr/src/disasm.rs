@@ -1286,7 +1286,6 @@ fn decode_type9b(word: u64) -> String {
     // 6-bit signed PC-relative offset at bits[32:27]
     let raw_off = bits(word, 32, 27);
     let rel = sign_extend(raw_off, 6);
-    let db = bit(word, 26);
     let else_flag = bit(word, 25);
     let compute = bits(word, 22, 0);
 
@@ -1300,9 +1299,9 @@ fn decode_type9b(word: u64) -> String {
     } else {
         let _ = write!(out, "{op} (PC,0x{rel:X})");
     }
-    if db {
-        out.push_str(" (DB)");
-    }
+    // (DB), (LA) and (CI) (Figure 15-2: bits 26, 38, 24); (LA) and (CI)
+    // were left out, so a word with them read as one without.
+    out.push_str(&branch_mods(word));
     // Double space before comma in Type 9b jump+compute
     if else_flag {
         let comp = decode_compute(compute);

@@ -403,12 +403,16 @@ fn resolve_labels(
             cond,
             offset: 0,
             delayed,
+            la,
+            ci,
             compute,
         } => Instruction::BranchCompute {
             call,
             cond,
             offset: offset as i8,
             delayed,
+            la,
+            ci,
             compute,
         },
         Instruction::JumpElseMove {

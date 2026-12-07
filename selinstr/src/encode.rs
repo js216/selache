@@ -968,6 +968,10 @@ pub enum Instruction {
         /// 6-bit signed PC-relative offset.
         offset: i8,
         delayed: bool,
+        /// (LA) and (CI), as Type 9a's JUMPCLAUSE Encode Table has them
+        /// beside a compute.
+        la: bool,
+        ci: bool,
         compute: CondCompute,
     },
     /// Type 4: Compute + dreg<->DM/PM with 6-bit signed immediate offset.
@@ -1297,8 +1301,10 @@ pub fn encode_word(instr: &Instruction) -> Result<u64, EncodeError> {
             cond,
             offset,
             delayed,
+            la,
+            ci,
             compute,
-        } => encode_type11(call, cond, offset, delayed, &compute),
+        } => encode_type11(call, cond, offset, delayed, la, ci, &compute),
         Instruction::ComputeLoadStore {
             compute,
             access,
@@ -2069,6 +2075,8 @@ fn encode_type11(
     cond: u8,
     offset: i8,
     delayed: bool,
+    la: bool,
+    ci: bool,
     compute: &CondCompute,
 ) -> Result<u64, EncodeError> {
     // The offset field is 6 bits signed.  Type 10 reaches 24 bits, so a
@@ -2088,7 +2096,9 @@ fn encode_type11(
     let off_bits = ((offset as u64) & 0x3F) << 27;
     let els = if compute.els { 1u64 << 25 } else { 0 };
     let comp = encode_compute(&compute.op)? as u64;
-    Ok((0x09u64 << 40) | (j << 39) | cond_bits | off_bits | db | els | comp)
+    // Figure 15-2: a (LA) in bit 38, ci (CI) in bit 24.
+    let mods = (u64::from(la) << 38) | (u64::from(ci) << 24);
+    Ok((0x09u64 << 40) | (j << 39) | cond_bits | off_bits | db | mods | els | comp)
 }
 
 // ---------------------------------------------------------------------------
@@ -4593,6 +4603,8 @@ mod tests {
                 cond,
                 offset,
                 delayed: false,
+                la: false,
+                ci: false,
                 compute,
             })
             .expect("encode");
@@ -4611,6 +4623,8 @@ mod tests {
                 cond: 0,
                 offset,
                 delayed: false,
+                la: false,
+                ci: false,
                 compute: CondCompute {
                     op: ComputeOp::Alu(AluOp::Add {
                         rn: 0,

@@ -1672,6 +1672,8 @@ impl Allocator {
                 cond,
                 offset,
                 delayed,
+                la,
+                ci,
                 compute,
             } => {
                 // Ends a basic block exactly as `Instruction::Branch`
@@ -1693,6 +1695,8 @@ impl Allocator {
                     cond,
                     offset,
                     delayed,
+                    la,
+                    ci,
                     compute: new_compute,
                 }
             }
