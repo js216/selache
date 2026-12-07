@@ -3363,8 +3363,17 @@ impl<'p> Machine<'p> {
                 self.set_float(rn, v, ai, 31);
             }
             Clip { rn, rx, ry } => {
+                // Fx if |Fx| < |Fy|, else |Fy| with Fx's sign; a NaN input
+                // gives a NaN (Programming Reference, Fn = CLIP Fx BY Fy).
+                // f64::clamp panicked on a NaN bound (xtest/insn_fuzz.py).
                 let (x, y) = (fx(self, rx), fx(self, ry).abs());
-                let v = x.clamp(-y, y);
+                let v = if x.is_nan() || y.is_nan() {
+                    f64::NAN
+                } else if x.abs() < y {
+                    x
+                } else {
+                    y.copysign(x)
+                };
                 let ai = nan(self, rx) || nan(self, ry);
                 self.set_float(rn, v, ai, 31);
             }
@@ -6950,6 +6959,26 @@ mod tests {
                 let mut m = zeroed(p);
                 let stop = m.run(100);
                 assert_eq!(matches!(&stop, Stop::Fault(f) if f.contains("ILOPI")), !legal, "{word:012x} {text}");
+            }
+        }
+    }
+
+    /// Float CLIP with a NaN operand used to panic (f64::clamp); it gives
+    /// Fx when |Fx| < |Fy|, else |Fy| with Fx's sign (Programming
+    /// Reference, Fn = CLIP Fx BY Fy).
+    #[test]
+    fn float_clip_takes_any_operand() {
+        for (x, y, want) in [
+            ("0x3FC00000", "0x40000000", Some(0x3FC0_0000u32)), // 1.5 by 2
+            ("0xC0400000", "0x40000000", Some(0xC000_0000)),    // -3 by 2: -2
+            ("0x40400000", "0xC0000000", Some(0x4000_0000)),    // 3 by -2: 2
+            ("0xFFFFFFFF", "0x40000000", None),
+            ("0x3F800000", "0x7FC00000", None),
+        ] {
+            let m = run(&[&format!("R1 = {x}"), &format!("R2 = {y}"), "F0 = CLIP F1 BY F2"]);
+            match want {
+                Some(w) => assert_eq!(m.rf(0), w, "{x} by {y}"),
+                None => assert!(f32::from_bits(m.rf(0)).is_nan(), "{x} by {y}: {:x}", m.rf(0)),
             }
         }
     }
