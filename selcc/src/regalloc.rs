@@ -1549,6 +1549,8 @@ impl Allocator {
         }
 
         let new_instr = match mi.instr {
+            // Assembly-only: selcc emits no PC-relative CJUMP.
+            Instruction::CJumpPc { .. } => mi.instr,
             Instruction::LoadImm { ureg, value } => {
                 // Two coexisting ureg conventions reach this rewrite:
                 //

@@ -1299,6 +1299,31 @@ fn strip_branch_mods(text: &str) -> (&str, bool, bool, bool) {
     (rest, db, la, ci)
 }
 
+/// The `n` of a `(PC, n)` target: a constant (a number or an expression)
+/// that fits the 24-bit signed reladdr field of Types 8a and 25a
+/// (Figures 15-1, 17-10), or a label, resolved to its distance later
+/// (0 here, and the label returned).
+fn parse_pc_offset(s: &str, line: u32) -> Result<(i32, Option<String>)> {
+    let s = s.trim();
+    if let Some(v) = parse_signed_number(s) {
+        if !(-(1 << 23)..1 << 23).contains(&v) {
+            return Err(Error::Parse {
+                line,
+                msg: format!("PC-relative offset {s} does not fit 24 bits"),
+            });
+        }
+        return Ok((v as i32, None));
+    }
+    let (_, label_ref) = parse_address_or_label(s, line)?;
+    if label_ref.as_deref().is_some_and(|l| !l.chars().all(|c| c.is_ascii_alphanumeric() || "_.$".contains(c))) {
+        return Err(Error::Parse {
+            line,
+            msg: format!("invalid PC-relative offset: {s}"),
+        });
+    }
+    Ok((0, label_ref))
+}
+
 fn parse_branch_target(text: &str, line: u32) -> Result<(BranchTarget, Option<String>)> {
     // "(PC, offset)" form
     if text.starts_with('(') {
@@ -1309,24 +1334,8 @@ fn parse_branch_target(text: &str, line: u32) -> Result<(BranchTarget, Option<St
         let inner = text[1..close].trim();
         let parts: Vec<&str> = inner.split(',').map(str::trim).collect();
         if parts.len() == 2 && parts[0] == "PC" {
-            let s = parts[1].trim();
-            let offset: i32 =
-                if let Some(hex) = s.strip_prefix("-0x").or_else(|| s.strip_prefix("-0X")) {
-                    let v = i32::from_str_radix(hex, 16).map_err(|_| Error::Parse {
-                        line,
-                        msg: format!("invalid PC-relative offset: {s}"),
-                    })?;
-                    -v
-                } else if let Some(hex) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
-                    i32::from_str_radix(hex, 16).map_err(|_| Error::Parse {
-                        line,
-                        msg: format!("invalid PC-relative offset: {s}"),
-                    })?
-                } else {
-                    // Symbolic label or decimal — treat as offset 0 for labels
-                    s.parse::<i32>().unwrap_or_default()
-                };
-            return Ok((BranchTarget::PcRelative(offset), None));
+            let (offset, label_ref) = parse_pc_offset(parts[1], line)?;
+            return Ok((BranchTarget::PcRelative(offset), label_ref));
         }
         // Single-operand: (label) is an absolute jump to a label
         if parts.len() == 1 {
@@ -2099,16 +2108,38 @@ fn stack_op_bit(text: &str) -> Option<u8> {
 // ---------------------------------------------------------------------------
 
 fn parse_cjump(text: &str, line: u32) -> Result<(Instruction, Option<String>)> {
-    // "CJUMP 0x001234 (DB)" or "CJUMP 0x001234"
+    // `CJUMP addr24 (DB)` or `CJUMP (PC, reladdr24) (DB)` (Type 25a,
+    // Figures 17-9 and 17-10): (DB) is the only form, its bit 34 fixed.
     let rest = text[5..].trim(); // skip "CJUMP"
-    let delayed = rest.contains("(DB)");
-    let addr_str = if delayed {
-        rest.replace("(DB)", "")
-    } else {
-        rest.to_string()
+    let Some(target) = rest.strip_suffix("(DB)") else {
+        return Err(Error::Parse {
+            line,
+            msg: "CJUMP has only the delayed form, `CJUMP addr (DB)` (Type 25a)".into(),
+        });
     };
-    let (addr, label_ref) = parse_address_or_label(addr_str.trim(), line)?;
-    Ok((Instruction::CJump { addr, delayed }, label_ref))
+    let target = target.trim();
+    if let Some(inner) = target.strip_prefix('(').and_then(|t| t.strip_suffix(')')) {
+        if let Some((pc, off)) = inner.split_once(',') {
+            if pc.trim() == "PC" {
+                let (offset, label_ref) = parse_pc_offset(off, line)?;
+                return Ok((Instruction::CJumpPc { offset }, label_ref));
+            }
+        }
+    }
+    let (addr, label_ref) = parse_address_or_label(target, line)?;
+    if label_ref.as_deref().is_some_and(|l| l.contains(|c: char| c == ',' || c.is_whitespace())) {
+        return Err(Error::Parse {
+            line,
+            msg: format!("invalid CJUMP target: {target}"),
+        });
+    }
+    if addr > 0xFF_FFFF {
+        return Err(Error::Parse {
+            line,
+            msg: format!("CJUMP address {target} does not fit 24 bits"),
+        });
+    }
+    Ok((Instruction::CJump { addr, delayed: true }, label_ref))
 }
 
 // ---------------------------------------------------------------------------
@@ -6993,10 +7024,35 @@ mod tests {
 
     #[test]
     fn roundtrip_cjump() {
-        roundtrip(&Instruction::CJump {
-            addr: 0x001234,
-            delayed: false,
-        });
+        roundtrip(&Instruction::CJumpPc { offset: 0x1234 });
+        roundtrip(&Instruction::CJumpPc { offset: -5 });
+    }
+
+    /// Type 25a has the delayed form only (Figures 17-9 and 17-10, bit
+    /// 34 fixed at 1), and `CJUMP (PC, n) (DB)` is its PC-relative form,
+    /// bit 38 (Figure 17-10), not a jump to a label named "PC, n".
+    #[test]
+    fn cjump_takes_db_only_and_a_pc_relative_target() {
+        assert!(parse_instruction("CJUMP 0x1234").is_err());
+        assert!(parse_instruction("CJUMP (PC, 5)").is_err());
+        let w = |t: &str| encode::encode(&parse_instruction(t).unwrap()).unwrap();
+        assert_eq!(w("CJUMP (PC, 5) (DB)"), [0x18, 0x44, 0x00, 0x00, 0x00, 0x05]);
+        assert_eq!(w("CJUMP (PC,-0x5)(DB)"), [0x18, 0x44, 0x00, 0xFF, 0xFF, 0xFB]);
+        assert_eq!(w("CJUMP 0x1234 (DB)"), [0x18, 0x04, 0x00, 0x00, 0x12, 0x34]);
+        assert!(parse_instruction("CJUMP (PC, 0x800000) (DB)").is_err());
+        assert!(parse_instruction("CJUMP 0x1000000 (DB)").is_err());
+    }
+
+    /// The offset of `(PC, n)` (Types 8a and 25a, reladdr24) is a constant
+    /// in 24 signed bits: an expression is its value, and one out of range
+    /// an error rather than its low 24 bits.
+    #[test]
+    fn a_pc_relative_offset_is_a_24_bit_constant() {
+        let w = |t: &str| encode::encode(&parse_instruction(t).unwrap()).unwrap();
+        assert_eq!(w("JUMP (PC, 1+2)"), [0x07, 0x3E, 0x00, 0x00, 0x00, 0x03]);
+        assert_eq!(w("JUMP (PC, -0x800000)"), [0x07, 0x3E, 0x00, 0x80, 0x00, 0x00]);
+        assert!(parse_instruction("JUMP (PC, 0x800000)").is_err());
+        assert!(parse_instruction("JUMP (PC, A B)").is_err());
     }
 
     #[test]

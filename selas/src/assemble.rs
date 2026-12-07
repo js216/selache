@@ -275,6 +275,7 @@ fn reloc_type_for(instr: &selinstr::encode::Instruction) -> u8 {
             ..
         } => selelf::elf::R_SHARC_PM_PCREL24 as u8,
         Instruction::CJump { .. } => selelf::elf::R_SHARC_PM24 as u8,
+        Instruction::CJumpPc { .. } => selelf::elf::R_SHARC_PM_PCREL24 as u8,
         Instruction::DoLoop { .. } | Instruction::DoUntil { .. } => {
             selelf::elf::R_SHARC_PM_PCREL24 as u8
         }
@@ -309,8 +310,8 @@ fn reloc_type_for(instr: &selinstr::encode::Instruction) -> u8 {
 /// relocation:
 ///   - `LoadImm`: the immediate is a runtime address that the linker
 ///     must patch, regardless of whether the symbol is locally defined.
-///   - `CJump`: Type 25a has no PC-relative variant, so there is no
-///     position-independent rewrite available.
+///   - `CJump` to an address: the absolute form of Type 25a (its
+///     `(PC, label)` form, `CJumpPc`, is resolved here).
 ///   - Non-L2 direct branches: these must stay as PM24
 ///     absolute relocations. Long L1 generated blocks exposed that the
 ///     PC-relative form is not reliable for every large-distance branch
@@ -378,6 +379,23 @@ fn resolve_labels(
             la,
             ci,
         },
+        // `(PC, label)`, written so: the distance whatever the section.
+        Instruction::Branch {
+            call,
+            cond,
+            target: BranchTarget::PcRelative(0),
+            delayed,
+            la,
+            ci,
+        } => Instruction::Branch {
+            call,
+            cond,
+            target: BranchTarget::PcRelative(offset),
+            delayed,
+            la,
+            ci,
+        },
+        Instruction::CJumpPc { offset: 0 } => Instruction::CJumpPc { offset },
         // Bit 23, `(F)`, stays: the offset fills the address below it.
         Instruction::DoLoop { counter, end_pc } if end_pc & !(1 << 23) == 0 => Instruction::DoLoop {
             counter,
@@ -1902,6 +1920,24 @@ mod tests {
         assert_eq!(r_info & 0xff, selelf::elf::R_SHARC_PM24);
     }
 
+    /// `JUMP (PC, label)` and `CJUMP (PC, label) (DB)` (Types 8a and 25a,
+    /// reladdr24) take the label's distance from the instruction, as
+    /// `DO (PC, label)` does, not 0.
+    #[test]
+    fn a_pc_relative_label_is_its_distance() {
+        let data = assemble_str(
+            ".SECTION/PM seg_pmco;\n\
+             a.: JUMP (PC, b.);\n\
+             CJUMP (PC, a.) (DB);\n\
+             b.: NOP;\n\
+             .ENDSEG;\n",
+        );
+        let hdr = selelf::elf::parse_header(&data).unwrap();
+        let shdr = find_section_by_name(&data, &hdr, "seg_pmco").expect("seg_pmco section not found");
+        let code = &data[shdr.sh_offset as usize..][..12];
+        assert_eq!(code, [0x07, 0x3E, 0x00, 0x00, 0x00, 0x02, 0x18, 0x44, 0x00, 0xFF, 0xFF, 0xFF]);
+    }
+
     #[test]
     fn test_do_loop_label() {
         let data = assemble_str(
@@ -2171,7 +2207,7 @@ mod tests {
              .GLOBAL _start;\n\
              _start: NOP;\n\
              my_label: NOP;\n\
-             CJUMP my_label;\n\
+             CJUMP my_label (DB);\n\
              .ENDSEG;\n",
         );
         let hdr = selelf::elf::parse_header(&data).unwrap();

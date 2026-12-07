@@ -1737,13 +1737,22 @@ fn decode_type20(word: u64) -> String {
 // ---------------------------------------------------------------------------
 
 fn decode_type25a(word: u64) -> String {
-    let db = bit(word, 34);
-    let addr24 = bits(word, 23, 0);
-    let mut out = format!("CJUMP 0x{addr24:06X}");
-    if db {
-        out.push_str(" (DB)");
+    // Figures 17-9 and 17-10: bit 34 is fixed at 1 (the only form is
+    // `(DB)`), bit 38 selects the PC-relative form; the rest of 39:24 is
+    // fixed at 0.
+    let fixed = word & 0x00FF_FF00_0000;
+    if fixed != 1 << 34 && fixed != (1 << 34) | (1 << 38) {
+        return format!("??? 0x{word:012X}");
     }
-    out
+    let addr24 = bits(word, 23, 0);
+    if bit(word, 38) {
+        let rel = ((addr24 << 8) as i32) >> 8;
+        if rel < 0 {
+            return format!("CJUMP (PC,-0x{:X}) (DB)", -rel);
+        }
+        return format!("CJUMP (PC,0x{rel:X}) (DB)");
+    }
+    format!("CJUMP 0x{addr24:06X} (DB)")
 }
 
 // ---------------------------------------------------------------------------
@@ -2024,6 +2033,16 @@ mod tests {
         let neg5 = ((-5i32) as u32) & 0xFFFFFF;
         let word: u64 = (0x07u64 << 40) | (31u64 << 33) | (neg5 as u64); // J=0
         assert_eq!(dis(word), "JUMP (PC,-0x5)");
+    }
+
+    /// Type 25a: bit 38 is the PC-relative form (Figure 17-10), bit 34
+    /// the (DB) every form has (Figures 17-9, 17-10); a word without it
+    /// is no CJUMP.
+    #[test]
+    fn cjump_reads_both_forms() {
+        assert_eq!(dis(0x1844_00FF_FFFB), "CJUMP (PC,-0x5) (DB)");
+        assert_eq!(dis(0x1804_0000_1234), "CJUMP 0x001234 (DB)");
+        assert_eq!(dis(0x1800_0000_1234), "??? 0x180000001234");
     }
 
     #[test]

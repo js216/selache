@@ -5953,7 +5953,17 @@ impl<'p> Machine<'p> {
                     return Err(format!("stack op {ops:#x} is not modelled"));
                 }
             }
-            CJump { addr, delayed } => {
+            CJump { .. } | CJumpPc { .. } => {
+                // Type 25a's two forms (Figures 17-9, 17-10) do the same
+                // but for how the target is given.
+                let (addr, delayed) = match *instr {
+                    CJump { addr, delayed } => (addr, delayed),
+                    CJumpPc { offset } => (Self::resolve(pc, BranchTarget::PcRelative(offset)), true),
+                    _ => unreachable!(),
+                };
+                if in_delay {
+                    return Err("branch in a delay slot".into());
+                }
                 self.dag_wait(7);
                 self.dag_written(6, Self::DAG_FRAME_STALL);
                 self.frame_ready[0] = self.dag_ready[6];
@@ -6378,6 +6388,7 @@ impl<'p> Machine<'p> {
                     | Instruction::IndirectBranch { .. }
                     | Instruction::CJump { .. }
                     | Instruction::Return { .. }
+                    | Instruction::CJumpPc { .. }
             ) {
                 return Err(format!("hardware loop ends on a branch at 0x{end:x}"));
             }
@@ -6493,6 +6504,7 @@ impl<'p> Machine<'p> {
                 | Instruction::IndirectBranch { .. }
                 | Instruction::CJump { .. }
                 | Instruction::Return { .. }
+                | Instruction::CJumpPc { .. }
                 | Instruction::Idle
                 | Instruction::EmuIdle))
         )
@@ -6821,6 +6833,16 @@ mod tests {
 
     fn cycles(lines: &[&str]) -> u64 {
         run(lines).cycles
+    }
+
+    /// `CJUMP (PC, n) (DB)` (Programming Reference, Type 25a, Figure
+    /// 17-10) jumps n words from itself after its two delay slots, and
+    /// frames as the absolute form does: I6 = I7.
+    #[test]
+    fn a_pc_relative_cjump_jumps_from_itself() {
+        let m = run(&["I7 = 0x1234", "CJUMP (PC, 4) (DB)", "R1 = 1", "R2 = 2", "R3 = 3", "R4 = 4"]);
+        assert_eq!([m.r[1] >> 8, m.r[3] >> 8, m.r[4] >> 8], [1, 0, 4]);
+        assert_eq!(m.i[6], 0x1234);
     }
 
     /// The core reaching L1 through its system alias would bypass the L1

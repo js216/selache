@@ -1026,6 +1026,9 @@ pub enum Instruction {
     },
     /// Type 25a: CJUMP (computed jump) with optional delayed branch.
     CJump { addr: u32, delayed: bool },
+    /// Type 25a, PC-relative: `CJUMP (PC, reladdr) (DB)` (Programming
+    /// Reference, Figure 17-10: bit 38 set, reladdr24 in bits 23:0).
+    CJumpPc { offset: i32 },
     /// Type 3: Compute, ureg<->DM/PM with DAG register modify.
     UregDagMove {
         /// 0=DM/DAG1, 1=PM/DAG2
@@ -1328,6 +1331,14 @@ pub fn encode_word(instr: &Instruction) -> Result<u64, EncodeError> {
         Instruction::CJump { addr, delayed } => {
             let db = if delayed { 1u64 << 34 } else { 0 };
             Ok((0x18u64 << 40) | db | (addr as u64 & 0xFFFFFF))
+        }
+        Instruction::CJumpPc { offset } => {
+            if !(-(1 << 23)..1 << 23).contains(&offset) {
+                return Err(EncodeError {
+                    msg: format!("CJUMP's PC-relative offset {offset} does not fit 24 bits"),
+                });
+            }
+            Ok((0x18u64 << 40) | (1 << 38) | (1 << 34) | (offset as u64 & 0xFFFFFF))
         }
         Instruction::UregDagMove {
             pm,
@@ -2002,6 +2013,11 @@ fn encode_branch(
             Ok(word)
         }
         BranchTarget::PcRelative(offset) => {
+            if !(-(1 << 23)..1 << 23).contains(&offset) {
+                return Err(EncodeError {
+                    msg: format!("PC-relative offset {offset} does not fit 24 bits"),
+                });
+            }
             // Encode as 24-bit signed
             let offset24 = (offset as u32) & 0xFFFFFF;
             let word = (0x07u64 << 40) | (j << 39) | cond_bits | db | (offset24 as u64);
