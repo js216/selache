@@ -2300,7 +2300,9 @@ impl<'p> Machine<'p> {
                 0x4 => *self.pcstk.last().unwrap_or(&0),
                 0x5 => self.pcstk.len() as u32,
                 0x6 => self.loops.last().map_or(0, |l| l.end),
-                0x7 => *self.curlcntr.last().unwrap_or(&0),
+                // With no loop open CURLCNTR reads all ones (board, item
+                // 40, 2026-12-07: before a loop and after one left by (LA)).
+                0x7 => *self.curlcntr.last().unwrap_or(&0xFFFF_FFFF),
                 0x8 => self.lcntr,
                 0x9 => self.cycles as u32,
                 0xA => (self.cycles >> 32) as u32,
@@ -5720,7 +5722,10 @@ impl<'p> Machine<'p> {
                 if taken && la {
                     self.loop_abort()?;
                 }
-                if !compute.els || !taken {
+                // Type 9a: a compute runs if the condition holds, an ELSE
+                // compute if it does not ("(if PEx COND) compute", "ELSE (if
+                // NOT PEx) compute"; board, item 40, 2026-12-07).
+                if compute.els != taken {
                     self.compute(&compute.op)?;
                 }
                 if taken {
@@ -5899,7 +5904,8 @@ impl<'p> Machine<'p> {
                     self.loop_abort()?;
                 }
                 if let Some(c) = compute {
-                    if !c.els || !taken {
+                    // As Type 9a's PC-relative form (BranchCompute).
+                    if c.els != taken {
                         self.compute(&c.op)?;
                     }
                 }
@@ -9012,6 +9018,39 @@ mod tests {
         ]);
         assert_eq!((m.rf(0), m.rf(5)), (2, 7));
         assert!(m.loops.is_empty());
+    }
+
+    /// Type 9a's compute without ELSE runs only if the condition holds
+    /// ("(if PEx COND) compute"), through (Md, Ic) as through (PC, n), and
+    /// CURLCNTR reads all ones with no loop open (board, item 40,
+    /// 2026-12-07: R2 1 after a loop left at its third pass, R5 and R7 0
+    /// after branches not taken).
+    #[test]
+    fn a_branch_runs_its_compute_only_when_taken() {
+        let m = run(&[
+            "R0 = CURLCNTR",
+            "R1 = 0",
+            "R2 = 0",
+            "R3 = 3",
+            "R4 = 1",
+            "R5 = 0",
+            "R7 = 0",
+            "LCNTR = 10 , DO (PC, 6) UNTIL LCE",
+            "R1 = R1 + R4",
+            "COMP (R1, R3)",
+            "IF EQ JUMP (PC, 4) (LA), R2 = R2 + R4",
+            "NOP",
+            "NOP",
+            "NOP",
+            "R6 = CURLCNTR",
+            "COMP (R1, R4)",
+            "IF EQ JUMP (PC, 3), R7 = R7 + R4",
+            "I12 = 0",
+            "M13 = 0",
+            "IF EQ JUMP (M13, I12), R5 = R5 + R4",
+        ]);
+        assert_eq!((m.rf(1), m.rf(2), m.rf(5), m.rf(7)), (3, 1, 0, 0));
+        assert_eq!((m.rf(0), m.rf(6)), (0xFFFF_FFFF, 0xFFFF_FFFF));
     }
 
     /// (LA) on Type 9a's PC-relative form with an ELSE compute (Figure
