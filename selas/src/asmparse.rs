@@ -1967,10 +1967,14 @@ fn parse_bit_op(text: &str, line: u32) -> Result<Instruction> {
     } else if let Some(val) = eval_const_expr(inner) {
         val as u32
     } else {
-        // Undefined symbol (e.g. from missing system header) — emit 0 as
-        // placeholder so assembly can continue (P1G tolerance).
-        eprintln!("warning: line {line}: unresolved BIT data \"{data_str}\", using 0");
-        0
+        // Type 18a's data is imm32c, a constant that takes no label
+        // (Programming Reference, Type 18a and the imm32c attributes).
+        // An undefined name used to warn and encode 0: a BIT that
+        // touched no bit, assembled without an error.
+        return Err(Error::Parse {
+            line,
+            msg: format!("BIT data must be a constant: {data_str}"),
+        });
     };
 
     Ok(Instruction::BitOp { op, sreg, data })
@@ -5799,6 +5803,14 @@ mod tests {
     /// `a + b - 8` has no relocation that computes it.  It used to be
     /// taken as `label - 8` for a symbol named `a + b`, which assembled and
     /// left the linker an unresolved symbol.
+    #[test]
+    fn bit_data_must_be_a_constant() {
+        for text in ["BIT SET USTAT1 v.", "BIT CLR MODE1 UNDEFINED_MASK", "BIT TST STKYX v. + 4"] {
+            assert!(parse_instruction(text).is_err(), "{text} was accepted");
+        }
+        assert!(parse_instruction("BIT SET MODE1 (0x10 | 0x4)").is_ok());
+    }
+
     #[test]
     fn a_sum_of_labels_with_an_offset_is_refused() {
         assert!(parse_instruction_at_line("I7 = top + len - 8", 1).is_err());
