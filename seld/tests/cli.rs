@@ -528,6 +528,35 @@ fn link_prints_memory_usage() {
     );
 }
 
+/// The entry point in 48-bit code is the code's 48-bit address plus the
+/// symbol's offset in instructions, as a relocation against it resolves.
+#[test]
+fn entry_in_48_bit_code_is_its_instruction_address() {
+    let work = make_workdir("entry_pm48");
+    let doj = make_doj(
+        &[DojSection {
+            name: "seg_pmco",
+            data: &[0u8; 24],
+            sh_type: 1,
+            sh_flags: 0x6,
+        }],
+        &[DojSymbol {
+            name: "_main",
+            section_index_1based: 1,
+            value: 2,
+            bind: 1,
+            stype: 2,
+        }],
+    );
+    write_file(&work, "main.doj", &doj);
+    write_text(&work, "test.ldf", &LDF_SINGLE_CODE.replace("START(0x00090000)", "START(0x00090100)"));
+
+    let (rc, _, err) = run_seld(&["-T", "test.ldf", "-o", "out.dxe", "main.doj"], &work);
+    assert_eq!(rc, 0, "rc={rc}\nstderr: {err}");
+    let dxe = std::fs::read(work.join("out.dxe")).expect("out.dxe missing");
+    assert_eq!(read_u32(&dxe, 24), 0x0009_0102, "e_entry");
+}
+
 #[test]
 fn basic_link_single_object() {
     let work = make_workdir("basic_link");

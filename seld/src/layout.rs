@@ -812,10 +812,12 @@ fn find_entry_address(
                     if ps.object_idx == obj_idx && ps.input_section_idx == sec_idx {
                         // For SW code: ps.address is BW, st_value is
                         // in parcel units (PM-relative). Convert base
-                        // to PM then add the parcel offset.
+                        // to PM then add the parcel offset.  48-bit
+                        // code is placed at its instruction address and
+                        // st_value counts instructions, as for a
+                        // relocation (relocate.rs, find_symbol_address).
                         let pm_addr = match ps.qualifier {
                             SectionQualifier::Sw => sw_pm_address(ps.address) + sym.st_value,
-                            SectionQualifier::Pm => ps.address / 6 * 4 + sym.st_value,
                             _ => ps.address + sym.st_value,
                         };
                         return Some(pm_addr);

@@ -3,7 +3,6 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 use crate::cli::Options;
-use crate::crc32::Crc32;
 use crate::error::{Error, Result};
 use selelf::elf::{self, SHF_ALLOC, SHF_EXECINSTR, SHT_PROGBITS};
 
@@ -13,10 +12,12 @@ const ET_EXEC: u16 = 2;
 /// SHARC+ e_machine value.
 const EM_SHARC: u16 = 0x85;
 
-/// Boot block header signature for ARM/core0.
+/// HDRSIGN of a block for core 0 (Hardware Reference, Table 40-27).
 const SIG_CORE0: u8 = 0xAD;
 
-/// Default boot address when entry point is zero (IVT base + 4).
+/// The start address when the ELF names none: the reset vector, RSTI,
+/// at offset 0x04 of the interrupt vector table (Programming Reference,
+/// Table 4-46), which seld places at the start of L1 block 0, 0x00090000.
 const DEFAULT_BOOT_ADDR: u32 = 0x0009_0004;
 
 /// Length of a block header in bytes.
@@ -26,8 +27,8 @@ const HEADER_LEN: usize = 16;
 const BFLAG_FINAL: u32 = 1 << 15;
 const BFLAG_FIRST: u32 = 1 << 14;
 const BFLAG_IGNORE: u32 = 1 << 12;
+#[cfg(test)]
 const BFLAG_INIT: u32 = 1 << 11;
-const BFLAG_CALLBACK: u32 = 1 << 10;
 const BFLAG_FILL: u32 = 1 << 8;
 
 /// A zero run longer than this is carried as a fill block: the fill costs
@@ -35,8 +36,9 @@ const BFLAG_FILL: u32 = 1 << 8;
 /// data block after it.
 const FILL_MIN: usize = 2 * HEADER_LEN;
 
-/// Encode the BFLAG+BCODE combination into the two low bytes of the
-/// dBlockCode header word.
+/// Encode the flags and BCODE into the two low bytes of the block code
+/// (Hardware Reference, Table 40-27: BCODE in bits 0-3, the BFLAG_ bits
+/// in 4-15).
 ///
 /// Returns (byte0, byte1) where:
 ///   byte0 = BFLAG[7:4] | BCODE[3:0]
@@ -81,8 +83,9 @@ impl Block {
 
     /// Serialize this block into bytes.
     ///
-    /// The 16-byte header layout (little-endian; Hardware Reference,
-    /// "Block Header"):
+    /// The 16-byte header is four little-endian 32-bit words: block code,
+    /// target address, byte count and argument (Hardware Reference,
+    /// Figure 40-15 and Table 40-27):
     ///   [0]  BFLAG[7:4] | BCODE[3:0]
     ///   [1]  BFLAG[15:8]
     ///   [2]  HDRCHK  (XOR of the other 15 header bytes)
@@ -90,6 +93,9 @@ impl Block {
     ///   [4..8]   target address
     ///   [8..12]  byte count
     ///   [12..16] argument
+    /// HDRCHK covers the whole header: the block codes of Figure 40-16,
+    /// whose target addresses and arguments are not zero, come out only
+    /// so (test_block_code_of_published_headers).
     pub fn to_bytes(&self) -> Vec<u8> {
         let (byte0, byte1) = encode_bflag(self.flags, self.bcode);
 
@@ -110,6 +116,11 @@ impl Block {
 }
 
 /// Swap bytes within each 16-bit half-word: [a,b,c,d] → [b,a,d,c].
+///
+/// seld writes code as big-endian 16-bit parcels; memory, which the
+/// stream loads byte for byte to its target address (Hardware Reference,
+/// Table 40-28), holds each parcel little-endian.  Every board run boots
+/// its VISA code through this.
 fn swap_16(data: &mut [u8]) {
     let mut i = 0;
     while i + 1 < data.len() {
@@ -119,6 +130,10 @@ fn swap_16(data: &mut [u8]) {
 }
 
 /// Reverse each 6-byte instruction word: [a,b,c,d,e,f] → [f,e,d,c,b,a].
+///
+/// seld writes a 48-bit word most significant byte first, memory holds
+/// it least significant byte first; every board run boots its interrupt
+/// vector table through this.
 fn reverse_48(data: &mut [u8]) {
     let mut i = 0;
     while i + 5 < data.len() {
@@ -131,10 +146,12 @@ fn reverse_48(data: &mut [u8]) {
 
 /// Convert a 40-bit-per-word section to 32-bit-per-word boot stream data.
 ///
-/// The ELF stores each DM word as 5 bytes in big-endian order within
-/// the 40-bit field.  The boot ROM expects 4 bytes per word in
-/// little-endian order.  So for each 5-byte group `[b0,b1,b2,b3,b4]`,
-/// we emit `[b3,b2,b1,b0]` (byte-reverse the lower 4 bytes, drop b4).
+/// seld writes each normal word of data as 5 bytes, the 32-bit value
+/// most significant byte first and a fifth byte of extension; memory
+/// holds the 32-bit value least significant byte first.  So for each
+/// 5-byte group `[b0,b1,b2,b3,b4]` we emit `[b3,b2,b1,b0]` (byte-reverse
+/// the lower 4 bytes, drop b4).  Every board run's initialised data
+/// boots through this.
 fn convert_nw_to_boot(raw: &[u8]) -> Vec<u8> {
     let num_words = raw.len().div_ceil(5);
     let mut out = Vec::with_capacity(num_words * 4);
@@ -209,10 +226,15 @@ struct LoadableSection {
 /// (Table 2, L1 addressing memory map): normal word and 48-bit ISA code
 /// from block 0 at 0x00090000 to block 3 ending at 0x000E7FFF, VISA short
 /// words from 0x00120000 to 0x001CFFFF, bytes from 0x00240000 to
-/// 0x0039FFFF.
+/// 0x0039FFFF.  Each block starts on a multiple of 0x10000 in the normal
+/// word and 48-bit views, both of which start at the same address.
 const L1_NW: std::ops::Range<u32> = 0x0008_0000..0x000E_8000;
 const L1_SW: std::ops::Range<u32> = 0x0010_0000..0x001D_0000;
 const L1_BW: std::ops::Range<u32> = 0x0024_0000..0x003A_0000;
+
+/// L2 SRAM's ISA (48-bit) code view, 0x005C0000 to 0x005EAAAA over the
+/// bytes from 0x20000000 (data sheet, Table 3).
+const L2_ISA: std::ops::Range<u32> = 0x005C_0000..0x005E_AAAB;
 
 /// Collect loadable sections from an ELF executable.
 ///
@@ -307,6 +329,7 @@ fn collect_sections(elf_data: &[u8], header: &elf::Elf32Header) -> Result<Vec<Lo
                 || name == "iv_code"
                 || name.starts_with("iv_")
                 || in_pm_nw
+                || L2_ISA.contains(&shdr.sh_addr)
             {
                 WordWidth::IvCode
             } else if in_pm_sw || in_pm_sw_l2_alias || shdr.sh_addralign >= 2 {
@@ -321,38 +344,42 @@ fn collect_sections(elf_data: &[u8], header: &elf::Elf32Header) -> Result<Vec<Lo
         };
 
         // Translate the linker's per-section sh_addr into the byte
-        // address the boot ROM's DMA engine uses. The SHARC+ ADSP-21569
-        // exposes core 0's L1 SRAM through three different views:
+        // address the boot ROM's DMA engine uses (data sheet, Tables 2
+        // to 4):
         //
-        //   PM NW alias (L1_NW) -- 48-bit instruction slots, each
-        //     costing 4 bytes in the underlying byte store. The IVT
-        //     lives here.
-        //   PM SW alias (L1_SW) -- short-word instruction slots, 2
-        //     bytes per slot. SW PM code lives here.
-        //   L2 PM SW alias (0x00B80000..0x00BFFFFF) -- 16-bit parcel
-        //     executable view over L2 byte SRAM at 0x20000000.
-        //   BW L1 view (L1_BW) -- byte-addressed L1 SRAM, used by data
-        //     and SW PM section payloads.
+        //   L1 normal word and 48-bit views (L1_NW) -- a block's normal
+        //     words and its 48-bit words both start at the block's base
+        //     B; normal word B+k is at byte offset 4k, 48-bit word B+k at
+        //     byte offset 6k (Programming Reference, the base normal word
+        //     / 48-bit address of an internal memory block).  Code here
+        //     is 48-bit ISA code, data normal words.
+        //   L1 short-word view (L1_SW) -- 2 bytes per address, VISA code.
+        //   L1 byte view (L1_BW).
+        //   L2 VISA view (0x00B80000..0x00BFFFFF) and ISA view
+        //     (0x005C0000..0x005EAAAA) -- 2 and 6 bytes per address over
+        //     L2 SRAM's bytes from 0x20000000 (Table 3).
         //
-        // The boot ROM streams the image in via DMA, which sees L1
-        // through the system fabric alias at 0x28000000 onward. So
-        // each PM word address gets the appropriate NW/SW stride
-        // applied to reach a byte offset, and that byte address gets
-        // shifted by 0x28000000. BW addresses just pick up the
-        // fabric shift. L2 (0x20000000+) is already in the fabric
-        // view; very small synthetic test addresses pass through
-        // unchanged.
+        // The boot ROM's DMA sees L1 through the system fabric at its
+        // byte address plus 0x28000000 (Table 4: block 0 at
+        // 0x28240000).  L2 (0x20000000 on) is already a fabric address;
+        // very small synthetic test addresses pass through unchanged.
         const SYS_FABRIC_OFFSET: u32 = 0x2800_0000;
-        let translated = if in_pm_nw {
-            shdr.sh_addr.saturating_mul(4) + SYS_FABRIC_OFFSET
+        let a = shdr.sh_addr;
+        let translated = if in_pm_nw && matches!(width, WordWidth::IvCode) {
+            let base = a & !0xFFFF;
+            base * 4 + (a - base) * 6 + SYS_FABRIC_OFFSET
+        } else if in_pm_nw {
+            a * 4 + SYS_FABRIC_OFFSET
         } else if in_pm_sw {
-            shdr.sh_addr.saturating_mul(2) + SYS_FABRIC_OFFSET
+            a * 2 + SYS_FABRIC_OFFSET
         } else if in_pm_sw_l2_alias {
-            0x2000_0000 + (shdr.sh_addr - 0x00b8_0000).saturating_mul(2)
+            0x2000_0000 + (a - 0x00b8_0000) * 2
+        } else if is_code && L2_ISA.contains(&a) {
+            0x2000_0000 + (a - L2_ISA.start) * 6
         } else if in_bw_l1 {
-            shdr.sh_addr + SYS_FABRIC_OFFSET
+            a + SYS_FABRIC_OFFSET
         } else {
-            shdr.sh_addr
+            a
         };
 
         sections.push(LoadableSection {
@@ -509,7 +536,8 @@ pub fn generate_boot_stream(elf_data: &[u8], opts: &Options) -> Result<Vec<Block
         extent_blocks(e, opts.fill_blocks(), max, bcode, &mut data_blocks);
     }
 
-    // The final block: after it the boot ROM jumps to the application.
+    // The final block: after it the boot ROM jumps to the application's
+    // start address (Hardware Reference, Table 40-30).
     let final_block = Block::header(BFLAG_FINAL, bcode, boot_addr, 0);
 
     let stream_size_after_first: u32 = data_blocks
@@ -519,9 +547,11 @@ pub fn generate_boot_stream(elf_data: &[u8], opts: &Options) -> Result<Vec<Block
         + final_block.wire_size() as u32;
 
     // The first block: its target address is the application's start
-    // address, its argument the bytes of stream that follow it.  It is an
-    // ignore block, carrying nothing to load (Hardware Reference, Figure
-    // 40-16).
+    // address, its argument the bytes of stream that follow its header
+    // (the next-application pointer, Table 40-29; in Figure 40-16 the
+    // first block at BASE has 0x120 and the next application starts at
+    // BASE+0x130).  It is also an ignore block, of no payload (Table
+    // 40-32 and its note: the start address is still taken).
     let first_block = Block::header(
         BFLAG_FIRST | BFLAG_IGNORE,
         bcode,
@@ -531,44 +561,9 @@ pub fn generate_boot_stream(elf_data: &[u8], opts: &Options) -> Result<Vec<Block
 
     let mut blocks = Vec::new();
 
-    if opts.crc32_enabled {
-        let crc_ctx = Crc32::new(opts.crc32_polynomial);
-
-        // An application of its own ahead of the image, 16 bytes long:
-        // an init block that calls the boot ROM's CRC32 initcode with the
-        // polynomial as its argument (Hardware Reference, "CRC32
-        // Protection").
-        blocks.push(Block::header(
-            BFLAG_FIRST | BFLAG_IGNORE,
-            bcode,
-            boot_addr,
-            HEADER_LEN as u32,
-        ));
-        blocks.push(Block::header(
-            BFLAG_INIT,
-            bcode,
-            0x00B4_003C,
-            opts.crc32_polynomial,
-        ));
-
-        blocks.push(first_block);
-
-        // Each payload is checked against the CRC in its block's argument;
-        // a fill block's argument is its fill value.
-        for mut block in data_blocks {
-            if block.flags & BFLAG_FILL == 0 {
-                block.flags |= BFLAG_CALLBACK;
-                block.argument = crc_ctx.checksum(&block.data);
-            }
-            blocks.push(block);
-        }
-
-        blocks.push(final_block);
-    } else {
-        blocks.push(first_block);
-        blocks.extend(data_blocks);
-        blocks.push(final_block);
-    }
+    blocks.push(first_block);
+    blocks.extend(data_blocks);
+    blocks.push(final_block);
 
     if opts.verbose {
         for (i, block) in blocks.iter().enumerate() {
@@ -802,8 +797,6 @@ mod tests {
             input_file: String::new(),
             output_file: None,
             format: crate::cli::OutputFormat::Binary,
-            crc32_enabled: false,
-            crc32_polynomial: crate::crc32::DEFAULT_POLYNOMIAL,
             max_block_size: None,
             max_image_size: None,
             width: None,
@@ -920,6 +913,31 @@ mod tests {
         assert_eq!(block3[1].data, block1[1].data, "block 3 bytes encoded as block 1's");
     }
 
+    /// 48-bit code at B+k in an L1 block lies 6k bytes past the block's
+    /// start, normal-word data 4k (data sheet, Table 2: block 1's 48-bit
+    /// view ends at 0x000B7FFF, its bytes at 0x002EFFFF); L2 ISA code
+    /// at 0x005C0000+k lies 6k bytes past 0x20000000 (Table 3).  On the
+    /// board, a WIDTH(48) section at 0x000E0100 so loaded boots and runs,
+    /// its absolute jumps and its own address right; loaded at 4k bytes
+    /// it faults.
+    #[test]
+    fn test_48_bit_code_off_its_block_base() {
+        let code = vec![0x11; 12];
+        for (addr, want) in [
+            (0x0009_0000, 0x2824_0000),
+            (0x0009_0100, 0x2824_0600),
+            (0x000B_7FFE, 0x282E_FFF4),
+            (0x000C_0010, 0x2830_0060),
+            (0x005C_0002, 0x2000_000C),
+        ] {
+            let blocks = generate_boot_stream(&make_test_elf(addr, &code), &default_opts()).unwrap();
+            assert_eq!(blocks[1].target_addr, want, "code at 0x{addr:08x}");
+        }
+        let data = vec![0x22; 10];
+        let blocks = generate_boot_stream(&make_test_data_elf(0x0009_0100, &data), &default_opts()).unwrap();
+        assert_eq!(blocks[1].target_addr, 0x2824_0400, "normal words at 0x00090100");
+    }
+
     #[test]
     fn test_generate_with_max_block_size() {
         let data = vec![0xBB; 100];
@@ -941,42 +959,6 @@ mod tests {
         assert_eq!(blocks[4].byte_count, 4);
         assert_eq!(blocks[4].target_addr, 0x1060);
         assert_ne!(blocks[5].flags & BFLAG_FINAL, 0);
-    }
-
-    #[test]
-    fn test_generate_with_crc32() {
-        let data = vec![0xCC; 16];
-        let elf = make_test_elf(0x2000, &data);
-        let mut opts = default_opts();
-        opts.crc32_enabled = true;
-        let blocks = generate_boot_stream(&elf, &opts).unwrap();
-
-        // CRC preamble (2) + FIRST marker + data block + FINAL = 5
-        assert_eq!(blocks.len(), 5);
-
-        // Preamble block 0: FIRST|IGNORE, arg=0x10
-        assert_ne!(blocks[0].flags & BFLAG_FIRST, 0);
-        assert_ne!(blocks[0].flags & BFLAG_IGNORE, 0);
-        assert_eq!(blocks[0].argument, 0x10);
-
-        // Preamble block 1: INIT, addr=0x00B4003C
-        assert_ne!(blocks[1].flags & BFLAG_INIT, 0);
-        assert_eq!(blocks[1].target_addr, 0x00B4_003C);
-        assert_eq!(blocks[1].argument, crate::crc32::DEFAULT_POLYNOMIAL);
-
-        // FIRST marker
-        assert_ne!(blocks[2].flags & BFLAG_FIRST, 0);
-        assert_ne!(blocks[2].flags & BFLAG_IGNORE, 0);
-
-        // Data block with CALLBACK and CRC
-        assert_ne!(blocks[3].flags & BFLAG_CALLBACK, 0);
-        let expected_crc = Crc32::new(crate::crc32::DEFAULT_POLYNOMIAL).checksum(&data);
-        assert_eq!(blocks[3].argument, expected_crc);
-
-        // FINAL block: no CALLBACK, arg=0
-        assert_ne!(blocks[4].flags & BFLAG_FINAL, 0);
-        assert_eq!(blocks[4].flags & BFLAG_CALLBACK, 0);
-        assert_eq!(blocks[4].argument, 0);
     }
 
     #[test]
@@ -1328,7 +1310,6 @@ mod tests {
         assert_eq!(BFLAG_FIRST, 0x4000);
         assert_eq!(BFLAG_IGNORE, 0x1000);
         assert_eq!(BFLAG_INIT, 0x0800);
-        assert_eq!(BFLAG_CALLBACK, 0x0400);
 
         // Verify encode_bflag round-trips FILL (0x0100) correctly.
         let (b0, b1) = encode_bflag(0x0100, 0);

@@ -21,7 +21,6 @@ fn print_usage() {
     eprintln!("  -f <format>          binary, hex, ascii or include (default: binary)");
     eprintln!("  -b <mode>            SPI, SPIHOST, LPHOST, UARTHOST, OSPI or eMMC (default: SPI)");
     eprintln!("  -bcode <n>           low four bits of every block's flags (default: 1)");
-    eprintln!("  -CRC32 [<poly>]      add CRC32 checks (default polynomial: 0xD8018001)");
     eprintln!("  -MaxBlockSize <n>    largest block in bytes, a multiple of 4");
     eprintln!("  -MaxImageSize <n>    fail if the output is larger than <n> bytes");
     eprintln!("  -FillBlock           write runs of zeros as fill blocks (default for SPI, OSPI");

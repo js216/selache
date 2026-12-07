@@ -3,7 +3,6 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 pub mod cli;
-pub mod crc32;
 pub mod error;
 pub mod format;
 pub mod ldr;

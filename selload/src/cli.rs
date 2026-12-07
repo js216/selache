@@ -94,8 +94,6 @@ pub struct Options {
     pub input_file: String,
     pub output_file: Option<String>,
     pub format: OutputFormat,
-    pub crc32_enabled: bool,
-    pub crc32_polynomial: u32,
     pub max_block_size: Option<u32>,
     pub max_image_size: Option<usize>,
     pub width: Option<u32>,
@@ -144,19 +142,12 @@ fn parse_u32(s: &str) -> std::result::Result<u32, String> {
     }
 }
 
-/// Returns true if `s` looks like a numeric literal (starts with a digit).
-fn looks_like_number(s: &str) -> bool {
-    s.starts_with(|c: char| c.is_ascii_digit())
-}
-
 pub fn parse_args(args: &[String]) -> Result<Options> {
     let mut processor: Option<String> = None;
     let mut boot_mode = BootMode::Spi;
     let mut bcode: Option<u32> = None;
     let mut output_file: Option<String> = None;
     let mut format = OutputFormat::Binary;
-    let mut crc32_enabled = false;
-    let mut crc32_polynomial = crate::crc32::DEFAULT_POLYNOMIAL;
     let mut max_block_size: Option<u32> = None;
     let mut max_image_size: Option<usize> = None;
     let mut width: Option<u32> = None;
@@ -222,14 +213,6 @@ pub fn parse_args(args: &[String]) -> Result<Options> {
                 }
                 format = OutputFormat::from_str(&args[i]).map_err(Error::Usage)?;
             }
-            "-CRC32" => {
-                crc32_enabled = true;
-                // Optional polynomial argument: peek at next arg
-                if i + 1 < args.len() && looks_like_number(&args[i + 1]) {
-                    i += 1;
-                    crc32_polynomial = parse_u32(&args[i]).map_err(Error::Usage)?;
-                }
-            }
             "-MaxBlockSize" => {
                 i += 1;
                 if i >= args.len() {
@@ -279,8 +262,6 @@ pub fn parse_args(args: &[String]) -> Result<Options> {
             input_file: String::new(),
             output_file: None,
             format,
-            crc32_enabled,
-            crc32_polynomial,
             max_block_size,
             max_image_size,
             width,
@@ -308,13 +289,12 @@ pub fn parse_args(args: &[String]) -> Result<Options> {
         return Err(Error::Usage(format!("unknown processor: {processor}")));
     }
 
-    // Default bcode = 1 for every boot mode the ADSP-21569 ROM accepts.
-    // The boot ROM reads bcode from each block's BCMD byte0; 0 means
-    // "ignore this block" and leaves the boot stream parser sitting
-    // on a marker that never advances, which the host UART loader
-    // observes as a silent boot (the DSP starts but the IVT was not
-    // populated). 1 serves SPI/OSPI/UARTHOST/LPHOST/SPIHOST
-    // alike, so default to 1.
+    // BCODE, the low four bits of every block code, is specific to the
+    // boot mode (Hardware Reference, Table 40-27).  In SPI master boot the
+    // boot ROM takes it from the first byte it reads (Tables 40-15 and
+    // 40-16: 0 and 1 the same single-bit read, command 0x03); for the
+    // other modes the Hardware Reference sets no value.  Every board run
+    // boots UARTHOST streams with 1, so 1 is the default for every mode.
     if bcode.is_none() {
         bcode = Some(1);
     }
@@ -326,8 +306,6 @@ pub fn parse_args(args: &[String]) -> Result<Options> {
         input_file: positionals.into_iter().next().unwrap_or_default(),
         output_file,
         format,
-        crc32_enabled,
-        crc32_polynomial,
         max_block_size,
         max_image_size,
         width,
@@ -355,7 +333,6 @@ mod tests {
         assert_eq!(opts.boot_mode, BootMode::Spi);
         assert_eq!(opts.bcode, Some(1)); // SPI defaults to bcode=1
         assert_eq!(opts.format, OutputFormat::Binary);
-        assert!(!opts.crc32_enabled);
         assert!(!opts.verbose);
     }
 
@@ -381,9 +358,7 @@ mod tests {
             "input.dxe",
         ]))
         .unwrap();
-        // Every supported boot mode now defaults to bcode=1; bcode=0
-        // told the boot ROM to ignore the block and silently abandon
-        // the load.
+        // Every boot mode defaults to bcode=1.
         assert_eq!(opts.bcode, Some(1));
     }
 
@@ -419,8 +394,6 @@ mod tests {
             "out.ldr",
             "-f",
             "hex",
-            "-CRC32",
-            "0x04C11DB7",
             "-MaxBlockSize",
             "1024",
             "-MaxImageSize",
@@ -437,8 +410,6 @@ mod tests {
         assert_eq!(opts.bcode, Some(3));
         assert_eq!(opts.output_file, Some("out.ldr".into()));
         assert_eq!(opts.format, OutputFormat::Hex);
-        assert!(opts.crc32_enabled);
-        assert_eq!(opts.crc32_polynomial, 0x04C1_1DB7);
         assert_eq!(opts.max_block_size, Some(1024));
         assert_eq!(opts.max_image_size, Some(65536));
         assert_eq!(opts.width, Some(8));
@@ -471,14 +442,6 @@ mod tests {
     fn test_max_block_size_zero() {
         let result = parse_args(&args(&["-proc", "ADSP-21569", "-MaxBlockSize", "0", "input.dxe"]));
         assert!(matches!(result.unwrap_err(), Error::Usage(_)));
-    }
-
-    #[test]
-    fn test_crc32_default_poly() {
-        let opts = parse_args(&args(&["-proc", "ADSP-21569", "-CRC32", "input.dxe"])).unwrap();
-        assert!(opts.crc32_enabled);
-        assert_eq!(opts.crc32_polynomial, crate::crc32::DEFAULT_POLYNOMIAL);
-        assert_eq!(opts.input_file, "input.dxe");
     }
 
     #[test]
