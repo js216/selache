@@ -2817,8 +2817,11 @@ fn try_parse_compound_mem(text: &str, is_lw: bool, line: u32) -> Result<Option<I
                     msg: format!("expected I,M register pair in memory expression: {inner}"),
                 });
             };
-            let i_reg = parse_reg_index(i_str, 'I', line)?;
-            let m_reg = parse_reg_index(m_str, 'M', line)?;
+            // I0-I7 and M0-M7 only: Figure 14-17's i and m are three
+            // bits, an I8 set bit 44 and so made another instruction, an
+            // M8 read as M0.
+            let i_reg = dag_field(false, 'I', parse_reg_index(i_str, 'I', line)?, line)?;
+            let m_reg = dag_field(false, 'M', parse_reg_index(m_str, 'M', line)?, line)?;
             let (write, dreg_str) = if lhs_has_mem {
                 (true, mem_rhs)
             } else {
@@ -3839,10 +3842,13 @@ fn try_parse_imm_shift(text: &str, line: u32) -> Result<Option<Instruction>> {
 
     // Try to parse as immediate
     if let Some(imm_val) = parse_signed_number(by_trimmed) {
-        // The shift count is a 12-bit signed field split across
-        // bits[30:27] and bits[15:8]; the high nibble carries the
-        // sign, so a right shift written `BY -5` assembles to
-        // 0x0F:0xFB and not 0x00:0xFB.
+        // The count is imm8c12 (Programming Reference, Type 6a,
+        // Figures 14-17 and 14-18, Shiftimm Figure 18-3, Register
+        // Types): -0x80 to 0x7F in the 12 bits dataex[30:27]:data[15:8],
+        // so dataex is data's sign and `BY -5` is 0xF:0xFB.  On the board
+        // (2026-12-07) these words shift as the Computation Reference says
+        // at every count from -128 to 127, conditional or with a memory
+        // move, and a dataex that is not the sign traps ILOPI.
         let data_hi = if imm_val < 0 { 0x0F } else { 0x00 };
         return Ok(Some(Instruction::ImmShift {
             shift_type,
@@ -5798,6 +5804,25 @@ mod tests {
             "round-trip mismatch for '{}': orig={:?} reparsed={:?}",
             text, instr, parsed
         );
+    }
+
+    /// Type 6a's memory move is DM through DAG1 (Figure 14-17's i and m
+    /// are three bits): `DM(I8,M8)` set bit 44 and made another
+    /// instruction, `DM(I0,M8)` read as `DM(I0,M0)`.  The words of the
+    /// legal forms are the figure's fields; these forms, at every count
+    /// bound and condition, ran right on the board (2026-12-07).
+    #[test]
+    fn a_shift_with_a_memory_move_takes_dag1() {
+        for text in ["R2 = LSHIFT R1 BY 1, DM(I8,M8) = R4", "R2 = LSHIFT R1 BY 1, DM(I0,M8) = R4",
+                     "R2 = ASHIFT R1 BY -1, R4 = DM(I9,M0)"] {
+            assert!(parse_instruction(text).is_err(), "{text} was accepted");
+        }
+        for (text, word) in [("R2 = LSHIFT R1 BY -1, DM(I5,M6) = R4", 0x8bbe_fa00_ff21u64),
+                             ("R2 = ROT R1 BY -1, R4 = DM(I0,M0)", 0x803e_7a02_ff21),
+                             ("IF EQ R2 = LSHIFT R1 BY -128, DM(I5,M6) = R4", 0x8b80_fa00_8021)] {
+            let instr = parse_instruction(text).unwrap();
+            assert_eq!(selinstr::encode::encode_word(&instr).unwrap(), word, "{text}");
+        }
     }
 
     /// `a + b - 8` has no relocation that computes it.  It used to be

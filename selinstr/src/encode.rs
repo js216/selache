@@ -1437,10 +1437,18 @@ pub fn encode_word(instr: &Instruction) -> Result<u64, EncodeError> {
             dreg,
             cond,
         } => {
+            // i and m are three bits each (Figure 14-17): DM's I0-I7 and
+            // M0-M7.  A fourth bit of i would land in bit 44 and make
+            // another instruction.
+            if i_reg > 7 || m_reg > 7 {
+                return Err(EncodeError {
+                    msg: format!("Type 6a takes I0-I7 and M0-M7, not I{i_reg}, M{m_reg}"),
+                });
+            }
             let op_field = imm_shift_op_field(shift_type, sub_op);
             let d = if write { 1u64 } else { 0 };
             Ok((0b100u64 << 45)
-                | ((i_reg as u64 & 0xF) << 41)
+                | ((i_reg as u64 & 0x7) << 41)
                 | ((m_reg as u64 & 0x7) << 38)
                 | ((cond as u64 & 0x1F) << 33)
                 | (d << 31)
@@ -4249,19 +4257,62 @@ mod tests {
         assert_eq!(text, "R4=LSHIFT R5 BY 0x3");
     }
 
+    /// A negative count carries its sign in dataex (imm8c12 in the 12
+    /// bits dataex:data, Type 6a, Figure 14-18); with dataex 0 the word
+    /// traps ILOPI on the board (2026-12-07), and reads as no instruction.
     #[test]
     fn roundtrip_imm_lshift_negative() {
-        let instr = Instruction::ImmShift {
+        let mut instr = Instruction::ImmShift {
             shift_type: 0,
             sub_op: 0,
             imm: (-1i8) as u8,
             rn: 0,
             rx: 1,
-            data_hi: 0,
+            data_hi: 0x0F,
             cond: 31,
         };
-        let text = roundtrip(&instr);
-        assert_eq!(text, "R0=LSHIFT R1 BY -0x1");
+        assert_eq!(encode_word(&instr).unwrap(), 0x023e_7800_ff01);
+        assert_eq!(roundtrip(&instr), "R0=LSHIFT R1 BY -0x1");
+        if let Instruction::ImmShift { ref mut data_hi, .. } = instr {
+            *data_hi = 0;
+        }
+        assert!(roundtrip(&instr).starts_with("ILLEGAL"));
+    }
+
+    /// Every count from -128 to 127 of the five signed shifts: the
+    /// Programming Reference's fields (Type 6a nomem, Figure 14-18:
+    /// cond 37:33, dataex 30:27; Shiftimm, Figure 18-3 and Table 18-9:
+    /// shiftop 21:16, data 15:8, rn 7:4, rx 3:0; the high byte 0x02 on
+    /// the board, where the figure's bit 47 reads the memory form), and
+    /// back to the same text.  On the board (2026-12-07) each runs as
+    /// its shift; a dataex other than the sign, or bits 26:23 set,
+    /// traps ILOPI and disassembles as ILLEGAL.
+    #[test]
+    fn signed_shift_counts_carry_their_sign_in_dataex() {
+        for (shift_type, sub_op, op, name) in
+            [(0u8, 0u8, 0x00u64, "LSHIFT"), (2, 0, 0x01, "ASHIFT"), (4, 0, 0x02, "ROT"), (0, 8, 0x08, "LSHIFT"), (2, 8, 0x09, "ASHIFT")]
+        {
+            for n in -128i32..=127 {
+                let d12 = (n as u64) & 0xFFF;
+                let instr = Instruction::ImmShift {
+                    shift_type,
+                    sub_op,
+                    imm: n as u8,
+                    rn: 2,
+                    rx: 1,
+                    data_hi: (d12 >> 8) as u8,
+                    cond: 31,
+                };
+                let want = (0x02 << 40) | (31 << 33) | ((d12 >> 8) << 27) | (op << 16) | ((d12 & 0xFF) << 8) | 0x21;
+                let word = encode_word(&instr).unwrap();
+                assert_eq!(word, want, "{name} {n}");
+                let text = disasm::decode_instruction(word);
+                assert!(text.contains(name) && !text.starts_with("ILLEGAL"), "{word:012x}: {text}");
+                for bad in [word ^ (0xF << 27), word | (1 << 23)] {
+                    assert!(disasm::decode_instruction(bad).starts_with("ILLEGAL"), "{bad:012x}");
+                }
+            }
+        }
     }
 
     #[test]

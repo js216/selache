@@ -1029,6 +1029,11 @@ fn decode_type6b(word: u64) -> String {
 }
 
 fn decode_type6b_body(word: u64) -> String {
+    // Bits 26:23 are 0 in Type 6a (nomem), Figure 14-18; on the board
+    // (2026-12-07) a word with them set traps ILOPI.
+    if bits(word, 26, 23) != 0 {
+        return format!("ILLEGAL 0x{word:012X}");
+    }
     imm_shift_text(
         bits(word, 23, 16) as u8,
         bits(word, 15, 8) as u8,
@@ -1038,8 +1043,10 @@ fn decode_type6b_body(word: u64) -> String {
     )
 }
 
-/// An immediate shift's text from its fields; `len_hi` holds the bits
-/// of a field length above the two in the immediate.
+/// An immediate shift's text from its fields; `len_hi` is dataex, the
+/// four bits above `imm8` in the 12-bit immediate: a field length's
+/// high bits, or a shift count's sign.  A word the board refuses reads
+/// `ILLEGAL ...`.
 fn imm_shift_text(op_field: u8, imm8: u8, len_hi: u32, rn: u32, rx: u32) -> String {
 
     // The variant is four bits wide, not two: bit 3 is the `Rn OR`
@@ -1079,14 +1086,27 @@ fn imm_shift_text(op_field: u8, imm8: u8, len_hi: u32, rn: u32, rx: u32) -> Stri
             format!("{}{name} R{rx} BY 0x{pos:X}:0x{len:X}{se}", pfx(rn))
         }
         _ => {
-            // There is no `Rn = Rn OR ROT`, so only LSHIFT and
-            // ASHIFT have an OR form here.
-            let name = match (op_field & 0x7, or_prefix) {
-                (0, _) => "LSHIFT",
-                (1, _) => "ASHIFT",
-                (2, false) => "ROT",
+            // Table 18-9's shift counts: LSHIFT 000000, ASHIFT 000001, ROT
+            // 000010, OR LSHIFT 001000, OR ASHIFT 001001; there is no `Rn
+            // = Rn OR ROT`.
+            let name = match op_field {
+                0x00 | 0x08 => "LSHIFT",
+                0x01 | 0x09 => "ASHIFT",
+                0x02 => "ROT",
                 _ => return format!("SHIFT(0x{op_field:02X}) R{rn},R{rx} BY 0x{imm8:X}"),
             };
+            // The count is imm8c12, -0x80 to 0x7F in the 12 bits
+            // dataex:data (Programming Reference, Type 6a, Figures 14-17
+            // and 14-18; Shiftimm, Figure 18-3): dataex is data's sign.
+            // On the board (2026-12-07) a word whose dataex is anything
+            // else traps ILOPI, for every one of these five, in either
+            // form of Type 6a.
+            let sign = if imm8 & 0x80 != 0 { 0xF } else { 0 };
+            if len_hi != sign {
+                return format!(
+                    "ILLEGAL SHIFT(0x{op_field:02X}) R{rn},R{rx} BY 0x{imm8:X} DATAEX 0x{len_hi:X}"
+                );
+            }
             let imm = imm8 as i8;
             if imm < 0 {
                 format!("{}{name} R{rx} BY -0x{:X}", pfx(rn), -(imm as i32))

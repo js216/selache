@@ -4720,6 +4720,16 @@ impl<'p> Machine<'p> {
         };
         let instr = match &dec.instr {
             Ok(i) => *i,
+            // A word the board refuses (the disassembler's `ILLEGAL`)
+            // traps ILOPI there, which libsel's table reports and ends
+            // the run on (board, 2026-12-07: Type 6a shift counts whose
+            // dataex is not their sign).
+            Err(t) if t.starts_with("ILLEGAL") => {
+                return Err(Self::stop(format!(
+                    "illegal opcode `{t}` at 0x{pc:x} ({}): ILOPI",
+                    self.prog.locate(pc)
+                )))
+            }
             Err(t) => {
                 return Err(Self::stop(format!(
                     "cannot decode `{t}` at 0x{pc:x} ({})",
@@ -6883,6 +6893,29 @@ mod tests {
         let m = run(&["I4 = 0x3108BA00", "R0 = DM (49, I4)", "R1 = 3", "DM (49, I4) = R1", "R1 = DM (49, I4)",
                       "R2 = DM (136, I4)", "R3 = DM (0x3108B84C)"]);
         assert_eq!([0, 1, 2, 3].map(|k| (m.r[k] >> 8) as u32), [1, 3, 1, u32::MAX]);
+    }
+
+    /// A Type 6a shift count whose dataex is not its sign is an illegal
+    /// opcode: on the board (2026-12-07) `R2 = LSHIFT R1 BY -5` with
+    /// dataex 0 (023e0000fb21), `BY 5` with dataex 0xF (023e78000521) and
+    /// `BY -5` with the sign in bits 26:23 (023e0780fb21) trap ILOPI,
+    /// while the same count with dataex its sign (023e7800fb21) runs.
+    #[test]
+    fn a_shift_count_whose_dataex_is_not_its_sign_traps_ilopi() {
+        for (word, legal) in [(0x023e0000fb21u64, false), (0x023e78000521, false), (0x023e0780fb21, false),
+                              (0x8bbe8200fb21, false), (0x023e7800fb21, true)] {
+            let line = &selinstr::disasm::disassemble(&word.to_be_bytes()[2..], 0x100, false)[0];
+            let mut p = program(&[]);
+            let instr = selas::asmparse::parse_standalone(&line.text).map_err(|_| line.text.clone());
+            assert_eq!(instr.is_ok(), legal, "{word:012x} reads `{}`", line.text);
+            p.code.insert(0x100, Decoded { instr, len: 1, ry: None, text: line.text.clone() });
+            p.code.insert(0x101, Decoded { instr: selas::asmparse::parse_standalone("IDLE").map_err(|_| String::new()),
+                                           len: 1, ry: None, text: "IDLE".into() });
+            let p = Box::leak(Box::new(p));
+            let mut m = zeroed(p);
+            let stop = m.run(100);
+            assert_eq!(matches!(&stop, Stop::Fault(f) if f.contains("ILOPI")), !legal, "{word:012x}");
+        }
     }
 
     /// A normal-word MODIFY of an address in long-word or short-word space
