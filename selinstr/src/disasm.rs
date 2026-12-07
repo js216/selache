@@ -703,15 +703,15 @@ pub fn decode_instruction(word: u64) -> String {
 fn decode_group0(word: u64) -> String {
     let sub = bits(word, 44, 40);
     match sub {
-        0b00000 => {
-            if bit(word, 38) {
-                "SYNC".into()
-            } else if bit(word, 39) {
-                "IDLE".into()
-            } else {
-                "NOP".into()
-            }
-        }
+        // Figures 17-5, 17-7 and 17-13 fix every other bit: NOP is all
+        // zeros, IDLE bit 39, EMUIDLE bits 39 and 38 (emu), SYNC bit 38.
+        0b00000 => match word >> 38 {
+            0b00 if word == 0 => "NOP".into(),
+            0b10 if word & 0x3F_FFFF_FFFF == 0 => "IDLE".into(),
+            0b11 if word & 0x3F_FFFF_FFFF == 0 => "EMUIDLE".into(),
+            0b01 if word & 0x3F_FFFF_FFFF == 0 => "SYNC".into(),
+            _ => format!("??? 0x{word:012X}"),
+        },
         0b00001 => decode_type2(word),
         0b00010 => decode_type6b(word),
         0b00100 => decode_type7(word),
@@ -1879,6 +1879,17 @@ mod tests {
         // bit 39 set for IDLE
         let word: u64 = 1 << 39;
         assert_eq!(dis(word), "IDLE");
+    }
+
+    #[test]
+    fn idle_emuidle_sync_and_nop_read_their_bits() {
+        // Figure 17-7: bit 39, and emu in bit 38 for EMUIDLE, which read
+        // as SYNC (bit 38 alone, Figure 17-13).
+        assert_eq!(dis(0x00C0_0000_0000), "EMUIDLE");
+        assert_eq!(dis(0x0080_0000_0000), "IDLE");
+        assert_eq!(dis(0x0040_0000_0000), "SYNC");
+        assert_eq!(dis(0), "NOP");
+        assert_eq!(dis(0x0080_0000_0001), "??? 0x008000000001");
     }
 
     #[test]
