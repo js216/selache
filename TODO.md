@@ -1,3 +1,25 @@
+12. [licence] Nothing in selache may come from the chip vendor's
+   toolchain: no output of its assembler, compiler, linker or libraries
+   (words, bytes, listings, object code), and nothing learned by
+   disassembling its software, libraries or boot ROM; and selache
+   publishes no analysis of that toolchain.  Every expected encoding in
+   selas, selinstr and selsim tests has a stated source: the published
+   Programming Reference (Type and field) or a measurement on the board.
+   Audit and fix: (1) selas's spaced_width_modifiers test ("reference
+   assembler bytes") and every other test vector of unclear source:
+   re-derive from the Programming Reference, confirm on the board,
+   reword; (2) TODO.md wording that quotes "the reference assembler"
+   (items 25, 40); (3) item 40 rebuilt on an encoder written from the
+   Programming Reference plus execution on the board (item 41), no
+   vendor tool at all; (4) anything in the tree whose basis was
+   disassembled vendor code or a dumped boot ROM (startup.s, selload,
+   selsim boot and ROM behaviour, the shift-immediate sign rule):
+   establish each claim's source from the Programming Reference,
+   datasheet, hardware reference or board measurements, and rework what
+   has none; (5) GitHub contributions: applying a PR takes its code and
+   tests only after the same check, never its vendor-tool words, and
+   the commit message cites the Programming Reference or the board.
+
 25. [correctness] GitHub PR #7 by Leomayoral (45ff3970f, branch
    fix/hex-negative-shift-20261205, against 29b0c6c80): a shift count
    spelled as a 32-bit word is not sign-extended:
