@@ -1,3 +1,45 @@
+19. [correctness] GitHub PR #5 by Leomayoral (e53762a51, branch
+   fix/spaced-width-qualifiers, against 29b0c6c80): selas drops a width
+   modifier written with spaces inside its parentheses:
+   `r0 = dm (0x252718) ( bw )` assembles as a plain word load
+   (100000252718) where the reference assembler gives the byte load
+   1a0000252718; `(bw)` works.  The PR normalizes whitespace just inside
+   parentheses where the parser collapses spaces, with six exact-word
+   tests (BW, BWSE, SW, SWSE, LW, NW, one tab-separated).  Check it on
+   main first.  If valid, apply it by hand on main (not the PR's merge),
+   Leomayoral as the commit's author if their code is used, otherwise a
+   Co-authored-by trailer for them; mention PR #5 in the message.
+   Check the other parenthesized modifiers ((LW), (DB), (LA), (CI)...)
+   the same way.
+
+20. [correctness] GitHub PR #6 by Leomayoral (5b96cbb34, branch
+   fix/type18-bit-toggle, against 29b0c6c80): Type 18 BIT TGL and BIT
+   XOR are one instruction in selache.  The reference assembler gives
+   144200000000 for `BIT TGL MODE1 0` and 14a200000000 for
+   `BIT XOR MODE1 0`; selas emits the XOR word for both, the
+   disassembler reads the TGL word as SET, and selsim cannot toggle.
+   The PR decodes all three BOP bits, gives TGL its own operation (selsim
+   flips the masked bits; XOR compares and sets BTF; SIMD status
+   registers read both operands) and makes selcc's MODE1.PEYEN tracking
+   tell TGL from XOR in inline assembly (Programming Reference, Type
+   18a).  Check it on main first, and on the board (toggle and compare,
+   BTF).  If valid, apply it by hand on main, Leomayoral as the commit's
+   author if their code is used, otherwise a Co-authored-by trailer;
+   mention PR #6.
+
+25. [correctness] GitHub PR #7 by Leomayoral (45ff3970f, branch
+   fix/hex-negative-shift-20261205, against 29b0c6c80): a shift count
+   spelled as a 32-bit word is not sign-extended:
+   `R0 = LSHIFT R10 BY 0xFFFFFFFF, DM(I7,M7) = R2;` assembles to
+   8ffe8100ff0a, while `BY -1` gives the reference word 8ffef900ff0a
+   (the decimal form was issue #1, fixed by e1d4ed9cd).  Out-of-range
+   counts such as 0x100 assemble as zero instead of an error.  The PR
+   reads the word as signed before the range check and encoding, with
+   exact-word tests at the signed-byte bounds and rejection tests.  Check
+   it on main first.  If valid, apply it by hand on main, Leomayoral as
+   the commit's author if their code is used, otherwise a Co-authored-by
+   trailer; `Fixes` nothing (no issue), mention PR #7 and Refs #1.
+
 26. [perf] The inliner's greedy bottom-up order and what came with it.
    - 2026-12-06, the compiler part landed: copy_runs, m_wait_fill,
      number_constants, ccp_floats, tidy_globals, outer_counts and unread
