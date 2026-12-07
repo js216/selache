@@ -1464,7 +1464,7 @@ fn decode_type12b(word: u64) -> String {
     let ureg_field = bits(word, 39, 32);
     let (addr, f) = do_mode(word);
     format!(
-        "LCNTR = {}, DO 0x{addr:06X} UNTIL LCE{f}",
+        "LCNTR = {}, DO (PC,0x{addr:X})UNTIL LCE{f}",
         ureg_name(ureg_field)
     )
 }
@@ -1476,7 +1476,9 @@ fn decode_type12b(word: u64) -> String {
 fn decode_type13(word: u64) -> String {
     let term = bits(word, 37, 33);
     let addr24 = bits(word, 23, 0);
-    format!("DO 0x{addr24:06X} UNTIL {}", term_name(term))
+    // The field is PC-relative (Figure 15-9), so it reads as `(PC, n)`;
+    // a bare number would be an absolute address.
+    format!("DO (PC,0x{addr24:X})UNTIL {}", term_name(term))
 }
 
 // ---------------------------------------------------------------------------
@@ -2058,14 +2060,14 @@ mod tests {
         // Type 12b: 000_01101
         // LCNTR = R5 (ureg code 0x05), DO 0x003000 UNTIL LCE
         let word: u64 = (0x0Du64 << 40) | (0x05u64 << 32) | 0x003000;
-        assert_eq!(dis(word), "LCNTR = R5, DO 0x003000 UNTIL LCE");
+        assert_eq!(dis(word), "LCNTR = R5, DO (PC,0x3000)UNTIL LCE");
     }
 
     /// Bit 23 is the F1-active mode, not part of the address.
     #[test]
     fn type12_f1_active_mode() {
         let word: u64 = (0x0D << 40) | (0x0B << 32) | (1 << 23) | 0x1E;
-        assert_eq!(dis(word), "LCNTR = R11, DO 0x00001E UNTIL LCE (F)");
+        assert_eq!(dis(word), "LCNTR = R11, DO (PC,0x1E)UNTIL LCE (F)");
         let word: u64 = (0x0C << 40) | (5 << 24) | (1 << 23) | 3;
         assert_eq!(dis(word), "LCNTR = 0x5 , DO (PC,0x3)UNTIL LCE (F)");
     }
@@ -2075,13 +2077,13 @@ mod tests {
         // Type 13: 000_01110
         // DO 0x001000 UNTIL FOREVER (term=31)
         let word: u64 = (0x0Eu64 << 40) | (31u64 << 33) | 0x001000;
-        assert_eq!(dis(word), "DO 0x001000 UNTIL FOREVER");
+        assert_eq!(dis(word), "DO (PC,0x1000)UNTIL FOREVER");
     }
 
     #[test]
     fn test_do_until_lce() {
         let word: u64 = (0x0Eu64 << 40) | (15u64 << 33) | 0x000500;
-        assert_eq!(dis(word), "DO 0x000500 UNTIL LCE");
+        assert_eq!(dis(word), "DO (PC,0x500)UNTIL LCE");
     }
 
     #[test]

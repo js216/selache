@@ -653,12 +653,14 @@ fn parse_instruction_inner(normalized: &str, line: u32) -> Result<(Instruction, 
 
     // LCNTR = ..., DO ... UNTIL LCE
     // Only match when DO is present; standalone "LCNTR = val" is a ureg load.
-    if upper.starts_with("LCNTR") && upper.contains(" DO ") {
-        return parse_do_loop(&upper, line);
+    // Spaces around its commas are free: `LCNTR = 5,DO (PC , 9)` too.
+    let lc = norm_commas(&upper);
+    if lc.starts_with("LCNTR") && lc.contains(", DO") {
+        return parse_do_loop(&lc, line);
     }
 
     // DO addr UNTIL cond (Type 13)
-    if upper.starts_with("DO ") && upper.contains("UNTIL") {
+    if (upper.starts_with("DO ") || upper.starts_with("DO(")) && upper.contains("UNTIL") {
         return parse_do_until(&upper, line);
     }
 
@@ -1844,7 +1846,11 @@ fn parse_do_loop(text: &str, line: u32) -> Result<(Instruction, Option<String>)>
         addr_str = do_part[..until_pos].trim().to_string();
     }
 
-    let (mut end_pc, label_ref) = parse_address_or_label(addr_str.trim(), line)?;
+    let (mut end_pc, label_ref) = if do_part.starts_with('(') {
+        parse_address_or_label(addr_str.trim(), line)?
+    } else {
+        bare_do_target(addr_str.trim(), line)?
+    };
 
     // `(F)` after the termination is an F1-active loop (Type 12 bit 23),
     // written by hand or read back from a disassembly, its end a label or
@@ -1883,9 +1889,40 @@ fn parse_do_loop(text: &str, line: u32) -> Result<(Instruction, Option<String>)>
     }
 }
 
-/// Parse "DO addr UNTIL cond" (Type 13).
+/// A DO loop's end written without `(PC, n)`: a label, which the
+/// assembler makes PC-relative.  A bare number used to go into the
+/// PC-relative field as it stood, an absolute address read as an offset.
+fn bare_do_target(s: &str, line: u32) -> Result<(u32, Option<String>)> {
+    let (v, label) = parse_address_or_label(s, line)?;
+    if label.is_none() {
+        return Err(Error::Parse {
+            line,
+            msg: format!("a DO loop ends at a label or at (PC, offset), not at the address {s}"),
+        });
+    }
+    Ok((v, label))
+}
+
+/// Collapse the spaces around every comma to ", ".
+fn norm_commas(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for (i, part) in s.split(',').enumerate() {
+        if i > 0 {
+            out.push_str(", ");
+            out.push_str(part.trim_start());
+        } else {
+            out.push_str(part.trim_end());
+        }
+    }
+    out
+}
+
+/// Parse "DO addr UNTIL cond" (Type 13).  The end is a label, an
+/// address, or `(PC, n)`: n is the reladdr field itself (Figure 15-9).
+/// `(PC, n)` with a number used to be taken for a label named `PC, n`,
+/// leaving reladdr 0; and a `NOT` termination was unknown.
 fn parse_do_until(text: &str, line: u32) -> Result<(Instruction, Option<String>)> {
-    let rest = text.strip_prefix("DO ").unwrap().trim();
+    let rest = text.strip_prefix("DO").unwrap().trim();
     let until_pos = rest.find("UNTIL").ok_or_else(|| Error::Parse {
         line,
         msg: "expected 'UNTIL' in DO instruction".into(),
@@ -1893,8 +1930,28 @@ fn parse_do_until(text: &str, line: u32) -> Result<(Instruction, Option<String>)
     let addr_str = rest[..until_pos].trim();
     let term_str = rest[until_pos + 5..].trim();
 
-    let (addr, label_ref) = parse_address_or_label(addr_str, line)?;
-    let term = cond_code_base(term_str).ok_or_else(|| Error::UnknownCondition {
+    let pc_rel = addr_str
+        .strip_prefix('(')
+        .and_then(|a| a.strip_suffix(')'))
+        .and_then(|a| a.split_once(','))
+        .filter(|(pc, _)| pc.trim() == "PC")
+        .map(|(_, n)| n.trim());
+    let (addr, label_ref) = match pc_rel {
+        Some(n) => match parse_signed_number(n) {
+            Some(v) if (-(1 << 23)..(1 << 24)).contains(&v) => (v as u32 & 0xFF_FFFF, None),
+            Some(v) => {
+                return Err(Error::Parse { line, msg: format!("DO offset {v} does not fit 24 bits") });
+            }
+            None => parse_address_or_label(n, line)?,
+        },
+        None => bare_do_target(addr_str, line)?,
+    };
+    let term = match term_str.strip_prefix("NOT ") {
+        Some(t) if t.trim() != "LCE" => cond_code_base(t.trim()).map(negate_condition),
+        Some(_) => None,
+        None => cond_code_base(term_str),
+    }
+    .ok_or_else(|| Error::UnknownCondition {
         line,
         name: term_str.to_string(),
     })?;
@@ -5292,12 +5349,10 @@ fn split_top_level_comma(text: &str) -> (&str, Option<&str>) {
     (text, None)
 }
 
+/// The first comma outside parentheses: `RTS (DB, LR), R0 = R1` splits
+/// after `(DB, LR)`, where the first comma used to cut the options.
 fn split_first_comma(text: &str) -> (&str, Option<&str>) {
-    if let Some(pos) = text.find(',') {
-        (&text[..pos], Some(&text[pos + 1..]))
-    } else {
-        (text, None)
-    }
+    split_top_level_comma(text)
 }
 
 fn split_first_space(text: &str) -> (&str, &str) {
@@ -5894,6 +5949,30 @@ mod tests {
     /// board it sign-extends, 2026-12-07), `OR FEXT ... (SE)` was read as
     /// FEXT (SE), `MIN (` with a space was refused for floats, and BM was
     /// no condition (TERM table 01110).
+    /// From xtest/asm_fuzz.py (item 40): `DO (PC, n) UNTIL cond` took
+    /// `PC, n` for a label and left reladdr 0, a `NOT` termination was
+    /// unknown, `RTS (DB, LR), compute` cut its options at the first comma,
+    /// and `LCNTR = n,DO ...` needed a space after the comma.  The words
+    /// are Figures 15-9, 15-7 and 15-5's fields.  A bare number as a DO
+    /// loop's end, an absolute address in a PC-relative field, is refused.
+    #[test]
+    fn do_loops_and_returns_take_every_spelling() {
+        for (text, want) in [
+            ("DO (PC, 781) UNTIL LCE", 0x0e1e0000030du64),
+            ("DO (PC,0x46FE) UNTIL NOT SV", 0x0e2e000046fe),
+            ("DO(PC , 5)UNTIL NOT AC", 0x0e2600000005),
+            ("LCNTR = 55571,DO (PC, 8029) UNTIL LCE", 0x0cd91300_1f5d),
+            ("LCNTR =30685 ,DO ( PC ,0x50C6) UNTIL LCE", 0x0c77dd0050c6),
+            ("RTS (DB, LR), R9 = R0 + CI", 0x0a3e05025900),
+        ] {
+            let instr = parse_instruction(text).unwrap_or_else(|e| panic!("{text}: {e}"));
+            assert_eq!(encode::encode_word(&instr).unwrap(), want, "{text}");
+        }
+        for text in ["DO 0x3000 UNTIL LCE", "LCNTR = R5, DO 0x003000 UNTIL LCE"] {
+            assert!(parse_instruction(text).is_err(), "{text} was accepted");
+        }
+    }
+
     #[test]
     fn float_alu_and_field_forms_keep_their_operands() {
         for (text, want) in [

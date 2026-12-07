@@ -3685,7 +3685,7 @@ mod tests {
             counter: LoopCounter::Ureg(0x05), // R5
             end_pc: 0x003000,
         });
-        assert_eq!(text, "LCNTR = R5, DO 0x003000 UNTIL LCE");
+        assert_eq!(text, "LCNTR = R5, DO (PC,0x3000)UNTIL LCE");
     }
 
     // -- Type 1: Dual move --
