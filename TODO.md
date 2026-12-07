@@ -1,41 +1,3 @@
-12. [licence] Nothing in selache may come from the chip vendor's
-   toolchain: no output of its assembler, compiler, linker or libraries
-   (words, bytes, listings, object code), and nothing learned by
-   disassembling its software, libraries or boot ROM; and selache
-   publishes no analysis of that toolchain.  Every expected encoding in
-   selas, selinstr and selsim tests has a stated source: the published
-   Programming Reference (Type and field) or a measurement on the board.
-   Audit and fix: (1) selas's spaced_width_modifiers test ("reference
-   assembler bytes") and every other test vector of unclear source:
-   re-derive from the Programming Reference, confirm on the board,
-   reword; (2) TODO.md wording that quotes "the reference assembler"
-   (items 25, 40); (3) item 40 rebuilt on an encoder written from the
-   Programming Reference plus execution on the board (item 41), no
-   vendor tool at all; (4) anything in the tree whose basis was
-   disassembled vendor code or a dumped boot ROM (startup.s, selload,
-   selsim boot and ROM behaviour, the shift-immediate sign rule):
-   establish each claim's source from the Programming Reference,
-   datasheet, hardware reference or board measurements, and rework what
-   has none; (5) GitHub contributions: applying a PR takes its code and
-   tests only after the same check, never its vendor-tool words, and
-   the commit message cites the Programming Reference or the board.
-   - 2026-12-07, done: items 25 and 40 reworded (40 rebuilt on an
-     encoder from the Programming Reference and board runs); startup.s's
-     BTB rule cites the Programming Reference's BTB Registers warning;
-     two comments that named a tool's dialect now cite Type 5a or say
-     what is meant.
-   - Left: 58 selas/selinstr tests whose hex words cite no source, the
-     sub-word access table (ACCESSES) and spaced_width_modifiers: each
-     word from its Type's opcode figure, confirmed on the board.
-     selload's CRC32 init block calls a boot ROM address that neither
-     the Hardware Reference nor its boot ROM note gives: rework (the
-     address from the user, or no CRC option).  selload's block
-     layout, flags and word conversions: cite the Hardware Reference's
-     boot chapter (Tables 40-27 on).  startup.s's "the boot ROM leaves
-     the conflict cache disabled": measure MODE2 at entry on the board.
-     The shift-immediate sign rule: Type 6a's fields, then the board
-     (with item 25).
-
 25. [correctness] GitHub PR #7 by Leomayoral (45ff3970f, branch
    fix/hex-negative-shift-20261205, against 29b0c6c80): a shift count
    spelled as a 32-bit word is not sign-extended:
@@ -73,7 +35,9 @@
    register, flag and status state, many to one boot image; compare the
    whole machine state after each on the board and in selsim.  Catches
    semantics selsim gets wrong (BIT TGL that does not toggle, PR #6) in
-   instructions selcc never emits.
+   instructions selcc never emits.  Includes the forms selas still lacks:
+   Type 6a's immediate shift with a PM move (`shift, PM(...)`, g = 1),
+   which the Programming Reference has and selas refuses.
 
 42. [tooling] Coverage of the instruction set: count which encoding-table
    entries and syntax forms the tests, item 40 and item 41 exercise, and
