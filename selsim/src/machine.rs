@@ -7179,6 +7179,34 @@ mod tests {
         }
     }
 
+    /// Type 16 with Figure 16-5's sl (bit 33) or by (bit 32) set, (SW)
+    /// and (BW) by the figure, traps ILOPI on the board (2026-12-07), DM
+    /// and PM, ISA and VISA, and with both set; the figure is wrong.  The
+    /// same store with neither runs.
+    #[test]
+    fn type16_width_bits_trap_ilopi() {
+        for (word, legal) in [(0x9282_1234_5678u64, false), (0x9281_1234_5678, false), (0x9283_1234_5678, false),
+                              (0x92a2_0000_00ab, false), (0x92a1_0000_00ab, false), (0x9280_1234_5678, true)] {
+            for visa in [false, true] {
+                let mut text = selinstr::disasm::disassemble(&word.to_be_bytes()[2..], 0x100, false)[0].text.clone();
+                if visa {
+                    text = text.to_lowercase();
+                }
+                let mut p = program(&[]);
+                let instr = selas::asmparse::parse_standalone(&text).map_err(|_| text.clone());
+                assert_eq!(instr.is_ok(), legal, "{word:012x} reads `{text}`");
+                p.code.insert(0x100, Decoded { instr, len: 1, ry: None, text: text.clone() });
+                p.code.insert(0x101, Decoded { instr: selas::asmparse::parse_standalone("IDLE").map_err(|_| String::new()),
+                                               len: 1, ry: None, text: "IDLE".into() });
+                let p = Box::leak(Box::new(p));
+                let mut m = zeroed(p);
+                m.i[1] = 0x2C0000;
+                let stop = m.run(100);
+                assert_eq!(matches!(&stop, Stop::Fault(f) if f.contains("ILOPI")), !legal, "{word:012x} {text}");
+            }
+        }
+    }
+
     /// Float CLIP with a NaN operand used to panic (f64::clamp); it gives
     /// Fx when |Fx| < |Fy|, else |Fy| with Fx's sign (Programming
     /// Reference, Fn = CLIP Fx BY Fy).

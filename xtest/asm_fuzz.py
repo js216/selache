@@ -23,7 +23,8 @@ Where the Programming Reference leaves a field open or gives it wrong, the
 board decided (the probes of items 12 and 40, 2026-12-07), and the comment
 says so: Type 2's fixed bits, the multifunction operation numbers, Type
 7's idis, (SW) and (NW), OR FDEP's immediate codes, the fixed bits of
-several VISA figures, RFRAME's only word.
+several VISA figures, RFRAME's only word, Type 16's (SW) and (BW)
+(Figure 16-5's sl and by: ILOPI).
 
 -s seeds the run (random unless given, always printed); -n COUNT
 instructions (default 2000); --forever keeps going, appending each
@@ -489,6 +490,10 @@ class Gen:
             g, i, m = r.randrange(2), self.reg(0, 7), self.reg(0, 7)
             v = r.getrandbits(32)
             t = f"{'PM' if g else 'DM'}(I{i + 8 * g}, M{m + 8 * g}) = {self.num(v)}"
+            if r.random() < 0.2:
+                # Figure 16-5's sl (bit 33) and by (bit 32), (SW) and
+                # (BW), trap ILOPI on the board: no such form (item 40).
+                return t + r.choice([" (SW)", " (BW)", " (SWSE)", " (BWSE)"]), None, 0
             sv = v - (1 << 32) if v >= 1 << 31 else v
             if -0x8000 <= sv < 0x8000:
                 # Type 16b (Figure 16-6): 1001 i m g 00100, data16 (imm16visa).
@@ -788,7 +793,8 @@ def main(argv):
                         with open(args.l, "a") as f:
                             f.write(line + "\n")
                 elif args.v:
-                    print(f"ok {'VISA' if visa else 'ISA'} `{t}` 0x{w[1]:0{2 * w[0]}x}")
+                    print(f"ok {'VISA' if visa else 'ISA'} `{t}` "
+                          + (f"0x{w[1]:0{2 * w[0]}x}" if w is not None else "refused"))
                 if visa and w is not None:
                     widths[w[0]] = widths.get(w[0], 0) + 1
         rnd += 1

@@ -1571,14 +1571,14 @@ fn decode_type16(word: u64) -> String {
     let mem = if g { "PM" } else { "DM" };
     let i_idx = if g { (i_field & 7) + 8 } else { i_field & 7 };
     let m_idx = if g { (m_field & 7) + 8 } else { m_field & 7 };
-    // Figure 16-5: sl[33], by[32], a short-word or a byte store.
-    let width = match (bit(word, 33), bit(word, 32)) {
-        (false, false) => "",
-        (true, false) => " (SW)",
-        (false, true) => " (BW)",
-        (true, true) => return format!("??? 0x{word:012X}"),
-    };
-    format!("{mem} (I{i_idx},M{m_idx})=0x{imm32:X}{width}")
+    // Figure 16-5 draws sl in bit 33 and by in bit 32, a short-word or
+    // a byte store; the Programming Reference is wrong there: on the
+    // board (2026-12-07) a word with either or both set traps ILOPI, DM
+    // or PM, in ISA or VISA code.  Its syntax summary has no width.
+    if bit(word, 33) || bit(word, 32) {
+        return format!("ILLEGAL 0x{word:012X}");
+    }
+    format!("{mem} (I{i_idx},M{m_idx})=0x{imm32:X}")
 }
 
 // ---------------------------------------------------------------------------
@@ -2361,6 +2361,17 @@ mod tests {
         assert_eq!(result.len(), 1);
         // BE: MSB first, 0x8000000000 = 0x00_80_00_00_00_00
         assert_eq!(result[0].raw, [0x00, 0x80, 0x00, 0x00, 0x00, 0x00]);
+    }
+
+    /// Type 16 with Figure 16-5's sl (bit 33) or by (bit 32) set reads
+    /// ILLEGAL: the board traps ILOPI on each, DM and PM, ISA and VISA,
+    /// and on both together (2026-12-07); Figure 16-5 is wrong there.
+    #[test]
+    fn type16_width_bits_read_illegal() {
+        for w in [0x9282_1234_5678u64, 0x9281_1234_5678, 0x9283_1234_5678, 0x92a1_0000_00ab, 0x92a2_0000_00ab] {
+            assert!(decode_instruction(w).starts_with("ILLEGAL"), "{w:012x}: {}", decode_instruction(w));
+        }
+        assert_eq!(decode_instruction(0x9280_1234_5678), "DM (I1,M2)=0x12345678");
     }
 
     /// The bit and field words the board traps ILOPI on (2026-12-07)

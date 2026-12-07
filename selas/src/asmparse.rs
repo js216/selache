@@ -2535,6 +2535,14 @@ fn parse_mem_access(text: &str, line: u32) -> Result<(Instruction, Option<String
 /// and 4 without a compute and Type 14 on DM carry one.
 fn sub_word(instr: Instruction, width: SubWord, line: u32) -> Result<Instruction> {
     let (write, ureg, addr, cond) = match instr {
+        // Figure 16-5 draws (SW) and (BW) bits for Type 16, but the board
+        // traps ILOPI on a word with either (2026-12-07).
+        Instruction::ImmStore { .. } => {
+            return Err(Error::Parse {
+                line,
+                msg: format!("Type 16's immediate store has no {} (the part traps it as illegal)", width.suffix()),
+            })
+        }
         Instruction::UregDagMove {
             pm,
             write,
@@ -7841,6 +7849,17 @@ mod tests {
             m_reg: 1,
             value: 0xCAFE_F00D,
         });
+    }
+
+    /// Figure 16-5 has sl (bit 33) and by (bit 32), but on the board
+    /// (2026-12-07) every such word traps ILOPI, so Type 16 takes no width.
+    #[test]
+    fn type16_takes_no_width() {
+        for w in ["(SW)", "(BW)", "(SWSE)", "(BWSE)", "(LW)"] {
+            for st in ["DM(I1,M2) = 0x12345678", "PM(I9,M10) = 0xAB", "DM(I1,M2) = lab"] {
+                assert!(parse_instruction(&format!("{st} {w}")).is_err(), "{st} {w}");
+            }
+        }
     }
 
     #[test]
