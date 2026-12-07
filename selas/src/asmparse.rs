@@ -2572,11 +2572,19 @@ fn parse_mem_store(
             || has_label_ident(rhs)
             || has_label_with_addend(rhs);
         if is_imm {
-            let (i_str, m_str) = if op1.starts_with('I') {
-                (op1, op2)
-            } else {
-                (op2, op1)
-            };
+            // Post-modify only (Figure 16-5): `DM(Mm,Ii) = imm`, the
+            // pre-modify spelling, used to be swapped into `DM(Ii,Mm)`
+            // and so stored to another address.
+            if !op1.starts_with('I') {
+                return Err(Error::Parse {
+                    line,
+                    msg: format!(
+                        "Type 16's store is DM|PM(Ii,Mm) = data32, post-modify only: \
+                         ({op1},{op2})"
+                    ),
+                });
+            }
+            let (i_str, m_str) = (op1, op2);
             let i_raw = parse_reg_index(i_str, 'I', line)?;
             let m_raw = parse_reg_index(m_str, 'M', line)?;
             let i_reg = dag_field(pm, 'I', i_raw, line)?;
@@ -2866,14 +2874,17 @@ fn try_parse_compound_mem(text: &str, is_lw: bool, line: u32) -> Result<Option<I
                     msg: format!("expected two operands in memory expression: {inner}"),
                 });
             }
+            // Post-modify only (Figure 14-17): `DM(Mm,Ii)`, the
+            // pre-modify spelling, used to be swapped into `DM(Ii,Mm)`
+            // and so assembled an access to another address.
             let (i_str, m_str) = if parts[0].starts_with('I') && parts[1].starts_with('M') {
                 (parts[0], parts[1])
-            } else if parts[0].starts_with('M') && parts[1].starts_with('I') {
-                (parts[1], parts[0])
             } else {
                 return Err(Error::Parse {
                     line,
-                    msg: format!("expected I,M register pair in memory expression: {inner}"),
+                    msg: format!(
+                        "Type 6a's memory access is DM(Ii,Mm), post-modify only: {inner}"
+                    ),
                 });
             };
             // I0-I7 and M0-M7 only: Figure 14-17's i and m are three
@@ -3083,14 +3094,15 @@ fn parse_dag_access(text: &str, expect_pm: bool, line: u32) -> Result<DagAccess>
         });
     }
 
+    // Post-modify only (Type 1, Figure 14-1; Type 10a, Figure 15-4):
+    // `DM(Mm,Ii)`, the pre-modify spelling, used to be swapped into
+    // `DM(Ii,Mm)` and so assembled an access to another address.
     let (i_str, m_str) = if parts[0].starts_with('I') && parts[1].starts_with('M') {
         (parts[0], parts[1])
-    } else if parts[0].starts_with('M') && parts[1].starts_with('I') {
-        (parts[1], parts[0])
     } else {
         return Err(Error::Parse {
             line,
-            msg: format!("expected I and M registers in DAG access: {inner}"),
+            msg: format!("this access is (Ii,Mm), post-modify only: {inner}"),
         });
     };
 
@@ -6156,6 +6168,36 @@ mod tests {
     #[test]
     fn roundtrip_nop() {
         roundtrip(&Instruction::Nop);
+    }
+
+    // `DM(Mm,Ii)` is the pre-modify spelling: the address is I + M and
+    // I keeps its value.  Types 1 (Figure 14-1), 6a (Figure 14-17) and
+    // 16 (Figure 16-5) have no pre-modify field, only post-modify, and
+    // selas used to swap the operands into `DM(Ii,Mm)`, an access to
+    // another address that also moves I.  Type 3, which has the field
+    // (Figure 14-6, U), keeps both spellings.
+    #[test]
+    fn post_modify_only_accesses_refuse_the_pre_modify_spelling() {
+        for text in [
+            "R0 = DM(M0,I1), R1 = PM(I8,M8)",
+            "R0 = DM(I1,M0), R1 = PM(M8,I8)",
+            "R0 = R1 + R2, DM(M0,I1) = R0, PM(I8,M8) = R1",
+            "R0 = LSHIFT R1 BY 3, R1 = DM(M0,I1)",
+            "R0 = LSHIFT R1 BY 3, DM(M0,I1) = R2",
+            "DM(M0,I4) = 19304",
+            "PM(M8,I14) = 5",
+        ] {
+            assert!(parse_instruction(text).is_err(), "{text}");
+        }
+        for (text, want) in [
+            ("R0 = DM(I1,M0), R1 = PM(I8,M8)", 0x220000800000u64),
+            ("DM(I4,M0) = 19304", 0x980000004b68),
+            ("R1 = DM(M0,I1)", 0x423e00800000),
+            ("R1 = DM(I1,M0)", 0x523e00800000),
+        ] {
+            let instr = parse_instruction(text).unwrap_or_else(|e| panic!("{text}: {e}"));
+            assert_eq!(encode::encode_word(&instr).expect("encode"), want, "{text}");
+        }
     }
 
     // `IF cond JUMP (PC,n), ELSE compute` used to parse as a bare jump:
