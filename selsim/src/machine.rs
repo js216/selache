@@ -5833,9 +5833,21 @@ impl<'p> Machine<'p> {
                 bitrev,
             } => {
                 if bitrev {
-                    return Err("BITREV is not modelled".into());
+                    // Programming Reference, Bit-Reverse Instruction (chapter
+                    // 6): Ib plus the immediate, bit-reversed, into Ia
+                    // (board, item 40: I2 = BITREV (I1, 0) with I1 = 1 gives
+                    // 0x80000000; BITREV (I3, 0x40) with I3 = 0x40 gives
+                    // 0x01000000).  Type 19a's note has a circular buffer
+                    // wrap too, in an order it does not give.
+                    let n = (i_reg & 15) as usize;
+                    if self.l[n] != 0 {
+                        return Err("BITREV of a circular buffer is not modelled".into());
+                    }
+                    self.dag_wait(n);
+                    self.i[(dst & 15) as usize] = self.i[n].wrapping_add(value as u32).reverse_bits();
+                } else {
+                    self.modify((i_reg & 15) as usize, (dst & 15) as usize, value, width)?;
                 }
-                self.modify((i_reg & 15) as usize, (dst & 15) as usize, value, width)?;
             }
             IndirectBranch {
                 call,
@@ -6833,6 +6845,14 @@ mod tests {
 
     fn cycles(lines: &[&str]) -> u64 {
         run(lines).cycles
+    }
+
+    /// BITREV (Type 19a, Figure 17-3) adds the immediate and bit-reverses
+    /// the sum (board, item 40, 2026-12-07).
+    #[test]
+    fn bitrev_reverses_the_modified_index() {
+        let m = run(&["I1 = 1", "I2 = BITREV (I1, 0)", "I3 = 0x40", "BITREV (I3, 0x40)"]);
+        assert_eq!([m.i[1], m.i[2], m.i[3]], [1, 0x8000_0000, 0x0100_0000]);
     }
 
     /// `CJUMP (PC, n) (DB)` (Programming Reference, Type 25a, Figure
