@@ -26,6 +26,31 @@
    the commit's author if their code is used, otherwise a Co-authored-by
    trailer; `Fixes` nothing (no issue), mention PR #7 and Refs #1.
 
+40. [correctness] A differential assembler fuzzer.  Every GitHub report so
+   far (#1, #2, #5, #6, #7) is an encoding or syntax bug that selas,
+   selinstr and selsim share, so round trips and selsim agree with it, and
+   that selcc never emits, so no corpus or fuzz case reaches the board with
+   it.  Generate instructions over every type of the Programming Reference
+   (1-25) and each operand class, in every spelling the syntax allows
+   (spaces and tabs, case, decimal, hex, negative and word-sized literals,
+   every modifier and its combinations), assemble each with selas and with
+   the reference assembler and compare the words; disassemble every
+   reference word with selinstr and assemble it again.  Runs in the
+   background like the fuzzers (the reference assembler's driver stays
+   outside the repo); each mismatch is reduced, fixed with a sweep of its
+   whole class, and its reference words become selas tests.
+
+41. [correctness] An instruction-level fuzzer, selsim against the board,
+   below selcc.  Generated instruction sequences (not C), each from random
+   register, flag and status state, many to one boot image; compare the
+   whole machine state after each on the board and in selsim.  Catches
+   semantics selsim gets wrong (BIT TGL that does not toggle, PR #6) in
+   instructions selcc never emits.
+
+42. [tooling] Coverage of the instruction set: count which encoding-table
+   entries and syntax forms the tests, item 40 and item 41 exercise, and
+   report those none does.  Unexercised means unchecked.
+
 26. [perf] The inliner's greedy bottom-up order and what came with it.
    - 2026-12-06, the compiler part landed: copy_runs, m_wait_fill,
      number_constants, ccp_floats, tidy_globals, outer_counts and unread
