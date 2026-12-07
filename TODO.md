@@ -24,6 +24,9 @@
      (`IF cond JUMP (Md,Ic), ELSE compute, DM move`), which the
      disassembler reads and selsim cannot run: add it to selas, the
      encoder and selsim.  Then run it in the background.
+   - 2026-12-07: (EX) on Types 3d and 14d in selas, the encoder, the
+     disassembler, selsim (board-measured: L1 a plain access, L2 clears
+     AZ and always stores) and asm_fuzz.py.
 
 41. [correctness] An instruction-level fuzzer, selsim against the board,
    below selcc.  Generated instruction sequences (not C), each from random

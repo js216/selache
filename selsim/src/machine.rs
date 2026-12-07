@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use selinstr::encode::{
     AluOp, BranchTarget, ComputeOp, DfaluOp, DmulOp, FaluOp, Instruction, JumpVia, LoopCounter, MemWidth, Mr, MulAcc, MulDst,
     MulOp, MultiOp,
-    SubAddr, ShiftOp,
+    ExWidth, SubAddr, ShiftOp,
 };
 
 use crate::dp;
@@ -845,6 +845,9 @@ pub struct Machine<'p> {
     /// The instruction count of the last taken branch that carried a
     /// compute, run or skipped (`flag_wait`).
     compute_branch_at: Option<u64>,
+    /// What the instruction before did over the fabric for exclusive
+    /// timing: an exclusive load, an exclusive store, a plain store.
+    ex_prev: ExPrev,
     /// Cycles the conflict cache's misses have cost.
     conflict_misses: u64,
     /// Taken branches so far.
@@ -1301,6 +1304,15 @@ fn core_block(a: u32) -> Option<u32> {
     }
 }
 
+/// See `Machine::ex_prev`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ExPrev {
+    Other,
+    ExLoad,
+    ExStore,
+    Store,
+}
+
 /// L2 SRAM and ROM.
 fn is_l2(byte: u32) -> bool {
     (0x2000_0000..0x3000_0000).contains(&byte)
@@ -1393,6 +1405,7 @@ impl<'p> Machine<'p> {
             seq_next: 0,
             branch_at: 0,
             compute_branch_at: None,
+            ex_prev: ExPrev::Other,
             conflict_misses: 0,
             flushes: 0,
             dag_immediate: false,
@@ -2685,6 +2698,130 @@ impl<'p> Machine<'p> {
         self.dag_wait(n);
         let addr = self.i[n];
         (addr as i64 + modv as i64 * self.scale_for(addr)) as u32
+    }
+
+    /// Cycles an exclusive access over the system fabric holds the core,
+    /// in place of the plain access's (board, 2026-12-07, Type 3d and
+    /// 14d, ISA and VISA, to L2: a load 22, 30 right after an exclusive
+    /// store; a store 25, 24 right after an exclusive store, 26 right
+    /// after a plain one).  Its successor waits as `step` says.
+    fn ex_cycles(write: bool, prev: ExPrev) -> u64 {
+        match (write, prev) {
+            (false, ExPrev::ExStore) => 30,
+            (false, _) => 22,
+            (true, ExPrev::ExStore) => 24,
+            (true, ExPrev::Store) => 26,
+            (true, _) => 25,
+        }
+    }
+
+    /// Whether the instruction loads or stores data memory: `Some(true)`
+    /// for a store.
+    fn data_access(instr: &Instruction) -> Option<bool> {
+        use Instruction::*;
+        match *instr {
+            UregDagMove { write, .. } | UregMemAccess { write, .. } | UregAbsAccess { write, .. } | SubWordMove { write, .. } => Some(write),
+            ComputeLoadStore { access, .. } => Some(access.write),
+            ImmStore { .. } => Some(true),
+            DualMove { dm, pm, .. } => Some(dm.write || pm.write),
+            _ => None,
+        }
+    }
+
+    /// An exclusive access (`(EX)`, Types 3d and 14d), as the plain access
+    /// it makes, and, when its condition holds, whether it went over the
+    /// system fabric and whether it stores.  On the board (2026-12-07,
+    /// SISD, every width at aligned byte addresses):
+    /// - to L1 by its own byte address it is that plain access, and
+    ///   ASTATX and ASTATY are left as they were;
+    /// - to L2 a load or a store clears ASTATX.AZ, every other ASTATX bit
+    ///   and ASTATY kept, and the store always writes: with no exclusive
+    ///   load before it, with a plain store or load to the same or
+    ///   another address between, to another address than the load's,
+    ///   twice after one load, or 6000 cycles on.  There is no
+    ///   reservation to lose, so none is modelled (nor an interrupt
+    ///   between, which was not measured); L1 through its system alias
+    ///   at 0x28000000 behaves so too, but selsim models no core access
+    ///   there;
+    /// - its condition false, nothing happens.
+    /// AZ clear is success (Programming Reference, Semaphores: "indicated
+    /// by a zero AZ flag"; its spin-lock example and Table 4-20 read it
+    /// the other way).  SIMD, other memory, a word-space address and an
+    /// unaligned address were not measured and stop the run.
+    fn exclusive(&self, instr: &Instruction) -> Result<(Instruction, Option<(bool, bool)>), String> {
+        let Instruction::ExclusiveMove {
+            width,
+            write,
+            ureg,
+            addr,
+            cond,
+        } = *instr
+        else {
+            unreachable!()
+        };
+        if self.mode1 & MODE1_PEYEN != 0 || self.peyen_lag {
+            return Err("an exclusive access in SIMD mode is not modelled (not measured on the board)".into());
+        }
+        let (bytes, lw) = match width {
+            ExWidth::Nw => (4, false),
+            ExWidth::Lw => (8, true),
+            ExWidth::Sub(w) => (w.bytes(), false),
+        };
+        let plain = match (width, addr) {
+            (ExWidth::Sub(w), _) => Instruction::SubWordMove {
+                width: w,
+                write,
+                ureg,
+                addr,
+                cond,
+            },
+            (_, SubAddr::Dag { pm, i_reg, m_reg, post_modify }) => Instruction::UregDagMove {
+                pm,
+                write,
+                ureg,
+                i_reg,
+                m_reg,
+                cond,
+                compute: None,
+                post_modify,
+                lw,
+            },
+            (_, SubAddr::Abs { addr }) => Instruction::UregAbsAccess {
+                pm: false,
+                write,
+                ureg,
+                addr,
+                lw,
+            },
+            (_, SubAddr::Imm { .. }) => return Err("an exclusive access at an immediate offset".into()),
+        };
+        if !self.cond(cond)? {
+            return Ok((plain, None));
+        }
+        let a = match addr {
+            SubAddr::Dag { pm, i_reg, m_reg, post_modify } => {
+                let base = if pm { 8 } else { 0 };
+                let i = self.i[((i_reg & 7) + base) as usize];
+                let m = self.m[((m_reg & 7) + base) as usize] as i32 as i64;
+                let scale = if matches!(width, ExWidth::Sub(_)) { bytes as i64 } else { self.scale_for(i) };
+                if post_modify { i } else { (i as i64 + m * scale) as u32 }
+            }
+            SubAddr::Abs { addr } => addr,
+            SubAddr::Imm { .. } => unreachable!(),
+        };
+        let what = || format!("an exclusive access to 0x{a:08x}");
+        if !is_byte_space(a) {
+            return Err(format!("{} by its word address is not modelled (not measured on the board)", what()));
+        }
+        if a % bytes != 0 {
+            return Err(format!("{}, unaligned, is not modelled (not measured on the board)", what()));
+        }
+        let fabric = match self.phys(a)? {
+            Some(p) if (0x0024_0000..0x0040_0000).contains(&p) => false,
+            Some(p) if (0x2000_0000..0x2010_0000).contains(&p) => true,
+            _ => return Err(format!("{} is not modelled (measured only in L1 and L2 RAM)", what())),
+        };
+        Ok((plain, Some((fabric, write))))
     }
 
     /// The address of a byte or short-word access: I, moved by `v` times
@@ -4780,6 +4917,16 @@ impl<'p> Machine<'p> {
                 )))
             }
         };
+        // An exclusive access runs as the access it makes (exclusive()).
+        let (instr, exclusive) = match instr {
+            Instruction::ExclusiveMove { .. } => {
+                let (plain, fabric) = self
+                    .exclusive(&instr)
+                    .map_err(|e| Self::stop(format!("{e} at 0x{pc:x} ({}): {}", self.prog.locate(pc), dec.text)))?;
+                (plain, Some(fabric))
+            }
+            i => (i, None),
+        };
         if let Some(w) = self.watch.as_mut() {
             w(pc, self.cycles);
         }
@@ -4903,6 +5050,17 @@ impl<'p> Machine<'p> {
         self.flags_before = self.flags_cycle;
         self.ry = dec.ry;
         self.flag_wait(&instr);
+        // A compute right after an exclusive load over the fabric waits a
+        // cycle, a plain data access two; a NOP, an EMUCLK read or another
+        // exclusive access does not (board, 2026-12-07).
+        let prev = std::mem::replace(&mut self.ex_prev, ExPrev::Other);
+        if prev == ExPrev::ExLoad && exclusive.is_none() {
+            if Self::data_access(&instr).is_some() {
+                self.cycles += 2;
+            } else if Self::instr_compute(&instr).is_some() {
+                self.cycles += 1;
+            }
+        }
         // A PM-bus access five instructions back put off a fetch
         // (Programming Reference table 4-19): the cache supplies it, or it
         // costs a cycle and is cached; with MODE2.CADIS set it always
@@ -4950,9 +5108,19 @@ impl<'p> Machine<'p> {
             }
         }
         let flushes_before = self.flushes;
+        let ex_start = self.cycles;
         let halted = self
             .exec(&instr, pc, next, in_delay)
             .map_err(|e| Self::stop(format!("{e} at 0x{pc:x} ({}): {}", self.prog.locate(pc), dec.text)))?;
+        match exclusive {
+            Some(Some((true, write))) => {
+                self.astat.az = false;
+                self.cycles = ex_start + Self::ex_cycles(write, prev) - 1;
+                self.ex_prev = if write { ExPrev::ExStore } else { ExPrev::ExLoad };
+            }
+            _ if Self::data_access(&instr) == Some(true) => self.ex_prev = ExPrev::Store,
+            _ => {}
+        }
         if Self::stores_over_pm(&instr) {
             self.pm_store_at = self.instret;
         }
@@ -5583,6 +5751,8 @@ impl<'p> Machine<'p> {
         match *instr {
             Nop | Sync => {}
             Idle | EmuIdle => return Ok(true),
+            // step() runs it as the plain access it makes.
+            ExclusiveMove { .. } => return Err("an exclusive access outside step".into()),
             Rframe => {
                 // Table 4-40 stalls a use of I6 and a read of I6 or I7, not
                 // an address formed from I7: on the board the pops through
@@ -6873,6 +7043,83 @@ mod tests {
             cycles(&body, "R0 = 1")
         };
         assert_eq!(loads("R6 = R5 + R7"), loads("R6 = R7 + R7") + 63 - 56);
+    }
+
+    /// Exclusive accesses (`(EX)`, Types 3d and 14d) as on the board
+    /// (2026-12-07, every width, ISA and VISA): to L1 a plain access, ASTATX
+    /// left alone; to L2 the access is made and ASTATX.AZ cleared, every
+    /// other bit kept, a store written with no exclusive load before it;
+    /// a false condition does nothing.  What was not measured stops.
+    #[test]
+    fn exclusive_accesses_run_as_on_the_board() {
+        let run = |lines: &[&str]| {
+            let p = Box::leak(Box::new(program(lines)));
+            let mut m = zeroed(p);
+            let stop = m.run(1000);
+            (stop, m)
+        };
+        let ok = |lines: &[&str]| {
+            let (stop, m) = run(lines);
+            assert!(matches!(stop, Stop::Halted), "{lines:?}: {stop:?}");
+            m
+        };
+        // L1: the value moves, AZ stays as the subtract set it.
+        let m = ok(&["I0 = 0x2C0200", "R9 = 0x1234", "R12 = R12 - R12", "DM(I0,M0) = R9 (EX)", "R3 = ASTATX",
+                     "R2 = DM(I0,M0) (EX)", "R4 = ASTATX"]);
+        assert_eq!((m.rf(2), m.rf(3) & 1, m.rf(4) & 1), (0x1234, 1, 1));
+        // L2: AZ cleared by the load and by a store with no load before;
+        // the other bits kept (board: ASTATX 0xFFF -> 0xFFE).
+        let m = ok(&["I0 = 0x20000100", "R12 = 0xFFF", "ASTATX = R12", "NOP", "R9 = 0x2222", "DM(I0,M0) = R9 (EX)",
+                     "R3 = ASTATX", "R12 = 0xFFF", "ASTATX = R12", "NOP", "R2 = DM(0x20000100) (EX)", "R4 = ASTATX",
+                     "R5 = 0", "IF EQ R5 = R5 + 1"]);
+        assert_eq!((m.rf(2), m.rf(3), m.rf(4), m.rf(5)), (0x2222, 0xFFE, 0xFFE, 0));
+        assert_eq!(m.astat.ac, true);
+        // Byte and long-word widths.
+        let m = ok(&["I0 = 0x20000100", "R9 = 0x11223344", "DM(I0,M0) = R9", "I0 = 0x20000101",
+                     "R2 = DM(I0,M0) (BWSE,EX)", "R9 = 0x5A", "DM(I0,M0) = R9 (BW,EX)", "R3 = DM(0x20000100)",
+                     "I0 = 0x20000108", "R6 = 7", "R7 = 8", "DM(I0,M0) = R6 (LW,EX)", "R4 = DM(0x2000010C)"]);
+        assert_eq!((m.rf(2), m.rf(3), m.rf(4)), (0x33, 0x11225A44, 8));
+        // Its condition false: no load, AZ kept.
+        let m = ok(&["I0 = 0x20000100", "R2 = 5", "R12 = R12 - R12", "IF NE R2 = DM(I0,M0) (EX)", "R3 = ASTATX"]);
+        assert_eq!((m.rf(2), m.rf(3) & 1), (5, 1));
+        for (lines, why) in [
+            (&["BIT SET MODE1 0x200000", "NOP", "I0 = 0x20000100", "R2 = DM(I0,M0) (EX)"][..], "SIMD"),
+            (&["I0 = 0x20000102", "R2 = DM(I0,M0) (EX)"][..], "unaligned"),
+            (&["R2 = DM(0x30000000) (EX)"][..], "not modelled"),
+        ] {
+            let (stop, _) = run(lines);
+            assert!(matches!(&stop, Stop::Fault(f) if f.contains(why)), "{lines:?}: {stop:?}");
+        }
+    }
+
+    /// Exclusive access timing to L2 against EMUCLK on the board
+    /// (2026-12-07, one block of each between two EMUCLK reads, 1 for
+    /// none): a load 23, a store 26, two loads 46 (selsim 45), two stores
+    /// 50, a load and a compute 25, a load and 30 NOPs 53, a plain store
+    /// then an exclusive one 28, eight loads 178 (177), eight stores 194.
+    #[test]
+    fn exclusive_accesses_time_as_on_the_board() {
+        let cycles = |body: &[&str]| {
+            let mut src = vec!["I0 = 0x2000000C", "I1 = 0x20000010", "M0 = 0", "M1 = 0", "NOP"];
+            src.extend_from_slice(body);
+            let p = Box::leak(Box::new(program(&src)));
+            let mut m = zeroed(p);
+            assert!(matches!(m.run(1000), Stop::Halted));
+            m.cycles
+        };
+        let base = cycles(&[]);
+        let t = |body: &[&str]| cycles(body) - base + 1;
+        let (lx, sx) = ("R2 = DM(I0,M0) (EX)", "DM(I0,M0) = R2 (EX)");
+        assert_eq!(t(&[lx]), 23);
+        assert_eq!(t(&[sx]), 26);
+        assert_eq!(t(&[lx, lx]), 45);
+        assert_eq!(t(&[sx, sx]), 50);
+        assert_eq!(t(&[lx, "R3 = R2 + 1"]), 25);
+        let nops: Vec<&str> = std::iter::once(lx).chain(std::iter::repeat_n("NOP", 30)).collect();
+        assert_eq!(t(&nops), 53);
+        assert_eq!(t(&["DM(I1,M1) = R6", sx]), 28);
+        assert_eq!(t(&[lx; 8]), 177);
+        assert_eq!(t(&[sx; 8]), 194);
     }
 
     /// A write of a B register loads its I register too, as on the board;

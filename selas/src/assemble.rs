@@ -284,6 +284,10 @@ fn reloc_type_for(instr: &selinstr::encode::Instruction) -> u8 {
         Instruction::SubWordMove {
             addr: selinstr::encode::SubAddr::Abs { .. },
             ..
+        }
+        | Instruction::ExclusiveMove {
+            addr: selinstr::encode::SubAddr::Abs { .. },
+            ..
         } => selelf::elf::R_SHARC_PM32 as u8,
         Instruction::ImmStore { .. } => selelf::elf::R_SHARC_PM32 as u8,
         // Any other instruction landing in the relocation path is a
@@ -836,6 +840,10 @@ fn assemble_source_inner(raw_src: &str, visa: bool) -> Result<Vec<u8>> {
                         | selinstr::encode::Instruction::SubWordMove {
                             addr: selinstr::encode::SubAddr::Abs { addr },
                             ..
+                        }
+                        | selinstr::encode::Instruction::ExclusiveMove {
+                            addr: selinstr::encode::SubAddr::Abs { addr },
+                            ..
                         } => *addr as i32,
                         _ => 0,
                     };
@@ -1061,6 +1069,14 @@ fn process_directives(line: &ParsedLine, state: &mut DirectiveState<'_>) {
                 state.visa,
             );
             let (var_name, init_val) = parse_var_body(raw_body);
+            // `name[N]`: N zero words (the parser refused any other array).
+            let (var_name, words) = match var_name.split_once('[') {
+                Some((name, n)) => (
+                    name.trim().to_string(),
+                    crate::asmparse::parse_number(n.trim_end_matches(']').trim()).unwrap_or(1) as usize,
+                ),
+                None => (var_name, 0),
+            };
             let sec = &mut state.sections[idx].1;
             // DM data sections use byte offsets in symbol values so
             // the linker (which treats BW sections as byte-addressed)
@@ -1096,7 +1112,7 @@ fn process_directives(line: &ParsedLine, state: &mut DirectiveState<'_>) {
                         addend: addend as i32,
                     });
                 }
-                None => {}
+                None => sec.code.extend(std::iter::repeat_n(0u8, 4 * words)),
             }
         }
         Directive::Byte(data) => {
@@ -1654,6 +1670,34 @@ mod tests {
         let (name, is_pm, _) = parse_section_name("seg_pmco;");
         assert_eq!(name, "seg_pmco");
         assert!(!is_pm);
+    }
+
+    /// `.VAR name[N];` reserves N words: it used to lay down none, so the
+    /// next object in the section, or another section's, shared its
+    /// address.  An array with an initializer is refused.
+    #[test]
+    fn var_arrays_reserve_their_words() {
+        let data = assemble_str(
+            ".SECTION/DM seg_l2_bss;\n\
+             .GLOBAL a., b.;\n\
+             .VAR a.[64];\n\
+             .VAR b.;\n",
+        );
+        let hdr = selelf::elf::parse_header(&data).unwrap();
+        let sec = find_section_by_name(&data, &hdr, "seg_l2_bss").unwrap();
+        assert_eq!(sec.sh_size, 64 * 4);
+        let symtab = find_section_by_name(&data, &hdr, ".symtab").unwrap();
+        let values: Vec<(String, u32)> = (0..symtab.sh_size as usize / 16)
+            .map(|i| {
+                let sym = selelf::elf::parse_symbol(&data[symtab.sh_offset as usize + 16 * i..], hdr.ei_data);
+                (symbol_name(&data, &hdr, i), sym.st_value)
+            })
+            .collect();
+        assert!(values.contains(&("a.".to_string(), 0)), "{values:?}");
+        assert!(values.contains(&("b.".to_string(), 256)), "{values:?}");
+        for src in [".VAR a.[2] = 1, 2;", ".VAR a.[x];", ".VAR a.[0];"] {
+            assert!(crate::assemble::assemble_source(&format!(".SECTION/DM seg_dmda;\n{src}\n"), false).is_err(), "{src}");
+        }
     }
 
     #[test]

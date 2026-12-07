@@ -176,6 +176,21 @@ def v2b(cf, mask=0xFFFFFFFFFFFF):
     return (4, (0b000000011 << 23) | cf, 0xFF800000 | (mask & 0x7FFFFF))
 
 
+# The exclusive widths of Types 3d and 14d: (EX) alone, or after a width
+# in its group (Programming Reference: "written (LW, EX) etc."; Table 6-5
+# lists NW).
+EX_WIDTHS = ["EX", "NW,EX", "LW,EX", "BW,EX", "BWSE,EX", "SW,EX", "SWSE,EX"]
+
+
+def ex_fields(wd):
+    """l, x, w and ex of a Type 3d or 14d width (BH, BHSE, EX, LWEX, BHEX and
+    BHSEEX encode tables): w set for a normal or long word, l for LW or SW."""
+    ex = int(wd.endswith("EX"))
+    word = wd in ("EX", "NW,EX", "LW,EX")
+    l = int(wd.startswith("SW") or wd.startswith("LW"))
+    return l, int("SE" in wd), int(word), ex
+
+
 def vtop(w48, low7):
     """A 32-bit form that is its 48-bit type's bits 47:23 and seven bits
     below them where the compute was: 0111111 (Figures 14-2, 14-7, 14-15,
@@ -340,16 +355,21 @@ class Gen:
                 text += " (LW)"
             # Figure 16-1: 000100 g d l ureg addr32.
             return text, (0x04 << 42) | (g << 41) | (d << 40) | (lw << 39) | (UREG[u] << 32) | a, 0xFFFFFFFFFFFF
-        if k == 9:  # Type 14d: Dreg <-> DM(addr32) by bytes or shorts
-            wd = r.choice(["BW", "BWSE", "SW", "SWSE"])
-            d = 0 if wd.endswith("SE") else r.randrange(2)
+        if k == 9:  # Type 14d: Dreg <-> DM(addr32) by bytes or shorts, or exclusive
+            wd = r.choice(["BW", "BWSE", "SW", "SWSE"] + EX_WIDTHS)
+            d = 0 if "SE" in wd else r.randrange(2)
             n = self.reg()
             a = r.getrandbits(32)
             text = f"DM({self.num(a)}) = R{n} ({wd})" if d else f"R{n} = DM({self.num(a)}) ({wd})"
-            l, x = int(wd.startswith("SW")), int(wd.endswith("SE"))
+            l, x, w, ex = ex_fields(wd)
+            if r.random() < 0.1:
+                # No PM and no condition on Type 14d (its syntax summary).
+                return r.choice([text.replace("DM(", "PM("), "IF EQ " + text]), None, 0
             # Figure 16-2: 0001101 d ex l w x dreg addr32; l x w from the
-            # BHSE table (bw 0 0 0, bwse 0 1 0, sw 1 0 0, swse 1 1 0).
-            return text, (0x0D << 41) | (d << 40) | (l << 38) | (x << 36) | (n << 32) | a, 0xFFFFFFFFFFFF
+            # BHSE table (bw 0 0 0, bwse 0 1 0, sw 1 0 0, swse 1 1 0), and
+            # the EX, LWEX, BHEX and BHSEEX tables (ex 1; w 1 for a word).
+            return text, ((0x0D << 41) | (d << 40) | (ex << 39) | (l << 38) | (w << 37) | (x << 36)
+                          | (n << 32) | a), 0xFFFFFFFFFFFF
         if k == 10:
             it = self.more()
             if it and isinstance(it[1], int) and it[1] >> 40 == 0x01 and (it[1] >> 33) & 0x1F == 31 \
@@ -417,20 +437,26 @@ class Gen:
                     # Type 3c (Figure 14-8): 1001 dmi dmm d 1 dreg.
                     self.v.append((2, 0x9000 | (i << 9) | (m << 6) | (d << 5) | 0x10 | UREG[reg], 0xFFFF))
             return t, w, 0xFFFFFFFFFFFF
-        if k == 1:  # Type 3d: Dreg sub-word through Ii, Mm
-            wd = r.choice(["BW", "BWSE", "SW", "SWSE"])
-            d = 0 if wd.endswith("SE") else r.randrange(2)
+        if k == 1:  # Type 3d: Dreg sub-word through Ii, Mm, or exclusive
+            wd = r.choice(["BW", "BWSE", "SW", "SWSE"] + EX_WIDTHS)
+            d = 0 if "SE" in wd else r.randrange(2)
             g, u = r.randrange(2), r.randrange(2)
             i, m, n = self.reg(0, 7), self.reg(0, 7), self.reg()
             mem = f"{'PM' if g else 'DM'}({'I%d, M%d' % (i + 8 * g, m + 8 * g) if u else 'M%d, I%d' % (m + 8 * g, i + 8 * g)})"
             t = ct + (f"{mem} = R{n} ({wd})" if d else f"R{n} = {mem} ({wd})")
-            l, x = int(wd.startswith("SW")), int(wd.endswith("SE"))
+            l, x, ww, ex = ex_fields(wd)
+            if ex and r.random() < 0.1:
+                # No compute with (EX) (Semaphores), and no Type 4 form.
+                return r.choice([f"R{(n + 1) % 16} = R{n} + R{n}, " + t[len(ct):],
+                                 t.replace(f"M{m + 8 * g}", "3")]), None, 0
             # Figure 14-9: 22:19 0110, ex 18, w 17, x 16; l in bit 30.
             w = ((2 << 45) | (u << 44) | (i << 41) | (m << 38) | (cv << 33) | (g << 32) | (d << 31)
-                 | (l << 30) | (n << 23) | (0b0110 << 19) | (x << 16))
+                 | (l << 30) | (n << 23) | (0b0110 << 19) | (ex << 18) | (ww << 17) | (x << 16))
             # Type 3b (Figure 14-7; BH and BHSE tables: (bw) l0 x0 w0,
-            # (bwse) l0 x1 w0, (sw) l1 x0 w0, (swse) l1 x1 w0).
-            self.v.append(vtop(w, 0x3C | x))
+            # (bwse) l0 x1 w0, (sw) l1 x0 w0, (swse) l1 x1 w0); it has no
+            # ex, so an exclusive access is 48 bits in VISA code too.
+            if not ex:
+                self.v.append(vtop(w, 0x3C | x))
             return t, w, 0xFFFFFFFFFFFF
         if k == 2:  # Type 4a: Dreg <-> DM/PM(Ii, data6), with a compute
             g, d, u = r.randrange(2), r.randrange(2), r.randrange(2)

@@ -821,6 +821,29 @@ impl SubWord {
     }
 }
 
+/// The width of an exclusive access: `(EX)` a normal word, `(LW,EX)` a
+/// long word, or a byte or short word, `(BW,EX)` to `(SWSE,EX)`
+/// (Programming Reference, Types 3d and 14d).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExWidth {
+    Nw,
+    Lw,
+    Sub(SubWord),
+}
+
+impl ExWidth {
+    pub fn suffix(self) -> &'static str {
+        match self {
+            ExWidth::Nw => "(EX)",
+            ExWidth::Lw => "(LW,EX)",
+            ExWidth::Sub(SubWord::Bw) => "(BW,EX)",
+            ExWidth::Sub(SubWord::Bwse) => "(BWSE,EX)",
+            ExWidth::Sub(SubWord::Sw) => "(SW,EX)",
+            ExWidth::Sub(SubWord::Swse) => "(SWSE,EX)",
+        }
+    }
+}
+
 /// How an [`Instruction::SubWordMove`] addresses memory.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SubAddr {
@@ -1247,6 +1270,18 @@ pub enum Instruction {
         /// Condition code (31 = TRUE); Type 14d has none
         cond: u8,
     },
+    /// Types 3d and 14d with `(EX)`: an exclusive load or store, no
+    /// compute, through `DM(Ii,Mm)`-style DAG addressing or `DM(addr32)`
+    /// (never [`SubAddr::Imm`]).
+    ExclusiveMove {
+        width: ExWidth,
+        /// true = write (mem = ureg), false = read (ureg = mem)
+        write: bool,
+        ureg: Ureg,
+        addr: SubAddr,
+        /// Condition code (31 = TRUE); Type 14d has none
+        cond: u8,
+    },
 }
 
 /// Encoding error.
@@ -1529,6 +1564,13 @@ pub fn encode_word(instr: &Instruction) -> Result<u64, EncodeError> {
             addr,
             cond,
         } => encode_sub_word(width, write, ureg, addr, cond),
+        Instruction::ExclusiveMove {
+            width,
+            write,
+            ureg,
+            addr,
+            cond,
+        } => encode_exclusive(width, write, ureg, addr, cond),
     }
 }
 
@@ -1604,6 +1646,76 @@ fn encode_sub_word(width: SubWord, write: bool, ureg: Ureg, addr: SubAddr, cond:
                 | ((ureg as u64) << 32)
                 | addr as u64)
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Types 3d and 14d with (EX), an exclusive access (Programming Reference,
+// Figures 14-9 and 16-2 and their encode tables):
+//   r0=dm(i0,m0)(ex)       503e00360000    r0=dm(i0,m0)(lw,ex)  503e40360000
+//   r0=dm(i0,m0)(bw,ex)    503e00340000    dm(0x200)=r0(ex)     1ba000000200
+//   r0=dm(0x200)(swse,ex)  1ad000000200
+// Type 3d: bits 22:19 0110, ex in bit 18, w (a normal or long word) in
+// bit 17, x (SE) in bit 16, l (LW, or SW when w is clear) in bit 30.
+// Type 14d: 0001101 in bits 47:41, d in 40, ex in 39, l in 38, w in 37,
+// x in 36.  w with ex clear is in neither table (Types 3a and 14a carry
+// that access), nor is x with w.
+// ---------------------------------------------------------------------------
+
+fn encode_exclusive(width: ExWidth, write: bool, ureg: Ureg, addr: SubAddr, cond: u8) -> Result<u64, EncodeError> {
+    let (w, l, x) = match width {
+        ExWidth::Nw => (1, 0, 0),
+        ExWidth::Lw => (1, 1, 0),
+        ExWidth::Sub(sub) => {
+            if write && sub.signed() {
+                return Err(EncodeError {
+                    msg: format!("a store has no {}", width.suffix()),
+                });
+            }
+            (0, u64::from(sub.bytes() == 2), u64::from(sub.signed()))
+        }
+    };
+    match addr {
+        SubAddr::Dag {
+            pm,
+            i_reg,
+            m_reg,
+            post_modify,
+        } => {
+            let word = encode_type3(
+                &UregDagMoveArgs {
+                    pm,
+                    write,
+                    ureg,
+                    i_reg,
+                    m_reg,
+                    cond,
+                    post_modify,
+                    lw: l == 1,
+                },
+                &None,
+            )?;
+            Ok(word | (0b11 << 20) | (1 << 18) | (w << 17) | (x << 16))
+        }
+        SubAddr::Abs { addr } => {
+            check_reg4("dreg", ureg)?;
+            if cond != 31 {
+                return Err(EncodeError {
+                    msg: "an absolute exclusive access has no condition".into(),
+                });
+            }
+            Ok((0x1Au64 << 40)
+                | (u64::from(write) << 40)
+                | (1 << 39)
+                | (l << 38)
+                | (w << 37)
+                | (x << 36)
+                | ((ureg as u64) << 32)
+                | addr as u64)
+        }
+        SubAddr::Imm { .. } => Err(EncodeError {
+            msg: format!("an access at an immediate offset has no {} (Type 4d has no ex bit)", width.suffix()),
+        }),
     }
 }
 

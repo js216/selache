@@ -833,7 +833,24 @@ fn decode_type3(word: u64) -> String {
     };
     let xfer = if d { format!("{addr}={ur}") } else { format!("{ur}={addr}") };
     // Compute bits 21:20 set, a unit no compute has: a byte or short-word
-    // access, L marking SW and bit 16 SE.
+    // access, L marking SW and bit 16 SE.  With bit 18 (ex) too, Type 3d's
+    // exclusive access, bit 17 (w) a normal word, or with L a long word
+    // (Programming Reference, Figure 14-9 and its encode tables).
+    // w with ex clear, or w with x, is in neither table: the board traps
+    // ILOPI on each (2026-12-07, 0x503e00320000 and 0x503e00370000).
+    if compute & !0x1_0000 == 0x32_0000 {
+        return format!("ILLEGAL 0x{word:012X}");
+    }
+    if compute & !0x3_0000 == 0x34_0000 {
+        let width = match (bit(word, 17), bit(word, 30), bit(word, 16)) {
+            (true, _, true) => return format!("ILLEGAL 0x{word:012X}"),
+            (true, false, false) => "(EX)",
+            (true, true, false) => "(LW,EX)",
+            (false, sw, se) => ex_suffix(sw, se),
+        };
+        let cond = if cond != 31 { format!("IF {} ", cond_name(cond)) } else { String::new() };
+        return format!("{cond}{xfer} {width}");
+    }
     if compute & !0x1_0000 == 0x30_0000 {
         let width = sub_word_suffix(bit(word, 30), bit(word, 16));
         let cond = if cond != 31 { format!("IF {} ", cond_name(cond)) } else { String::new() };
@@ -1801,13 +1818,32 @@ fn decode_type19_nw(word: u64) -> String {
 
 fn decode_type14d(word: u64) -> String {
     let d = bit(word, 40);
-    let width = sub_word_suffix(bit(word, 38), bit(word, 36));
+    // ex in bit 39, w (a normal or long word, l marking LW) in bit 37
+    // (Programming Reference, Figure 16-2 and its encode table); w with
+    // ex clear, or with x, is in no table, and the board traps ILOPI on
+    // each (2026-12-07, 0x1a2020000100 and 0x1ab020000100).
+    let width = match (bit(word, 39), bit(word, 37), bit(word, 38), bit(word, 36)) {
+        (_, true, _, true) | (false, true, _, _) => return format!("ILLEGAL 0x{word:012X}"),
+        (true, true, false, false) => "(EX)",
+        (true, true, true, false) => "(LW,EX)",
+        (true, false, sw, se) => ex_suffix(sw, se),
+        (false, false, sw, se) => sub_word_suffix(sw, se),
+    };
     let dr = dreg(bits(word, 35, 32), false);
     let addr32 = bits(word, 31, 0);
     if d {
         format!("DM (0x{addr32:X})={dr} {width}")
     } else {
         format!("{dr}=DM (0x{addr32:X}) {width}")
+    }
+}
+
+fn ex_suffix(sw: bool, se: bool) -> &'static str {
+    match (sw, se) {
+        (false, false) => "(BW,EX)",
+        (false, true) => "(BWSE,EX)",
+        (true, false) => "(SW,EX)",
+        (true, true) => "(SWSE,EX)",
     }
 }
 
@@ -2361,6 +2397,30 @@ mod tests {
         assert_eq!(result.len(), 1);
         // BE: MSB first, 0x8000000000 = 0x00_80_00_00_00_00
         assert_eq!(result[0].raw, [0x00, 0x80, 0x00, 0x00, 0x00, 0x00]);
+    }
+
+    /// Types 3d and 14d with ex set read `(EX)`, w a normal or long word
+    /// (Programming Reference, Figures 14-9 and 16-2 and their encode
+    /// tables; each ran on the board, 2026-12-07).  w with ex clear, or
+    /// w with x, is in no table, and the board traps ILOPI on each.
+    #[test]
+    fn exclusive_accesses_decode() {
+        for (w, text) in [
+            (0x503e_0036_0000u64, "R0=DM (I0,M0) (EX)"),
+            (0x503e_4036_0000, "R0=DM (I0,M0) (LW,EX)"),
+            (0x503e_0034_0000, "R0=DM (I0,M0) (BW,EX)"),
+            (0x413e_41b5_0000, "R3=DM (M4,I0) (SWSE,EX)"),
+            (0x5280_82b6_0000, "IF EQ DM (I1,M2)=R5 (EX)"),
+            (0x1ba0_0000_0200, "DM (0x200)=R0 (EX)"),
+            (0x1ad0_0000_0200, "R0=DM (0x200) (SWSE,EX)"),
+            (0x1ae1_1234_5678, "R1=DM (0x12345678) (LW,EX)"),
+            (0x1a02_0001_2456, "R2=DM (0x12456) (BW)"),
+        ] {
+            assert_eq!(decode_instruction(w), text, "{w:012x}");
+        }
+        for w in [0x503e_0032_0000u64, 0x503e_0033_0000, 0x503e_0037_0000, 0x1a20_2000_0100, 0x1ab0_2000_0100] {
+            assert!(decode_instruction(w).starts_with("ILLEGAL"), "{w:012x}: {}", decode_instruction(w));
+        }
     }
 
     /// Type 16 with Figure 16-5's sl (bit 33) or by (bit 32) set reads

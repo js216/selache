@@ -654,7 +654,8 @@ fn collect_instr_refs(instr: &Instruction) -> VRegRefs {
         }
         Instruction::UregAbsAccess { write, ureg, .. }
         | Instruction::UregMemAccess { write, ureg, .. }
-        | Instruction::SubWordMove { write, ureg, .. } => {
+        | Instruction::SubWordMove { write, ureg, .. }
+        | Instruction::ExclusiveMove { write, ureg, .. } => {
             if *write {
                 add_vreg_use(&mut refs, *ureg);
             } else {
@@ -1949,6 +1950,32 @@ impl Allocator {
                     target::ureg_r(self.get_phys(ureg, &mut spill_pre))
                 };
                 Instruction::SubWordMove {
+                    width,
+                    write,
+                    ureg,
+                    addr,
+                    cond,
+                }
+            }
+
+            // Not emitted by selcc; an `asm` statement's, allocated as a
+            // byte or short-word access is.
+            Instruction::ExclusiveMove {
+                width,
+                write,
+                ureg,
+                addr,
+                cond,
+            } => {
+                let is_fixed = |u: u32| {
+                    u & target::UREG_FIXED_TAG != 0 && ((u & 0x70) == 0x10 || (u & 0x70) == 0x20)
+                };
+                let ureg = if is_fixed(ureg) {
+                    ureg & !target::UREG_FIXED_TAG
+                } else {
+                    target::ureg_r(self.get_phys(ureg, &mut spill_pre))
+                };
+                Instruction::ExclusiveMove {
                     width,
                     write,
                     ureg,

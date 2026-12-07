@@ -10,7 +10,7 @@
 use crate::error::{Error, Result};
 use selinstr::encode::{
     AluOp, BranchTarget, ComputeOp, CondCompute, DagAccess, DfaluOp, DmulOp, FaluOp, Instruction, JumpVia,
-    LoopCounter, MemAccess, MemWidth, Mr, MulAcc, MulDst, MulMod, MulOp, MultiOp, ShiftOp, SubAddr, SubWord, Ureg,
+    ExWidth, LoopCounter, MemAccess, MemWidth, Mr, MulAcc, MulDst, MulMod, MulOp, MultiOp, ShiftOp, SubAddr, SubWord, Ureg,
 };
 
 // ---------------------------------------------------------------------------
@@ -354,6 +354,21 @@ impl<'a> AsmParser<'a> {
         if upper.starts_with(".VAR") {
             let rest = &text[4..];
             let name = rest.trim().trim_end_matches(';').trim().to_string();
+            // `.VAR name[N];` reserves N zero words; an array with an
+            // initializer is not laid down, so it is refused rather than
+            // assembled to nothing (a zero-size object that the next one
+            // overlapped).
+            if let Some(open) = name.find('[') {
+                let ok = !name.contains('=')
+                    && name.ends_with(']')
+                    && parse_number(name[open + 1..name.len() - 1].trim()).is_some_and(|n| n > 0);
+                if !ok {
+                    return Err(Error::Parse {
+                        line: self.line,
+                        msg: format!("unsupported .VAR array: {text} (only `.VAR name[N];`, N zero words)"),
+                    });
+                }
+            }
             return Ok(Directive::Var(name));
         }
         if let Some(rest) = upper.strip_prefix(".ALIGN") {
@@ -1744,6 +1759,19 @@ fn parse_conditional_mem(text: &str, cond: u8, line: u32) -> Result<Instruction>
             addr,
             cond,
         }),
+        Instruction::ExclusiveMove {
+            width,
+            write,
+            ureg,
+            addr: addr @ SubAddr::Dag { .. },
+            ..
+        } => Ok(Instruction::ExclusiveMove {
+            width,
+            write,
+            ureg,
+            addr,
+            cond,
+        }),
         // A data register's access at a short offset, alone: Type 4 with
         // no compute carries the condition.
         Instruction::UregMemAccess {
@@ -2426,6 +2454,11 @@ fn parse_modify_assign_inner(text: &str, line: u32) -> Result<Instruction> {
 // ---------------------------------------------------------------------------
 
 fn parse_mem_access(text: &str, line: u32) -> Result<(Instruction, Option<String>)> {
+    if let Some((at, len, width)) = find_exclusive_group(text) {
+        let rest = format!("{}{}", &text[..at], &text[at + len..]);
+        let (instr, sym) = parse_mem_access(rest.trim(), line)?;
+        return Ok((exclusive(instr, width, line)?, sym));
+    }
     // The width trails the statement, or on a store may sit before the `=`.
     let upper = text.to_uppercase();
     for (m, width) in [
@@ -2529,6 +2562,105 @@ fn parse_mem_access(text: &str, line: u32) -> Result<(Instruction, Option<String
             msg: format!("no DM/PM found in memory access: {text}"),
         })
     }
+}
+
+/// A modifier group naming an exclusive access: `(EX)`, or `EX` after a
+/// width in the same group, `(LW, EX)`, `(NW,EX)`, `(BW,EX)`, `(BWSE,EX)`,
+/// `(SW,EX)` or `(SWSE,EX)` (Programming Reference, Types 3d and 14d,
+/// "written (LW, EX) etc."; Table 6-5 lists NW).  Its byte offset and
+/// length in `text`, and the width.
+fn find_exclusive_group(text: &str) -> Option<(usize, usize, ExWidth)> {
+    // The group ends the statement, or on a store stands before the `=`
+    // (as a width may); an `(EX)` anywhere else is a shifter's
+    // `EXP ... (EX)`.
+    let t = text.trim_end();
+    let close = match t.strip_suffix(')') {
+        Some(_) if group_width(t, t.len() - 1).is_some() => t.len() - 1,
+        _ => {
+            let eq = find_eq_outside_parens(t)?;
+            let before = t[..eq].trim_end();
+            before.strip_suffix(')')?;
+            before.len() - 1
+        }
+    };
+    let open = t[..close].rfind('(')?;
+    let width = group_width(t, close)?;
+    Some((open, close + 1 - open, width))
+}
+
+/// The exclusive width the group closing at `close` names, if any.
+fn group_width(t: &str, close: usize) -> Option<ExWidth> {
+    let open = t[..close].rfind('(')?;
+    let inner: String = t[open + 1..close].chars().filter(|c| !c.is_whitespace()).collect();
+    match inner.to_uppercase().as_str() {
+        "EX" | "NW,EX" => Some(ExWidth::Nw),
+        "LW,EX" => Some(ExWidth::Lw),
+        "BW,EX" => Some(ExWidth::Sub(SubWord::Bw)),
+        "BWSE,EX" => Some(ExWidth::Sub(SubWord::Bwse)),
+        "SW,EX" => Some(ExWidth::Sub(SubWord::Sw)),
+        "SWSE,EX" => Some(ExWidth::Sub(SubWord::Swse)),
+        _ => None,
+    }
+}
+
+/// The access `instr` makes, exclusive (Types 3d and 14d): no compute,
+/// no immediate offset, the width in the `(EX)` group alone; Type 14d
+/// takes a data register and DM only, and no condition.
+fn exclusive(instr: Instruction, width: ExWidth, line: u32) -> Result<Instruction> {
+    let (write, ureg, addr, cond) = match instr {
+        Instruction::UregDagMove {
+            pm,
+            write,
+            ureg,
+            i_reg,
+            m_reg,
+            cond,
+            compute: None,
+            post_modify,
+            lw: false,
+        } => (
+            write,
+            ureg,
+            SubAddr::Dag {
+                pm,
+                i_reg,
+                m_reg,
+                post_modify,
+            },
+            cond,
+        ),
+        // `DM(addr32)`: Type 14d has no g bit, DM only (its syntax
+        // summary; the PM in its example is in no table).
+        Instruction::UregAbsAccess {
+            pm: false,
+            write,
+            ureg,
+            addr,
+            lw: false,
+        } if ureg < 0x10 => (write, ureg, SubAddr::Abs { addr }, 31),
+        _ => {
+            return Err(Error::Parse {
+                line,
+                msg: format!(
+                    "{} takes DM(Ii,Mm), DM(Mm,Ii) or their PM forms (Type 3d), or DM(address) with a data register (Type 14d); no compute, no immediate offset, and its width in the same group",
+                    width.suffix()
+                ),
+            })
+        }
+    };
+    if write && matches!(width, ExWidth::Sub(w) if w.signed()) {
+        return Err(Error::Parse {
+            line,
+            msg: format!("a store has no {}", width.suffix()),
+        });
+    }
+    Ok(Instruction::ExclusiveMove {
+        width,
+        write,
+        ureg,
+        addr,
+        cond,
+    })
 }
 
 /// The access `instr` makes, at a byte or short-word width.  Only Types 3
@@ -3361,6 +3493,14 @@ fn extract_mem_inner(expr: &str, line: u32) -> Result<(bool, &str)> {
         line,
         msg: format!("missing ')' in memory expression: {expr}"),
     })?;
+    // A modifier no form takes, `DM(I0,M0) (FOO)` or `(EX,LW)`, used to
+    // be dropped without a word.
+    if !rest[close + 1..].trim().is_empty() {
+        return Err(Error::Parse {
+            line,
+            msg: format!("unexpected text after the memory operand: {expr}"),
+        });
+    }
     Ok((pm, &rest[..close]))
 }
 
@@ -5857,7 +5997,7 @@ fn expr_atom(bytes: &[u8], pos: &mut usize) -> Option<i64> {
     }
 }
 
-fn parse_number(s: &str) -> Option<u32> {
+pub(crate) fn parse_number(s: &str) -> Option<u32> {
     let s = s.trim();
     if let Some(hex) = s.strip_prefix("0X").or_else(|| s.strip_prefix("0x")) {
         if let Ok(v) = u32::from_str_radix(hex, 16) {
@@ -8098,6 +8238,62 @@ mod tests {
             let instr = parse_standalone(text).unwrap();
             let word = encode::encode(&instr).unwrap();
             assert_eq!(selinstr::visa_encode::visa_encode(&instr, &word).to_bytes(), expected, "{text}");
+        }
+    }
+
+    /// `(EX)`, alone or after a width in its group, on Types 3d and 14d
+    /// (Programming Reference, Figure 14-9: ex bit 18, w 17, x 16, l 30;
+    /// Figure 16-2: ex bit 39, l 38, w 37, x 36); `(NW,EX)` from Table
+    /// 6-5.  Each word ran on the board (2026-12-07) as the access it
+    /// names.  The words stay 48-bit in VISA code (Type 3b has no ex),
+    /// and the disassembly assembles back to the same word.
+    #[test]
+    fn exclusive_accesses_encode() {
+        for (text, word) in [
+            ("r0=dm(i0,m0)(ex)", 0x503e_0036_0000u64),
+            ("R0 = DM(I0,M0) (NW,EX)", 0x503e_0036_0000),
+            ("r0=dm(i0,m0)(lw,ex)", 0x503e_4036_0000),
+            ("r0=dm(i0,m0)(bw,ex)", 0x503e_0034_0000),
+            ("R3 = DM(M4,I0) ( SWSE , EX )", 0x413e_41b5_0000),
+            ("IF EQ DM(I1,M2)=R5 (NW,EX)", 0x5280_82b6_0000),
+            ("PM(I8,M8)=I0 (LW, EX)", 0x503f_c836_0000),
+            ("DM(I0,M0) (EX) = R1", 0x503e_80b6_0000),
+            ("dm(i0,m0)=r1(sw,ex)", 0x503e_c0b4_0000),
+            ("dm(0x200)=r0(ex)", 0x1ba0_0000_0200),
+            ("r0=dm(0x200)(swse,ex)", 0x1ad0_0000_0200),
+            ("DM(0x200) = R0 (SW,EX)", 0x1bc0_0000_0200),
+            ("r1 = dm(0x12345678) (LW,EX)", 0x1ae1_1234_5678),
+            ("r2 = dm(0x12456) (bwse,ex)", 0x1a92_0001_2456),
+        ] {
+            let instr = parse_standalone(text).unwrap();
+            let isa = encode::encode(&instr).unwrap();
+            assert_eq!(isa, word.to_be_bytes()[2..], "{text}");
+            assert_eq!(selinstr::visa_encode::visa_encode(&instr, &isa).to_bytes(), &isa[..], "{text}");
+            let back = disasm::decode_instruction(word);
+            assert_eq!(parse_standalone(&back).unwrap(), instr, "{text}: {back}");
+        }
+        // A shifter's `EXP ... (EX)` is not an exclusive access.
+        assert_eq!(encode::encode(&parse_standalone("R0 = EXP R1 (EX), DM(I0,M0) = R2").unwrap()).unwrap(),
+                   0x503e_8128_4010u64.to_be_bytes()[2..]);
+        for text in [
+            // No compute (Programming Reference, Semaphores).
+            "R1 = R1 + 1, R3 = DM(I0,M4) (SWSE,EX)",
+            // Type 4d has no ex bit.
+            "R0 = DM(I0,3) (EX)",
+            // Type 14d: DM, a data register, no condition.
+            "R0 = PM(0x200) (EX)",
+            "I0 = DM(0x200) (EX)",
+            "IF EQ R0 = DM(0x200) (EX)",
+            // No sign extension on a store; the width in the EX group.
+            "DM(I0,M0) = R0 (SWSE,EX)",
+            "R0 = DM(I0,M0) (LW) (EX)",
+            "R0 = DM(I0,M0) (EX,LW)",
+            // Type 3's DAG rule holds.
+            "DM(I0,M0) = I1 (EX)",
+            // A modifier no form takes was dropped without a word.
+            "R0 = DM(I0,M0) (FOO)",
+        ] {
+            assert!(parse_standalone(text).and_then(|i| encode::encode(&i).map_err(|e| Error::Assemble(format!("{e:?}")))).is_err(), "{text}");
         }
     }
 
