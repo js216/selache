@@ -1037,7 +1037,7 @@ mod tests {
             for delayed in [false, true] {
                 for lr in [false, true] {
                     for cond in [0u8, 5, 31] {
-                        let i = Instruction::Return { interrupt, cond, delayed, lr, compute: None };
+                        let i = Instruction::Return { interrupt, cond, delayed, lr, els: false, compute: None };
                         let Some(p) = crate::visa_encode::try_16bit_for_test(&i) else {
                             assert!(interrupt && lr, "{i:?} has no 16-bit form");
                             continue;

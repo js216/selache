@@ -1598,6 +1598,7 @@ impl Allocator {
                 cond,
                 delayed,
                 lr,
+                els,
                 compute,
             } => {
                 let new_compute = compute.map(|c| self.rewrite_compute(&c, &mut spill_pre));
@@ -1606,6 +1607,7 @@ impl Allocator {
                     cond,
                     delayed,
                     lr,
+                    els,
                     compute: new_compute,
                 }
             }
@@ -2546,6 +2548,7 @@ mod tests {
                     cond: target::COND_TRUE,
                     delayed: false,
                     lr: false,
+                    els: false,
                     compute: None,
                 },
                 reloc: None,
@@ -2623,6 +2626,7 @@ mod tests {
                     cond: target::COND_TRUE,
                     delayed: false,
                     lr: false,
+                    els: false,
                     compute: Some(ComputeOp::Alu(AluOp::Pass { rn: 0, rx: 11 })),
                 },
                 reloc: None,
@@ -2687,6 +2691,7 @@ mod tests {
                 cond: target::COND_TRUE,
                 delayed: false,
                 lr: false,
+                els: false,
                 compute: Some(ComputeOp::Alu(AluOp::Pass { rn: 0, rx: 11 })),
             },
             reloc: None,
@@ -2801,6 +2806,7 @@ mod tests {
                     cond: target::COND_TRUE,
                     delayed: false,
                     lr: false,
+                    els: false,
                     compute: None,
                 },
                 reloc: None,
@@ -2841,6 +2847,7 @@ mod tests {
                 cond: target::COND_TRUE,
                 delayed: false,
                 lr: false,
+                els: false,
                 compute: None,
             },
             reloc: None,
@@ -3128,6 +3135,7 @@ mod tests {
             cond: target::COND_TRUE,
             delayed: false,
             lr: false,
+            els: false,
             compute: None,
         })
     }

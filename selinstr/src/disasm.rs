@@ -1435,7 +1435,12 @@ fn decode_type11(word: u64, rti: bool) -> String {
         (false, true) => out.push_str(" (LR)"),
         (false, false) => {}
     }
-    append_compute(&mut out, compute);
+    // Bit 25 is ELSE (Figure 15-5), which this left out.
+    if bit(word, 25) && compute != 0 {
+        let _ = write!(out, " , ELSE {}", decode_compute(compute));
+    } else {
+        append_compute(&mut out, compute);
+    }
     out
 }
 

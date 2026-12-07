@@ -148,6 +148,7 @@ fn try_16bit(instr: &Instruction) -> Option<u16> {
             cond,
             delayed,
             lr,
+            els: false,
             compute: None,
         } if !(interrupt && lr) && cond < 32 => Some(
             0x0A80 | u16::from(interrupt) << 8 | u16::from(delayed) << 6 | u16::from(cond) << 1 | u16::from(lr),

@@ -12333,6 +12333,7 @@ fn remap_sources(mi: &MachInstr, from: u32, to: u32) -> MachInstr {
             cond,
             delayed,
             lr,
+            els,
             compute,
         } => {
             let new_compute = compute.map(|c| remap_compute_sources(&c, from, to));
@@ -12341,6 +12342,7 @@ fn remap_sources(mi: &MachInstr, from: u32, to: u32) -> MachInstr {
                 cond,
                 delayed,
                 lr,
+                els,
                 compute: new_compute,
             }
         }

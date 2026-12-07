@@ -941,6 +941,9 @@ pub enum Instruction {
         cond: u8,
         delayed: bool,
         lr: bool,
+        /// `ELSE compute`: the compute runs when the return is not taken
+        /// (Type 11a, Figure 15-5: e in bit 25); without it, when it is.
+        els: bool,
         compute: Option<ComputeOp>,
     },
     /// Type 2: Conditional compute.
@@ -1285,8 +1288,9 @@ pub fn encode_word(instr: &Instruction) -> Result<u64, EncodeError> {
             cond,
             delayed,
             lr,
+            els,
             compute,
-        } => encode_type11a(interrupt, cond, delayed, lr, compute),
+        } => encode_type11a(interrupt, cond, delayed, lr, els, compute),
         Instruction::Compute { cond, compute } => encode_type2(cond, compute),
         Instruction::Branch {
             call,
@@ -1982,9 +1986,16 @@ fn encode_type11a(
     cond: u8,
     delayed: bool,
     lr: bool,
+    els: bool,
     compute: Option<ComputeOp>,
 ) -> Result<u64, EncodeError> {
-    // RTS is 000_01010 and RTI 000_01011; (DB) is bit 26 and (LR) bit 24.
+    // RTS is 000_01010 and RTI 000_01011; (DB) is bit 26, ELSE bit 25
+    // and (LR) bit 24 (Figure 15-5).
+    if els && compute.is_none() {
+        return Err(EncodeError {
+            msg: "an ELSE needs a compute after it".into(),
+        });
+    }
     let comp = encode_compute_opt(&compute)?;
     let x = if interrupt { 1u64 } else { 0u64 };
     let j = if delayed { 1u64 } else { 0u64 };
@@ -1992,6 +2003,7 @@ fn encode_type11a(
     let word = ((0x0Au64 | x) << 40)
         | ((cond as u64 & 0x1F) << 33)
         | (j << 26)
+        | (u64::from(els) << 25)
         | (lr_bit << 24)
         | (comp as u64);
     Ok(word)
@@ -2990,7 +3002,7 @@ mod tests {
     #[test]
     fn returns_encode() {
         let ret = |interrupt, cond, delayed, lr| {
-            encode(&Instruction::Return { interrupt, cond, delayed, lr, compute: None }).unwrap()
+            encode(&Instruction::Return { interrupt, cond, delayed, lr, els: false, compute: None }).unwrap()
         };
         let hex = |b: [u8; 6]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
         assert_eq!(hex(ret(true, 31, false, false)), "0b3e00000000");
@@ -3008,6 +3020,7 @@ mod tests {
             cond: 31,
             delayed: false,
             lr: false,
+            els: false,
             compute: None,
         });
         assert_eq!(text, "RTS");
@@ -3020,6 +3033,7 @@ mod tests {
             cond: 31,
             delayed: false,
             lr: false,
+            els: false,
             compute: None,
         });
         assert_eq!(text, "RTI");
@@ -3032,6 +3046,7 @@ mod tests {
             cond: 0,
             delayed: false,
             lr: false,
+            els: false,
             compute: None,
         });
         assert_eq!(text, "IF EQ RTS");
@@ -3044,6 +3059,7 @@ mod tests {
             cond: 31,
             delayed: false,
             lr: false,
+            els: false,
             compute: Some(ComputeOp::Alu(AluOp::Add {
                 rn: 0,
                 rx: 1,
@@ -3060,6 +3076,7 @@ mod tests {
             cond: 31,
             delayed: true,
             lr: false,
+            els: false,
             compute: None,
         });
         assert_eq!(text, "RTS (DB)");
@@ -3072,6 +3089,7 @@ mod tests {
             cond: 31,
             delayed: false,
             lr: true,
+            els: false,
             compute: None,
         });
         assert_eq!(text, "RTS (LR)");
@@ -3084,6 +3102,7 @@ mod tests {
             cond: 31,
             delayed: true,
             lr: true,
+            els: false,
             compute: None,
         });
         assert_eq!(text, "RTS (DB,LR)");

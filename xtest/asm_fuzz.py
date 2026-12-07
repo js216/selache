@@ -544,16 +544,17 @@ class Gen:
             opts = r.choice([[], ["DB"], ["LR"], ["DB", "LR"]] if not x else [[], ["DB"]])
             ct2, cf = self.comp_opt()
             t = ct + ("RTI" if x else "RTS") + (f" ({', '.join(opts)})" if opts else "")
+            e = int(bool(ct2) and bool(ct) and r.random() < 0.5)
             if ct2:
-                t += ", " + ct2[:-2]
+                t += ", " + ("ELSE " if e else "") + ct2[:-2]
             if not ct2:
                 # Type 11c (Figure 15-6): x 8, 1 in 7, j 6, cond 5:1, lr 0;
                 # 0000101 in 15:9, Type 11a's (board; the figure draws 1100000).
                 self.v.append((2, (0b0000101 << 9) | (x << 8) | 0x80 | (("DB" in opts) << 6) | (cv << 1)
                                | ("LR" in opts), 0xFFFF))
             # Figure 15-5: 0000101 x cond, j 26, e 25, lr 24, compute.
-            return t, ((0b0000101 << 41) | (x << 40) | (cv << 33) | (("DB" in opts) << 26) | (("LR" in opts) << 24)
-                       | cf), 0xFFFFFFFFFFFF
+            return t, ((0b0000101 << 41) | (x << 40) | (cv << 33) | (("DB" in opts) << 26) | (e << 25)
+                       | (("LR" in opts) << 24) | cf), 0xFFFFFFFFFFFF
         if k == 11:  # Type 12a: LCNTR = data16, DO (PC, reladdr) UNTIL LCE
             n, rel = r.randrange(1, 1 << 16), r.randrange(1, 1 << 15)
             # Figure 15-7: 00001100 data[15:0] in 39:24, mode 23, reladdr.

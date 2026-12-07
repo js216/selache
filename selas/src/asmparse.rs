@@ -1066,10 +1066,12 @@ fn try_parse_return(text: &str, line: u32) -> Result<Option<Instruction>> {
     let delayed = main_norm.contains("DB");
     let lr = main_norm.contains("LR");
 
-    let compute = if let Some(ct) = compute_text {
-        Some(parse_compute_op(ct.trim(), line)?)
-    } else {
-        None
+    let (els, compute) = match compute_text {
+        Some(ct) => {
+            let (els, ct) = split_else(ct.trim());
+            (els, Some(parse_compute_op(ct.trim(), line)?))
+        }
+        None => (false, None),
     };
 
     Ok(Some(Instruction::Return {
@@ -1077,6 +1079,7 @@ fn try_parse_return(text: &str, line: u32) -> Result<Option<Instruction>> {
         cond: 31, // TRUE
         delayed,
         lr,
+        els,
         compute,
     }))
 }
@@ -1469,10 +1472,12 @@ fn parse_conditional(text: &str, line: u32) -> Result<(Instruction, Option<Strin
     if rts_norm.starts_with("RTS") && (rts_norm == "RTS" || rts_norm.starts_with("RTS(")) {
         let delayed = rts_norm.contains("DB");
         let lr = rts_norm.contains("LR");
-        let compute = if let Some(ct) = compute_text {
-            Some(parse_compute_op(ct.trim(), line)?)
-        } else {
-            None
+        let (els, compute) = match compute_text {
+            Some(ct) => {
+                let (els, ct) = split_else(ct.trim());
+                (els, Some(parse_compute_op(ct.trim(), line)?))
+            }
+            None => (false, None),
         };
         return Ok((
             Instruction::Return {
@@ -1480,6 +1485,7 @@ fn parse_conditional(text: &str, line: u32) -> Result<(Instruction, Option<Strin
                 cond: cond_code,
                 delayed,
                 lr,
+                els,
                 compute,
             },
             None,
@@ -1488,10 +1494,12 @@ fn parse_conditional(text: &str, line: u32) -> Result<(Instruction, Option<Strin
     if rts_norm.starts_with("RTI") && (rts_norm == "RTI" || rts_norm.starts_with("RTI(")) {
         let delayed = rts_norm.contains("DB");
         let lr = rts_norm.contains("LR");
-        let compute = if let Some(ct) = compute_text {
-            Some(parse_compute_op(ct.trim(), line)?)
-        } else {
-            None
+        let (els, compute) = match compute_text {
+            Some(ct) => {
+                let (els, ct) = split_else(ct.trim());
+                (els, Some(parse_compute_op(ct.trim(), line)?))
+            }
+            None => (false, None),
         };
         return Ok((
             Instruction::Return {
@@ -1499,6 +1507,7 @@ fn parse_conditional(text: &str, line: u32) -> Result<(Instruction, Option<Strin
                 cond: cond_code,
                 delayed,
                 lr,
+                els,
                 compute,
             },
             None,
@@ -6916,6 +6925,7 @@ mod tests {
             cond: 31,
             delayed: false,
             lr: false,
+            els: false,
             compute: None,
         });
     }
@@ -6927,6 +6937,7 @@ mod tests {
             cond: 31,
             delayed: false,
             lr: false,
+            els: false,
             compute: None,
         });
     }
@@ -6938,6 +6949,7 @@ mod tests {
             cond: 0, // EQ
             delayed: false,
             lr: false,
+            els: false,
             compute: None,
         });
     }
@@ -6949,6 +6961,7 @@ mod tests {
             cond: 31,
             delayed: false,
             lr: false,
+            els: false,
             compute: Some(ComputeOp::Alu(AluOp::Add {
                 rn: 0,
                 rx: 1,
@@ -6964,6 +6977,7 @@ mod tests {
             cond: 31,
             delayed: true,
             lr: false,
+            els: false,
             compute: None,
         });
     }
@@ -6975,6 +6989,7 @@ mod tests {
             cond: 31,
             delayed: false,
             lr: true,
+            els: false,
             compute: None,
         });
     }
@@ -6986,6 +7001,7 @@ mod tests {
             cond: 0,
             delayed: true,
             lr: false,
+            els: false,
             compute: None,
         });
     }
@@ -7237,6 +7253,21 @@ mod tests {
         assert_eq!(w("CJUMP 0x1234 (DB)"), [0x18, 0x04, 0x00, 0x00, 0x12, 0x34]);
         assert!(parse_instruction("CJUMP (PC, 0x800000) (DB)").is_err());
         assert!(parse_instruction("CJUMP 0x1000000 (DB)").is_err());
+    }
+
+    /// Type 11a takes an ELSE compute, e in bit 25 (Figure 15-5); selas
+    /// read the ELSE as a register name.
+    #[test]
+    fn a_return_takes_an_else_compute() {
+        let w = |t: &str| encode::encode(&parse_instruction(t).unwrap()).unwrap();
+        assert_eq!(w("IF NE RTS, ELSE R7 = R4 * R4 (SSI)"), [0x0A, 0x20, 0x02, 0x17, 0x07, 0x44]);
+        assert_eq!(w("IF EQ RTI (DB), ELSE R8 = R8 + R4"), [0x0B, 0x00, 0x06, 0x00, 0x18, 0x84]);
+        assert_eq!(w("IF EQ RTS, R8 = R8 + R4"), [0x0A, 0x00, 0x00, 0x00, 0x18, 0x84]);
+        for t in ["IF NE RTS (DB, LR), ELSE R7 = R4 * R4 (SSI)", "IF EQ RTI, ELSE R8 = R8 + R4"] {
+            let bytes = w(t);
+            let text = &disasm::disassemble(&bytes, 0, false)[0].text;
+            assert_eq!(w(text), bytes, "{text}");
+        }
     }
 
     /// Type 9a's JUMPCLAUSE Encode Table has (LA), (CI), (DB, LA) and

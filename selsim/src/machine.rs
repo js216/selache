@@ -5620,13 +5620,18 @@ impl<'p> Machine<'p> {
             Return {
                 cond,
                 delayed,
+                els,
                 compute,
                 ..
             } => {
-                if self.cond(cond)? {
-                    if let Some(c) = compute {
-                        self.compute(&c)?;
-                    }
+                let taken = self.cond(cond)?;
+                // Type 11a: a compute runs if the return is taken, an ELSE
+                // compute if it is not (Figure 15-5's e; as Type 9a's on the
+                // board, item 40, 2026-12-07).
+                if let Some(c) = compute.filter(|_| els != taken) {
+                    self.compute(&c)?;
+                }
+                if taken {
                     self.flush(delayed);
                     let t = self.pcstk.pop().ok_or("RTS with an empty PC stack")?;
                     self.branch_to(t, delayed)?;
@@ -9018,6 +9023,26 @@ mod tests {
         ]);
         assert_eq!((m.rf(0), m.rf(5)), (2, 7));
         assert!(m.loops.is_empty());
+    }
+
+    /// Type 11a's ELSE compute runs when the return is not taken, not when
+    /// it is (Figure 15-5, e; board, item 40, 2026-12-07).
+    #[test]
+    fn a_return_runs_its_else_compute_only_when_not_taken() {
+        let m = run(&[
+            "R4 = 1",
+            "R7 = 0",
+            "R8 = 0",
+            "CALL (PC, 3)",
+            "R9 = R8 + R7",
+            "JUMP (PC, 6)",
+            "COMP (R4, R4)",
+            "IF NE RTS, ELSE R7 = R4 * R4 (SSI)",
+            "IF EQ RTS, ELSE R8 = R4 * R4 (SSI)",
+            "R8 = 5",
+            "RTS",
+        ]);
+        assert_eq!((m.rf(7), m.rf(8), m.rf(9)), (1, 0, 1));
     }
 
     /// Type 9a's compute without ELSE runs only if the condition holds
