@@ -279,6 +279,11 @@ fn reloc_type_for(instr: &selinstr::encode::Instruction) -> u8 {
             selelf::elf::R_SHARC_PM_PCREL24 as u8
         }
         Instruction::UregAbsAccess { .. } => selelf::elf::R_SHARC_PM32 as u8,
+        // Type 14d keeps its address in bits 31:0 as Type 14a does.
+        Instruction::SubWordMove {
+            addr: selinstr::encode::SubAddr::Abs { .. },
+            ..
+        } => selelf::elf::R_SHARC_PM32 as u8,
         Instruction::ImmStore { .. } => selelf::elf::R_SHARC_PM32 as u8,
         // Any other instruction landing in the relocation path is a
         // bug in either the parser or the backend: every case we
@@ -717,7 +722,11 @@ fn assemble_source_inner(raw_src: &str, visa: bool) -> Result<Vec<u8>> {
                     let addend = match &pi.instr {
                         selinstr::encode::Instruction::ImmStore { value, .. }
                         | selinstr::encode::Instruction::LoadImm { value, .. } => *value as i32,
-                        selinstr::encode::Instruction::UregAbsAccess { addr, .. } => *addr as i32,
+                        selinstr::encode::Instruction::UregAbsAccess { addr, .. }
+                        | selinstr::encode::Instruction::SubWordMove {
+                            addr: selinstr::encode::SubAddr::Abs { addr },
+                            ..
+                        } => *addr as i32,
                         _ => 0,
                     };
                     let sec = &sections[pi.section_idx].1;
@@ -2023,6 +2032,31 @@ mod tests {
             selelf::elf::R_SHARC_PM32,
             "LoadImm of extern must use R_SHARC_PM32 (0x0c), got 0x{r_type:x}",
         );
+    }
+
+    #[test]
+    fn a_byte_access_to_a_symbol_takes_a_pm32_relocation() {
+        // `R2 = DM(v.)(BW)` and the other Type 14d widths used to panic
+        // the assembler: the relocation path knew only Type 14a.  The
+        // address is bits 31:0 of both, so the same PM32 relocation, with
+        // `+ N` as its addend.
+        for (text, addend) in [
+            ("R2 = DM(v.)(BW)", 0u32),
+            ("R2 = DM(v. + 5)(BWSE)", 5),
+            ("DM(v.) = R2 (SW)", 0),
+            ("R2 = DM(v. + 6)(SWSE)", 6),
+        ] {
+            let src = format!(".EXTERN v.;\n.SECTION/SW seg_swco;\nf.: {text};\n.ENDSEG;\n");
+            let data = assemble_source(&src, true).unwrap_or_else(|e| panic!("{text}: {e}"));
+            let hdr = selelf::elf::parse_header(&data).unwrap();
+            let rela = find_section_by_name(&data, &hdr, ".rela.seg_swco").expect(".rela.seg_swco");
+            assert_eq!(rela.sh_size, 12, "{text}: one relocation");
+            let off = rela.sh_offset as usize;
+            let r_info = u32::from_le_bytes(data[off + 4..off + 8].try_into().unwrap());
+            let r_addend = u32::from_le_bytes(data[off + 8..off + 12].try_into().unwrap());
+            assert_eq!(r_info & 0xff, selelf::elf::R_SHARC_PM32, "{text}");
+            assert_eq!(r_addend, addend, "{text}");
+        }
     }
 
     #[test]
