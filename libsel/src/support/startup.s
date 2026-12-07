@@ -2,13 +2,19 @@
 // startup.s --- SHARC+ reset vector, IVT, and C runtime bring-up
 // Copyright (c) 2026 Jakob Kastelic
 
-// SHARC+ boots into the IVT at PM 0x90000. Slot 0 is the
-// emulator interrupt; slot 1 (offset 0x04) is the reset vector.
-// The boot ROM stages the .ldr image and then jumps to the
-// address stored in RCU0_SVECT0; the IVT in this file lands
-// reset on `start` below.
+// The boot ROM loads the boot stream and then jumps to the address in
+// RCU0_SVECT0, which it sets from the first block's target address
+// (Hardware Reference, boot chapter: Default Entry Point, Single Core
+// Images); selload gives that block `start`'s address, and at `start`
+// RCU0_SVECT0 reads it (on the board, 2026-12-07).  This file's table is
+// the IVT once `start` sets SYSCTL.IIVT, at L1 PM 0x90000 (Programming
+// Reference, Internal Interrupt Vector Table Location, Table 4-47, and
+// CMMR_SYSCTL); slot 0 is the emulator interrupt, slot 1 (offset 0x04)
+// reset (Table 4-46, Interrupt Priority and Vectors), which lands on
+// `start` too.
 
-// SHARC+ core MMRs and MODE1 bits (PRM 29-50, 31-2).
+// SHARC+ core MMRs and MODE1 bits (Programming Reference: REGF_MODE1,
+// REGF_MODE2, SHBTB_CFG, CMMR_SYSCTL register descriptions).
 #define REG_SHBTB_CFG    0x00031400
 #define BITP_SHBTB_CFG_DIS 0
 #define BIT_MODE1_NESTM  0x00000800
@@ -20,7 +26,7 @@
 #define BITP_SYSCTL_IPORT_PF 13
 
 // ============================================================
-// Interrupt Vector Table (PRM chapter 17, Table 17-3)
+// Interrupt Vector Table (Programming Reference, Table 4-46)
 // ============================================================
 // Each IVT slot holds 4 NW (48-bit) instructions = 24 bytes.
 // Slots 2 to 31 trap (below).
@@ -41,11 +47,15 @@ ___interrupt_table:
    NOP;
    NOP;
 
-// The boot ROM leaves PARI, ILOPI, CB7I, IICDI, SOVFI and ILADI unmasked
-// with interrupts on (IMASK 0x1FB, MODE1.IRPTEN; on the board
-// 2026-11-16), and its own vector table in use (SYSCTL.IIVT clear), whose
-// handlers raise SEC source 32 as a fault and stop: a short-word store or
-// MODIFY (SW) outside byte space asserts ~SYS_FAULT and says nothing.
+// At `start` PARI, ILOPI, CB7I, IICDI, SOVFI and ILADI are unmasked with
+// interrupts on, and the boot ROM's own vector table is in use: on the
+// board (2026-12-07) IMASK reads 0x1FB, MODE1 0x38001000 (IRPTEN and the
+// three parity error enables) and SYSCTL 0 (IIVT clear).  The SEC's fault
+// output is on (SEC0_GCTL 0x1, SEC0_FCTL 0x91: EN, FOEN, FIEN) with
+// source 32, SOFT3_INT, a fault source (SEC0_SCTL 0x6: SEN, FEN).  A core
+// exception taken through the ROM's table ends the run on ~SYS_FAULT and
+// prints nothing: on the board `I4 = MODIFY(I4, 2) (SW)` with I4
+// 0x1FFFCB52 (ILADI) does, and with this file's table prints its trap line.
 // `start` sets IIVT, and every slot here past reset reports its number
 // and the fault state on UART0 and stops (__sel_trap below), so a program
 // that takes one says why.
@@ -94,6 +104,9 @@ ___interrupt_table:
 start:
       // Disable the SHARC+ branch target buffer (BTB): its
       // predictions are of code that may since have been loaded over.
+      // At `start` SHBTB_CFG reads 0x9, DIS and SRETDIS (on the board,
+      // 2026-12-07; the Hardware Reference's Core Start-up has the boot
+      // ROM disable the BTB's software return), so this only makes sure.
       // After a write to SHBTB_CFG at least twelve 48-bit instructions
       // must come without a change of flow (Programming Reference,
       // BTB Registers, the warning under it).  The first four
@@ -107,8 +120,9 @@ start:
       DM(__sel_start_cycles. + 4) = R1; DM(__sel_start_cycles.) = R0;
       // Vectors from this file's table, not the boot ROM's: in place of
       // three of the NOPs, so that no code moves.
-      // IPORT's prefetch buffer on (SYSCTL bit 13; the boot ROM leaves it
-      // off): code in L2 runs up to twice as fast with it
+      // IPORT's prefetch buffer on (CMMR_SYSCTL.IPORT_PFB_EN, bit 13; off
+      // at `start`, SYSCTL reads 0 on the board 2026-12-07): code in L2
+      // runs up to twice as fast with it
       // (cctest_libctest_printf_fmt_g_round 7224 -> 4201 ticks).
       R0 = DM(REG_SYSCTL); R0 = BSET R0 BY BITP_SYSCTL_IIVT; R0 = BSET R0 BY BITP_SYSCTL_IPORT_PF; DM(REG_SYSCTL) = R0;
       NOP; NOP; NOP; NOP; NOP;
@@ -152,9 +166,11 @@ start:
       NOP; NOP; NOP;
 
       // The instruction-conflict cache, which supplies the instruction
-      // whose fetch an access to data over the PM bus displaces: the boot
-      // ROM leaves it disabled (MODE2.CADIS), and every instruction that
-      // reads data over the PM bus then takes an extra cycle.  Invalidated,
+      // whose fetch an access to data over the PM bus displaces, is
+      // disabled at `start`: MODE2 reads 0x42000010, CADIS (bit 4) set (on
+      // the board, 2026-12-07), where its reset value is 0 (Programming
+      // Reference, REGF_MODE2), and with it disabled every instruction that
+      // reads data over the PM bus takes an extra cycle.  Invalidated,
       // then enabled; no PM data access may follow a cache enable
       // directly (PRM, Cache Restrictions).
       BIT SET MODE2 BIT_MODE2_CADIS;
@@ -182,9 +198,9 @@ start:
 
 // A vector taken: "trap" and, in hex, the vector's number (R0), the PC
 // stack's top, STKYx, IRPTL, SEC0_FSTAT and SEC0_FSID on UART0; then,
-// once the line is out and a little after, SEC source 32 raised, which
-// the boot ROM enables as a fault, so that ~SYS_FAULT ends the run as the
-// ROM's own handlers did; then IDLE for good.  No stack, no call: I13 and I14 carry the returns.  In
+// once the line is out and a little after, SEC source 32 raised, a fault
+// source at `start` (above), so that ~SYS_FAULT ends the run as an
+// exception through the ROM's table does; then IDLE for good.  No stack, no call: I13 and I14 carry the returns.  In
 // block 3 after everything else, so that nothing placed by heat moves.
 #define REG_UART0_STAT  0x31003008
 #define REG_UART0_THR   0x31003024
