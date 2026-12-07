@@ -5868,8 +5868,14 @@ mod tests {
         }
     }
 
-    // The multiplier words.  A modifier or accumulator the parser does
-    // not know is refused, not read as another.
+    // The multiplier words: Type 2 with the compute field of Table 18-1
+    // (CU 01), the MULOP opcodes of Table 18-7 (y, x, f, r and the
+    // Rn/MRF/MRB selector) and Rn, Rx, Ry of Table 18-11.  Type 2's own
+    // opcode bits (47:38, 0x01 then the condition) are the board's, as
+    // the Programming Reference's Type 2a figure repeats Type 1's; every
+    // word here ran on the board (2026-12-07) and gave its product,
+    // accumulation, saturation or rounding.  A modifier or accumulator
+    // the parser does not know is refused, not read as another.
     #[test]
     fn multiplier_modifiers_encode_or_are_refused() {
         for (text, want) in [
@@ -5921,6 +5927,9 @@ mod tests {
     // for the literal "=MODIFY", and fall through to the label-expression
     // arm -- emitting a relocation against a symbol named MODIFY.  selcc
     // writes the no-space spelling, which is why the corpus never saw it.
+    // The words are Type 19a's fields (sc, w and the BH table's (NW)),
+    // and ran on the board (2026-12-07): +0x10, -0x10, and +0x40 for (NW)
+    // in byte space.
     #[test]
     fn modify_parses_whatever_surrounds_the_equals() {
         let want = 0x160400000010u64; // `I4=MODIFY (I4,0x10)`
@@ -6342,7 +6351,12 @@ mod tests {
 
     /// (LA) and (CI) are bits 38 and 24 of Types 8 and 9, and are not
     /// part of a label's name: `JUMP .skip (LA)` used to look for a
-    /// label called `.skip (LA)`.
+    /// label called `.skip (LA)`.  The words are the Type 8a and 9a
+    /// figures' fields (a, j, ci, pmi, pmm, the condition of the TERM
+    /// table).  On the board (2026-12-07) each jumped, the (DB) forms ran
+    /// their delay slots, and (LA) out of a DO loop left the loop stack
+    /// empty; (CI) is the Programming Reference's clear interrupt, which
+    /// outside an interrupt the board runs as the jump alone.
     #[test]
     fn loop_abort_and_clear_interrupt_encode() {
         let cases: &[(&str, u64)] = &[
@@ -7156,7 +7170,9 @@ mod tests {
     /// A long-word access through a DAG modify, with a compute or not,
     /// sets bit 30: the flag was dropped and the
     /// access assembled as a 32-bit one.  Where no form carries it, it is
-    /// refused, not dropped.
+    /// refused, not dropped.  Bit 30 is l in Type 3a's ACCESS table; the
+    /// words ran on the board (2026-12-07), loading and storing the
+    /// register pair.
     #[test]
     fn long_word_dag_moves_set_bit_30() {
         let cases: &[(&str, u64)] = &[
@@ -7180,7 +7196,11 @@ mod tests {
     /// and forms that are refused.  The float ALU
     /// ops past subtract were dropped, leaving a bare multiply, the
     /// average was encoded as FLOAT, and every fixed multiply sat one
-    /// variant low.
+    /// variant low.  Register fields from Tables 18-13, 18-15, 18-16,
+    /// 18-18 and 18-19, the class bits (22:16) from Tables 18-3, 18-4 and
+    /// 18-10; the operation within a class follows the order of the
+    /// Programming Reference's chapter 25 list and is the board's: every
+    /// word ran there (2026-12-07) and computed both of its results.
     #[test]
     fn multifunctions_encode() {
         let cases: &[(&str, u64)] = &[
@@ -7440,7 +7460,12 @@ mod tests {
     }
 
     /// Each access with its word in a 48-bit section and in a VISA one
-    /// (empty where the VISA form is the 48-bit one).
+    /// (empty where the VISA form is the 48-bit one).  The words are the
+    /// fields of the Type 3a, 3b, 3d, 4b, 4d and 14d figures, with l, x
+    /// and w from their ACCESS, BH and BHSE tables; every one ran on the
+    /// board (2026-12-07), in both widths, the absolute ones at a linked
+    /// address, and loaded or stored the bytes, sign and register it
+    /// names, updating the I register when it post-modifies.
     const ACCESSES: &[(&str, u64, u32)] = &[
         ("r3=dm(i0,m4)(bw)", 0x513e01b00000, 0x513e01bc),
         ("r3=dm(i0,m4)(bwse)", 0x513e01b10000, 0x513e01bd),
@@ -7482,7 +7507,8 @@ mod tests {
     /// A one-operand compute's Ry field is unused.  selas writes Rx
     /// there, as the core waits for the register Ry names
     /// (xtest/simcal_mb.py sets 82 and 84), and reads a word with 0 there
-    /// as the same instruction.
+    /// as the same instruction.  The words are Type 4a's fields and ran
+    /// on the board (2026-12-07).
     #[test]
     fn a_one_operand_compute_names_rx_in_ry() {
         for (text, zero_ry, ours) in [
@@ -7496,8 +7522,10 @@ mod tests {
     }
 
     #[test]
-    fn spaced_width_modifiers_keep_the_reference_encoding() {
-        // SHARC+ reference assembler bytes, including the VISA forms.
+    fn spaced_width_modifiers_keep_their_encoding() {
+        // Types 14d, 4b, 14a and 19a: the fields of their figures and
+        // the l, x, w tables, and on the board (2026-12-07) each access
+        // read or wrote the width it names.
         for (text, expected) in [
             ("r0 = dm (0x252718) ( bw )", &[0x1a, 0x00, 0x00, 0x25, 0x27, 0x18][..]),
             ("r0 = dm (0x2d721c) ( bwse )", &[0x1a, 0x10, 0x00, 0x2d, 0x72, 0x1c]),

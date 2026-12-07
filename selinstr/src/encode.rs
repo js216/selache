@@ -1479,9 +1479,12 @@ pub fn encode_word(instr: &Instruction) -> Result<u64, EncodeError> {
 //   r3=dm(i0,m4)(bw)      513e01b00000    r3=dm(i0,m4)(swse)  513e41b10000
 //   r3=dm(i1,0x3)(sw)     627e19b40000    r3=pm(i8,0x3)(bwse) 617e19b10000
 //   r2=dm(0x12456)(bw)    1a0200012456    dm(0x12456)=r2(sw)  1b4200012456
-// Types 3 and 4 put 11 in compute bits 21:20, a unit no compute uses, and
-// SE in bit 16; Type 3 marks SW with L (bit 30), Type 4 with bit 18.
-// Type 14d is Type 14 with bits 43 and 41 set, SW in bit 38, SE in 36.
+// Types 3d and 4d fix bits 22:19 at 0110 (bits 21:20 a unit no compute
+// uses) and put x (SE) in bit 16 and w in bit 17; Type 3d marks SW with l
+// (bit 30), Type 4d with l in bit 18.  Type 14d is 0001101 in bits 47:41,
+// l (SW) in bit 38, w in 37, x (SE) in 36.  l, x and w follow the BH and
+// BHSE tables (Programming Reference, Types 3b to 4d and 14d); every word
+// above ran on the board (2026-12-07).
 // ---------------------------------------------------------------------------
 
 fn encode_sub_word(width: SubWord, write: bool, ureg: Ureg, addr: SubAddr, cond: u8) -> Result<u64, EncodeError> {
@@ -3247,7 +3250,9 @@ mod tests {
 
     #[test]
     fn sat_and_rnd_words() {
-        // Register field 3 where there is one.
+        // Register field 3 where there is one.  Table 18-7's SAT and RND
+        // rows (F, the selector, x for signed); each word ran on the board (2026-12-07)
+        // and saturated or rounded the register it names.
         for (op, want) in [
             (MulOp::Sat { rn: Some(3), mr: Mr::F, signed: true, frac: true }, 0x013e00109300u64),
             (MulOp::Sat { rn: Some(3), mr: Mr::B, signed: true, frac: true }, 0x013e0010b300),
@@ -3576,7 +3581,8 @@ mod tests {
     }
 
     /// `R1 = R1 * R5 (SSI), R3 = PM (0x1,I10)` is
-    /// 653e09970115 -- G in bit 40, bit 38 the post-modify bit.
+    /// 653e09970115 -- G in bit 40, bit 38 the post-modify bit (Type
+    /// 4a's figure); the word ran on the board (2026-12-07).
     #[test]
     fn type4_pm_sets_g_in_bit_40() {
         let w = encode(&Instruction::ComputeLoadStore {
@@ -4078,6 +4084,8 @@ mod tests {
 
     // -- Type 15: ureg <-> DM/PM with 32-bit offset --
 
+    // Type 15a's fields, ASTATx 0x76 in the UREG table; the word ran on the board (2026-12-07)
+    // and stored ASTATx.
     #[test]
     fn type15_system_ureg_keeps_its_code() {
         let instr = Instruction::UregMemAccess {
@@ -4421,7 +4429,10 @@ mod tests {
     // Absolute encodings.  These have to be
     // absolute: the encoder put the I register and DB in the wrong
     // fields and the disassembler read them back from the same wrong
-    // fields, so every round-trip agreed with itself.
+    // fields, so every round-trip agreed with itself.  The fields are
+    // Type 9a's (b, cond, pmi, pmm, j, e, compute); every word ran on the board (2026-12-07),
+    // jumping or calling where it names, the ELSE compute when the
+    // condition failed and the other one when it held.
     #[test]
     fn type9a_encodes_absolute_words() {
         // (call, cond, pm_i, pm_m, delayed, compute, want)

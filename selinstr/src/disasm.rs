@@ -1799,7 +1799,9 @@ mod tests {
     }
 
     /// Float multifunctions print the float multiply and the ALU op
-    /// mf_op[2:0] names; fixed ones their (SSFR)/(SSF) multiply.
+    /// mf_op[2:0] names; fixed ones their (SSFR)/(SSF) multiply.  The
+    /// words are selas's multifunctions_encode ones: register fields of
+    /// Tables 18-15 to 18-19, the operation the board's (each word ran on the board (2026-12-07)).
     #[test]
     fn multifunctions_decode() {
         let cases: &[(u64, &str)] = &[
@@ -1825,6 +1827,7 @@ mod tests {
         disassemble(&bytes, 0x1000, false)
     }
 
+    // NOP is the all-zero word (Type 22a), run by every program.
     #[test]
     fn test_nop() {
         assert_eq!(dis(0x000000000000), "NOP");
@@ -2053,8 +2056,8 @@ mod tests {
 
     #[test]
     fn test_imm_load_type17() {
-        // Type 17: 000_01111
-        // R0 = 0x12345678, ureg=0x00 (R0), imm32=0x12345678
+        // Type 17a: 000_01111, ureg in bits 38:32 (UREG table), the data
+        // below; `R0 = 0x12345678` ran on the board (2026-12-07).
         let word: u64 = (0x0Fu64 << 40) | 0x12345678; // ureg=0x00 (R0)
         assert_eq!(dis(word), "R0 = 0x12345678"); // uppercase before lowercase conversion
     }
@@ -2112,7 +2115,8 @@ mod tests {
 
     #[test]
     fn test_indirect_call_type9a() {
-        // The word for `CALL (M9,I10)`.  This
+        // The word for `CALL (M9,I10)`, Type 9a's fields (b, pmi, pmm);
+        // it ran on the board (2026-12-07) and returned.  This
         // used to be built here from the field positions the decoder
         // itself used -- pmi at bits[26:24] -- so it asserted only that
         // the decoder agreed with itself, and went on passing while
@@ -2123,8 +2127,8 @@ mod tests {
 
     #[test]
     fn test_bit_set_type18() {
-        // Type 18: 000_10100
-        // BIT SET MODE1 0x1000 — byte4=0x02
+        // Type 18a: 000_10100, bop 39:37 (BOP table: SET 000), sreg 35:32
+        // (MODE1, 0x72 in the UREG table); the word ran on the board (2026-12-07).
         let word: u64 = (0x14u64 << 40) | (0x02u64 << 32) | 0x00001000;
         assert_eq!(dis(word), "BIT SET MODE1 0x1000");
     }
@@ -2149,7 +2153,8 @@ mod tests {
 
     #[test]
     fn test_type14_dm_read() {
-        // Type 14: 000_100xx at bits 44-40, i.e. sub >> 2 == 0b100
+        // Type 14a: 000_100xx at bits 44-40, i.e. sub >> 2 == 0b100,
+        // g bit 41, d bit 40, the word ran on the board (2026-12-07) at a linked address.
         // sub = 0b10000 (G=0 DM, D=0 read)
         // ureg=R0, addr=0x00090000
         // ureg=R0(0x00)
@@ -2166,8 +2171,8 @@ mod tests {
 
     #[test]
     fn test_modify_type19() {
-        // Type 19: 000_10110
-        // I4=MODIFY(I4, 0x4) — byte4=0x04
+        // Type 19a: 000_101, sc 41:40 (10), w, g, idis 37:35, is 34:32;
+        // `I4=MODIFY (I4,0x4)` ran on the board (2026-12-07).
         let word: u64 = (0x16u64 << 40) | (0x04u64 << 32) | 0x00000004;
         assert_eq!(dis(word), "I4=MODIFY (I4,0x4)");
     }
@@ -2262,7 +2267,10 @@ mod tests {
     #[test]
     fn test_type7_compute_modify() {
         // `R0 = R1 + R2, MODIFY(I3, M3)` and the same with
-        // a destination and a condition, as absolute words.
+        // a destination and a condition, as absolute words: Type 7a's
+        // g, condition, is, m and compute fields; idis is the destination
+        // XOR the source, and (SW) bit 23, as the board shows: each word
+        // ran there (2026-12-07), conditions true and false.
         assert_eq!(dis(0x043e_d800_1012), "R0 = R1 + R2 , I3=MODIFY (I3,M3)");
         assert_eq!(dis(0x0400_d900_1012), "IF EQ R0 = R1 + R2 , I2=MODIFY (I3,M3)");
         assert_eq!(dis(0x0402_d800_0000), "IF LT I3=MODIFY (I3,M3)");
@@ -2289,6 +2297,8 @@ mod tests {
         assert_eq!(result[0].raw, [0x00, 0x80, 0x00, 0x00, 0x00, 0x00]);
     }
 
+    // Type 14a's l (bit 39); the words ran on the board (2026-12-07),
+    // the (LW) ones loading and storing the register pair.
     #[test]
     fn type14_long_word_is_bit_39() {
         assert_eq!(decode_instruction(0x1001_0000_0100), "R1=DM (0x100)");

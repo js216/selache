@@ -697,7 +697,8 @@ mod tests {
     }
 
     /// A MODIFY with no compute and no scaling compresses to the 32-bit
-    /// form; one with either stays 48 bits.
+    /// form; one with either stays 48 bits.  Type 7b's figure; both 32-bit
+    /// words ran on the board (2026-12-07).
     #[test]
     fn modify_compresses_to_32_bits() {
         let m = |dst: u8, width: MemWidth, compute: Option<ComputeOp>| Instruction::DagModify {
@@ -799,7 +800,8 @@ mod tests {
     }
 
     /// An indirect CALL sets p1 bit 7; bit 6 is LA, so a CALL encoded
-    /// there ran as a JUMP (LA) that never returned.
+    /// there ran as a JUMP (LA) that never returned.  Type 9b's figure;
+    /// the three words ran on the board (2026-12-07).
     #[test]
     fn indirect_call_is_bit_7() {
         let ij = |call: bool, delayed: bool| {
@@ -885,6 +887,7 @@ mod tests {
         assert_eq!(visa_ureg_code(0x80), None); // seven bits only
     }
 
+    // Type 3b's fields; the word ran on the board (2026-12-07) and stored ASTATx.
     #[test]
     fn astatx_dag_move_compresses_to_32_bits() {
         let instr = Instruction::UregDagMove {
@@ -905,6 +908,8 @@ mod tests {
         ));
     }
 
+    // Type 15b's fields; the word ran on the board (2026-12-07) and stored ASTATx a word
+    // below I6.
     #[test]
     fn astatx_stack_access_compresses_to_32_bits() {
         let instr = Instruction::UregMemAccess {

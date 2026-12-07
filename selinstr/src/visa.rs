@@ -1062,7 +1062,9 @@ mod tests {
     }
 
     /// The 32-bit indirect branches: bit 7 of the first parcel
-    /// is CALL, bit 6 LA, and bit 8 of the second CI.
+    /// is CALL, bit 6 LA, and bit 8 of the second CI (Type 9b's figure).
+    /// The JUMP, CALL and CALL (DB) words, and the (CI) one as a jump, ran on the board (2026-12-07);
+    /// (LA) runs only out of a loop body, which is 48 bits.
     #[test]
     fn indirect_branch_bits() {
         assert_eq!(decode_32(0x083f_283f), "jump (m13,i12)");
@@ -1076,7 +1078,8 @@ mod tests {
     /// multiply until the short-form decoder learned bit 22.
     /// `MODIFY(I3, M3)` is `043ed83f` in 32 bits and
     /// `043ed8000000` in 48; the six low bits of the second parcel tell
-    /// them apart, as for the other two-width types.
+    /// them apart, as for the other two-width types (Type 7b's figure).
+    /// `04bed9000000` is `I2=MODIFY (I3,M3)(NW)`.  All four ran on the board (2026-12-07).
     #[test]
     fn a_modify_is_sized_by_its_second_parcel() {
         assert_eq!(visa_width(0x043e, 0xd83f), InstrWidth::W32);
@@ -1085,11 +1088,14 @@ mod tests {
         assert_eq!(decode_32(0x043e_d93f), "i2=modify (i3,m3)");
     }
 
+    // Type 2b; the word ran on the board (2026-12-07) and computed both results.
     #[test]
     fn a_short_multifunction_decodes_whole() {
         assert_eq!(decode_32(0x01d8_8c00), "f8 = f0 * f4 , f12 = f8 + f12");
     }
 
+    // Type 16b's fields; on the board (2026-12-07) the three words
+    // stored 0xffffffff, 0x1234 and 0xffff8000.
     #[test]
     fn type16b_sign_extends_its_data() {
         let text = |b: [u8; 4]| disassemble_visa(&b, 0, crate::disasm::decode_instruction)[0].text.clone();
