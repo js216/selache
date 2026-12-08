@@ -4059,6 +4059,19 @@ impl<'p> Machine<'p> {
         };
     }
 
+    /// The all-ones result FIX, TRUNC, LOGB and MANT give for a NaN or a
+    /// value FIX cannot hold: 40 bits, the low eight clear under RND32
+    /// (the board, 2026-12-08: `PX = R0` after `R0 = TRUNC F12` of a NaN,
+    /// an infinity or 2^32, FIX, BY, LOGB and MANT of a NaN; insn_fuzz
+    /// seed 318483687).
+    fn ones40(&self) -> u64 {
+        if self.mode1c() & MODE1_RND32 != 0 {
+            0xFFFF_FFFF << 8
+        } else {
+            MASK40
+        }
+    }
+
     /// The NaN a float result of `frac_bits` fraction bits is (`set_float_exact`).
     fn nan40(&self, frac_bits: u32) -> u64 {
         if frac_bits < 31 || self.mode1c() & MODE1_RND32 != 0 {
@@ -4220,6 +4233,9 @@ impl<'p> Machine<'p> {
                     (1u32 << 31) | ((r & 0x7FFF_FFFF) as u32)
                 };
                 self.set_fixed(rn, v, false, !nan && exp == 0xFF);
+                if nan {
+                    self.set_r40(rn, self.ones40());
+                }
                 let a = &mut self.astat;
                 (a.as_, a.an, a.ai, a.af) = (!nan && r >> 39 != 0, false, nan, true);
                 self.fp_fixed_result(rn);
@@ -4243,6 +4259,9 @@ impl<'p> Machine<'p> {
                         (if sat { 0x8000_0000 } else { 0xFF80_0000 }, true)
                     };
                     self.set_rf(rn, v);
+                    if nan {
+                        self.set_r40(rn, self.ones40());
+                    }
                     let a = &mut self.astat;
                     (a.az, a.an, a.av, a.ai, a.ac, a.as_) = (false, neg, !nan, nan, false, false);
                 } else {
@@ -4301,7 +4320,11 @@ impl<'p> Machine<'p> {
                     let nan = nan(self, rx);
                     let sat = !nan && self.mode1c() & MODE1_ALUSAT != 0;
                     let neg = sat && x < 0.0;
-                    self.set_rf(rn, if !sat { 0xFFFF_FFFF } else if neg { 0x8000_0000 } else { 0x7FFF_FFFF });
+                    if sat {
+                        self.set_rf(rn, if neg { 0x8000_0000 } else { 0x7FFF_FFFF });
+                    } else {
+                        self.set_r40(rn, self.ones40());
+                    }
                     let a = &mut self.astat;
                     (a.az, a.an, a.av, a.ai, a.ac, a.as_, a.af) = (false, neg, !nan, !sat, false, false, true);
                 } else {
@@ -11732,6 +11755,15 @@ mod tests {
             assert_eq!(low(false, op), 0xFF00_0000, "{op}");
         }
         assert_eq!(low(false, "F15 = RND F15"), 0);
+        let fix = |rnd32: bool, x: &str, op: &str| {
+            let m = run(&[if rnd32 { "BIT SET MODE1 0x10000" } else { "BIT CLR MODE1 0x10000" }, x, "R3 = 3", op, "PX = R0", "R5 = PX1", "R6 = PX2"]);
+            (m.rf(5), m.rf(6))
+        };
+        for (x, op) in [("R12 = 0x7FC00000", "R0 = TRUNC F12"), ("R12 = 0x4F800000", "R0 = FIX F12 BY R3"), ("R12 = 0xFF800000", "R0 = FIX F12"),
+                        ("R12 = 0x7FC00000", "R0 = LOGB F12"), ("R12 = 0x7FC00000", "R0 = MANT F12")] {
+            assert_eq!(fix(false, x, op), (0xFF00_0000, 0xFFFF_FFFF), "{op}");
+            assert_eq!(fix(true, x, op), (0, 0xFFFF_FFFF), "{op}");
+        }
     }
 
     /// PUSH STS and POP STS wait five cycles each (the board, 2026-12-08,
