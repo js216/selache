@@ -9,6 +9,17 @@
    jump selas encodes to 0x800000 or above goes elsewhere: wrong code;
    check whether selcc, seld relocations or libsel can produce one.
 
+1. [correctness] (EX) loads and stores on the ADSP-2156x: selas accepts
+   them, but the Programming Reference's semaphore chapter limits
+   exclusive access to the SC57x/58x/59x, and on the board the 2156x
+   runs them as plain accesses (in L2 they also clear AZ, and the store
+   always succeeds), so a spin-lock built on them assembles and runs
+   but protects nothing.  The user decided (2026-12-08): selas refuses
+   (EX) for the 2156x processors, with an error that says why.  Same
+   in selinstr's encoder; the disassembler marks such words; selsim
+   keeps running them as the board does.  asm_fuzz generates them as
+   refused forms.  Check that selcc and libsel never emit (EX).
+
 41. [correctness] An instruction-level fuzzer, selsim against the board,
    below selcc.  Generated instruction sequences (not C), each from random
    register, flag and status state, many to one boot image; compare the
