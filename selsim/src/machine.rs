@@ -1071,6 +1071,9 @@ pub struct Machine<'p> {
     /// PEy's half of a branch's compute: its condition is the branch's
     /// (branch_cond), not a compute's.
     cond_as_branch: bool,
+    /// The instruction running is a branch with a compute (Types 9 and
+    /// 11): its flags take MODE1's ALUSAT as it stands (set_fixed).
+    in_branch: bool,
     /// The AC a compute's AC condition read from an ASTAT written by the
     /// instruction before, by instruction and element: the CI of an add
     /// right after takes it (alu, the board, 2026-12-07).
@@ -1552,6 +1555,7 @@ impl<'p> Machine<'p> {
             bsat_prev: false,
             bsat_at: u64::MAX - 1,
             cond_as_branch: false,
+            in_branch: false,
             ci_from_cond: std::cell::Cell::new(None),
             cond_tested: std::cell::Cell::new(u64::MAX),
             fwd_miss: std::cell::Cell::new([None, None]),
@@ -3617,7 +3621,13 @@ impl<'p> Machine<'p> {
     }
 
     fn set_fixed(&mut self, rn: u32, v: u32, ac: bool, av: bool) {
-        self.alu_sat_at = (self.instret, self.mode1c() & MODE1_ALUSAT != 0);
+        // A branch's compute, its own LT aside, leaves flags whose LT
+        // takes MODE1's ALUSAT as it stands, a write just before
+        // included (the board, 2026-12-07: `BIT SET MODE1 ALUSAT; IF NOT
+        // TRUE JUMP (PC, 1), R10 = R11 + R15` wrapping, then `IF GE R0 =
+        // PASS R5` runs, after a plain add it does not).
+        let m = if self.in_branch || self.cond_as_branch { self.mode1 } else { self.mode1c() };
+        self.alu_sat_at = (self.instret, m & MODE1_ALUSAT != 0);
         self.bsat = self.alu_sat_at.1;
         self.bsat_at = u64::MAX - 1;
         self.set_rf(rn, v);
@@ -4796,8 +4806,12 @@ impl<'p> Machine<'p> {
                     | Trunc { rx, .. } => v.push(rx),
                 }
             }
+            // A multiply into MRF or MRB waits for its operands as one into
+            // a register does (the board, 2026-12-07: `F0 = F8 - F12;
+            // MRB = R0 * R1 (UUI)` takes a cycle more than with R4 for R0,
+            // which a branch's SF finds).
             ComputeOp::Mul(m) => {
-                if let MulOp::FMul { rx, ry, .. } | MulOp::Fix { dst: MulDst::Reg(_), rx, ry, .. } = *m {
+                if let MulOp::FMul { rx, ry, .. } | MulOp::Fix { rx, ry, .. } = *m {
                     v.extend([rx, ry]);
                 }
             }
@@ -4989,6 +5003,22 @@ impl<'p> Machine<'p> {
         for p in self.producers.iter_mut().filter(|p| p.at == now) {
             p.cond = true;
         }
+    }
+
+    /// A branch's compute; an ELSE compute run beside the jump taken,
+    /// which SF's two tests allow, writes its register but leaves the
+    /// bit FIFO (the board, 2026-12-07: `BITDEP R6 BY 24; IF NOT SF JUMP
+    /// (PC, 3), ELSE R5 = BITEXT R7` writes R5 and leaves BFFWRP and the
+    /// bits, with an access beside it (Type 10a) too; BITDEP and `BFFWRP
+    /// = R7` alike).
+    fn branch_compute(&mut self, op: &ComputeOp, beside_jump: bool) -> Result<(), String> {
+        if !beside_jump {
+            return self.compute(op);
+        }
+        let fifo = (self.bff, self.bffwrp, self.bffwrp_hist.clone());
+        let res = self.compute(op);
+        (self.bff, self.bffwrp, self.bffwrp_hist) = fifo;
+        res
     }
 
     /// A compute, its operands as `fwd_stale` has them right after a
@@ -5953,7 +5983,23 @@ impl<'p> Machine<'p> {
         let sat_before = self.mode1 & MODE1_ALUSAT;
         let glitch_m = self.glitch_apply();
         let latch = self.alu_latch;
+        let branch = matches!(instr, Instruction::Branch { .. } | Instruction::IndirectBranch { .. } | Instruction::Return { .. } | Instruction::BranchCompute { .. });
+        self.in_branch = matches!(
+            instr,
+            Instruction::BranchCompute { .. } | Instruction::IndirectBranch { compute: Some(_), .. } | Instruction::Return { compute: Some(_), .. }
+        );
         let halted = self.exec(&instr, pc, next, in_delay);
+        self.in_branch = false;
+        // A branch, taken or not, gives a later branch's LT MODE1's
+        // ALUSAT as it stands (the board, 2026-12-07: `BIT SET MODE1
+        // ALUSAT; R10 = R11 + R15, R11 = R11 - R15` wrapping, then `IF GE
+        // JUMP` jumps any number of NOPs, loads, multiplies or shifts on,
+        // not with a JUMP, a CALL and RTS, or `IF EQ JUMP` not taken
+        // between).
+        if branch {
+            self.bsat = self.mode1 & MODE1_ALUSAT != 0;
+            self.bsat_at = u64::MAX - 1;
+        }
         self.glitch_i = None;
         if let Some((k, real)) = glitch_m {
             self.m[k] = real;
@@ -6737,7 +6783,7 @@ impl<'p> Machine<'p> {
                 // compute if it is not (Figure 15-5's e; as Type 9a's on the
                 // board, item 40, 2026-12-07).
                 if let Some(c) = compute.filter(|_| els != x_cond) {
-                    self.compute(&c)?;
+                    self.branch_compute(&c, els && taken)?;
                 }
                 if taken {
                     self.flush(delayed);
@@ -6846,7 +6892,7 @@ impl<'p> Machine<'p> {
                 // compute if it does not ("(if PEx COND) compute", "ELSE (if
                 // NOT PEx) compute"; board, item 40, 2026-12-07).
                 if compute.els != x_cond {
-                    self.compute(&compute.op)?;
+                    self.branch_compute(&compute.op, compute.els && taken)?;
                 }
                 if taken {
                     self.compute_branch_at = Some(self.instret);
@@ -7074,7 +7120,7 @@ impl<'p> Machine<'p> {
                 if let Some(c) = compute {
                     // As Type 9a's PC-relative form (BranchCompute).
                     if c.els != x_cond {
-                        self.compute(&c.op)?;
+                        self.branch_compute(&c.op, c.els && taken)?;
                     }
                 }
                 if taken {
@@ -7159,7 +7205,7 @@ impl<'p> Machine<'p> {
                             self.post_modify(n, self.m[(dm.m_reg & 7) as usize] as i32)
                         };
                         if let Some(c) = compute {
-                            self.compute(&c)?;
+                            self.branch_compute(&c, jump)?;
                         }
                         match stored {
                             Some(v) => self.write32(addr, v)?,
@@ -10670,6 +10716,48 @@ mod tests {
         assert_eq!((m.rf(6), m.rf(11)), (0x7000_0000, 0x90000));
         let m = with(0x8D42_0E48, 0x2D39_C7BF, true, &[&pre[..], &t, &["R0 = S11"]].concat());
         assert_eq!((m.rf(11), m.rf(0)), (0x8D420, 0x8D420));
+    }
+
+    /// A branch's LT: a branch between, taken or not, gives it MODE1's
+    /// ALUSAT as it stands; a branch's compute leaves flags tagged so for
+    /// a compute's condition right after (the board, 2026-12-07).
+    #[test]
+    fn a_branch_refreshes_the_alusat_of_a_later_branch_s_lt() {
+        let pre = ["R11 = 0x80000000", "R15 = 0xC7FADC07", "R5 = 5", "R0 = 0", "BIT SET MODE1 0x2000"];
+        // The dual add/sub wraps right after the write: by its own
+        // ALUSAT GE holds, by MODE1's not.
+        let d = "R10 = R11 + R15, R11 = R11 - R15";
+        let j = ["IF GE JUMP (PC, 2)", "R0 = PASS R5", "NOP"];
+        assert_eq!(run(&[&pre[..], &[d, "NOP", "NOP"], &j].concat()).rf(0), 0);
+        assert_eq!(run(&[&pre[..], &[d, "R4 = R8 * R2 (USF)", "NOP"], &j].concat()).rf(0), 0);
+        assert_eq!(run(&[&pre[..], &[d, "JUMP (PC, 1)"], &j].concat()).rf(0), 5);
+        assert_eq!(run(&[&pre[..], &[d, "IF EQ JUMP (PC, 1)"], &j].concat()).rf(0), 5);
+        let m = run(&[&pre[..], &["IF NOT TRUE JUMP (PC, 1), R10 = R11 + R15", "IF GE R0 = PASS R5"]].concat());
+        assert_eq!(m.rf(0), 5);
+        assert_eq!(run(&[&pre[..], &["R10 = R11 + R15", "IF GE R0 = PASS R5"]].concat()).rf(0), 0);
+    }
+
+    /// A multiply into MRF or MRB waits for a float result made just
+    /// before as one into a register does (the board, 2026-12-07, by
+    /// when a branch's SF saw a write of BFFWRP).
+    #[test]
+    fn a_multiply_into_mr_waits_for_its_operands() {
+        let base = cycles(&["F0 = F8 - F12", "MRB = R4 * R1 (UUI)"]);
+        assert_eq!(cycles(&["F0 = F8 - F12", "MRB = R0 * R1 (UUI)"]), base + 1);
+        assert_eq!(cycles(&["F0 = F8 - F12", "MRF = MRF + R1 * R0 (UUI)"]), base + 1);
+    }
+
+    /// Type 10a with SF's two tests apart, the jump taken and the ELSE
+    /// part run: a bit FIFO operation there writes its register and
+    /// leaves the FIFO (the board, 2026-12-07).
+    #[test]
+    fn a_jump_else_bit_fifo_operation_beside_the_jump_leaves_the_fifo() {
+        let m = run(&["BFFWRP = 17", "R6 = 0xA24654C8", "R7 = 10", "R5 = 0x100", "I0 = 0x20000400", "BITDEP R6 BY 24",
+                      "IF NOT SF JUMP (PC, 1), ELSE R5 = BITEXT R7, R9 = DM(I0, M1)", "R8 = BFFWRP"]);
+        assert_eq!((m.rf(8), m.rf(5) != 0x100), (41, true));
+        let m = run(&["BFFWRP = 17", "R6 = 0xA24654C8", "R7 = 10", "R5 = 0x100", "BITDEP R6 BY 24",
+                      "IF NOT SF JUMP (PC, 1), ELSE R5 = BITEXT R7", "R8 = BFFWRP"]);
+        assert_eq!((m.rf(8), m.rf(5) != 0x100), (41, true));
     }
 
     /// In SIMD a conditional access or MODIFY steps its I register when
