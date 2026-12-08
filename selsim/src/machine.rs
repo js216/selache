@@ -4059,6 +4059,15 @@ impl<'p> Machine<'p> {
         };
     }
 
+    /// The NaN a float result of `frac_bits` fraction bits is (`set_float_exact`).
+    fn nan40(&self, frac_bits: u32) -> u64 {
+        if frac_bits < 31 || self.mode1c() & MODE1_RND32 != 0 {
+            fp::NAN40 & !0xFF
+        } else {
+            fp::NAN40
+        }
+    }
+
     /// Write a float ALU result: round, flag, place.
     fn set_float(&mut self, rn: u32, x: f64, ai: bool, frac_bits: u32) {
         self.set_float_exact(rn, x, 0.0, ai, frac_bits);
@@ -4066,8 +4075,12 @@ impl<'p> Machine<'p> {
 
     /// The same for a result x + err, err what f64 lost of it.
     fn set_float_exact(&mut self, rn: u32, x: f64, err: f64, ai: bool, frac_bits: u32) {
+        // A NaN rounded to 32 bits, by RND or under RND32 whatever the
+        // operation, has its low eight bits clear (the board, 2026-12-08:
+        // `PX = R15` after `F15 = F15 + F11`, `PASS`, `ABS`, `MAX`, `RND`
+        // of a NaN; insn_fuzz seed 1896799137).
         let (r, fl) = if ai {
-            (fp::NAN40, fp::RoundFlags::default())
+            (self.nan40(frac_bits), fp::RoundFlags::default())
         } else {
             fp::from_f64_exact(x, err, frac_bits, self.trunc_mode())
         };
@@ -4488,7 +4501,7 @@ impl<'p> Machine<'p> {
                     (a ^ b) >> 39 & 1
                 };
                 let (r, fl) = if ai || v.is_nan() {
-                    (fp::NAN40 & !(1u64 << 39) | sign << 39, fp::RoundFlags::default())
+                    (self.nan40(self.rnd_bits()) & !(1u64 << 39) | sign << 39, fp::RoundFlags::default())
                 } else {
                     fp::from_f64_exact(v, err, self.rnd_bits(), self.trunc_mode())
                 };
@@ -11703,6 +11716,22 @@ mod tests {
         assert_eq!(j("IF SF JUMP (PC, 2), ELSE R14 = R2 + 1", "R13 = PASS R14"), (8, 0x55));
         assert_eq!(j("IF SF JUMP (PC, 2), R14 = R2 + 1", "R13 = PASS R14"), (0x55, 8));
         assert_eq!(j("IF SF JUMP (PC, 2), ELSE R14 = R2 * R5 (SSI)", "R13 = PASS R14"), (0x55, 0x55));
+    }
+
+    /// A NaN result has its low eight bits clear under RND32, whatever
+    /// the operation, and from RND (the board, 2026-12-08, as `PX = R15`
+    /// shows them; insn_fuzz seeds 1896799137 and 1896799191).
+    #[test]
+    fn a_nan_rounded_to_32_bits_has_no_low_bits() {
+        let low = |rnd32: bool, op: &str| {
+            let m = run(&[if rnd32 { "BIT SET MODE1 0x10000" } else { "BIT CLR MODE1 0x10000" }, "R15 = 0x7FFFFFFF", "R11 = 0x3F800000", op, "PX = R15", "R5 = PX1"]);
+            m.rf(5)
+        };
+        for op in ["F15 = F15 + F11", "F15 = PASS F15", "F15 = F15 * F11", "F15 = (F15 + F11)/2", "F15 = F15 + F11, F1 = F15 - F11"] {
+            assert_eq!(low(true, op), 0, "{op}");
+            assert_eq!(low(false, op), 0xFF00_0000, "{op}");
+        }
+        assert_eq!(low(false, "F15 = RND F15"), 0);
     }
 
     /// PUSH STS and POP STS wait five cycles each (the board, 2026-12-08,
