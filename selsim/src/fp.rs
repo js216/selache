@@ -45,6 +45,12 @@ pub struct RoundFlags {
     pub overflow: bool,
     /// The result is zero or rounded below the normal range.
     pub zero: bool,
+    /// The exact value was below the normal range, though it rounded up
+    /// to the smallest normal: the part flags an underflow for it (the
+    /// board, 2026-12-07: under RND32 `F5 = F1 * F3`, F1 0x00FFFFFF and
+    /// F3 0.5, is 0x00800000 with MU and MUS; SCALB F1 BY -1 0x00800000
+    /// with AUS).
+    pub tiny: bool,
 }
 
 /// Round `x` to a float with `frac_bits` fraction bits (23 for the
@@ -79,6 +85,7 @@ pub fn from_f64(x: f64, frac_bits: u32, trunc: bool) -> (u64, RoundFlags) {
     // 53-bit significand with the hidden bit.
     let sig = mant | (1u64 << 52);
     let e_exact = e;
+    fl.tiny = e_exact + 127 <= 0;
     let drop = 52 - frac_bits;
     let mut kept = sig >> drop;
     let rem = sig & ((1u64 << drop) - 1);

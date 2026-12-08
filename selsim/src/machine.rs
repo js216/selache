@@ -822,7 +822,8 @@ pub struct Machine<'p> {
     /// The instruction that last changed the pointer, and the pointer
     /// before it, for the next instruction's forwarding (cond).
     bffwrp_changed: (u64, u32),
-    /// The cycle the instruction being run began at.
+    /// The cycle the instruction being run began at, as the board's
+    /// clock has it (`board_cycles`).
     start_cycle: u64,
     astat: Astat,
     stky: u32,
@@ -911,6 +912,15 @@ pub struct Machine<'p> {
     /// hardware loop).
     conflict_cache: ConflictCache,
     cache_due: Vec<(u64, Option<u32>, u64)>,
+    /// The instruction counts at which the misses outside a hardware loop
+    /// that the cache's state predicted when their access ran fall due:
+    /// on the board the cycle is lost at the access, not five on
+    /// (`board_cycles`).
+    due_early: Vec<u64>,
+    /// The first and last instruction counts of a taken delayed branch's
+    /// slots and the cycles its flush charged at the branch, which the
+    /// board loses after the slots (`board_cycles`).
+    slot_lead: (u64, u64, u64),
     /// Where the fetch last restarted (the first instruction not run in
     /// sequence after the one before), the sequential next instruction of
     /// the one running, and the instruction count of the last taken
@@ -1536,6 +1546,8 @@ impl<'p> Machine<'p> {
             fetch_dec: 0,
             conflict_cache: ConflictCache::default(),
             cache_due: Vec::new(),
+            due_early: Vec::new(),
+            slot_lead: (0, 0, 0),
             restart_at: 0,
             seq_next: 0,
             branch_at: 0,
@@ -2488,8 +2500,8 @@ impl<'p> Machine<'p> {
                 // 40, 2026-12-07: before a loop and after one left by (LA)).
                 0x7 => *self.curlcntr.last().unwrap_or(&0xFFFF_FFFF),
                 0x8 => self.lcntr,
-                0x9 => self.cycles as u32,
-                0xA => (self.cycles >> 32) as u32,
+                0x9 => self.board_cycles() as u32,
+                0xA => (self.board_cycles() >> 32) as u32,
                 0xB => (self.px >> 16) as u32,
                 0xC => (self.px & 0xFFFF) as u32,
                 0xD => (self.px >> 32) as u32,
@@ -2530,7 +2542,7 @@ impl<'p> Machine<'p> {
         // jump; `ASTATX = R2` there does not, one more NOP before it
         // does; first after the change neither does).
         if matches!(u & 0xFF, 0x76..=0x79) {
-            let t = self.cycles;
+            let t = self.board_cycles();
             for h in self.bffwrp_hist.iter_mut().filter(|h| h.0 <= t + 3) {
                 h.0 = h.0.min(t + 2);
             }
@@ -2917,6 +2929,33 @@ impl<'p> Machine<'p> {
             return Ok(sf == (c == 14));
         }
         self.cond_on(c, &self.astat, CondOf::Branch)
+    }
+
+    /// The cycle count as the board's clock shows it.  Outside a hardware
+    /// loop a PM-bus access whose postponed fetch the conflict cache will
+    /// not supply loses its cycle at once on the board, though selsim
+    /// charges it where the fetch falls due, five instructions on: the
+    /// misses predicted and not yet charged count here (the board,
+    /// 2026-12-07: `R6 = EMUCLK; PM(I8, M8) = R2; R8 = EMUCLK` reads 3,
+    /// not 2, a load or an immediate store alike; a PM access up to four
+    /// instructions before BITEXT leaves a branch's view of SF six
+    /// cycles on unchanged, one after BITEXT brings it a cycle nearer).
+    /// So a taken delayed branch's flush, which selsim charges at the
+    /// branch: on the board its cycles come after the slots (2026-12-07:
+    /// `R6 = EMUCLK; JUMP (DB); R8 = EMUCLK; R9 = EMUCLK` reads 2 and 3,
+    /// the target 8; a CALL or a taken conditional jump alike; and a
+    /// change of the bit FIFO's pointer in slot 1 reaches `IF SF JUMP` at
+    /// the target, one in slot 2 an instruction on).
+    fn board_cycles(&self) -> u64 {
+        let now = self.instret;
+        self.cycles + self.due_early.iter().filter(|&&d| d > now).count() as u64 - self.slot_lead()
+    }
+
+    /// The flush cycles charged ahead of the delayed branch's slot
+    /// running (`board_cycles`).
+    fn slot_lead(&self) -> u64 {
+        let (first, last, lead) = self.slot_lead;
+        if (first..=last).contains(&self.instret) { lead } else { 0 }
     }
 
     /// The write pointer a branch's SF or NOT SF tests: a change is seen
@@ -3873,7 +3912,7 @@ impl<'p> Machine<'p> {
         } else {
             fp::from_f64_exact(x, err, frac_bits, self.trunc_mode())
         };
-        self.fp_under = fl.zero && x != 0.0;
+        self.fp_under = (fl.zero || fl.tiny) && x != 0.0;
         self.set_r40(rn, r);
         self.astat.az = fl.zero || (!ai && r & 0x7F_FFFF_FFFF == 0);
         self.astat.an = !ai && r >> 39 != 0;
@@ -3943,7 +3982,18 @@ impl<'p> Machine<'p> {
                     err = -err;
                 }
                 let ai = nan(self, rx) || nan(self, ry) || v.is_nan();
+                // The halved sum below the normal range is a zero, even
+                // where it would round up to the smallest normal (the
+                // board, 2026-12-07: under RND32 (F1 + F2)/2 with F1
+                // 0x80FFFFFF and F2 0 is -0 with AZ and AUS; a product
+                // that rounds so keeps it).
+                let tiny = matches!(op, Avg { .. }) && !ai && v != 0.0 && v.abs() < f64::from(f32::MIN_POSITIVE);
+                if tiny {
+                    v = if v.is_sign_negative() { -0.0 } else { 0.0 };
+                    err = 0.0;
+                }
                 self.set_float_exact(rn, v, err, ai, nb);
+                self.fp_under |= tiny;
             }
             Comp { rx, ry } => {
                 let (x, y) = (fx(self, rx), fx(self, ry));
@@ -3968,10 +4018,19 @@ impl<'p> Machine<'p> {
             // Rounded as the mode says, which only a result below FLT_MIN
             // feels: (2 - 2^-23) * 2^-127 is FLT_MIN under RND32
             // (cctest_scalb_logb_edges).
+            // The new exponent keeps eight bits: one that underflows to
+            // a multiple of 256 below the range is the denormal boundary's,
+            // whatever k's high bits, and rounds there (the board,
+            // 2026-12-07: under RND32 -1.99999988 * 2^64 SCALB by
+            // 0xB1869A41, 0x80000041 or -191 - 15 * 256 is -FLT_MIN, AZ clear;
+            // by -192 or 0xB1869A40 -0; a mantissa not all ones -0).
             Scalb { rn, rx, ry } => {
                 let x = fx(self, rx);
                 let k = self.rf(ry) as i32;
                 let ai = nan(self, rx);
+                let e = ((self.fin(rx) >> 31) & 0xFF) as i64;
+                let s = e + i64::from(k);
+                let k = if (1..255).contains(&e) && s <= 0 && s % 256 == 0 { -(e as i32) } else { k };
                 self.set_float(rn, x * 2f64.powi(k.clamp(-400, 400)), ai, nb);
             }
             // The fraction with its hidden 1, an infinity's with AV, a
@@ -4276,7 +4335,7 @@ impl<'p> Machine<'p> {
                 self.set_r40(rn, r);
                 self.astat.mn = r >> 39 != 0 && !ai && !v.is_nan();
                 self.astat.mv = fl.overflow;
-                self.astat.mu = fl.zero && v != 0.0;
+                self.astat.mu = (fl.zero || fl.tiny) && v != 0.0;
                 self.astat.mi = ai || v.is_nan();
                 // Sticky as MUS, MVS and MIS (Table 3-9).
                 self.stky |= if self.astat.mu { STKY_MUS } else { 0 }
@@ -4936,6 +4995,10 @@ impl<'p> Machine<'p> {
             UregDagMove { pm, .. } | UregMemAccess { pm, .. } | ImmStore { pm, .. } => *pm,
             SubWordMove { addr: SubAddr::Dag { pm, .. } | SubAddr::Imm { pm, .. }, .. } => *pm,
             ImmShiftMem { i_reg, .. } => *i_reg >= 8,
+            // Type 4's PM access too (the board, 2026-12-07: `R6 =
+            // EMUCLK; BITDEP R9 BY R10, PM(2, I8) = R4; NOP; NOP; NOP; R8 =
+            // EMUCLK` reads 6, not 5).
+            ComputeLoadStore { access, .. } => access.pm,
             _ => false,
         }
     }
@@ -5723,6 +5786,9 @@ impl<'p> Machine<'p> {
         self.branch_at = self.instret;
         let slots = if delayed { 2 } else { 0 };
         self.cycles += 6 - slots;
+        if delayed {
+            self.slot_lead = (self.instret + 1, self.instret + 2, 6 - slots);
+        }
         // A delayed branch refills after its two slots.
         self.refill |= !delayed;
     }
@@ -5840,7 +5906,9 @@ impl<'p> Machine<'p> {
         self.cur_pc = pc;
         self.instret += 1;
         self.cycles += 1;
-        self.start_cycle = self.cycles;
+        let now = self.instret;
+        self.due_early.retain(|&d| d >= now);
+        self.start_cycle = self.cycles + self.due_early.len() as u64 - self.slot_lead();
         let from_l2 = std::mem::replace(&mut self.prev_in_l2, is_l2_code(pc));
         let landed = std::mem::take(&mut self.landed);
         if is_l2_code(pc) {
@@ -5996,6 +6064,7 @@ impl<'p> Machine<'p> {
             .map(|d| (d.1.unwrap_or(pc), d.2 == self.flushes, d.2 != u64::MAX && self.branch_at <= d.0 - 5 + 2))
             .collect();
         self.cache_due.retain(|d| d.0 != now);
+        self.due_early.retain(|&d| d > now);
         let mut missed_in_line = 0;
         for (key, in_line, near_branch) in keys {
             let hit = if !in_line && near_branch {
@@ -6023,6 +6092,29 @@ impl<'p> Machine<'p> {
         );
         let halted = self.exec(&instr, pc, next, in_delay);
         self.in_branch = false;
+        // An ALU compute under a condition, run or not, gives a later
+        // branch's LT the ALUSAT it would make its flags under; a
+        // multiply, a shift or a load does not (the board, 2026-12-07:
+        // after `PUSH STS; POP STS` with ALUSAT on, which the push
+        // cleared by MMASK, `R6 = R2 - 1` wraps; then `IF TF R0 = -R4`,
+        // `R0 = R4 + R4` or `F0 = F4 + F4`, TF false, a NOP before or
+        // after it or neither, and `IF GE JUMP` jumps; with a NOP, a
+        // shift, a multiply or a load there it does not).
+        let alu_compute = Self::instr_compute(&instr)
+            .is_some_and(|c| matches!(c, ComputeOp::Alu(_) | ComputeOp::Falu(_) | ComputeOp::Multi(_) | ComputeOp::Dfalu(_)));
+        if !branch && alu_compute {
+            self.bsat = self.mode1c() & MODE1_ALUSAT != 0;
+            self.bsat_at = u64::MAX - 1;
+        }
+        // Only an ALU compute under the stale AC hands it on as the next
+        // add's carry in (`alu`): under a multiply, a shift or a move
+        // the next one adds the AC written (the board, 2026-12-07:
+        // `ASTATX = R9; IF AC R2 = R3 * R9 (SSI); IF LE R0 = R14 - R12 +
+        // CI - 1`, the AC before the write clear, R9's set, adds 1; with
+        // `IF AC R2 = R3 + R9` 0).
+        if !alu_compute && self.ci_from_cond.get().is_some_and(|c| c.0 == self.instret) {
+            self.ci_from_cond.set(None);
+        }
         // A branch, taken or not, gives a later branch's LT MODE1's
         // ALUSAT as it stands (the board, 2026-12-07: `BIT SET MODE1
         // ALUSAT; R10 = R11 + R15, R11 = R11 - R15` wrapping, then `IF GE
@@ -6040,9 +6132,18 @@ impl<'p> Machine<'p> {
         let halted = halted.map_err(|e| Self::stop(format!("{e} at 0x{pc:x} ({}): {}", self.prog.locate(pc), dec.text)))?;
         self.glitch_track(&instr, latch);
         // A change of ALUSAT reaches a branch's LT an instruction late.
-        if self.mode1 & MODE1_ALUSAT != sat_before && self.bsat_at != self.instret {
-            self.bsat_prev = self.bsat;
-            self.bsat = sat_before == 0;
+        // So does a BIT SET, CLR or TGL of MODE1 that waits (`BitOp`),
+        // whatever it changes, the branch right after taking ALUSAT as
+        // it was before (the board, 2026-12-07: after `PUSH STS; POP
+        // STS` with ALUSAT on, `R3 = R2 + R8, R8 = R2 - R8` wrapping
+        // under the MODE1 the push left, then `BIT CLR MODE1 0x1000000`
+        // and `IF LT JUMP` jumps, with a NOP between too; `BIT CLR MODE1
+        // ALUSAT` there jumps right after it, not a NOP on; with a NOP in
+        // place of the BIT operation it does not).
+        let waiting_bit = matches!(instr, Instruction::BitOp { op: 0 | 1 | 4, sreg: 0x02, data } if data != MODE1_PEYEN);
+        if (self.mode1 & MODE1_ALUSAT != sat_before || waiting_bit) && self.bsat_at != self.instret {
+            self.bsat_prev = if waiting_bit { sat_before != 0 } else { self.bsat };
+            self.bsat = self.mode1 & MODE1_ALUSAT != 0;
             self.bsat_at = self.instret;
         }
         match exclusive {
@@ -6211,6 +6312,11 @@ impl<'p> Machine<'p> {
                     None => 5,
                 };
                 self.cache_due.push((self.instret + u64::from(due), key, if in_loop { u64::MAX } else { self.flushes }));
+                if let (false, Some(k)) = (in_loop, key) {
+                    if self.mode2 & MODE2_CADIS != 0 || !self.conflict_cache.holds(k) {
+                        self.due_early.push(self.instret + u64::from(due));
+                    }
+                }
             }
         }
         // Nor does the DM half of a dual move: the PM access puts the fetch
@@ -10674,8 +10780,8 @@ mod tests {
 
     /// ASTAT writes (the board, 2026-12-07): one right after another is
     /// seen by the next compute; EXP (EX) sees one at once; a
-    /// conditional add's CI right after an AC condition read from a
-    /// fresh write is the AC that condition saw.
+    /// conditional add's CI right after an ALU compute under an AC
+    /// condition read from a fresh write is the AC that condition saw.
     #[test]
     fn astat_write_latency_corners() {
         let m = run(&["R1 = 0x111", "R2 = 0x222", "BIT SET ASTATX 1", "BIT SET ASTATX 8", "IF AC R1 = PASS R2"]);
@@ -10689,6 +10795,10 @@ mod tests {
         assert_eq!(with("IF AC R2 = R9 + R10", "IF AC R0 = R9 + CI"), 0x20);
         assert_eq!(with("IF EQ R2 = R9 + R10", "IF AC R0 = R9 + CI"), 0x21);
         assert_eq!(with("IF AC R2 = R9 + R10", "R0 = R9 + CI"), 0x21);
+        // A multiply, a shift or a move under that condition leaves the
+        // next add the AC written.
+        assert_eq!(with("IF AC R2 = R9 * R10 (SSI)", "IF AC R0 = R9 + CI"), 0x21);
+        assert_eq!(with("IF AC R2 = LSHIFT R9 BY 2", "IF AC R0 = R9 + CI"), 0x21);
     }
 
     /// Under RND32 a float operand's eight low bits read as zeros
@@ -10779,6 +10889,84 @@ mod tests {
         let m = run(&[&pre[..], &["IF NOT TRUE JUMP (PC, 1), R10 = R11 + R15", "IF GE R0 = PASS R5"]].concat());
         assert_eq!(m.rf(0), 5);
         assert_eq!(run(&[&pre[..], &["R10 = R11 + R15", "IF GE R0 = PASS R5"]].concat()).rf(0), 0);
+    }
+
+    /// After `PUSH STS; POP STS` with ALUSAT on, which the push cleared
+    /// by MMASK, a subtract or a dual add/sub wraps; a branch's LT then
+    /// takes MODE1's ALUSAT once an ALU compute under a condition, run
+    /// or not, or a BIT operation of MODE1 that waits comes between, the
+    /// branch right after the BIT operation as it was before (the
+    /// board, 2026-12-07).
+    #[test]
+    fn an_alu_compute_or_a_mode1_bit_op_refreshes_a_branch_s_alusat() {
+        let pre = ["R2 = 0x80000000", "R4 = 3", "R5 = 5", "R0 = 0", "BIT SET MODE1 0x2000", "MMASK = 0x2000",
+                   "PUSH STS", "POP STS", "R6 = R2 - 1"];
+        let ge = ["IF GE JUMP (PC, 2)", "R0 = PASS R5", "NOP"];
+        let r0 = |mid: &[&str], j: &[&str]| run(&[&pre[..], mid, j].concat()).rf(0);
+        assert_eq!(r0(&["NOP"], &ge), 5);
+        assert_eq!(r0(&["IF TF R1 = LSHIFT R4 BY 3"], &ge), 5);
+        assert_eq!(r0(&["IF TF R1 = R4 * R4 (SSI)"], &ge), 5);
+        assert_eq!(r0(&["IF TF R1 = -R4"], &ge), 0);
+        assert_eq!(r0(&["IF TF F1 = F4 + F4", "NOP"], &ge), 0);
+        assert_eq!(r0(&["NOP", "IF TF R1 = R4 + R4"], &ge), 0);
+        let pre = ["R2 = 0x8D5EDA61", "R8 = 0xEB82E794", "R5 = 5", "R0 = 0", "BIT SET MODE1 0x2000", "MMASK = 0x2000",
+                   "PUSH STS", "POP STS", "R3 = R2 + R8, R8 = R2 - R8"];
+        let lt = ["IF LT JUMP (PC, 2)", "R0 = PASS R5", "NOP"];
+        let r0 = |mid: &[&str]| run(&[&pre[..], mid, &lt].concat()).rf(0);
+        assert_eq!(r0(&["NOP"]), 5);
+        assert_eq!(r0(&["BIT CLR MODE1 0x1000000"]), 0);
+        assert_eq!(r0(&["BIT CLR MODE1 0x1000000", "NOP"]), 0);
+        assert_eq!(r0(&["BIT CLR MODE1 0x2000"]), 0);
+        assert_eq!(r0(&["BIT CLR MODE1 0x2000", "NOP"]), 5);
+        assert_eq!(r0(&["BIT TST MODE1 0x2000"]), 5);
+    }
+
+    /// Under RND32 a value just below the normal range that rounds up to
+    /// the smallest normal (the board, 2026-12-07): the average is -0 with
+    /// AZ and AUS; the product keeps 0x00800000, with MU and MUS; SCALB
+    /// keeps it with AUS, and comes to it from any scale that leaves the
+    /// exponent's eight bits at the boundary.
+    #[test]
+    fn a_result_rounding_up_to_the_smallest_normal_underflows() {
+        let pre = ["BIT SET MODE1 0x10000", "NOP", "R1 = 0x80FFFFFF", "R2 = 0", "R3 = 0x3F000000", "R4 = -1"];
+        let m = run(&[&pre[..], &["F5 = (F1 + F2)/2"]].concat());
+        assert_eq!((m.rf(5), m.astat.az, m.stky & STKY_AUS != 0), (0x8000_0000, true, true));
+        let m = run(&[&pre[..], &["F5 = F1 * F3"]].concat());
+        assert_eq!((m.rf(5), m.astat.mu, m.stky & STKY_MUS != 0), (0x8080_0000, true, true));
+        let m = run(&[&pre[..], &["F5 = SCALB F1 BY R4"]].concat());
+        assert_eq!((m.rf(5), m.astat.az, m.stky & STKY_AUS != 0), (0x8080_0000, false, true));
+        // SCALB's new exponent keeps eight bits: underflowing to a
+        // multiple of 256 below the range it rounds at the boundary.
+        let sc = |k: u32| {
+            let m = run(&["BIT SET MODE1 0x10000", "NOP", "R4 = 0xDFFFFFFF", &format!("R3 = 0x{k:X}"), "F6 = SCALB F4 BY R3"]);
+            (m.rf(6), m.astat.az)
+        };
+        assert_eq!(sc(0xB186_9A41), (0x8080_0000, false));
+        assert_eq!(sc(0xFFFF_F041), (0x8080_0000, false));
+        assert_eq!(sc(0xB186_9A40), (0x8000_0000, true));
+        assert_eq!(sc(0xFFFF_FF40), (0x8000_0000, true));
+    }
+
+    /// A taken delayed branch's flush costs its cycles after the slots
+    /// on the board (2026-12-07): EMUCLK in slot 1 and 2 reads 2 and 3
+    /// on from just before the jump, at the target 8; a change of the
+    /// bit FIFO's pointer in slot 1 reaches `IF SF JUMP` at the target.
+    #[test]
+    fn a_delayed_branch_s_slots_run_before_its_flush() {
+        let m = run(&["R6 = EMUCLK", "JUMP (PC, 4) (DB)", "R8 = EMUCLK", "R9 = EMUCLK", "NOP", "R10 = EMUCLK",
+                      "R5 = R8 - R6", "R7 = R10 - R6", "R9 = R9 - R6"]);
+        assert_eq!((m.rf(5), m.rf(9), m.rf(7)), (2, 3, 8));
+        let sf = |slots: [&str; 2], gap: usize| {
+            let mut p = vec!["BFFWRP = 26", "NOP", "NOP", "NOP", "NOP", "NOP", "JUMP (PC, 4) (DB)"];
+            p.extend(slots);
+            p.push("NOP");
+            p.extend(std::iter::repeat_n("NOP", gap));
+            p.extend(["IF SF JUMP (PC, 2)", "R3 = 9", "R4 = 1"]);
+            run(&p).rf(3) == 0
+        };
+        assert!(sf(["BFFWRP = 105", "NOP"], 0));
+        assert!(!sf(["NOP", "BFFWRP = 105"], 0));
+        assert!(sf(["NOP", "BFFWRP = 105"], 1));
     }
 
     /// BIT SET, CLR or TGL of MODE1 waits six cycles naming no bit too,
@@ -12682,6 +12870,40 @@ mod tests {
         // A status push brings the branch's SF up to date.
         let m = run(&["BFFWRP = 105", "PUSH STS", "IF SF JUMP (PC, 2)", "R3 = 9", "POP STS"]);
         assert_eq!(m.rf(3), 0);
+    }
+
+    /// A PM-bus access out of a hardware loop that the conflict cache
+    /// misses loses its cycle at once on the board (2026-12-07): `R6 =
+    /// EMUCLK; PM(I8, M8) = R2; R8 = EMUCLK` reads 3 apart, a NOP in its
+    /// place 2, Type 4's `PM(2, I8)` alike; before BITEXT, up to four
+    /// instructions back, it leaves a branch four NOPs on seeing SF as
+    /// before; after BITEXT, with three NOPs on, the branch sees the
+    /// change.
+    #[test]
+    fn a_pm_access_loses_its_conflict_cycle_at_once() {
+        let clock = |x: &str| {
+            let m = run(&["I8 = 0x2C0010", "M8 = 0", "R6 = EMUCLK", x, "R8 = EMUCLK", "R5 = R8 - R6"]);
+            m.rf(5)
+        };
+        assert_eq!(clock("PM(I8, M8) = R2"), 3);
+        assert_eq!(clock("R2 = PM(I8, M8)"), 3);
+        // Type 4's PM access alike (`R7 = PM(2, I8)`, `R1 = R1 + R2, R7 =
+        // PM(I8, 2)`, a store: 3; `R7 = DM(2, I0)` 2).
+        assert_eq!(clock("R7 = PM(2, I8)"), 3);
+        assert_eq!(clock("R1 = R1 + R2, PM(I8, 2) = R4"), 3);
+        assert_eq!(clock("R7 = DM(2, I0)"), 2);
+        assert_eq!(clock("NOP"), 2);
+        let jumped = |p: &[&str]| {
+            let mut s = vec!["I8 = 0x2C0010", "M8 = 0", "BFFWRP = 26", "NOP", "NOP", "NOP", "NOP", "NOP"];
+            s.extend_from_slice(p);
+            s.extend(["IF SF JUMP (PC, 2)", "R3 = 9", "R4 = 1"]);
+            run(&s).rf(3) == 0
+        };
+        let n = "NOP";
+        assert!(!jumped(&["PM(I8, M8) = R2", "BFFWRP = 105", n, n, n, n]));
+        assert!(!jumped(&["PM(I8, M8) = R2", n, n, n, "BFFWRP = 105", n, n, n, n]));
+        assert!(jumped(&["BFFWRP = 105", "PM(I8, M8) = R2", n, n, n]));
+        assert!(!jumped(&["BFFWRP = 105", "NOP", n, n, n]));
     }
 
     /// SV of the bit FIFO's operations (the board, 2026-12-07): a count
