@@ -1405,10 +1405,12 @@ class Gen:
             if r.random() < 0.15:
                 other = r.choice(["PUSH LOOP", "POP STS", "FLUSH CACHE", "INVALIDATE I_CACHE", "WRITEBACK DM_CACHE",
                                   "INVALIDATE PM_CACHE", "FLUSH DM_CACHE", ops[0]])
-                return r.choice([bad(", ".join(ops + [other]) if other not in ops or len(ops) == 1 else ops[0] + ", " + ops[0],
+                pair = len(ops) == 1 and other.split()[0] == kind and other.split()[1] != ops[0].split()[1] \
+                    and "I_CACHE" not in other + ops[0]
+                return r.choice([bad(", ".join(ops + [other]) if other not in ops and not pair else ops[0] + ", " + ops[0],
                                      "NEG:T20a:cache-combined"),
                                  bad("IF EQ " + ", ".join(ops), "NEG:T20a:cond"),
-                                 bad(f"{r.choice(['INVALIDATE', 'WRITEBACK', 'FLUSH'])} {r.choice(['L1_CACHE', 'DMCACHE', 'CACHE_DM', 'I_CACHE', 'PM'])}",
+                                 bad(f"{r.choice(['WRITEBACK', 'FLUSH'])} {r.choice(['L1_CACHE', 'DMCACHE', 'CACHE_DM', 'I_CACHE', 'PM'])}",
                                      "NEG:T20a:cache-name") if kind != "INVALIDATE" else bad("INVALIDATE CACHE", "NEG:T20a:cache-name"),
                                  bad(", ".join(ops) + " (DB)", "NEG:T20a:suffix")])
             w = 0x17 << 40
@@ -1490,6 +1492,9 @@ class Gen:
         sym = "ext." if not n else f"ext. {'+' if n > 0 else '-'} {abs(n)}"
         k = r.randrange(11)
         def case(text, w, key, mask=FULL):
+            # A 24-bit address field holds no offset past 24 bits.
+            if key in ("LBL:T8a", "LBL:T25a") and not -0x800000 <= n <= 0xFFFFFF:
+                return bad(text, "NEG:LBL:wide24")
             c = Case(text, [(w, mask)], keys=[key], single=True)
             c.reloc = ("ext.", n)
             return c
@@ -1622,7 +1627,7 @@ class Gen:
             return b
         if k == 4:
             # A doubled operator or comma.
-            for a, z in ((" = ", " = = "), (", ", ", , "), ("(", "(("), (" + ", " + + ")):
+            for a, z in ((" = ", " = = "), (", ", ", , "), ("(", "((")):
                 if a in t:
                     return bad(t.replace(a, z, 1), "NEG:junk:doubled")
             return None
@@ -1988,6 +1993,11 @@ def universe():
         acc(k)
     for k in ["space", "tab", "newline", "comment", "case", "punct", "label", "pair"]:
         acc(f"SP:{k}")
+    acc("IMM:-")
+    for g in range(2):
+        for wd in ["NW", "SW"]:
+            ref(f"T7a:g{g}:bare:{wd}")
+            ref(f"T19a:MODIFY:g{g}:bare:{wd}")
     # Every negative key the generators write.
     for m in re.finditer(r'"(NEG:[A-Za-z0-9_:.-]+)"', Path(__file__).read_text()):
         ref(m.group(1))
