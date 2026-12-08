@@ -61,7 +61,6 @@ pub enum Directive {
     /// boundary, which a `#pragma pack(1)` struct does not give a
     /// pointer that follows a `char`.
     Addr32 { place: String, target: String },
-    Byte(Vec<u8>),
     Align(u32),
     Set(String, String),
     /// `.NOCOMPRESS;` — suppress VISA compression for following
@@ -93,154 +92,10 @@ impl<'a> AsmParser<'a> {
 
     pub fn parse_all(&mut self) -> Result<Vec<ParsedLine>> {
         let mut results = Vec::new();
-        let mut in_var_init = false;
-        let mut struct_depth: u32 = 0;
-        let mut pending_line = String::new();
-        let lines: Vec<&str> = self.src.lines().collect();
-        let mut i = 0;
-        while i < lines.len() {
-            let raw_line = lines[i];
-            self.line += 1;
-            i += 1;
-            // Skip continuation lines of multi-line .VAR array initializers
-            if in_var_init {
-                let trimmed = strip_comment(raw_line).trim();
-                if trimmed.ends_with(';') {
-                    in_var_init = false;
-                }
-                continue;
-            }
-            // Skip .STRUCT body lines (brace-delimited)
-            if struct_depth > 0 {
-                let trimmed = strip_comment(raw_line).trim();
-                for c in trimmed.chars() {
-                    match c {
-                        '{' => struct_depth += 1,
-                        '}' => struct_depth = struct_depth.saturating_sub(1),
-                        _ => {}
-                    }
-                }
-                continue;
-            }
-            // Join multi-line instructions (lines ending with comma).
-            // Directives starting with '.' are excluded from joining UNLESS
-            // they are symbol-list directives (.GLOBAL, .EXTERN, .WEAK) or
-            // the pending buffer already holds a partial directive.
-            let trimmed = strip_comment(raw_line).trim();
-            let allow_dot_join = {
-                let u = trimmed.to_uppercase();
-                u.starts_with(".GLOBAL") || u.starts_with(".EXTERN") || u.starts_with(".WEAK")
-            };
-            let ends_with_comma = trimmed.ends_with(',')
-                && (!trimmed.starts_with('.')
-                    || allow_dot_join
-                    || (!pending_line.is_empty()
-                        && pending_line.trim().to_uppercase().starts_with(".GLOBAL")
-                        || pending_line.trim().to_uppercase().starts_with(".EXTERN")
-                        || pending_line.trim().to_uppercase().starts_with(".WEAK")));
-            // Also join lines ending with '|' (bitwise OR in multi-line
-            // register load or BIT expressions like MMASK = (expr | expr |...)
-            let ends_with_pipe = trimmed.ends_with('|');
-            if ends_with_comma || ends_with_pipe {
-                pending_line.push_str(trimmed);
-                pending_line.push(' ');
-                continue;
-            }
-            let was_joined = !pending_line.is_empty();
-            let effective_line = if !was_joined {
-                raw_line.to_string()
-            } else {
-                pending_line.push_str(raw_line);
-                let joined = pending_line.clone();
-                pending_line.clear();
-                joined
-            };
-            // Split multi-statement lines at top-level `;`. Hand-written
-            // SHARC asm packs interrupt-vector slots as
-            //   JUMP .spurious_trap; NOP; NOP; NOP;
-            // on a single source line; without splitting, parse_line
-            // returns the first statement only and the remaining three
-            // get silently dropped, which is exactly how an IVT with
-            // half its instructions missing ships in the .doj. Skip the
-            // split when there is only one top-level statement on the
-            // line (so trailing `;` on lone instructions and directives
-            // still works the way parse_line expects).
-            let stmt_parts = split_top_level_stmts(&effective_line);
-            if stmt_parts.len() > 1 {
-                for part in stmt_parts {
-                    let p = self.parse_line(&part)?;
-                    if p.label.is_some() || p.instruction.is_some() || p.directive.is_some() {
-                        results.push(p);
-                    }
-                }
-                continue;
-            }
-            let parsed = match self.parse_line(&effective_line) {
-                Ok(p) => p,
-                Err(e) if was_joined => {
-                    // A multi-line join failed to parse as a single instruction.
-                    // Split at commas outside parens and parse each part
-                    // independently (e.g. immediate LSHIFT + PUTS on one line).
-                    let stripped = strip_comment(&effective_line).trim().to_string();
-                    let upper = stripped.to_uppercase();
-                    let commas = find_all_commas_outside_parens(&upper);
-                    if commas.is_empty() {
-                        return Err(e);
-                    }
-                    let mut parts = Vec::new();
-                    let mut prev = 0;
-                    for &c in &commas {
-                        parts.push(stripped[prev..c].trim());
-                        prev = c + 1;
-                    }
-                    parts.push(stripped[prev..].trim());
-                    let mut all_ok = true;
-                    let mut sub_results = Vec::new();
-                    for part in &parts {
-                        if part.is_empty() {
-                            continue;
-                        }
-                        match self.parse_line(part) {
-                            Ok(p) if p.instruction.is_some() || p.directive.is_some() => {
-                                sub_results.push(p);
-                            }
-                            _ => {
-                                all_ok = false;
-                                break;
-                            }
-                        }
-                    }
-                    if !all_ok || sub_results.is_empty() {
-                        return Err(e);
-                    }
-                    results.extend(sub_results);
-                    continue;
-                }
-                Err(e) => return Err(e),
-            };
-            // Detect start of multi-line .VAR: has '=' but no ';' terminator
-            if let Some(Directive::Var(ref body)) = parsed.directive {
-                if body.contains('=') && !raw_line.contains(';') {
-                    in_var_init = true;
-                }
-            }
-            // Detect start of .STRUCT body (brace-delimited block)
-            {
-                let trimmed_upper = strip_comment(&effective_line).trim().to_uppercase();
-                if trimmed_upper.starts_with(".STRUCT") {
-                    let trimmed = strip_comment(&effective_line).trim();
-                    for c in trimmed.chars() {
-                        match c {
-                            '{' => struct_depth += 1,
-                            '}' => struct_depth = struct_depth.saturating_sub(1),
-                            _ => {}
-                        }
-                    }
-                    // If we opened a brace but didn't close, skip subsequent lines
-                }
-            }
-            if parsed.label.is_some() || parsed.instruction.is_some() || parsed.directive.is_some()
-            {
+        for (line, text) in split_statements(self.src)? {
+            self.line = line;
+            let parsed = self.parse_line(&text)?;
+            if parsed.label.is_some() || parsed.instruction.is_some() || parsed.directive.is_some() {
                 results.push(parsed);
             }
         }
@@ -248,22 +103,8 @@ impl<'a> AsmParser<'a> {
     }
 
     fn parse_line(&self, raw: &str) -> Result<ParsedLine> {
-        // SHARC+ asm uses `;` as the statement terminator. After
-        // `split_top_level_stmts` peels off multi-statement lines, each
-        // single-statement input still ends with the trailing `;`
-        // (e.g. `_main: NOP;`), so trim it before instruction parsing.
-        let line = strip_comment(raw).trim();
-        let line = line.trim_end_matches(';').trim();
-        // Skip preprocessor #line directives
-        if line.starts_with("#line ") || line.starts_with("#LINE ") {
-            return Ok(ParsedLine {
-                label: None,
-                instruction: None,
-                directive: None,
-                label_ref: None,
-                extra_label_refs: Vec::new(),
-            });
-        }
+        // One statement of split_statements, without its `;`.
+        let line = raw.trim();
         if line.is_empty() {
             return Ok(ParsedLine {
                 label: None,
@@ -391,7 +232,11 @@ impl<'a> AsmParser<'a> {
             });
         }
         if upper.starts_with(".BYTE") {
-            return Ok(Directive::Byte(Vec::new()));
+            // `.BYTE 1, 2, 3;` used to lay down nothing at all.
+            return Err(Error::Parse {
+                line: self.line,
+                msg: format!(".BYTE is not supported (its data used to vanish): {text}"),
+            });
         }
         if upper.starts_with(".NOCOMPRESS") {
             return Ok(Directive::NoCompress);
@@ -470,15 +315,23 @@ fn parse_instruction_at_line(
     text: &str,
     line: u32,
 ) -> Result<(Instruction, Option<String>, Vec<(String, i64)>)> {
-    let text = text.trim().trim_end_matches(',');
-    // Strip FETCH_RETURN (NOP) from compound instructions
-    let text = if let Some(pos) = text.to_uppercase().find(", FETCH_RETURN") {
-        &text[..pos]
-    } else {
-        text
-    };
+    let text = text.trim();
+    check_shape(text, line)?;
     // Normalize spacing: insert spaces around +/- between register operands
     let normalized = alias_pair_transfers(&normalize_compute_spacing(text), line)?;
+    if let Some((rewritten, sym)) = symbolic_operand(&normalized) {
+        let (instr, label_ref, _) = parse_instruction_inner_with_extra(&rewritten, line)?;
+        use selinstr::encode::{BranchTarget, Instruction as I};
+        let fits = matches!(
+            instr,
+            I::UregMemAccess { .. } | I::Modify { bitrev: false, .. } | I::CJump { .. }
+                | I::Branch { target: BranchTarget::Absolute(_), .. }
+        );
+        if label_ref.is_some() || !fits {
+            return Err(Error::Parse { line, msg: format!("a label goes only in a 32-bit or 24-bit field: {text}") });
+        }
+        return Ok((instr, Some(recover_label_case(&sym, &normalized)), Vec::new()));
+    }
     let (instr, label_ref, extra) = parse_instruction_inner_with_extra(&normalized, line)?;
     // The inner parser works on upper-cased text, so label names lose their
     // original case. Recover it from the un-modified source.
@@ -488,6 +341,170 @@ fn parse_instruction_at_line(
         .map(|(name, addend)| (recover_label_case(&name, &normalized), addend))
         .collect();
     Ok((instr, label_ref, extra))
+}
+
+/// A label, or a label and an offset, where chapter 26 allows one and
+/// selas read none: Type 15a's `DM(lbl + N, Ii)`, Type 19a's `MODIFY (Ii,
+/// lbl + N)`, and `lbl + N` as the address of a JUMP, CALL or CJUMP
+/// (imm32 and imm24: allow_label).  The text with the offset in place of
+/// the label, and the label; the field's relocation carries the offset.
+fn symbolic_operand(text: &str) -> Option<(String, String)> {
+    let up = text.to_uppercase();
+    let sym_expr = |e: &str| -> Option<(String, i64)> {
+        let e = e.trim();
+        if is_symbol_name(e) && has_label_ident(e) && ureg_code(e).is_none() {
+            return Some((e.to_string(), 0));
+        }
+        let (l, n) = split_label_addend(e)?;
+        (is_symbol_name(l) && ureg_code(l).is_none()).then(|| (l.to_string(), n))
+    };
+    let swap = |start: usize, end: usize| -> Option<(String, String)> {
+        let (sym, n) = sym_expr(&up[start..end])?;
+        Some((format!("{} {n} {}", &text[..start], &text[end..]), sym))
+    };
+    // A 24-bit address takes a negative offset as its field's bits.
+    let swap24 = |start: usize, end: usize| -> Option<(String, String)> {
+        let (sym, n) = sym_expr(&up[start..end])?;
+        (-0x80_0000..=0xFF_FFFF).contains(&n).then_some(())?;
+        Some((format!("{} {} {}", &text[..start], n & 0xFF_FFFF, &text[end..]), sym))
+    };
+    // The `(` after the word `kw`, spaces between them allowed.
+    let paren_after = |kw: &str| -> Option<usize> {
+        let mut from = 0;
+        while let Some(i) = up[from..].find(kw).map(|i| i + from) {
+            let word_start = i == 0 || !up[..i].ends_with(|c: char| c.is_alphanumeric() || "_.$".contains(c));
+            let rest = &up[i + kw.len()..];
+            if word_start && rest.trim_start().starts_with('(') {
+                return Some(i + kw.len() + (rest.len() - rest.trim_start().len()));
+            }
+            from = i + kw.len();
+        }
+        None
+    };
+    // DM(e, Ii) / PM(e, Ii): the operand before the index register.
+    for kw in ["DM", "PM"] {
+        let Some(open) = paren_after(kw) else { continue };
+        let Some(close) = find_matching_close_paren(&up, open) else { continue };
+        let inner = &up[open + 1..close];
+        if let Some(c) = inner.rfind(',') {
+            if inner[c + 1..].trim().starts_with('I') && !inner[..c].trim().starts_with(['I', 'M']) {
+                if let Some(r) = swap(open + 1, open + 1 + c) {
+                    return Some(r);
+                }
+            }
+        }
+    }
+    // MODIFY (Ii, e).
+    if let Some(open) = paren_after("MODIFY") {
+        if let Some(close) = find_matching_close_paren(&up, open) {
+            if let Some(c) = up[open..close].find(',').map(|c| c + open) {
+                if let Some(r) = swap(c + 1, close) {
+                    return Some(r);
+                }
+            }
+        }
+    }
+    // JUMP e, CALL e, CJUMP e (DB): an absolute address that is lbl + N.
+    for kw in ["JUMP ", "CALL "] {
+        if let Some(p) = up.find(kw) {
+            let start = p + kw.len();
+            if up[start..].trim_start().starts_with('(') {
+                continue;
+            }
+            let end = up[start..].find(['(', ',']).map_or(up.len(), |e| e + start);
+            if split_label_addend(up[start..end].trim()).is_some() {
+                return swap24(start, end);
+            }
+        }
+    }
+    None
+}
+
+/// What every instruction's syntax has in common (the syntax tables of
+/// chapters 14 to 17): its parallel parts are separated by single commas
+/// and none is empty, each part assigns at most once, `IF cond` opens the
+/// instruction and nothing else, `ELSE` opens the part after a branch or
+/// return, and no register stands alone in parentheses.  A trailing
+/// comma used to be dropped, `R0 = = R1` read as `R0 = R1`, an `IF`
+/// after a compute's comma lost, and `IF EQ R0 = R1, ELSE R1 = R2`
+/// taken for something.
+fn check_shape(text: &str, line: u32) -> Result<()> {
+    let upper = text.to_uppercase();
+    let err = |msg: String| Err(Error::Parse { line, msg });
+    let mut cuts = find_all_commas_outside_parens(&upper);
+    cuts.push(upper.len());
+    let mut start = 0;
+    let mut first = "";
+    for (k, &cut) in cuts.iter().enumerate() {
+        let part = upper[start..cut].trim();
+        start = cut + 1;
+        if part.is_empty() {
+            return err(format!("a stray comma: {text}"));
+        }
+        let mut depth = 0i32;
+        let mut eqs = 0;
+        for c in part.chars() {
+            match c {
+                '(' => depth += 1,
+                ')' => depth -= 1,
+                '=' if depth == 0 => eqs += 1,
+                _ => {}
+            }
+        }
+        if eqs > 1 {
+            return err(format!("more than one `=` in `{part}`"));
+        }
+        // No syntax has a register alone in parentheses: `R0 = (R1)` used
+        // to be `R0 = R1`, `R0 = DM(I0)` a load from a symbol named I0.
+        let mut rest = part;
+        while let Some(open) = rest.find('(') {
+            let after = &rest[open + 1..];
+            // B2W and W2B take theirs so (Type 7d's ACONV Encode Table).
+            let conv = rest[..open].trim_end().ends_with("B2W") || rest[..open].trim_end().ends_with("W2B");
+            if let Some(close) = after.find(')').filter(|_| !conv) {
+                let name = after[..close].trim();
+                if ureg_code(name).is_some() || find_pair(name).is_some_and(|(a, b, _)| a == 0 && b == name.len()) {
+                    return err(format!("a register in parentheses: ({name})"));
+                }
+            }
+            rest = after;
+        }
+        let words: Vec<&str> = part
+            .split(|c: char| !(c.is_alphanumeric() || "_.$".contains(c)))
+            .filter(|w| !w.is_empty())
+            .collect();
+        for (i, w) in words.iter().enumerate() {
+            if *w == "IF" && (k > 0 || i > 0 || !part.starts_with("IF")) {
+                return err(format!("`IF cond` opens an instruction: {text}"));
+            }
+            if *w == "ELSE" && (k != 1 || i > 0 || !part.starts_with("ELSE")) {
+                return err(format!("ELSE opens the part after a branch: {text}"));
+            }
+        }
+        if k == 0 {
+            first = part;
+            // `IF cond` then the operation, no comma between them (the
+            // syntax tables' `IFCOND COMPUTE`).
+            if let Some(c) = part.strip_prefix("IF ") {
+                if match_condition(c, IF_CONDS).is_some_and(|(_, rest)| rest.trim().is_empty()) {
+                    return err(format!("`IF cond` with no operation after it: {text}"));
+                }
+            }
+        }
+        if k == 1 && part.starts_with("ELSE") {
+            // The syntax tables have ELSE without a condition too (Type 9a's
+            // and 11a's cond 11111 rows with COMPUTECLAUSE's `, else
+            // COMPUTE`, and Type 10a's `jump ADDRCLAUSE , else ACCESS`).
+            let branch = match first.strip_prefix("IF ") {
+                Some(c) => match_condition(c, IF_CONDS).map(|(_, rest)| rest.trim_start()),
+                None => Some(first),
+            };
+            if !branch.is_some_and(|b| ["JUMP", "CALL", "RTS", "RTI"].iter().any(|op| b.starts_with(op))) {
+                return err(format!("ELSE needs a branch or return before it: {text}"));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Wrapper around `parse_instruction_inner` that also returns any
@@ -587,16 +604,6 @@ fn extract_extra_label_addends(rhs: &str, primary: &str) -> Vec<(String, i64)> {
 fn parse_instruction_inner(normalized: &str, line: u32) -> Result<(Instruction, Option<String>)> {
     let upper = normalized.to_uppercase();
 
-    // ELSE compute — strip ELSE prefix and parse as regular compute.
-    // Used in SIMD mode for complementary PEx operations.
-    if let Some(rest_upper) = upper.strip_prefix("ELSE ") {
-        let rest_upper = rest_upper.trim();
-        if !rest_upper.is_empty() {
-            let compute = parse_compute_op(rest_upper, line)?;
-            return Ok((Instruction::Compute { cond: 31, compute }, None));
-        }
-    }
-
     let tokens: Vec<&str> = upper.split_whitespace().collect();
 
     if tokens.is_empty() {
@@ -604,19 +611,6 @@ fn parse_instruction_inner(normalized: &str, line: u32) -> Result<(Instruction, 
             line,
             msg: "empty instruction".into(),
         });
-    }
-
-    // Skip orphan continuation lines from multi-line expressions in
-    // included system headers that were not joined with the preceding line.
-    // These start with operators, nested parens, or the % modulo operator.
-    if upper.starts_with("| ")
-        || upper.starts_with("|(")
-        || upper.starts_with("- (")
-        || upper.starts_with("+ (")
-        || upper.starts_with("% (")
-        || (upper.starts_with("((") && (upper.contains('|') || upper.ends_with(')')))
-    {
-        return Ok((Instruction::Nop, None));
     }
 
     // NOP
@@ -647,20 +641,6 @@ fn parse_instruction_inner(normalized: &str, line: u32) -> Result<(Instruction, 
         return Ok((Instruction::Rframe, None));
     }
 
-    // Other SIMD mode / frame instructions this toolchain does not yet
-    // model in detail — encode as NOP as a placeholder so the assembler
-    // accepts asm text that names them without breaking downstream
-    // passes.
-    if upper.starts_with("ENTER_SIMD")
-        || upper.starts_with("EXIT_SIMD")
-        || upper.starts_with("ENTER SIMD")
-        || upper.starts_with("EXIT SIMD")
-        || upper == "CFRAME"
-        || upper.starts_with("FETCH_RETURN")
-    {
-        return Ok((Instruction::Nop, None));
-    }
-
     // RTS / RTI (possibly conditional or with compute)
     if let Some(instr) = try_parse_return(&upper, line)? {
         return Ok((instr, None));
@@ -686,7 +666,12 @@ fn parse_instruction_inner(normalized: &str, line: u32) -> Result<(Instruction, 
     }
 
     // PUSH/POP stack operations
-    if upper.starts_with("PUSH ") || upper.starts_with("POP ") || upper.starts_with("FLUSH ") {
+    if upper.starts_with("PUSH ")
+        || upper.starts_with("POP ")
+        || upper.starts_with("FLUSH ")
+        || upper.starts_with("INVALIDATE ")
+        || upper.starts_with("WRITEBACK ")
+    {
         let instr = parse_stack_op(&upper, line)?;
         return Ok((instr, None));
     }
@@ -718,19 +703,6 @@ fn parse_instruction_inner(normalized: &str, line: u32) -> Result<(Instruction, 
     if !upper.starts_with("IF ") && (assigns_from(&upper, "MODIFY") || assigns_from(&upper, "BITREV")) {
         let instr = parse_modify_assign(&upper, line)?;
         return Ok((instr, None));
-    }
-
-    // IF PEx/PEy — SIMD processing element condition. Strip the PE
-    // selector and parse the remaining instruction (the compute/mem op
-    // is the same, just targeted at a specific processing element).
-    if upper.starts_with("IF PEX ") || upper.starts_with("IF PEY ") {
-        let rest = upper[7..].trim();
-        // If the rest starts with another IF, parse it as conditional
-        if rest.starts_with("IF ") {
-            return parse_conditional(rest, line);
-        }
-        // Otherwise parse as a standalone instruction
-        return parse_instruction_inner(rest, line);
     }
 
     // IF cond ...
@@ -832,6 +804,7 @@ fn parse_instruction_inner(normalized: &str, line: u32) -> Result<(Instruction, 
                 && !rhs.contains('(')
                 && ureg_code(rhs).is_none()
                 && is_label_token(rhs)
+                && is_symbol_name(rhs)
             {
                 return Ok((
                     Instruction::LoadImm { ureg, value: 0 },
@@ -883,8 +856,10 @@ fn is_label_token(tok: &str) -> bool {
     if tok.is_empty() {
         return false;
     }
-    // Must start with '.', '_', or alphabetic
-    if !(tok.starts_with('.') || tok.starts_with('_') || tok.starts_with(char::is_alphabetic)) {
+    // Must start with '.', '_', or alphabetic; `.5` is a number.
+    if !(tok.starts_with('.') || tok.starts_with('_') || tok.starts_with(char::is_alphabetic))
+        || (tok.starts_with('.') && tok.as_bytes().get(1).is_some_and(u8::is_ascii_digit))
+    {
         return false;
     }
     // Not a register
@@ -1061,7 +1036,7 @@ fn recover_label_case(upper_label: &str, original: &str) -> String {
 /// assembled as plain returns and `RTI (LR)` set bit 24.  Returns
 /// (delayed, loop reentry).
 fn return_mods(norm: &str, interrupt: bool, line: u32) -> Result<(bool, bool)> {
-    let name = ["RETURN", "RTS", "RTI"].into_iter().find(|n| norm.starts_with(n)).unwrap_or("RTS");
+    let name = ["RTS", "RTI"].into_iter().find(|n| norm.starts_with(n)).unwrap_or("RTS");
     let rest = &norm[name.len()..];
     let allowed = if interrupt { "only (DB)" } else { "only (DB) and (LR)" };
     let err = |msg: String| Err(Error::Parse { line, msg });
@@ -1079,6 +1054,10 @@ fn return_mods(norm: &str, interrupt: bool, line: u32) -> Result<(bool, bool)> {
             }
         }
         groups = &groups[end + 1..];
+        // One list (the RETURN Encode Table's `(db,lr)`).
+        if !groups.is_empty() {
+            return err(format!("{name}'s modifiers are one list, as (DB, LR): {rest}"));
+        }
     }
     Ok((db, lr))
 }
@@ -1090,12 +1069,10 @@ fn try_parse_return(text: &str, line: u32) -> Result<Option<Instruction>> {
     let main_part = main_part.trim();
 
     let main_norm = main_part.replace(' ', "");
-    let (interrupt, matched) = if main_norm.starts_with("RTS") || main_norm.starts_with("RETURN") {
-        if main_norm == "RTS"
-            || main_norm == "RETURN"
-            || main_norm.starts_with("RTS(")
-            || main_norm.starts_with("RETURN(")
-        {
+    // RTS and RTI (the RETURN Encode Table); `RETURN`, selas's own word
+    // for RTS, is none.
+    let (interrupt, matched) = if main_norm.starts_with("RTS") {
+        if main_norm == "RTS" || main_norm.starts_with("RTS(") {
             (false, true)
         } else {
             (false, false)
@@ -1435,6 +1412,11 @@ fn strip_branch_mods(text: &str, call: bool, line: u32) -> Result<(&str, bool, b
         if !words.iter().all(|w| matches!(*w, "DB" | "LA" | "CI")) {
             break;
         }
+        // One parenthesized list (the JUMP and JUMPCLAUSE Encode Tables'
+        // `(db,la)`): `(DB) (LA)` used to be read as `(DB, LA)`.
+        if db || la || ci {
+            return err(format!("a branch's modifiers are one list, as (DB, LA): {text}"));
+        }
         for w in words {
             let seen = match w {
                 "DB" => &mut db,
@@ -1484,8 +1466,18 @@ fn parse_pc_offset(s: &str, line: u32) -> Result<(i32, Option<String>)> {
 
 fn parse_branch_target(text: &str, line: u32) -> Result<(BranchTarget, Option<String>)> {
     // "(PC, offset)" form
+    // An absolute address may be an expression that starts with a
+    // parenthesis, `JUMP (0x10) << 1`: a constant is one whatever its
+    // spelling.
+    if text.starts_with('(') && find_comma_outside_parens(text).is_none() {
+        if let Some(v) = eval_const_expr(text) {
+            let (addr, _) = parse_address_or_label(&v.to_string(), line)?;
+            return Ok((BranchTarget::Absolute(addr), None));
+        }
+    }
     if text.starts_with('(') {
-        let close = text.find(')').ok_or_else(|| Error::Parse {
+        // The offset may hold parentheses of its own: `(PC, -(2))`.
+        let close = find_matching_close_paren(text, 0).ok_or_else(|| Error::Parse {
             line,
             msg: "missing ')' in branch target".into(),
         })?;
@@ -1498,7 +1490,10 @@ fn parse_branch_target(text: &str, line: u32) -> Result<(BranchTarget, Option<St
             });
         }
         let inner = text[1..close].trim();
-        let parts: Vec<&str> = inner.split(',').map(str::trim).collect();
+        let parts: Vec<&str> = match inner.split_once(',') {
+            Some((a, b)) => vec![a.trim(), b.trim()],
+            None => vec![inner],
+        };
         if parts.len() == 2 && parts[0] == "PC" {
             let (offset, label_ref) = parse_pc_offset(parts[1], line)?;
             return Ok((BranchTarget::PcRelative(offset), label_ref));
@@ -1536,9 +1531,11 @@ fn parse_branch_target(text: &str, line: u32) -> Result<(BranchTarget, Option<St
 /// A symbol's name alone: letters (any script: C's universal character
 /// names become such symbols), digits, `_`, `.` and `$`, not starting
 /// with a digit.
-fn is_symbol_name(s: &str) -> bool {
+pub(crate) fn is_symbol_name(s: &str) -> bool {
     !s.is_empty()
         && !s.as_bytes()[0].is_ascii_digit()
+        // `.5` is a number, not a name: `R0 = .5` loaded a symbol.
+        && !(s.starts_with('.') && s.as_bytes().get(1).is_some_and(u8::is_ascii_digit))
         && s.chars().all(|c| c.is_alphanumeric() || "_.$".contains(c))
 }
 
@@ -1736,8 +1733,10 @@ fn parse_conditional(text: &str, line: u32) -> Result<(Instruction, Option<Strin
         }
     }
 
-    // IF cond compute, ureg = ureg (conditional Type 5a with compute)
-    if let Some(comma) = find_comma_outside_parens(rest) {
+    // IF cond compute, ureg = ureg (conditional Type 5a with compute): the
+    // move is after the last comma, as a multifunction or a dual
+    // add/subtract compute has commas of its own.
+    if let Some(comma) = last_comma_outside_parens(rest) {
         let before = rest[..comma].trim();
         let after = rest[comma + 1..].trim();
         if !before.is_empty() && !after.is_empty() && after.contains('=') {
@@ -1908,85 +1907,50 @@ fn parse_conditional_mem(text: &str, cond: u8, line: u32) -> Result<Instruction>
     }
 }
 
+/// IF conditions: the IF Condition Mnemonics table (Table 4-20) with the
+/// codes of the TERM Encode Table (Type 13a).  Code 15 is NOT LCE in an
+/// IF: Table 4-20 has no LCE, and NOT LCE "does not have a complement";
+/// IF PEX and IF NOT PEX are FLAG2_IN and NOT FLAG2_IN (Conditional
+/// Execution by Selection of Processing Unit X or Y).  `IF LCE` used to
+/// be NOT LCE, the opposite test; selas's own NAC, NSZ and the like,
+/// `NOT NE`, `NOT GE` and `TRUE`, which no table has, are refused.
+const IF_CONDS: &[(&str, u8)] = &[
+    ("EQ", 0), ("LT", 1), ("LE", 2), ("AC", 3), ("AV", 4), ("MV", 5), ("MS", 6), ("SV", 7), ("SZ", 8),
+    ("FLAG0_IN", 9), ("FLAG1_IN", 10), ("FLAG2_IN", 11), ("FLAG3_IN", 12), ("TF", 13), ("SF", 14),
+    ("NOT LCE", 15), ("NE", 16), ("GE", 17), ("GT", 18), ("NOT AC", 19), ("NOT AV", 20), ("NOT MV", 21),
+    ("NOT MS", 22), ("NOT SV", 23), ("NOT SZ", 24), ("NOT FLAG0_IN", 25), ("NOT FLAG1_IN", 26),
+    ("NOT FLAG2_IN", 27), ("NOT FLAG3_IN", 28), ("NOT TF", 29), ("NOT SF", 30), ("PEX", 11), ("NOT PEX", 27),
+];
+
+/// DO terminations: the TERM Encode Table (Type 13a), every row: 01110
+/// is both bm and sf, 01111 lce, 11111 forever.
+const TERMS: &[(&str, u8)] = &[
+    ("EQ", 0), ("LT", 1), ("LE", 2), ("AC", 3), ("AV", 4), ("MV", 5), ("MS", 6), ("SV", 7), ("SZ", 8),
+    ("FLAG0_IN", 9), ("FLAG1_IN", 10), ("FLAG2_IN", 11), ("FLAG3_IN", 12), ("TF", 13), ("BM", 14), ("SF", 14),
+    ("LCE", 15), ("NE", 16), ("GE", 17), ("GT", 18), ("NOT AC", 19), ("NOT AV", 20), ("NOT MV", 21),
+    ("NOT MS", 22), ("NOT SV", 23), ("NOT SZ", 24), ("NOT FLAG0_IN", 25), ("NOT FLAG1_IN", 26),
+    ("NOT FLAG2_IN", 27), ("NOT FLAG3_IN", 28), ("NOT TF", 29), ("NOT BM", 30), ("NOT SF", 30), ("FOREVER", 31),
+];
+
+/// The condition at the start of `text` (`NOT` and its name are two
+/// words) in `table`: its code and the text after it.
+fn match_condition<'a>(text: &'a str, table: &[(&str, u8)]) -> Option<(u8, &'a str)> {
+    let text = text.trim_start();
+    let (first, rest) = split_first_space(text);
+    let (name, rest) = if first == "NOT" {
+        let (second, rest2) = split_first_space(rest.trim_start());
+        (format!("NOT {second}"), rest2)
+    } else {
+        (first.to_string(), rest)
+    };
+    table.iter().find(|(n, _)| *n == name).map(|&(_, c)| (c, rest))
+}
+
 fn parse_condition_prefix(text: &str, line: u32) -> Result<(u8, &str)> {
-    // Try "NOT XXX" first
-    if let Some(stripped) = text.strip_prefix("NOT ") {
-        let after_not = stripped.trim();
-        // Find the next space to get the condition name
-        let (cond_name, rest) = split_first_space(after_not);
-        let base = cond_code_base(cond_name).ok_or_else(|| Error::UnknownCondition {
-            line,
-            name: format!("NOT {cond_name}"),
-        })?;
-        let negated = negate_condition(base);
-        return Ok((negated, rest));
-    }
-
-    // Single-word condition
-    let (cond_name, rest) = split_first_space(text);
-    let code = cond_code_base(cond_name).ok_or_else(|| Error::UnknownCondition {
+    match_condition(text, IF_CONDS).ok_or_else(|| Error::UnknownCondition {
         line,
-        name: cond_name.to_string(),
-    })?;
-    Ok((code, rest))
-}
-
-fn cond_code_base(name: &str) -> Option<u8> {
-    match name {
-        "EQ" => Some(0),
-        "LT" => Some(1),
-        "LE" => Some(2),
-        "AC" => Some(3),
-        "AV" => Some(4),
-        "MV" => Some(5),
-        "MS" => Some(6),
-        "SV" => Some(7),
-        "SZ" => Some(8),
-        "FLAG0_IN" => Some(9),
-        "FLAG1_IN" => Some(10),
-        "FLAG2_IN" => Some(11),
-        "FLAG3_IN" => Some(12),
-        "TF" => Some(13),
-        // 01110 is both bm and sf (Programming Reference, TERM Encode
-        // Table, Type 13a).
-        "SF" | "BM" => Some(14),
-        "LCE" => Some(15),
-        "NE" => Some(16),
-        "GE" => Some(17),
-        "GT" => Some(18),
-        "NAC" => Some(19),
-        "NAV" => Some(20),
-        "NMV" => Some(21),
-        "NMS" => Some(22),
-        "NSV" => Some(23),
-        "NSZ" => Some(24),
-        "NFLAG0_IN" => Some(25),
-        "NFLAG1_IN" => Some(26),
-        "NFLAG2_IN" => Some(27),
-        "NFLAG3_IN" => Some(28),
-        "NTF" => Some(29),
-        // The N-prefixed spellings are selas's own, beside `NOT TF`
-        // and the rest.  Both reach the same code, and this one is kept
-        // in the family.
-        "NSF" | "NBM" => Some(30),
-        // Code 11111 of an IF, which is no condition at all; no table
-        // names it.  As a DO termination it is FOREVER, and TRUE is
-        // refused there (parse_do_until).
-        "TRUE" => Some(31),
-        _ => None,
-    }
-}
-
-fn negate_condition(code: u8) -> u8 {
-    // The disassembler outputs "NOT LCE" for code 15, "NOT AC" for 19, etc.
-    // In the encoding, negation flips bit 4 (adds or subtracts 16),
-    // except for special cases.
-    match code {
-        0..=14 => code + 16,
-        15 => 15, // NOT LCE = 15 in the disassembler output
-        16..=30 => code - 16,
-        _ => code,
-    }
+        name: text.split_whitespace().take(2).collect::<Vec<_>>().join(" "),
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -2041,17 +2005,16 @@ fn parse_do_loop(text: &str, line: u32) -> Result<(Instruction, Option<String>)>
     // Handle both "(PC,0x2000)UNTIL LCE" and "0x003000 UNTIL LCE"
     let addr_str;
     if do_part.starts_with('(') {
-        // PC-relative: "(PC,0xNNNN)UNTIL LCE"
-        let close = do_part.find(')').ok_or_else(|| Error::Parse {
+        // PC-relative: "(PC,0xNNNN)UNTIL LCE"; the offset an expression,
+        // parentheses and all.
+        let close = find_matching_close_paren(do_part, 0).ok_or_else(|| Error::Parse {
             line,
             msg: "missing ')' in DO loop PC-relative".into(),
         })?;
         let inner = &do_part[1..close];
-        let parts: Vec<&str> = inner.split(',').map(str::trim).collect();
-        if parts.len() == 2 && parts[0] == "PC" {
-            addr_str = parts[1].to_string();
-        } else {
-            addr_str = inner.to_string();
+        match inner.split_once(',') {
+            Some((pc, n)) if pc.trim() == "PC" => addr_str = n.trim().to_string(),
+            _ => addr_str = inner.to_string(),
         }
     } else {
         // Absolute: "0x003000 UNTIL LCE"
@@ -2063,21 +2026,7 @@ fn parse_do_loop(text: &str, line: u32) -> Result<(Instruction, Option<String>)>
     }
 
     let (mut end_pc, label_ref) = if do_part.starts_with('(') {
-        // reladdr is 23 bits, imm23pc (Figure 15-7, chapter 26), with
-        // the mode in bit 23 above it: `DO (PC, -3)` used to set every
-        // bit from 23 up, an F1-active loop that ends somewhere else.
-        // The field is taken signed or unsigned, as the disassembly
-        // prints it (`-3` reads back as 0x7ffffd).
-        match parse_signed_number(addr_str.trim()) {
-            Some(v) if (-(1 << 22)..1 << 23).contains(&v) => (v as u32 & 0x7F_FFFF, None),
-            Some(_) => {
-                return Err(Error::Parse {
-                    line,
-                    msg: format!("DO offset {} does not fit 23 bits (imm23pc)", addr_str.trim()),
-                })
-            }
-            None => parse_address_or_label(addr_str.trim(), line)?,
-        }
+        do_offset(addr_str.trim(), line)?
     } else {
         bare_do_target(addr_str.trim(), line)?
     };
@@ -2090,7 +2039,7 @@ fn parse_do_loop(text: &str, line: u32) -> Result<(Instruction, Option<String>)>
     // table): the tail used to go unread, so `UNTIL FOREVER`, `UNTIL
     // EQ` and `(FX)` all assembled as `UNTIL LCE`.
     let tail = if do_part.starts_with('(') {
-        &do_part[do_part.find(')').map_or(0, |c| c + 1)..]
+        &do_part[find_matching_close_paren(do_part, 0).map_or(0, |c| c + 1)..]
     } else {
         &do_part[do_part.find("UNTIL").unwrap_or(0)..]
     };
@@ -2131,6 +2080,20 @@ fn parse_do_loop(text: &str, line: u32) -> Result<(Instruction, Option<String>)>
             },
             label_ref,
         ))
+    }
+}
+
+/// The `n` of a DO loop's `(PC, n)` (Types 12a and 13a): reladdr is 23
+/// bits, imm23pc (Figures 15-7 to 15-9, chapter 26: -0x400000 to
+/// 0x3fffff), the mode in bit 23 above it.  `DO (PC, -3)` used to set
+/// every bit from 23 up, an F1-active loop that ends somewhere else, and
+/// Type 13a's took 24 bits, so a negative offset or one past 23 bits set
+/// the mode.  A label is resolved to its distance later.
+fn do_offset(n: &str, line: u32) -> Result<(u32, Option<String>)> {
+    match eval_const_expr(n) {
+        Some(v) if (-(1 << 22)..1 << 22).contains(&v) => Ok((v as u32 & 0x7F_FFFF, None)),
+        Some(_) => Err(Error::Parse { line, msg: format!("DO offset {n} does not fit 23 bits (imm23pc)") }),
+        None => parse_address_or_label(n, line),
     }
 }
 
@@ -2177,32 +2140,33 @@ fn parse_do_until(text: &str, line: u32) -> Result<(Instruction, Option<String>)
 
     let pc_rel = addr_str
         .strip_prefix('(')
+        .filter(|_| find_matching_close_paren(addr_str, 0) == Some(addr_str.len() - 1))
         .and_then(|a| a.strip_suffix(')'))
         .and_then(|a| a.split_once(','))
         .filter(|(pc, _)| pc.trim() == "PC")
         .map(|(_, n)| n.trim());
-    let (addr, label_ref) = match pc_rel {
-        Some(n) => match parse_signed_number(n) {
-            Some(v) if (-(1 << 23)..(1 << 24)).contains(&v) => (v as u32 & 0xFF_FFFF, None),
-            Some(v) => {
-                return Err(Error::Parse { line, msg: format!("DO offset {v} does not fit 24 bits") });
-            }
-            None => parse_address_or_label(n, line)?,
-        },
+    let (mut addr, label_ref) = match pc_rel {
+        Some(n) => do_offset(n, line)?,
         None => bare_do_target(addr_str, line)?,
     };
-    // Type 13a's TERM Encode Table: 11111 is FOREVER, a loop that never
-    // ends (Table 4-21, "always false"), which selas refused; and TRUE,
-    // which no table has, took that code, a loop that never ends spelled
-    // as one that ends at once.
-    let term = match term_str.strip_prefix("NOT ") {
-        Some(t) if !matches!(t.trim(), "LCE" | "TRUE" | "FOREVER") => cond_code_base(t.trim()).map(negate_condition),
-        Some(_) => None,
-        None if term_str == "FOREVER" => Some(31),
-        None if term_str == "TRUE" => None,
-        None => cond_code_base(term_str),
-    }
-    .ok_or_else(|| Error::UnknownCondition {
+    // `(F)` is the mode, bit 23 (Type 13a's syntax table: an F1-active
+    // loop), which selas refused.
+    let term_str = match term_str.strip_suffix(')').and_then(|t| t.trim_end().strip_suffix('(')) {
+        _ if term_str.replace(' ', "").ends_with("(F)") => {
+            addr |= 1 << 23;
+            let open = term_str.rfind('(').unwrap_or(term_str.len());
+            term_str[..open].trim()
+        }
+        _ => term_str,
+    };
+    // Type 13a's TERM Encode Table (TERMS): 11111 is FOREVER, a loop that
+    // never ends (Table 4-21, "always false"), which selas refused; and
+    // TRUE, which no table has, took that code, a loop that never ends
+    // spelled as one that ends at once.
+    let term = match_condition(term_str, TERMS)
+        .filter(|(_, rest)| rest.trim().is_empty())
+        .map(|(c, _)| c)
+        .ok_or_else(|| Error::UnknownCondition {
         line,
         name: term_str.to_string(),
     })?;
@@ -2270,22 +2234,13 @@ fn parse_bit_op(text: &str, line: u32) -> Result<Instruction> {
             break;
         }
     }
-    let data = if let Some(hex) = inner.strip_prefix('-') {
-        let hex = hex.trim();
-        let val = parse_number(hex)
-            .and_then(|v| word32(-i64::from(v)))
-            .ok_or_else(|| Error::Parse {
-                line,
-                msg: format!("BIT data must be a 32-bit constant: {data_str}"),
-            })?;
-        val
-    } else if let Some(val) = parse_number(inner) {
-        val
-    } else if eval_const_expr(inner).is_some() {
-        return Err(Error::Parse {
+    // The whole text is one constant expression: `-5 - 1` is -6, where
+    // peeling the sign first read it as -(5 - 1).
+    let data = if let Some(v) = eval_const_expr(inner) {
+        word32(v).ok_or_else(|| Error::Parse {
             line,
             msg: format!("BIT data {data_str} does not fit 32 bits"),
-        });
+        })?
     } else {
         // Type 18a's data is imm32c, a constant that takes no label
         // (Programming Reference, Type 18a and the imm32c attributes).
@@ -2327,7 +2282,68 @@ fn bit_op_sreg_code(name: &str) -> Option<u8> {
 // PUSH / POP / FLUSH stack operations
 // ---------------------------------------------------------------------------
 
+/// Type 20a's cache operations (Figure 17-4; the DMCACHE, PMCACHE and
+/// ICACHE Encode Tables): INVALIDATE I_CACHE alone, or an INVALIDATE,
+/// WRITEBACK or FLUSH of the DM cache, the PM cache, or both with one
+/// kind (the syntax summary's pairs); "These operations may not be
+/// combined with any other."  None: no cache operation in `text`.
+/// selas used to have none of them.
+fn parse_cache_op(text: &str, line: u32) -> Result<Option<Instruction>> {
+    let parts: Vec<&str> = text.split(',').map(str::trim).collect();
+    let cache = |p: &str| -> Option<(Option<&'static str>, u8)> {
+        let (kind, unit) = split_first_space(p);
+        let unit = unit.trim();
+        let bits = match kind {
+            "INVALIDATE" => 0b01,
+            "WRITEBACK" => 0b10,
+            "FLUSH" => 0b11,
+            _ => return None,
+        };
+        match unit {
+            "I_CACHE" if kind == "INVALIDATE" => Some((None, 0x10)),
+            "DM_CACHE" => Some((Some(kind_name(kind)), bits << 2)),
+            "PM_CACHE" => Some((Some(kind_name(kind)), bits)),
+            _ => None,
+        }
+    };
+    fn kind_name(k: &str) -> &'static str {
+        match k {
+            "INVALIDATE" => "INVALIDATE",
+            "WRITEBACK" => "WRITEBACK",
+            _ => "FLUSH",
+        }
+    }
+    if !parts.iter().any(|p| cache(p).is_some()) {
+        return Ok(None);
+    }
+    let err = |msg: String| Err(Error::Parse { line, msg });
+    let mut ops = 0u8;
+    let mut kinds = Vec::new();
+    for p in &parts {
+        let Some((kind, bits)) = cache(p) else {
+            return err(format!("a cache operation is combined with no other (Type 20a): {text}"));
+        };
+        // One unit once: the DM bits are 3:2, the PM bits 1:0, I_CACHE 4.
+        let unit = if bits & 0x10 != 0 { 0x10 } else if bits & 0xC != 0 { 0xC } else { 0x3 };
+        if ops & unit != 0 {
+            return err(format!("one cache named twice: {text}"));
+        }
+        ops |= bits;
+        kinds.push(kind);
+    }
+    if ops & 0x10 != 0 && parts.len() > 1 {
+        return err(format!("INVALIDATE I_CACHE is combined with no other (Type 20a): {text}"));
+    }
+    if kinds.len() == 2 && kinds[0] != kinds[1] {
+        return err(format!("the DM and PM cache operations of one instruction are of one kind (Type 20a): {text}"));
+    }
+    Ok(Some(Instruction::CacheOp { ops }))
+}
+
 fn parse_stack_op(text: &str, line: u32) -> Result<Instruction> {
+    if let Some(i) = parse_cache_op(text, line)? {
+        return Ok(i);
+    }
     // May be a single op or comma-separated: "PUSH STS", "PUSH LOOP,  PUSH STS"
     let parts: Vec<&str> = text.split(',').map(str::trim).collect();
     let mut ops: u8 = 0;
@@ -2441,7 +2457,6 @@ fn parse_modify_expr(text: &str, dst: Option<u8>, line: u32) -> Result<Instructi
         "" => MemWidth::Normal,
         "(NW)" => MemWidth::Nw,
         "(SW)" => MemWidth::Sw,
-        _ if after.contains("NWOPT") => MemWidth::Nw,
         _ => {
             return Err(Error::Parse {
                 line,
@@ -2449,6 +2464,15 @@ fn parse_modify_expr(text: &str, dst: Option<u8>, line: u32) -> Result<Instructi
             })
         }
     };
+    // A width only on the assignment, `Ia = MODIFY (Ib, x) (NW)`, and
+    // none on BITREV (the MODIFY Encode Tables of Types 7a and 19a, and
+    // Type 19a's bitrev syntax table).
+    if width != MemWidth::Normal && (dst.is_none() || is_bitrev) {
+        return Err(Error::Parse {
+            line,
+            msg: format!("{after} goes on `Ia = MODIFY (Ib, x)` only: {text}"),
+        });
+    }
     let src = parse_reg_index(parts[0], 'I', line)?;
     let dst = dst.unwrap_or(src);
     if (src >= 8) != (dst >= 8) {
@@ -2981,6 +3005,7 @@ fn parse_mem_store(
     if op1.starts_with('I') && op2.starts_with('M') || op1.starts_with('M') && op2.starts_with('I')
     {
         let is_imm = parse_signed_number(rhs).is_some()
+            || is_float_text(rhs)
             || has_label_ident(rhs)
             || has_label_with_addend(rhs);
         if is_imm && is_lw {
@@ -3009,8 +3034,8 @@ fn parse_mem_store(
             let m_reg = dag_field(pm, 'M', m_raw, line)?;
             // Type 16's data is imm32 (Figure 16-5, chapter 26), a
             // number, a label or a label and an offset.
-            let (value, sym) = if let Some(v) = parse_signed_number(rhs) {
-                (const32(v, rhs, line)?, None)
+            let (value, sym) = if let Some(v) = imm32f(rhs, line)? {
+                (v, None)
             } else if let Some((label, adj)) = split_label_addend(rhs) {
                 (const32(adj, rhs, line)?, Some(label.to_string()))
             } else if is_symbol_name(rhs) {
@@ -3453,38 +3478,22 @@ fn try_parse_dual_move(
     }
     parts.push(mem_text[prev..].trim());
 
-    let mut dm_part = None;
-    let mut pm_part = None;
-    let mut compute_part = compute_text;
-    let mut found_compute = !compute_text.is_empty();
-
-    for &p in &parts {
-        if has_mem_prefix_anywhere(p)
-            && (p.contains("DM(") || p.contains("DM ("))
-            && dm_part.is_none()
-        {
-            dm_part = Some(p);
-        } else if has_mem_prefix_anywhere(p)
-            && (p.contains("PM(") || p.contains("PM ("))
-            && pm_part.is_none()
-        {
-            pm_part = Some(p);
-        } else if !found_compute {
-            compute_part = p;
-            found_compute = true;
-        } else {
-            return Ok(None);
-        }
+    // Compute, DM access, PM access, in that order (Type 1a's syntax
+    // table: `COMPUTE , DMACCESS , PMACCESS`); the parts used to be taken
+    // in any order, a compute after or between the accesses too.
+    let is_dm = |p: &str| p.contains("DM(") || p.contains("DM (");
+    let is_pm = |p: &str| p.contains("PM(") || p.contains("PM (");
+    let (compute_part, dm_part, pm_part) = match (compute_text.is_empty(), parts.as_slice()) {
+        (true, [c, d, p]) => (*c, *d, *p),
+        (_, [d, p]) => (compute_text, *d, *p),
+        _ => return Ok(None),
+    };
+    if !is_dm(dm_part) || is_pm(dm_part) || !is_pm(pm_part) || is_dm(pm_part) || is_dm(compute_part) || is_pm(compute_part) {
+        return Err(Error::Parse {
+            line,
+            msg: "a dual move is `[compute,] DM(Ia,Mb) access, PM(Ic,Md) access`, in that order (Type 1a)".into(),
+        });
     }
-
-    let dm_part = match dm_part {
-        Some(p) => p,
-        None => return Ok(None),
-    };
-    let pm_part = match pm_part {
-        Some(p) => p,
-        None => return Ok(None),
-    };
 
     // Parse compute (may be empty)
     let compute = if compute_part.is_empty() {
@@ -3836,7 +3845,7 @@ fn alias_pair_transfers(text: &str, line: u32) -> Result<String> {
     cuts.push(text.len());
     for cut in cuts {
         let mut part = &text[start..cut];
-        let upper = part.to_uppercase();
+        let upper = part.to_uppercase().replace(' ', "");
         if upper.contains("DM(") || upper.contains("PM(") {
             while let Some((a, b, sf)) = find_pair(part) {
                 let y = pair_reg(&part[a..b], line)?;
@@ -4208,12 +4217,10 @@ fn parse_compute_or_load(text: &str, line: u32) -> Result<Instruction> {
         }
 
         // Float constant expressions: "F8 = 1.5 * 2", "F2 = 1.647E-1"
-        if rhs.contains('.') || rhs.contains('E') {
-            if let Some(fval) = eval_float_expr(rhs) {
-                if let Some(ureg) = ureg_code(lhs) {
-                    let value = (fval as f32).to_bits();
-                    return Ok(Instruction::LoadImm { ureg, value });
-                }
+        // (Type 17a's imm32f).
+        if let Some(ureg) = ureg_code(lhs) {
+            if let Some(value) = float_word(rhs, line)? {
+                return Ok(Instruction::LoadImm { ureg, value });
             }
         }
 
@@ -4244,26 +4251,9 @@ fn parse_compute_or_load(text: &str, line: u32) -> Result<Instruction> {
 
             if is_pure_number {
                 if let Some(ureg) = ureg_code(lhs) {
-                    // Handle negative hex: "-0xNNNN" → two's complement u32
-                    if let Some(neg_hex) = rhs.strip_prefix('-') {
-                        if let Some(val) = parse_number(neg_hex.trim()) {
-                            let neg_val = (-(val as i64)) as u32;
-                            return Ok(Instruction::LoadImm {
-                                ureg,
-                                value: neg_val,
-                            });
-                        }
-                        // Try negative float: "-2.0" → IEEE 754 bits
-                        if let Ok(fval) = neg_hex.trim().parse::<f32>() {
-                            let value = (-fval).to_bits();
-                            return Ok(Instruction::LoadImm { ureg, value });
-                        }
-                    } else if let Some(val) = parse_number(rhs) {
+                    // One constant expression, its sign included.
+                    if let Some(val) = parse_number(rhs) {
                         return Ok(Instruction::LoadImm { ureg, value: val });
-                    } else if let Ok(fval) = rhs.parse::<f32>() {
-                        // Float immediate: "F2 = 2.0" → IEEE 754 bits
-                        let value = fval.to_bits();
-                        return Ok(Instruction::LoadImm { ureg, value });
                     }
                 }
             }
@@ -4296,15 +4286,18 @@ fn parse_compute_or_load(text: &str, line: u32) -> Result<Instruction> {
         }
     }
 
+    // Immediate shift: "Rn = LSHIFT Rx BY <imm>" or "Rn = ASHIFT Rx BY <imm>".
+    // Its registers are RFREG, F names too (chapter 23's general forms:
+    // `RFREG = lshift RFREG by imm8c12`, `btst RFREG by uimm5c12`, ...),
+    // so it comes before the file check of the register forms.
+    if let Some(imm_shift) = try_parse_imm_shift(text, line)? {
+        return Ok(imm_shift);
+    }
+
     if find_comma_outside_parens(text).is_none() {
         if let Some(msg) = reg_class_error(text) {
             return Err(Error::Parse { line, msg });
         }
-    }
-
-    // Immediate shift: "Rn = LSHIFT Rx BY <imm>" or "Rn = ASHIFT Rx BY <imm>"
-    if let Some(imm_shift) = try_parse_imm_shift(text, line)? {
-        return Ok(imm_shift);
     }
 
     // Compute operation
@@ -4389,11 +4382,9 @@ fn try_parse_imm_shift(text: &str, line: u32) -> Result<Option<Instruction>> {
     // Extract Rx and BY operand
     let rhs = text[eq + 1..].trim();
 
-    let kw_pos = match rhs.find(keyword) {
-        Some(p) => p,
-        None => return Ok(None),
+    let Some(rest) = shift_operands(rhs, keyword, sub_op == 8, rn, line)? else {
+        return Ok(None);
     };
-    let rest = rhs[kw_pos + keyword.len()..].trim();
     let (rx_str, by_str) = match split_at_str(rest, " BY ") {
         Some(pair) => pair,
         None => return Ok(None),
@@ -4499,11 +4490,9 @@ fn try_parse_imm_fext_fields(text: &str, line: u32) -> Result<Option<ImmFextFiel
         Err(_) => return Ok(None),
     };
 
-    let kw_pos = match rhs.find(keyword) {
-        Some(p) => p,
-        None => return Ok(None),
+    let Some(rest) = shift_operands(rhs, keyword, sub_op & 0x8 != 0, rn, line)? else {
+        return Ok(None);
     };
-    let rest = rhs[kw_pos + keyword.len()..].trim();
     let (rx_str, by_str) = match split_at_str(rest, " BY ") {
         Some(pair) => pair,
         None => return Ok(None),
@@ -4721,9 +4710,9 @@ fn parse_compute_op(text: &str, line: u32) -> Result<ComputeOp> {
 /// Reference, BITDEP and BITEXT), in parentheses or not (`BITEXT (6)`,
 /// the Programming Reference's examples).
 fn bitfifo_count(text: &str) -> Option<i64> {
-    let t = text.trim();
-    let t = t.strip_prefix('(').and_then(|t| t.strip_suffix(')')).unwrap_or(t);
-    parse_signed_number(t)
+    // The whole text is one expression, parentheses and all: stripping
+    // a leading `(` and a trailing `)` made `(532) - (-894)` no count.
+    parse_signed_number(text.trim())
 }
 
 /// `Rn = BITEXT <bitlen12> [(NU)]`, `BITDEP Rx BY <bitlen12>` and
@@ -5200,25 +5189,11 @@ fn parse_assign(dst: &str, rhs: &str, line: u32) -> Result<ComputeOp> {
     }
 
     // Unary ops (ABS, PASS) must be checked before binary subtraction
-    // to avoid matching " - " inside "ABS (R1 - R2)".
+    // to avoid matching " - " inside "ABS (R1 - R2)".  The fixed-point
+    // ABS is `Rn = ABS Rx` alone (ALUOP Encode Table, 00110000): `R0 =
+    // ABS (R1 + R2)` used to take R1 and drop the rest.
     if rhs.starts_with("ABS ") || rhs.starts_with("ABS(") {
-        let rest = rhs[3..].trim();
-        let inner = if rest.starts_with('(') {
-            if let Some(close) = find_matching_close_paren(rest, 0) {
-                rest[1..close].trim()
-            } else {
-                rest.trim_start_matches('(').trim_end_matches(')').trim()
-            }
-        } else {
-            rest
-        };
-        let rx = if let Ok(r) = parse_dreg(inner, line) {
-            r
-        } else if let Some(pos) = inner.find([' ', '-', '+']) {
-            parse_dreg(inner[..pos].trim(), line)?
-        } else {
-            parse_dreg(inner, line)?
-        };
+        let rx = parse_dreg(rhs[3..].trim(), line)?;
         return Ok(ComputeOp::Alu(AluOp::Abs { rn, rx }));
     }
     if let Some(rest) = rhs.strip_prefix("PASS ") {
@@ -5280,12 +5255,7 @@ fn parse_assign(dst: &str, rhs: &str, line: u32) -> Result<ComputeOp> {
         return Ok(ComputeOp::Alu(AluOp::Pass { rn, rx }));
     }
     if let Some(rest) = rhs.strip_prefix("ABS ") {
-        let rest = rest
-            .trim()
-            .trim_start_matches('(')
-            .trim_end_matches(')')
-            .trim();
-        let rx = parse_dreg(rest, line)?;
+        let rx = parse_dreg(rest.trim(), line)?;
         return Ok(ComputeOp::Alu(AluOp::Abs { rn, rx }));
     }
     if rhs.starts_with("MIN(") || rhs.starts_with("MIN (") {
@@ -5317,11 +5287,12 @@ fn parse_float_unary(rn: Ureg, rhs: &str, line: u32) -> Result<ComputeOp> {
         let rest = rhs[3..].trim();
         // Strip outer parentheses: "ABS (F1 - F2)" → "F1 - F2",
         // "ABS (F4)" → "F4", "ABS F3" → "F3"
+        // The parentheses close the operand: text after them is no part
+        // of it (`ABS (F1 + F2) NOP` used to assemble).
         let inner = if rest.starts_with('(') {
-            if let Some(close) = find_matching_close_paren(rest, 0) {
-                rest[1..close].trim()
-            } else {
-                rest.trim_start_matches('(').trim_end_matches(')').trim()
+            match find_matching_close_paren(rest, 0) {
+                Some(close) if close + 1 == rest.len() => rest[1..close].trim(),
+                _ => return Err(Error::Parse { line, msg: format!("not an ABS operand: {rest}") }),
             }
         } else {
             rest
@@ -5526,8 +5497,10 @@ fn parse_shift_op(
     line: u32,
 ) -> Result<ComputeOp> {
     // "LSHIFT Rx BY Ry" or "LSHIFT Rx BY -1" (immediate)
-    let start = rhs.find(keyword).unwrap() + keyword.len();
-    let rest = rhs[start..].trim();
+    let rest = shift_operands(rhs, keyword, false, rn, line)?.ok_or_else(|| Error::UnknownMnemonic {
+        line,
+        text: rhs.to_string(),
+    })?;
     let (rx_str, by_str) = split_at_str(rest, " BY ").ok_or_else(|| Error::Parse {
         line,
         msg: format!("expected 'BY' in {keyword}"),
@@ -5548,11 +5521,39 @@ fn parse_shift_op(
     }
 }
 
+/// The operands after a shifter keyword (`LSHIFT`, `FDEP`, ...) in `rhs`,
+/// the text after `Rn =`: the keyword must open it, or, for an OR form,
+/// follow `Rn OR` with the destination's own register (Table 18-9: RREG
+/// = RREG or lshift ...).  `R0 = R1 OR LSHIFT R2 BY 3` used to drop the
+/// R1 and OR into R0, and any text before the keyword went unread.
+/// None: not this operation; an OR form with another register is an
+/// error.
+fn shift_operands<'a>(rhs: &'a str, keyword: &str, or: bool, rn: Ureg, line: u32) -> Result<Option<&'a str>> {
+    let Some(kw) = rhs.find(keyword) else { return Ok(None) };
+    let after = &rhs[kw + keyword.len()..];
+    if !after.starts_with(' ') {
+        return Ok(None);
+    }
+    let pre = rhs[..kw].trim();
+    if !or {
+        return Ok(pre.is_empty().then_some(after.trim()));
+    }
+    let Some(reg) = pre.strip_suffix("OR").map(str::trim) else { return Ok(None) };
+    if parse_dreg(reg, line).ok() != Some(rn) {
+        return Err(Error::Parse {
+            line,
+            msg: format!("`Rn = Rn OR {keyword}` names one register twice: = {rhs}"),
+        });
+    }
+    Ok(Some(after.trim()))
+}
+
 fn parse_or_shift(rn: Ureg, rhs: &str, shift_kind: &str, line: u32) -> Result<ComputeOp> {
     // "Rn OR LSHIFT Rx BY Ry"
-    let kw = format!("OR {shift_kind}");
-    let start = rhs.find(&kw).unwrap() + kw.len();
-    let rest = rhs[start..].trim();
+    let rest = shift_operands(rhs, shift_kind, true, rn, line)?.ok_or_else(|| Error::UnknownMnemonic {
+        line,
+        text: rhs.to_string(),
+    })?;
     let (rx_str, ry_str) = split_at_str(rest, " BY ").ok_or_else(|| Error::Parse {
         line,
         msg: format!("expected 'BY' in OR {shift_kind}"),
@@ -5571,9 +5572,10 @@ fn parse_or_shift(rn: Ureg, rhs: &str, shift_kind: &str, line: u32) -> Result<Co
 }
 
 fn parse_or_fext_fdep(rn: Ureg, rhs: &str, kind: &str, line: u32) -> Result<ComputeOp> {
-    let kw = format!("OR {kind}");
-    let start = rhs.find(&kw).unwrap() + kw.len();
-    let rest = rhs[start..].trim();
+    let rest = shift_operands(rhs, kind, true, rn, line)?.ok_or_else(|| Error::UnknownMnemonic {
+        line,
+        text: rhs.to_string(),
+    })?;
     let (rx_str, ry_part) = split_at_str(rest, " BY ").ok_or_else(|| Error::Parse {
         line,
         msg: format!("expected 'BY' in OR {kind}"),
@@ -5901,47 +5903,139 @@ fn extract_width_modifier(s: &str) -> (&str, Option<&str>) {
 /// literals is preserved. Used by the line loop to recover all
 /// statements from a packed source line such as
 ///   JUMP foo; NOP; NOP; NOP;
-fn split_top_level_stmts(line: &str) -> Vec<String> {
-    let stripped = strip_comment(line);
-    let bytes = stripped.as_bytes();
-    let mut parts: Vec<String> = Vec::new();
-    let mut depth: i32 = 0;
-    let mut in_str: Option<u8> = None;
-    let mut start = 0usize;
-    let mut i = 0;
-    while i < bytes.len() {
-        let b = bytes[i];
-        if let Some(q) = in_str {
-            if b == b'\\' && i + 1 < bytes.len() {
-                i += 2;
-                continue;
+/// The statements of a source text, each with the line it starts on:
+/// every statement ends with its `;` (Table 13-1: the instruction
+/// terminator) and may span lines, a label (`name:`) is a statement of
+/// its own, `//` and `/* */` comments are space, and `#line N` (the
+/// preprocessor's) numbers the next line N.  A `;` inside a string or
+/// inside the braces of a `.STRUCT` body ends nothing.  Text after the
+/// last `;` that is not a label is refused: a statement without its
+/// terminator.
+fn split_statements(src: &str) -> Result<Vec<(u32, String)>> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut start = 0u32;
+    let mut line = 1u32;
+    let mut braces = 0u32;
+    let mut it = src.chars().peekable();
+    let mut at_line_start = true;
+    while let Some(c) = it.next() {
+        if at_line_start && cur.trim().is_empty() && c == '#' {
+            // `#line N "file"` from the preprocessor; any other `#` text
+            // is the statement's own (and no instruction).
+            let mut rest = String::new();
+            while let Some(&d) = it.peek() {
+                if d == '\n' {
+                    break;
+                }
+                rest.push(d);
+                it.next();
             }
-            if b == q {
-                in_str = None;
+            let words: Vec<&str> = rest.split_whitespace().collect();
+            if words.first().is_some_and(|w| w.eq_ignore_ascii_case("line")) {
+                if let Some(n) = words.get(1).and_then(|w| w.parse::<u32>().ok()) {
+                    // The newline that ends this one makes it N.
+                    line = n.wrapping_sub(1);
+                    continue;
+                }
             }
-            i += 1;
+            if cur.trim().is_empty() {
+                start = line;
+                cur.clear();
+            }
+            cur.push('#');
+            cur.push_str(&rest);
             continue;
         }
-        match b {
-            b'"' | b'\'' => in_str = Some(b),
-            b'(' | b'[' | b'{' => depth += 1,
-            b')' | b']' | b'}' => depth = (depth - 1).max(0),
-            b';' if depth == 0 => {
-                let p = stripped[start..i].trim();
-                if !p.is_empty() {
-                    parts.push(p.to_string());
+        if c == '\n' {
+            line = line.wrapping_add(1);
+            at_line_start = true;
+            cur.push(' ');
+            continue;
+        }
+        if c.is_whitespace() {
+            cur.push(' ');
+            continue;
+        }
+        at_line_start = false;
+        if c == '/' && it.peek() == Some(&'/') {
+            while it.peek().is_some_and(|&d| d != '\n') {
+                it.next();
+            }
+            continue;
+        }
+        if c == '/' && it.peek() == Some(&'*') {
+            it.next();
+            let from = line;
+            loop {
+                match it.next() {
+                    Some('*') if it.peek() == Some(&'/') => {
+                        it.next();
+                        break;
+                    }
+                    Some('\n') => line = line.wrapping_add(1),
+                    Some(_) => {}
+                    None => {
+                        return Err(Error::Parse { line: from, msg: "unterminated comment: `/*` without `*/`".into() })
+                    }
                 }
-                start = i + 1;
+            }
+            cur.push(' ');
+            continue;
+        }
+        if cur.trim().is_empty() {
+            start = line;
+            cur.clear();
+        }
+        if c == '"' || c == '\'' {
+            // A string or character literal, on one line.
+            cur.push(c);
+            while let Some(&d) = it.peek() {
+                if d == '\n' {
+                    break;
+                }
+                cur.push(d);
+                it.next();
+                if d == '\\' {
+                    if let Some(&e) = it.peek() {
+                        if e != '\n' {
+                            cur.push(e);
+                            it.next();
+                        }
+                    }
+                } else if d == c {
+                    break;
+                }
+            }
+            continue;
+        }
+        match c {
+            '{' if braces > 0 || cur.trim_start().to_ascii_uppercase().starts_with(".STRUCT") => braces += 1,
+            '}' if braces > 0 => braces -= 1,
+            ';' if braces == 0 => {
+                out.push((start, cur.trim().to_string()));
+                cur.clear();
+                continue;
+            }
+            ':' => {
+                // `name:` at the start of a statement is a label; a
+                // register pair (`F1:0`) has a digit after its colon.
+                let name = cur.trim();
+                if is_valid_label(name) && !it.peek().is_some_and(|d| d.is_ascii_digit()) {
+                    out.push((start, format!("{name}:")));
+                    cur.clear();
+                    continue;
+                }
             }
             _ => {}
         }
-        i += 1;
+        cur.push(c);
     }
-    let tail = stripped[start..].trim();
+    let tail = cur.trim();
     if !tail.is_empty() {
-        parts.push(tail.to_string());
+        return Err(Error::Parse { line: start, msg: format!("missing `;` after `{tail}`") });
     }
-    parts
+    Ok(out)
 }
 
 fn is_ignored_directive(upper: &str) -> bool {
@@ -5967,30 +6061,9 @@ fn is_ignored_directive(upper: &str) -> bool {
         || upper.starts_with(".STRUCT")
 }
 
-fn strip_comment(line: &str) -> &str {
-    // SHARC+ asm uses `//` and `/* */` for comments. The `;` character
-    // is a STATEMENT TERMINATOR, not a comment marker -- packed source
-    // lines like `JUMP foo; NOP; NOP; NOP;` rely on each `;` ending an
-    // instruction. Stripping at the first `;` would silently swallow
-    // every statement after the first on such a line, leaving the IVT
-    // with three NOPs missing per slot.
-    let mut result = line;
-    if let Some(pos) = result.find("//") {
-        result = &result[..pos];
-    }
-    result
-}
-
+/// A label is a symbol name, the same names a reference may use.
 fn is_valid_label(s: &str) -> bool {
-    if s.is_empty() {
-        return false;
-    }
-    let first = s.chars().next().unwrap();
-    if !first.is_ascii_alphabetic() && first != '_' && first != '.' {
-        return false;
-    }
-    s.chars()
-        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.')
+    is_symbol_name(s)
 }
 
 /// Split a `.GLOBAL` / `.WEAK` / `.EXTERN` operand list into individual
@@ -6127,58 +6200,191 @@ fn parse_reg_index(name: &str, prefix: char, line: u32) -> Result<u8> {
 // Constant expression evaluator (recursive descent)
 // ---------------------------------------------------------------------------
 
-/// Evaluate a constant arithmetic expression at assembly time.
-///
-/// Supports: `+`, `-`, `*`, `/`, `%`, `<<`, `>>`, `|`, `&`, `^`, `~`,
-/// unary minus, and parentheses. Operands are hex (`0x...`) or decimal
-/// integer literals. Returns `None` if the string is not a valid constant
-/// expression (e.g. contains register names).
-/// Evaluate a float constant expression: "1.5 * 2", "1.6470993291652860E-1".
-/// Returns the f64 value, or None if the string isn't a valid float expression.
+/// A floating-point constant expression: literals (`1.5`, `.5`, `5.`,
+/// `1E-3`; integers too), `+ - * /`, unary `-` and parentheses, with the
+/// usual precedence.  The old reader split at the last operator it
+/// found, so `1 + 2 * 3.0` was 9 and `1.0 + 1E+3` no value.
 fn eval_float_expr(s: &str) -> Option<f64> {
-    let s = s.trim();
-    // Try parsing as a single float literal first (including scientific notation)
-    // Handle trailing UL/L suffixes from preprocessor macro expansion
-    let clean = s.trim_end_matches("UL").trim_end_matches('L').trim();
-    if let Ok(v) = clean.parse::<f64>() {
-        return Some(v);
-    }
-    // Try simple binary: "a * b", "a + b", "a - b", "a / b"
-    for op in ['*', '+', '/'] {
-        if let Some(pos) = s.rfind(op) {
-            if pos > 0 {
-                let lhs = eval_float_expr(s[..pos].trim())?;
-                let rhs = eval_float_expr(s[pos + 1..].trim())?;
-                return match op {
-                    '*' => Some(lhs * rhs),
-                    '+' => Some(lhs + rhs),
-                    '/' => {
-                        if rhs == 0.0 {
-                            None
-                        } else {
-                            Some(lhs / rhs)
-                        }
-                    }
-                    _ => None,
-                };
+    let b = s.as_bytes();
+    let mut pos = 0;
+    let v = fexpr_add(b, &mut pos)?;
+    skip_ws(b, &mut pos);
+    (pos == b.len()).then_some(v)
+}
+
+fn fexpr_add(b: &[u8], pos: &mut usize) -> Option<f64> {
+    let mut v = fexpr_mul(b, pos)?;
+    loop {
+        skip_ws(b, pos);
+        match b.get(*pos) {
+            Some(b'+') => {
+                *pos += 1;
+                v += fexpr_mul(b, pos)?;
             }
+            Some(b'-') => {
+                *pos += 1;
+                v -= fexpr_mul(b, pos)?;
+            }
+            _ => return Some(v),
         }
     }
-    // Handle subtraction carefully (avoid matching negative exponent)
-    if let Some(pos) = s.rfind(" - ") {
-        let lhs = eval_float_expr(s[..pos].trim())?;
-        let rhs = eval_float_expr(s[pos + 3..].trim())?;
-        return Some(lhs - rhs);
+}
+
+fn fexpr_mul(b: &[u8], pos: &mut usize) -> Option<f64> {
+    let mut v = fexpr_unary(b, pos)?;
+    loop {
+        skip_ws(b, pos);
+        match b.get(*pos) {
+            Some(b'*') => {
+                *pos += 1;
+                v *= fexpr_unary(b, pos)?;
+            }
+            Some(b'/') => {
+                *pos += 1;
+                let d = fexpr_unary(b, pos)?;
+                if d == 0.0 {
+                    return None;
+                }
+                v /= d;
+            }
+            _ => return Some(v),
+        }
     }
-    // Strip outer parens
-    if s.starts_with('(') && s.ends_with(')') {
-        return eval_float_expr(&s[1..s.len() - 1]);
+}
+
+fn fexpr_unary(b: &[u8], pos: &mut usize) -> Option<f64> {
+    skip_ws(b, pos);
+    match b.get(*pos) {
+        Some(b'-') => {
+            *pos += 1;
+            fexpr_unary(b, pos).map(|v| -v)
+        }
+        Some(b'+') => {
+            *pos += 1;
+            fexpr_unary(b, pos)
+        }
+        Some(b'(') => {
+            *pos += 1;
+            let v = fexpr_add(b, pos)?;
+            skip_ws(b, pos);
+            (b.get(*pos) == Some(&b')')).then(|| {
+                *pos += 1;
+                v
+            })
+        }
+        _ => {
+            let n = float_literal_len(&b[*pos..])?;
+            let text = std::str::from_utf8(&b[*pos..*pos + n]).ok()?;
+            *pos += n;
+            if let Some(hex) = text.strip_prefix("0X").or_else(|| text.strip_prefix("0x")) {
+                return u64::from_str_radix(hex, 16).ok().map(|v| v as f64);
+            }
+            text.parse::<f64>().ok()
+        }
     }
-    // Try as integer
-    if let Some(v) = parse_number(s) {
-        return Some(v as f64);
+}
+
+/// The length of the number at the start of `b`: hex, or decimal digits
+/// with an optional fraction and exponent, at least one digit; a letter
+/// right after it is no number.
+fn float_literal_len(b: &[u8]) -> Option<usize> {
+    let mut i = 0;
+    if b.len() > 2 && b[0] == b'0' && (b[1] == b'x' || b[1] == b'X') {
+        i = 2;
+        while i < b.len() && b[i].is_ascii_hexdigit() {
+            i += 1;
+        }
+        return (i > 2 && !b.get(i).is_some_and(|c| c.is_ascii_alphanumeric() || *c == b'.')).then_some(i);
     }
-    None
+    let mut digits = 0;
+    while i < b.len() && b[i].is_ascii_digit() {
+        i += 1;
+        digits += 1;
+    }
+    if b.get(i) == Some(&b'.') {
+        i += 1;
+        while i < b.len() && b[i].is_ascii_digit() {
+            i += 1;
+            digits += 1;
+        }
+    }
+    if digits == 0 {
+        return None;
+    }
+    if matches!(b.get(i), Some(b'e' | b'E')) {
+        let mut j = i + 1;
+        if matches!(b.get(j), Some(b'+' | b'-')) {
+            j += 1;
+        }
+        let k = j;
+        while j < b.len() && b[j].is_ascii_digit() {
+            j += 1;
+        }
+        if j == k {
+            return None;
+        }
+        i = j;
+    }
+    (!b.get(i).is_some_and(|c| c.is_ascii_alphanumeric() || *c == b'_' || *c == b'.')).then_some(i)
+}
+
+/// Whether `s` is written as a floating-point constant: a fraction or an
+/// exponent somewhere in it (and no name).
+fn is_float_text(s: &str) -> bool {
+    let b = s.as_bytes();
+    let mut i = 0;
+    let mut float = false;
+    while i < b.len() {
+        if b[i].is_ascii_digit() || (b[i] == b'.' && b.get(i + 1).is_some_and(u8::is_ascii_digit)) {
+            match float_literal_len(&b[i..]) {
+                Some(n) => {
+                    let t = &s[i..i + n];
+                    float |= !t.starts_with("0X") && !t.starts_with("0x") && (t.contains('.') || t.contains(['E', 'e']));
+                    i += n;
+                }
+                None => return false,
+            }
+        } else if b[i].is_ascii_alphabetic() || b[i] == b'_' {
+            return false;
+        } else {
+            i += 1;
+        }
+    }
+    float
+}
+
+/// The IEEE single-precision word of a floating-point constant (IEEE
+/// Single-Precision Floating-Point Data Format), for an imm32f field
+/// (chapter 26) or a data word; None if `s` is no floating-point text.
+/// A value past the largest single (it would be infinity) or one that
+/// is not zero but below the smallest denormal (it would be 0) is an
+/// error, where they used to assemble to infinity and to 0.  A lone
+/// literal is rounded once, straight to single precision.
+pub(crate) fn float_word(s: &str, line: u32) -> Result<Option<u32>> {
+    let s = s.trim();
+    if !is_float_text(s) {
+        return Ok(None);
+    }
+    let Some(v) = eval_float_expr(s) else {
+        return Ok(None);
+    };
+    let f = s.parse::<f32>().unwrap_or(v as f32);
+    if !f.is_finite() {
+        return Err(Error::Parse { line, msg: format!("{s} does not fit a single-precision float (it would be infinity)") });
+    }
+    if f == 0.0 && v != 0.0 {
+        return Err(Error::Parse { line, msg: format!("{s} is below the smallest single-precision float (it would be 0)") });
+    }
+    Ok(Some(f.to_bits()))
+}
+
+/// An imm32f constant (chapter 26): an integer expression as a 32-bit
+/// word, or a floating-point one as its single-precision word.
+fn imm32f(s: &str, line: u32) -> Result<Option<u32>> {
+    if let Some(v) = eval_const_expr(s.trim()) {
+        return const32(v, s, line).map(Some);
+    }
+    float_word(s, line)
 }
 
 /// Public entry point for the constant expression evaluator (used by preproc).
@@ -6186,6 +6392,12 @@ pub fn eval_const_expr_pub(s: &str) -> Option<i64> {
     eval_const_expr(s)
 }
 
+/// Evaluate a constant arithmetic expression at assembly time.
+///
+/// Supports: `+`, `-`, `*`, `/`, `%`, `<<`, `>>`, `|`, `&`, `^`, `~`,
+/// unary minus, and parentheses. Operands are hex (`0x...`) or decimal
+/// integer literals. Returns `None` if the string is not a valid constant
+/// expression (e.g. contains register names).
 fn eval_const_expr(s: &str) -> Option<i64> {
     let bytes = s.as_bytes();
     let mut pos = 0;
@@ -6470,6 +6682,15 @@ fn parse_address_or_label(s: &str, line: u32) -> Result<(u32, Option<String>)> {
     })
 }
 
+/// Whether `name` (any case) is a register's: a data word naming one is
+/// no symbol (`.VAR x = R0;` used to be a relocation against "R0").
+pub(crate) fn is_register_name(name: &str) -> bool {
+    let up = name.to_uppercase();
+    ureg_code(&up).is_some() || MRREG_NAMES.contains(&up.as_str())
+}
+
+const MRREG_NAMES: [&str; 8] = ["MRF", "MRB", "MR0F", "MR1F", "MR2F", "MR0B", "MR1B", "MR2B"];
+
 /// Map a universal register name string to its 8-bit ureg code.
 /// This mirrors the inverse of `disasm::ureg_name`.
 fn ureg_code(name: &str) -> Option<Ureg> {
@@ -6517,13 +6738,13 @@ fn ureg_code(name: &str) -> Option<Ureg> {
         "IRPTL" => Some(0x7A),
         "IMASK" => Some(0x7B),
         "IMASKP" => Some(0x7C),
-        "MODE1STK" => Some(0x7D),
+        // The UREG Registers Class table gives 1111101 both to LIRPTL and
+        // to MODE1STK (the SYSREG class's 1101); LIRPTL used to be no
+        // register, so `R0 = LIRPTL` loaded the address of a symbol.  (The
+        // 0x7B it carried once is IMASK's.)
+        "MODE1STK" | "LIRPTL" => Some(0x7D),
         "USTAT3" => Some(0x7E),
         "USTAT4" => Some(0x7F),
-        // LIRPTL is deliberately absent: its code as a ureg operand is
-        // not established, and the 0x7B it used to carry is IMASK's.
-        // Refusing the name is a diagnostic; keeping it would silently
-        // assemble LIRPTL as IMASK.
         _ => None,
     };
     if named.is_some() {
@@ -6756,7 +6977,9 @@ mod tests {
             ("R2 = R2 OR FDEP R1 BY R3 (SE)", 0x013e0026c213),
             ("R2 = R2 OR FDEP R1 BY R3", 0x013e00264213),
             ("F2 = MIN (F3, F4)", 0x013e000e1234),
-            ("IF BM R1 = R2 + R3", 0x011c00001123),
+            // SF is code 01110 of Table 4-20 (the TERM Encode Table's sf);
+            // BM is the TERM table's alone (Type 13a).
+            ("IF SF R1 = R2 + R3", 0x011c00001123),
         ] {
             let instr = parse_instruction(text).unwrap_or_else(|e| panic!("{text}: {e}"));
             assert_eq!(encode::encode_word(&instr).unwrap(), want, "{text}");
@@ -7676,7 +7899,7 @@ mod tests {
 
     #[test]
     fn test_parse_label() {
-        let mut parser = AsmParser::new("_main:\n    NOP\n");
+        let mut parser = AsmParser::new("_main:\n    NOP;\n");
         let lines = parser.parse_all().unwrap();
         assert_eq!(lines.len(), 2);
         assert_eq!(lines[0].label, Some("_main".to_string()));
@@ -7905,7 +8128,10 @@ mod tests {
         let w = |t: &str| encode::encode_word(&parse_instruction(t).unwrap()).unwrap();
         assert_eq!(w("LCNTR = 4, DO (PC, -3) UNTIL LCE"), 0x0c_u64 << 40 | 4 << 24 | 0x7F_FFFD);
         assert_eq!(w("LCNTR = 4, DO (PC, 0x3FFFFF) UNTIL LCE"), 0x0c_u64 << 40 | 4 << 24 | 0x3F_FFFF);
-        assert_eq!(w("LCNTR = 4, DO (PC, 0x7FFFFD) UNTIL LCE"), 0x0c_u64 << 40 | 4 << 24 | 0x7F_FFFD);
+        // imm23pc is -0x400000 to 0x3fffff (chapter 26): the unsigned
+        // spelling of -3 is past it, as the disassembly now prints -0x3.
+        assert!(parse_instruction("LCNTR = 4, DO (PC, 0x7FFFFD) UNTIL LCE").is_err());
+        assert!(parse_instruction("DO (PC, 0x400000) UNTIL EQ").is_err());
         for (t, low) in [
             ("R0 = -0x80000000", 0x8000_0000_u64),
             ("R0 = 0xFFFFFFFF", 0xFFFF_FFFF),
@@ -7980,7 +8206,8 @@ mod tests {
         assert_eq!(w("RTS (LR,DB)"), rts | always | j | lr);
         assert_eq!(w("RTI (DB)"), rti | always | j);
         assert_eq!(w("IF EQ RTS (LR)"), rts | eq | lr);
-        assert_eq!(w("RTS (LR) (DB)"), rts | always | j | lr);
+        assert_eq!(w("RTS (LR, DB)"), rts | always | j | lr);
+        assert!(parse_instruction("RTS (LR) (DB)").is_err());
         // The compute: Rn = Rx + Ry is ALUOP 0x01 in bits 19:12 (Table
         // 18-5), Rn 11:8, Rx 7:4, Ry 3:0.
         assert_eq!(w("IF EQ RTI (DB), R0 = R1 + R2"), rti | eq | j | 0x1012);
@@ -8055,12 +8282,11 @@ mod tests {
             "F0 = FIX F1",
             "F0 = FLOAT F1",
             "F0 = SCALB F1 BY F2",
-            "F0 = LSHIFT F1 BY 3",
-            "F0 = FEXT F1 BY 3:4",
             "F0 = F1 AND F2",
             "R0 = RECIPS F1",
             "R2 = R2 COPYSIGN R3",
-            "BTST F1 BY 3",
+            "BTST F1 BY R3",
+            "F0 = LSHIFT F1 BY R3",
             "DO (PC, 2) UNTIL TRUE",
             "DO (PC, 2) UNTIL NOT FOREVER",
             "LCNTR = 4, DO (PC, 2) UNTIL FOREVER",
@@ -8088,13 +8314,16 @@ mod tests {
         let w = |t: &str| encode::encode_word(&parse_instruction(t).unwrap()).unwrap();
         let (pc, call, la, always, j, ci) = (0x07_u64 << 40, 1 << 39, 1 << 38, 31_u64 << 33, 1 << 26, 1 << 24);
         assert_eq!(w("JUMP (PC, 2) (DB, LA)"), pc | la | always | j | 2);
-        assert_eq!(w("JUMP (PC, 2) (CI) (DB)"), pc | always | j | ci | 2);
+        assert_eq!(w("JUMP (PC, 2) (CI, DB)"), pc | always | j | ci | 2);
         assert_eq!(w("CALL (PC, 2) (DB)"), pc | call | always | j | 2);
         for t in [
             "JUMP lbl (DB, DB)",
             "JUMP lbl (DB) (DB)",
             "JUMP lbl (LA, CI)",
             "JUMP (PC, 2) (LA) (CI)",
+            // One list: `(DB) (LA)` used to be `(DB, LA)`.
+            "JUMP (PC, 2) (DB) (LA)",
+            "JUMP (PC, 2) (CI) (DB)",
             "CALL lbl (LA)",
             "CALL lbl (CI)",
             "CALL (PC, 2) (DB, LA)",
@@ -8948,7 +9177,7 @@ mod tests {
             ("dm (1) = r4 ( sw )", &[0x1b, 0x44, 0, 0, 0, 1]),
             ("r0 = dm (i4, 2) (\tswse\t)", &[0x68, 0x7e, 0x10, 0x3d]),
             ("r0 = dm (1) ( lw )", &[0x10, 0x80, 0, 0, 0, 1]),
-            ("modify (i0, 7) ( nw )", &[0x15, 0x80, 0, 0, 0, 7]),
+            ("i0 = modify (i0, 7) ( nw )", &[0x15, 0x80, 0, 0, 0, 7]),
         ] {
             let instr = parse_standalone(text).unwrap();
             let word = encode::encode(&instr).unwrap();
@@ -9232,5 +9461,131 @@ mod tests {
             p("F3:2 = F1:0 + F5:4, F7:6 = DM(I0, M0)"),
             p("F3:2 = F1:0 + F5:4, R6 = DM(I0, M0)")
         );
+    }
+
+
+    /// Statements end with `;` (Table 13-1) and may span lines, with
+    /// comments anywhere in them; a label is a statement of its own; line
+    /// numbers count from the file's first line (the preprocessor's
+    /// `#line 1` used to be counted as one).
+    #[test]
+    fn statements_end_with_their_semicolon() {
+        let lines = |src: &str| AsmParser::new(src).parse_all();
+        let one = lines("R0 =\n R1 + /* a\nb */ R2 // c\n;\n").unwrap();
+        assert_eq!(one.len(), 1);
+        let a = encode::encode_word(one[0].instruction.as_ref().unwrap()).unwrap();
+        assert_eq!(a, encode::encode_word(&parse_instruction("R0 = R1 + R2").unwrap()).unwrap());
+        assert_eq!(lines("a.: b.:\nc.: NOP;").unwrap().len(), 4);
+        for bad in ["R0 = R1 + R2\nNOP;", "NOP", "R0 = R1 /* x", "R0 = R1 R2 = R3;"] {
+            assert!(lines(bad).is_err(), "{bad:?}");
+        }
+        let e = lines("#line 1 \"a.s\"\nNOP;\nIF EQ NOP;\n").unwrap_err().to_string();
+        assert!(e.starts_with("line 2:"), "{e}");
+    }
+
+    /// Words no table has are refused: they used to be NOPs (ENTER_SIMD,
+    /// CFRAME, FETCH_RETURN, an orphan `| 3`), an `IF PEY` condition was
+    /// dropped and a lone `ELSE compute` ran always.
+    #[test]
+    fn words_no_table_has_are_refused() {
+        for t in ["ENTER_SIMD", "EXIT SIMD", "CFRAME", "FETCH_RETURN", "| 3", "- (3)", "((1) | 2)", "IF PEY R0 = R1",
+                  "ELSE R0 = R1 + R2", "RETURN", "RETURN (DB)", "R0 = R1 + R2, FETCH_RETURN", "R0 = R1 + R2,",
+                  "R0 = = R1", "R0 = R1 + R2, IF EQ R3 = R4", "IF EQ, R0 = R1", "R0 = (R1)", "R0 = DM(I0)",
+                  "R0 = ABS (R1 + R2)", "R0 = R1 OR LSHIFT R2 BY 3", "R0 = R1 OR ASHIFT R2 BY R3",
+                  "R0 = R5 LSHIFT R1 BY R2", "R7 = PM(I8, M10), R1 = DM(I0, M3)", "JUMP (PC, 3) (DB) (LA)",
+                  "RTS (LR) (DB)", "MODIFY (I0, M1) (NW)", "MODIFY (I0, 5) (SW)", "I1 = BITREV (I0, 5) (NW)"] {
+            assert!(parse_instruction(t).is_err(), "{t} was accepted");
+        }
+    }
+
+    /// IF conditions are the IF Condition Mnemonics table's (Table 4-20),
+    /// PEX and NOT PEX among them (FLAG2_IN and NOT FLAG2_IN); DO's are the
+    /// TERM Encode Table's (Type 13a), with (F) the mode (bit 23).  `IF
+    /// LCE` used to be NOT LCE, the opposite test, and a negative DO
+    /// offset set the mode (Figure 15-9).
+    #[test]
+    fn conditions_are_their_tables() {
+        let w = |t: &str| encode::encode_word(&parse_instruction(t).unwrap()).unwrap();
+        assert_eq!(w("IF PEX R0 = R1"), w("IF FLAG2_IN R0 = R1"));
+        assert_eq!(w("IF NOT PEX R0 = R1"), w("IF NOT FLAG2_IN R0 = R1"));
+        assert_eq!(w("DO (PC, 3) UNTIL BM"), w("DO (PC, 3) UNTIL SF"));
+        // Figure 15-9: 00001110, term 37:33, mode 23, reladdr 22:0.
+        assert_eq!(w("DO (PC, -3) UNTIL EQ"), 0x0E_u64 << 40 | 0x7F_FFFD);
+        assert_eq!(w("DO (PC, -3) UNTIL EQ (F)"), 0x0E_u64 << 40 | 1 << 23 | 0x7F_FFFD);
+        assert_eq!(w("DO (PC, 0x3FFFFF) UNTIL FOREVER (F)"), 0x0E_u64 << 40 | 31 << 33 | 1 << 23 | 0x3F_FFFF);
+        for t in ["IF LCE R0 = R1", "IF NOT NE R0 = R1", "IF NAC R0 = R1", "IF TRUE R0 = R1", "IF BM R0 = R1",
+                  "IF FOREVER R0 = R1", "DO (PC, 3) UNTIL NOT LCE", "DO (PC, 3) UNTIL PEX", "DO (PC, 0x400000) UNTIL EQ",
+                  "DO (PC, -0x400001) UNTIL EQ", "DO (PC, 3) UNTIL EQ (F) (F)"] {
+            assert!(parse_instruction(t).is_err(), "{t} was accepted");
+        }
+    }
+
+    /// Constants are one expression each, their sign included (`-5 - 1`
+    /// was -4 in a BIT), with the usual precedence for floats too (`1 + 2
+    /// * 3.0` was 9); a float is its IEEE single word (IEEE
+    /// Single-Precision Floating-Point Data Format) in any imm32f field,
+    /// Type 16a's too, `.5` among them (it was a symbol); one past the
+    /// largest single or below the smallest denormal is an error, where
+    /// it was infinity or 0.
+    #[test]
+    fn constants_are_whole_expressions() {
+        let w = |t: &str| encode::encode_word(&parse_instruction(t).unwrap()).unwrap();
+        assert_eq!(w("BIT CLR MMASK -5 - 1") & 0xFFFF_FFFF, 0xFFFF_FFFA);
+        assert_eq!(w("R0 = 1 + 2 * 3.0") & 0xFFFF_FFFF, 0x40E0_0000);
+        assert_eq!(w("FLAGS = .5"), 0x0F75_3F00_0000);
+        assert_eq!(w("R0 = -0.0") & 0xFFFF_FFFF, 0x8000_0000);
+        assert_eq!(w("R0 = 1.4e-45") & 0xFFFF_FFFF, 1);
+        assert_eq!(w("R0 = 3.4028235e38") & 0xFFFF_FFFF, 0x7F7F_FFFF);
+        // Figure 16-5: 1001 i m g 000 sl by data32.
+        assert_eq!(w("DM(I0, M0) = 1.5"), 0x9000_3FC0_0000);
+        assert_eq!(w("JUMP (PC, -(2))"), w("JUMP (PC, -2)"));
+        assert_eq!(w("LCNTR = (3), DO (PC, -(3)) UNTIL LCE"), w("LCNTR = 3, DO (PC, -3) UNTIL LCE"));
+        assert_eq!(w("BITDEP R14 BY (532) - (-894)"), w("BITDEP R14 BY 1426"));
+        assert_eq!(w("JUMP (0x10) << 1"), w("JUMP 0x20"));
+        for t in ["R0 = 3.5e39", "R0 = 3.4028236e38", "R0 = 1e-46", "DM(I0, M0) = -1e39", "BIT SET MODE1 -0x7FFFFFFF - 2"] {
+            assert!(parse_instruction(t).is_err(), "{t} was accepted");
+        }
+    }
+
+    /// The shift-immediate forms take RFREG (chapter 23's general forms,
+    /// `RFREG = lshift RFREG by imm8c12`): F names are R names there,
+    /// and in the register forms (RREG) they are refused.
+    #[test]
+    fn shift_immediates_take_rfreg_names() {
+        let w = |t: &str| encode::encode_word(&parse_instruction(t).unwrap()).unwrap();
+        assert_eq!(w("F0 = LSHIFT F1 BY 3"), w("R0 = LSHIFT R1 BY 3"));
+        assert_eq!(w("F2 = R2 OR FDEP F3 BY 4:5"), w("R2 = R2 OR FDEP R3 BY 4:5"));
+        assert_eq!(w("BTST F1 BY 3"), w("BTST R1 BY 3"));
+        assert!(parse_instruction("F0 = LSHIFT F1 BY R2").is_err());
+    }
+
+    /// Type 20a's cache operations (Figure 17-4: l1ii 31, l1dwb 30, l1di
+    /// 29, l1pwb 28, l1pi 27), which selas lacked; combined with nothing
+    /// but the other cache's operation of the same kind.
+    #[test]
+    fn cache_operations() {
+        let w = |t: &str| encode::encode_word(&parse_instruction(t).unwrap()).unwrap();
+        let t20 = 0x17_u64 << 40;
+        assert_eq!(w("INVALIDATE I_CACHE"), t20 | 1 << 31);
+        assert_eq!(w("INVALIDATE DM_CACHE"), t20 | 1 << 29);
+        assert_eq!(w("WRITEBACK DM_CACHE"), t20 | 1 << 30);
+        assert_eq!(w("FLUSH DM_CACHE"), t20 | 3 << 29);
+        assert_eq!(w("INVALIDATE PM_CACHE, INVALIDATE DM_CACHE"), t20 | 1 << 29 | 1 << 27);
+        assert_eq!(w("WRITEBACK DM_CACHE, WRITEBACK PM_CACHE"), t20 | 1 << 30 | 1 << 28);
+        assert_eq!(w("FLUSH PM_CACHE"), t20 | 3 << 27);
+        for t in ["INVALIDATE DM_CACHE, WRITEBACK PM_CACHE", "FLUSH DM_CACHE, FLUSH DM_CACHE", "INVALIDATE I_CACHE, FLUSH PM_CACHE",
+                  "PUSH STS, FLUSH DM_CACHE", "FLUSH CACHE, INVALIDATE DM_CACHE", "WRITEBACK I_CACHE", "IF EQ FLUSH DM_CACHE"] {
+            assert!(parse_instruction(t).is_err(), "{t} was accepted");
+        }
+        for t in ["INVALIDATE I_CACHE", "FLUSH DM_CACHE, FLUSH PM_CACHE", "WRITEBACK PM_CACHE"] {
+            roundtrip(&parse_instruction(t).unwrap());
+        }
+    }
+
+    /// LIRPTL is the UREG Registers Class table's 1111101, MODE1STK's code.
+    #[test]
+    fn lirptl_is_a_register() {
+        let w = |t: &str| encode::encode_word(&parse_instruction(t).unwrap()).unwrap();
+        assert_eq!(w("R0 = LIRPTL"), w("R0 = MODE1STK"));
     }
 }

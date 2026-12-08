@@ -101,7 +101,7 @@ impl Preprocessor {
     /// Inner recursive processor (used for #include).
     fn process_inner(&mut self, input: &str, filename: &str, output: &mut String) -> Result<()> {
         // First, strip block comments while preserving line count.
-        let stripped = strip_block_comments(input);
+        let stripped = strip_block_comments(input)?;
 
         let lines: Vec<&str> = stripped.lines().collect();
         let mut i = 0;
@@ -712,32 +712,60 @@ impl Preprocessor {
 /// Strip `/* ... */` block comments, replacing the comment with a space
 /// on the opening line and blank lines for subsequent lines within the
 /// comment (preserving line count).
-fn strip_block_comments(input: &str) -> String {
+fn strip_block_comments(input: &str) -> Result<String> {
     let mut output = String::with_capacity(input.len());
-    let mut in_comment = false;
     let mut chars = input.chars().peekable();
-
+    let mut line = 1u32;
+    // A `/*` inside a `//` comment or a string starts nothing: copy the
+    // rest of the line (strip_line_comment drops the comment later).
+    let mut in_line_comment = false;
+    let mut in_string = false;
     while let Some(c) = chars.next() {
-        if in_comment {
-            if c == '*' && chars.peek() == Some(&'/') {
-                chars.next(); // consume '/'
-                in_comment = false;
-                // Replace the block comment with a single space (per C
-                // standard behavior).
-                output.push(' ');
-            } else if c == '\n' {
-                output.push('\n');
-            }
-            // Other chars inside comment are swallowed
+        if c == '\n' {
+            in_line_comment = false;
+            in_string = false;
+            line += 1;
+            output.push(c);
+        } else if in_line_comment {
+            output.push(c);
+        } else if in_string {
+            in_string = c != '"';
+            output.push(c);
+        } else if c == '"' {
+            in_string = true;
+            output.push(c);
+        } else if c == '/' && chars.peek() == Some(&'/') {
+            in_line_comment = true;
+            output.push(c);
         } else if c == '/' && chars.peek() == Some(&'*') {
-            chars.next(); // consume '*'
-            in_comment = true;
+            chars.next();
+            let start = line;
+            loop {
+                match chars.next() {
+                    Some('*') if chars.peek() == Some(&'/') => {
+                        chars.next();
+                        break;
+                    }
+                    Some('\n') => {
+                        line += 1;
+                        output.push('\n');
+                    }
+                    Some(_) => {}
+                    // The rest of the file is not code that vanishes
+                    // without a word.
+                    None => {
+                        return Err(Error::Parse { line: start, msg: "unterminated comment: `/*` without `*/`".into() })
+                    }
+                }
+            }
+            // Replace the block comment with a single space (per C
+            // standard behavior).
+            output.push(' ');
         } else {
             output.push(c);
         }
     }
-
-    output
+    Ok(output)
 }
 
 /// Strip // line comment from a line, preserving content before it
@@ -967,7 +995,7 @@ mod tests {
     #[test]
     fn test_strip_block_comments() {
         let input = "before /* inside */ after";
-        let out = strip_block_comments(input);
+        let out = strip_block_comments(input).unwrap();
         // Single-line block comment replaced with a space
         assert_eq!(out, "before   after");
     }
@@ -975,7 +1003,7 @@ mod tests {
     #[test]
     fn test_strip_block_comments_span_lines() {
         let input = "before /* inside\nstill inside */ after";
-        let out = strip_block_comments(input);
+        let out = strip_block_comments(input).unwrap();
         // Multi-line block comment: newlines preserved, space replaces comment
         assert_eq!(out, "before \n  after");
         assert_eq!(out.lines().count(), 2);
@@ -984,7 +1012,7 @@ mod tests {
     #[test]
     fn test_strip_block_comments_multiline() {
         let input = "/**\n * comment\n */\ncode";
-        let out = strip_block_comments(input);
+        let out = strip_block_comments(input).unwrap();
         assert_eq!(out.lines().count(), 4);
         assert!(out.ends_with("code"));
     }

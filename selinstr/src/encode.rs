@@ -1087,6 +1087,12 @@ pub enum Instruction {
         /// bit3=POP STS, bit2=PUSH PCSTK, bit1=POP PCSTK, bit0=FLUSH CACHE
         ops: u8,
     },
+    /// Type 20a's cache operations (Figure 17-4: l1ii 31, l1dwb 30, l1di
+    /// 29, l1pwb 28, l1pi 27), `ops` those five bits from l1ii down:
+    /// INVALIDATE I_CACHE, and INVALIDATE (di), WRITEBACK (dwb) and FLUSH
+    /// (both) of the DM and the PM cache (the DMCACHE, PMCACHE and ICACHE
+    /// Encode Tables).
+    CacheOp { ops: u8 },
     /// Type 25a: CJUMP (computed jump) with optional delayed branch.
     CJump { addr: u32, delayed: bool },
     /// Type 25a, PC-relative: `CJUMP (PC, reladdr) (DB)` (Programming
@@ -1438,6 +1444,12 @@ pub fn encode_word(instr: &Instruction) -> Result<u64, EncodeError> {
             Ok(word)
         }
         Instruction::StackOp { ops } => Ok((0x17u64 << 40) | ((ops as u64) << 33)),
+        Instruction::CacheOp { ops } => {
+            if ops == 0 || ops > 0x1F {
+                return Err(EncodeError { msg: format!("cache operation bits 0x{ops:X} are not Type 20a's") });
+            }
+            Ok((0x17u64 << 40) | ((ops as u64) << 27))
+        }
         Instruction::CJump { addr, delayed } => {
             let db = if delayed { 1u64 << 34 } else { 0 };
             Ok((0x18u64 << 40) | db | (addr as u64 & 0xFFFFFF))

@@ -6114,8 +6114,8 @@ impl<'p> Machine<'p> {
     /// then `MRB = 0` or `R9 = R9 + R10 + CI` a cycle longer, `MRB = SAT
     /// MRB (SI)`, `MRF = 0`, `R9 = R9 + R10` or a multifunction not;
     /// then any instruction, then `IF EQ R9 = R9 + 1`, `IF TF ...`, `IF
-    /// NOT LCE ...` or `IF NOT SF JUMP` a cycle longer, `IF TRUE ...`
-    /// not, nor `IF EQ JUMP` after `ASTATX = R15`, which waits for it
+    /// NOT LCE ...` or `IF NOT SF JUMP` a cycle longer, the code of no
+    /// condition (11111) not, nor `IF EQ JUMP` after `ASTATX = R15`, which waits for it
     /// anyway; USTAT1, MODE1, MODE2 or BIT TST not; POP STS not).
     fn stat_wait(&mut self, instr: &Instruction, late_op: bool) {
         let at = self.stat_written_at;
@@ -7141,7 +7141,7 @@ impl<'p> Machine<'p> {
         let doubled = match *instr {
             Branch { .. } | IndirectBranch { compute: None, .. } | Return { compute: None, .. } => false,
             // The status stack holds both elements' ASTAT: one push.
-            StackOp { .. } => false,
+            StackOp { .. } | CacheOp { .. } => false,
             Compute { .. } => true,
             // PEx's half runs both elements' (exec).
             DualMove { .. } => false,
@@ -7892,6 +7892,8 @@ impl<'p> Machine<'p> {
                     self.astat_y.btf = self.astat.btf;
                 }
             }
+            // The L1 cache operations change no state selsim models.
+            CacheOp { .. } => {}
             // Bits as selinstr's StackOp: 0x20 POP LOOP, 0x10 PUSH STS,
             // 0x08 POP STS, 0x02 POP PCSTK, 0x01 FLUSH CACHE.
             StackOp { ops } => {
@@ -11470,7 +11472,7 @@ mod tests {
         assert_eq!(run(&[&pre[..], &[d, "R4 = R8 * R2 (USF)", "NOP"], &j].concat()).rf(0), 0);
         assert_eq!(run(&[&pre[..], &[d, "JUMP (PC, 1)"], &j].concat()).rf(0), 5);
         assert_eq!(run(&[&pre[..], &[d, "IF EQ JUMP (PC, 1)"], &j].concat()).rf(0), 5);
-        let m = run(&[&pre[..], &["IF NOT TRUE JUMP (PC, 1), R10 = R11 + R15", "IF GE R0 = PASS R5"]].concat());
+        let m = run(&[&pre[..], &["JUMP (PC, 1), R10 = R11 + R15", "IF GE R0 = PASS R5"]].concat());
         assert_eq!(m.rf(0), 5);
         assert_eq!(run(&[&pre[..], &["R10 = R11 + R15", "IF GE R0 = PASS R5"]].concat()).rf(0), 0);
     }
@@ -11740,7 +11742,6 @@ mod tests {
                                ("IF NOT SF JUMP (PC, 1)", "JUMP (PC, 1)")] {
                 assert_eq!(two_on(x, plain), more, "{w}; {x}");
             }
-            assert_eq!(two_on("IF TRUE R9 = R9 + 1", "R9 = R9 + 1"), 0, "{w}");
         }
         // `IF EQ JUMP` after an ASTATx write waits for it as it did.
         let eq = |w: &str| {

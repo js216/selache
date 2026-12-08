@@ -1863,6 +1863,7 @@ impl Allocator {
             | Instruction::Modify { .. }
             | Instruction::BitOp { .. }
             | Instruction::StackOp { .. }
+            | Instruction::CacheOp { .. }
             | Instruction::DagModify { .. }
             | Instruction::AddrSwitch { .. }
             | Instruction::RegisterSwap { .. }

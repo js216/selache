@@ -143,7 +143,9 @@ fn parse_var_body(raw: &str) -> (String, Option<VarInit>) {
         let name = lhs.trim().to_string();
         let val_str = rhs.trim();
         if val_str.is_empty() {
-            (name, None)
+            // `.VAR x = ;` used to lay down a zero word as though no `=`
+            // were there.
+            (name, Some(VarInit::Bad("`=` with no value".into())))
         } else {
             (name, Some(data_value(val_str)))
         }
@@ -167,10 +169,16 @@ fn data_value(val_str: &str) -> VarInit {
             None => VarInit::Bad(format!("value {val_str} does not fit 32 bits")),
         };
     }
+    // A floating-point constant is its IEEE single word, as an imm32f is
+    // in an instruction (`.VAR x = 1.5;` used to be refused, and `.VAR
+    // x = .5;` was a relocation against a symbol named `.5`).
+    match crate::asmparse::float_word(val_str, 0) {
+        Ok(Some(w)) => return VarInit::Num(w),
+        Err(e) => return VarInit::Bad(e.to_string().trim_start_matches("line 0: ").to_string()),
+        Ok(None) => {}
+    }
     let (sym, addend) = parse_sym_plus_offset(val_str);
-    let name_ok = !sym.is_empty()
-        && !sym.as_bytes()[0].is_ascii_digit()
-        && sym.chars().all(|c| c.is_alphanumeric() || "_.$".contains(c));
+    let name_ok = crate::asmparse::is_symbol_name(&sym) && !crate::asmparse::is_register_name(&sym);
     if !name_ok {
         VarInit::Bad(format!("invalid value: {val_str}"))
     } else if i32::try_from(addend).is_err() && u32::try_from(addend).is_err() {
@@ -319,6 +327,9 @@ fn reloc_type_for(instr: &selinstr::encode::Instruction) -> u8 {
             ..
         } => selelf::elf::R_SHARC_PM32 as u8,
         Instruction::ImmStore { .. } => selelf::elf::R_SHARC_PM32 as u8,
+        // Types 15a and 19a hold their data32 in bits 31:0 (Figures 16-3,
+        // 17-2), as Type 14a does.
+        Instruction::UregMemAccess { .. } | Instruction::Modify { .. } => selelf::elf::R_SHARC_PM32 as u8,
         // Any other instruction landing in the relocation path is a
         // bug in either the parser or the backend: every case we
         // actually produce is handled above. Panicking here makes such
@@ -464,8 +475,10 @@ fn resolve_labels(
             counter,
             end_pc: (offset as u32 & 0x7F_FFFF) | end_pc,
         },
-        Instruction::DoUntil { addr: 0, term } => Instruction::DoUntil {
-            addr: offset as u32,
+        // Type 13a's mode is bit 23 too: `DO lab UNTIL EQ (F)` used to
+        // miss this and take a 24-bit relocation over the mode.
+        Instruction::DoUntil { addr, term } if addr & !(1 << 23) == 0 => Instruction::DoUntil {
+            addr: (offset as u32 & 0x7F_FFFF) | addr,
             term,
         },
         // Everything else holds an absolute address or value, which only
@@ -882,6 +895,14 @@ fn assemble_source_inner(raw_src: &str, visa: bool) -> Result<Vec<u8>> {
                             addr: selinstr::encode::SubAddr::Abs { addr },
                             ..
                         } => *addr as i32,
+                        // `DM(lbl + N, Ii)`, `MODIFY (Ii, lbl + N)`, `JUMP lbl + N`.
+                        selinstr::encode::Instruction::UregMemAccess { offset, .. } => *offset,
+                        selinstr::encode::Instruction::Modify { value, .. } => *value,
+                        selinstr::encode::Instruction::CJump { addr, .. }
+                        | selinstr::encode::Instruction::Branch {
+                            target: selinstr::encode::BranchTarget::Absolute(addr),
+                            ..
+                        } => (*addr as i32) << 8 >> 8,
                         _ => 0,
                     };
                     let sec = &sections[pi.section_idx].1;
@@ -1106,14 +1127,21 @@ fn process_directives(line: &ParsedLine, state: &mut DirectiveState<'_>) -> Resu
                 state.visa,
             );
             let (var_name, init_val) = parse_var_body(raw_body);
-            // `name[N]`: N zero words (the parser refused any other array).
+            // `name[N]`: N zero words (the parser refused any other array);
+            // `name` alone one zero word, where it used to take none and the
+            // next variable sat on it.
             let (var_name, words) = match var_name.split_once('[') {
                 Some((name, n)) => (
                     name.trim().to_string(),
                     crate::asmparse::parse_number(n.trim_end_matches(']').trim()).unwrap_or(1) as usize,
                 ),
-                None => (var_name, 0),
+                None => (var_name, 1),
             };
+            // A name is a symbol's; none only on a continuation word,
+            // which has its value.
+            if (var_name.is_empty() && init_val.is_none()) || (!var_name.is_empty() && !crate::asmparse::is_symbol_name(&var_name)) {
+                return Err(crate::error::Error::Assemble(format!(".VAR: not a variable: {raw_body}")));
+            }
             let sec = &mut state.sections[idx].1;
             // DM data sections use byte offsets in symbol values so
             // the linker (which treats BW sections as byte-addressed)
@@ -1154,16 +1182,6 @@ fn process_directives(line: &ParsedLine, state: &mut DirectiveState<'_>) -> Resu
                 }
                 None => sec.code.extend(std::iter::repeat_n(0u8, 4 * words)),
             }
-        }
-        Directive::Byte(data) => {
-            let idx = current_or_default(
-                state.sections,
-                state.current_section_idx,
-                ".text",
-                true,
-                state.visa,
-            );
-            state.sections[idx].1.code.extend_from_slice(data);
         }
         Directive::Align(boundary) => {
             if let Some(idx) = *state.current_section_idx {
@@ -1540,8 +1558,8 @@ mod tests {
             ".SECTION/PM seg_pmco;\n\
              .GLOBAL _main;\n\
              _main:\n\
-                 NOP\n\
-                 RTS\n\
+                 NOP;\n\
+                 RTS;\n\
              .ENDSEG;\n",
         );
         let hdr = selelf::elf::parse_header(&data).unwrap();
@@ -1558,7 +1576,7 @@ mod tests {
             ".SECTION/SW seg_swco;\n\
              .WEAK hook.;\n\
              hook.:\n\
-                 RTS\n\
+                 RTS;\n\
              .ENDSEG;\n",
         );
         let hdr = selelf::elf::parse_header(&data).unwrap();
@@ -1592,9 +1610,9 @@ mod tests {
             ".SECTION/PM seg_pmco;\n\
              .GLOBAL _func;\n\
              _func:\n\
-                 R0 = 0x0000002A\n\
-                 R8 = R6 + R7\n\
-                 RTS\n\
+                 R0 = 0x0000002A;\n\
+                 R8 = R6 + R7;\n\
+                 RTS;\n\
              .ENDSEG;\n",
         );
         let hdr = selelf::elf::parse_header(&data).unwrap();
@@ -1693,7 +1711,7 @@ mod tests {
 
     #[test]
     fn test_no_section_fallback() {
-        let data = assemble_str(".GLOBAL _main;\n_main:\n    NOP\n    RTS\n");
+        let data = assemble_str(".GLOBAL _main;\n_main:\n    NOP;\n    RTS;\n");
         let hdr = selelf::elf::parse_header(&data).unwrap();
         assert_eq!(hdr.e_machine, 0x85);
         let syms = selelf::elf::extract_global_symbols(&data).unwrap();
@@ -1734,7 +1752,8 @@ mod tests {
         );
         let hdr = selelf::elf::parse_header(&data).unwrap();
         let sec = find_section_by_name(&data, &hdr, "seg_l2_bss").unwrap();
-        assert_eq!(sec.sh_size, 64 * 4);
+        // b. is one word of its own (`.VAR b.;` used to take none).
+        assert_eq!(sec.sh_size, 65 * 4);
         let symtab = find_section_by_name(&data, &hdr, ".symtab").unwrap();
         let values: Vec<(String, u32)> = (0..symtab.sh_size as usize / 16)
             .map(|i| {
@@ -1907,7 +1926,12 @@ mod tests {
     /// relocation computes, is refused rather than taken as its first label.
     #[test]
     fn test_instruction_symbol_offset_is_an_addend() {
-        for (insn, want) in [("R0 = v. + 4", 4), ("DM(v. + 8) = R1", 8), ("R2 = DM(v. - 4)", -4)] {
+        // Chapter 26's allow_label fields beside them: Type 15a's data32,
+        // Type 19a's, and a branch's or CJUMP's imm24, which selas
+        // refused.
+        for (insn, want) in [("R0 = v. + 4", 4), ("DM(v. + 8) = R1", 8), ("R2 = DM(v. - 4)", -4),
+                             ("R3 = DM(v. + 4, I6)", 4), ("PM(v., I9) = R1", 0), ("MODIFY (I1, v. - 8)", -8),
+                             ("JUMP v. + 4", 4), ("IF EQ CALL v. - 8 (DB)", -8), ("CJUMP v. + 2 (DB)", 2)] {
             let data = assemble_str(&format!(
                 ".EXTERN v.;\n.SECTION/SW seg_swco;\nf.:\n   {insn};\n.ENDSEG;\n"
             ));
@@ -1922,6 +1946,11 @@ mod tests {
         }
         let src = ".EXTERN a., b.;\n.SECTION/SW seg_swco;\nf.:\n   R0 = a. - b.;\n.ENDSEG;\n";
         assert!(assemble_source(src, false).is_err());
+        // No relocation reaches a 6-bit field, nor one past 24 bits.
+        for insn in ["R0 = R1 + R2, R3 = DM(v., I0)", "R0 = DM(I0, v.)", "JUMP v. + 0x1000000", "BIT SET MODE1 v."] {
+            let src = format!(".EXTERN v.;\n.SECTION/SW seg_swco;\nf.:\n   {insn};\n.ENDSEG;\n");
+            assert!(assemble_source(&src, false).is_err(), "{insn}");
+        }
     }
 
     /// The same with the label in the instruction's own section: no
@@ -2565,4 +2594,38 @@ mod tests {
         }
         assert!(found, "my_label not found in symbol table");
     }
+
+    /// `.VAR` data take the instructions' constants: a float is its IEEE
+    /// single word, `.5` too (it was a relocation against a symbol `.5`);
+    /// `.VAR x;` is one zero word (it took none and the next variable sat
+    /// on it); `.VAR x = ;` and `.BYTE` (which laid down nothing) are
+    /// refused.
+    #[test]
+    fn var_data_words() {
+        let data = assemble_str(".SECTION/DM seg_dmda;\n.VAR a = 1.5;\n.VAR b = .5;\n.VAR c;\n.VAR d = -0.0;\n");
+        let hdr = selelf::elf::parse_header(&data).unwrap();
+        let sec = (0..hdr.e_shnum as usize)
+            .map(|i| selelf::elf::parse_section_header(&data[hdr.e_shoff as usize + i * hdr.e_shentsize as usize..], hdr.ei_data))
+            .find(|s| s.sh_size == 16)
+            .expect("16-byte data section");
+        let words: Vec<u32> = data[sec.sh_offset as usize..][..16]
+            .chunks(4)
+            .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+            .collect();
+        assert_eq!(words, [0x3FC0_0000, 0x3F00_0000, 0, 0x8000_0000]);
+        for bad in [".VAR x = ;", ".BYTE 1, 2;", ".VAR x = 3.5e39;", ".VAR;", ".VAR 3x = 1;"] {
+            let r = crate::asmparse::AsmParser::new(&format!(".SECTION/DM seg_dmda;\n{bad}\n")).parse_all();
+            let refused = r.is_err() || {
+                let dir = std::env::temp_dir().join(format!("selas_var_{}", std::process::id()));
+                let _ = std::fs::create_dir_all(&dir);
+                let (i, o) = (dir.join("v.s"), dir.join("v.doj"));
+                std::fs::write(&i, format!(".SECTION/DM seg_dmda;\n{bad}\n")).unwrap();
+                let e = assemble_file(i.to_str().unwrap(), o.to_str().unwrap()).is_err();
+                let _ = std::fs::remove_dir_all(&dir);
+                e
+            };
+            assert!(refused, "{bad} was accepted");
+        }
+    }
+
 }

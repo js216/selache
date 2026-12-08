@@ -1484,16 +1484,20 @@ fn decode_type11(word: u64, rti: bool) -> String {
 // Type 12a: LCNTR = imm16, DO addr UNTIL LCE
 // ---------------------------------------------------------------------------
 
-/// Type 12's bit 23 picks an F1-active loop, written `(F)` after the
-/// termination; the address is the 23 bits below it.
-fn do_mode(word: u64) -> (u32, &'static str) {
-    (bits(word, 22, 0), if bits(word, 23, 23) != 0 { " (F)" } else { "" })
+/// Types 12a and 13a: bit 23 picks an F1-active loop, written `(F)`
+/// after the termination; the offset is the 23 bits below it, signed
+/// (imm23pc, chapter 26), printed as such so that it reads back.
+fn do_mode(word: u64) -> (String, &'static str) {
+    let rel = bits(word, 22, 0) as i32;
+    let rel = if rel & 0x40_0000 != 0 { rel - 0x80_0000 } else { rel };
+    let n = if rel < 0 { format!("-0x{:X}", -rel) } else { format!("0x{rel:X}") };
+    (n, if bits(word, 23, 23) != 0 { " (F)" } else { "" })
 }
 
 fn decode_type12a(word: u64) -> String {
     let imm16 = bits(word, 39, 24);
     let (addr, f) = do_mode(word);
-    format!("LCNTR = 0x{imm16:X} , DO (PC,0x{addr:X})UNTIL LCE{f}")
+    format!("LCNTR = 0x{imm16:X} , DO (PC,{addr})UNTIL LCE{f}")
 }
 
 // ---------------------------------------------------------------------------
@@ -1504,7 +1508,7 @@ fn decode_type12b(word: u64) -> String {
     let ureg_field = bits(word, 39, 32);
     let (addr, f) = do_mode(word);
     format!(
-        "LCNTR = {}, DO (PC,0x{addr:X})UNTIL LCE{f}",
+        "LCNTR = {}, DO (PC,{addr})UNTIL LCE{f}",
         ureg_name(ureg_field)
     )
 }
@@ -1515,10 +1519,11 @@ fn decode_type12b(word: u64) -> String {
 
 fn decode_type13(word: u64) -> String {
     let term = bits(word, 37, 33);
-    let addr24 = bits(word, 23, 0);
     // The field is PC-relative (Figure 15-9), so it reads as `(PC, n)`;
-    // a bare number would be an absolute address.
-    format!("DO (PC,0x{addr24:X})UNTIL {}", term_name(term))
+    // a bare number would be an absolute address.  Bit 23 is the mode,
+    // as Type 12a's.
+    let (addr, f) = do_mode(word);
+    format!("DO (PC,{addr})UNTIL {}{f}", term_name(term))
 }
 
 // ---------------------------------------------------------------------------
@@ -1718,6 +1723,29 @@ fn decode_type19(word: u64) -> String {
 
 fn decode_type20(word: u64) -> String {
     let sub = bits(word, 39, 33);
+    // The cache operations (Figure 17-4, bits 31:27) are combined with
+    // no stack operation; a DM and a PM operation go together when they
+    // are of one kind (the syntax summary's pairs).
+    let cache = bits(word, 31, 27);
+    if cache != 0 {
+        let kind = |inv: u32, wb: u32| match (inv, wb) {
+            (1, 0) => Some("INVALIDATE"),
+            (0, 1) => Some("WRITEBACK"),
+            (1, 1) => Some("FLUSH"),
+            _ => None,
+        };
+        let ii = cache >> 4;
+        let dm = kind((cache >> 2) & 1, (cache >> 3) & 1);
+        let pm = kind(cache & 1, (cache >> 1) & 1);
+        let text = match (sub, ii, dm, pm) {
+            (0, 1, None, None) => Some("INVALIDATE I_CACHE".to_string()),
+            (0, 0, Some(d), None) => Some(format!("{d} DM_CACHE")),
+            (0, 0, None, Some(p)) => Some(format!("{p} PM_CACHE")),
+            (0, 0, Some(d), Some(p)) if d == p => Some(format!("{d} DM_CACHE, {p} PM_CACHE")),
+            _ => None,
+        };
+        return text.unwrap_or_else(|| format!("STACK OP 0x{sub:02X} ; 0x{word:012X}"));
+    }
     // Composite operations encode multiple push/pops in one instruction.
     // Bit mapping (iterate high-to-low for correct output order):
     //   bit6 (0x40) = PUSH LOOP
