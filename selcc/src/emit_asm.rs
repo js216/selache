@@ -5311,7 +5311,9 @@ fn eval_const_real(expr: &Expr) -> Option<(f64, RealKind)> {
         // convert to (6.5.15p5).  `double g = 0.0 ? 55 : 11.0;` was
         // refused as not constant.
         Expr::Ternary { cond, then_expr, else_expr } => {
-            let (c, _) = eval_const_real(cond)?;
+            let (c, ck) = eval_const_real(cond)?;
+            // A float denormal tests as zero, as the part reads it.
+            let c = if ck == RealKind::Float { f64::from(crate::flush_denormal(c as f32)) } else { c };
             let (t, tk) = eval_const_real(then_expr)?;
             let (e, ek) = eval_const_real(else_expr)?;
             let kind = if tk > ek { tk } else { ek };
@@ -5345,7 +5347,10 @@ fn float_init_as_integer(value: &Expr, ty: &crate::types::Type, tctx: &dyn crate
     if !base.is_integer() || !is_floating_const_expr(value) {
         return None;
     }
-    eval_const_float(value).map(|v| float_to_integer(v, base))
+    let (v, k) = eval_const_real(value)?;
+    // A float denormal converts to a _Bool of 0, as the part reads it.
+    let v = if k == RealKind::Float { f64::from(crate::flush_denormal(v as f32)) } else { v };
+    Some(float_to_integer(v, base))
 }
 
 fn float_to_integer(v: f64, ty: &crate::types::Type) -> i64 {

@@ -7369,8 +7369,18 @@ fn scoped_const_expr_has_float(
     }
 }
 
+/// A float as the part's ALU reads it: a denormal is a zero of its sign
+/// (the board, 2026-12-07, xtest/insn_fuzz.py: COMP of 0x00000001 and 0
+/// sets AZ), so a fold of a test or a compare of one must see a zero.
+pub fn flush_denormal(x: f32) -> f32 {
+    if x.is_subnormal() { 0.0f32.copysign(x) } else { x }
+}
+
+/// `a op b` of two float constants (the evaluator's f64 copies of f32
+/// values), as COMP gives it: denormals compare as zeros.
 fn eval_const_float_comparison(op: ast::BinaryOp, a: f64, b: f64) -> i64 {
     use ast::BinaryOp;
+    let (a, b) = (flush_denormal(a as f32) as f64, flush_denormal(b as f32) as f64);
     i64::from(match op {
         BinaryOp::Eq => a == b,
         BinaryOp::Ne => a != b,
@@ -15857,7 +15867,7 @@ fn eval_const_int_expr(expr: &ast::Expr) -> Option<i64> {
                 return Some(i64::from(v != 0));
             }
             match operand.as_ref() {
-                Expr::FloatLit(v) => Some(i64::from((*v as f32) != 0.0)),
+                Expr::FloatLit(v) => Some(i64::from(flush_denormal(*v as f32) != 0.0)),
                 Expr::DoubleLit(v) => Some(i64::from(*v != 0.0)),
                 _ => None,
             }
@@ -15930,7 +15940,7 @@ fn eval_const_int_expr_with_env(
                 return Some(i64::from(v != 0));
             }
             match operand.as_ref() {
-                Expr::FloatLit(v) => Some(i64::from((*v as f32) != 0.0)),
+                Expr::FloatLit(v) => Some(i64::from(flush_denormal(*v as f32) != 0.0)),
                 Expr::DoubleLit(v) => Some(i64::from(*v != 0.0)),
                 _ => None,
             }

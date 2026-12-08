@@ -640,7 +640,7 @@ pub fn constant_fold(ops: &[IrOp]) -> Vec<IrOp> {
 
             IrOp::FNeg(dst, src) => {
                 if let Some(v) = known.get(src).copied() {
-                    let folded = (v as u32) ^ 0x8000_0000;
+                    let folded = float_neg_bits(v as u32);
                     result.push(IrOp::LoadImm(*dst, folded as i64));
                     known.insert(*dst, folded as i64);
                     affine.remove(dst);
@@ -1324,6 +1324,22 @@ pub fn strength_reduce_constant_udivmod(ops: &[IrOp]) -> Vec<IrOp> {
         }
     }
     out
+}
+
+/// `-x` of the float bits `x` as the float ALU's NEG gives it, which
+/// a fold must match: a denormal reads as a zero of its sign and gives
+/// the other zero, a NaN gives all ones (the board, 2026-12-07,
+/// xtest/insn_fuzz.py: -0x00000001 is 0x80000000, -0x7FC00000 is
+/// 0xFFFFFFFF).
+pub fn float_neg_bits(x: u32) -> u32 {
+    let exp = x >> 23 & 0xFF;
+    if exp == 0 {
+        !x & 0x8000_0000
+    } else if exp == 0xFF && x & 0x7F_FFFF != 0 {
+        0xFFFF_FFFF
+    } else {
+        x ^ 0x8000_0000
+    }
 }
 
 /// A float add, subtract, multiply or divide worked out as the part does
@@ -5402,6 +5418,18 @@ pub fn fold_readonly_global_loads(ops: &[IrOp], words: &HashMap<String, Vec<u32>
 
 #[cfg(test)]
 mod tests {
+    /// NEG's fold as the board computes it (2026-12-07): a denormal to
+    /// the other zero, a NaN to all ones, anything else the sign flipped.
+    #[test]
+    fn float_neg_bits_matches_the_part() {
+        assert_eq!(super::float_neg_bits(0x0000_0001), 0x8000_0000);
+        assert_eq!(super::float_neg_bits(0x8000_0001), 0);
+        assert_eq!(super::float_neg_bits(0x7FC0_0000), 0xFFFF_FFFF);
+        assert_eq!(super::float_neg_bits(0x7F80_0000), 0xFF80_0000);
+        assert_eq!(super::float_neg_bits(0x3F80_0000), 0xBF80_0000);
+        assert_eq!(super::float_neg_bits(0), 0x8000_0000);
+    }
+
     use super::*;
 
     /// A branch over a jump forward becomes the jump under the opposite

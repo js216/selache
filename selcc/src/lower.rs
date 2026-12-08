@@ -9735,7 +9735,7 @@ fn lower_expr_inner(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
                 }
                 if let Expr::FloatLit(v) = inner.as_ref() {
                     let dst = ctx.alloc_vreg();
-                    ctx.emit(IrOp::LoadImm(dst, i64::from((*v as f32) != 0.0)));
+                    ctx.emit(IrOp::LoadImm(dst, i64::from(crate::flush_denormal(*v as f32) != 0.0)));
                     return Ok(dst);
                 }
                 if let Expr::DoubleLit(v) = inner.as_ref() {
@@ -11440,7 +11440,7 @@ fn const_i64_expr(expr: &Expr) -> Option<i64> {
                 return Some(i64::from(v != 0));
             }
             match inner.as_ref() {
-                Expr::FloatLit(v) => Some(i64::from((*v as f32) != 0.0)),
+                Expr::FloatLit(v) => Some(i64::from(crate::flush_denormal(*v as f32) != 0.0)),
                 Expr::DoubleLit(v) => Some(i64::from(*v != 0.0)),
                 _ => None,
             }
@@ -12848,7 +12848,7 @@ fn const_local_float_bits_expr(ctx: &LowerCtx, expr: &Expr) -> Option<u32> {
         Expr::Unary {
             op: UnaryOp::Neg,
             operand,
-        } => Some(const_local_float_bits_expr(ctx, operand)? ^ 0x8000_0000),
+        } => Some(crate::ir_opt::float_neg_bits(const_local_float_bits_expr(ctx, operand)?)),
         Expr::Cast(ty, inner) if ty.is_float() && !ty_is_double(ty, ctx) => const_local_float_bits_expr(ctx, inner)
             .or_else(|| const_local_i64_expr(ctx, inner).map(|v| (v as f32).to_bits())),
         Expr::Binary { op, lhs, rhs } => {

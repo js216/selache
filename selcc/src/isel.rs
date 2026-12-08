@@ -216,6 +216,15 @@ pub fn select_with_name(
                     instr: Instruction::BitOp { op: if *on { 0 } else { 1 }, sreg: 0x02, data: *bits },
                     reloc: None,
                 });
+                // The instruction right after a MODE1 write runs under the
+                // old MODE1: a load through I1 or I9 there would broadcast,
+                // or not, against the change (the board, 2026-12-07:
+                // `BIT SET MODE1 BDCST1` and a load right after it does not
+                // broadcast, one a NOP later does).
+                instrs.push(MachInstr {
+                    instr: Instruction::Nop,
+                    reloc: None,
+                });
             }
 
             IrOp::SetTwin(a, b) => instrs.push(MachInstr {
@@ -5118,6 +5127,17 @@ mod tests {
     use crate::ir::IrOp;
     use selinstr::encode::{Mr, MulAcc, MulDst, MulMod};
     use crate::det_hash::{HashMap, HashSet};
+
+    /// A MODE1 write takes effect an instruction late, so a NOP follows
+    /// it: a load through I1 right after `BIT SET MODE1 BDCST1` does not
+    /// broadcast on the board (2026-12-07, xtest/insn_fuzz.py).
+    #[test]
+    fn a_mode1_write_is_followed_by_a_nop() {
+        let ir = vec![IrOp::Mode1(true, target::MODE1_BDCST1), IrOp::Mode1(false, target::MODE1_BDCST1), IrOp::Ret(None)];
+        let result = select(&ir);
+        let kinds: Vec<bool> = result.instrs.iter().map(|m| matches!(m.instr, Instruction::Nop)).collect();
+        assert_eq!(&kinds[..4], &[false, true, false, true], "{:?}", result.instrs);
+    }
 
     #[test]
     fn select_load_imm() {

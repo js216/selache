@@ -2655,3 +2655,27 @@ fn passes_in_pairs_match_passes_one_at_a_time() {
     assert_eq!(run.r0, 1, "{}", run.asm);
     assert!(run.asm.contains("BIT SET MODE1 0x200000"), "no loop ran in pairs:\n{}", run.asm);
 }
+
+/// A fold of a float constant gives what the chip computes for the same
+/// operation on a variable: a denormal reads as a zero of its sign in a
+/// test, a compare and a negation (NEG gives the other zero), and NEG of
+/// a NaN is all ones (the board, 2026-12-07, xtest/insn_fuzz.py).
+#[test]
+fn float_constant_folds_match_the_part_on_denormals_and_nans() {
+    let src = "volatile float vd = 1e-40f, vz = 0.0f;
+        volatile unsigned vnan = 0x7FC00000u;
+        static unsigned bits(float f) { union { float f; unsigned u; } x; x.f = f; return x.u; }
+        int main(void) {
+            union { unsigned u; float f; } n; n.u = vnan;
+            const float d = 1e-40f;
+            int r = 0;
+            r |= ((_Bool)1e-40f != (_Bool)vd) << 0;
+            r |= ((1e-40f > 0.0f) != (vd > vz)) << 1;
+            r |= (bits(-d) != bits(-vd)) << 2;
+            r |= (bits(-d) != 0x80000000u) << 3;
+            r |= (bits(-n.f) != 0xFFFFFFFFu) << 4;
+            r |= ((_Bool)1e-40f != 0) << 5;
+            return r;
+        }";
+    assert_eq!(exec(src), 0);
+}
