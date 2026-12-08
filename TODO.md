@@ -1,3 +1,54 @@
+7. [correctness] GitHub PR #8 by Leomayoral (branch fix/return-modifiers,
+   head ccf9895cf): RTS and RTI ignore modifiers they do not have.  The
+   return parser looks for DB and LR anywhere in the modifier text and
+   drops every other word, so `RTS (LA)`, `RTS (NW)`, `RTI (CI)` and
+   `RTS (CI)` assemble as plain returns, `RTS (DB, DB)` is accepted,
+   and `RTI (LR)` sets the LR bit RTI has no such option for.  Seen on
+   main at 01ddaaa94 too.  The PR makes RTS take (DB) and (LR), RTI only
+   (DB), each once, anything else an error.  Check on main first; take
+   the PR's code and tests only after their expected words are derived
+   from the Programming Reference's Type 11a or checked on the board
+   (never the PR's reference-assembler words).  Sweep the class: every
+   other instruction whose modifier list is parsed by looking for words.
+   Credit: Leomayoral as commit author if the code is used, otherwise a
+   Co-authored-by trailer; mention PR #8.
+
+6. [correctness] GitHub PR #9 by Leomayoral (branch
+   fix/absolute-address-range, head 1be2d7b90): a Type 14 absolute
+   address that does not fit 32 bits is cut to its low 32 bits, e.g.
+   `DM(0x100000000) = R2` stores to address 0, silently.  Seen on main
+   too.  The PR makes such addresses an error, keeps negative addresses
+   down to -2^31 (`DM(-1)` is 0xFFFFFFFF), and tests both boundaries,
+   overflowing constant expressions and -0x80000001.  Check on main
+   first; expected words from the Programming Reference or the board.
+   Sweep the class: every address and immediate field that takes a
+   constant expression.  Credit as in item 7; mention PR #9.
+
+5. [correctness] Leomayoral's comment on PR #7 (2026-12-08): other
+   differences his sweep found on main.  Checked with selas on main at
+   01ddaaa94 (our tools only):
+   - Still wrong on main, accepted silently:
+     `LCNTR = n, DO (PC, m) UNTIL FOREVER` assembles as UNTIL LCE;
+     `R0 = EMUSTAT` assembles as `R0 = 0x0`;
+     `IF EQ NOP` drops its condition;
+     `R0 = R0 + F8` reads F8 as R8;
+     `(NW)` on a DM access is ignored;
+     `PC = R0` and `PUSH STS, POP STS` are accepted;
+     a width or other suffix on an instruction without that field.
+   - Refused on main: `BITEXT` with an immediate, `DO (PC, n) UNTIL
+     FOREVER` without LCNTR, fractional literals (`0.5r`), multiplier
+     mode (SSIR), `Fn <-> SFm`.
+   - `F0 = 1E-40` stores the denormal's bits.
+   - The rest of his bit FIFO list already assembles on main.
+   For each: decide from the Programming Reference (and the board where
+   it is silent) whether the form exists and what it encodes, then fix
+   selas, selinstr and selsim to match, with tests.  Never use the
+   comment's reference-assembler words.  Not differences in meaning (no
+   change needed unless the Reference says so): DO's fast-loop bit,
+   the unused Ry field of single-operand computes, width choices in
+   compressed code.  Credit: Reported-by Leomayoral, mention PR #7's
+   comment.
+
 41. [correctness] An instruction-level fuzzer, selsim against the board,
    below selcc.  Generated instruction sequences (not C), each from random
    register, flag and status state, many to one boot image; compare the
