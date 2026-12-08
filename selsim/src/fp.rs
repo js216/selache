@@ -60,7 +60,8 @@ pub fn from_f64(x: f64, frac_bits: u32, trunc: bool) -> (u64, RoundFlags) {
         return (sign << 39, fl);
     }
     if x.is_infinite() {
-        fl.overflow = true;
+        // An infinity from an infinite operand: no overflow (the board,
+        // 2026-12-07: Inf + 0 and Inf * Inf leave AV clear).
         return ((sign << 39) | (0xFFu64 << 31), fl);
     }
     let bits = x.abs().to_bits();
@@ -120,6 +121,34 @@ pub fn from_f64(x: f64, frac_bits: u32, trunc: bool) -> (u64, RoundFlags) {
     }
     let frac = (kept & ((1u64 << frac_bits) - 1)) << (31 - frac_bits);
     ((sign << 39) | ((biased as u64) << 31) | frac, fl)
+}
+
+/// x + y as the f64 sum and what rounding it lost (Knuth's TwoSum): the
+/// two add up to the exact sum.
+pub fn two_sum(x: f64, y: f64) -> (f64, f64) {
+    let s = x + y;
+    if !s.is_finite() {
+        return (s, 0.0);
+    }
+    let bb = s - x;
+    (s, (x - (s - bb)) + (y - bb))
+}
+
+/// `from_f64` of x + err, the exact value of which f64 kept only x (err
+/// at most half x's last place).  x on a rounding boundary of the
+/// target format, a grid point or a midpoint, steps one place toward
+/// err, into the interval the exact value is in; anywhere else x and the
+/// exact value round alike.
+pub fn from_f64_exact(x: f64, err: f64, frac_bits: u32, trunc: bool) -> (u64, RoundFlags) {
+    let mut x = x;
+    if err != 0.0 && x.is_finite() && x != 0.0 {
+        let low = (1u64 << (52 - frac_bits - 1)) - 1;
+        let b = x.to_bits();
+        if b & low == 0 {
+            x = f64::from_bits(if (err > 0.0) == (x > 0.0) { b + 1 } else { b - 1 });
+        }
+    }
+    from_f64(x, frac_bits, trunc)
 }
 
 /// A float from a 32-bit memory word, as it lands in a register.

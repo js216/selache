@@ -40,6 +40,7 @@ const MMR_L2_GAP: u64 = 20;
 const MODE1_CBUFEN: u32 = 1 << 24;
 const STKY_AUS: u32 = 1 << 0;
 const STKY_AVS: u32 = 1 << 1;
+const STKY_AOS: u32 = 1 << 2;
 const STKY_AIS: u32 = 1 << 5;
 const STKY_MOS: u32 = 1 << 6;
 const STKY_MVS: u32 = 1 << 7;
@@ -51,7 +52,10 @@ const STKY_MIS: u32 = 1 << 9;
 const STKY_PCEM: u32 = 1 << 22;
 const STKY_SSEM: u32 = 1 << 24;
 const STKY_LSEM: u32 = 1 << 26;
-const STKY_STACKS: u32 = STKY_PCEM | STKY_SSEM | STKY_LSEM;
+/// The STKYx bits a write sets: the ALU's and multiplier's (bits 3 and 4
+/// are not there) and 17-20 (the board, 2026-12-07: all ones reads back
+/// 0x055E03E7 with the stacks empty).
+const STKY_WRITABLE: u32 = 0x001E_03E7;
 /// MODE1, MMASK, MODE2 and FLAGS as the boot ROM leaves them (all reset
 /// to 0, Programming Reference register list; on the board 2026-12-07):
 /// MODE1 with IRPTEN and the three parity enables (IPERREN, DPERREN,
@@ -738,6 +742,15 @@ pub struct Machine<'p> {
     mode1_waited: u64,
     /// Whether the instruction executing runs in SIMD mode.
     simd: bool,
+    /// The last float ALU result was a nonzero value flushed to zero.
+    fp_under: bool,
+    /// The instret of the last write of ASTATx or ASTATy as a register,
+    /// and the two before it, for the next instruction's conditions.
+    astat_written: Option<(u64, Astat, Astat)>,
+    /// The same for MODE1, and its value before.
+    mode1_written: Option<(u64, u32)>,
+    /// This instruction's condition sees such an ASTAT write (`step`).
+    late_cond: bool,
     pub i: [u32; 16],
     pub m: [u32; 16],
     pub b: [u32; 16],
@@ -1342,6 +1355,10 @@ impl<'p> Machine<'p> {
             peyen_lag: false,
             mode1_waited: 0,
             simd: false,
+            fp_under: false,
+            astat_written: None,
+            mode1_written: None,
+            late_cond: false,
             i: boot(1),
             m: boot(2),
             b: boot(4),
@@ -2389,14 +2406,28 @@ impl<'p> Machine<'p> {
             7 => match n {
                 0x0 => self.ustat[0] = v,
                 0x1 => self.ustat[1] = v,
-                0x2 => self.mode1 = v,
+                0x2 => {
+                    if !matches!(self.mode1_written, Some((at, _)) if at == self.instret) {
+                        self.mode1_written = Some((self.instret, self.mode1));
+                    }
+                    self.mode1 = v
+                }
                 0x3 => self.mmask = v & MMASK_BITS,
                 0x4 => self.mode2 = MODE2_FIXED | v & MODE2_BITS,
                 0x5 => self.flags = v & 0xAAAA_AAFF,
-                0x6 => self.astat = Astat::from_u32(v),
-                0x7 => self.astat_y = Astat::from_u32(v),
-                0x8 => self.stky = v & !STKY_STACKS,
-                0x9 => self.stky_y = v & !STKY_STACKS,
+                0x6 | 0x7 => {
+                    if !matches!(self.astat_written, Some((at, ..)) if at == self.instret) {
+                        let (x, y) = if self.pey { (self.astat_y, self.astat) } else { (self.astat, self.astat_y) };
+                        self.astat_written = Some((self.instret, x, y));
+                    }
+                    if n == 6 {
+                        self.astat = Astat::from_u32(v);
+                    } else {
+                        self.astat_y = Astat::from_u32(v);
+                    }
+                }
+                0x8 => self.stky = v & STKY_WRITABLE,
+                0x9 => self.stky_y = v & STKY_WRITABLE,
                 0xA => self.irptl = v,
                 0xB => self.imask = v,
                 0xD => {
@@ -2588,22 +2619,53 @@ impl<'p> Machine<'p> {
     // Conditions
     // ------------------------------------------------------------------
 
-    fn alu_lt(&self) -> bool {
-        let a = &self.astat;
+    /// LT: for a float AN and not AZ; for a fixed-point result the sign
+    /// of the true result, AN corrected by AV unless ALUSAT saturated it
+    /// (the board, 2026-12-07: every AF, AN, AV, AZ and ALUSAT; Table
+    /// 4-20's footnote reads AV and ALUSAT, which the board does not do).
+    fn alu_lt(&self, a: &Astat) -> bool {
         if a.af {
             a.an && !a.az
         } else {
-            a.an ^ (a.av && self.mode1 & MODE1_ALUSAT != 0)
+            a.an ^ (a.av && self.mode1c() & MODE1_ALUSAT == 0)
         }
     }
 
+    /// The condition of a compute or a data move: an ASTATx or ASTATy
+    /// the instruction before wrote, as a register, is not seen yet (the
+    /// board, 2026-12-07: `BIT SET ASTATX 1; IF EQ ...` is false;
+    /// Programming Reference, REGF_ASTATX, one cycle effect latency).
     fn cond(&self, c: u8) -> Result<bool, String> {
-        let a = &self.astat;
+        match self.astat_written {
+            Some((at, x, y)) if at + 1 == self.instret && !self.late_cond => {
+                self.cond_on(c, if self.pey { &y } else { &x })
+            }
+            _ => self.cond_on(c, &self.astat),
+        }
+    }
+
+    /// A branch's or a loop's condition, which sees such a write at once
+    /// (`BIT SET ASTATX 1; IF EQ JUMP` jumps).
+    fn branch_cond(&self, c: u8) -> Result<bool, String> {
+        self.cond_on(c, &self.astat)
+    }
+
+    /// The MODE1 a compute runs under: a write the instruction before
+    /// made is not seen yet (the board, 2026-12-07: `BIT SET MODE1
+    /// ALUSAT` and an overflowing add right after wraps).
+    fn mode1c(&self) -> u32 {
+        match self.mode1_written {
+            Some((at, old)) if at + 1 == self.instret => old,
+            _ => self.mode1,
+        }
+    }
+
+    fn cond_on(&self, c: u8, a: &Astat) -> Result<bool, String> {
         let base = |c: u8| -> Result<bool, String> {
             Ok(match c {
                 0 => a.az,
-                1 => self.alu_lt(),
-                2 => self.alu_lt() || a.az,
+                1 => self.alu_lt(a),
+                2 => self.alu_lt(a) || a.az,
                 3 => a.ac,
                 4 => a.av,
                 5 => a.mv,
@@ -2629,11 +2691,11 @@ impl<'p> Machine<'p> {
     /// A branch's condition: in SIMD mode it has to hold in both PEx and
     /// PEy (Programming Reference, Conditional Branches, Table 4-32).
     fn cond_both(&mut self, c: u8) -> Result<bool, String> {
-        if !self.simd || !self.cond(c)? {
-            return self.cond(c);
+        if !self.simd || !self.branch_cond(c)? {
+            return self.branch_cond(c);
         }
         std::mem::swap(&mut self.astat, &mut self.astat_y);
-        let y = self.cond(c);
+        let y = self.branch_cond(c);
         std::mem::swap(&mut self.astat, &mut self.astat_y);
         y
     }
@@ -3092,7 +3154,11 @@ impl<'p> Machine<'p> {
     }
 
     fn load_via_bus(&mut self, n: usize, ureg: u32, addr: u32, lw: bool) -> Result<(), String> {
-        let broadcast = (n == 1 && self.mode1 & MODE1_BDCST1 != 0) || (n == 9 && self.mode1 & MODE1_BDCST9 != 0);
+        // A load right after a MODE1 write sees the old BDCST bits (the
+        // board, 2026-12-07: `BIT SET MODE1 BDCST1` and a load through I1
+        // right after it does not broadcast; one a NOP later does).
+        let mode1 = self.mode1c();
+        let broadcast = (n == 1 && mode1 & MODE1_BDCST1 != 0) || (n == 9 && mode1 & MODE1_BDCST9 != 0);
         if !broadcast || lw || !is_complemented(ureg) {
             return self.load_ureg(ureg, addr, lw);
         }
@@ -3151,7 +3217,7 @@ impl<'p> Machine<'p> {
     // ------------------------------------------------------------------
 
     fn rnd_bits(&self) -> u32 {
-        if self.mode1 & MODE1_RND32 != 0 {
+        if self.mode1c() & MODE1_RND32 != 0 {
             23
         } else {
             31
@@ -3159,7 +3225,7 @@ impl<'p> Machine<'p> {
     }
 
     fn trunc_mode(&self) -> bool {
-        self.mode1 & MODE1_TRUNCATE != 0
+        self.mode1c() & MODE1_TRUNCATE != 0
     }
 
     fn set_fixed(&mut self, rn: u32, v: u32, ac: bool, av: bool) {
@@ -3195,24 +3261,32 @@ impl<'p> Machine<'p> {
         match *op {
             Add { rn, rx, ry } => {
                 let (r, c, v) = Self::add_flags(self.rf(rx), self.rf(ry), 0);
-                self.set_fixed(rn, r, c, v);
+                self.set_alu(rn, r, c, v);
             }
             Sub { rn, rx, ry } => {
                 let (r, c, v) = Self::add_flags(self.rf(rx), !self.rf(ry), 1);
-                self.set_fixed(rn, r, c, v);
+                self.set_alu(rn, r, c, v);
             }
             AddCi { rn, rx, ry } => {
                 let (r, c, v) = Self::add_flags(self.rf(rx), self.rf(ry), ci);
-                self.set_fixed(rn, r, c, v);
+                self.set_alu(rn, r, c, v);
             }
             SubCi { rn, rx, ry } => {
                 let (r, c, v) = Self::add_flags(self.rf(rx), !self.rf(ry), ci);
-                self.set_fixed(rn, r, c, v);
+                self.set_alu(rn, r, c, v);
             }
             Avg { rn, rx, ry } => {
+                // Halved to nearest even, or down under TRUNC (the board,
+                // 2026-12-07: 3/2 is 2, -1/2 is 0; RND32 does nothing).
                 let s = self.rf(rx) as i32 as i64 + self.rf(ry) as i32 as i64;
                 let (_, c, _) = Self::add_flags(self.rf(rx), self.rf(ry), 0);
-                self.set_fixed(rn, (s >> 1) as u32, c, false);
+                // A rounding up that carries out of the 32 bits sets AC
+                // too (-1/2 is 0 with AC).
+                let h = s >> 1;
+                let up = s & 1 != 0 && h & 1 != 0 && !self.trunc_mode();
+                let c = c || (up && h as u32 == 0xFFFF_FFFF);
+                let h = if up { h + 1 } else { h };
+                self.set_fixed(rn, h as u32, c, false);
             }
             Comp { rx, ry } | CompU { rx, ry } => {
                 let (x, y) = (self.rf(rx), self.rf(ry));
@@ -3229,29 +3303,29 @@ impl<'p> Machine<'p> {
             }
             Neg { rn, rx } => {
                 let (r, c, v) = Self::add_flags(0, !self.rf(rx), 1);
-                self.set_fixed(rn, r, c, v);
+                self.set_alu(rn, r, c, v);
             }
             PassCi { rn, rx } => {
                 let (r, c, v) = Self::add_flags(self.rf(rx), 0, ci);
-                self.set_fixed(rn, r, c, v);
+                self.set_alu(rn, r, c, v);
             }
             PassCiMinus1 { rn, rx } => {
                 let (r, c, v) = Self::add_flags(self.rf(rx), 0xFFFF_FFFF, ci);
-                self.set_fixed(rn, r, c, v);
+                self.set_alu(rn, r, c, v);
             }
             Inc { rn, rx } => {
                 let (r, c, v) = Self::add_flags(self.rf(rx), 1, 0);
-                self.set_fixed(rn, r, c, v);
+                self.set_alu(rn, r, c, v);
             }
             Dec { rn, rx } => {
                 let (r, c, v) = Self::add_flags(self.rf(rx), 0xFFFF_FFFF, 0);
-                self.set_fixed(rn, r, c, v);
+                self.set_alu(rn, r, c, v);
             }
             Abs { rn, rx } => {
                 let x = self.rf(rx);
                 let neg = (x as i32) < 0;
                 let r = (x as i32).wrapping_abs() as u32;
-                self.set_fixed(rn, r, false, x == 0x8000_0000);
+                self.set_alu(rn, r, false, x == 0x8000_0000);
                 self.astat.as_ = neg;
             }
             And { rn, rx, ry } => {
@@ -3285,11 +3359,27 @@ impl<'p> Machine<'p> {
                 self.set_fixed(rn, v, false, false);
             }
         }
+        if self.astat.av {
+            self.stky |= STKY_AOS;
+        }
         Ok(())
+    }
+
+    /// A fixed-point ALU result that may have overflowed: with ALUSAT the
+    /// largest number of the true result's sign, the opposite of the
+    /// wrapped one's (Programming Reference, Rn = Rx + Ry).
+    fn set_alu(&mut self, rn: u32, r: u32, c: bool, v: bool) {
+        let r = if v && self.mode1c() & MODE1_ALUSAT != 0 {
+            if r >> 31 != 0 { 0x7FFF_FFFF } else { 0x8000_0000 }
+        } else {
+            r
+        };
+        self.set_fixed(rn, r, c, v);
     }
 
     fn compare_flags(&mut self, eq: bool, lt: bool, af: bool) {
         self.astat.az = eq;
+        self.astat.ai = false;
         self.astat.an = lt;
         self.astat.ac = false;
         self.astat.av = false;
@@ -3301,11 +3391,17 @@ impl<'p> Machine<'p> {
 
     /// Write a float ALU result: round, flag, place.
     fn set_float(&mut self, rn: u32, x: f64, ai: bool, frac_bits: u32) {
+        self.set_float_exact(rn, x, 0.0, ai, frac_bits);
+    }
+
+    /// The same for a result x + err, err what f64 lost of it.
+    fn set_float_exact(&mut self, rn: u32, x: f64, err: f64, ai: bool, frac_bits: u32) {
         let (r, fl) = if ai {
             (fp::NAN40, fp::RoundFlags::default())
         } else {
-            fp::from_f64(x, frac_bits, self.trunc_mode())
+            fp::from_f64_exact(x, err, frac_bits, self.trunc_mode())
         };
+        self.fp_under = fl.zero && x != 0.0;
         self.set_r40(rn, r);
         self.astat.az = fl.zero || (!ai && r & 0x7F_FFFF_FFFF == 0);
         self.astat.an = !ai && r >> 39 != 0;
@@ -3324,7 +3420,35 @@ impl<'p> Machine<'p> {
         };
     }
 
+    /// A float ALU operation and its sticky flags: AVS and AIS for AV and
+    /// AI, AUS for AZ after the operations that can underflow and, for a
+    /// conversion to fixed point, for an operand between -1 and 1 but not
+    /// 0 (Programming Reference, chapter 20, each operation's STKYx/y).
     fn falu(&mut self, op: &FaluOp) -> Result<(), String> {
+        use FaluOp::*;
+        let fix_under = match *op {
+            Fix { rx, .. } | Trunc { rx, .. } => Some((rx, 0)),
+            FixBy { rx, ry, .. } | TruncBy { rx, ry, .. } => Some((rx, self.rf(ry) as i32)),
+            _ => None,
+        }
+        .is_some_and(|(rx, k)| {
+            let x = fp::to_f64(self.r40(rx)) * 2f64.powi(k.clamp(-400, 400));
+            x != 0.0 && x.abs() < 1.0
+        });
+        self.fp_under = false;
+        self.falu_op(op)?;
+        let under = match op {
+            Add { .. } | Sub { .. } | AbsAdd { .. } | AbsSub { .. } | Avg { .. } | Scalb { .. }
+            | Float { .. } | FloatBy { .. } | Recips { .. } => self.fp_under,
+            _ => fix_under,
+        };
+        self.stky |= if under { STKY_AUS } else { 0 }
+            | if self.astat.av { STKY_AVS } else { 0 }
+            | if self.astat.ai { STKY_AIS } else { 0 };
+        Ok(())
+    }
+
+    fn falu_op(&mut self, op: &FaluOp) -> Result<(), String> {
         use FaluOp::*;
         let fx = |m: &Self, r: u32| fp::to_f64(m.r40(r));
         let nan = |m: &Self, r: u32| fp::is_nan(m.r40(r));
@@ -3334,15 +3458,20 @@ impl<'p> Machine<'p> {
             | AbsSub { rn, rx, ry } => {
                 let (x, y) = (fx(self, rx), fx(self, ry));
                 let sub = matches!(op, Sub { .. } | AbsSub { .. });
-                let mut v = if sub { x - y } else { x + y };
+                // The sum is exact before it is rounded: what f64 drops of
+                // it decides a truncation or a tie (the board, 2026-12-07:
+                // under TRUNC -2345.23 + 9.4e-38 is a step nearer 0).
+                let (mut v, mut err) = fp::two_sum(x, if sub { -y } else { y });
                 if matches!(op, Avg { .. }) {
                     v /= 2.0;
+                    err /= 2.0;
                 }
-                if matches!(op, AbsAdd { .. } | AbsSub { .. }) {
-                    v = v.abs();
+                if matches!(op, AbsAdd { .. } | AbsSub { .. }) && v.is_sign_negative() {
+                    v = -v;
+                    err = -err;
                 }
                 let ai = nan(self, rx) || nan(self, ry) || v.is_nan();
-                self.set_float(rn, v, ai, nb);
+                self.set_float_exact(rn, v, err, ai, nb);
             }
             Comp { rx, ry } => {
                 let (x, y) = (fx(self, rx), fx(self, ry));
@@ -3373,38 +3502,49 @@ impl<'p> Machine<'p> {
                 let ai = nan(self, rx);
                 self.set_float(rn, x * 2f64.powi(k.clamp(-400, 400)), ai, nb);
             }
+            // The fraction with its hidden 1, an infinity's with AV, a
+            // NaN's all ones with AI and AS clear, a zero's or a
+            // denormal's 0; AS the sign, AF set (the board, 2026-12-07).
             Mant { rn, rx } => {
                 let r = self.r40(rx);
                 let exp = (r >> 31) & 0xFF;
-                let v = if exp == 0 {
-                    0
-                } else if exp == 0xFF {
+                let nan = fp::is_nan(r);
+                let v = if nan {
                     0xFFFF_FFFF
+                } else if exp == 0 {
+                    0
                 } else {
                     (1u32 << 31) | ((r & 0x7FFF_FFFF) as u32)
                 };
-                self.set_fixed(rn, v, false, exp == 0xFF);
-                self.astat.as_ = r >> 39 != 0;
-                self.astat.an = false;
+                self.set_fixed(rn, v, false, !nan && exp == 0xFF);
+                let a = &mut self.astat;
+                (a.as_, a.an, a.ai, a.af) = (!nan && r >> 39 != 0, false, nan, true);
             }
+            // A NaN's is all ones with AI; an infinity's +infinity, a
+            // zero's or a denormal's -infinity, both with AV, or under
+            // ALUSAT the largest number of that sign (Programming
+            // Reference, RN = LOGB FX; the board, 2026-12-07, for the
+            // flags: AN for a zero's, AZ never).
             Logb { rn, rx } => {
                 let r = self.r40(rx);
                 let exp = ((r >> 31) & 0xFF) as i32;
+                let sat = self.mode1c() & MODE1_ALUSAT != 0;
                 if exp == 0 || exp == 0xFF {
-                    // A NaN's is all ones (board, cctest_scalb_logb_edges).
-                    let inf = if exp == 0 {
-                        0xFF80_0000u32
-                    } else if fp::is_nan(r) {
-                        0xFFFF_FFFF
+                    let nan = fp::is_nan(r);
+                    let (v, neg) = if nan {
+                        (0xFFFF_FFFF, false)
+                    } else if exp == 0xFF {
+                        (if sat { 0x7FFF_FFFF } else { 0x7F80_0000 }, false)
                     } else {
-                        0x7F80_0000
+                        (if sat { 0x8000_0000 } else { 0xFF80_0000 }, true)
                     };
-                    self.set_rf(rn, inf);
-                    self.astat.av = true;
-                    self.astat.af = true;
+                    self.set_rf(rn, v);
+                    let a = &mut self.astat;
+                    (a.az, a.an, a.av, a.ai, a.ac, a.as_) = (false, neg, !nan, nan, false, false);
                 } else {
                     self.set_fixed(rn, (exp - 127) as u32, false, false);
                 }
+                self.astat.af = true;
             }
             Recips { rn, rx } | Rsqrts { rn, rx } => {
                 let x = fx(self, rx);
@@ -3422,10 +3562,14 @@ impl<'p> Machine<'p> {
                     _ => 0,
                 };
                 let x = fx(self, rx) * 2f64.powi(scale.clamp(-400, 400));
-                let trunc = matches!(op, Trunc { .. } | TruncBy { .. });
+                // TRUNC BY a scale below -256 rounds down, as FIX under
+                // TRUNC does (the board, 2026-12-07: -1.0 BY -257 is -1,
+                // BY -256 is 0).
+                let trunc = matches!(op, Trunc { .. }) || matches!(op, TruncBy { .. } if scale >= -256);
+                let floor = matches!(op, TruncBy { .. }) && scale < -256;
                 let v = if trunc {
                     x.trunc()
-                } else if self.trunc_mode() {
+                } else if floor || self.trunc_mode() {
                     x.floor()
                 } else {
                     let f = x.floor();
@@ -3436,11 +3580,19 @@ impl<'p> Machine<'p> {
                         f
                     }
                 };
-                let ai = nan(self, rx) || x.is_infinite() || !(-2147483648.0..2147483648.0).contains(&v);
-                if ai {
-                    self.set_rf(rn, 0xFFFF_FFFF);
-                    self.astat.ai = true;
-                    self.astat.af = true;
+                // A NaN gives all ones with AI; an infinity or a result
+                // that does not fit gives all ones with AV and AI, or
+                // under ALUSAT the largest number of its sign with AV
+                // (Programming Reference, RN = FIX FX; the board,
+                // 2026-12-07: -2^31 fits, no AV).
+                let over = x.is_infinite() || !(-2147483648.0..2147483648.0).contains(&v);
+                if nan(self, rx) || over {
+                    let nan = nan(self, rx);
+                    let sat = !nan && self.mode1c() & MODE1_ALUSAT != 0;
+                    let neg = sat && x < 0.0;
+                    self.set_rf(rn, if !sat { 0xFFFF_FFFF } else if neg { 0x8000_0000 } else { 0x7FFF_FFFF });
+                    let a = &mut self.astat;
+                    (a.az, a.an, a.av, a.ai, a.ac, a.as_, a.af) = (false, neg, !nan, !sat, false, false, true);
                 } else {
                     self.set_fixed(rn, v as i64 as u32, false, false);
                     self.astat.af = true;
@@ -3477,10 +3629,17 @@ impl<'p> Machine<'p> {
                 // as FIX of FLOAT of 0x4261A253 times a 40-bit reciprocal
                 // of 1 is exact).
                 let (r, fl) = fp::from_f64(x, self.rnd_bits(), true);
+                // An overflow is an infinity unless TRUNC, then the
+                // largest number (the board, 2026-12-07: FLOAT 0x80000001
+                // BY 0x1164EF66 is -Inf, 0xFF7FFFFF under TRUNC).
+                let r = if fl.overflow && !self.trunc_mode() { r & 1 << 39 | 0xFF << 31 } else { r };
                 self.set_r40(rn, r);
                 self.astat.az = fl.zero;
                 self.astat.an = r >> 39 != 0;
-                self.astat.av = false;
+                // FLOAT BY a scale past the exponent's range overflows
+                // (the board, 2026-12-07: AV and AVS).
+                self.astat.av = fl.overflow;
+                self.fp_under = fl.zero && x != 0.0;
                 self.astat.ai = false;
                 self.astat.ac = false;
                 self.astat.as_ = false;
@@ -3601,16 +3760,36 @@ impl<'p> Machine<'p> {
                 let y = fp::to_f64(self.r40(ry));
                 let ai = fp::is_nan(self.r40(rx)) || fp::is_nan(self.r40(ry));
                 let v = x * y;
-                let (r, fl) = if ai || v.is_nan() {
-                    (fp::NAN40, fp::RoundFlags::default())
+                // A 40-bit product has more bits than f64 keeps.
+                let err = if v.is_finite() { x.mul_add(y, -v) } else { 0.0 };
+                // A NaN product is all ones but for the sign, for Inf * 0
+                // the XOR of the operands' (the board, 2026-12-07: NaN * 1
+                // and Inf * 0 are 0x7FFFFFFF, -NaN * 1 and -Inf * 0
+                // 0xFFFFFFFF, MN clear); the ALU's NaN is all ones.
+                // With a NaN operand the sign is the OR of the NaNs'
+                // signs, the other operand's not counting (-1 * NaN is
+                // 0x7FFFFFFF, -NaN * -NaN 0xFFFFFFFF).
+                let (a, b) = (self.r40(rx), self.r40(ry));
+                let (na, nb) = (fp::is_nan(a), fp::is_nan(b));
+                let sign = if na || nb {
+                    (na as u64 & a >> 39) | (nb as u64 & b >> 39)
                 } else {
-                    fp::from_f64(v, self.rnd_bits(), self.trunc_mode())
+                    (a ^ b) >> 39 & 1
+                };
+                let (r, fl) = if ai || v.is_nan() {
+                    (fp::NAN40 & !(1u64 << 39) | sign << 39, fp::RoundFlags::default())
+                } else {
+                    fp::from_f64_exact(v, err, self.rnd_bits(), self.trunc_mode())
                 };
                 self.set_r40(rn, r);
-                self.astat.mn = r >> 39 != 0 && !ai;
+                self.astat.mn = r >> 39 != 0 && !ai && !v.is_nan();
                 self.astat.mv = fl.overflow;
                 self.astat.mu = fl.zero && v != 0.0;
                 self.astat.mi = ai || v.is_nan();
+                // Sticky as MUS, MVS and MIS (Table 3-9).
+                self.stky |= if self.astat.mu { STKY_MUS } else { 0 }
+                    | if self.astat.mv { STKY_MVS } else { 0 }
+                    | if self.astat.mi { STKY_MIS } else { 0 };
                 self.producers[(rn & 15) as usize] = Producer {
                     at: self.instret,
                     fp_compute: true,
@@ -3681,34 +3860,30 @@ impl<'p> Machine<'p> {
             ReadMr2b { rn } => self.read_mr(rn, self.mrb >> 64),
             WriteMr0f { rn } => {
                 self.mrf = (self.mrf & !0xFFFF_FFFF) | self.rf(rn) as i128;
-                self.clear_mul_flags();
             }
             WriteMr1f { rn } => {
                 self.mrf = (self.mrf & 0xFFFF_FFFF) | ((self.rf(rn) as i32 as i128) << 32);
-                self.clear_mul_flags();
             }
             WriteMr2f { rn } => {
                 self.mrf = wrap80((self.mrf & ((1i128 << 64) - 1)) | ((self.rf(rn) as i128 & 0xFFFF) << 64));
-                self.clear_mul_flags();
             }
             WriteMr0b { rn } => {
                 self.mrb = (self.mrb & !0xFFFF_FFFF) | self.rf(rn) as i128;
-                self.clear_mul_flags();
             }
             WriteMr1b { rn } => {
                 self.mrb = (self.mrb & 0xFFFF_FFFF) | ((self.rf(rn) as i32 as i128) << 32);
-                self.clear_mul_flags();
             }
             WriteMr2b { rn } => {
                 self.mrb = wrap80((self.mrb & ((1i128 << 64) - 1)) | ((self.rf(rn) as i128 & 0xFFFF) << 64));
-                self.clear_mul_flags();
             }
         }
         Ok(())
     }
 
-    /// A clear of an MR register and a transfer to or from one clear the
-    /// multiplier's four flags (Programming Reference, Table 3-6).
+    /// A clear of an MR register clears the multiplier's four flags; a
+    /// transfer to or from one, which Table 3-6 of the Programming
+    /// Reference says clears them too, leaves them on the board
+    /// (2026-12-07, xtest/insn_fuzz.py).
     fn clear_mul_flags(&mut self) {
         self.astat.mn = false;
         self.astat.mv = false;
@@ -3718,7 +3893,6 @@ impl<'p> Machine<'p> {
 
     fn read_mr(&mut self, rn: u32, v: i128) {
         self.mr_to_reg(rn, v, false);
-        self.clear_mul_flags();
     }
 
     fn set_shift(&mut self, rn: u32, v: u32, sv: bool) {
@@ -3779,6 +3953,51 @@ impl<'p> Machine<'p> {
         }
     }
 
+    /// FPACK of the IEEE single `w`: the short float and SV (Programming
+    /// Reference, RN = FPACK FX): an exponent above 135 packs to the
+    /// largest magnitude with SV; from 121 to 135 to the exponent's MSB
+    /// and three LSBs and the rounded upper 11 fraction bits; from 110
+    /// to 120 to a denormal of the shifted, rounded fraction with its
+    /// hidden 1; below that to a zero.  The sign stays.
+    fn fpack(w: u32) -> (u32, bool) {
+        let s = (w >> 31) << 15;
+        let e = (w >> 23) & 0xFF;
+        let f = w & 0x7F_FFFF;
+        // Rounded half up (the board, 2026-12-07: 0x3F800800 packs to
+        // 0x3801, 0x3F802800 to 0x3803).
+        let round = |m: u32, sh: u32| (m + (1 << (sh - 1))) >> sh;
+        if e > 135 {
+            (s | 0x7FFF, true)
+        } else if e > 120 {
+            let v = ((e >> 7) << 3 | (e & 7)) << 11;
+            // A fraction rounding up carries into the exponent, and past
+            // the largest magnitude stays there (2^8 * 1.9999 is 0x7FFF).
+            (s | (v + round(f, 12)).min(0x7FFF), false)
+        } else if e > 109 {
+            (s | round(f | 1 << 23, 12 + 121 - e), false)
+        } else {
+            (s, false)
+        }
+    }
+
+    /// FUNPACK of the short float in the low 16 bits of `x` (Programming
+    /// Reference, FN = FUNPACK RX).
+    fn funpack(x: u32) -> u32 {
+        let s = (x >> 15 & 1) << 31;
+        let e4 = (x >> 11) & 0xF;
+        let f = x & 0x7FF;
+        if e4 != 0 {
+            let msb = e4 >> 3;
+            let e = msb << 7 | (if msb == 0 { 0xF } else { 0 }) << 3 | (e4 & 7);
+            s | e << 23 | f << 12
+        } else if f == 0 {
+            s
+        } else {
+            let n = f.leading_zeros() - 21;
+            s | (120 - n) << 23 | ((f << (n + 1)) & 0x7FF) << 12
+        }
+    }
+
     fn fdep(x: u32, pos: u32, len: u32, se: bool) -> u32 {
         if len == 0 || pos >= 32 {
             return 0;
@@ -3826,6 +4045,8 @@ impl<'p> Machine<'p> {
                 // SV: a bit position past 31 (Programming Reference, BTST;
                 // board 2026-12-07, BY 40).
                 self.astat.sv = n > 31;
+                // SS: cleared as by every shift but EXP (Table 3-11).
+                self.astat.ss = false;
             }
             Bclr { rn, rx, ry } | Bset { rn, rx, ry } | Btgl { rn, rx, ry } => {
                 let n = self.rf(ry);
@@ -3864,8 +4085,34 @@ impl<'p> Machine<'p> {
                 let v = self.rf(rx).leading_ones();
                 self.set_shift(rn, v, v == 32);
             }
-            Exp { .. } | ExpEx { .. } | Fpack { .. } | Funpack { .. } => {
-                return Err(format!("shifter op {op:?} is not modelled"));
+            // The exponent of a fixed-point number, 1 - its leading sign
+            // bits; (EX) gives +1 after an ALU overflow (Programming
+            // Reference, RN = EXP RX and RN = EXP RX (EX)).  SS the sign,
+            // with (EX) XORed with AV.
+            Exp { rn, rx } | ExpEx { rn, rx } => {
+                let x = self.rf(rx);
+                let neg = x >> 31 != 0;
+                let lead = if neg { x.leading_ones() } else { x.leading_zeros() };
+                let av = matches!(op, ExpEx { .. }) && self.astat.av;
+                let e = if av { 1 } else { 1 - lead as i32 };
+                self.set_shift(rn, e as u32, false);
+                self.astat.ss = neg ^ av;
+            }
+            // IEEE single to the 16-bit float of a sign, four exponent bits
+            // and 11 fraction bits (Programming Reference, RN = FPACK FX).
+            Fpack { rn, rx } => {
+                let w = (self.r40(rx) >> 8) as u32;
+                let (v, sv) = Self::fpack(w);
+                self.set_shift(rn, v, sv);
+                self.astat.sz = false;
+            }
+            Funpack { rn, rx } => {
+                let v = Self::funpack(self.rf(rx));
+                self.set_r40(rn, (v as u64) << 8);
+                self.astat.sz = false;
+                self.astat.sv = false;
+                self.astat.ss = false;
+                self.producers[(rn & 15) as usize] = Producer { at: self.instret, compute: true, ..Producer::default() };
             }
         }
         Ok(())
@@ -3940,7 +4187,9 @@ impl<'p> Machine<'p> {
                     };
                     self.alu(&a)?;
                 }
-                if writes_rm {
+                // The ALU's result wins a register both write (the board,
+                // 2026-12-07: `R7 = R1 * R7 (SSFR), R7 = R8 + R13, ...`).
+                if writes_rm && rm != ra {
                     self.r[(rm & 15) as usize] = m_out;
                 }
             }
@@ -3964,7 +4213,11 @@ impl<'p> Machine<'p> {
                 let m_out = self.r[(rm & 15) as usize];
                 self.r = saved;
                 self.dual_add_sub(is_fp, ra, rs, rxa, rya)?;
-                self.r[(rm & 15) as usize] = m_out;
+                // Of three results for one register the sum is kept, then
+                // the product, then the difference (the board, 2026-12-07).
+                if rm != ra {
+                    self.r[(rm & 15) as usize] = m_out;
+                }
             }
             MultiOp::DualAddSub { fp: is_fp, ra, rs, rx, ry } => {
                 self.dual_add_sub(is_fp, ra, rs, rx, ry)?;
@@ -3983,13 +4236,25 @@ impl<'p> Machine<'p> {
             self.alu(&AluOp::Sub { rn: rs, rx, ry })?;
         }
         let s_out = self.r[(rs & 15) as usize];
+        let s = self.astat;
         self.r = saved;
         if fp {
             self.falu(&FaluOp::Add { rn: ra, rx, ry })?;
         } else {
             self.alu(&AluOp::Add { rn: ra, rx, ry })?;
         }
-        self.r[(rs & 15) as usize] = s_out;
+        if rs != ra {
+            self.r[(rs & 15) as usize] = s_out;
+        }
+        // The two operations' ALU flags ORed together (Programming
+        // Reference, Multifunction Computations; the board, 2026-12-07).
+        let a = &mut self.astat;
+        a.az |= s.az;
+        a.av |= s.av;
+        a.an |= s.an;
+        a.ac |= s.ac;
+        a.as_ |= s.as_;
+        a.ai |= s.ai;
         Ok(())
     }
 
@@ -4101,6 +4366,7 @@ impl<'p> Machine<'p> {
             UregDagMove { pm, write, .. } | UregMemAccess { pm, write, .. } => *pm && *write,
             ImmStore { pm, .. } => *pm,
             ComputeLoadStore { access, .. } => access.pm && access.write,
+            ImmShiftMem { i_reg, write, .. } => *i_reg >= 8 && *write,
             SubWordMove { write, addr: SubAddr::Dag { pm, .. } | SubAddr::Imm { pm, .. }, .. } => *pm && *write,
             _ => false,
         }
@@ -4113,6 +4379,7 @@ impl<'p> Machine<'p> {
             DualMove { .. } => true,
             UregDagMove { pm, .. } | UregMemAccess { pm, .. } | ImmStore { pm, .. } => *pm,
             SubWordMove { addr: SubAddr::Dag { pm, .. } | SubAddr::Imm { pm, .. }, .. } => *pm,
+            ImmShiftMem { i_reg, .. } => *i_reg >= 8,
             _ => false,
         }
     }
@@ -4568,7 +4835,7 @@ impl<'p> Machine<'p> {
             }
             CvtFromSingle { rn, rx } => {
                 let r = self.r40(rx);
-                let r = if self.mode1 & MODE1_RND32 != 0 { r & !0xFF } else { r };
+                let r = if self.mode1c() & MODE1_RND32 != 0 { r & !0xFF } else { r };
                 let ai = fp::is_nan(r);
                 self.set_dp_alu(rn, dp::from_40(r), none, ai);
             }
@@ -4615,7 +4882,7 @@ impl<'p> Machine<'p> {
                 };
                 let x = dp::flush(self.pair(rx));
                 let toward_zero = matches!(op, Trunc { .. } | TruncBy { .. });
-                let sat = self.mode1 & MODE1_ALUSAT != 0;
+                let sat = self.mode1c() & MODE1_ALUSAT != 0;
                 let nan = dp::is_nan(x);
                 let inf = dp::is_inf(x);
                 let v = if nan || inf { 0.0 } else { dp::value(dp::scale(x, k, false).0) };
@@ -4636,7 +4903,7 @@ impl<'p> Machine<'p> {
                 let neg = if inf { dp::neg(x) } else { r < 0.0 };
                 let ai = nan || (over && !sat);
                 if nan || (over && !sat) {
-                    let ones = if self.mode1 & MODE1_RND32 != 0 { 0xFFFF_FFFF_00 } else { MASK40 };
+                    let ones = if self.mode1c() & MODE1_RND32 != 0 { 0xFFFF_FFFF_00 } else { MASK40 };
                     self.set_r40(rn, ones);
                     self.dp_produced(rn);
                 } else {
@@ -4664,7 +4931,7 @@ impl<'p> Machine<'p> {
     /// A single operand of a 64-bit multiply, as binary64.
     fn dp_single(&self, r: u32) -> u64 {
         let r = self.r40(r);
-        dp::from_40(if self.mode1 & MODE1_RND32 != 0 { r & !0xFF } else { r })
+        dp::from_40(if self.mode1c() & MODE1_RND32 != 0 { r & !0xFF } else { r })
     }
 
     fn dmul_value(&mut self, x: u64, y: u64) -> u64 {
@@ -4770,13 +5037,15 @@ impl<'p> Machine<'p> {
             3 => {
                 let n = imm as u32;
                 let bit = if n < 32 { 1u32 << n } else { 0 };
+                // SV for a bit position past 31, as in the register forms.
                 match sub_op {
-                    0 => self.set_shift(rn, x | bit, false),
-                    1 => self.set_shift(rn, x & !bit, false),
-                    2 => self.set_shift(rn, x ^ bit, false),
+                    0 => self.set_shift(rn, x | bit, n > 31),
+                    1 => self.set_shift(rn, x & !bit, n > 31),
+                    2 => self.set_shift(rn, x ^ bit, n > 31),
                     3 => {
                         self.astat.sz = x & bit == 0;
-                        self.astat.sv = false;
+                        self.astat.sv = n > 31;
+                        self.astat.ss = false;
                     }
                     _ => return Err(format!("immediate bit op {sub_op:#x}")),
                 }
@@ -5049,6 +5318,14 @@ impl<'p> Machine<'p> {
         self.dual_reads_one_block = false;
         self.flags_before = self.flags_cycle;
         self.ry = dec.ry;
+        // A single-function compute whose opcode ends in 101 or 110 (ADD
+        // CI, RND, SCALB, MANT, TRUNC, RSQRTS, MRB = Rx * Ry, ...) sees an
+        // ASTATx written as a register by the instruction before; any
+        // other compute does not (the board, 2026-12-07, every compute
+        // after `BIT SET ASTATX 1`).
+        self.late_cond = dec.compute.is_some_and(|c| matches!(c >> 12 & 7, 5 | 6))
+            && !matches!(instr, Instruction::ImmShift { .. } | Instruction::ImmShiftMem { .. })
+            && matches!(Self::instr_compute(&instr), Some(ComputeOp::Alu(_) | ComputeOp::Falu(_) | ComputeOp::Mul(_)));
         self.flag_wait(&instr);
         // A compute right after an exclusive load over the fabric waits a
         // cycle, a plain data access two; a NOP, an EMUCLK read or another
@@ -5492,7 +5769,7 @@ impl<'p> Machine<'p> {
                 } else if lp.term == 31 {
                     false
                 } else {
-                    self.cond(lp.term).map_err(Self::stop)?
+                    self.branch_cond(lp.term).map_err(Self::stop)?
                 };
                 if done {
                     self.loops.pop();
@@ -5794,7 +6071,7 @@ impl<'p> Machine<'p> {
                 compute,
                 ..
             } => {
-                let taken = self.cond(cond)?;
+                let taken = self.branch_cond(cond)?;
                 // Type 11a: a compute runs if the return is taken, an ELSE
                 // compute if it is not (Figure 15-5's e; as Type 9a's on the
                 // board, item 40, 2026-12-07).
@@ -5893,7 +6170,7 @@ impl<'p> Machine<'p> {
                 if ci {
                     return Err("(CI) is not modelled".into());
                 }
-                let taken = self.cond(cond)?;
+                let taken = self.branch_cond(cond)?;
                 if taken && la {
                     self.loop_abort()?;
                 }
@@ -6050,11 +6327,11 @@ impl<'p> Machine<'p> {
                     // (board, item 40: I2 = BITREV (I1, 0) with I1 = 1 gives
                     // 0x80000000; BITREV (I3, 0x40) with I3 = 0x40 gives
                     // 0x01000000).  Type 19a's note has a circular buffer
-                    // wrap too, in an order it does not give.
+                    // wrap too, which the board does not do: with L3 = 0x10,
+                    // B3 = 0x1000 and I3 = 0x1004, BITREV (I3, 0xC) is
+                    // 0x08080000, the reversed 0x1010, with CBUFEN or
+                    // without (2026-12-07, xtest/insn_fuzz.py).
                     let n = (i_reg & 15) as usize;
-                    if self.l[n] != 0 {
-                        return Err("BITREV of a circular buffer is not modelled".into());
-                    }
                     self.dag_wait(n);
                     self.i[(dst & 15) as usize] = self.i[n].wrapping_add(value as u32).reverse_bits();
                 } else {
@@ -6074,7 +6351,7 @@ impl<'p> Machine<'p> {
                 if ci {
                     return Err("(CI) is not modelled".into());
                 }
-                let taken = self.cond(cond)?;
+                let taken = self.branch_cond(cond)?;
                 if taken && la {
                     self.loop_abort()?;
                 }
@@ -6126,7 +6403,7 @@ impl<'p> Machine<'p> {
                 // condition is true; when it is false, the compute and the
                 // DM access, post-modify, as a dual move's DM half.
                 let late = self.cond_set_just_before(cond);
-                if self.cond(cond)? {
+                if self.branch_cond(cond)? {
                     if compute.is_some() {
                         self.compute_branch_at = Some(self.instret);
                     }
@@ -6504,10 +6781,11 @@ impl<'p> Machine<'p> {
                 // before the shift.
                 let late = self.cond_set_just_before(cond);
                 if self.cond(cond)? {
-                    let n = (i_reg & 7) as usize;
+                    // I0-I7 with M0-M7 for DM, I8-I15 with M8-M15 for PM.
+                    let n = (i_reg & 15) as usize;
                     let stored = if write { Some(self.rf(dreg)) } else { None };
-                    self.dag_wait(16 + (m_reg & 7) as usize);
-                    let addr = self.post_modify(n, self.m[(m_reg & 7) as usize] as i32);
+                    self.dag_wait(16 + (m_reg & 15) as usize);
+                    let addr = self.post_modify(n, self.m[(m_reg & 15) as usize] as i32);
                     let p = self.producers[(rx & 15) as usize];
                     if p.late_for_compute() && self.late_pending(rx) {
                         self.cycles += 1;
@@ -7195,13 +7473,16 @@ mod tests {
         for (k, text) in lines.iter().chain(std::iter::once(&"IDLE")).enumerate() {
             let instr = selas::asmparse::parse_standalone(text).map_err(|_| text.to_string());
             assert!(instr.is_ok(), "cannot parse `{text}`");
-            let ry = instr.as_ref().ok().and_then(|i| selinstr::encode::encode(i).ok()).and_then(|b| crate::load::ry_field(&b));
+            let raw = instr.as_ref().ok().and_then(|i| selinstr::encode::encode(i).ok());
+            let ry = raw.as_ref().and_then(|b| crate::load::ry_field(b));
+            let compute = raw.as_ref().and_then(|b| crate::load::compute_field(b));
             p.code.insert(
                 base + k as u32,
                 Decoded {
                     instr,
                     len: 1,
                     ry,
+                    compute,
                     text: text.to_string(),
                 },
             );
@@ -7240,7 +7521,8 @@ mod tests {
             let (instr, raw) = laid_out(text);
             let len = raw.as_ref().map_or(3, |b| (b.len() / 2) as u32);
             let ry = raw.as_ref().and_then(|b| crate::load::ry_field(b));
-            p.code.insert(at, Decoded { instr, len, ry, text: text.to_string() });
+            let compute = raw.as_ref().and_then(|b| crate::load::compute_field(b));
+            p.code.insert(at, Decoded { instr, len, ry, compute, text: text.to_string() });
             at += len;
         }
         p
@@ -7260,6 +7542,171 @@ mod tests {
 
     fn cycles(lines: &[&str]) -> u64 {
         run(lines).cycles
+    }
+
+    /// A fixed-point LT is AN corrected by AV unless ALUSAT is on: the
+    /// board's answers over every AN, AV and ALUSAT (2026-12-07); GE, GT
+    /// and LE follow it.
+    #[test]
+    fn a_fixed_point_lt_corrects_the_sign_by_av_without_alusat() {
+        for an in 0..2u32 {
+            for av in 0..2u32 {
+                for sat in 0..2u32 {
+                    let a = format!("R2 = 0x{:X}", an << 2 | av << 1);
+                    let mode = format!("R3 = 0x{:X}", (MODE1_CBUFEN | MODE1_RND32) | sat << 13);
+                    let m = run(&[&a, &mode, "MODE1 = R3", "R1 = 5", "R0 = 0", "ASTATX = R2", "NOP", "IF LT R0 = PASS R1",
+                                  "ASTATX = R2", "NOP", "IF GE R4 = PASS R1"]);
+                    let lt = (an ^ (av & (1 - sat))) == 1;
+                    assert_eq!((m.rf(0) == 5, m.rf(4) == 5), (lt, !lt), "AN {an} AV {av} ALUSAT {sat}");
+                }
+            }
+        }
+    }
+
+    /// The board's answers to the instruction-level fuzzer's probes
+    /// (xtest/insn_fuzz.py, 2026-12-07): R0 after `lines`, from the
+    /// registers R1 = a, R2 = b and MODE1 = CBUFEN, RND32 and `mode`.
+    fn r0_after(a: u32, b: u32, mode: u32, op: &str) -> (u32, u32, u32) {
+        let (ra, rb, md) = (format!("R1 = 0x{a:X}"), format!("R2 = 0x{b:X}"), format!("R3 = 0x{:X}", MODE1_CBUFEN | MODE1_RND32 | mode));
+        let m = run(&[&ra, &rb, &md, "MODE1 = R3", "NOP", "NOP", "R0 = 0", "R4 = 0", "ASTATX = R4", "STKYX = R4", "NOP", op]);
+        (m.rf(0), m.astat_x() & 0xFFFF, m.stky & 0x3FF)
+    }
+
+    /// ALUSAT saturates a fixed-point overflow and AOS keeps AV.
+    #[test]
+    fn alusat_saturates_and_aos_keeps_an_overflow() {
+        assert_eq!(r0_after(0x7FFF_FFFF, 1, 0, "R0 = R1 + R2"), (0x8000_0000, 0x6, STKY_AOS));
+        assert_eq!(r0_after(0x7FFF_FFFF, 1, MODE1_ALUSAT, "R0 = R1 + R2"), (0x7FFF_FFFF, 0x2, STKY_AOS));
+        assert_eq!(r0_after(0x8000_0000, 1, MODE1_ALUSAT, "R0 = R1 - R2"), (0x8000_0000, 0xE, STKY_AOS));
+        assert_eq!(r0_after(0x8000_0000, 0, MODE1_ALUSAT, "R0 = ABS R1").0, 0x7FFF_FFFF);
+    }
+
+    /// (Rx + Ry)/2 rounds to nearest even, down under TRUNC.
+    #[test]
+    fn a_fixed_average_rounds_to_nearest_even() {
+        assert_eq!(r0_after(3, 0, 0, "R0 = (R1 + R2)/2").0, 2);
+        assert_eq!(r0_after(5, 0, 0, "R0 = (R1 + R2)/2").0, 2);
+        assert_eq!(r0_after(0xFFFF_FFFF, 0, 0, "R0 = (R1 + R2)/2"), (0, 0x9, 0));
+        assert_eq!(r0_after(3, 0, MODE1_TRUNCATE, "R0 = (R1 + R2)/2").0, 1);
+    }
+
+    /// A float sum is rounded exact: under TRUNC -2345.23 plus a tiny
+    /// positive number is a step nearer 0.
+    #[test]
+    fn a_float_sum_truncates_its_exact_value() {
+        assert_eq!(r0_after(0xC512_A3BB, 0x0200_0000, MODE1_TRUNCATE, "F0 = F1 + F2").0, 0xC512_A3BA);
+        assert_eq!(r0_after(0xC512_A3BB, 0x0200_0000, 0, "F0 = F1 + F2").0, 0xC512_A3BB);
+    }
+
+    /// AUS only for a nonzero result flushed to zero, AIS for a NaN, and
+    /// an infinite operand's infinity without AV.
+    #[test]
+    fn float_alu_sticky_flags() {
+        assert_eq!(r0_after(0x3F80_0000, 0x3F80_0000, 0, "F0 = F1 - F2").2, 0);
+        assert_eq!(r0_after(0x0080_0001, 0x0080_0000, 0, "F0 = F1 - F2").2, STKY_AUS);
+        assert_eq!(r0_after(0x7FC0_0000, 0x3F80_0000, 0, "F0 = CLIP F1 BY F2"), (0xFFFF_FFFF, 0x420, STKY_AIS));
+        assert_eq!(r0_after(0x7F80_0000, 0, 0, "F0 = F1 + F2"), (0x7F80_0000, 0x400, 0));
+        assert_eq!(r0_after(0x7F7F_FFFF, 0x7F7F_FFFF, 0, "F0 = F1 + F2"), (0x7F80_0000, 0x402, STKY_AVS));
+    }
+
+    /// A NaN product's sign: the OR of the NaN operands', for Inf * 0
+    /// the XOR; MI and MIS, MN clear.
+    #[test]
+    fn a_nan_product_takes_the_nans_sign() {
+        assert_eq!(r0_after(0x7FFF_FFFF, 0xBF80_0000, 0, "F0 = F1 * F2"), (0x7FFF_FFFF, 0x200, STKY_MIS));
+        assert_eq!(r0_after(0x3F80_0000, 0xFFC0_0001, 0, "F0 = F1 * F2").0, 0xFFFF_FFFF);
+        assert_eq!(r0_after(0xFFFF_FFFF, 0xFFC0_0000, 0, "F0 = F1 * F2").0, 0xFFFF_FFFF);
+        assert_eq!(r0_after(0x7F80_0000, 0x8000_0000, 0, "F0 = F1 * F2").0, 0xFFFF_FFFF);
+        assert_eq!(r0_after(0xFF80_0000, 0x8000_0000, 0, "F0 = F1 * F2").0, 0x7FFF_FFFF);
+    }
+
+    /// FIX, TRUNC and LOGB at the edges, with and without ALUSAT.
+    #[test]
+    fn fix_trunc_and_logb_edges() {
+        let sat = MODE1_ALUSAT;
+        assert_eq!(r0_after(0x4F00_0000, 0, 0, "R0 = FIX F1"), (0xFFFF_FFFF, 0x422, STKY_AVS | STKY_AIS));
+        assert_eq!(r0_after(0x4F00_0000, 0, sat, "R0 = FIX F1"), (0x7FFF_FFFF, 0x402, STKY_AVS));
+        assert_eq!(r0_after(0xCF00_0000, 0, 0, "R0 = FIX F1"), (0x8000_0000, 0x404, 0));
+        assert_eq!(r0_after(0xFF80_0000, 0, sat, "R0 = TRUNC F1"), (0x8000_0000, 0x406, STKY_AVS));
+        assert_eq!(r0_after(0x7FC0_0000, 0, sat, "R0 = FIX F1"), (0xFFFF_FFFF, 0x420, STKY_AIS));
+        assert_eq!(r0_after(0xBE80_0000, 0, MODE1_TRUNCATE, "R0 = FIX F1"), (0xFFFF_FFFF, 0x404, STKY_AUS));
+        assert_eq!(r0_after(0xBF80_0000, (-256i32) as u32, 0, "R0 = TRUNC F1 BY R2").0, 0);
+        assert_eq!(r0_after(0xBF80_0000, (-257i32) as u32, 0, "R0 = TRUNC F1 BY R2").0, 0xFFFF_FFFF);
+        assert_eq!(r0_after(0, 0, 0, "R0 = LOGB F1"), (0xFF80_0000, 0x406, STKY_AVS));
+        assert_eq!(r0_after(0, 0, sat, "R0 = LOGB F1").0, 0x8000_0000);
+        assert_eq!(r0_after(0xFF80_0000, 0, 0, "R0 = LOGB F1"), (0x7F80_0000, 0x402, STKY_AVS));
+        assert_eq!(r0_after(0x7FC0_0000, 0, 0, "R0 = LOGB F1"), (0xFFFF_FFFF, 0x420, STKY_AIS));
+        assert_eq!(r0_after(0x3F00_0000, 0, 0, "R0 = LOGB F1"), (0xFFFF_FFFF, 0x404, 0));
+    }
+
+    /// MANT: an infinity's with AV, a NaN's all ones with AI; AF set.
+    #[test]
+    fn mant_edges() {
+        assert_eq!(r0_after(0xFF80_0000, 0, 0, "R0 = MANT F1"), (0x8000_0000, 0x412, STKY_AVS));
+        assert_eq!(r0_after(0xFFFF_FFFF, 0, 0, "R0 = MANT F1"), (0xFFFF_FFFF, 0x420, STKY_AIS));
+        assert_eq!(r0_after(0xBFC0_0000, 0, 0, "R0 = MANT F1"), (0xC000_0000, 0x410, 0));
+    }
+
+    /// FLOAT BY an overflowing scale: Inf, or the largest number under
+    /// TRUNC; AV and AVS.
+    #[test]
+    fn float_by_overflows_to_infinity() {
+        assert_eq!(r0_after(2, 0xFE, 0, "F0 = FLOAT R1 BY R2"), (0x7F80_0000, 0x402, STKY_AVS));
+        assert_eq!(r0_after(2, 0xFE, MODE1_TRUNCATE, "F0 = FLOAT R1 BY R2").0, 0x7F7F_FFFF);
+    }
+
+    /// Dual add/subtract: the flags ORed; of results for one register
+    /// the sum wins, then the product, then the difference.
+    #[test]
+    fn dual_add_subtract_ors_flags_and_orders_its_results() {
+        let regs = ["R0 = 1", "R4 = 4", "R8 = 100", "R12 = 7"];
+        let m = run(&[regs[0], regs[1], regs[2], regs[3], "R2 = R8 + R12, R2 = R8 - R12"]);
+        assert_eq!(m.rf(2), 107);
+        let m = run(&[regs[0], regs[1], regs[2], regs[3], "R3 = R0 * R4 (SSFR), R2 = R8 + R12, R3 = R8 - R12"]);
+        assert_eq!(m.rf(3), 0);
+        let m = run(&[regs[0], regs[1], regs[2], regs[3], "R2 = R0 * R4 (SSFR), R2 = R8 + R12"]);
+        assert_eq!(m.rf(2), 107);
+        // 100 - 7 carries out, 100 + 7 does not: AC from the difference.
+        let m = run(&[regs[0], regs[1], regs[2], regs[3], "R2 = R8 + R12, R3 = R8 - R12"]);
+        assert_eq!(m.astat_x() & 0x8, 0x8);
+    }
+
+    /// A move to or from an MR register leaves the multiplier flags; a
+    /// COMP clears AI, a BTST SS.
+    #[test]
+    fn flags_that_moves_and_tests_leave_or_clear() {
+        let m = run(&["R1 = 0x3F7", "ASTATX = R1", "NOP", "R0 = MR0F", "MR1B = R0", "R2 = ASTATX"]);
+        assert_eq!(m.rf(2) & 0x3C0, 0x3C0);
+        let m = run(&["R1 = 0x2020", "ASTATX = R1", "NOP", "COMP(R1, R1)", "R2 = ASTATX", "ASTATX = R1", "NOP", "BTST R1 BY 3", "R3 = ASTATX"]);
+        assert_eq!((m.rf(2) & 0x20, m.rf(3) & 0x2000), (0, 0));
+    }
+
+    /// The condition of a compute right after ASTATX is written sees the
+    /// old flags, but ADD CI's (opcode 101) and a branch's the new; a
+    /// compute right after a MODE1 write runs under the old MODE1.
+    #[test]
+    fn an_astat_or_mode1_write_lags_by_an_instruction() {
+        let m = run(&["R1 = 5", "R0 = 0", "R4 = 0", "BIT SET ASTATX 0x1", "IF EQ R0 = PASS R1", "BIT SET ASTATX 0x1", "IF EQ R4 = R1 + CI"]);
+        assert_eq!((m.rf(0), m.rf(4)), (0, 5));
+        let m = run(&["R5 = 0x7FFFFFFF", "R3 = 1", "BIT SET MODE1 0x2000", "R6 = R5 + R3", "NOP", "R7 = R5 + R3"]);
+        assert_eq!((m.rf(6), m.rf(7)), (0x8000_0000, 0x7FFF_FFFF));
+    }
+
+    /// STKYX keeps only its writable bits (bits 3 and 4 are not there).
+    #[test]
+    fn stkyx_writes_only_its_writable_bits() {
+        let m = run(&["R1 = 0xFFFFFFFF", "STKYX = R1", "R0 = STKYX"]);
+        assert_eq!(m.rf(0) & !0x0540_0000, 0x001E_03E7);
+    }
+
+    /// EXP, FPACK and FUNPACK.
+    #[test]
+    fn exp_fpack_and_funpack() {
+        assert_eq!(r0_after(1, 0, 0, "R0 = EXP R1").0, (-30i32) as u32);
+        assert_eq!(r0_after(0x4000_0005, 0, 0, "R0 = EXP R1").0, 0);
+        assert_eq!(r0_after(0x3F80_0800, 0, 0, "R0 = FPACK F1").0, 0x3801);
+        assert_eq!(r0_after(0x43FF_F800, 0, 0, "R0 = FPACK F1").0, 0x7FFF);
+        assert_eq!(r0_after(0x3801, 0, 0, "F0 = FUNPACK R1").0, 0x3F80_1000);
     }
 
     /// BITREV (Type 19a, Figure 17-3) adds the immediate and bit-reverses
@@ -7388,9 +7835,9 @@ mod tests {
             let mut p = program(&[]);
             let instr = selas::asmparse::parse_standalone(&line.text).map_err(|_| line.text.clone());
             assert_eq!(instr.is_ok(), legal, "{word:012x} reads `{}`", line.text);
-            p.code.insert(0x100, Decoded { instr, len: 1, ry: None, text: line.text.clone() });
+            p.code.insert(0x100, Decoded { instr, len: 1, ry: None, compute: None, text: line.text.clone() });
             p.code.insert(0x101, Decoded { instr: selas::asmparse::parse_standalone("IDLE").map_err(|_| String::new()),
-                                           len: 1, ry: None, text: "IDLE".into() });
+                                           len: 1, ry: None, compute: None, text: "IDLE".into() });
             let p = Box::leak(Box::new(p));
             let mut m = zeroed(p);
             let stop = m.run(100);
@@ -7415,9 +7862,9 @@ mod tests {
                 let mut p = program(&[]);
                 let instr = selas::asmparse::parse_standalone(&text).map_err(|_| text.clone());
                 assert_eq!(instr.is_ok(), legal, "{word:012x} reads `{text}`");
-                p.code.insert(0x100, Decoded { instr, len: 1, ry: None, text: text.clone() });
+                p.code.insert(0x100, Decoded { instr, len: 1, ry: None, compute: None, text: text.clone() });
                 p.code.insert(0x101, Decoded { instr: selas::asmparse::parse_standalone("IDLE").map_err(|_| String::new()),
-                                               len: 1, ry: None, text: "IDLE".into() });
+                                               len: 1, ry: None, compute: None, text: "IDLE".into() });
                 let p = Box::leak(Box::new(p));
                 let mut m = zeroed(p);
                 let stop = m.run(100);
@@ -7442,9 +7889,9 @@ mod tests {
                 let mut p = program(&[]);
                 let instr = selas::asmparse::parse_standalone(&text).map_err(|_| text.clone());
                 assert_eq!(instr.is_ok(), legal, "{word:012x} reads `{text}`");
-                p.code.insert(0x100, Decoded { instr, len: 1, ry: None, text: text.clone() });
+                p.code.insert(0x100, Decoded { instr, len: 1, ry: None, compute: None, text: text.clone() });
                 p.code.insert(0x101, Decoded { instr: selas::asmparse::parse_standalone("IDLE").map_err(|_| String::new()),
-                                               len: 1, ry: None, text: "IDLE".into() });
+                                               len: 1, ry: None, compute: None, text: "IDLE".into() });
                 let p = Box::leak(Box::new(p));
                 let mut m = zeroed(p);
                 m.i[1] = 0x2C0000;
@@ -9888,7 +10335,9 @@ mod tests {
         assert_eq!((r.rf(3), r.rf(4)), (0x4000_0000, 0x1000_0000));
         // The sum of the two largest unsigned products needs the guard bits.
         let r = mul_run(0xFFFF_FFFF, 0xFFFF_FFFF, &["MRF = R1 * R2 (UUF)", "MRF = MRF + R1 * R2 (UUF)", "R3 = MR2F", "R4 = MR1F", "R5 = ASTATX"]);
-        assert_eq!((r.rf(3), r.rf(4), r.rf(5) & MFLAGS), (1, 0xFFFF_FFFC, 0), "the transfers clear the flags");
+        // The transfers leave the flags (the board, 2026-12-07; Table 3-6
+        // says they clear them).
+        assert_eq!((r.rf(3), r.rf(4), r.rf(5) & MFLAGS), (1, 0xFFFF_FFFC, MV), "the transfers leave the flags");
         let r = mul_run(0xFFFF_FFFF, 0xFFFF_FFFF, &["MRF = R1 * R2 (UUF)", "MRF = MRF + R1 * R2 (UUF)"]);
         assert_eq!(r.astat_x() & MFLAGS, MV);
     }

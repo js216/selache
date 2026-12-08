@@ -29,6 +29,9 @@ pub struct Decoded {
     /// The Ry field of the instruction's 23-bit compute field, if it has
     /// one (`ry_field`).
     pub ry: Option<u32>,
+    /// The instruction's 23-bit compute field, where it has one
+    /// (`compute_field`).
+    pub compute: Option<u32>,
 }
 
 /// The Ry field (bits 3:0) of the 23-bit compute field that ends a 32-bit
@@ -39,6 +42,16 @@ pub fn ry_field(raw: &[u8]) -> Option<u32> {
     match raw.len() {
         4 => Some(raw[3] as u32 & 0xf),
         6 if raw[0] >> 5 != 0b001 => Some(raw[5] as u32 & 0xf),
+        _ => None,
+    }
+}
+
+/// The low 23 bits of the instruction word, where a compute sits, by
+/// the same test as `ry_field`.
+pub fn compute_field(raw: &[u8]) -> Option<u32> {
+    match raw.len() {
+        4 => Some(u32::from_be_bytes([raw[0], raw[1], raw[2], raw[3]]) & 0x7F_FFFF),
+        6 if raw[0] >> 5 != 0b001 => Some(u32::from_be_bytes([raw[2], raw[3], raw[4], raw[5]]) & 0x7F_FFFF),
         _ => None,
     }
 }
@@ -167,6 +180,7 @@ pub fn load(data: &[u8]) -> Result<Program, String> {
                         instr: decode_text(&line.text),
                         len,
                         ry: ry_field(&line.raw),
+                        compute: compute_field(&line.raw),
                         text: line.text,
                     },
                 );
@@ -179,6 +193,7 @@ pub fn load(data: &[u8]) -> Result<Program, String> {
                         instr: decode_text(&line.text),
                         len: 1,
                         ry: ry_field(&line.raw),
+                        compute: compute_field(&line.raw),
                         text: line.text,
                     },
                 );
