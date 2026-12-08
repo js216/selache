@@ -1096,10 +1096,10 @@ pub struct Machine<'p> {
     /// A conditional instruction whose condition the next compute's
     /// operands see the other way (CondOf::Forward), for PEx and PEy:
     /// (instruction, whether it ran, the register file before it).
-    fwd_miss: std::cell::Cell<[Option<(u64, bool, [u64; 16])>; 2]>,
+    fwd_miss: std::cell::Cell<[Option<(u64, bool, [u64; 16], bool)>; 2]>,
     /// What the compute of the instruction after such a one reads, for
     /// PEx and PEy: (that instruction, values, registers taken).
-    fwd_stale: [Option<(u64, [u64; 16], u16)>; 2],
+    fwd_stale: [Option<(u64, [u64; 16], u16, bool)>; 2],
     /// A copy of the machine running such an instruction as if its
     /// condition held: (instruction, PEy).
     fwd_force: Option<(u64, bool)>,
@@ -2876,7 +2876,7 @@ impl<'p> Machine<'p> {
             let fwd = (self.bffwrp_changed.1 >= 32) == (c == 14);
             if fwd != taken {
                 let mut m = self.fwd_miss.get();
-                m[usize::from(self.pey)] = Some((self.instret, taken, self.r));
+                m[usize::from(self.pey)] = Some((self.instret, taken, self.r, true));
                 self.fwd_miss.set(m);
             }
         }
@@ -2886,7 +2886,7 @@ impl<'p> Machine<'p> {
             && self.cond_on(c, &a, CondOf::Forward)? != taken
         {
             let mut m = self.fwd_miss.get();
-            m[usize::from(self.pey)] = Some((self.instret, taken, self.r));
+            m[usize::from(self.pey)] = Some((self.instret, taken, self.r, false));
             self.fwd_miss.set(m);
         }
         Ok(taken)
@@ -2898,8 +2898,20 @@ impl<'p> Machine<'p> {
     /// ran, else as it would have left them.
     fn fwd_after(&mut self, instr: &Instruction, pc: u32, next: u32, in_delay: bool, dag_before: [u32; 16]) {
         let miss = self.fwd_miss.replace([None, None]);
+        // A product goes to the next compute as made (the board,
+        // 2026-12-07: `IF SF R11 = R13 * R5 (SSI)`, `IF GE F11 = F13 *
+        // F5` and the like, then a multiply, an ALU operation or a shift
+        // reading R11 reads it as written); a shift's result goes to a
+        // shift as made after an SF condition, as by the condition the
+        // other way after an LT one (`IF SF R11 = LSHIFT R5 BY 1; R7 =
+        // LSHIFT R11 BY 0` reads R11 as written, `R7 = PASS R11` not).
+        let shift = matches!(instr, Instruction::ImmShift { .. } | Instruction::ImmShiftMem { .. })
+            || matches!(Self::instr_compute(instr), Some(ComputeOp::Shift(_)));
+        if matches!(Self::instr_compute(instr), Some(ComputeOp::Mul(_))) {
+            return;
+        }
         for (pe, m) in miss.into_iter().enumerate() {
-            let Some((at, taken, before)) = m else { continue };
+            let Some((at, taken, before, sf)) = m else { continue };
             if at != self.instret {
                 continue;
             }
@@ -2917,7 +2929,7 @@ impl<'p> Machine<'p> {
                 if pe == 1 { sh.s } else { sh.r }
             };
             let mask = (0..16).filter(|&k| alt[k] != now[k]).fold(0u16, |m, k| m | 1 << k);
-            self.fwd_stale[pe] = (mask != 0).then_some((self.instret + 1, alt, mask));
+            self.fwd_stale[pe] = (mask != 0).then_some((self.instret + 1, alt, mask, shift && sf));
         }
     }
 
@@ -5120,18 +5132,21 @@ impl<'p> Machine<'p> {
     /// A compute, its operands as `fwd_stale` has them right after a
     /// conditional instruction.
     fn compute(&mut self, op: &ComputeOp) -> Result<(), String> {
-        self.fwd_read(&Self::compute_writes(op), |m| m.compute_op(op))
+        self.fwd_read(&Self::compute_writes(op), matches!(op, ComputeOp::Shift(_)), |m| m.compute_op(op))
     }
 
     /// Run `f`, a compute writing `writes`, on the operands `fwd_stale`
     /// gives it.
-    fn fwd_read(&mut self, writes: &[u32], f: impl FnOnce(&mut Self) -> Result<(), String>) -> Result<(), String> {
+    fn fwd_read(&mut self, writes: &[u32], shifter: bool, f: impl FnOnce(&mut Self) -> Result<(), String>) -> Result<(), String> {
         let pe = usize::from(self.pey);
-        let Some((at, alt, mask)) = self.fwd_stale[pe] else {
+        let Some((at, alt, mask, to_shift)) = self.fwd_stale[pe] else {
             return f(self);
         };
         if at != self.instret {
             self.fwd_stale[pe] = None;
+            return f(self);
+        }
+        if to_shift && shifter {
             return f(self);
         }
         let real = self.r;
@@ -7736,7 +7751,7 @@ impl<'p> Machine<'p> {
                         self.cycles += 1;
                         self.compute_held += 1;
                     }
-                    self.fwd_read(&Self::imm_shift_writes(shift_type, sub_op, rn), |m| m.imm_shift(shift_type, sub_op, imm, rn, rx, data_hi))?;
+                    self.fwd_read(&Self::imm_shift_writes(shift_type, sub_op, rn), true, |m| m.imm_shift(shift_type, sub_op, imm, rn, rx, data_hi))?;
                     self.set_flags(&[FLAGS_SHIFT]);
                     if late {
                         self.mark_cond_late();
@@ -7778,7 +7793,7 @@ impl<'p> Machine<'p> {
                         self.cycles += 1;
                         self.compute_held += 1;
                     }
-                    self.fwd_read(&Self::imm_shift_writes(shift_type, sub_op, rn), |m| m.imm_shift(shift_type, sub_op, imm, rn, rx, len_hi))?;
+                    self.fwd_read(&Self::imm_shift_writes(shift_type, sub_op, rn), true, |m| m.imm_shift(shift_type, sub_op, imm, rn, rx, len_hi))?;
                     self.set_flags(&[FLAGS_SHIFT]);
                     match stored {
                         Some(v) => self.write32(addr, v)?,
@@ -10863,6 +10878,12 @@ mod tests {
         assert_eq!(m.rf(11), 0x2D39C);
         let m = with(0x8D42_0E48, 0x2D39_C7BF, false, &[&pre[..], &["IF GE R6 = R13", "R11 = R6"]].concat());
         assert_eq!(m.rf(11), 0x2D39_C7BF);
+        // A product reaches it as written, a shift's result not, a
+        // shift reading it included (the board, 2026-12-07).
+        let m = with(0x8D42_0E48, 0x2D39_C7BF, false, &[&pre[..], &["IF GE R6 = R13 * R13 (SSI)", "R11 = PASS R6"]].concat());
+        assert_eq!(m.rf(11), 0x2D39_C7BFu32.wrapping_mul(0x2D39_C7BF));
+        let m = with(0x8D42_0E48, 0x2D39_C7BF, false, &[&pre[..], &["IF GE R6 = LSHIFT R13 BY 1", "R11 = LSHIFT R6 BY -12"]].concat());
+        assert_eq!(m.rf(11), 0x8D420);
         let m = with(0x8D42_0E48, 0x2D39_C7BF, false, &[&["R12 = R6 - R13", "BIT SET MODE1 0x2000"], &t[..]].concat());
         assert_eq!(m.rf(11), 0x2D39C);
         // The other way: GE holds by the subtraction's ALUSAT only.
@@ -11033,6 +11054,11 @@ mod tests {
         assert_eq!(p("IF SF R14 = R9", &["R5 = R14"]).rf(5), 0x1000);
         assert_eq!(p("IF NOT SF R14 = R9", &["R5 = PASS R14"]).rf(5), 0x1000);
         assert_eq!(p("IF SF R14 = R9", &["NOP", "R5 = PASS R14"]).rf(5), 0x1000);
+        // A product reaches it as written; a shift's result reaches a
+        // shift as written, an ALU operation not (the board, 2026-12-07).
+        assert_eq!(p("IF SF R14 = R9 * R9 (SSI)", &["R5 = PASS R14"]).rf(5), 0x0100_0000);
+        assert_eq!(p("IF SF R14 = LSHIFT R9 BY 1", &["R5 = LSHIFT R14 BY 0"]).rf(5), 0x2000);
+        assert_eq!(p("IF SF R14 = LSHIFT R9 BY 1", &["R5 = PASS R14"]).rf(5), 0x20);
     }
 
     /// In SIMD a conditional access or MODIFY steps its I register when
