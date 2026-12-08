@@ -9,18 +9,20 @@
 Random instruction sequences, not C, run on the board and in selsim; the
 machine state each ends in must be equal.  Each block starts from a
 random state: R0-R15, S0-S15, MRF and MRB, ASTATx and ASTATy, MODE1's
-ALUSAT, SSE, TRUNC, RND32, CBUFEN (PEYEN: SIMD_SHARE), USTAT2, the bit
-FIFO and its write pointer, a 64-word buffer with I0 (words), I1
+ALUSAT, SSE, TRUNC, RND32, CBUFEN (PEYEN: SIMD_SHARE), USTAT2, PX, the
+bit FIFO and its write pointer, a 64-word buffer with I0 (words), I1
 (bytes), I2 (shorts) and I8 (PM) in it, and a circular buffer B3, L3, I3
 that no access uses.  It runs LEN groups of instructions: a compute
 (fixed and float ALU, multiplier, shifter and bit FIFO, multifunctions),
-a data move of Types 1, 3-7 and 14-19 with or without a compute, a BIT
+a data move of Types 1, 3-7 and 14-19 with or without a compute (PX,
+PX1 and PX2 among them, PX to memory 48 bits or a long word), a BIT
 operation or a write of ASTATx, STKYx, USTAT1 or MODE1, or a branch,
 call, return, loop or status push of Types 8, 9, 11, 12 and 20, with its
 slots and labels.  A block in ISA code (ISA_SHARE) has Type 10a besides.
-Then it stores R0-R15, S0-S15, ASTATx/y, STKYx/y, USTAT1-2, MRF, MRB,
-the index registers and the bit FIFO; the C driver hashes them with the
-buffer.  A group selas refuses as a whole is dropped.  BLOCKS blocks go
+Then it stores R0-R15, S0-S15, ASTATx/y, STKYx/y, USTAT1-2, PX, MRF,
+MRB, the index registers and the bit FIFO; the C driver hashes them with
+the buffer and the words PX's 48-bit accesses reach (PXM; buf[64] on in
+a report).  A group selas refuses as a whole is dropped.  BLOCKS blocks go
 into one boot image, built with selas and seld from a generated .s and a
 small C driver.  A block whose hash differs is run again with its whole
 state printed, and the differences are reported with the block's start
@@ -59,6 +61,12 @@ SELCC_FLAGS = ["-proc", PROC, "-char-size-8", f"-DBOARD_BAUD_DIV={BAUD_DIV}U", f
                f"-I{ROOT / 'libsel' / 'include'}"]
 
 NBUF = 64            # words in the data buffer
+# PX to or from memory moves 48 bits at three halves of the address's
+# offset into its L1 block (selsim's px_bytes), away from the buffer:
+# the driver fills that place for the buffer and PXM words either side
+# of it, NPXA words, before each block, and hashes it with the buffer.
+PXM = 32
+NPXA = (NBUF + 2 * PXM) * 6 // 4
 # The state a block starts from, in the order the prologue loads it:
 # MODE1's bits in MODE1_BITS, I0-I2 as byte offsets into the buffer, the
 # rest as they are.  R0-R15 come last.
@@ -69,10 +77,10 @@ MS = ["MS0F", "MS1F", "MS2F", "MS0B", "MS1B", "MS2B"]
 # write pointer, are loaded by BITDEP and BFFWRP and read by BITEXT.
 BFF = ["BFFWRP", "BFF0", "BFF1"]
 IN = (MS + ["MR0F", "MR1F", "MR2F", "MR0B", "MR1B", "MR2B", "MODE1", "I0", "I1", "I2", "I8", "B3", "L3", "I3",
-       "BFF0", "BFF1", "BFFWRP", "USTAT2", "ASTATY", "ASTATX"] + ["S%d" % i for i in range(16)] + ["R%d" % i for i in range(16)])
+       "BFF0", "BFF1", "BFFWRP", "USTAT2", "PX1", "PX2", "ASTATY", "ASTATX"] + ["S%d" % i for i in range(16)] + ["R%d" % i for i in range(16)])
 # The state a block ends in, as the epilogue stores it (I0-I2 as offsets).
 OUT = (["R%d" % i for i in range(16)] + ["ASTATX", "STKYX", "USTAT1"]
-       + ["MR0F", "MR1F", "MR2F", "MR0B", "MR1B", "MR2B", "I0", "I1", "I2", "I8", "I3", "USTAT2"]
+       + ["MR0F", "MR1F", "MR2F", "MR0B", "MR1B", "MR2B", "I0", "I1", "I2", "I8", "I3", "USTAT2", "PX1", "PX2"]
        + ["S%d" % i for i in range(16)] + ["ASTATY", "STKYY"] + MS + BFF)
 # What ifz_run keeps for the C code around a block.
 SAVE = (["R%d" % i for i in range(8, 16)] + ["I0", "I1", "I2", "I3", "I5", "M0", "M1", "M2", "M3"]
@@ -300,7 +308,23 @@ class Gen:
         if k == 11:
             sh = self.shift_imm()
             return r.choice([f"{sh}, {dm} = {d}", f"{sh}, {d} = {dm}", f"{sh}, {pm} = {d}", f"{sh}, {d} = {pm}"])
+        if k in (12, 13):
+            return self.px(c, d, dm, pm)
         return self.mem()
+
+    def px(self, c, d, dm, pm):
+        """PX, PX1 or PX2 to or from memory (PX: 48 bits, or 64 with LW),
+        a register or an immediate."""
+        r = self.r
+        x = r.choice(["PX", "PX", "PX1", "PX2"])
+        lw = " (LW)" if x == "PX" and r.random() < 0.3 else ""
+        o, i = r.randrange(NBUF) * 4, r.randrange(-3, 4)
+        return r.choice([f"{x} = {dm}{lw}", f"{dm} = {x}{lw}", f"{x} = {pm}{lw}", f"{pm} = {x}{lw}",
+                         f"{c}, {x} = {dm}{lw}", f"{c}, {dm} = {x}{lw}", f"{c}, {x} = {pm}", f"{c}, {pm} = {x}",
+                         f"{x} = DM({i}, I0)", f"DM({i}, I0) = {x}", f"{x} = PM({i}, I8)", f"PM({i}, I8) = {x}",
+                         f"{x} = DM(%B + {o}){lw}", f"DM(%B + {o}) = {x}{lw}",
+                         f"{x} = {d}", f"{d} = {x}", f"{c}, {x} = {d}", f"{c}, {d} = {x}",
+                         f"{x} = USTAT2", f"USTAT2 = {x}", f"{x} = 0x{rint(r):X}"])
 
     def shift_imm(self):
         while True:
@@ -397,6 +421,7 @@ def block(r, k, length):
     st["L3"] = r.choice([0, 0, r.randrange(1, 40), r.randrange(1, 40) * 4])
     st["I3"] = (st["B3"] + r.randrange(0, st["L3"] + 3)) & 0xFFFFFFFF
     st["USTAT2"] = rint(r)
+    st["PX1"], st["PX2"] = rint(r), rint(r)
     st["BFF0"], st["BFF1"] = rint(r), rint(r)
     st["BFFWRP"] = r.choice([0, 32, 64, r.randrange(65), r.randrange(65), r.randrange(128)])
     st["ISA"] = isa  # not state: where the block's code goes
@@ -547,23 +572,31 @@ def driver(blocks, bufinit, full=()):
            "unsigned ifz_outp, ifz_blk, ifz_mode, ifz_i4;",
            f"static const unsigned char full[{n}] = {{{fl}}};",
            f"static const unsigned bufinit[{NBUF}] = {{{', '.join('0x%08xu' % v for v in bufinit)}}};",
+           f"static unsigned pxinit(int j) {{ return bufinit[j % {NBUF}] ^ 0x5a5a5a5au; }}",
            "void ifz_run(void (*)(void), const unsigned *, unsigned *);"]
     out += [f"void ifz{k}(void);" for k in range(n)]
     out += [f"static void (*const blk[{n}])(void) = {{{', '.join(f'ifz{k}' for k in range(n))}}};",
             "int test_main(void)", "{", "   unsigned *b = (unsigned *)ifz_buf;",
+            # Where PX's 48 bits go for the buffer (PXM, px_bytes in selsim).
+            "   unsigned ba = (unsigned)b, bb = ba & ~0x3ffffu;",
+            f"   unsigned *pxa = (unsigned *)(bb + (ba - {4 * PXM}u - bb) / 4u * 6u);",
             f"   for (int k = 0; k < {n}; k++) {{",
-            f"      unsigned w[{no + NBUF}], h = 2166136261u;",
+            f"      unsigned w[{no + NBUF + NPXA}], h = 2166136261u;",
             f"      for (int i = 0; i < {NBUF}; i++) b[i] = bufinit[i];",
+            f"      for (int i = 0; i < {NPXA}; i++) pxa[i] = pxinit(i);",
             f"      ifz_run(blk[k], ifz_in + k * {ni}, ifz_out);",
             f"      for (int i = 0; i < {no}; i++) w[i] = ifz_out[i];",
             f"      for (int i = 0; i < {NBUF}; i++) w[{no} + i] = b[i];",
+            f"      for (int i = 0; i < {NPXA}; i++) w[{no + NBUF} + i] = pxa[i];",
             "      printf(\"b%d\", k);",
             "      if (full[k]) {",
             f"         for (int i = 0; i < {no}; i++) printf(\" %x\", w[i]);",
             f"         for (int i = 0; i < {NBUF}; i++)",
             "            if (b[i] != bufinit[i]) printf(\" %d:%x\", i, b[i]);",
+            f"         for (int i = 0; i < {NPXA}; i++)",
+            f"            if (pxa[i] != pxinit(i)) printf(\" %d:%x\", {NBUF} + i, pxa[i]);",
             "      } else {",
-            f"         for (int i = 0; i < {no + NBUF}; i++) h = (h ^ w[i]) * 16777619u;",
+            f"         for (int i = 0; i < {no + NBUF + NPXA}; i++) h = (h ^ w[i]) * 16777619u;",
             "         printf(\" %x\", h);",
             "      }",
             "      printf(\"\\r\\n\");", "   }", "   return 0;", "}", ""]
@@ -624,7 +657,37 @@ def image(blocks, bufinit, d, full=()):
           and tool([REL / "seld", "-proc", PROC, "-T", d / "ifz.ldf", "-o", d / "ifz.dxe", d / "ifz_c.doj", d / "ifz.doj", ARCHIVE], log)
           and tool([REL / "selload", "-proc", PROC, "-b", "UARTHOST", "-f", "ascii", "-Width", "8",
                     "-o", d / "ifz.0x0.ldr", d / "ifz.dxe"], log))
+    if ok:
+        why = px_room(d)
+        if why:
+            ok = False
+            log.append(why)
     return ok, "".join(log)
+
+
+def px_room(d):
+    """Why the place the driver fills for PX's 48-bit accesses (PXM) is not
+    free memory of the buffer's L1 block, or None."""
+    syms = subprocess.run([str(REL / "selsyms"), str(d / "ifz.dxe")], capture_output=True, text=True).stdout
+    m = re.search(r"^ifz_buf = 0x([0-9A-Fa-f]+);", syms, re.M)
+    if not m:
+        return "px_room: no ifz_buf"
+    ba = int(m.group(1), 16)
+    bb = ba & ~0x3FFFF
+    lo = bb + (ba - 4 * PXM - bb) // 4 * 6
+    hi = lo + 4 * NPXA
+    if bb not in (0x240000, 0x2C0000) or hi > bb + 0x30000:
+        return f"px_room: the buffer at 0x{ba:x} has no room for PX's place 0x{lo:x}"
+    dump = subprocess.run([str(REL / "seldump"), str(d / "ifz.dxe")], capture_output=True, text=True).stdout
+    for t in re.finditer(r"^\s*[0-9a-f]{4}\s+\w+\s+([0-9a-f]{8})\s+([0-9a-f]{8})\s+[0-9a-f]{8}\s+([0-9a-f]{8}):B.*'(.*)'", dump, re.M):
+        flags, addr, size, name = int(t.group(1), 16), int(t.group(2), 16), int(t.group(3), 16), t.group(4)
+        if not flags & 2 or not size:
+            continue
+        # Byte, short-word (code) or normal-word (48-bit code) addresses.
+        a = addr if addr >= 0x200000 else 2 * addr if addr >= 0x100000 else 4 * addr
+        if a < hi and lo < a + size:
+            return f"px_room: PX's place 0x{lo:x}-0x{hi:x} overlaps section {name}"
+    return None
 
 
 LINE = re.compile(r"^b(\d+) (.*)$", re.M)
