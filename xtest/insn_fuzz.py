@@ -86,7 +86,7 @@ MODE1_OPS = (1 << 13) | (1 << 14) | (1 << 15) | (1 << 16) | (1 << 24)
 PEYEN = 1 << 21
 MODE1_BITS = MODE1_OPS | PEYEN
 BUF_I = ("I0", "I1", "I2", "I8")
-SIMD_SHARE = 0.0  # of the blocks run in SIMD (MODE1.PEYEN): none until selsim has SIMD branches
+SIMD_SHARE = 0.25  # of the blocks run in SIMD (MODE1.PEYEN)
 # Of the blocks in ISA (48-bit, normal-word) code, where Type 10a lives:
 # a region of ISA_WORDS after the vector table, taken from L1 block 0.
 ISA_SHARE = 0.15
