@@ -2205,7 +2205,12 @@ fn parse_bit_op(text: &str, line: u32) -> Result<Instruction> {
     };
 
     let after_op = after_op.trim();
-    let (sreg_name, data_str) = split_first_space(after_op);
+    // `BIT SET MODE1(0x10)`: the data may follow the register's name
+    // with no space, in parentheses.
+    let (sreg_name, data_str) = match after_op.find(['(', ' ']) {
+        Some(p) => (after_op[..p].trim(), &after_op[p..]),
+        None => (after_op, ""),
+    };
     let sreg = bit_op_sreg_code(sreg_name).ok_or_else(|| Error::UnknownRegister {
         line,
         name: sreg_name.to_string(),
@@ -5595,6 +5600,14 @@ fn find_matching_close_paren(text: &str, open: usize) -> Option<usize> {
     None
 }
 
+/// `s` ends with the whole word `w`, in any case.
+fn ends_with_word(s: &str, w: &str) -> bool {
+    s.len() >= w.len()
+        && s.is_char_boundary(s.len() - w.len())
+        && s[s.len() - w.len()..].eq_ignore_ascii_case(w)
+        && !s[..s.len() - w.len()].ends_with(|c: char| c.is_ascii_alphanumeric() || c == '_' || c == '.')
+}
+
 fn normalize_compute_spacing(text: &str) -> String {
     // Insert spaces around +/- operators between operands
     // e.g. "R0-R0" -> "R0 - R0", "R4-1" -> "R4 - 1", "R2 -1" -> "R2 - 1"
@@ -5659,6 +5672,11 @@ fn normalize_compute_spacing(text: &str) -> String {
             pending_space = true;
         } else {
             if pending_space && c != ')' && !collapsed.ends_with('(') {
+                collapsed.push(' ');
+            }
+            // `BY(3)` is `BY (3)`: every parser splits at " BY ", and
+            // `LSHIFT R1 BY(3)` was refused for want of a BY.
+            if c == '(' && ends_with_word(&collapsed, "BY") {
                 collapsed.push(' ');
             }
             collapsed.push(c);
@@ -7694,6 +7712,27 @@ mod tests {
             "RTI (DB, LR)", "IF EQ RTS (CI)", "IF EQ RTI (LR), R0 = R1 + R2", "IF NE RTS (LA), ELSE R7 = R4 * R4 (SSI)",
         ] {
             assert!(parse_instruction(t).is_err(), "{t} was accepted");
+        }
+    }
+
+    /// A constant in parentheses right after BY or after a BIT's
+    /// register, with no space, means what it means with one: `BY(3)`
+    /// was refused for want of a BY (asm_fuzz.py's respelling found it).
+    #[test]
+    fn a_parenthesised_constant_needs_no_space_before_it() {
+        let w = |t: &str| encode::encode_word(&parse_instruction(t).unwrap()).unwrap();
+        for (tight, spaced) in [
+            ("BITDEP R14 BY(0x1c)", "BITDEP R14 BY 0x1c"),
+            ("R0 = LSHIFT R1 BY(3)", "R0 = LSHIFT R1 BY 3"),
+            ("R0 = ROT R1 BY(-3)", "R0 = ROT R1 BY -3"),
+            ("R0 = R0 OR ASHIFT R1 BY(3)", "R0 = R0 OR ASHIFT R1 BY 3"),
+            ("R0 = FEXT R1 BY(3):4", "R0 = FEXT R1 BY 3:4"),
+            ("btst r1 by(3)", "BTST R1 BY 3"),
+            ("R0 = BCLR R1 BY(3)", "R0 = BCLR R1 BY 3"),
+            ("BIT SET MODE1(0x10)", "BIT SET MODE1 0x10"),
+            ("BIT XOR ASTATX(1 << 4)", "BIT XOR ASTATX 0x10"),
+        ] {
+            assert_eq!(w(tight), w(spaced), "{tight}");
         }
     }
 
