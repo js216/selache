@@ -1025,6 +1025,9 @@ pub struct Machine<'p> {
     addr_ready: u64,
     /// The cycles this instruction waited for a compute's result.
     compute_held: u64,
+    /// The cycles a branch's compute waits for its operands, which the
+    /// branch's SF test comes after (`branch_bffwrp`).
+    branch_lead: u64,
     flag_held: u64,
     /// The running instruction is in a taken delayed branch's slots.
     in_slot: bool,
@@ -1617,6 +1620,7 @@ impl<'p> Machine<'p> {
             pm_store_load: [0; 16],
             addr_ready: 0,
             compute_held: 0,
+            branch_lead: 0,
             flag_held: 0,
             in_slot: false,
             late_cond_shift: (0, Vec::new()),
@@ -2502,8 +2506,11 @@ impl<'p> Machine<'p> {
                 0x8 => self.lcntr,
                 0x9 => self.board_cycles() as u32,
                 0xA => (self.board_cycles() >> 32) as u32,
-                0xB => (self.px >> 16) as u32,
-                0xC => (self.px & 0xFFFF) as u32,
+                // PX is 64 bits, PX2 the upper half and PX1 the lower
+                // (Programming Reference, Bus Exchange Registers); PX
+                // read as 32 bits is PX1 (the board, 2026-12-08: `I2 =
+                // PX`).
+                0xB | 0xC => self.px as u32,
                 0xD => (self.px >> 32) as u32,
                 _ => return Err(format!("read of system register 0x{u:02x}")),
             },
@@ -2578,8 +2585,12 @@ impl<'p> Machine<'p> {
             5 => self.s[n] = (v as u64) << 8,
             6 => match n {
                 0x8 => self.lcntr = v,
-                0xB => self.px = (self.px & 0xFFFF_0000_FFFF) | ((v as u64) << 16),
-                0xC => self.px = (self.px & !0xFFFF) | (v as u64 & 0xFFFF),
+                // 32 bits written to PX land in both halves (the board,
+                // 2026-12-08: `PX = 0x55667788` and `PX = I1` read back
+                // so from PX1 and PX2).
+                0xB => self.px = (u64::from(v) << 32) | u64::from(v),
+                0xC => self.px = (self.px & !0xFFFF_FFFF) | u64::from(v),
+                0xD => self.px = (self.px & 0xFFFF_FFFF) | (u64::from(v) << 32),
                 _ => return Err(format!("write of system register 0x{u:02x}")),
             },
             7 => match n {
@@ -2636,6 +2647,21 @@ impl<'p> Machine<'p> {
 
     /// Register-to-register transfer: data registers move all 40 bits.
     fn transfer(&mut self, dst: u32, src: u32) -> Result<(), String> {
+        // Between PX and a data register 40 bits move, PX's upper 40
+        // (Programming Reference, PX to Data Register Transfers; the
+        // board, 2026-12-08: `PX = R11` with R11's low eight bits 0xE0
+        // reads 0xE0000000 from PX1, its upper 32 from PX2; `R1 = PX`
+        // after `PX2 = 0x12345678; PX1 = 0x9A0000BC`, then `PX = R1`,
+        // reads 0x9A000000 from PX1).
+        if src & 0xFF == 0x6B && (dst >> 4) & 0xF == 0 {
+            self.set_r40(dst, self.px >> 24);
+            self.producers[(dst & 15) as usize] = Producer { at: self.instret, ..Producer::default() };
+            return Ok(());
+        }
+        if dst & 0xFF == 0x6B && (src >> 4) & 0xF == 0 {
+            self.px = self.r40(src) << 24;
+            return Ok(());
+        }
         if (dst >> 4) & 0xF == 0 && (src >> 4) & 0xF == 0 {
             let v = self.r40(src);
             self.set_r40(dst, v);
@@ -2908,7 +2934,11 @@ impl<'p> Machine<'p> {
         // LSHIFT R11 BY 0` reads R11 as written, `R7 = PASS R11` not).
         let shift = matches!(instr, Instruction::ImmShift { .. } | Instruction::ImmShiftMem { .. })
             || matches!(Self::instr_compute(instr), Some(ComputeOp::Shift(_)));
-        if matches!(Self::instr_compute(instr), Some(ComputeOp::Mul(_))) {
+        // So does a float ALU result (the board, 2026-12-08: `IF SF F3 =
+        // CLIP F9 BY F7`, `F3 = F9 + F7` or `F3 = MAX(F9, F7)` after
+        // BITDEP, `IF GE F6 = F13 + F3` under the LT rule, then `PASS` or
+        // a shift reads it as written; `IF SF R3 = CLIP R9 BY R7` not).
+        if matches!(Self::instr_compute(instr), Some(ComputeOp::Mul(_) | ComputeOp::Falu(_) | ComputeOp::Dfalu(_))) {
             return;
         }
         for (pe, m) in miss.into_iter().enumerate() {
@@ -2980,9 +3010,14 @@ impl<'p> Machine<'p> {
     /// cycle, as made; a compute's or a move's condition, and ASTATx,
     /// see it at once).
     fn branch_bffwrp(&self) -> u32 {
+        // The branch looks after its own wait for operands too (the
+        // board, 2026-12-08: `BFFWRP = 82`, three instructions, then
+        // Type 10a's `IF NOT SF JUMP (PC, 4), ELSE BFFWRP = R1, ...`
+        // waiting a cycle for a product into R0 sees the change).
+        let now = self.start_cycle + self.branch_lead;
         let mut w = self.bffwrp;
         for &(from, before) in self.bffwrp_hist.iter().rev() {
-            if from > self.start_cycle {
+            if from > now {
                 w = before;
             }
         }
@@ -2992,7 +3027,11 @@ impl<'p> Machine<'p> {
     /// A change of the write pointer, which a branch sees six cycles on
     /// (`branch_bffwrp`).
     fn set_wrp(&mut self, w: u32) {
-        let now = self.start_cycle;
+        // From when the instruction began, after any wait for its
+        // operands (the board, 2026-12-08: `R0 = FIX F11 BY R12; BFFWRP =
+        // 7`, whose Type 6 form reads R0 and waits a cycle for it, then
+        // four NOPs and `IF NOT SF JUMP` sees the change as not made).
+        let now = self.board_cycles().max(self.start_cycle);
         self.bffwrp_hist.retain(|&(from, _)| from > now);
         if w != self.bffwrp {
             self.bffwrp_hist.push((now + 6, self.bffwrp));
@@ -4193,16 +4232,15 @@ impl<'p> Machine<'p> {
                     _ => 0,
                 };
                 let x = self.rf(rx) as i32 as f64 * 2f64.powi(scale.clamp(-400, 400));
-                // The PRM says FLOAT rounds to a 40-bit boundary.  The
-                // part does not: measured 2026-09-11 (xtest
-                // cctest_int_to_float_rounding), `(float)2147483647` comes back
-                // 0x4EFFFFFF and an `RND` after it changes nothing, so
-                // the value is already truncated to 32 bits.  That is with
-                // MODE1.RND32 set; with it clear the 40-bit result holds
-                // any 32-bit integer whole (on the board a quotient found
-                // as FIX of FLOAT of 0x4261A253 times a 40-bit reciprocal
-                // of 1 is exact).
-                let (r, fl) = fp::from_f64(x, self.rnd_bits(), true);
+                // FLOAT keeps 40 bits, RND32 or not, as the PRM says: any
+                // 32-bit integer whole (the board, 2026-12-08: under RND32
+                // `F8 = FLOAT R4` leaves F8's low eight bits 0x34, which
+                // `PX = R8` shows in PX1 and a multiply reads once RND32
+                // is cleared).  Under RND32 the operands that read it see
+                // 32 bits (`fin`), so `(float)2147483647` stores 0x4EFFFFFF
+                // and an `RND` after it changes nothing (xtest
+                // cctest_int_to_float_rounding).
+                let (r, fl) = fp::from_f64(x, 31, true);
                 // An overflow is an infinity unless TRUNC, then the
                 // largest number (the board, 2026-12-07: FLOAT 0x80000001
                 // BY 0x1164EF66 is -Inf, 0xFF7FFFFF under TRUNC).
@@ -4955,9 +4993,15 @@ impl<'p> Machine<'p> {
                     | Bset { rx, ry, .. } | Btgl { rx, ry, .. } | Fext { rx, ry, .. } | Fdep { rx, ry, .. }
                     | FextSe { rx, ry, .. } | OrFdep { rx, ry, .. } | OrFdepSe { rx, ry, .. } | FdepSe { rx, ry, .. } => v.extend([rx, ry]),
                     Exp { rx, .. } | ExpEx { rx, .. } | Leftz { rx, .. } | Lefto { rx, .. }
-                    | Fpack { rx, .. } | Funpack { rx, .. } | Bitext { rx, .. } | BffwrpWrite { rx } => v.push(rx),
+                    | Fpack { rx, .. } | Funpack { rx, .. } | Bitext { rx, .. } => v.push(rx),
                     Bitdep { rx, ry } => v.extend([rx, ry]),
-                    BffwrpRead { .. } => {}
+                    // Their Rx field is 0 and they read R0 by it, as
+                    // `BFFWRP = 7` does: a product into R0 just before
+                    // costs them a cycle (the board, 2026-12-08: `R0 = R6 *
+                    // R4 (SSI); BFFWRP = R1` or `R5 = BFFWRP` 4 cycles
+                    // between EMUCLK reads, with R9 the product 3).
+                    BffwrpWrite { rx } => v.extend([rx, 0]),
+                    BffwrpRead { .. } => v.push(0),
                 }
             }
             ComputeOp::Multi(MultiOp::MulAlu { rxm, rym, rxa, rya, .. })
@@ -6130,6 +6174,15 @@ impl<'p> Machine<'p> {
             instr,
             Instruction::BranchCompute { .. } | Instruction::IndirectBranch { compute: Some(_), .. } | Instruction::Return { compute: Some(_), .. }
         );
+        self.branch_lead = match instr {
+            Instruction::BranchCompute { .. }
+            | Instruction::JumpElseMove { .. }
+            | Instruction::IndirectBranch { compute: Some(_), .. }
+            | Instruction::Return { compute: Some(_), .. } => {
+                Self::instr_compute(&instr).map_or(0, |c| self.operand_wait(&c).saturating_sub(self.dag_held))
+            }
+            _ => 0,
+        };
         let halted = self.exec(&instr, pc, next, in_delay);
         self.in_branch = false;
         // An ALU compute under a condition, run or not, gives a later
@@ -6896,6 +6949,15 @@ impl<'p> Machine<'p> {
     fn exec(&mut self, instr: &Instruction, pc: u32, next: u32, in_delay: bool) -> Result<bool, String> {
 
         use Instruction::*;
+        // PX to or from memory moves more than a word (Programming
+        // Reference, PX to Memory Transfers) in a way not measured: on
+        // the board `DM(I0, M0) = PX` leaves the word it names as it
+        // was and `PX = DM(I0, M0)` clears PX (2026-12-08).
+        if let UregDagMove { ureg, .. } | UregMemAccess { ureg, .. } | UregAbsAccess { ureg, .. } = *instr {
+            if ureg & 0xFF == 0x6B {
+                return Err("a PX transfer to or from memory is not modelled".into());
+            }
+        }
         let is_branch = matches!(
             instr,
             Branch { .. }
@@ -7704,11 +7766,19 @@ impl<'p> Machine<'p> {
                     }
                     self.sysreg_read_wait(src_ureg);
                     let v = self.ureg(src_ureg)?;
+                    // PX and a data register: 40 bits (`transfer`).
+                    let px_in = (src_ureg & 0xFF == 0x6B && (dst_ureg >> 4) & 0xF == 0).then_some(self.px >> 24);
+                    let px_out = (dst_ureg & 0xFF == 0x6B && (src_ureg >> 4) & 0xF == 0).then_some(v40 << 24);
                     if let Some(c) = compute {
                         self.compute(&c)?;
                     }
                     let late = self.cond_set_just_before(cond);
-                    if data {
+                    if let Some(x) = px_in {
+                        self.set_r40(dst_ureg, x);
+                        self.producers[(dst_ureg & 15) as usize] = Producer { at: self.instret, ..Producer::default() };
+                    } else if let Some(x) = px_out {
+                        self.px = x;
+                    } else if data {
                         let src = self.producers[(src_ureg & 15) as usize];
                         self.set_r40(dst_ureg, v40);
                         self.producers[(dst_ureg & 15) as usize] = Producer {
@@ -11023,6 +11093,32 @@ mod tests {
         }
     }
 
+    /// PX is 64 bits: PX2 its upper half, PX1 its lower; between PX and a
+    /// data register 40 bits move, PX's upper 40; 32 bits written to PX
+    /// fill both halves, and PX read as 32 bits is PX1 (Programming
+    /// Reference, Bus Exchange Registers; the board, 2026-12-08).
+    #[test]
+    fn px_is_two_words_and_moves_40_bits_with_a_data_register() {
+        let m = run(&["PX2 = 0x12345678", "PX1 = 0x9A0000BC", "R5 = PX1", "R7 = PX2", "R1 = PX", "PX = R1",
+                      "R9 = PX1", "R10 = PX2", "I2 = PX"]);
+        assert_eq!((m.rf(5), m.rf(7), m.rf(1), m.rf(9), m.rf(10)), (0x9A00_00BC, 0x1234_5678, 0x1234_5678, 0x9A00_0000, 0x1234_5678));
+        assert_eq!(m.r40(1), 0x12_3456_789A);
+        assert_eq!(m.i[2], 0x9A00_0000);
+        let m = run(&["R2 = 0x12345678", "PX2 = 1", "PX1 = 2", "PX = R2", "R5 = PX1", "R7 = PX2"]);
+        assert_eq!((m.rf(5), m.rf(7)), (0, 0x1234_5678));
+        let m = run(&["PX = 0x55667788", "R5 = PX1", "R7 = PX2"]);
+        assert_eq!((m.rf(5), m.rf(7)), (0x5566_7788, 0x5566_7788));
+    }
+
+    /// FLOAT keeps 40 bits under RND32 too; the operands reading it see
+    /// 32 (the board, 2026-12-08).
+    #[test]
+    fn float_keeps_40_bits() {
+        let m = run(&["BIT SET MODE1 0x10000", "NOP", "R4 = 0x7FFFFFFF", "F8 = FLOAT R4", "F9 = PASS F8"]);
+        assert_eq!(m.r40(8), 0x4E_FFFF_FFFE);
+        assert_eq!(m.rf(9), 0x4EFF_FFFF);
+    }
+
     /// A taken delayed branch's flush costs its cycles after the slots
     /// on the board (2026-12-07): EMUCLK in slot 1 and 2 reads 2 and 3
     /// on from just before the jump, at the target 8; a change of the
@@ -11114,6 +11210,8 @@ mod tests {
         assert_eq!(p("IF SF R14 = R9 * R9 (SSI)", &["R5 = PASS R14"]).rf(5), 0x0100_0000);
         assert_eq!(p("IF SF R14 = LSHIFT R9 BY 1", &["R5 = LSHIFT R14 BY 0"]).rf(5), 0x2000);
         assert_eq!(p("IF SF R14 = LSHIFT R9 BY 1", &["R5 = PASS R14"]).rf(5), 0x20);
+        // A float ALU result as written too (F9 a denormal: 0).
+        assert_eq!(p("IF SF F14 = F9 + F9", &["R5 = PASS R14"]).rf(5), 0);
     }
 
     /// In SIMD a conditional access or MODIFY steps its I register when
@@ -11310,15 +11408,6 @@ mod tests {
         ]);
         assert_eq!((m.rf(1), m.rf(5), m.rf(6)), (3, 2, 7));
         assert!(m.loops.is_empty());
-    }
-
-    /// FLOAT truncates to 32 bits on the part (xtest
-    /// cctest_int_to_float_rounding: 0x4EFFFFFF for 2147483647).
-    #[test]
-    fn float_truncates_as_the_part_does() {
-        let m = run(&["R1 = 0x7FFFFFFF", "F0 = FLOAT R1"]);
-        assert_eq!(m.rf(0), 0x4EFF_FFFF);
-        assert_eq!(m.r[0] & 0xFF, 0);
     }
 
     /// An F1-active loop (DO bit 23) runs the same iterations as an
@@ -12951,6 +13040,19 @@ mod tests {
         // A status push brings the branch's SF up to date.
         let m = run(&["BFFWRP = 105", "PUSH STS", "IF SF JUMP (PC, 2)", "R3 = 9", "POP STS"]);
         assert_eq!(m.rf(3), 0);
+        // An instruction waiting for an operand changes the pointer
+        // after the wait; a branch whose compute waits tests SF after it
+        // (the board, 2026-12-08: a product into R0, read by `BFFWRP = 7`
+        // through its Rx field or by `, R5 = R0 + R1` beside the jump).
+        let late = |a: &[&str], b: &str| {
+            let mut p = vec!["R6 = 3", "R4 = 5", "BFFWRP = 26", "NOP", "NOP", "NOP", "NOP", "NOP"];
+            p.extend_from_slice(a);
+            p.extend([b, "R3 = 9", "R4 = 1"]);
+            run(&p).rf(3) == 0
+        };
+        assert!(!late(&["BFFWRP = 105", "NOP", "NOP", "NOP", "R9 = R6 * R4 (SSI)"], "IF SF JUMP (PC, 2), R5 = R0 + R1"));
+        assert!(late(&["BFFWRP = 105", "NOP", "NOP", "NOP", "R0 = R6 * R4 (SSI)"], "IF SF JUMP (PC, 2), R5 = R0 + R1"));
+        assert!(!late(&["R0 = R6 * R4 (SSI)", "BFFWRP = 105", "NOP", "NOP", "NOP", "NOP"], "IF SF JUMP (PC, 2)"));
         // So does a pop.
         let m = run(&["BFFWRP = 26", "NOP", "NOP", "NOP", "NOP", "NOP", "PUSH STS", "BFFWRP = 105", "POP STS",
                       "IF SF JUMP (PC, 2)", "R3 = 9", "R4 = 1"]);
