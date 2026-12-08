@@ -782,7 +782,7 @@ pub struct Machine<'p> {
     curlcntr: Vec<u32>,
     loops: Vec<HwLoop>,
     pcstk: Vec<u32>,
-    sts: Vec<(u32, u32)>,
+    sts: Vec<(u32, u32, u32)>,
     pub pc: u32,
     /// The address of the instruction running now.
     cur_pc: u32,
@@ -1210,8 +1210,13 @@ fn sext24(v: u32) -> i32 {
 }
 
 /// A data register or an S register: one with a SIMD complement.
+/// A register with a SIMD complement: R and S, USTAT1/USTAT2,
+/// USTAT3/USTAT4 (Programming Reference, Table 2-3), ASTATx/ASTATy and
+/// STKYx/STKYy (the board, 2026-12-07: in SIMD `USTAT2 = DM(I0, M0)`
+/// loads USTAT1 with the next word, `USTAT2 = R2` USTAT1 with S2,
+/// `ASTATX = R4` ASTATY with S4).
 fn is_complemented(ureg: u32) -> bool {
-    ureg < 0x10 || (0x50..0x60).contains(&ureg)
+    ureg < 0x10 || (0x50..0x60).contains(&ureg) || matches!(ureg, 0x70 | 0x71 | 0x7E | 0x7F | 0x76..=0x79)
 }
 
 /// Byte-addressed space: L1 byte space, L2 and the system MMRs.  The
@@ -5964,13 +5969,49 @@ impl<'p> Machine<'p> {
             }
             _ => instr,
         };
+        // A branch's compute runs in PEy by PEy's condition, an ELSE
+        // compute by its complement; the branch itself is PEx's (the
+        // board, 2026-12-07).
+        let branch_compute;
+        let instr = match *instr {
+            BranchCompute { cond, compute: c, .. } | IndirectBranch { cond, compute: Some(c), .. } => {
+                let cond = match (c.els, cond) {
+                    (false, _) => cond,
+                    (true, 31) => return Ok(()),
+                    (true, 0..=14) => cond + 16,
+                    (true, 16..=30) => cond - 16,
+                    (true, _) => return Err("SIMD ELSE compute under this condition is not modelled".into()),
+                };
+                branch_compute = Compute { cond, compute: c.op };
+                &branch_compute
+            }
+            Return { cond, compute: Some(op), els, .. } => {
+                let cond = match (els, cond) {
+                    (false, _) => cond,
+                    (true, 31) => return Ok(()),
+                    (true, 0..=14) => cond + 16,
+                    (true, 16..=30) => cond - 16,
+                    (true, _) => return Err("SIMD ELSE compute under this condition is not modelled".into()),
+                };
+                branch_compute = Compute { cond, compute: op };
+                &branch_compute
+            }
+            // A register with no complement: its access beside a compute
+            // is PEx's alone, PEy runs the compute.
+            UregDagMove { ureg, cond, compute: Some(c), .. } if !is_complemented(ureg) => {
+                branch_compute = Compute { cond, compute: c };
+                &branch_compute
+            }
+            _ => instr,
+        };
         let doubled = match *instr {
+            Branch { .. } | IndirectBranch { compute: None, .. } | Return { compute: None, .. } => false,
+            // The status stack holds both elements' ASTAT: one push.
+            StackOp { .. } => false,
             Compute { .. } | DualMove { .. } => true,
             ComputeLoadStore { .. } | ImmShift { .. } | ImmShiftMem { .. } => true,
-            UregDagMove { ureg, .. } | UregMemAccess { ureg, .. } | SubWordMove { ureg, .. } if ureg < 0x10 => true,
-            UregDagMove { compute: Some(_), .. } => {
-                return Err("SIMD transfer of a non-data register with a compute is not modelled".into())
-            }
+            UregDagMove { ureg, .. } | UregMemAccess { ureg, .. } | SubWordMove { ureg, .. } if is_complemented(ureg) => true,
+
             // A write of a data register, or of an S register, writes its
             // complement too: an immediate, or a register PEy reads from its
             // own file (Programming Reference, Type 17 and Table 4-24).
@@ -5985,7 +6026,6 @@ impl<'p> Machine<'p> {
             // is the DAG's alone.
             DagModify { compute: Some(_), .. } | AddrSwitch { compute: Some(_), .. } => true,
             DoLoop { .. } | Nop | Modify { .. } | DagModify { compute: None, .. } | AddrSwitch { compute: None, .. } | BitOp { .. } => false,
-            Branch { call: false, .. } => false,
             // A store goes to both locations whatever is stored: a register
             // with no complement, or an immediate, is written twice
             // (Programming Reference, "Accesses in SIMD mode transfer both an
@@ -6009,6 +6049,8 @@ impl<'p> Machine<'p> {
         std::mem::swap(&mut self.mrf, &mut self.msf);
         std::mem::swap(&mut self.mrb, &mut self.msb);
         std::mem::swap(&mut self.stky, &mut self.stky_y);
+        self.ustat.swap(0, 1);
+        self.ustat.swap(2, 3);
         self.pey = true;
         let (cycles, pc_now) = (self.cycles, self.pc);
         // PEy's half takes no time of its own, and what it would have
@@ -6029,6 +6071,8 @@ impl<'p> Machine<'p> {
         std::mem::swap(&mut self.mrf, &mut self.msf);
         std::mem::swap(&mut self.mrb, &mut self.msb);
         std::mem::swap(&mut self.stky, &mut self.stky_y);
+        self.ustat.swap(0, 1);
+        self.ustat.swap(2, 3);
         self.i = after;
         res.map(|_| ())
     }
@@ -6094,11 +6138,12 @@ impl<'p> Machine<'p> {
                 compute,
                 ..
             } => {
-                let taken = self.branch_cond(cond)?;
+                let x_cond = self.branch_cond(cond)?;
+                let taken = self.cond_both(cond)?;
                 // Type 11a: a compute runs if the return is taken, an ELSE
                 // compute if it is not (Figure 15-5's e; as Type 9a's on the
                 // board, item 40, 2026-12-07).
-                if let Some(c) = compute.filter(|_| els != taken) {
+                if let Some(c) = compute.filter(|_| els != x_cond) {
                     self.compute(&c)?;
                 }
                 if taken {
@@ -6193,14 +6238,19 @@ impl<'p> Machine<'p> {
                 if ci {
                     return Err("(CI) is not modelled".into());
                 }
-                let taken = self.branch_cond(cond)?;
+                // In SIMD the jump needs the condition in both elements,
+                // each element's compute only its own (the board,
+                // 2026-12-07: `IF EQ JUMP (PC, L), R0 = R1 + R2` with EQ in
+                // PEx alone computes R0, not S0, and does not jump).
+                let x_cond = self.branch_cond(cond)?;
+                let taken = self.cond_both(cond)?;
                 if taken && la {
                     self.loop_abort()?;
                 }
                 // Type 9a: a compute runs if the condition holds, an ELSE
                 // compute if it does not ("(if PEx COND) compute", "ELSE (if
                 // NOT PEx) compute"; board, item 40, 2026-12-07).
-                if compute.els != taken {
+                if compute.els != x_cond {
                     self.compute(&compute.op)?;
                 }
                 if taken {
@@ -6380,13 +6430,18 @@ impl<'p> Machine<'p> {
                 if ci {
                     return Err("(CI) is not modelled".into());
                 }
-                let taken = self.branch_cond(cond)?;
+                // In SIMD the jump needs the condition in both elements,
+                // each element's compute only its own (the board,
+                // 2026-12-07: `IF EQ JUMP (PC, L), R0 = R1 + R2` with EQ in
+                // PEx alone computes R0, not S0, and does not jump).
+                let x_cond = self.branch_cond(cond)?;
+                let taken = self.cond_both(cond)?;
                 if taken && la {
                     self.loop_abort()?;
                 }
                 if let Some(c) = compute {
                     // As Type 9a's PC-relative form (BranchCompute).
-                    if c.els != taken {
+                    if c.els != x_cond {
                         self.compute(&c.op)?;
                     }
                 }
@@ -6487,7 +6542,10 @@ impl<'p> Machine<'p> {
                 // In SIMD the ASTAT and STKY pairs have a complementary
                 // operand. Read both before changing either lane's BTF.
                 let x = (u, self.ureg(u)?);
-                let y = if self.simd && matches!(sreg, 6..=9) {
+                // USTAT1/USTAT2 and USTAT3/USTAT4 are complements too
+                // (the board, 2026-12-07: `BIT TGL USTAT1 0x80000001` in
+                // SIMD toggles USTAT2 as well).
+                let y = if self.simd && matches!(sreg, 0 | 1 | 6..=9 | 0xE | 0xF) {
                     Some((u ^ 1, self.ureg(u ^ 1)?))
                 } else {
                     None
@@ -6526,7 +6584,7 @@ impl<'p> Machine<'p> {
                 }
                 if ops & 0x10 != 0 {
                     // A status push clears MODE1's bits MMASK names.
-                    self.sts.push((self.mode1, self.astat_x()));
+                    self.sts.push((self.mode1, self.astat_x(), self.astat_y.to_u32()));
                     // As late for the instruction after it as a write (the
                     // board, 2026-12-07: an add right after PUSH STS still
                     // saturates under ALUSAT).
@@ -6534,7 +6592,9 @@ impl<'p> Machine<'p> {
                     self.mode1 &= !self.mmask;
                 }
                 if ops & 0x08 != 0 {
-                    let (m1, a) = self.sts.pop().ok_or("POP STS with an empty stack")?;
+                    // ASTATy too (the board, 2026-12-07, SISD and SIMD).
+                    let (m1, a, ay) = self.sts.pop().ok_or("POP STS with an empty stack")?;
+                    self.astat_y = Astat::from_u32(ay);
                     // The instruction after it runs under MODE1 as it was
                     // before (the board, 2026-12-07: with ALUSAT on, which
                     // the PUSH cleared by MMASK, an add right after the POP
@@ -9753,6 +9813,24 @@ mod tests {
         let m = run(&["B0 = 0x2C0000", "I0 = 0x2C0000", "R1 = 0x11", "DM(I0, M5) = R1", "B8 = 0x2C0010", "I8 = 0x2C0010",
                       "R1 = 0x22", "PM(I8, M13) = R1", "R6 = DM(I0, M5), R6 = PM(I8, M13)"]);
         assert_eq!(m.rf(6), 0x11);
+    }
+
+    /// SIMD (the board, 2026-12-07): a branch's compute runs in each
+    /// element by its own condition, the jump needs both; a status push
+    /// keeps ASTATy; USTAT2's complement is USTAT1.
+    #[test]
+    fn simd_branch_computes_status_stack_and_ustat_complements() {
+        let pre = ["R1 = 5", "R2 = 7", "S1 = 50", "S2 = 70", "R0 = 0", "S0 = 0", "R3 = 1", "R4 = 0", "ASTATX = R3",
+                   "ASTATY = R4", "BIT SET MODE1 0x200000", "NOP", "NOP"];
+        let mut p: Vec<&str> = pre.to_vec();
+        p.extend(["IF EQ JUMP (PC, 2), R0 = R1 + R2", "R5 = 1", "BIT CLR MODE1 0x200000", "NOP", "NOP", "R6 = S0"]);
+        let m = run(&p);
+        assert_eq!((m.rf(0), m.rf(6), m.rf(5)), (12, 0, 1));
+        let mut p: Vec<&str> = pre.to_vec();
+        p.extend(["R9 = 0x44", "S9 = 0x33", "USTAT2 = R9", "BIT CLR MODE1 0x200000", "NOP", "NOP", "R7 = USTAT1",
+                  "PUSH STS", "R9 = 0x10", "ASTATY = R9", "POP STS", "R10 = ASTATY"]);
+        let m = run(&p);
+        assert_eq!((m.rf(7), m.rf(10) & 0xFFFF), (0x33, 0));
     }
 
     /// A circular step forward wraps only past the end, back only below
