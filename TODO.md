@@ -8,7 +8,7 @@
    (DB), each once, anything else an error.  Check on main first; take
    the PR's code and tests only after their expected words are derived
    from the Programming Reference's Type 11a or checked on the board
-   (never the PR's reference-assembler words).  Sweep the class: every
+   (never the PR's own expected words).  Sweep the class: every
    other instruction whose modifier list is parsed by looking for words.
    Credit: Leomayoral as commit author if the code is used, otherwise a
    Co-authored-by trailer; mention PR #8.
@@ -43,7 +43,7 @@
    For each: decide from the Programming Reference (and the board where
    it is silent) whether the form exists and what it encodes, then fix
    selas, selinstr and selsim to match, with tests.  Never use the
-   comment's reference-assembler words.  Not differences in meaning (no
+   comment's quoted words.  Not differences in meaning (no
    change needed unless the Reference says so): DO's fast-loop bit,
    the unused Ry field of single-operand computes, width choices in
    compressed code.  Credit: Reported-by Leomayoral, mention PR #7's
@@ -74,7 +74,7 @@
    - A coverage count per syntax-table entry, accepted and refused, so
      anything never generated shows up; zero uncovered entries to close.
    - Disagreements settled on the board where the Reference is silent.
-   No vendor tool: the oracle is the Reference's tables and the board.
+   Expected encodings come only from the Reference's tables and the board.
    Run it to a clean pass of at least 10 million statements, then keep
    it running in the background.  Every bug found is fixed before the
    item closes.
