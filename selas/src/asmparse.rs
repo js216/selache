@@ -5212,8 +5212,9 @@ fn parse_assign(dst: &str, rhs: &str, line: u32) -> Result<ComputeOp> {
         let rx = parse_dreg(rhs[..minus].trim(), line)?;
         let rest_after = rhs[minus + 3..].trim();
         // Check for "Rx - Ry + CI - 1"
-        if let Some(ci_pos) = rest_after.find("+ CI - 1") {
-            let ry = parse_dreg(rest_after[..ci_pos].trim(), line)?;
+        // (the whole tail: `+ CI - 1 junk` used to assemble).
+        if let Some(ry_str) = rest_after.strip_suffix("+ CI - 1") {
+            let ry = parse_dreg(ry_str.trim(), line)?;
             return Ok(ComputeOp::Alu(AluOp::SubCi { rn, rx, ry }));
         }
         let ry = parse_dreg(rest_after, line)?;
@@ -9491,7 +9492,8 @@ mod tests {
         for t in ["ENTER_SIMD", "EXIT SIMD", "CFRAME", "FETCH_RETURN", "| 3", "- (3)", "((1) | 2)", "IF PEY R0 = R1",
                   "ELSE R0 = R1 + R2", "RETURN", "RETURN (DB)", "R0 = R1 + R2, FETCH_RETURN", "R0 = R1 + R2,",
                   "R0 = = R1", "R0 = R1 + R2, IF EQ R3 = R4", "IF EQ, R0 = R1", "R0 = (R1)", "R0 = DM(I0)",
-                  "R0 = ABS (R1 + R2)", "R0 = R1 OR LSHIFT R2 BY 3", "R0 = R1 OR ASHIFT R2 BY R3",
+                  "R0 = ABS (R1 + R2)", "R0 = R1 OR LSHIFT R2 BY 3", "R0 = R1 OR ASHIFT R2 BY R3", "R0 = R1 - R2 + CI - 1 X",
+                  "R0 = R1 - R2 + CI - 1 (",
                   "R0 = R5 LSHIFT R1 BY R2", "R7 = PM(I8, M10), R1 = DM(I0, M3)", "JUMP (PC, 3) (DB) (LA)",
                   "RTS (LR) (DB)", "MODIFY (I0, M1) (NW)", "MODIFY (I0, 5) (SW)", "I1 = BITREV (I0, 5) (NW)"] {
             assert!(parse_instruction(t).is_err(), "{t} was accepted");
