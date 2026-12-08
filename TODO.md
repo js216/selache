@@ -1,14 +1,3 @@
-6. [correctness] GitHub PR #9 by Leomayoral (branch
-   fix/absolute-address-range, head 1be2d7b90): a Type 14 absolute
-   address that does not fit 32 bits is cut to its low 32 bits, e.g.
-   `DM(0x100000000) = R2` stores to address 0, silently.  Seen on main
-   too.  The PR makes such addresses an error, keeps negative addresses
-   down to -2^31 (`DM(-1)` is 0xFFFFFFFF), and tests both boundaries,
-   overflowing constant expressions and -0x80000001.  Check on main
-   first; expected words from the Programming Reference or the board.
-   Sweep the class: every address and immediate field that takes a
-   constant expression.  Credit as in item 7; mention PR #9.
-
 5. [correctness] Leomayoral's comment on PR #7 (2026-12-08): other
    differences his sweep found on main.  Checked with selas on main at
    01ddaaa94 (our tools only):

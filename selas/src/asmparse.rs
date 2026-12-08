@@ -884,7 +884,7 @@ fn is_label_token(tok: &str) -> bool {
         return false;
     }
     // Must start with '.', '_', or alphabetic
-    if !(tok.starts_with('.') || tok.starts_with('_') || tok.as_bytes()[0].is_ascii_alphabetic()) {
+    if !(tok.starts_with('.') || tok.starts_with('_') || tok.starts_with(char::is_alphabetic)) {
         return false;
     }
     // Not a register
@@ -1467,7 +1467,7 @@ fn parse_pc_offset(s: &str, line: u32) -> Result<(i32, Option<String>)> {
         return Ok((v as i32, None));
     }
     let (_, label_ref) = parse_address_or_label(s, line)?;
-    if label_ref.as_deref().is_some_and(|l| !l.chars().all(|c| c.is_ascii_alphanumeric() || "_.$".contains(c))) {
+    if label_ref.as_deref().is_some_and(|l| !l.chars().all(|c| c.is_alphanumeric() || "_.$".contains(c))) {
         return Err(Error::Parse {
             line,
             msg: format!("invalid PC-relative offset: {s}"),
@@ -1527,12 +1527,13 @@ fn parse_branch_target(text: &str, line: u32) -> Result<(BranchTarget, Option<St
     Ok((BranchTarget::Absolute(addr), label_ref))
 }
 
-/// A symbol's name alone: letters, digits, `_`, `.` and `$`, not
-/// starting with a digit.
+/// A symbol's name alone: letters (any script: C's universal character
+/// names become such symbols), digits, `_`, `.` and `$`, not starting
+/// with a digit.
 fn is_symbol_name(s: &str) -> bool {
     !s.is_empty()
         && !s.as_bytes()[0].is_ascii_digit()
-        && s.chars().all(|c| c.is_ascii_alphanumeric() || "_.$".contains(c))
+        && s.chars().all(|c| c.is_alphanumeric() || "_.$".contains(c))
 }
 
 // ---------------------------------------------------------------------------
@@ -2056,7 +2057,21 @@ fn parse_do_loop(text: &str, line: u32) -> Result<(Instruction, Option<String>)>
     }
 
     let (mut end_pc, label_ref) = if do_part.starts_with('(') {
-        parse_address_or_label(addr_str.trim(), line)?
+        // reladdr is 23 bits, imm23pc (Figure 15-7, chapter 26), with
+        // the mode in bit 23 above it: `DO (PC, -3)` used to set every
+        // bit from 23 up, an F1-active loop that ends somewhere else.
+        // The field is taken signed or unsigned, as the disassembly
+        // prints it (`-3` reads back as 0x7ffffd).
+        match parse_signed_number(addr_str.trim()) {
+            Some(v) if (-(1 << 22)..1 << 23).contains(&v) => (v as u32 & 0x7F_FFFF, None),
+            Some(_) => {
+                return Err(Error::Parse {
+                    line,
+                    msg: format!("DO offset {} does not fit 23 bits (imm23pc)", addr_str.trim()),
+                })
+            }
+            None => parse_address_or_label(addr_str.trim(), line)?,
+        }
     } else {
         bare_do_target(addr_str.trim(), line)?
     };
@@ -2245,15 +2260,20 @@ fn parse_bit_op(text: &str, line: u32) -> Result<Instruction> {
     }
     let data = if let Some(hex) = inner.strip_prefix('-') {
         let hex = hex.trim();
-        let val = parse_number(hex).ok_or_else(|| Error::Parse {
-            line,
-            msg: format!("invalid BIT data: {data_str}"),
-        })?;
-        (-(val as i64)) as u32
+        let val = parse_number(hex)
+            .and_then(|v| word32(-i64::from(v)))
+            .ok_or_else(|| Error::Parse {
+                line,
+                msg: format!("BIT data must be a 32-bit constant: {data_str}"),
+            })?;
+        val
     } else if let Some(val) = parse_number(inner) {
         val
-    } else if let Some(val) = eval_const_expr(inner) {
-        val as u32
+    } else if eval_const_expr(inner).is_some() {
+        return Err(Error::Parse {
+            line,
+            msg: format!("BIT data {data_str} does not fit 32 bits"),
+        });
     } else {
         // Type 18a's data is imm32c, a constant that takes no label
         // (Programming Reference, Type 18a and the imm32c attributes).
@@ -2417,10 +2437,15 @@ fn parse_modify_expr(text: &str, dst: Option<u8>, line: u32) -> Result<Instructi
     // Type 19: an immediate or constant expression.
     let imm = parse_signed_number(parts[1]).or_else(|| eval_const_expr(parts[1]));
     if let Some(value) = imm {
+        // Type 19a's modifier is imm32 (Figure 17-2, chapter 26).
+        let value = word32(value).ok_or_else(|| Error::Parse {
+            line,
+            msg: format!("MODIFY by {} does not fit 32 bits", parts[1].trim()),
+        })? as i32;
         return Ok(Instruction::Modify {
             i_reg: src,
             dst,
-            value: value as i32,
+            value,
             width,
             bitrev: is_bitrev,
         });
@@ -2958,12 +2983,16 @@ fn parse_mem_store(
             let m_raw = parse_reg_index(m_str, 'M', line)?;
             let i_reg = dag_field(pm, 'I', i_raw, line)?;
             let m_reg = dag_field(pm, 'M', m_raw, line)?;
+            // Type 16's data is imm32 (Figure 16-5, chapter 26), a
+            // number, a label or a label and an offset.
             let (value, sym) = if let Some(v) = parse_signed_number(rhs) {
-                (v as u32, None)
+                (const32(v, rhs, line)?, None)
             } else if let Some((label, adj)) = split_label_addend(rhs) {
-                (adj as i32 as u32, Some(label.to_string()))
-            } else {
+                (const32(adj, rhs, line)?, Some(label.to_string()))
+            } else if is_symbol_name(rhs) {
                 (0, Some(rhs.to_string()))
+            } else {
+                return Err(Error::Parse { line, msg: format!("invalid immediate: {rhs}") });
             };
             return Ok((
                 Instruction::ImmStore {
@@ -3116,14 +3145,14 @@ fn parse_ireg_and_offset(op1: &str, op2: &str, line: u32) -> Result<(u8, i32, bo
             line,
             msg: format!("invalid offset: {op2}"),
         })?;
-        Ok((i_reg, offset as i32, true))
+        Ok((i_reg, const32(offset, op2, line)? as i32, true))
     } else if op2.starts_with('I') {
         let i_reg = parse_reg_index(op2, 'I', line)?;
         let offset = parse_signed_number(op1).ok_or_else(|| Error::Parse {
             line,
             msg: format!("invalid offset: {op1}"),
         })?;
-        Ok((i_reg, offset as i32, false))
+        Ok((i_reg, const32(offset, op1, line)? as i32, false))
     } else {
         Err(Error::Parse {
             line,
@@ -4122,7 +4151,11 @@ fn parse_compute_or_load(text: &str, line: u32) -> Result<Instruction> {
         // register names), so "R0 = R1 + R2" will not match here.
         if let Some(expr_val) = eval_const_expr(rhs) {
             if let Some(ureg) = ureg_code(lhs) {
-                let value = expr_val as u32;
+                // Type 17a's data is 32 bits (imm32, chapter 26).
+                let value = word32(expr_val).ok_or_else(|| Error::Parse {
+                    line,
+                    msg: format!("{rhs} does not fit a 32-bit word"),
+                })?;
                 return Ok(Instruction::LoadImm { ureg, value });
             }
         }
@@ -5578,12 +5611,19 @@ fn resolve_abs_addr(text: &str, line: u32) -> Result<(u32, Option<String>)> {
     // `label + N` / `label - N`: the offset goes to the relocation's addend.
     if let Some((label, adj)) = split_label_addend(text) {
         if is_label_token(label) {
-            return Ok((adj as i32 as u32, Some(label.to_string())));
+            return Ok((const32(adj, text, line)?, Some(label.to_string())));
         }
     }
     // Treat as a forward-referenced symbol. Return 0 as placeholder;
     // the caller must emit a relocation so the linker patches the
-    // absolute address at link time.
+    // absolute address at link time.  Only a name: anything else used to
+    // become a symbol of that spelling (`DM(foo bar)`).
+    if !is_symbol_name(text) {
+        return Err(Error::Parse {
+            line,
+            msg: format!("invalid absolute address: {text}"),
+        });
+    }
     Ok((0, Some(text.to_string())))
 }
 
@@ -6095,14 +6135,19 @@ fn expr_shift(bytes: &[u8], pos: &mut usize) -> Option<i64> {
             if !(0..64).contains(&rhs) {
                 return None;
             }
-            val = val.wrapping_shl(rhs as u32);
+            // An overflow is no value: `1 << 63` wrapped to a negative.
+            let r = val << rhs;
+            if r >> rhs != val {
+                return None;
+            }
+            val = r;
         } else if *pos + 1 < bytes.len() && bytes[*pos] == b'>' && bytes[*pos + 1] == b'>' {
             *pos += 2;
             let rhs = expr_additive(bytes, pos)?;
             if !(0..64).contains(&rhs) {
                 return None;
             }
-            val = val.wrapping_shr(rhs as u32);
+            val >>= rhs;
         } else {
             break;
         }
@@ -6117,11 +6162,11 @@ fn expr_additive(bytes: &[u8], pos: &mut usize) -> Option<i64> {
         if *pos < bytes.len() && bytes[*pos] == b'+' {
             *pos += 1;
             let rhs = expr_multiplicative(bytes, pos)?;
-            val = val.wrapping_add(rhs);
+            val = val.checked_add(rhs)?;
         } else if *pos < bytes.len() && bytes[*pos] == b'-' {
             *pos += 1;
             let rhs = expr_multiplicative(bytes, pos)?;
-            val = val.wrapping_sub(rhs);
+            val = val.checked_sub(rhs)?;
         } else {
             break;
         }
@@ -6136,21 +6181,21 @@ fn expr_multiplicative(bytes: &[u8], pos: &mut usize) -> Option<i64> {
         if *pos < bytes.len() && bytes[*pos] == b'*' {
             *pos += 1;
             let rhs = expr_unary(bytes, pos)?;
-            val = val.wrapping_mul(rhs);
+            val = val.checked_mul(rhs)?;
         } else if *pos < bytes.len() && bytes[*pos] == b'/' {
             *pos += 1;
             let rhs = expr_unary(bytes, pos)?;
             if rhs == 0 {
                 return None;
             }
-            val /= rhs;
+            val = val.checked_div(rhs)?;
         } else if *pos < bytes.len() && bytes[*pos] == b'%' {
             *pos += 1;
             let rhs = expr_unary(bytes, pos)?;
             if rhs == 0 {
                 return None;
             }
-            val %= rhs;
+            val = val.checked_rem(rhs)?;
         } else {
             break;
         }
@@ -6167,7 +6212,7 @@ fn expr_unary(bytes: &[u8], pos: &mut usize) -> Option<i64> {
     } else if *pos < bytes.len() && bytes[*pos] == b'-' {
         *pos += 1;
         let val = expr_unary(bytes, pos)?;
-        Some(val.wrapping_neg())
+        val.checked_neg()
     } else if *pos < bytes.len() && bytes[*pos] == b'+' {
         // Explicit positive sign, e.g. "M6 = +1" in SHARC+
         // assembly.  Treated as a no-op unary so "+1" parses the same as
@@ -6207,8 +6252,8 @@ fn expr_atom(bytes: &[u8], pos: &mut usize) -> Option<i64> {
                 return None; // "0x" with no digits
             }
             let hex_str = std::str::from_utf8(&bytes[hex_start..*pos]).ok()?;
-            let v = u64::from_str_radix(hex_str, 16).ok()?;
-            Some(v as i64)
+            // 0x8000000000000000 and up are no i64: they read negative.
+            i64::from_str_radix(hex_str, 16).ok()
         } else if *pos < bytes.len() && bytes[*pos].is_ascii_digit() {
             while *pos < bytes.len() && bytes[*pos].is_ascii_digit() {
                 *pos += 1;
@@ -6235,7 +6280,22 @@ pub(crate) fn parse_number(s: &str) -> Option<u32> {
     if let Ok(v) = s.parse::<u32>() {
         return Some(v);
     }
-    eval_const_expr(s).map(|v| v as u32)
+    eval_const_expr(s).and_then(word32)
+}
+
+/// A constant as a 32-bit word: -2^31 to 2^32 - 1, the field read
+/// signed or unsigned.  Anything wider is no word (None), where it used
+/// to be cut to its low 32 bits: `R0 = 0x100000000` loaded 0.
+fn word32(v: i64) -> Option<u32> {
+    (-(1i64 << 31)..=i64::from(u32::MAX)).contains(&v).then_some(v as u32)
+}
+
+/// `word32`, or the error for the text that gave `v`.
+fn const32(v: i64, text: &str, line: u32) -> Result<u32> {
+    word32(v).ok_or_else(|| Error::Parse {
+        line,
+        msg: format!("{} does not fit 32 bits", text.trim()),
+    })
 }
 
 fn parse_signed_number(s: &str) -> Option<i64> {
@@ -6275,7 +6335,7 @@ fn parse_address_or_label(s: &str, line: u32) -> Result<(u32, Option<String>)> {
     // Symbolic label — return 0 placeholder + the label name
     // Labels may start with '_', '.', or an alphabetic character.
     if !s.is_empty()
-        && (s.starts_with('_') || s.starts_with('.') || s.as_bytes()[0].is_ascii_alphabetic())
+        && (s.starts_with('_') || s.starts_with('.') || s.starts_with(char::is_alphabetic))
     {
         return Ok((0, Some(s.to_string())));
     }
@@ -7700,6 +7760,69 @@ mod tests {
             "DM(-0x80000001) = R2",
         ] {
             assert!(parse_instruction(t).is_err(), "{t} was accepted");
+        }
+    }
+
+    /// The sweep of PR #9's class: every field that takes a constant
+    /// expression.  A constant wider than its field was cut to the field
+    /// (`R0 = 0x100000000` loaded 0, `MODIFY (I0, 0x100000001)` added 1,
+    /// `DM(0x100000001, I0)` read offset 1, `BIT SET MODE1 0x100000001`
+    /// set bit 0), an expression that overflowed 64 bits wrapped into
+    /// range (`0x4000000000000000 * 4 + 5` was 5), and `LCNTR = 4, DO
+    /// (PC, -3)` set the mode bit above its 23-bit reladdr.  The ranges
+    /// are chapter 26's: imm32 for Types 14, 15, 16, 17 and 19, imm32c for
+    /// Type 18, uimm16 for LCNTR, imm23pc for Type 12's reladdr; a 32-bit
+    /// field takes its word written signed or unsigned.  The words are
+    /// Figure 15-7's (data 39:24, mode 23, reladdr 22:0) and Figure
+    /// 16-7's (Type 17a, data 31:0).
+    #[test]
+    fn a_constant_wider_than_its_field_is_refused() {
+        let w = |t: &str| encode::encode_word(&parse_instruction(t).unwrap()).unwrap();
+        assert_eq!(w("LCNTR = 4, DO (PC, -3) UNTIL LCE"), 0x0c_u64 << 40 | 4 << 24 | 0x7F_FFFD);
+        assert_eq!(w("LCNTR = 4, DO (PC, 0x3FFFFF) UNTIL LCE"), 0x0c_u64 << 40 | 4 << 24 | 0x3F_FFFF);
+        assert_eq!(w("LCNTR = 4, DO (PC, 0x7FFFFD) UNTIL LCE"), 0x0c_u64 << 40 | 4 << 24 | 0x7F_FFFD);
+        for (t, low) in [
+            ("R0 = -0x80000000", 0x8000_0000_u64),
+            ("R0 = 0xFFFFFFFF", 0xFFFF_FFFF),
+            ("R0 = 1 << 31", 0x8000_0000),
+            ("I0 = MODIFY (I0, 0xFFFFFFFF)", 0xFFFF_FFFF),
+            ("R0 = DM(-0x80000000, I0)", 0x8000_0000),
+            ("DM(I0, M0) = -1", 0xFFFF_FFFF),
+            ("BIT SET MODE1 -1", 0xFFFF_FFFF),
+        ] {
+            assert_eq!(w(t) & 0xFFFF_FFFF, low, "{t}");
+        }
+        for t in [
+            "R0 = 0x100000000",
+            "R0 = -0x80000001",
+            "R0 = 1 << 40",
+            "R0 = 1 << 63",
+            "R0 = 0x4000000000000000 * 4 + 5",
+            "R0 = 0x7FFFFFFFFFFFFFFF + 1",
+            "R0 = (0 - 0x7FFFFFFFFFFFFFFF - 1) / -1",
+            "R0 = 0x8000000000000000 - 1",
+            "I0 = 0x1FFFFFFFF",
+            "LCNTR = 0x100000004, DO (PC, 3) UNTIL LCE",
+            "LCNTR = 4, DO (PC, 0x800000) UNTIL LCE",
+            "LCNTR = 4, DO (PC, -0x400001) UNTIL LCE",
+            "LCNTR = 4, DO (PC, 0x100000002) UNTIL LCE",
+            "BIT SET MODE1 0x100000001",
+            "BIT SET MODE1 -0x80000001",
+            "R0 = DM(0x100000001, I0)",
+            "R0 = PM(1 << 33, I8)",
+            "MODIFY (I0, 0x100000001)",
+            "I0 = MODIFY (I0, -0x80000001)",
+            "DM(I0, M0) = 0x100000005",
+            "DM(I0, M0) = lbl + 0x100000000",
+            "R0 = DM(lbl + 0x100000000)",
+            "R0 = FEXT R1 BY 0x100000001:4",
+            "R0 = DM(lbl junk)",
+            "DM(I0, M0) = lbl junk",
+        ] {
+            assert!(parse_instruction(t).is_err(), "{t} was accepted");
+        }
+        for t in ["R0 = DM(\u{c1}.)", "DM(\u{c1}. + 4) = R0", "JUMP \u{c1}.", "CALL (\u{c1}.) (DB)"] {
+            assert!(parse_instruction(t).is_ok(), "{t} was refused");
         }
     }
 

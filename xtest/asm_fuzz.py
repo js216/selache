@@ -47,6 +47,9 @@ ROOT = HERE.parent
 REL = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")) / "release"
 PROC = os.environ.get("SEL_PROC", "ADSP-21565")
 M32 = 0xFFFFFFFF
+# Constants no 32-bit field holds (-2^31 to 2^32 - 1 is a word, signed
+# or unsigned): selas refuses them where it used to cut them to 32 bits.
+WIDE = ["0x100000000", "0x1FFFFFFFF", "-0x80000001", "0xFFFFFFFF + 1", "1 << 40", "0x4000000000000000 * 4 + 5"]
 
 # IF Condition codes (TERM Encode Table, Type 13a).
 COND = {"EQ": 0, "LT": 1, "LE": 2, "AC": 3, "AV": 4, "MV": 5, "MS": 6, "SV": 7, "SZ": 8,
@@ -328,6 +331,8 @@ class Gen:
         if k == 5:  # Type 17a: ureg = data32
             u = r.choice(sorted(UREG))
             v = r.getrandbits(32) if r.random() < 0.6 else r.randrange(-40000, 40000)
+            if r.random() < 0.05:
+                return f"{u} = {r.choice(WIDE)}", None, 0  # imm32 (chapter 26)
             self.v17b(u, v)
             return f"{u} = {self.num(v)}", (0x0F << 40) | (UREG[u] << 32) | (v & M32), 0xFFFFFFFFFFFF
         if k == 6:  # Type 18a: BIT op sreg data32
@@ -336,6 +341,8 @@ class Gen:
             sreg = r.choice(["USTAT1", "USTAT2", "MODE1", "MMASK", "MODE2", "FLAGS", "ASTATX", "ASTATY",
                              "STKYX", "STKYY", "IMASK", "IMASKP", "USTAT3", "USTAT4"])
             v = r.getrandbits(32)
+            if r.random() < 0.05:
+                return f"BIT {op} {sreg} {r.choice(WIDE)}", None, 0  # imm32c (chapter 26)
             return (f"BIT {op} {sreg} {self.num(v)}",
                     (0x14 << 40) | (ops[op] << 37) | ((UREG[sreg] & 0xF) << 32) | v, 0xFFFFFFFFFFFF)
         if k == 7:  # Type 19a: MODIFY by an immediate
@@ -345,6 +352,8 @@ class Gen:
             width = r.choice(["", "", " (NW)", " (SW)"])
             sc, w = {"": (2, 0), " (NW)": (1, 1), " (SW)": (1, 0)}[width]  # BH Encode Table
             ireg = f"I{i + 8 * g}"
+            if r.random() < 0.05:
+                return f"MODIFY ({ireg}, {r.choice(WIDE)})", None, 0  # imm32 (chapter 26)
             text = r.choice([f"MODIFY ({ireg}, {self.num(v)}){width}", f"{ireg} = MODIFY ({ireg}, {self.num(v)}){width}"])
             # Figure 17-2: 000101 sc w g idis is data; idis 0 for the same
             # register (board).
@@ -353,6 +362,9 @@ class Gen:
             g, d, lw = r.randrange(2), r.randrange(2), r.randrange(2)
             u = r.choice([f"R{i}" for i in range(16)] if lw else sorted(UREG))
             a = r.getrandbits(32)
+            if r.random() < 0.05:
+                a = r.choice(WIDE)  # addr32: imm32 (chapter 26)
+                return (f"{'PM' if g else 'DM'}({a}) = {u}" if d else f"{u} = {'PM' if g else 'DM'}({a})"), None, 0
             mem = f"{'PM' if g else 'DM'}({self.num(a)})"
             text = f"{mem} = {u}" if d else f"{u} = {mem}"
             if lw:
@@ -650,13 +662,17 @@ class Gen:
                        | (("LR" in opts) << 24) | cf), 0xFFFFFFFFFFFF
         if k == 11:  # Type 12a: LCNTR = data16, DO (PC, reladdr) UNTIL LCE
             n, rel = r.randrange(1, 1 << 16), r.randrange(1, 1 << 15)
+            if r.random() < 0.2:
+                rel = -rel  # imm23pc, two's complement in 22:0 (Figure 15-7)
+            if r.random() < 0.05:
+                return f"LCNTR = {self.num(n)}, DO (PC, {r.choice(['0x800000', '-0x400001', '0x100000002'])}) UNTIL LCE", None, 0
             if r.random() < 0.1:
                 # Type 12a's syntax table: UNTIL LCE, (F) the only modifier.
                 bad = r.choice(["FOREVER", "EQ", "NOT LCE", "LCE (FX)", "LCE (F) (F)", "LCE (DB)"])
                 return f"LCNTR = {self.num(n)}, DO (PC, {self.num(rel, 24)}) UNTIL {bad}", None, 0
             # Figure 15-7: 00001100 data[15:0] in 39:24, mode 23, reladdr.
-            return (f"LCNTR = {self.num(n)}, DO (PC, {self.num(rel, 24)}) UNTIL LCE",
-                    (0x0C << 40) | (n << 24) | rel, 0xFFFFFFFFFFFF)
+            return (f"LCNTR = {self.num(n)}, DO (PC, {rel}) UNTIL LCE",
+                    (0x0C << 40) | (n << 24) | (rel & 0x7FFFFF), 0xFFFFFFFFFFFF)
         if k == 12:  # Type 13a: DO (PC, reladdr) UNTIL term
             c = r.choice([c for c in COND if c not in ("TF", "BM") and "FLAG" not in c] + ["LCE"])
             term = 15 if c == "LCE" else COND[c]

@@ -126,6 +126,8 @@ fn parse_section_name(raw: &str) -> (String, bool, bool) {
 enum VarInit {
     Num(u32),
     Sym(String),
+    /// Neither: the message for the error.
+    Bad(String),
 }
 
 /// Parse a `.VAR` body string like `_name = 0x12345678`, `_name = sym`,
@@ -142,8 +144,26 @@ fn parse_var_body(raw: &str) -> (String, Option<VarInit>) {
         let val_str = rhs.trim();
         if let Some(num) = parse_u32_literal(val_str) {
             (name, Some(VarInit::Num(num)))
+        } else if let Some(v) = crate::asmparse::eval_const_expr_pub(val_str) {
+            // A constant expression is the word it computes, -2^31 to
+            // 2^32 - 1: `-1` and `1 << 4` used to be relocations against
+            // symbols of those names, and a wider one is no word.
+            match u32::try_from(v).ok().or_else(|| i32::try_from(v).ok().map(|v| v as u32)) {
+                Some(w) => (name, Some(VarInit::Num(w))),
+                None => (name, Some(VarInit::Bad(format!(".VAR value {val_str} does not fit 32 bits")))),
+            }
         } else if !val_str.is_empty() {
-            (name, Some(VarInit::Sym(val_str.to_string())))
+            let (sym, addend) = parse_sym_plus_offset(val_str);
+            let name_ok = !sym.is_empty()
+                && !sym.as_bytes()[0].is_ascii_digit()
+                && sym.chars().all(|c| c.is_alphanumeric() || "_.$".contains(c));
+            if !name_ok {
+                (name, Some(VarInit::Bad(format!("invalid .VAR value: {val_str}"))))
+            } else if i32::try_from(addend).is_err() && u32::try_from(addend).is_err() {
+                (name, Some(VarInit::Bad(format!(".VAR value {val_str}: the offset does not fit 32 bits"))))
+            } else {
+                (name, Some(VarInit::Sym(val_str.to_string())))
+            }
         } else {
             (name, None)
         }
@@ -439,7 +459,11 @@ fn resolve_labels(
             addr: offset as u32,
             term,
         },
-        other => other,
+        // Everything else holds an absolute address or value, which only
+        // the linker knows: `R0 = DM(foo)` and `R0 = foo + 1` with foo in
+        // the instruction's own section used to keep their placeholder
+        // (0, or the addend) with no relocation at all.
+        _ => return None,
     };
     Some(resolved)
 }
@@ -582,7 +606,7 @@ fn assemble_source_inner(raw_src: &str, visa: bool) -> Result<Vec<u8>> {
             addr32: &mut addr32,
             visa,
         };
-        process_directives(line, &mut state);
+        process_directives(line, &mut state)?;
 
         // `.NOCOMPRESS` / `.COMPRESS` toggles affect every subsequent
         // PM-code instruction.  Track them outside `process_directives`
@@ -750,12 +774,16 @@ fn assemble_source_inner(raw_src: &str, visa: bool) -> Result<Vec<u8>> {
                 Some(resolved) => {
                     let sec = &mut sections[pi.section_idx].1;
                     if visa && sec.is_visa {
+                        // Pass 1 gave an instruction with a label its
+                        // 48-bit form; the resolved one keeps that size
+                        // (a shorter word than its slot panicked here).
                         let isa_bytes = selinstr::encode::encode(&resolved)
                             .map_err(|e| crate::error::Error::Assemble(format!("{e}")))?;
                         let encoded = selinstr::visa_encode::visa_encode(&resolved, &isa_bytes);
                         let bytes = encoded.to_bytes();
+                        let bytes: &[u8] = if bytes.len() == pi.byte_len { &bytes } else { &isa_bytes };
                         sec.code[pi.byte_offset..pi.byte_offset + pi.byte_len]
-                            .copy_from_slice(&bytes);
+                            .copy_from_slice(bytes);
                     } else {
                         let bytes = selinstr::encode::encode(&resolved)
                             .map_err(|e| crate::error::Error::Assemble(format!("{e}")))?;
@@ -1013,10 +1041,10 @@ struct DirectiveState<'a> {
 }
 
 /// Process directive and section-state effects from a parsed line.
-fn process_directives(line: &ParsedLine, state: &mut DirectiveState<'_>) {
+fn process_directives(line: &ParsedLine, state: &mut DirectiveState<'_>) -> Result<()> {
     let directive = match &line.directive {
         Some(d) => d,
-        None => return,
+        None => return Ok(()),
     };
 
     match directive {
@@ -1112,6 +1140,9 @@ fn process_directives(line: &ParsedLine, state: &mut DirectiveState<'_>) {
                         addend: addend as i32,
                     });
                 }
+                Some(VarInit::Bad(msg)) => {
+                    return Err(crate::error::Error::Assemble(msg))
+                }
                 None => sec.code.extend(std::iter::repeat_n(0u8, 4 * words)),
             }
         }
@@ -1155,6 +1186,7 @@ fn process_directives(line: &ParsedLine, state: &mut DirectiveState<'_>) {
             // pass 1 of the main encoding loop.
         }
     }
+    Ok(())
 }
 
 /// Resolve `.SET` aliases into section symbol tables.
@@ -1737,6 +1769,25 @@ mod tests {
         }
     }
 
+    /// A `.VAR` value that is a constant expression is the word it
+    /// computes: `-1` and `1 << 4` were relocations against symbols
+    /// named `-1` and `1 << 4`.  A value wider than 32 bits, or text that
+    /// is neither a constant nor a symbol and an offset, is an error.
+    #[test]
+    fn a_var_value_is_a_32_bit_constant_or_a_symbol() {
+        for (body, want) in [("x = -1", 0xFFFF_FFFF_u32), ("x = 1 << 4", 0x10), ("x = -0x80000000", 0x8000_0000)] {
+            match parse_var_body(body).1 {
+                Some(VarInit::Num(n)) => assert_eq!(n, want, "{body}"),
+                _ => panic!("{body}: expected a number"),
+            }
+        }
+        assert!(matches!(parse_var_body("x = f. + 4").1, Some(VarInit::Sym(_))));
+        for body in ["x = 0x100000005", "x = -0x80000001", "x = 1 << 40", "x = foo bar", "x = foo + 0x100000000"] {
+            assert!(matches!(parse_var_body(body).1, Some(VarInit::Bad(_))), "{body}");
+            assert!(assemble_source(&format!(".SECTION/DM seg_dmda;\n.VAR {body};\n"), false).is_err(), "{body}");
+        }
+    }
+
     /// Read a 48-bit big-endian instruction word from 6 bytes.
     fn read_word48(bytes: &[u8]) -> u64 {
         ((bytes[0] as u64) << 40)
@@ -1834,6 +1885,37 @@ mod tests {
         }
         let src = ".EXTERN a., b.;\n.SECTION/SW seg_swco;\nf.:\n   R0 = a. - b.;\n.ENDSEG;\n";
         assert!(assemble_source(src, false).is_err());
+    }
+
+    /// The same with the label in the instruction's own section: no
+    /// relocation was emitted at all, so `R0 = DM(f.)` read address 0
+    /// and `DM(f. + 8) = R1` address 8, and `R0 = f. + 4` in VISA code
+    /// panicked (its resolved word was shorter than its slot).  Each is a
+    /// relocation against f. with N in the addend, in VISA code and in
+    /// 48-bit code.
+    #[test]
+    fn a_label_in_its_own_section_is_still_relocated() {
+        for visa in [false, true] {
+            for (insn, want) in [
+                ("R0 = DM(f.)", 0),
+                ("DM(f. + 8) = R1", 8),
+                ("R2 = PM(f. - 4)", -4),
+                ("R0 = f. + 4", 4),
+                ("I0 = f. + 2", 2),
+                ("DM(I0, M0) = f. + 3", 3),
+            ] {
+                let src = format!(".SECTION/SW seg_swco;\nf.:\n   {insn};\n.ENDSEG;\n");
+                let data = assemble_source(&src, visa).unwrap();
+                let hdr = selelf::elf::parse_header(&data).unwrap();
+                let rela = find_section_by_name(&data, &hdr, ".rela.seg_swco").expect("no .rela.seg_swco");
+                assert_eq!(rela.sh_size, 12, "{insn}: expected exactly one relocation");
+                let off = rela.sh_offset as usize;
+                let r_info = u32::from_le_bytes(data[off + 4..off + 8].try_into().unwrap());
+                let r_addend = i32::from_le_bytes(data[off + 8..off + 12].try_into().unwrap());
+                assert_eq!(r_addend, want, "{insn}");
+                assert_eq!(symbol_name(&data, &hdr, (r_info >> 8) as usize), "f.", "{insn}");
+            }
+        }
     }
 
     /// `(PC, label)` with an ELSE clause, Types 9a (Figure 15-2, rel set,
