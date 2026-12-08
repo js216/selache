@@ -4,7 +4,7 @@
 
 use std::process;
 
-use selsim::machine::{Machine, Stop};
+use selsim::machine::{Machine, Stop, Watch};
 
 const USAGE: &str = "usage: selsim [-trace] [-trace-pc LO-HI] [-max N] [-stats] [-dai BENCH] [-uart-in FILE]
               [-uart-at FILE] [-uart-log FILE] file.dxe
@@ -152,7 +152,7 @@ fn main() {
     let mut m = Machine::new(&prog);
     if profile {
         let log = steps.clone();
-        m.watch = Some(Box::new(move |pc, cycles| log.borrow_mut().step(pc, cycles)));
+        m.watch = Watch(Some(Box::new(move |pc, cycles| log.borrow_mut().step(pc, cycles))));
     }
     if let Some(b) = bench {
         m.set_bench(b);
@@ -187,7 +187,7 @@ fn main() {
     }
     if profile {
         let end = m.cycles;
-        m.watch = None;
+        m.watch = Watch(None);
         let mut steps = steps.borrow_mut();
         // The last step runs until the end.
         steps.step(0, end);

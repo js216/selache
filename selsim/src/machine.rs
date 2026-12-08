@@ -658,6 +658,7 @@ impl ConflictCache {
 }
 
 /// A transfer the board may give a wrong DAG base (Machine::glitch_track).
+#[derive(Clone)]
 struct Glitch {
     at: u64,
     reg: u32,
@@ -673,6 +674,16 @@ struct Glitch {
 enum CondOf {
     Compute,
     Branch,
+    /// What the next instruction's compute reads of a conditional
+    /// instruction's results: its LT takes the ALUSAT a branch's takes
+    /// (`bsat`, no lag) when the flags were made two instructions before,
+    /// else as a compute's (the board, 2026-12-07: `BIT SET MODE1 ALUSAT;
+    /// R12 = R6 - R13` wrapping, `NOP; IF GE R6 = R13` writes R6 and a
+    /// compute right after reads the old R6, a move or a store the new;
+    /// with no NOP, or two, it reads the new; `R12 = R6 - R13; BIT SET
+    /// MODE1 ALUSAT; IF GE R6 = R13` reads the new; with ALUSAT the
+    /// other way round it reads what the move would have written).
+    Forward,
     /// A branch's own compute: its LT corrects AV by MODE1's ALUSAT as
     /// it stands (the board, 2026-12-07: `POP STS; R7 = R13 - R8 + CI -
     /// 1; IF LE JUMP (PC, 2), R4 = MR0F` with ALUSAT restored and the
@@ -746,6 +757,16 @@ impl Producer {
     }
 }
 
+/// `Machine::watch`, which a copy of the machine does not take.
+pub struct Watch<'p>(pub Option<Box<dyn FnMut(u32, u64) + 'p>>);
+
+impl Clone for Watch<'_> {
+    fn clone(&self) -> Self {
+        Watch(None)
+    }
+}
+
+#[derive(Clone)]
 pub struct Machine<'p> {
     prog: &'p Program,
     pub r: [u64; 16],
@@ -1056,6 +1077,16 @@ pub struct Machine<'p> {
     ci_from_cond: std::cell::Cell<Option<(u64, bool, bool)>>,
     /// The last instruction a compute's condition was tested in.
     cond_tested: std::cell::Cell<u64>,
+    /// A conditional instruction whose condition the next compute's
+    /// operands see the other way (CondOf::Forward), for PEx and PEy:
+    /// (instruction, whether it ran, the register file before it).
+    fwd_miss: std::cell::Cell<[Option<(u64, bool, [u64; 16])>; 2]>,
+    /// What the compute of the instruction after such a one reads, for
+    /// PEx and PEy: (that instruction, values, registers taken).
+    fwd_stale: [Option<(u64, [u64; 16], u16)>; 2],
+    /// A copy of the machine running such an instruction as if its
+    /// condition held: (instruction, PEy).
+    fwd_force: Option<(u64, bool)>,
     /// Cycle count at the same, and at the same before the running
     /// instruction.
     flags_cycle: [u64; 3],
@@ -1073,7 +1104,7 @@ pub struct Machine<'p> {
     /// Trace and store lines not yet written to stderr.
     notes: String,
     /// Called with the PC before each instruction; used to meter code.
-    pub watch: Option<Box<dyn FnMut(u32, u64) + 'p>>,
+    pub watch: Watch<'p>,
     /// Report every store to this address on stderr.
     pub watch_store: Option<u32>,
     /// Report every store on stderr.
@@ -1523,6 +1554,9 @@ impl<'p> Machine<'p> {
             cond_as_branch: false,
             ci_from_cond: std::cell::Cell::new(None),
             cond_tested: std::cell::Cell::new(u64::MAX),
+            fwd_miss: std::cell::Cell::new([None, None]),
+            fwd_stale: [None, None],
+            fwd_force: None,
             flags_cycle: [0; 3],
             flags_before: [0; 3],
             ry: None,
@@ -1582,7 +1616,7 @@ impl<'p> Machine<'p> {
             trace: false,
             trace_pc: None,
             notes: String::new(),
-            watch: None,
+            watch: Watch(None),
             watch_store: None,
             log_stores: false,
             stack_wrapped: false,
@@ -2417,8 +2451,12 @@ impl<'p> Machine<'p> {
 
     /// ASTATx's SF, bit 14: the bit FIFO's write pointer at 32 or more.
     /// It is the pointer's, not a flag of its own: a write of ASTAT does
-    /// not change it, and ASTATy's reads 0 (the board, 2026-12-07).
+    /// not change it, and ASTATy's reads 0 (the board, 2026-12-07), PEy's
+    /// read of ASTATx in SIMD too (`R1 = ASTATX` leaves S1 without it).
     fn sf(&self) -> u32 {
+        if self.pey {
+            return 0;
+        }
         u32::from(self.bffwrp >= 32) << 14
     }
 
@@ -2759,7 +2797,8 @@ impl<'p> Machine<'p> {
             let sat = match (of, self.alu_sat_at) {
                 (CondOf::Branch, _) if self.bsat_at + 1 == self.instret => self.bsat_prev,
                 (CondOf::Branch, _) => self.bsat,
-                (CondOf::Compute, (at, made)) if at + 1 == self.instret => made,
+                (CondOf::Forward, _) if self.alu_sat_at.0 + 2 == self.instret => self.bsat,
+                (CondOf::Compute | CondOf::Forward, (at, made)) if at + 1 == self.instret => made,
                 _ => self.mode1 & MODE1_ALUSAT != 0,
             };
             a.an ^ (a.av && !sat)
@@ -2781,15 +2820,58 @@ impl<'p> Machine<'p> {
         if c != 31 {
             self.cond_tested.set(self.instret);
         }
-        match self.astat_written {
+        if self.fwd_force == Some((self.instret, self.pey)) {
+            return Ok(true);
+        }
+        let a = match self.astat_written {
             Some((at, x, y)) if at + 1 == self.instret && !self.late_cond && !self.astat_rewritten => {
-                let a = if self.pey { &y } else { &x };
+                let a = if self.pey { y } else { x };
                 if c & 15 == 3 {
                     self.ci_from_cond.set(Some((self.instret, self.pey, a.ac)));
                 }
-                self.cond_on(c, a, CondOf::Compute)
+                a
             }
-            _ => self.cond_on(c, &self.astat, CondOf::Compute),
+            _ => self.astat,
+        };
+        let taken = self.cond_on(c, &a, CondOf::Compute)?;
+        if matches!(c & 15, 1 | 2)
+            && c < 31
+            && self.alu_sat_at.0.wrapping_add(2) == self.instret
+            && self.cond_on(c, &a, CondOf::Forward)? != taken
+        {
+            let mut m = self.fwd_miss.get();
+            m[usize::from(self.pey)] = Some((self.instret, taken, self.r));
+            self.fwd_miss.set(m);
+        }
+        Ok(taken)
+    }
+
+    /// After a conditional instruction whose condition the next
+    /// compute's operands see the other way (CondOf::Forward): what
+    /// they read instead, the registers as they were before it if it
+    /// ran, else as it would have left them.
+    fn fwd_after(&mut self, instr: &Instruction, pc: u32, next: u32, in_delay: bool, dag_before: [u32; 16]) {
+        let miss = self.fwd_miss.replace([None, None]);
+        for (pe, m) in miss.into_iter().enumerate() {
+            let Some((at, taken, before)) = m else { continue };
+            if at != self.instret {
+                continue;
+            }
+            let now = if pe == 1 { self.s } else { self.r };
+            let alt = if taken {
+                before
+            } else {
+                let mut sh = self.clone();
+                sh.fwd_force = Some((self.instret, pe == 1));
+                sh.trace = false;
+                let run = if pe == 1 { sh.simd_y(instr, dag_before, pc, next) } else { sh.exec(instr, pc, next, in_delay).map(|_| ()) };
+                if run.is_err() {
+                    continue;
+                }
+                if pe == 1 { sh.s } else { sh.r }
+            };
+            let mask = (0..16).filter(|&k| alt[k] != now[k]).fold(0u16, |m, k| m | 1 << k);
+            self.fwd_stale[pe] = (mask != 0).then_some((self.instret + 1, alt, mask));
         }
     }
 
@@ -4909,7 +4991,36 @@ impl<'p> Machine<'p> {
         }
     }
 
+    /// A compute, its operands as `fwd_stale` has them right after a
+    /// conditional instruction.
     fn compute(&mut self, op: &ComputeOp) -> Result<(), String> {
+        self.fwd_read(&Self::compute_writes(op), |m| m.compute_op(op))
+    }
+
+    /// Run `f`, a compute writing `writes`, on the operands `fwd_stale`
+    /// gives it.
+    fn fwd_read(&mut self, writes: &[u32], f: impl FnOnce(&mut Self) -> Result<(), String>) -> Result<(), String> {
+        let pe = usize::from(self.pey);
+        let Some((at, alt, mask)) = self.fwd_stale[pe] else {
+            return f(self);
+        };
+        if at != self.instret {
+            self.fwd_stale[pe] = None;
+            return f(self);
+        }
+        let real = self.r;
+        let taken = |k: usize| mask & 1 << k != 0;
+        for k in (0..16).filter(|&k| taken(k)) {
+            self.r[k] = alt[k];
+        }
+        let res = f(self);
+        for k in (0..16).filter(|&k| taken(k) && !writes.contains(&(k as u32))) {
+            self.r[k] = real[k];
+        }
+        res
+    }
+
+    fn compute_op(&mut self, op: &ComputeOp) -> Result<(), String> {
         if Self::is_dp(op) {
             return self.dp_compute(op);
         }
@@ -5418,6 +5529,15 @@ impl<'p> Machine<'p> {
         self.mrf = 0;
     }
 
+    /// The register an immediate shift writes: none for BTST, BITDEP or
+    /// a write of BFFWRP.
+    fn imm_shift_writes(shift_type: u8, sub_op: u8, rn: u32) -> Vec<u32> {
+        match (shift_type, sub_op) {
+            (1, 0xD | 0xF) | (3, 3) => vec![],
+            _ => vec![rn],
+        }
+    }
+
     fn imm_shift(
         &mut self,
         shift_type: u8,
@@ -5635,7 +5755,7 @@ impl<'p> Machine<'p> {
             }
             i => (i, None),
         };
-        if let Some(w) = self.watch.as_mut() {
+        if let Some(w) = self.watch.0.as_mut() {
             w(pc, self.cycles);
         }
         self.fetch_to(pc);
@@ -5893,6 +6013,9 @@ impl<'p> Machine<'p> {
         if simd && !halted {
             self.simd_y(&instr, before, pc, next)
                 .map_err(|e| Self::stop(format!("{e} at 0x{pc:x} ({}): {}", self.prog.locate(pc), dec.text)))?;
+        }
+        if self.fwd_miss.get() != [None, None] {
+            self.fwd_after(&instr, pc, next, in_delay, before);
         }
         if std::mem::take(&mut self.stack_wrapped) {
             return Err(Self::stop(format!(
@@ -6473,6 +6596,9 @@ impl<'p> Machine<'p> {
             // A compute beside a DAG modify runs on PEy too; the modify
             // is the DAG's alone.
             DagModify { compute: Some(_), .. } | AddrSwitch { compute: Some(_), .. } => true,
+            // Under a condition PEy's holding alone steps it too (the
+            // board, 2026-12-07: `IF EQ MODIFY (I2, M3)`).
+            DagModify { compute: None, cond, .. } | AddrSwitch { compute: None, cond, .. } if cond != 31 => true,
             DoLoop { .. } | Nop | Modify { .. } | DagModify { compute: None, .. } | AddrSwitch { compute: None, .. } | BitOp { .. } => false,
             // A store goes to both locations whatever is stored: a register
             // with no complement, or an immediate, is written twice
@@ -6499,7 +6625,13 @@ impl<'p> Machine<'p> {
         self.cond_as_branch = is_branch;
         let res = self.as_pey(|m| m.exec(instr, pc, next, false));
         self.cond_as_branch = false;
-        self.i = after;
+        // A DAG register the access post-modifies, or MODIFY, steps when
+        // either element's condition holds (the board, 2026-12-07: `IF EQ
+        // R6 = DM(I2, M3)`, `IF EQ DM(I2, M3) = R6`, `IF EQ R6 = DM(I2,
+        // 1)` and `IF EQ MODIFY (I2, M3)` with EQ in PEy alone).
+        for k in (0..16).filter(|&k| after[k] != before[k]) {
+            self.i[k] = after[k];
+        }
         res.map(|_| ())
     }
 
@@ -7408,7 +7540,7 @@ impl<'p> Machine<'p> {
                         self.cycles += 1;
                         self.compute_held += 1;
                     }
-                    self.imm_shift(shift_type, sub_op, imm, rn, rx, data_hi)?;
+                    self.fwd_read(&Self::imm_shift_writes(shift_type, sub_op, rn), |m| m.imm_shift(shift_type, sub_op, imm, rn, rx, data_hi))?;
                     self.set_flags(&[FLAGS_SHIFT]);
                     if late {
                         self.mark_cond_late();
@@ -7450,7 +7582,7 @@ impl<'p> Machine<'p> {
                         self.cycles += 1;
                         self.compute_held += 1;
                     }
-                    self.imm_shift(shift_type, sub_op, imm, rn, rx, len_hi)?;
+                    self.fwd_read(&Self::imm_shift_writes(shift_type, sub_op, rn), |m| m.imm_shift(shift_type, sub_op, imm, rn, rx, len_hi))?;
                     self.set_flags(&[FLAGS_SHIFT]);
                     match stored {
                         Some(v) => self.write32(addr, v)?,
@@ -10502,6 +10634,58 @@ mod tests {
         assert_eq!(with(d, &["NOP", "NOP", "NOP", "NOP", "R7 = I3"]).rf(7), 0x1000);
         assert_eq!(with("F10 = F15 + F0, F1 = F15 - F0, I3 = R1", &["NOP", "NOP", "NOP", "NOP", "MODIFY (I3, 0)"]).i[3], 0x2E0);
         assert_eq!(with("R10 = R15 + R0, I3 = R10", &["NOP", "NOP", "NOP", "NOP", "MODIFY (I3, 1)"]).i[3], 0x1001);
+    }
+
+    /// A conditional instruction two after the compute that made its LT,
+    /// ALUSAT changed since: it writes by MODE1's ALUSAT, the compute
+    /// right after it reads as if it went by the compute's (the board,
+    /// 2026-12-07); a move reads what it wrote; one more instruction
+    /// between and the compute reads it too.  PEy alike.
+    #[test]
+    fn a_compute_right_after_a_conditional_write_reads_by_the_flags_alusat() {
+        let with = |r6: u32, r13: u32, simd: bool, body: &[&str]| {
+            let (a, b) = (format!("R6 = 0x{r6:X}"), format!("R13 = 0x{r13:X}"));
+            let (c, d) = (format!("S6 = 0x{r6:X}"), format!("S13 = 0x{r13:X}"));
+            let mut p = vec![a.as_str(), b.as_str(), c.as_str(), d.as_str()];
+            if simd {
+                p.extend(["BIT SET MODE1 0x200000", "NOP", "NOP"]);
+            }
+            p.extend(body);
+            run(&p)
+        };
+        let t = ["IF GE R6 = R13", "R11 = LSHIFT R6 BY -12"];
+        let pre = ["BIT SET MODE1 0x2000", "R12 = R6 - R13", "NOP"];
+        // The subtraction wraps: by its ALUSAT GE does not hold, by MODE1's
+        // it does.
+        let m = with(0x8D42_0E48, 0x2D39_C7BF, false, &[&pre[..], &t].concat());
+        assert_eq!((m.rf(6), m.rf(11)), (0x2D39_C7BF, 0x8D420));
+        let m = with(0x8D42_0E48, 0x2D39_C7BF, false, &[&pre[..], &["NOP"], &t].concat());
+        assert_eq!(m.rf(11), 0x2D39C);
+        let m = with(0x8D42_0E48, 0x2D39_C7BF, false, &[&pre[..], &["IF GE R6 = R13", "R11 = R6"]].concat());
+        assert_eq!(m.rf(11), 0x2D39_C7BF);
+        let m = with(0x8D42_0E48, 0x2D39_C7BF, false, &[&["R12 = R6 - R13", "BIT SET MODE1 0x2000"], &t[..]].concat());
+        assert_eq!(m.rf(11), 0x2D39C);
+        // The other way: GE holds by the subtraction's ALUSAT only.
+        let m = with(0x7000_0000, 0x9000_0000, false, &[&pre[..], &t].concat());
+        assert_eq!((m.rf(6), m.rf(11)), (0x7000_0000, 0x90000));
+        let m = with(0x8D42_0E48, 0x2D39_C7BF, true, &[&pre[..], &t, &["R0 = S11"]].concat());
+        assert_eq!((m.rf(11), m.rf(0)), (0x8D420, 0x8D420));
+    }
+
+    /// In SIMD a conditional access or MODIFY steps its I register when
+    /// PEy's condition holds alone; PEy's read of ASTATx has no SF (the
+    /// board, 2026-12-07).
+    #[test]
+    fn simd_pey_alone_steps_the_dag_and_reads_no_sf() {
+        let pre = ["I2 = 0x20000400", "M3 = -2", "R3 = 1", "R4 = 0", "ASTATX = R4", "ASTATY = R3",
+                   "BIT SET MODE1 0x200000", "NOP", "NOP"];
+        // A byte address: the step is M3's words.
+        let m = run(&[&pre[..], &["IF EQ R6 = DM(I2, M3)"]].concat());
+        assert_eq!(m.i[2], 0x2000_03F8);
+        let m = run(&[&pre[..], &["IF EQ MODIFY (I2, M3)"]].concat());
+        assert_eq!(m.i[2], 0x2000_03FE);
+        let m = run(&["BFFWRP = 40", "BIT SET MODE1 0x200000", "NOP", "NOP", "R1 = ASTATX", "R2 = S1"]);
+        assert_eq!((m.rf(1) & 0x4000, m.rf(2) & 0x4000), (0x4000, 0));
     }
 
     /// PUSH STS clears PEYEN (MMASK) for the very next instruction, POP

@@ -430,7 +430,7 @@ pub fn phases(p: &Pass) -> Result<Phases, String> {
 // ----------------------------------------------------------------------
 
 /// The channel in progress.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 struct Channel {
     pass: Pass,
     start: u64,
@@ -496,7 +496,7 @@ impl Channel {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 struct Run {
     chans: u32,
     done: u32,
@@ -511,7 +511,7 @@ struct Run {
     cur: Option<Channel>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct Fir {
     ctl1: u32,
     chnptr: u32,
