@@ -1,3 +1,14 @@
+2. [correctness] Absolute 24-bit addresses (JUMP, CALL, CJUMP, DO and
+   the other imm24 fields): the Programming Reference's chapter 26
+   gives imm24 the range -0x800000:0x7fffff, signed.  selas (item 4)
+   takes 0..0xFFFFFF instead: it refuses `JUMP -1` and accepts
+   `JUMP 0x800000` to 0xFFFFFF.  Measure on the board what the chip does
+   with such a word (is the field sign-extended to 32 bits?), then make
+   selas, selinstr's encoder and disassembler, and selsim follow the
+   Reference and the board, with tests.  If the chip sign-extends, a
+   jump selas encodes to 0x800000 or above goes elsewhere: wrong code;
+   check whether selcc, seld relocations or libsel can produce one.
+
 41. [correctness] An instruction-level fuzzer, selsim against the board,
    below selcc.  Generated instruction sequences (not C), each from random
    register, flag and status state, many to one boot image; compare the
