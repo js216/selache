@@ -7,6 +7,21 @@
    Type 6a's immediate shift with a PM move (`shift, PM(...)`, g = 1),
    which the Programming Reference has and selas refuses.
 
+3. [perf] Regression from 6238598c1 ("one array's walks on one DAG",
+   the same_bus rule), found on outside code: a loop that loads four
+   walks from L2 and stores four to L1, with nothing paired, now has
+   two of its loads on DM and two of its stores on PM.  A PM load from
+   L2 right after a PM access to L1 sends its request late (selsim's
+   board-fitted rule, sets 136 and 270-272), so the loop costs 56
+   cycles a pass instead of 52: 2.8 % of the whole program.  Fix:
+   apply same_bus only where at least two loaded walks share one object
+   (a scratch diff exists; it keeps the commit's code in 22 of the 39
+   corpus cases same_bus changes, and the other 17 move by at most
+   8 cycles).  Better still, teach loop_cost the late-request rule and
+   keep whichever DAG assignment it costs lower.  Add a corpus case
+   written fresh for this pattern (four L2 loads, four L1 stores, a
+   common factor) with board-measured ticks, so it cannot come back.
+
 42. [tooling] Coverage of the instruction set: count which encoding-table
    entries and syntax forms the tests, item 40 and item 41 exercise, and
    report those none does.  Unexercised means unchecked.
