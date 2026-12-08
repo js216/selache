@@ -2518,6 +2518,19 @@ impl<'p> Machine<'p> {
         if (u >> 4) & 0xF >= 6 {
             self.sysreg_written = Some((u & 0xFF, self.instret));
         }
+        // A write of ASTATx, ASTATy, STKYx or STKYy three cycles or more
+        // after a change of the bit FIFO's pointer shows the change to a
+        // branch's SF from two cycles on (the board, 2026-12-07: `BFFWRP
+        // = 40; NOP; BIT CLR ASTATX 0x0; NOP; IF SF JUMP` jumps, the BIT
+        // operation a cycle late by its read, not with no NOP before the
+        // jump; `ASTATX = R2` there does not, one more NOP before it
+        // does; first after the change neither does).
+        if matches!(u & 0xFF, 0x76..=0x79) {
+            let t = self.cycles;
+            for h in self.bffwrp_hist.iter_mut().filter(|h| h.0 <= t + 3) {
+                h.0 = h.0.min(t + 2);
+            }
+        }
         match (u >> 4) & 0xF {
             0 => {
                 self.set_rf(u, v);
@@ -7252,11 +7265,22 @@ impl<'p> Machine<'p> {
                 // A BIT SET or CLR of MODE1 naming any bit but PEYEN waits
                 // six cycles, whatever it changes, five right after
                 // another (xtest/simcal_mb.py set 123: PEYEN alone none,
-                // BDCST9 or TRUNC six, two in a row eleven, four 21).
-                if sreg == 0x02 && op <= 1 && data & !MODE1_PEYEN != 0 {
+                // BDCST9 or TRUNC six, two in a row eleven, four 21); so
+                // does one naming none, and TGL (the board, 2026-12-07, by
+                // EMUCLK: `BIT SET MODE1 0x0` and `BIT TGL MODE1 0x0` six).
+                // One of MODE2 waits five.  A TST or XOR, or a bit
+                // operation on another register, waits as a read of it
+                // does (BIT TST of MODE1, ASTATX, FLAGS or IRPTL, BIT CLR of
+                // STKYX one, of USTAT1, IMASK or MMASK none).
+                let writes = matches!(op, 0 | 1 | 4);
+                if sreg == 0x02 && writes && data != MODE1_PEYEN {
                     let in_a_row = self.mode1_waited != 0 && self.mode1_waited + 1 == self.instret;
                     self.cycles += if in_a_row { 5 } else { 6 };
                     self.mode1_waited = self.instret;
+                } else if sreg == 0x04 && writes {
+                    self.cycles += 5;
+                } else if !(sreg == 0x02 && writes) {
+                    self.sysreg_read_wait(0x70 | sreg as u32);
                 }
                 let u = 0x70 | sreg as u32;
                 // In SIMD the ASTAT and STKY pairs have a complementary
@@ -10735,6 +10759,36 @@ mod tests {
         let m = run(&[&pre[..], &["IF NOT TRUE JUMP (PC, 1), R10 = R11 + R15", "IF GE R0 = PASS R5"]].concat());
         assert_eq!(m.rf(0), 5);
         assert_eq!(run(&[&pre[..], &["R10 = R11 + R15", "IF GE R0 = PASS R5"]].concat()).rf(0), 0);
+    }
+
+    /// BIT SET, CLR or TGL of MODE1 waits six cycles naming no bit too,
+    /// of MODE2 five; other bit operations wait as a read of their
+    /// register does (the board, 2026-12-07, by EMUCLK).
+    #[test]
+    fn bit_operations_on_system_registers_wait() {
+        let base = cycles(&["NOP"]);
+        for (op, more) in [("BIT SET MODE1 0x0", 6), ("BIT TGL MODE1 0x0", 6), ("BIT CLR MODE1 0x200000", 0),
+                           ("BIT SET MODE2 0x0", 5), ("BIT TST MODE1 0x0", 1), ("BIT TST ASTATX 0x0", 1),
+                           ("BIT CLR STKYX 0x0", 1), ("BIT TST MODE2 0x0", 0), ("BIT SET USTAT1 0x0", 0)] {
+            assert_eq!(cycles(&[op]), base + more, "{op}");
+        }
+    }
+
+    /// A write of ASTATx or STKYx three cycles or more after a change of
+    /// BFFWRP shows it to a branch's SF two cycles on (the board,
+    /// 2026-12-07).
+    #[test]
+    fn a_status_write_shows_a_fifo_change_to_a_branch_early() {
+        let j = |mid: &[&str]| {
+            let p = [&["R1 = 1", "R2 = 0x40", "BFFWRP = 0", "NOP", "NOP", "NOP", "NOP", "NOP", "NOP", "BFFWRP = 40"][..], mid,
+                     &["IF SF JUMP (PC, 2)", "R1 = 9", "NOP"]].concat();
+            run(&p).rf(1)
+        };
+        assert_eq!(j(&["NOP", "BIT CLR ASTATX 0x0", "NOP"]), 1);
+        assert_eq!(j(&["NOP", "BIT CLR ASTATX 0x0"]), 9);
+        assert_eq!(j(&["BIT CLR ASTATX 0x0", "NOP", "NOP"]), 9);
+        assert_eq!(j(&["NOP", "ASTATX = R2", "NOP"]), 9);
+        assert_eq!(j(&["NOP", "NOP", "ASTATX = R2", "NOP"]), 1);
     }
 
     /// A multiply into MRF or MRB waits for a float result made just
