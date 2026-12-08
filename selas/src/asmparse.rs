@@ -2510,7 +2510,7 @@ fn parse_mem_access(text: &str, line: u32) -> Result<(Instruction, Option<String
         let parts: Vec<&str> = inner.split(',').map(str::trim).collect();
         if parts.len() == 1 {
             // Single operand: absolute address (Type 14).
-            let (addr, sym) = resolve_abs_addr(parts[0], line);
+            let (addr, sym) = resolve_abs_addr(parts[0], line)?;
             let ureg = parse_ureg_or_dreg(rhs, line)?;
             return Ok((
                 Instruction::UregAbsAccess {
@@ -2536,7 +2536,7 @@ fn parse_mem_access(text: &str, line: u32) -> Result<(Instruction, Option<String
         let parts: Vec<&str> = inner.split(',').map(str::trim).collect();
         if parts.len() == 1 {
             // Single operand: absolute address (Type 14).
-            let (addr, sym) = resolve_abs_addr(parts[0], line);
+            let (addr, sym) = resolve_abs_addr(parts[0], line)?;
             let ureg = parse_ureg_or_dreg(lhs, line)?;
             return Ok((
                 Instruction::UregAbsAccess {
@@ -5349,23 +5349,28 @@ fn parse_clip(rn: Ureg, rhs: &str, is_float: bool, line: u32) -> Result<ComputeO
 /// Resolve an absolute address: parse as number, eval as constant expression,
 /// or treat as a symbolic reference (placeholder 0 with the symbol name
 /// for relocation). Returns (value, optional_symbol_name).
-fn resolve_abs_addr(text: &str, _line: u32) -> (u32, Option<String>) {
-    if let Some(v) = parse_signed_number(text) {
-        return (v as u32, None);
-    }
-    if let Some(v) = eval_const_expr(text) {
-        return (v as u32, None);
+/// A number that does not fit the 32-bit address field is an error: it
+/// was cut to its low 32 bits, so `DM(0x100000000)` read address 0.
+fn resolve_abs_addr(text: &str, line: u32) -> Result<(u32, Option<String>)> {
+    if let Some(v) = parse_signed_number(text).or_else(|| eval_const_expr(text)) {
+        if !(-(1i64 << 31)..=i64::from(u32::MAX)).contains(&v) {
+            return Err(Error::Parse {
+                line,
+                msg: format!("absolute address {text} does not fit 32 bits"),
+            });
+        }
+        return Ok((v as u32, None));
     }
     // `label + N` / `label - N`: the offset goes to the relocation's addend.
     if let Some((label, adj)) = split_label_addend(text) {
         if is_label_token(label) {
-            return (adj as i32 as u32, Some(label.to_string()));
+            return Ok((adj as i32 as u32, Some(label.to_string())));
         }
     }
     // Treat as a forward-referenced symbol. Return 0 as placeholder;
     // the caller must emit a relocation so the linker patches the
     // absolute address at link time.
-    (0, Some(text.to_string()))
+    Ok((0, Some(text.to_string())))
 }
 
 /// Find the closing ')' that matches the '(' at `open`, respecting nesting.
@@ -7412,6 +7417,25 @@ mod tests {
         assert_eq!(w("CJUMP 0x1234 (DB)"), [0x18, 0x04, 0x00, 0x00, 0x12, 0x34]);
         assert!(parse_instruction("CJUMP (PC, 0x800000) (DB)").is_err());
         assert!(parse_instruction("CJUMP 0x1000000 (DB)").is_err());
+    }
+
+    /// Type 14's address is 32 bits.  A larger number was cut to its low
+    /// 32 bits, so `DM(0x100000000)` read and wrote address 0; it is now
+    /// an error, like an out-of-range shift count.
+    #[test]
+    fn an_absolute_address_must_fit_32_bits() {
+        let w = |t: &str| encode::encode_word(&parse_instruction(t).unwrap()).unwrap();
+        assert_eq!(w("R2 = DM(0xFFFFFFFF)") & 0xFFFF_FFFF, 0xFFFF_FFFF);
+        assert_eq!(w("DM(0x7FFFFFFF + 1) = R2") & 0xFFFF_FFFF, 0x8000_0000);
+        for t in [
+            "R2 = DM(0x100000000) (SW)",
+            "DM(0x100000000) = R2",
+            "S6 = PM(0x100000000)",
+            "R0 = DM(0xFFFFFFFF + 1)",
+            "DM(-0x80000001) = R2",
+        ] {
+            assert!(parse_instruction(t).is_err(), "{t} was accepted");
+        }
     }
 
     /// Type 11a takes an ELSE compute, e in bit 25 (Figure 15-5); selas
