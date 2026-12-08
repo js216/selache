@@ -1,18 +1,3 @@
-7. [correctness] GitHub PR #8 by Leomayoral (branch fix/return-modifiers,
-   head ccf9895cf): RTS and RTI ignore modifiers they do not have.  The
-   return parser looks for DB and LR anywhere in the modifier text and
-   drops every other word, so `RTS (LA)`, `RTS (NW)`, `RTI (CI)` and
-   `RTS (CI)` assemble as plain returns, `RTS (DB, DB)` is accepted,
-   and `RTI (LR)` sets the LR bit RTI has no such option for.  Seen on
-   main at 01ddaaa94 too.  The PR makes RTS take (DB) and (LR), RTI only
-   (DB), each once, anything else an error.  Check on main first; take
-   the PR's code and tests only after their expected words are derived
-   from the Programming Reference's Type 11a or checked on the board
-   (never the PR's own expected words).  Sweep the class: every
-   other instruction whose modifier list is parsed by looking for words.
-   Credit: Leomayoral as commit author if the code is used, otherwise a
-   Co-authored-by trailer; mention PR #8.
-
 6. [correctness] GitHub PR #9 by Leomayoral (branch
    fix/absolute-address-range, head 1be2d7b90): a Type 14 absolute
    address that does not fit 32 bits is cut to its low 32 bits, e.g.

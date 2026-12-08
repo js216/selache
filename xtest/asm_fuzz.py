@@ -601,6 +601,13 @@ class Gen:
             a = r.getrandbits(24)
             opts = r.choice([[], ["DB"], ["LA"], ["CI"], ["DB", "LA"]] if not b else [[], ["DB"]])
             t = ct + ("CALL" if b else "JUMP") + f" 0x{a:X}" + (f" ({', '.join(opts)})" if opts else "")
+            if r.random() < 0.1:
+                # No other row in the JUMP Encode Table: a word twice, (LA)
+                # with (CI), either on a CALL, a modifier no branch has.
+                bad = r.choice(["(DB, DB)", "(DB) (DB)", "(LA, CI)", "(CI) (LA)", "(NW)", "(LR)", "()"])
+                if b and r.random() < 0.5:
+                    bad = r.choice(["(LA)", "(CI)", "(DB, LA)", "(DB, CI)"])
+                return ct + ("CALL" if b else "JUMP") + f" 0x{a:X} {bad}", None, 0
             # Figure 15-1: 0000011 r b a cond, j 26, ci 24, addr 23:0.
             return t, ((0b0000011 << 41) | (b << 39) | (("LA" in opts) << 38) | (cv << 33) | (("DB" in opts) << 26)
                        | (("CI" in opts) << 24) | a), 0xFFFFFFFFFFFF
@@ -626,6 +633,10 @@ class Gen:
             opts = r.choice([[], ["DB"], ["LR"], ["DB", "LR"]] if not x else [[], ["DB"]])
             ct2, cf = self.comp_opt()
             t = ct + ("RTI" if x else "RTS") + (f" ({', '.join(opts)})" if opts else "")
+            if r.random() < 0.1:
+                # The RETURN Encode Table: RTS (DB), (LR), RTI (DB) alone.
+                bad = r.choice(["(LA)", "(CI)", "(NW)", "(DB, DB)", "(LR, LR)", "()"] + (["(LR)", "(DB, LR)"] if x else []))
+                return ct + ("RTI" if x else "RTS") + f" {bad}", None, 0
             e = int(bool(ct2) and bool(ct) and r.random() < 0.5)
             if ct2:
                 t += ", " + ("ELSE " if e else "") + ct2[:-2]
@@ -639,6 +650,10 @@ class Gen:
                        | (("LR" in opts) << 24) | cf), 0xFFFFFFFFFFFF
         if k == 11:  # Type 12a: LCNTR = data16, DO (PC, reladdr) UNTIL LCE
             n, rel = r.randrange(1, 1 << 16), r.randrange(1, 1 << 15)
+            if r.random() < 0.1:
+                # Type 12a's syntax table: UNTIL LCE, (F) the only modifier.
+                bad = r.choice(["FOREVER", "EQ", "NOT LCE", "LCE (FX)", "LCE (F) (F)", "LCE (DB)"])
+                return f"LCNTR = {self.num(n)}, DO (PC, {self.num(rel, 24)}) UNTIL {bad}", None, 0
             # Figure 15-7: 00001100 data[15:0] in 39:24, mode 23, reladdr.
             return (f"LCNTR = {self.num(n)}, DO (PC, {self.num(rel, 24)}) UNTIL LCE",
                     (0x0C << 40) | (n << 24) | rel, 0xFFFFFFFFFFFF)
@@ -755,6 +770,11 @@ class Gen:
         # (db,la); a CALL (db) only.
         opts = r.choice([[], ["DB"], ["LA"], ["CI"], ["DB", "LA"], ["DB", "CI"]] if not b else [[], ["DB"]])
         rel = int(r.random() < 0.3)
+        if r.random() < 0.05:
+            # The JUMPCLAUSE Encode Table has neither (LA) with (CI) nor
+            # either on a CALL.
+            bad = "(LA, CI)" if not b else r.choice(["(LA)", "(CI)", "(DB, LA)"])
+            return ct + ("CALL" if b else "JUMP") + f" (M{m + 8}, I{i + 8}) {bad}", None, 0
         if rel:
             off = r.randrange(-32, 32)
             tgt, f = f"(PC, {self.num(off, 6)})", off & 0x3F

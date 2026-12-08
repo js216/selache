@@ -1231,7 +1231,7 @@ fn parse_branch(text: &str, line: u32) -> Result<(Instruction, Option<String>)> 
                     // (DB), (LA), (CI) after the closing paren
                     let after = rest[close + 1..].trim();
                     let (db_part, else_text) = split_top_level_comma(after);
-                    let (leftover, delayed, la, ci) = strip_branch_mods(db_part);
+                    let (leftover, delayed, la, ci) = strip_branch_mods(db_part, call, line)?;
                     if !leftover.is_empty() {
                         return Err(Error::Parse {
                             line,
@@ -1276,7 +1276,7 @@ fn parse_branch(text: &str, line: u32) -> Result<(Instruction, Option<String>)> 
     // several.  A modifier left in the target text was taken for part
     // of a label's name.
     let (branch_text, else_text) = split_top_level_comma(rest);
-    let (target_text, delayed, la, ci) = strip_branch_mods(branch_text);
+    let (target_text, delayed, la, ci) = strip_branch_mods(branch_text, call, line)?;
     let target_text = target_text.to_string();
     let (target, label_ref) = parse_branch_target(&target_text, line)?;
     // `IF cond JUMP (PC,n), ELSE compute` runs the compute when the
@@ -1412,10 +1412,16 @@ fn parse_jump_else_move(call: bool, via: JumpVia, mods: bool, text: &str, line: 
 
 /// Peel the modifier groups off the end of a branch: `(DB)`, `(LA)`,
 /// `(CI)`, or several in one group, `(DB, LA)`.  Returns the rest and
-/// (delayed, loop abort, clear interrupt).
-fn strip_branch_mods(text: &str) -> (&str, bool, bool, bool) {
+/// (delayed, loop abort, clear interrupt).  The JUMP Encode Table of
+/// Type 8a and the JUMPCLAUSE tables of Types 9a and 9b have a jump with
+/// (DB), (LA), (CI), (DB, LA) or (DB, CI), and a call with (DB) alone:
+/// a word written twice, (LA) with (CI), and (LA) or (CI) on a call are
+/// errors.  They used to set their bits, `CALL x (LA)` an encoding no
+/// table has.
+fn strip_branch_mods(text: &str, call: bool, line: u32) -> Result<(&str, bool, bool, bool)> {
     let mut rest = text.trim();
     let (mut db, mut la, mut ci) = (false, false, false);
+    let err = |msg: String| Err(Error::Parse { line, msg });
     while rest.ends_with(')') {
         let Some(open) = rest.rfind('(') else { break };
         let inner = &rest[open + 1..rest.len() - 1];
@@ -1424,15 +1430,25 @@ fn strip_branch_mods(text: &str) -> (&str, bool, bool, bool) {
             break;
         }
         for w in words {
-            match w {
-                "DB" => db = true,
-                "LA" => la = true,
-                _ => ci = true,
+            let seen = match w {
+                "DB" => &mut db,
+                "LA" => &mut la,
+                _ => &mut ci,
+            };
+            if *seen {
+                return err(format!("({w}) written twice on a branch: {text}"));
             }
+            *seen = true;
         }
         rest = rest[..open].trim_end();
     }
-    (rest, db, la, ci)
+    if call && (la || ci) {
+        return err(format!("a CALL takes only (DB), no (LA) or (CI): {text}"));
+    }
+    if la && ci {
+        return err(format!("a jump takes (LA) or (CI), not both: {text}"));
+    }
+    Ok((rest, db, la, ci))
 }
 
 /// The `n` of a `(PC, n)` target: a constant (a number or an expression)
@@ -1467,6 +1483,14 @@ fn parse_branch_target(text: &str, line: u32) -> Result<(BranchTarget, Option<St
             line,
             msg: "missing ')' in branch target".into(),
         })?;
+        // Nothing after the target but the modifiers already peeled:
+        // `JUMP (PC, 3) (NW)` and `JUMP (PC, 3) junk` used to jump.
+        if close + 1 != text.len() {
+            return Err(Error::Parse {
+                line,
+                msg: format!("unexpected text after a branch target: {text}"),
+            });
+        }
         let inner = text[1..close].trim();
         let parts: Vec<&str> = inner.split(',').map(str::trim).collect();
         if parts.len() == 2 && parts[0] == "PC" {
@@ -1476,6 +1500,12 @@ fn parse_branch_target(text: &str, line: u32) -> Result<(BranchTarget, Option<St
         // Single-operand: (label) is an absolute jump to a label
         if parts.len() == 1 {
             let (addr, label_ref) = parse_address_or_label(parts[0], line)?;
+            if label_ref.as_deref().is_some_and(|l| !is_symbol_name(l)) {
+                return Err(Error::Parse {
+                    line,
+                    msg: format!("invalid branch target: {text}"),
+                });
+            }
             return Ok((BranchTarget::Absolute(addr), label_ref));
         }
         return Err(Error::Parse {
@@ -1484,9 +1514,25 @@ fn parse_branch_target(text: &str, line: u32) -> Result<(BranchTarget, Option<St
         });
     }
 
-    // Absolute address or symbolic label
+    // Absolute address or symbolic label.  A label is one name: a
+    // modifier no branch has, `JUMP x (NW)`, used to become part of a
+    // symbol `x (NW)` that nothing defines.
     let (addr, label_ref) = parse_address_or_label(text, line)?;
+    if label_ref.as_deref().is_some_and(|l| !is_symbol_name(l)) {
+        return Err(Error::Parse {
+            line,
+            msg: format!("invalid branch target: {text}"),
+        });
+    }
     Ok((BranchTarget::Absolute(addr), label_ref))
+}
+
+/// A symbol's name alone: letters, digits, `_`, `.` and `$`, not
+/// starting with a digit.
+fn is_symbol_name(s: &str) -> bool {
+    !s.is_empty()
+        && !s.as_bytes()[0].is_ascii_digit()
+        && s.chars().all(|c| c.is_ascii_alphanumeric() || "_.$".contains(c))
 }
 
 // ---------------------------------------------------------------------------
@@ -2019,8 +2065,23 @@ fn parse_do_loop(text: &str, line: u32) -> Result<(Instruction, Option<String>)>
     // written by hand or read back from a disassembly, its end a label or
     // an address alike.  Without it the loop is E2-active: selas chooses
     // F1 for no loop of its own.
-    if do_part.trim_end().ends_with("(F)") {
-        end_pc |= 1 << 23;
+    // The termination is LCE and nothing else (Type 12a's syntax
+    // table): the tail used to go unread, so `UNTIL FOREVER`, `UNTIL
+    // EQ` and `(FX)` all assembled as `UNTIL LCE`.
+    let tail = if do_part.starts_with('(') {
+        &do_part[do_part.find(')').map_or(0, |c| c + 1)..]
+    } else {
+        &do_part[do_part.find("UNTIL").unwrap_or(0)..]
+    };
+    match tail.replace(' ', "").as_str() {
+        "UNTILLCE" => {}
+        "UNTILLCE(F)" => end_pc |= 1 << 23,
+        _ => {
+            return Err(Error::Parse {
+                line,
+                msg: format!("LCNTR's DO loop ends UNTIL LCE, optionally (F): {}", tail.trim()),
+            })
+        }
     }
 
     // Counter is either a number or a register name
@@ -7631,6 +7692,65 @@ mod tests {
         for t in [
             "RTS (LA)", "RTS (CI)", "RTS (NW)", "RTS (DB, DB)", "RTS ()", "RTI (LR)", "RTI (CI)", "RTI (LA)",
             "RTI (DB, LR)", "IF EQ RTS (CI)", "IF EQ RTI (LR), R0 = R1 + R2", "IF NE RTS (LA), ELSE R7 = R4 * R4 (SSI)",
+        ] {
+            assert!(parse_instruction(t).is_err(), "{t} was accepted");
+        }
+    }
+
+    /// The JUMP Encode Table of Type 8a and the JUMPCLAUSE tables of
+    /// Types 9a and 9b: a jump with (DB), (LA), (CI), (DB, LA) or (DB,
+    /// CI), a call with (DB) alone.  A word twice, (LA) with (CI), and
+    /// (LA) or (CI) on a call used to set their bits; a group of other
+    /// words became part of the label, and text after a `(PC, n)` or
+    /// `(label)` target went unread.  Sweep of PR #8's class.  The words
+    /// are Figure 15-1's fields: 0000011r in bits 47-40 (r, bit 40,
+    /// PC-relative), b (CALL) bit 39, a (LA) bit 38, cond 37-33, j (DB)
+    /// bit 26, ci bit 24.
+    #[test]
+    fn a_branch_refuses_modifiers_its_table_lacks() {
+        let w = |t: &str| encode::encode_word(&parse_instruction(t).unwrap()).unwrap();
+        let (pc, call, la, always, j, ci) = (0x07_u64 << 40, 1 << 39, 1 << 38, 31_u64 << 33, 1 << 26, 1 << 24);
+        assert_eq!(w("JUMP (PC, 2) (DB, LA)"), pc | la | always | j | 2);
+        assert_eq!(w("JUMP (PC, 2) (CI) (DB)"), pc | always | j | ci | 2);
+        assert_eq!(w("CALL (PC, 2) (DB)"), pc | call | always | j | 2);
+        for t in [
+            "JUMP lbl (DB, DB)",
+            "JUMP lbl (DB) (DB)",
+            "JUMP lbl (LA, CI)",
+            "JUMP (PC, 2) (LA) (CI)",
+            "CALL lbl (LA)",
+            "CALL lbl (CI)",
+            "CALL (PC, 2) (DB, LA)",
+            "CALL (M8, I8) (LA)",
+            "IF EQ CALL (PC, 3) (CI), R0 = R1 + R2",
+            "IF EQ JUMP (M8, I8) (LA, CI), R0 = R1 + R2",
+            "JUMP lbl (NW)",
+            "JUMP lbl (LR)",
+            "JUMP lbl ()",
+            "JUMP (PC, 3) (NW)",
+            "JUMP (PC, 3) junk",
+            "JUMP (lbl) junk",
+            "CALL (PC, 3) (DB) x",
+        ] {
+            assert!(parse_instruction(t).is_err(), "{t} was accepted");
+        }
+    }
+
+    /// Type 12a ends UNTIL LCE, with (F) for an F1-active loop (its
+    /// syntax table, mode bit 23, Figure 15-7); the text after the end
+    /// used to go unread, so any termination assembled as LCE.
+    #[test]
+    fn a_counted_loop_ends_until_lce() {
+        let w = |t: &str| encode::encode_word(&parse_instruction(t).unwrap()).unwrap();
+        assert_eq!(w("LCNTR = 4, DO (PC, 3) UNTIL LCE"), 0x0c_u64 << 40 | 4 << 24 | 3);
+        assert_eq!(w("LCNTR = 4, DO (PC, 3) UNTIL LCE (F)"), 0x0c_u64 << 40 | 4 << 24 | 1 << 23 | 3);
+        for t in [
+            "LCNTR = 4, DO (PC, 3) UNTIL FOREVER",
+            "LCNTR = 4, DO (PC, 3) UNTIL EQ",
+            "LCNTR = R0, DO (PC, 3) UNTIL NOT LCE",
+            "LCNTR = 4, DO (PC, 3) UNTIL LCE (FX)",
+            "LCNTR = 4, DO (PC, 3) UNTIL LCE (F) (F)",
+            "LCNTR = 4, DO lbl UNTIL LCE junk",
         ] {
             assert!(parse_instruction(t).is_err(), "{t} was accepted");
         }

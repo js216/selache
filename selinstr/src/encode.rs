@@ -1387,7 +1387,10 @@ pub fn encode_word(instr: &Instruction) -> Result<u64, EncodeError> {
             la,
             ci,
             compute,
-        } => encode_type9a(call, cond, pm_i, pm_m, delayed, la, ci, &compute),
+        } => {
+            branch_mods(call, la, ci)?;
+            encode_type9a(call, cond, pm_i, pm_m, delayed, la, ci, &compute)
+        }
         Instruction::JumpElseMove {
             cond,
             target,
@@ -2127,6 +2130,12 @@ fn encode_type11a(
             msg: "an ELSE needs a compute after it".into(),
         });
     }
+    // The RETURN Encode Table has RTI and RTI (DB) only.
+    if interrupt && lr {
+        return Err(EncodeError {
+            msg: "RTI takes no (LR)".into(),
+        });
+    }
     let comp = encode_compute_opt(&compute)?;
     let x = if interrupt { 1u64 } else { 0u64 };
     let j = if delayed { 1u64 } else { 0u64 };
@@ -2167,6 +2176,22 @@ fn encode_type2(cond: u8, compute: ComputeOp) -> Result<u64, EncodeError> {
 
 /// Type 8a/8b: bit 39 CALL, bit 38 (LA), bits[37:33] cond, bit 26
 /// (DB), bit 24 (CI), then the address.
+/// Type 8a's JUMP Encode Table and the JUMPCLAUSE tables of Types 9a
+/// and 9b: a jump takes (LA) or (CI), not both, and a call neither.
+fn branch_mods(call: bool, la: bool, ci: bool) -> Result<(), EncodeError> {
+    if call && (la || ci) {
+        return Err(EncodeError {
+            msg: "a CALL takes no (LA) or (CI)".into(),
+        });
+    }
+    if la && ci {
+        return Err(EncodeError {
+            msg: "a jump takes (LA) or (CI), not both".into(),
+        });
+    }
+    Ok(())
+}
+
 fn encode_branch(
     call: bool,
     cond: u8,
@@ -2175,6 +2200,7 @@ fn encode_branch(
     la: bool,
     ci: bool,
 ) -> Result<u64, EncodeError> {
+    branch_mods(call, la, ci)?;
     let j = if call { 1u64 } else { 0u64 };
     let db = if delayed { 1u64 << 26 } else { 0 };
     let cond_bits = ((cond as u64 & 0x1F) << 33) | ((la as u64) << 38) | ((ci as u64) << 24);
@@ -2222,6 +2248,7 @@ fn encode_type11(
     ci: bool,
     compute: &CondCompute,
 ) -> Result<u64, EncodeError> {
+    branch_mods(call, la, ci)?;
     // The offset field is 6 bits signed.  Type 10 reaches 24 bits, so a
     // branch that needs the range cannot carry a compute at all; say so
     // rather than truncating to a target the programmer did not write.
@@ -2983,6 +3010,24 @@ mod tests {
     /// BFFWRP's written one in the Ry field; the immediate forms Type 6a
     /// codes 0x14, 0x16, 0x1D and 0x1F, a register field they do not use
     /// 0 (set, the board traps ILOPI), BFFWRP's data7 with dataex 0.
+    /// No encoding the tables lack: RTI (LR) (Type 11a's RETURN Encode
+    /// Table), a CALL with (LA) or (CI), a jump with both (Type 8a's JUMP
+    /// Encode Table, Types 9a and 9b's JUMPCLAUSE), on every branch form.
+    #[test]
+    fn branch_and_return_modifiers_outside_the_tables_are_refused() {
+        let ret = |interrupt, lr| Instruction::Return { interrupt, cond: 31, delayed: false, lr, els: false, compute: None };
+        assert!(encode_word(&ret(true, true)).is_err());
+        assert!(encode_word(&ret(false, true)).is_ok());
+        for (call, la, ci, ok) in [(false, true, false, true), (false, false, true, true), (false, true, true, false),
+            (true, true, false, false), (true, false, true, false), (true, false, false, true)]
+        {
+            let direct = Instruction::Branch { call, cond: 31, target: BranchTarget::PcRelative(2), delayed: true, la, ci };
+            let indirect = Instruction::IndirectBranch { call, cond: 31, pm_i: 0, pm_m: 0, delayed: false, la, ci, compute: None };
+            assert_eq!(encode_word(&direct).is_ok(), ok, "{direct:?}");
+            assert_eq!(encode_word(&indirect).is_ok(), ok, "{indirect:?}");
+        }
+    }
+
     #[test]
     fn bit_fifo_words() {
         let sh = |op| encode_word(&Instruction::Compute { cond: 31, compute: ComputeOp::Shift(op) }).unwrap();
