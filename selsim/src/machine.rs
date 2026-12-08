@@ -1062,7 +1062,7 @@ pub struct Machine<'p> {
     flags_instret: [u64; 3],
     /// The instruction that last set fixed-point ALU flags by a compute,
     /// and whether it ran under ALUSAT (alu_lt).
-    alu_sat_at: (u64, bool),
+    alu_sat_at: [(u64, bool); 2],
     /// The fixed-point adder's last two outputs (alu, dag_glitch).
     alu_latch: (u32, u32),
     /// A float ALU result moved into a DAG register in the same
@@ -1561,7 +1561,7 @@ impl<'p> Machine<'p> {
             dual_one_block: false,
             dual_reads_one_block: false,
             flags_instret: [0; 3],
-            alu_sat_at: (u64::MAX - 1, false),
+            alu_sat_at: [(u64::MAX - 1, false); 2],
             alu_latch: (0, 0),
             glitch: None,
             glitch_i: None,
@@ -2827,10 +2827,11 @@ impl<'p> Machine<'p> {
         if a.af {
             a.an && !a.az
         } else {
-            let sat = match (of, self.alu_sat_at) {
+            let made = self.alu_sat_at[usize::from(self.pey)];
+            let sat = match (of, made) {
                 (CondOf::Branch, _) if self.bsat_at + 1 == self.instret => self.bsat_prev,
                 (CondOf::Branch, _) => self.bsat,
-                (CondOf::Forward, _) if self.alu_sat_at.0 + 2 == self.instret => self.bsat,
+                (CondOf::Forward, _) if made.0 + 2 == self.instret => self.bsat,
                 (CondOf::Compute | CondOf::Forward, (at, made)) if at + 1 == self.instret => made,
                 _ => self.mode1 & MODE1_ALUSAT != 0,
             };
@@ -2882,7 +2883,7 @@ impl<'p> Machine<'p> {
         }
         if matches!(c & 15, 1 | 2)
             && c < 31
-            && self.alu_sat_at.0.wrapping_add(2) == self.instret
+            && self.alu_sat_at[usize::from(self.pey)].0.wrapping_add(2) == self.instret
             && self.cond_on(c, &a, CondOf::Forward)? != taken
         {
             let mut m = self.fwd_miss.get();
@@ -3711,8 +3712,14 @@ impl<'p> Machine<'p> {
         // TRUE JUMP (PC, 1), R10 = R11 + R15` wrapping, then `IF GE R0 =
         // PASS R5` runs, after a plain add it does not).
         let m = if self.in_branch || self.cond_as_branch { self.mode1 } else { self.mode1c() };
-        self.alu_sat_at = (self.instret, m & MODE1_ALUSAT != 0);
-        self.bsat = self.alu_sat_at.1;
+        // Each element's flags carry their own: PEx's conditional
+        // compute does not retag the flags PEy's condition tests (the
+        // board, 2026-12-07: in SIMD after `PUSH STS; POP STS`, `R14 = R5
+        // + R4, R13 = R5 - R4` wrapping in both, then `IF LT R9 = PASS
+        // R8` true in PEx leaves S9 by PEy's ALUSAT off).
+        let tag = (self.instret, m & MODE1_ALUSAT != 0);
+        self.alu_sat_at[usize::from(self.pey)] = tag;
+        self.bsat = tag.1;
         self.bsat_at = u64::MAX - 1;
         self.set_rf(rn, v);
         self.astat.az = v == 0;
@@ -3912,6 +3919,22 @@ impl<'p> Machine<'p> {
         self.astat.cacc = (self.astat.cacc >> 1) | ((gt as u8) << 7);
     }
 
+    /// A fixed-point result of the float ALU is as late as a float one
+    /// (`Fix`): the next compute reading it waits a cycle.  So LOGB's and
+    /// MANT's (the board, 2026-12-08: `R10 = LOGB F9` or `R10 = MANT F9`,
+    /// then an add, a shift, a multiply or a float add reading R10, 4
+    /// cycles between EMUCLK reads, 3 with a NOP in its place).
+    fn fp_fixed_result(&mut self, rn: u32) {
+        self.producers[(rn & 15) as usize] = Producer {
+            at: self.instret,
+            fp_compute: true,
+            mul: false,
+            cond: false,
+            compute: true,
+            dp_late: false,
+        };
+    }
+
     /// Write a float ALU result: round, flag, place.
     fn set_float(&mut self, rn: u32, x: f64, ai: bool, frac_bits: u32) {
         self.set_float_exact(rn, x, 0.0, ai, frac_bits);
@@ -4062,6 +4085,7 @@ impl<'p> Machine<'p> {
                 self.set_fixed(rn, v, false, !nan && exp == 0xFF);
                 let a = &mut self.astat;
                 (a.as_, a.an, a.ai, a.af) = (!nan && r >> 39 != 0, false, nan, true);
+                self.fp_fixed_result(rn);
             }
             // A NaN's is all ones with AI; an infinity's +infinity, a
             // zero's or a denormal's -infinity, both with AV, or under
@@ -4088,6 +4112,7 @@ impl<'p> Machine<'p> {
                     self.set_fixed(rn, (exp - 127) as u32, false, false);
                 }
                 self.astat.af = true;
+                self.fp_fixed_result(rn);
             }
             Recips { rn, rx } | Rsqrts { rn, rx } => {
                 let x = fx(self, rx);
@@ -7488,6 +7513,10 @@ impl<'p> Machine<'p> {
                 if ops & 0x08 != 0 {
                     // ASTATy too (the board, 2026-12-07, SISD and SIMD).
                     let (m1, a, ay) = self.sts.pop().ok_or("POP STS with an empty stack")?;
+                    // So from a status pop on (the board, 2026-12-08:
+                    // `PUSH STS; BFFWRP = 105; POP STS; IF SF JUMP` jumps,
+                    // BFFWRP 26 before).
+                    self.bffwrp_hist.clear();
                     self.bsat_prev = self.bsat;
                     self.bsat = m1 & MODE1_ALUSAT != 0;
                     self.bsat_at = self.instret;
@@ -10968,6 +10997,32 @@ mod tests {
         assert_eq!(sc(0xFFFF_FF40), (0x8000_0000, true));
     }
 
+    /// In SIMD each element's flags keep the ALUSAT they were made under:
+    /// PEx's conditional compute right after does not change what PEy's
+    /// condition sees (the board, 2026-12-07).
+    #[test]
+    fn simd_elements_keep_their_own_alusat_tags() {
+        let m = run(&["R5 = 0xFFFFFFFE", "R4 = 0x4955E272", "S5 = 0x59645822", "S4 = 0x5E5FB91B", "R8 = 7", "S8 = 7",
+                      "R9 = 0", "S9 = 0", "BIT SET MODE1 0x2000", "MMASK = 0x2000", "BIT SET MODE1 0x200000", "NOP", "NOP",
+                      "PUSH STS", "POP STS", "R14 = R5 + R4, R13 = R5 - R4", "IF LT R9 = PASS R8"]);
+        // PEx's subtraction is negative: LT, R9 written.  PEy's add
+        // wraps under the MODE1 the push left: AN and AV, so LT by its
+        // ALUSAT, off, is false.
+        assert_eq!((m.rf(9), (m.s[9] >> 8) as u32), (7, 0));
+    }
+
+    /// LOGB's and MANT's results are as late as FIX's: the next compute
+    /// reading one waits a cycle (the board, 2026-12-08, by EMUCLK).
+    #[test]
+    fn logb_and_mant_results_are_late() {
+        let pre = ["R9 = 0x40490FDB", "R4 = 5"];
+        for op in ["R10 = LOGB F9", "R10 = MANT F9", "R10 = FIX F9"] {
+            let used = cycles(&[&pre[..], &[op, "R11 = R10 + R4"]].concat());
+            let free = cycles(&[&pre[..], &[op, "R11 = R9 + R4"]].concat());
+            assert_eq!(used, free + 1, "{op}");
+        }
+    }
+
     /// A taken delayed branch's flush costs its cycles after the slots
     /// on the board (2026-12-07): EMUCLK in slot 1 and 2 reads 2 and 3
     /// on from just before the jump, at the target 8; a change of the
@@ -12895,6 +12950,10 @@ mod tests {
         assert_eq!((m.rf(2), m.rf(3)), (5, 9));
         // A status push brings the branch's SF up to date.
         let m = run(&["BFFWRP = 105", "PUSH STS", "IF SF JUMP (PC, 2)", "R3 = 9", "POP STS"]);
+        assert_eq!(m.rf(3), 0);
+        // So does a pop.
+        let m = run(&["BFFWRP = 26", "NOP", "NOP", "NOP", "NOP", "NOP", "PUSH STS", "BFFWRP = 105", "POP STS",
+                      "IF SF JUMP (PC, 2)", "R3 = 9", "R4 = 1"]);
         assert_eq!(m.rf(3), 0);
     }
 
