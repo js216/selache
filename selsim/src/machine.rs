@@ -1028,6 +1028,10 @@ pub struct Machine<'p> {
     /// The cycles a branch's compute waits for its operands, which the
     /// branch's SF test comes after (`branch_bffwrp`).
     branch_lead: u64,
+    /// The cycles the instruction's compute waits for its operands, by
+    /// which its condition's LT no longer takes the ALUSAT the flags
+    /// were made under (`alu_lt`).
+    cond_wait: u64,
     flag_held: u64,
     /// The running instruction is in a taken delayed branch's slots.
     in_slot: bool,
@@ -1621,6 +1625,7 @@ impl<'p> Machine<'p> {
             addr_ready: 0,
             compute_held: 0,
             branch_lead: 0,
+            cond_wait: 0,
             flag_held: 0,
             in_slot: false,
             late_cond_shift: (0, Vec::new()),
@@ -2858,7 +2863,15 @@ impl<'p> Machine<'p> {
                 (CondOf::Branch, _) if self.bsat_at + 1 == self.instret => self.bsat_prev,
                 (CondOf::Branch, _) => self.bsat,
                 (CondOf::Forward, _) if made.0 + 2 == self.instret => self.bsat,
-                (CondOf::Compute | CondOf::Forward, (at, made)) if at + 1 == self.instret => made,
+                // A compute that waits for its operands tests by MODE1
+                // as it stands (the board, 2026-12-08: after `PUSH STS;
+                // POP STS` with ALUSAT on, `R11 = R0 * R6 (SSFR), R7 = R11
+                // + R15, R13 = R11 - R15` overflowing, then `IF LE R9 =
+                // PASS R11`, `R11 + R14`, a shift or a multiply of R11
+                // waiting for the product do not run, `IF LE R9 = PASS
+                // R14` does).
+                (CondOf::Compute, (at, made)) if at + 1 == self.instret && self.cond_wait == 0 => made,
+                (CondOf::Forward, (at, made)) if at + 1 == self.instret => made,
                 _ => self.mode1 & MODE1_ALUSAT != 0,
             };
             a.an ^ (a.av && !sat)
@@ -6193,6 +6206,12 @@ impl<'p> Machine<'p> {
             instr,
             Instruction::BranchCompute { .. } | Instruction::IndirectBranch { compute: Some(_), .. } | Instruction::Return { compute: Some(_), .. }
         );
+        self.cond_wait = match instr {
+            Instruction::ImmShift { rx, .. } | Instruction::ImmShiftMem { rx, .. } => {
+                u64::from(self.producers[(rx & 15) as usize].late_for_compute() && self.late_pending(rx))
+            }
+            _ => Self::instr_compute(&instr).map_or(0, |c| self.operand_wait(&c).saturating_sub(self.dag_held)),
+        };
         self.branch_lead = match instr {
             Instruction::BranchCompute { .. }
             | Instruction::JumpElseMove { .. }
@@ -11145,6 +11164,24 @@ mod tests {
         let m = run(&["BIT SET MODE1 0x10000", "NOP", "R4 = 0x7FFFFFFF", "F8 = FLOAT R4", "F9 = PASS F8"]);
         assert_eq!(m.r40(8), 0x4E_FFFF_FFFE);
         assert_eq!(m.rf(9), 0x4EFF_FFFF);
+    }
+
+    /// A conditional compute that waits for its operands tests LT by
+    /// MODE1's ALUSAT as it stands, not the one the flags were made
+    /// under (the board, 2026-12-08).
+    #[test]
+    fn a_waiting_conditional_compute_tests_lt_by_mode1_now() {
+        // After `PUSH STS; POP STS` with ALUSAT on, cleared by MMASK, the
+        // subtraction wraps: AV, not AN.  By its ALUSAT LE holds, by
+        // MODE1's not.
+        let pre = ["R8 = 0x80000000", "R12 = 1", "R1 = 0x40000000", "R4 = 0x40000000", "R3 = 3", "R9 = 0",
+                   "BIT SET MODE1 0x2000", "MMASK = 0x2000", "PUSH STS", "POP STS"];
+        let r9 = |c: &str, t: &str| run(&[&pre[..], &[c, t]].concat()).rf(9);
+        let c = "R0 = R1 * R4 (SSFR), R8 = R8 - R12";
+        assert_eq!(r9("R8 = R8 - R12", "IF LE R9 = PASS R3"), 3);
+        assert_eq!(r9(c, "IF LE R9 = PASS R3"), 3);
+        assert_eq!(r9(c, "IF LE R9 = PASS R0"), 0);
+        assert_eq!(r9(c, "IF LE R9 = LSHIFT R0 BY 1"), 0);
     }
 
     /// A taken delayed branch's flush costs its cycles after the slots
