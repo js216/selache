@@ -1116,6 +1116,13 @@ pub struct Machine<'p> {
     /// instruction before, by instruction and element: the CI of an add
     /// right after takes it (alu, the board, 2026-12-07).
     ci_from_cond: std::cell::Cell<Option<(u64, bool, bool)>>,
+    /// A compute's condition tested on an ASTAT the instruction before
+    /// wrote, which the ASTAT as written would have decided the other
+    /// way: its instruction count and whether it ran (`cond`); then, if
+    /// it did not, the AC it would have left, a conditional add's carry
+    /// in right after (`alu`).
+    cond_other: std::cell::Cell<Option<(u64, bool)>>,
+    ac_other: Option<(u64, bool)>,
     /// The last instruction a compute's condition was tested in.
     cond_tested: std::cell::Cell<u64>,
     /// A conditional instruction whose condition the next compute's
@@ -1607,6 +1614,8 @@ impl<'p> Machine<'p> {
             cond_as_branch: false,
             in_branch: false,
             ci_from_cond: std::cell::Cell::new(None),
+            cond_other: std::cell::Cell::new(None),
+            ac_other: None,
             cond_tested: std::cell::Cell::new(u64::MAX),
             fwd_miss: std::cell::Cell::new([None, None]),
             fwd_stale: [None, None],
@@ -2975,6 +2984,9 @@ impl<'p> Machine<'p> {
             _ => self.astat,
         };
         let taken = self.cond_on(c, &a, CondOf::Compute)?;
+        if !self.pey && !self.simd && c < 31 && !std::ptr::eq(&a, &self.astat) && self.cond_on(c, &self.astat, CondOf::Compute)? != taken {
+            self.cond_other.set(Some((self.instret, taken)));
+        }
         // SF the same way: the next compute's operands see it as before a
         // change the instruction before made (the board, 2026-12-07:
         // `BFFWRP = 40; IF SF R14 = R9; R5 = PASS R14` writes R14 and
@@ -3879,8 +3891,9 @@ impl<'p> Machine<'p> {
         // CI` with R8's AC set adds the AC before the write (the board,
         // 2026-12-07; with `IF EQ` for the middle condition, or with the
         // add unconditional, the AC written).
-        let ci = match self.ci_from_cond.get() {
-            Some((at, pey, ac)) if at + 1 == self.instret && pey == self.pey && self.cond_tested.get() == self.instret => ac,
+        let ci = match (self.ci_from_cond.get(), self.ac_other) {
+            (Some((at, pey, ac)), _) if at + 1 == self.instret && pey == self.pey && self.cond_tested.get() == self.instret => ac,
+            (_, Some((at, ac))) if at + 1 == self.instret && !self.pey && self.cond_tested.get() == self.instret => ac,
             _ => self.astat.ac,
         } as u32;
         let (lx, ly) = match *op {
@@ -6035,6 +6048,15 @@ impl<'p> Machine<'p> {
     fn flush(&mut self, delayed: bool) {
         self.flushes += 1;
         self.branch_at = self.instret;
+        // A fetch put off by a PM access at most two instructions before
+        // is looked up where the fetch restarts (`step`): what it costs is
+        // not known until then, so it is not counted ahead either (the
+        // board, 2026-12-08: `R6 = PM(I8, M8); I13 = L; IF EQ JUMP (M8,
+        // I13), ELSE R9 = R9 + 1` taken, a NOP at L, `BFFWRP = 40` and
+        // five NOPs, then `IF SF JUMP` jumps as with a DM load in place of
+        // the PM one; insn_fuzz seed 318483753).
+        let now = self.instret;
+        self.due_early.retain(|&d| !(now + 3..=now + 5).contains(&d));
         let slots = if delayed { 2 } else { 0 };
         self.cycles += 6 - slots;
         if delayed {
@@ -6415,7 +6437,32 @@ impl<'p> Machine<'p> {
             }
             _ => 0,
         };
+        // Only where `cond` can test a stale ASTAT: cloning is costly.
+        let shadow = (matches!(Self::instr_compute(&instr), Some(ComputeOp::Alu(_)))
+            && Self::instr_cond(&instr).is_some_and(|c| c < 31)
+            && matches!(self.astat_written, Some((at, ..)) if at + 1 == self.instret))
+        .then(|| self.clone());
         let halted = self.exec(&instr, pc, next, in_delay);
+        // A conditional add right after a fixed ALU compute whose stale
+        // condition went the other way from the ASTAT written takes its
+        // carry from the outcome it did not have (the board, 2026-12-08:
+        // `R4 = R5 + R11` clearing AV, `BIT SET ASTATX 0x2`, `IF AV R0 =
+        // (R10 + R8)/2` not run, whose sum carries, then `IF NOT SZ R11 =
+        // R12 - R0 + CI - 1` adds 1; unconditional, 0; insn_fuzz seed
+        // 318483966): the AC of the compute run, run or not.
+        self.ac_other = match (self.cond_other.take(), shadow) {
+            (Some((at, ran)), Some(mut sh)) if at == self.instret => {
+                if ran {
+                    None
+                } else {
+                    sh.trace = false;
+                    sh.fwd_force = Some((self.instret, false));
+                    sh.cond_other.set(None);
+                    sh.exec(&instr, pc, next, in_delay).ok().map(|_| (self.instret, sh.astat.ac))
+                }
+            }
+            _ => None,
+        };
         self.in_branch = false;
         // A branch's compute waits for its operands run or not (the
         // board, 2026-12-08: `R0 = LOGB F10; IF NOT SF JUMP (PC, 1), ELSE
@@ -11764,6 +11811,48 @@ mod tests {
             assert_eq!(fix(false, x, op), (0xFF00_0000, 0xFFFF_FFFF), "{op}");
             assert_eq!(fix(true, x, op), (0, 0xFFFF_FFFF), "{op}");
         }
+    }
+
+    /// A conditional add right after a fixed ALU compute that a stale
+    /// condition skipped, where the ASTAT written would have run it,
+    /// takes the carry that compute would have left (the board,
+    /// 2026-12-08, insn_fuzz seed 318483966).
+    #[test]
+    fn a_conditional_add_takes_the_carry_of_a_compute_a_stale_condition_skipped() {
+        let ci = |mid: &str, add: &str| {
+            let m = run(&["R5 = 1", "R11 = 1", "R10 = 0xFFFFFFFF", "R8 = 1", "R12 = 5", "R0 = 9", "R4 = R5 + R11", "BIT SET ASTATX 0x2", mid, add]);
+            (m.rf(0), m.rf(11))
+        };
+        assert_eq!(ci("IF AV R0 = R10 + R8", "IF NOT SZ R11 = R12 + CI"), (9, 6));
+        assert_eq!(ci("IF AV R0 = R10 + R8", "R11 = R12 + CI"), (9, 5));
+        assert_eq!(ci("IF NOT AV R0 = R10 + R8", "IF NOT SZ R11 = R12 + CI"), (0, 6));
+        assert_eq!(ci("IF AV R0 = R10 * R8 (SSI)", "IF NOT SZ R11 = R12 + CI"), (9, 5));
+    }
+
+    /// A fetch a PM access put off right before a taken jump is not
+    /// counted ahead at the change of the FIFO's pointer after it: `IF
+    /// SF JUMP` sees the change as with a DM access there (the board,
+    /// 2026-12-08, insn_fuzz seed 318483753).
+    #[test]
+    fn a_pm_access_before_a_taken_jump_does_not_hold_back_sf() {
+        let sf = |acc: &str| {
+            let m = run(&["R3 = 0x2C2AF8", "I8 = R3", "I0 = R3", "M8 = 0", "M0 = 0", "BFFWRP = 0", "NOP", "NOP", "NOP", "NOP", "NOP", "NOP",
+                          "R10 = 0", "R10 = PASS R10", acc, "I13 = 0x112", "IF EQ JUMP (M8, I13), ELSE R9 = R9 + 1", "R3 = 5", "NOP",
+                          "BFFWRP = 40", "NOP", "NOP", "NOP", "NOP", "NOP", "IF SF JUMP (PC, 2)", "R4 = 1", "NOP"]);
+            m.rf(4)
+        };
+        assert_eq!(sf("R6 = PM(I8, M8)"), sf("R6 = DM(I0, M0)"));
+        // What a taken jump right after it leaves of an early count.
+        let p = Box::leak(Box::new(program(&["R3 = 0x2C2AF8", "I8 = R3", "M8 = 0", "R6 = PM(I8, M8)", "JUMP (PC, 1)", "NOP", "NOP"])));
+        let mut m = zeroed(p);
+        for _ in 0..4 {
+            m.step().unwrap();
+        }
+        let pending = m.due_early.len();
+        assert!(pending > 0);
+        m.step().unwrap();
+        assert!(m.due_early.len() <= pending);
+        assert!(m.due_early.iter().all(|&d| !(m.instret + 3..=m.instret + 5).contains(&d)));
     }
 
     /// PUSH STS and POP STS wait five cycles each (the board, 2026-12-08,
