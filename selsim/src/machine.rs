@@ -696,6 +696,10 @@ enum CondOf {
 const FLAGS_ALU: usize = 0;
 const FLAGS_MUL: usize = 1;
 const FLAGS_SHIFT: usize = 2;
+/// For a conditional branch's wait only (`branch_flags`): ASTATx or
+/// ASTATy written as a register, and BTF set by a BIT TST or XOR.
+const FLAGS_STAT: usize = 3;
+const FLAGS_BTF: usize = 4;
 
 /// `data_blocks` bits beside the L1 blocks' 0 to 3: data in L2, and a
 /// store.
@@ -1066,7 +1070,7 @@ pub struct Machine<'p> {
     /// Instruction count of the last operation to set each unit's flags
     /// (FLAGS_ALU, FLAGS_MUL, FLAGS_SHIFT): a condition waits only for
     /// the unit whose flags it tests (xtest/simcal_mb.py set 118).
-    flags_instret: [u64; 3],
+    flags_instret: [u64; 5],
     /// The instruction that last set fixed-point ALU flags by a compute,
     /// and whether it ran under ALUSAT (alu_lt).
     alu_sat_at: [(u64, bool); 2],
@@ -1112,8 +1116,8 @@ pub struct Machine<'p> {
     fwd_force: Option<(u64, bool)>,
     /// Cycle count at the same, and at the same before the running
     /// instruction.
-    flags_cycle: [u64; 3],
-    flags_before: [u64; 3],
+    flags_cycle: [u64; 5],
+    flags_before: [u64; 5],
     /// The running instruction's encoded Ry field (`load::ry_field`).
     ry: Option<u32>,
     /// The instruction count of the last 64-bit compute that ran, and
@@ -1567,7 +1571,7 @@ impl<'p> Machine<'p> {
             data_blocks: 0,
             dual_one_block: false,
             dual_reads_one_block: false,
-            flags_instret: [0; 3],
+            flags_instret: [0; 5],
             alu_sat_at: [(u64::MAX - 1, false); 2],
             alu_latch: (0, 0),
             glitch: None,
@@ -1584,8 +1588,8 @@ impl<'p> Machine<'p> {
             fwd_miss: std::cell::Cell::new([None, None]),
             fwd_stale: [None, None],
             fwd_force: None,
-            flags_cycle: [0; 3],
-            flags_before: [0; 3],
+            flags_cycle: [0; 5],
+            flags_before: [0; 5],
             ry: None,
             dp_ran: 0,
             dp_imposed: 0,
@@ -2619,6 +2623,12 @@ impl<'p> Machine<'p> {
                     }
                     self.bsat = self.mode1 & MODE1_ALUSAT != 0;
                     self.bsat_at = u64::MAX - 1;
+                    // A conditional branch waits for it a cycle longer
+                    // than for a compute's flags (`branch_flags`).
+                    for g in [FLAGS_STAT, FLAGS_BTF] {
+                        self.flags_cycle[g] = self.cycles;
+                        self.flags_instret[g] = self.instret;
+                    }
                     if n == 6 {
                         self.astat = Astat::from_u32(v);
                     } else {
@@ -4994,6 +5004,13 @@ impl<'p> Machine<'p> {
                 if let MulOp::FMul { rx, ry, .. } | MulOp::Fix { rx, ry, .. } = *m {
                     v.extend([rx, ry]);
                 }
+                // MR = 0 reads R0 by its zero Rx field (the board,
+                // 2026-12-08: `R0 = LOGB F10` or a product into R0, then
+                // `MRB = 0` or `MRF = 0`, 4 cycles between EMUCLK reads, 3
+                // with R9 the result).
+                if let MulOp::Clr(_) = *m {
+                    v.push(0);
+                }
             }
             // A shift waits for its operands as an ALU operation does (on
             // the board `LSHIFT` of a conditional result set just before
@@ -5357,6 +5374,26 @@ impl<'p> Machine<'p> {
     /// LE, AC and AV, the multiplier's for MV and MS, the shifter's for
     /// SV, SZ and TF; for the others, which no measurement has placed,
     /// every unit.
+    /// The flags a conditional branch waits for (`flag_wait`): its
+    /// unit's and a write of ASTATx or ASTATy as a register; for TF a BIT
+    /// TST or XOR, or that write; for SF and the FLAG inputs none (the
+    /// board, 2026-12-08, by EMUCLK: `ASTATX = R15` or `BIT SET ASTATX
+    /// 0x0` then `IF EQ`, `IF SV` or `IF TF JUMP` waits six cycles less
+    /// one for each between, `IF SF` or `IF FLAG0_IN JUMP` nothing; `BIT
+    /// TST ASTATX 0x4` then `IF TF` six, `IF EQ` nothing; an add, a
+    /// product, a shift, BITDEP or BTST then `IF SF`, `IF TF` or `IF
+    /// FLAG0_IN` nothing).
+    fn branch_flags(c: u8) -> &'static [usize] {
+        match c & 15 {
+            0..=4 => &[FLAGS_ALU, FLAGS_STAT],
+            5 | 6 => &[FLAGS_MUL, FLAGS_STAT],
+            7 | 8 => &[FLAGS_SHIFT, FLAGS_STAT],
+            13 => &[FLAGS_BTF],
+            9..=12 | 14 => &[],
+            _ => &[FLAGS_ALU, FLAGS_MUL, FLAGS_SHIFT],
+        }
+    }
+
     fn cond_flags(c: u8) -> &'static [usize] {
         match c & 15 {
             0..=4 => &[FLAGS_ALU],
@@ -5928,9 +5965,12 @@ impl<'p> Machine<'p> {
         if cond == 31 || cond == 15 {
             return;
         }
-        let set = Self::cond_flags(cond).iter().map(|&g| self.flags_before[g]).max().unwrap_or(0);
-        let since = self.cycles.saturating_sub(set + 1);
-        self.flag_held = 5u64.saturating_sub(since);
+        // Five cycles for a compute's flags, six for a status register's.
+        self.flag_held = Self::branch_flags(cond)
+            .iter()
+            .map(|&g| (if g >= FLAGS_STAT { 6u64 } else { 5 }).saturating_sub(self.cycles.saturating_sub(self.flags_before[g] + 1)))
+            .max()
+            .unwrap_or(0);
         // Right after a taken branch with a compute beside it, of any
         // unit, run or skipped, a conditional branch waits a cycle; after
         // one without a compute it does not, nor does an unconditional
@@ -6223,6 +6263,14 @@ impl<'p> Machine<'p> {
         };
         let halted = self.exec(&instr, pc, next, in_delay);
         self.in_branch = false;
+        // A branch's compute waits for its operands run or not (the
+        // board, 2026-12-08: `R0 = LOGB F10; IF NOT SF JUMP (PC, 1), ELSE
+        // MRB = 0, DM(I0, M0) = R1` taken a cycle longer than with R9 the
+        // result).
+        if self.branch_lead > self.compute_held {
+            self.cycles += self.branch_lead - self.compute_held;
+            self.compute_held = self.branch_lead;
+        }
         // An ALU compute under a condition, run or not, gives a later
         // branch's LT the ALUSAT it would make its flags under; a
         // multiply, a shift or a load does not (the board, 2026-12-07:
@@ -7576,6 +7624,12 @@ impl<'p> Machine<'p> {
                         2 | 3 => {
                             let flags = if lane == 0 { &mut self.astat } else { &mut self.astat_y };
                             flags.btf = if op == 2 { cur & data == data } else { cur == data };
+                            // Its BTF is waited for from before its own
+                            // wait to read the register (the board,
+                            // 2026-12-08: `BIT TST ASTATX 0x4; IF TF JUMP`
+                            // six cycles more than with a NOP first).
+                            self.flags_cycle[FLAGS_BTF] = self.cycles.saturating_sub(1);
+                            self.flags_instret[FLAGS_BTF] = self.instret;
                         }
                         4 => self.set_ureg(reg, cur ^ data)?,
                         _ => return Err(format!("BIT op {op}")),
@@ -11182,6 +11236,26 @@ mod tests {
         assert_eq!(r9(c, "IF LE R9 = PASS R3"), 3);
         assert_eq!(r9(c, "IF LE R9 = PASS R0"), 0);
         assert_eq!(r9(c, "IF LE R9 = LSHIFT R0 BY 1"), 0);
+    }
+
+    /// What a conditional branch waits for (the board, 2026-12-08, by
+    /// EMUCLK): an ASTATx write six cycles less one for each between, for
+    /// EQ, SV or TF; nothing for SF or a FLAG input; for TF not a shift
+    /// or BTST but a BIT TST.  MR = 0 and a branch's compute, run or not,
+    /// wait for their operands.
+    #[test]
+    fn what_a_conditional_branch_waits_for() {
+        let c = |p: &[&str]| cycles(&[&["R15 = 0", "R6 = 3", "R4 = 5", "NOP", "NOP", "NOP", "NOP", "NOP", "NOP"][..], p].concat());
+        let base = c(&["NOP", "IF EQ JUMP (PC, 1)"]);
+        assert_eq!(c(&["ASTATX = R15", "IF EQ JUMP (PC, 1)"]), base + 6);
+        assert_eq!(c(&["ASTATX = R15", "NOP", "NOP", "IF EQ JUMP (PC, 1)"]), c(&["NOP", "NOP", "NOP", "IF EQ JUMP (PC, 1)"]) + 4);
+        assert_eq!(c(&["ASTATX = R15", "IF SF JUMP (PC, 1)"]), c(&["NOP", "IF SF JUMP (PC, 1)"]));
+        for p in ["R9 = R6 + R4", "R9 = LSHIFT R6 BY 2", "BTST R6 BY 3"] {
+            assert_eq!(c(&[p, "IF TF JUMP (PC, 1)"]), c(&["NOP", "IF TF JUMP (PC, 1)"]), "{p}");
+            assert_eq!(c(&[p, "IF SF JUMP (PC, 1)"]), c(&["NOP", "IF SF JUMP (PC, 1)"]), "{p}");
+        }
+        assert_eq!(c(&["BIT TST ASTATX 0x4", "IF TF JUMP (PC, 1)"]), c(&["NOP", "IF TF JUMP (PC, 1)"]) + 6);
+        assert_eq!(c(&["R0 = R6 * R4 (SSI)", "MRB = 0"]), c(&["R9 = R6 * R4 (SSI)", "MRB = 0"]) + 1);
     }
 
     /// A taken delayed branch's flush costs its cycles after the slots
