@@ -2766,6 +2766,37 @@ impl PpVal {
 }
 
 /// Apply an arithmetic operator in the type C gives the pair.
+/// `pp_arith` with a signed overflow an error where the operand is
+/// evaluated: a constant expression's value must be one its type
+/// represents (C99 6.6p4, a constraint; 6.10.1p4 makes it intmax_t), and
+/// `#if 0x7FFFFFFFFFFFFFFF + 1 < 0` used to wrap without a word.
+/// Unsigned arithmetic wraps, as C defines it.
+fn pp_arith_checked(
+    l: PpVal,
+    r: PpVal,
+    si: fn(i64, i64) -> Option<i64>,
+    un: fn(u64, u64) -> u64,
+    filename: &str,
+    line: u32,
+) -> Result<PpVal> {
+    if l.uns || r.uns {
+        return Ok(pp_arith(l, r, |_, _| 0, un));
+    }
+    match si(l.v, r.v) {
+        Some(v) => Ok(PpVal { v, uns: false }),
+        None if pp_evaluated() => Err(pp_overflow(filename, line)),
+        None => Ok(PpVal { v: 0, uns: false }),
+    }
+}
+
+fn pp_overflow(filename: &str, line: u32) -> Error {
+    pp_err(
+        filename,
+        line,
+        "integer overflow in preprocessor expression (C99 6.6p4, 6.10.1p4)".to_string(),
+    )
+}
+
 fn pp_arith(l: PpVal, r: PpVal, si: fn(i64, i64) -> i64, un: fn(u64, u64) -> u64) -> PpVal {
     if l.uns || r.uns {
         PpVal {
@@ -3217,6 +3248,16 @@ fn parse_shift(tokens: &[ExprToken], pos: &mut usize, filename: &str, line: u32)
         }
         *pos += 1;
         let right = parse_additive(tokens, pos, filename, line)?;
+        // A count past the width or negative, or a signed left shift
+        // whose value intmax_t does not hold, is no value (C99 6.5.7p3-4).
+        let bad_count = right.v < 0 && !right.uns || right.v as u64 >= 64;
+        let lost = shift_left
+            && !left.uns
+            && !bad_count
+            && left.v.checked_shl(right.v as u32).is_none_or(|v| v >> right.v as u32 != left.v);
+        if (bad_count || lost) && pp_evaluated() {
+            return Err(pp_overflow(filename, line));
+        }
         let amount = (right.v as u64 & 63) as u32;
         // The result keeps the left operand's type (C99 6.5.7p3), so a
         // shift never turns a signed value unsigned.
@@ -3248,11 +3289,11 @@ fn parse_additive(
         if peek_op(tokens, *pos, "+") {
             *pos += 1;
             let right = parse_multiplicative(tokens, pos, filename, line)?;
-            left = pp_arith(left, right, i64::wrapping_add, u64::wrapping_add);
+            left = pp_arith_checked(left, right, i64::checked_add, u64::wrapping_add, filename, line)?;
         } else if peek_op(tokens, *pos, "-") {
             *pos += 1;
             let right = parse_multiplicative(tokens, pos, filename, line)?;
-            left = pp_arith(left, right, i64::wrapping_sub, u64::wrapping_sub);
+            left = pp_arith_checked(left, right, i64::checked_sub, u64::wrapping_sub, filename, line)?;
         } else {
             return Ok(left);
         }
@@ -3270,7 +3311,7 @@ fn parse_multiplicative(
         if peek_op(tokens, *pos, "*") {
             *pos += 1;
             let right = parse_unary(tokens, pos, filename, line)?;
-            left = pp_arith(left, right, i64::wrapping_mul, u64::wrapping_mul);
+            left = pp_arith_checked(left, right, i64::checked_mul, u64::wrapping_mul, filename, line)?;
         } else if peek_op(tokens, *pos, "/") {
             *pos += 1;
             let right = parse_unary(tokens, pos, filename, line)?;
@@ -3285,7 +3326,7 @@ fn parse_multiplicative(
                 left = PpVal { v: 0, uns: left.uns || right.uns };
                 continue;
             }
-            left = pp_arith(left, right, i64::wrapping_div, u64::wrapping_div);
+            left = pp_arith_checked(left, right, i64::checked_div, u64::wrapping_div, filename, line)?;
         } else if peek_op(tokens, *pos, "%") {
             *pos += 1;
             let right = parse_unary(tokens, pos, filename, line)?;
@@ -3300,7 +3341,7 @@ fn parse_multiplicative(
                 left = PpVal { v: 0, uns: left.uns || right.uns };
                 continue;
             }
-            left = pp_arith(left, right, i64::wrapping_rem, u64::wrapping_rem);
+            left = pp_arith_checked(left, right, i64::checked_rem, u64::wrapping_rem, filename, line)?;
         } else {
             return Ok(left);
         }
@@ -3316,6 +3357,9 @@ fn parse_unary(tokens: &[ExprToken], pos: &mut usize, filename: &str, line: u32)
     if peek_op(tokens, *pos, "-") {
         *pos += 1;
         let val = parse_unary(tokens, pos, filename, line)?;
+        if !val.uns && val.v == i64::MIN && pp_evaluated() {
+            return Err(pp_overflow(filename, line));
+        }
         return Ok(PpVal {
             v: val.v.wrapping_neg(),
             uns: val.uns,
@@ -4509,6 +4553,30 @@ mod tests {
             assert!(out.contains(v), "{v} missing: {out}");
         }
         assert!(Preprocessor::new().process("#if 0 || 1 / 0\nint a;\n#endif\n", "t.c").is_err());
+    }
+
+    /// A signed overflow in an evaluated `#if` operand is an error (C99
+    /// 6.6p4, a constraint, in intmax_t by 6.10.1p4); it wrapped without
+    /// a word.  Unsigned arithmetic wraps, as C defines it, and an
+    /// operand not evaluated may overflow.
+    #[test]
+    fn an_if_with_a_signed_overflow_is_an_error() {
+        let run = |e: &str| Preprocessor::new().process(&format!("#if {e}\nint a;\n#endif\n"), "t.c");
+        for e in [
+            "0x7FFFFFFFFFFFFFFF + 1 < 0",
+            "-0x7FFFFFFFFFFFFFFF - 2 < 0",
+            "0x4000000000000000 * 2",
+            "-(-0x7FFFFFFFFFFFFFFF - 1) < 0",
+            "(-0x7FFFFFFFFFFFFFFF - 1) / -1",
+            "1 << 63",
+            "1 << 64",
+            "1 << -1",
+        ] {
+            assert!(run(e).is_err(), "#if {e} was read");
+        }
+        for e in ["0xFFFFFFFFFFFFFFFF + 1 == 0", "18446744073709551615u * 2 == 18446744073709551614u", "1 << 62", "!(0 && (0x7FFFFFFFFFFFFFFF + 1))", "1 || 1 << 64", "-1 >> 1 == -1"] {
+            assert!(run(e).unwrap().contains("int a;"), "#if {e}");
+        }
     }
 
     /// A comment spanning lines is a space: a directive goes on past it,
