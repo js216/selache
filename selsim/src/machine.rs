@@ -819,6 +819,9 @@ pub struct Machine<'p> {
     /// The pointer's recent changes, (instruction a branch sees it from,
     /// pointer before), for a branch's SF.
     bffwrp_hist: Vec<(u64, u32)>,
+    /// The instruction that last changed the pointer, and the pointer
+    /// before it, for the next instruction's forwarding (cond).
+    bffwrp_changed: (u64, u32),
     /// The cycle the instruction being run began at.
     start_cycle: u64,
     astat: Astat,
@@ -1481,6 +1484,7 @@ impl<'p> Machine<'p> {
             bff: 0,
             bffwrp: 0,
             bffwrp_hist: Vec::new(),
+            bffwrp_changed: (u64::MAX - 1, 0),
             start_cycle: 0,
             astat: Astat::default(),
             stky: 0,
@@ -2851,6 +2855,19 @@ impl<'p> Machine<'p> {
             _ => self.astat,
         };
         let taken = self.cond_on(c, &a, CondOf::Compute)?;
+        // SF the same way: the next compute's operands see it as before a
+        // change the instruction before made (the board, 2026-12-07:
+        // `BFFWRP = 40; IF SF R14 = R9; R5 = PASS R14` writes R14 and
+        // passes the old one; a NOP before the condition or after it,
+        // and both see the new).
+        if matches!(c, 14 | 30) && self.bffwrp_changed.0.wrapping_add(1) == self.instret {
+            let fwd = (self.bffwrp_changed.1 >= 32) == (c == 14);
+            if fwd != taken {
+                let mut m = self.fwd_miss.get();
+                m[usize::from(self.pey)] = Some((self.instret, taken, self.r));
+                self.fwd_miss.set(m);
+            }
+        }
         if matches!(c & 15, 1 | 2)
             && c < 31
             && self.alu_sat_at.0.wrapping_add(2) == self.instret
@@ -2927,6 +2944,9 @@ impl<'p> Machine<'p> {
         self.bffwrp_hist.retain(|&(from, _)| from > now);
         if w != self.bffwrp {
             self.bffwrp_hist.push((now + 6, self.bffwrp));
+            if self.bffwrp_changed.0 != self.instret {
+                self.bffwrp_changed = (self.instret, self.bffwrp);
+            }
         }
         self.bffwrp = w;
     }
@@ -10812,6 +10832,19 @@ mod tests {
         let m = run(&["BFFWRP = 17", "R6 = 0xA24654C8", "R7 = 10", "R5 = 0x100", "BITDEP R6 BY 24",
                       "IF NOT SF JUMP (PC, 1), ELSE R5 = BITEXT R7", "R8 = BFFWRP"]);
         assert_eq!((m.rf(8), m.rf(5) != 0x100), (41, true));
+    }
+
+    /// A conditional write by SF right after a change of the bit FIFO's
+    /// pointer: a compute right after reads as if SF were the old one
+    /// (the board, 2026-12-07).
+    #[test]
+    fn a_compute_right_after_an_sf_conditional_write_reads_by_the_old_sf() {
+        let p = |c: &str, t: &[&str]| run(&[&["R14 = 0x20", "R9 = 0x1000", "BFFWRP = 0", "BFFWRP = 40", c][..], t].concat());
+        let m = p("IF SF R14 = R9", &["R5 = PASS R14"]);
+        assert_eq!((m.rf(14), m.rf(5)), (0x1000, 0x20));
+        assert_eq!(p("IF SF R14 = R9", &["R5 = R14"]).rf(5), 0x1000);
+        assert_eq!(p("IF NOT SF R14 = R9", &["R5 = PASS R14"]).rf(5), 0x1000);
+        assert_eq!(p("IF SF R14 = R9", &["NOP", "R5 = PASS R14"]).rf(5), 0x1000);
     }
 
     /// In SIMD a conditional access or MODIFY steps its I register when
