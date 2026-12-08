@@ -3137,12 +3137,6 @@ fn try_parse_compound_mem(text: &str, is_lw: bool, line: u32) -> Result<Option<I
             } else {
                 extract_mem_only(mem_rhs, line)?
             };
-            if pm {
-                return Err(Error::Parse {
-                    line,
-                    msg: "Type 6a (immediate shift + memory) only supports DM".into(),
-                });
-            }
             let parts: Vec<&str> = inner.split(',').map(str::trim).collect();
             if parts.len() != 2 {
                 return Err(Error::Parse {
@@ -3163,11 +3157,13 @@ fn try_parse_compound_mem(text: &str, is_lw: bool, line: u32) -> Result<Option<I
                     ),
                 });
             };
-            // I0-I7 and M0-M7 only: Figure 14-17's i and m are three
-            // bits, an I8 set bit 44 and so made another instruction, an
-            // M8 read as M0.
-            let i_reg = dag_field(false, 'I', parse_reg_index(i_str, 'I', line)?, line)?;
-            let m_reg = dag_field(false, 'M', parse_reg_index(m_str, 'M', line)?, line)?;
+            // DM takes I0-I7 and M0-M7, PM I8-I15 and M8-M15 (Figure
+            // 14-17's g): i and m are three bits, so an I8 for DM set bit
+            // 44 and made another instruction, an M8 read as M0.  The
+            // instruction keeps PM's as 8-15.
+            let base = if pm { 8 } else { 0 };
+            let i_reg = base + dag_field(pm, 'I', parse_reg_index(i_str, 'I', line)?, line)?;
+            let m_reg = base + dag_field(pm, 'M', parse_reg_index(m_str, 'M', line)?, line)?;
             let (write, dreg_str) = if lhs_has_mem {
                 (true, mem_rhs)
             } else {
@@ -6242,6 +6238,21 @@ mod tests {
         for (text, word) in [("R2 = LSHIFT R1 BY -1, DM(I5,M6) = R4", 0x8bbe_fa00_ff21u64),
                              ("R2 = ROT R1 BY -1, R4 = DM(I0,M0)", 0x803e_7a02_ff21),
                              ("IF EQ R2 = LSHIFT R1 BY -128, DM(I5,M6) = R4", 0x8b80_fa00_8021)] {
+            let instr = parse_instruction(text).unwrap();
+            assert_eq!(selinstr::encode::encode_word(&instr).unwrap(), word, "{text}");
+        }
+    }
+
+    /// Type 6a's PM form (Figure 14-17's g, bit 32): I8-I15 with M8-M15;
+    /// a DAG1 register in it is refused.  These ran right on the board
+    /// (2026-12-07, xtest/insn_fuzz.py).
+    #[test]
+    fn a_shift_with_a_pm_move_takes_dag2() {
+        for text in ["R2 = LSHIFT R1 BY 1, PM(I0,M0) = R4", "R2 = LSHIFT R1 BY 1, PM(I8,M0) = R4"] {
+            assert!(parse_instruction(text).is_err(), "{text} was accepted");
+        }
+        for (text, word) in [("R2 = LSHIFT R1 BY -1, PM(I13,M14) = R4", 0x8bbf_fa00_ff21u64),
+                             ("R2 = ROT R1 BY -1, R4 = PM(I8,M8)", 0x803f_7a02_ff21)] {
             let instr = parse_instruction(text).unwrap();
             assert_eq!(selinstr::encode::encode_word(&instr).unwrap(), word, "{text}");
         }

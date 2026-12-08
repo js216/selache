@@ -243,6 +243,13 @@ fn is_16bit(parcel: u16) -> bool {
 /// Uses type-specific rules derived from the SHARC+ instruction decode tree.
 /// For types that exist in both 32 and 48-bit form with the same first-parcel
 /// value, uses `p2 & 0x3F >= 0x38` to distinguish.
+/// The 32-bit forms of the types with a compute field in a 48-bit form
+/// (1, 3, 4, 5, 7, 9) are the 48-bit form's top 32 bits with compute bits
+/// 22:19 0111, which no compute has: 21:19 set is no single compute's
+/// unit, and a multifunction sets bit 22 (the board, 2026-12-07:
+/// `F2 = F0 * F4, F13 = F8 + F14, F8 = F8 - F14, MODIFY (I3, M3)`, whose
+/// second parcel ends in 0x38, runs as one 48-bit instruction).  Reading
+/// bits 21:19 alone took such a multifunction for a 32-bit form.
 fn visa_width(parcel1: u16, parcel2: u16) -> InstrWidth {
     if is_16bit(parcel1) {
         return InstrWidth::W16;
@@ -282,7 +289,7 @@ fn visa_width(parcel1: u16, parcel2: u16) -> InstrWidth {
             // form carries; reading it as the width sized every unscaled
             // 48-bit MODIFY as 32 bits and lost the stream after it.
             0b00100 => {
-                if parcel2 & 0x3F >= 0x38 { InstrWidth::W32 } else { InstrWidth::W48 }
+                if parcel2 & 0x78 == 0x38 { InstrWidth::W32 } else { InstrWidth::W48 }
             }
             // Type 17: sub5=01111, bit7=1→32b, bit7=0→48b
             0b01111 => {
@@ -291,7 +298,7 @@ fn visa_width(parcel1: u16, parcel2: u16) -> InstrWidth {
             // Type 9a: sub5=01000, ambiguous → p2 check
             // Type 9b: sub5=01001, ambiguous → p2 check
             _ => {
-                if parcel2 & 0x3F >= 0x38 {
+                if parcel2 & 0x78 == 0x38 {
                     InstrWidth::W32
                 } else {
                     InstrWidth::W48
@@ -302,7 +309,7 @@ fn visa_width(parcel1: u16, parcel2: u16) -> InstrWidth {
             // Type 1: bit7=1→32b (Type 1b), bit7=0→48b (Type 1a)
             // Actually Type 1 always has compute in 48-bit form.
             // Check p2 for ambiguous values.
-            if parcel2 & 0x3F >= 0x38 {
+            if parcel2 & 0x78 == 0x38 {
                 InstrWidth::W32
             } else {
                 InstrWidth::W48
@@ -327,7 +334,7 @@ fn visa_width(parcel1: u16, parcel2: u16) -> InstrWidth {
             }
         }
         0b011 => {
-            if parcel2 & 0x3F >= 0x38 {
+            if parcel2 & 0x78 == 0x38 {
                 InstrWidth::W32
             } else {
                 InstrWidth::W48
@@ -1086,6 +1093,11 @@ mod tests {
         assert_eq!(visa_width(0x043e, 0xd800), InstrWidth::W48);
         assert_eq!(visa_width(0x04be, 0xd900), InstrWidth::W48);
         assert_eq!(decode_32(0x043e_d93f), "i2=modify (i3,m3)");
+        // A multifunction sets compute bit 22: 48 bits whatever 21:19
+        // hold (`F2 = F0 * F4, F13 = F8 + F14, F8 = F8 - F14, MODIFY
+        // (I3, M3)` is 043ed8782d02; the board ran it, 2026-12-07).
+        assert_eq!(visa_width(0x043e, 0xd878), InstrWidth::W48);
+        assert_eq!(visa_width(0x090a, 0x027a), InstrWidth::W48);
     }
 
     // Type 2b; the word ran on the board (2026-12-07) and computed both results.

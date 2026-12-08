@@ -1218,9 +1218,10 @@ pub enum Instruction {
         rx: Ureg,
         /// High 4 bits of length (bits[30:27])
         len_hi: u8,
-        /// I-register index (0-7)
+        /// I-register index: 0-7 for a DM access, 8-15 for a PM one
+        /// (Figure 14-17's g)
         i_reg: u8,
-        /// M-register index (0-7)
+        /// M-register index, of the same DAG
         m_reg: u8,
         /// true = store (DM=dreg), false = load (dreg=DM)
         write: bool,
@@ -1522,12 +1523,13 @@ pub fn encode_word(instr: &Instruction) -> Result<u64, EncodeError> {
             dreg,
             cond,
         } => {
-            // i and m are three bits each (Figure 14-17): DM's I0-I7 and
-            // M0-M7.  A fourth bit of i would land in bit 44 and make
-            // another instruction.
-            if i_reg > 7 || m_reg > 7 {
+            // i and m are three bits each (Figure 14-17), of DAG1 for DM
+            // (g 0) or DAG2 for PM (g 1).  A fourth bit of i would land in
+            // bit 44 and make another instruction.
+            let g = i_reg >= 8;
+            if i_reg > 15 || m_reg > 15 || (m_reg >= 8) != g {
                 return Err(EncodeError {
-                    msg: format!("Type 6a takes I0-I7 and M0-M7, not I{i_reg}, M{m_reg}"),
+                    msg: format!("Type 6a takes I0-I7 with M0-M7 or I8-I15 with M8-M15, not I{i_reg}, M{m_reg}"),
                 });
             }
             let op_field = imm_shift_op_field(shift_type, sub_op);
@@ -1536,6 +1538,7 @@ pub fn encode_word(instr: &Instruction) -> Result<u64, EncodeError> {
                 | ((i_reg as u64 & 0x7) << 41)
                 | ((m_reg as u64 & 0x7) << 38)
                 | ((cond as u64 & 0x1F) << 33)
+                | ((g as u64) << 32)
                 | (d << 31)
                 | (type6_dataex(shift_type, imm, len_hi) << 27)
                 | ((dreg as u64 & 0xF) << 23)
