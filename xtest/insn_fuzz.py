@@ -59,12 +59,15 @@ NBUF = 64            # words in the data buffer
 # The state a block starts from, in the order the prologue loads it:
 # MODE1's bits in MODE1_BITS, I0-I2 as byte offsets into the buffer, the
 # rest as they are.  R0-R15 come last.
-IN = (["MR0F", "MR1F", "MR2F", "MR0B", "MR1B", "MR2B", "MODE1", "I0", "I1", "I2", "I8", "B3", "L3", "I3",
+# MS0F-MS2B, PEy's MRF and MRB, are written and read as MRF and MRB in
+# SIMD.
+MS = ["MS0F", "MS1F", "MS2F", "MS0B", "MS1B", "MS2B"]
+IN = (MS + ["MR0F", "MR1F", "MR2F", "MR0B", "MR1B", "MR2B", "MODE1", "I0", "I1", "I2", "I8", "B3", "L3", "I3",
        "USTAT2", "ASTATY", "ASTATX"] + ["S%d" % i for i in range(16)] + ["R%d" % i for i in range(16)])
 # The state a block ends in, as the epilogue stores it (I0-I2 as offsets).
 OUT = (["R%d" % i for i in range(16)] + ["ASTATX", "STKYX", "USTAT1"]
        + ["MR0F", "MR1F", "MR2F", "MR0B", "MR1B", "MR2B", "I0", "I1", "I2", "I8", "I3", "USTAT2"]
-       + ["S%d" % i for i in range(16)] + ["ASTATY", "STKYY"])
+       + ["S%d" % i for i in range(16)] + ["ASTATY", "STKYY"] + MS)
 # What ifz_run keeps for the C code around a block.
 SAVE = (["R%d" % i for i in range(8, 16)] + ["I0", "I1", "I2", "I3", "I5", "M0", "M1", "M2", "M3"]
         + ["L0", "L1", "L2", "L3", "B3", "I8", "M8", "M9", "L8", "I13", "MODE1", "USTAT1", "USTAT2"])
@@ -334,7 +337,7 @@ class Gen:
 def block(r, k, length):
     g = Gen(r)
     st = {"R%d" % i: rfloat(r) if r.random() < 0.3 else rint(r) for i in range(16)}
-    for m in ["MR0F", "MR1F", "MR2F", "MR0B", "MR1B", "MR2B"]:
+    for m in ["MR0F", "MR1F", "MR2F", "MR0B", "MR1B", "MR2B"] + MS:
         st[m] = rint(r) & (0xFFFF if m[2] == "2" else 0xFFFFFFFF)  # MR2 holds 16 bits
     st["ASTATX"] = r.getrandbits(32) & ASTAT_MASK
     st["ASTATY"] = r.getrandbits(32) & ASTAT_MASK
@@ -400,7 +403,15 @@ def asm(blocks):
           "M0 = 1;", "M1 = -2;", "M2 = 3;", "M3 = -2;", "L0 = 0;", "L1 = 0;", "L2 = 0;", "L3 = 0;",
           "M8 = 1;", "M9 = -1;", "L8 = 0;",
           "USTAT1 = 0;", "STKYX = 0;", "STKYY = 0;"]
+    # PEy's MR registers by way of S0-S5 in SIMD (which writes MRF and MRB
+    # too; their own come next).
+    for i in range(6):
+        L += [f"R{i} = DM(I5,M6);", f"S{i} = R{i};"]
+    L += [f"BIT SET MODE1 0x{PEYEN:X};", "NOP;", "NOP;"] + [f"MR{x[2:]} = R{i};" for i, x in enumerate(MS)]
+    L += [f"BIT CLR MODE1 0x{PEYEN:X};", "NOP;", "NOP;"]
     for x in IN:
+        if x in MS:
+            continue
         if x == "MODE1":
             L += ["R0 = DM(I5,M6);", "R1 = MODE1;", f"R2 = 0x{MODE1_BITS:X};", "R2 = NOT R2;",
                   "R1 = R1 AND R2;", "R1 = R1 OR R0;", "DM(ifz_mode.) = R1;"]
@@ -418,12 +429,16 @@ def asm(blocks):
     # Out of SIMD first: PEYEN takes effect an instruction late.
     L += [".GLOBAL ifz_leave.;", "ifz_leave.:", f"BIT CLR MODE1 0x{PEYEN:X};", "NOP;", "NOP;", "I5 = DM(ifz_outp.);"]
     for x in OUT:
+        if x in MS:
+            continue
         if x.startswith("R"):
             L += [f"DM(I5,M6) = {x};"]
         elif x in BUF_I:
             L += [f"R0 = {x};", "R1 = ifz_buf.;", "R0 = R0 - R1;", "DM(I5,M6) = R0;"]
         else:
             L += [f"R0 = {x};", "DM(I5,M6) = R0;"]
+    L += [f"BIT SET MODE1 0x{PEYEN:X};", "NOP;", "NOP;"] + [f"R{i} = MR{x[2:]};" for i, x in enumerate(MS)]
+    L += [f"BIT CLR MODE1 0x{PEYEN:X};", "NOP;", "NOP;"] + [f"DM(I5,M6) = S{i};" for i in range(6)]
     L += ["I4 = ifz_sav.;"]
     for x in SAVE:
         L += ["R0 = DM(I4,M6);", f"{x} = R0;"] if x[0] in "IMLB" else [f"{x} = DM(I4,M6);"]
