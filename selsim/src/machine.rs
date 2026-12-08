@@ -657,6 +657,17 @@ impl ConflictCache {
     }
 }
 
+/// A transfer the board may give a wrong DAG base (Machine::glitch_track).
+struct Glitch {
+    at: u64,
+    reg: u32,
+    dests: Vec<u32>,
+    latch: u32,
+    new: u32,
+    value: Option<u32>,
+    reads: u64,
+}
+
 /// Whose condition an LT is for (Machine::alu_lt).
 #[derive(Clone, Copy)]
 enum CondOf {
@@ -1018,6 +1029,18 @@ pub struct Machine<'p> {
     /// The instruction that last set fixed-point ALU flags by a compute,
     /// and whether it ran under ALUSAT (alu_lt).
     alu_sat_at: (u64, bool),
+    /// The fixed-point adder's last two outputs (alu, dag_glitch).
+    alu_latch: (u32, u32),
+    /// A float ALU result moved into a DAG register in the same
+    /// instruction, being tracked for the board's wrong base
+    /// (glitch_track); and the I register's wrong value while an
+    /// instruction uses it.
+    glitch: Option<Glitch>,
+    glitch_i: Option<(usize, u32)>,
+    /// The I register a tracked transfer wrote, and whether a DAG used
+    /// it in this instruction.
+    glitch_watch: Option<usize>,
+    glitch_used: std::cell::Cell<(bool, bool)>,
     /// The ALUSAT a branch's LT corrects AV by: a compute's own as it
     /// sets the flags, MODE1's from an instruction after a write of it,
     /// with the one before in `bsat_prev` (alu_lt).
@@ -1489,6 +1512,11 @@ impl<'p> Machine<'p> {
             dual_reads_one_block: false,
             flags_instret: [0; 3],
             alu_sat_at: (u64::MAX - 1, false),
+            alu_latch: (0, 0),
+            glitch: None,
+            glitch_i: None,
+            glitch_watch: None,
+            glitch_used: std::cell::Cell::new((false, false)),
             bsat: false,
             bsat_prev: false,
             bsat_at: u64::MAX - 1,
@@ -2901,7 +2929,7 @@ impl<'p> Machine<'p> {
     /// wraps if L is set.
     fn post_modify(&mut self, n: usize, modv: i32) -> u32 {
         self.dag_wait(n);
-        let addr = self.i[n];
+        let addr = self.dag_i(n, true);
         let s = self.scale_for(addr);
         let len = if self.mode1 & MODE1_CBUFEN != 0 || n == 6 || n == 7 {
             self.l[n] as i64 * s
@@ -2913,10 +2941,130 @@ impl<'p> Machine<'p> {
         addr
     }
 
+    /// The board's wrong DAG base: a float ALU compute with a transfer
+    /// of one of its results into an I, M or B register, then a compute
+    /// reading one of its results: the instruction six after the
+    /// transfer, one nearer for each read of a status register below
+    /// after the compute, addresses by the fixed-point adder's output as
+    /// the transfer found it (its first for the compute's first result,
+    /// its second for a dual add/subtract's difference; alu), or by the
+    /// transferred result where that compute was a multiply of the
+    /// result by itself.  Reads of the register as such see it right; a
+    /// DAG use of it first, or a BIT SET or CLR of MODE1, undoes it.
+    /// The board, 2026-12-07: `F10 = F15 + F0, F1 = F15 - F0, I3 = R10;
+    /// R5 = PASS R10; NOP; NOP; NOP; NOP; MODIFY (I3, 1)` leaves I3 one
+    /// past the last fixed-point add's sum, with `BIT TST STKYY 0` for
+    /// the first NOP the MODIFY one earlier does; no effect from a
+    /// fixed-point or multiplier compute, a transfer of another register
+    /// or into an L register or USTAT2.  The status reads: PCSTK,
+    /// PCSTKP, LADDR, CURLCNTR, LCNTR, TCOUNT, MODE1, FLAGS, ASTATx,
+    /// ASTATy, STKYx, STKYy, IRPTL, IMASKP, MODE1STK, as a register, a
+    /// store or a BIT operation; not PC, EMUCLK, PX, TPERIOD, USTAT1 to
+    /// 4, MMASK, MODE2, IMASK.
+    fn glitch_track(&mut self, instr: &Instruction, latch: (u32, u32)) {
+        use Instruction::*;
+        let now = self.instret;
+        if let Some(g) = self.glitch.as_mut() {
+            let k = now - g.at;
+            if k == 1 {
+                g.value = match *instr {
+                    // An immediate shift reads Rx and, with OR, Rn.
+                    ImmShift { rn, rx, sub_op, .. } | ImmShiftMem { rn, rx, sub_op, .. } => g
+                        .dests
+                        .iter()
+                        .any(|d| rx & 15 == *d || (sub_op & 8 != 0 && rn & 15 == *d))
+                        .then_some(g.latch),
+                    _ => Self::instr_compute(instr).and_then(|c| {
+                        let reads = Self::compute_reads(&c);
+                        g.dests.iter().any(|d| reads.iter().any(|r| r & 15 == *d)).then_some(match c {
+                            ComputeOp::Mul(_) if reads.iter().all(|r| g.dests.contains(&(r & 15))) => g.new,
+                            _ => g.latch,
+                        })
+                    }),
+                };
+            } else if k >= 2 && g.value.is_some() {
+                // Each status read brings the bad use an instruction
+                // nearer; a BIT SET or CLR of MODE1 or a DAG use of the
+                // register before it undoes it.
+                g.reads += u64::from(Self::reads_status(instr));
+                // A DAG use that moves the register undoes it, one that
+                // only reads it two or more before (the board,
+                // 2026-12-07: `R7 = DM(0, I3)` two on undoes it, four on
+                // with the bad use five on not; MODIFY four on does).
+                let (read, moved) = self.glitch_used.get();
+                let early = k + 2 + g.reads <= 6;
+                if matches!(*instr, BitOp { op: 0 | 1, sreg: 2, .. }) || moved || (read && early) {
+                    g.value = None;
+                }
+            }
+            if k + g.reads >= 6 || g.value.is_none() {
+                self.glitch = None;
+            }
+        }
+        if let UregTransfer { src_ureg, dst_ureg, compute: Some(c), .. } = *instr {
+            let float = matches!(c, ComputeOp::Falu(_) | ComputeOp::Multi(MultiOp::DualAddSub { fp: true, .. }));
+            let dests = Self::compute_writes(&c);
+            if float && src_ureg >> 4 == 0 && matches!(dst_ureg >> 4, 1 | 2 | 4) && dests.contains(&(src_ureg & 15)) {
+                let second = matches!(c, ComputeOp::Multi(MultiOp::DualAddSub { rs, ra, .. }) if rs & 15 == src_ureg & 15 && ra != rs);
+                self.glitch = Some(Glitch {
+                    at: now,
+                    reg: dst_ureg,
+                    dests: dests.iter().map(|d| d & 15).collect(),
+                    latch: if second { latch.1 } else { latch.0 },
+                    new: self.rf(src_ureg),
+                    value: Some(0),
+                    reads: 0,
+                });
+            }
+        }
+    }
+
+    /// An instruction reading a status register that arms the board's
+    /// wrong DAG base (glitch_track).
+    fn reads_status(instr: &Instruction) -> bool {
+        use Instruction::*;
+        let arming = |u: u32| matches!(u, 0x64..=0x68 | 0x6F | 0x72 | 0x75..=0x7A | 0x7C | 0x7D);
+        match *instr {
+            URegMove { src, .. } | UregTransfer { src_ureg: src, .. } => arming(src),
+            UregDagMove { write: true, ureg, .. } | UregMemAccess { write: true, ureg, .. } => arming(ureg),
+            BitOp { op, sreg, .. } => arming(0x70 | sreg as u32) && !(sreg == 2 && op <= 1),
+            _ => false,
+        }
+    }
+
+    /// Five instructions after an armed transfer, its register as the
+    /// DAG uses it: I (and B's I) by `glitch_i`, M swapped in for the
+    /// instruction and returned with its real value to restore.
+    fn glitch_apply(&mut self) -> Option<(usize, u32)> {
+        self.glitch_used.set((false, false));
+        self.glitch_watch = self.glitch.as_ref().filter(|g| matches!(g.reg >> 4, 1 | 4)).map(|g| (g.reg & 15) as usize);
+        let g = self.glitch.as_ref().filter(|g| g.at + 6 - g.reads == self.instret && g.value.is_some())?;
+        let (group, n, v) = (g.reg >> 4, (g.reg & 15) as usize, g.value.unwrap_or(0));
+        match group {
+            1 | 4 => {
+                self.glitch_i = Some((n, v));
+                None
+            }
+            _ => Some((n, std::mem::replace(&mut self.m[n], v))),
+        }
+    }
+
+    /// I as a DAG reads it for an address (glitch_track).
+    fn dag_i(&self, n: usize, moves: bool) -> u32 {
+        if self.glitch_watch == Some(n) {
+            let (r, m) = self.glitch_used.get();
+            self.glitch_used.set((r || !moves, m || moves));
+        }
+        match self.glitch_i {
+            Some((k, v)) if k == n => v,
+            _ => self.i[n],
+        }
+    }
+
     /// Pre-modify: I plus the scaled modifier, I unchanged.
     fn pre_modify(&mut self, n: usize, modv: i32) -> u32 {
         self.dag_wait(n);
-        let addr = self.i[n];
+        let addr = self.dag_i(n, false);
         (addr as i64 + modv as i64 * self.scale_for(addr)) as u32
     }
 
@@ -3131,7 +3279,7 @@ impl<'p> Machine<'p> {
             self.frame_read_wait(0x17);
         }
         self.dag_wait(n);
-        let addr = self.i[n];
+        let addr = self.dag_i(n, dst == n);
         let s = match width {
             MemWidth::Normal => 1,
             // In long-word or short-word space a normal-word MODIFY
@@ -3428,6 +3576,13 @@ impl<'p> Machine<'p> {
             Some((at, pey, ac)) if at + 1 == self.instret && pey == self.pey && self.cond_tested.get() == self.instret => ac,
             _ => self.astat.ac,
         } as u32;
+        let (lx, ly) = match *op {
+            Add { rx, ry, .. } | Sub { rx, ry, .. } | AddCi { rx, ry, .. } | SubCi { rx, ry, .. } | Avg { rx, ry, .. }
+            | Comp { rx, ry } | CompU { rx, ry } | And { rx, ry, .. } | Or { rx, ry, .. } | Xor { rx, ry, .. }
+            | Min { rx, ry, .. } | Max { rx, ry, .. } | Clip { rx, ry, .. } => (self.rf(rx), self.rf(ry)),
+            Pass { rx, .. } | Neg { rx, .. } | PassCi { rx, .. } | PassCiMinus1 { rx, .. } | Inc { rx, .. } | Dec { rx, .. }
+            | Abs { rx, .. } | Not { rx, .. } => (self.rf(rx), 0),
+        };
         match *op {
             Add { rn, rx, ry } => {
                 let (r, c, v) = Self::add_flags(self.rf(rx), self.rf(ry), 0);
@@ -3529,6 +3684,28 @@ impl<'p> Machine<'p> {
                 self.set_fixed(rn, v, false, false);
             }
         }
+        // The adder's two outputs (glitch_track): the result, a compare's
+        // difference, and the difference beside it (the board,
+        // 2026-12-07: after `R13 = R2 + R3` the sum and R2 - R3, after
+        // `R13 = R2 + R3 + CI` R2 - R3 + CI - 1, after `(R2 + R3)/2`
+        // (R2 - R3)/2, after `R2 + 1` R2 - 1, after a one-operand
+        // operation its result twice).
+        let first = match *op {
+            Comp { .. } | CompU { .. } => lx.wrapping_sub(ly),
+            Add { rn, .. } | Sub { rn, .. } | AddCi { rn, .. } | SubCi { rn, .. } | Avg { rn, .. } | Pass { rn, .. }
+            | Neg { rn, .. } | PassCi { rn, .. } | PassCiMinus1 { rn, .. } | Inc { rn, .. } | Dec { rn, .. } | Abs { rn, .. }
+            | And { rn, .. } | Or { rn, .. } | Xor { rn, .. } | Not { rn, .. } | Min { rn, .. } | Max { rn, .. }
+            | Clip { rn, .. } => self.rf(rn),
+        };
+        let second = match *op {
+            AddCi { .. } => lx.wrapping_sub(ly).wrapping_add(ci).wrapping_sub(1),
+            Avg { .. } => ((lx as i32 as i64 - ly as i32 as i64) >> 1) as u32,
+            Inc { .. } => lx.wrapping_sub(1),
+            Dec { .. } => lx.wrapping_add(1),
+            Pass { .. } | Neg { .. } | PassCi { .. } | PassCiMinus1 { .. } | Abs { .. } | Not { .. } => first,
+            _ => lx.wrapping_sub(ly),
+        };
+        self.alu_latch = (first, second);
         if self.astat.av {
             self.stky |= STKY_AOS;
         }
@@ -5654,9 +5831,15 @@ impl<'p> Machine<'p> {
         let flushes_before = self.flushes;
         let ex_start = self.cycles;
         let sat_before = self.mode1 & MODE1_ALUSAT;
-        let halted = self
-            .exec(&instr, pc, next, in_delay)
-            .map_err(|e| Self::stop(format!("{e} at 0x{pc:x} ({}): {}", self.prog.locate(pc), dec.text)))?;
+        let glitch_m = self.glitch_apply();
+        let latch = self.alu_latch;
+        let halted = self.exec(&instr, pc, next, in_delay);
+        self.glitch_i = None;
+        if let Some((k, real)) = glitch_m {
+            self.m[k] = real;
+        }
+        let halted = halted.map_err(|e| Self::stop(format!("{e} at 0x{pc:x} ({}): {}", self.prog.locate(pc), dec.text)))?;
+        self.glitch_track(&instr, latch);
         // A change of ALUSAT reaches a branch's LT an instruction late.
         if self.mode1 & MODE1_ALUSAT != sat_before && self.bsat_at != self.instret {
             self.bsat_prev = self.bsat;
@@ -10304,6 +10487,21 @@ mod tests {
                       "NOP", "NOP", "ASTATX = R15", "IF AV JUMP (PC, 2), ELSE R12 = PASS R1", "NOP",
                       "BIT CLR MODE1 0x200000", "NOP", "NOP", "R13 = S12"]);
         assert_eq!((m.rf(12), m.rf(13)), (0x11, 0));
+    }
+
+    /// The board's wrong DAG base after a float compute's result is moved
+    /// into an I register (the board, 2026-12-07; Machine::glitch_track).
+    #[test]
+    fn a_float_result_moved_to_an_i_register_misleads_a_dag_six_on() {
+        let pre = ["R2 = 0x300", "R3 = 0x20", "R15 = 0x40000000", "R0 = 0x3F800000", "R10 = 0x1000", "R13 = R2 + R3"];
+        let with = |d: &str, rest: &[&str]| run(&[&pre[..], &[d, "R5 = PASS R10"], rest].concat());
+        let d = "F10 = F15 + F0, F1 = F15 - F0, I3 = R10";
+        assert_eq!(with(d, &["NOP", "NOP", "NOP", "NOP", "MODIFY (I3, 1)"]).i[3], 0x321);
+        assert_eq!(with(d, &["BIT TST STKYY 0x0", "NOP", "NOP", "MODIFY (I3, 1)"]).i[3], 0x321);
+        assert_eq!(with(d, &["NOP", "NOP", "NOP", "MODIFY (I3, 1)"]).i[3], 0x1001);
+        assert_eq!(with(d, &["NOP", "NOP", "NOP", "NOP", "R7 = I3"]).rf(7), 0x1000);
+        assert_eq!(with("F10 = F15 + F0, F1 = F15 - F0, I3 = R1", &["NOP", "NOP", "NOP", "NOP", "MODIFY (I3, 0)"]).i[3], 0x2E0);
+        assert_eq!(with("R10 = R15 + R0, I3 = R10", &["NOP", "NOP", "NOP", "NOP", "MODIFY (I3, 1)"]).i[3], 0x1001);
     }
 
     /// PUSH STS clears PEYEN (MMASK) for the very next instruction, POP
