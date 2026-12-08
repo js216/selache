@@ -282,6 +282,10 @@ class Gen:
                 if text == f"R{n} = R{x} * R{y} (SSI)" and n == x:
                     self.v.append((2, 0xC000 | (0x7 << 8) | (n << 4) | y, 0xFFFF))  # Figure 18-2, opcode 0111
             return ct + text, (0x01 << 40) | (cv << 33) | compute(("mul", op, n, x, y)), 0xFFFFFFFFFFFF
+        if k == 3 and r.random() < 0.2:
+            return self.bitfifo()
+        if k == 4 and r.random() < 0.2:
+            return self.bitfifo_imm()
         if k == 3:  # Type 2a, shifter by a register
             t, op = r.choice(SHIFT)
             n, x, y = self.reg(), self.reg(), self.reg()
@@ -382,6 +386,53 @@ class Gen:
         self.v17b(u, v)
         return f"{u} = 0x{v & M32:X}", (0x0F << 40) | (UREG[u] << 32) | (v & M32), 0xFFFFFFFFFFFF
 
+
+    def bitfifo(self):
+        """The bit FIFO by a register (Type 2a): Table 18-9's shiftop column
+        has BITEXT 0x50, BITEXT (NU) 0x58, Rn = BFFWRP 0x70 and BFFWRP = Rn
+        0x7C, and leaves BITDEP out: it is 0x74, every other free code
+        traps ILOPI (board, 2026-12-07).  The count and the written
+        pointer are in the Ry field, the deposited register in Rx; a field
+        the form does not use is open."""
+        r = self.r
+        a, b = self.reg(), self.reg()
+        cv, ct = self.cond()
+        text, op, n, x, y, unused = r.choice([
+            (f"BITDEP R{a} BY R{b}", 0x74, 0, a, b, 0xF00),
+            (f"R{a} = BITEXT R{b}", 0x50, a, 0, b, 0x0F0),
+            (f"R{a} = BITEXT R{b} (NU)", 0x58, a, 0, b, 0x0F0),
+            (f"R{a} = BFFWRP", 0x70, a, 0, 0, 0x0FF),
+            (f"BFFWRP = R{b}", 0x7C, 0, 0, b, 0xFF0)])
+        mask = 0xFFFFFFFFFFFF & ~unused
+        if cv == 31:
+            self.v.append(v2b(compute(("shift", op, n, x, y)), mask))
+        return ct + text, (0x01 << 40) | (cv << 33) | compute(("shift", op, n, x, y)), mask
+
+    def bitfifo_imm(self):
+        """The bit FIFO by an immediate (Type 6a, no memory): shiftimm
+        0x14 BITEXT, 0x16 BITEXT (NU), 0x1D BITDEP and 0x1F BFFWRP, where
+        Table 18-9's shiftimm column puts them a row off (board,
+        2026-12-07).  The count is uimm12 in dataex:data, BFFWRP's data7
+        in data; a register field the form does not use is 0 (set, the
+        board traps ILOPI)."""
+        r = self.r
+        a = self.reg()
+        cv, ct = self.cond()
+        c = r.randrange(33) if r.random() < 0.7 else r.randrange(4096)
+        lit = self.num(c)
+        lit = f"({lit})" if r.random() < 0.3 else lit
+        kind = r.randrange(4)
+        if kind == 0:
+            text, op, n, x, d12 = f"R{a} = BITEXT {lit}", 0x14, a, 0, c
+        elif kind == 1:
+            text, op, n, x, d12 = f"R{a} = BITEXT {lit} (NU)", 0x16, a, 0, c
+        elif kind == 2:
+            text, op, n, x, d12 = f"BITDEP R{a} BY {lit}", 0x1D, 0, a, c
+        else:
+            v = r.randrange(128)
+            text, op, n, x, d12 = f"BFFWRP = {self.num(v)}", 0x1F, 0, 0, v
+        w = (0x02 << 40) | (cv << 33) | ((d12 >> 8) << 27) | (op << 16) | ((d12 & 0xFF) << 8) | (n << 4) | x
+        return ct + text, w, 0xFFFFFFFFFFFF
 
     def short(self, unit, t, cv, c, n, x, y, mask):
         """Type 2b and, where Table 18-2's list has the operation, 2c."""

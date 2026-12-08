@@ -983,6 +983,11 @@ fn is_label_token(tok: &str) -> bool {
             | "BW"
             | "SW"
             | "NW"
+            // The bit FIFO's: `R1 = BFFWRP` is no load of a symbol.
+            | "BITDEP"
+            | "BITEXT"
+            | "BFFWRP"
+            | "NU"
     )
 }
 
@@ -3114,7 +3119,7 @@ fn try_parse_compound_mem(text: &str, is_lw: bool, line: u32) -> Result<Option<I
 
     // Type 6a: immediate shift + DM memory access
     // Handles FEXT/FDEP (shift_type=1), LSHIFT (0), ASHIFT (2), BSET/BCLR/BTGL/BTST (3)
-    if compute_text.contains(" BY ") {
+    if compute_text.contains(" BY ") || compute_text.contains("BITEXT") || compute_text.contains("BFFWRP") {
         let imm_shift = try_parse_imm_shift(compute_text, line)?;
         if let Some(Instruction::ImmShift {
             shift_type,
@@ -4001,6 +4006,14 @@ fn mf_parse_dual(add: &str, sub: &str) -> Option<(bool, Ureg, Ureg, Ureg, Ureg)>
 // ---------------------------------------------------------------------------
 
 fn parse_compute_or_load(text: &str, line: u32) -> Result<Instruction> {
+    // The bit FIFO's names are no registers: `R1 = BFFWRP` is no load of
+    // a symbol's address.
+    if let Some(i) = try_parse_bitfifo_imm(text, line)? {
+        return Ok(i);
+    }
+    if let Some(compute) = parse_bitfifo_reg(text, line)? {
+        return Ok(Instruction::Compute { cond: 31, compute });
+    }
     if find_pair(text).is_some() {
         let compute = parse_dcompute(text, line)?;
         return Ok(Instruction::Compute { cond: 31, compute });
@@ -4123,6 +4136,9 @@ fn parse_compute_or_load(text: &str, line: u32) -> Result<Instruction> {
 /// Rn = BSET/BCLR/BTGL Rx BY <imm>, or BTST Rx BY <imm>.
 /// Returns None if the BY operand is a register.
 fn try_parse_imm_shift(text: &str, line: u32) -> Result<Option<Instruction>> {
+    if let Some(i) = try_parse_bitfifo_imm(text, line)? {
+        return Ok(Some(i));
+    }
     // Check for FEXT/FDEP with pos:len notation first
     if (text.contains("FEXT") || text.contains("FDEP"))
         && text.contains(':')
@@ -4409,6 +4425,10 @@ fn parse_compute_op(text: &str, line: u32) -> Result<ComputeOp> {
         return parse_comp(text, line);
     }
 
+    if let Some(op) = parse_bitfifo_reg(text, line)? {
+        return Ok(op);
+    }
+
     // BTST Rx BY Ry
     if text.starts_with("BTST ") {
         return parse_btst(text, line);
@@ -4443,6 +4463,106 @@ fn parse_compute_op(text: &str, line: u32) -> Result<ComputeOp> {
         line,
         text: text.to_string(),
     })
+}
+
+/// A bit count of the bit FIFO's immediate forms, uimm12 (Programming
+/// Reference, BITDEP and BITEXT), in parentheses or not (`BITEXT (6)`,
+/// the Programming Reference's examples).
+fn bitfifo_count(text: &str) -> Option<i64> {
+    let t = text.trim();
+    let t = t.strip_prefix('(').and_then(|t| t.strip_suffix(')')).unwrap_or(t);
+    parse_signed_number(t)
+}
+
+/// `Rn = BITEXT <bitlen12> [(NU)]`, `BITDEP Rx BY <bitlen12>` and
+/// `BFFWRP = <data7>`: Type 6 shift immediate codes 0x14, 0x16, 0x1D and
+/// 0x1F, which Table 18-9's shiftimm column puts a row off (the board,
+/// 2026-12-07).  A register field the form does not use is 0: on the
+/// board a word with it set traps.
+fn try_parse_bitfifo_imm(text: &str, line: u32) -> Result<Option<Instruction>> {
+    let bad = |msg: String| Error::Parse { line, msg };
+    let imm = |sub_op: u8, v: i64, rn: Ureg, rx: Ureg| Instruction::ImmShift {
+        shift_type: 1,
+        sub_op,
+        imm: v as u8,
+        rn,
+        rx,
+        data_hi: (v >> 8) as u8 & 0xF,
+        cond: 31,
+    };
+    let count = |v: i64, what: &str| {
+        if (0..=0xFFF).contains(&v) {
+            Ok(v)
+        } else {
+            Err(bad(format!("{what} takes a bit count of 0 to 4095 (uimm12), not {v}")))
+        }
+    };
+    if let Some(rest) = text.strip_prefix("BITDEP ") {
+        let Some((x, n)) = split_at_str(rest, " BY ") else {
+            return Ok(None);
+        };
+        let Some(v) = bitfifo_count(n) else {
+            return Ok(None);
+        };
+        let v = count(v, "BITDEP")?;
+        return Ok(Some(imm(0xD, v, 0, parse_dreg(x, line)?)));
+    }
+    let Some((lhs, rhs)) = text.split_once('=') else {
+        return Ok(None);
+    };
+    let (lhs, rhs) = (lhs.trim(), rhs.trim());
+    if lhs == "BFFWRP" {
+        let Some(v) = parse_signed_number(rhs) else {
+            return Ok(None);
+        };
+        if !(0..=0x7F).contains(&v) {
+            return Err(bad(format!("BFFWRP takes 0 to 127 (data7), not {v}")));
+        }
+        return Ok(Some(imm(0xF, v, 0, 0)));
+    }
+    if let Some(arg) = rhs.strip_prefix("BITEXT") {
+        let (arg, nu) = match arg.trim().strip_suffix("(NU)") {
+            Some(a) => (a, true),
+            None => (arg, false),
+        };
+        if let Some(v) = bitfifo_count(arg) {
+            let v = count(v, "BITEXT")?;
+            return Ok(Some(imm(if nu { 6 } else { 4 }, v, parse_dreg(lhs, line)?, 0)));
+        }
+    }
+    Ok(None)
+}
+
+/// The bit FIFO's register forms: `BITDEP Rx BY Ry`, `Rn = BITEXT Rx
+/// [(NU)]`, `Rn = BFFWRP` and `BFFWRP = Rx`.
+fn parse_bitfifo_reg(text: &str, line: u32) -> Result<Option<ComputeOp>> {
+    if let Some(rest) = text.strip_prefix("BITDEP ") {
+        let (x, y) = split_at_str(rest, " BY ").ok_or_else(|| Error::Parse {
+            line,
+            msg: "expected 'BY' in BITDEP".into(),
+        })?;
+        return Ok(Some(ComputeOp::Shift(ShiftOp::Bitdep { rx: parse_dreg(x, line)?, ry: parse_dreg(y, line)? })));
+    }
+    let Some((lhs, rhs)) = text.split_once('=') else {
+        return Ok(None);
+    };
+    let (lhs, rhs) = (lhs.trim(), rhs.trim());
+    if lhs == "BFFWRP" {
+        return Ok(Some(ComputeOp::Shift(ShiftOp::BffwrpWrite { rx: parse_dreg(rhs, line)? })));
+    }
+    if rhs == "BFFWRP" {
+        return Ok(Some(ComputeOp::Shift(ShiftOp::BffwrpRead { rn: parse_dreg(lhs, line)? })));
+    }
+    if let Some(arg) = rhs.strip_prefix("BITEXT") {
+        let (arg, nu) = match arg.trim().strip_suffix("(NU)") {
+            Some(a) => (a, true),
+            None => (arg, false),
+        };
+        let arg = arg.trim();
+        let arg = arg.strip_prefix('(').and_then(|t| t.strip_suffix(')')).unwrap_or(arg);
+        return Ok(Some(ComputeOp::Shift(ShiftOp::Bitext { rn: parse_dreg(lhs, line)?, rx: parse_dreg(arg, line)?, nu })));
+    }
+    Ok(None)
 }
 
 fn parse_comp(text: &str, line: u32) -> Result<ComputeOp> {
@@ -6179,6 +6299,39 @@ mod tests {
     use super::*;
     use selinstr::disasm;
     use selinstr::encode;
+
+    /// The bit FIFO's spellings (Programming Reference, BITDEP, BITEXT
+    /// and BFFWRP, and its examples' `BITEXT (6)`): `R1 = BFFWRP` is the
+    /// compute, not a load of a symbol's address; the counts are uimm12,
+    /// BFFWRP's immediate data7; the immediate forms go with a DM or PM
+    /// move (Type 6a), the register forms are computes anywhere.
+    #[test]
+    fn bit_fifo_spellings() {
+        let word = |t: &str| encode::encode_word(&parse_instruction(t).unwrap()).unwrap();
+        for (text, want) in [
+            ("BITDEP R1 BY R2", 0x013E_0027_4012u64),
+            ("bitdep r1 by r2", 0x013E_0027_4012),
+            ("R1 = BITEXT R2", 0x013E_0025_0102),
+            ("R1 = BITEXT R2 (NU)", 0x013E_0025_8102),
+            ("R1 = BFFWRP", 0x013E_0027_0100),
+            ("BFFWRP = R2", 0x013E_0027_C002),
+            ("IF SF R1 = BFFWRP", 0x011C_0027_0100),
+            ("bitdep r1 by 6", 0x023E_001D_0601),
+            ("BITDEP R5 BY 0x103", 0x023E_081D_0305),
+            ("R6 = BITEXT (6)", 0x023E_0014_0660),
+            ("R6 = BITEXT 6", 0x023E_0014_0660),
+            ("R1 = BITEXT 32 (NU)", 0x023E_0016_2010),
+            ("R1 = BITEXT(32) (NU)", 0x023E_0016_2010),
+            ("BFFWRP = 3", 0x023E_001F_0300),
+            ("IF NOT SF R1 = BITEXT 5", 0x023C_0014_0510),
+            ("R1 = BITEXT 5, DM(I0,M1) = R3", 0x807E_8194_0510),
+        ] {
+            assert_eq!(word(text), want, "{text}");
+        }
+        for text in ["BFFWRP = 128", "BFFWRP = -1", "BITDEP R1 BY 4096", "R1 = BITEXT -1", "BITDEP R1"] {
+            assert!(parse_instruction(text).is_err(), "{text}");
+        }
+    }
 
     /// A shift count spelled as a 32-bit word is read as signed, and a
     /// count outside imm8c12's -128..127 is refused (PR #7).  The words

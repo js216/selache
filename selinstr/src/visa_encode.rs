@@ -675,6 +675,10 @@ fn shift_to_23bit(shift: &ShiftOp) -> Option<u32> {
         ShiftOp::Bclr { rn, rx, ry } => (0xC4, rn, rx, ry),
         ShiftOp::Btgl { rn, rx, ry } => (0xC8, rn, rx, ry),
         ShiftOp::Btst { rx, ry } => (0xCC, 0, rx, ry),
+        ShiftOp::Bitdep { rx, ry } => (0x74, 0, rx, ry),
+        ShiftOp::Bitext { rn, rx, nu } => (if nu { 0x58 } else { 0x50 }, rn, 0, rx),
+        ShiftOp::BffwrpRead { rn } => (0x70, rn, 0, 0),
+        ShiftOp::BffwrpWrite { rx } => (0x7C, 0, 0, rx),
         _ => return None,
     };
     if rn > 15 || rx > 15 || ry > 15 {

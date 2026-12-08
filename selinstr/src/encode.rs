@@ -474,6 +474,18 @@ pub enum ShiftOp {
     Fpack { rn: Ureg, rx: Ureg },
     /// Fn = FUNPACK Rx
     Funpack { rn: Ureg, rx: Ureg },
+    /// `BITDEP Rx BY Ry`: Ry's low bits of Rx onto the bit FIFO, shift
+    /// opcode 0x74, which Table 18-9 leaves out (the board, 2026-12-07:
+    /// every other free opcode traps).
+    Bitdep { rx: Ureg, ry: Ureg },
+    /// `Rn = BITEXT Rx`, `(NU)` without taking the bits, opcodes 0x50 and
+    /// 0x58; the count register is in the Ry field (the board).
+    Bitext { rn: Ureg, rx: Ureg, nu: bool },
+    /// `Rn = BFFWRP`, opcode 0x70.
+    BffwrpRead { rn: Ureg },
+    /// `BFFWRP = Rx`, opcode 0x7C, the register in the Ry field (the
+    /// board).
+    BffwrpWrite { rx: Ureg },
 }
 
 /// 64-bit floating-point ALU operation (Programming Reference, 64-bit
@@ -1976,6 +1988,10 @@ fn encode_shift(op: &ShiftOp) -> Result<u32, EncodeError> {
         ShiftOp::Bclr { rn, rx, ry } => (0xC4, rn, rx, ry),
         ShiftOp::Btgl { rn, rx, ry } => (0xC8, rn, rx, ry),
         ShiftOp::Btst { rx, ry } => (0xCC, 0, rx, ry),
+        ShiftOp::Bitdep { rx, ry } => (0x74, 0, rx, ry),
+        ShiftOp::Bitext { rn, rx, nu } => (if nu { 0x58 } else { 0x50 }, rn, 0, rx),
+        ShiftOp::BffwrpRead { rn } => (0x70, rn, 0, 0),
+        ShiftOp::BffwrpWrite { rx } => (0x7C, 0, 0, rx),
     };
     check_reg4("SHIFT rn", rn)?;
     check_reg4("SHIFT rx", rx)?;
@@ -2961,6 +2977,39 @@ fn encode_type6b(
 mod tests {
     use super::*;
     use crate::disasm;
+
+    /// The bit FIFO's words, each run on the board (2026-12-07): BITDEP
+    /// 0x74, which Table 18-9 leaves out; BITEXT's count register and
+    /// BFFWRP's written one in the Ry field; the immediate forms Type 6a
+    /// codes 0x14, 0x16, 0x1D and 0x1F, a register field they do not use
+    /// 0 (set, the board traps ILOPI), BFFWRP's data7 with dataex 0.
+    #[test]
+    fn bit_fifo_words() {
+        let sh = |op| encode_word(&Instruction::Compute { cond: 31, compute: ComputeOp::Shift(op) }).unwrap();
+        let imm = |sub_op, imm, rn, rx, data_hi| {
+            encode_word(&Instruction::ImmShift { shift_type: 1, sub_op, imm, rn, rx, data_hi, cond: 31 }).unwrap()
+        };
+        let words = [
+            (sh(ShiftOp::Bitdep { rx: 1, ry: 2 }), 0x013E_0027_4012, "BITDEP R1 BY R2"),
+            (sh(ShiftOp::Bitext { rn: 1, rx: 2, nu: false }), 0x013E_0025_0102, "R1 = BITEXT R2"),
+            (sh(ShiftOp::Bitext { rn: 1, rx: 2, nu: true }), 0x013E_0025_8102, "R1 = BITEXT R2 (NU)"),
+            (sh(ShiftOp::BffwrpRead { rn: 1 }), 0x013E_0027_0100, "R1 = BFFWRP"),
+            (sh(ShiftOp::BffwrpWrite { rx: 2 }), 0x013E_0027_C002, "BFFWRP = R2"),
+            (imm(0xD, 6, 0, 1, 0), 0x023E_001D_0601, "BITDEP R1 BY 0x6"),
+            (imm(0xD, 3, 0, 5, 1), 0x023E_081D_0305, "BITDEP R5 BY 0x103"),
+            (imm(0x4, 6, 6, 0, 0), 0x023E_0014_0660, "R6=BITEXT 0x6"),
+            (imm(0x6, 32, 1, 0, 0), 0x023E_0016_2010, "R1=BITEXT 0x20 (NU)"),
+            (imm(0xF, 3, 0, 0, 0), 0x023E_001F_0300, "BFFWRP=0x3"),
+        ];
+        for (got, want, text) in words {
+            assert_eq!(got, want, "{text}");
+            assert_eq!(disasm::decode_instruction(want), text);
+        }
+        // A field the form does not use, or BFFWRP's data past seven bits.
+        for w in [0x023E_001D_0611u64, 0x023E_0014_0661, 0x023E_001F_0310, 0x023E_001F_8300, 0x023E_081F_0300] {
+            assert!(disasm::decode_instruction(w).starts_with("ILLEGAL"), "{w:#x}");
+        }
+    }
 
     /// Type 10a's fields where Figure 15-4 puts them, and the forms with
     /// no field refused rather than masked.

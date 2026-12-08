@@ -198,7 +198,11 @@ fn compute_fields(op: &ComputeOp, out: &mut Vec<(u32, Role)>) {
                 | Leftz { rn, rx }
                 | Lefto { rn, rx }
                 | Fpack { rn, rx }
-                | Funpack { rn, rx } => out.extend([(rn, Def), (rx, Use)]),
+                | Funpack { rn, rx }
+                | Bitext { rn, rx, .. } => out.extend([(rn, Def), (rx, Use)]),
+                Bitdep { rx, ry } => out.extend([(rx, Use), (ry, Use)]),
+                BffwrpRead { rn } => out.push((rn, Def)),
+                BffwrpWrite { rx } => out.push((rx, Use)),
             }
         }
         ComputeOp::Multi(m) => match m {
@@ -455,6 +459,10 @@ fn map_compute(op: &ComputeOp, f: &mut dyn FnMut(u32) -> u32) -> ComputeOp {
                 Lefto { rn, rx } => Lefto { rn: r(rn), rx: r(rx) },
                 Fpack { rn, rx } => Fpack { rn: r(rn), rx: r(rx) },
                 Funpack { rn, rx } => Funpack { rn: r(rn), rx: r(rx) },
+                Bitdep { rx, ry } => Bitdep { rx: r(rx), ry: r(ry) },
+                Bitext { rn, rx, nu } => Bitext { rn: r(rn), rx: r(rx), nu },
+                BffwrpRead { rn } => BffwrpRead { rn: r(rn) },
+                BffwrpWrite { rx } => BffwrpWrite { rx: r(rx) },
             }
         }),
         ComputeOp::Multi(m) => ComputeOp::Multi(match m {

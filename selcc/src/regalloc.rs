@@ -564,10 +564,17 @@ fn collect_shift_refs(shift: &ShiftOp, refs: &mut VRegRefs) {
         | Leftz { rn, rx }
         | Lefto { rn, rx }
         | Fpack { rn, rx }
-        | Funpack { rn, rx } => {
+        | Funpack { rn, rx }
+        | Bitext { rn, rx, .. } => {
             add_vreg_def(refs, rn);
             add_vreg_use(refs, rx);
         }
+        Bitdep { rx, ry } => {
+            add_vreg_use(refs, rx);
+            add_vreg_use(refs, ry);
+        }
+        BffwrpRead { rn } => add_vreg_def(refs, rn),
+        BffwrpWrite { rx } => add_vreg_use(refs, rx),
     }
 }
 
@@ -2514,6 +2521,17 @@ impl Allocator {
                 rn: self.get_phys(rn, spill),
                 rx: self.get_phys(rx, spill),
             },
+            Bitdep { rx, ry } => Bitdep {
+                rx: self.get_phys(rx, spill),
+                ry: self.get_phys(ry, spill),
+            },
+            Bitext { rn, rx, nu } => Bitext {
+                rn: self.get_phys(rn, spill),
+                rx: self.get_phys(rx, spill),
+                nu,
+            },
+            BffwrpRead { rn } => BffwrpRead { rn: self.get_phys(rn, spill) },
+            BffwrpWrite { rx } => BffwrpWrite { rx: self.get_phys(rx, spill) },
         }
     }
 }

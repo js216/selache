@@ -677,6 +677,12 @@ fn decode_32_shift(opcode: u8, rn: u32, rx: u32, ry: u32) -> String {
         0xC4 => format!("r{rn}=bclr r{rx} by r{ry}"),
         0xC8 => format!("r{rn}=btgl r{rx} by r{ry}"),
         0xCC => format!("btst r{rx} by r{ry}"),
+        // The bit FIFO, its count and written pointer in the Ry field.
+        0x74 => format!("bitdep r{rx} by r{ry}"),
+        0x50 => format!("r{rn}=bitext r{ry}"),
+        0x58 => format!("r{rn}=bitext r{ry} (nu)"),
+        0x70 => format!("r{rn}=bffwrp"),
+        0x7C => format!("bffwrp=r{ry}"),
         _ => format!("shift 0x{opcode:02x} r{rn} r{rx} r{ry}"),
     }
 }

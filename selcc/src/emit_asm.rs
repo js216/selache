@@ -7153,8 +7153,10 @@ fn shift_writes_reg(op: &selinstr::encode::ShiftOp, reg: u32) -> bool {
         | Leftz { rn, .. }
         | Lefto { rn, .. }
         | Fpack { rn, .. }
-        | Funpack { rn, .. } => rn == reg,
-        Btst { .. } => false,
+        | Funpack { rn, .. }
+        | Bitext { rn, .. }
+        | BffwrpRead { rn } => rn == reg,
+        Btst { .. } | Bitdep { .. } | BffwrpWrite { .. } => false,
     }
 }
 

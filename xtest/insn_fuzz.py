@@ -9,21 +9,23 @@
 Random instruction sequences, not C, run on the board and in selsim; the
 machine state each ends in must be equal.  Each block starts from a
 random state: R0-R15, S0-S15, MRF and MRB, ASTATx and ASTATy, MODE1's
-ALUSAT, SSE, TRUNC, RND32, CBUFEN (PEYEN: SIMD_SHARE), USTAT2, a
-64-word buffer with I0 (words), I1 (bytes), I2 (shorts) and I8 (PM) in
-it, and a circular buffer B3, L3, I3 that no access uses.  It runs LEN
-groups of instructions: a compute (fixed and float ALU, multiplier,
-shifter, multifunctions), a data move of Types 1, 3-7 and 14-19 with or
-without a compute, a BIT operation or a write of ASTATx, STKYx, USTAT1
-or MODE1, or a branch, call, return, loop or status push of Types 8, 9,
-11, 12 and 20, with its slots and labels.  Then it stores R0-R15,
-S0-S15, ASTATx/y, STKYx/y, USTAT1-2, MRF, MRB and the index registers;
-the C driver hashes them with the buffer.  A group selas refuses as a
-whole is dropped.  BLOCKS blocks go into one boot image, built with selas
-and seld from a generated .s and a small C driver.  A block whose hash
-differs is run again with its whole state printed, and the differences
-are reported with the block's start and its instructions (at most
---detail, 4, of them; the board's output has room for about 40).
+ALUSAT, SSE, TRUNC, RND32, CBUFEN (PEYEN: SIMD_SHARE), USTAT2, the bit
+FIFO and its write pointer, a 64-word buffer with I0 (words), I1
+(bytes), I2 (shorts) and I8 (PM) in it, and a circular buffer B3, L3, I3
+that no access uses.  It runs LEN groups of instructions: a compute
+(fixed and float ALU, multiplier, shifter and bit FIFO, multifunctions),
+a data move of Types 1, 3-7 and 14-19 with or without a compute, a BIT
+operation or a write of ASTATx, STKYx, USTAT1 or MODE1, or a branch,
+call, return, loop or status push of Types 8, 9, 11, 12 and 20, with its
+slots and labels.  A block in ISA code (ISA_SHARE) has Type 10a besides.
+Then it stores R0-R15, S0-S15, ASTATx/y, STKYx/y, USTAT1-2, MRF, MRB,
+the index registers and the bit FIFO; the C driver hashes them with the
+buffer.  A group selas refuses as a whole is dropped.  BLOCKS blocks go
+into one boot image, built with selas and seld from a generated .s and a
+small C driver.  A block whose hash differs is run again with its whole
+state printed, and the differences are reported with the block's start
+and its instructions (at most --detail, 4, of them; the board's output
+has room for about 40).
 
 -k 1 makes every block one group: the quickest way to a reduced case.
 -s seeds image 0 (random unless given, always printed); image i uses
@@ -62,12 +64,15 @@ NBUF = 64            # words in the data buffer
 # MS0F-MS2B, PEy's MRF and MRB, are written and read as MRF and MRB in
 # SIMD.
 MS = ["MS0F", "MS1F", "MS2F", "MS0B", "MS1B", "MS2B"]
+# BFF0 and BFF1, the bit FIFO's upper and lower word, and BFFWRP, its
+# write pointer, are loaded by BITDEP and BFFWRP and read by BITEXT.
+BFF = ["BFFWRP", "BFF0", "BFF1"]
 IN = (MS + ["MR0F", "MR1F", "MR2F", "MR0B", "MR1B", "MR2B", "MODE1", "I0", "I1", "I2", "I8", "B3", "L3", "I3",
-       "USTAT2", "ASTATY", "ASTATX"] + ["S%d" % i for i in range(16)] + ["R%d" % i for i in range(16)])
+       "BFF0", "BFF1", "BFFWRP", "USTAT2", "ASTATY", "ASTATX"] + ["S%d" % i for i in range(16)] + ["R%d" % i for i in range(16)])
 # The state a block ends in, as the epilogue stores it (I0-I2 as offsets).
 OUT = (["R%d" % i for i in range(16)] + ["ASTATX", "STKYX", "USTAT1"]
        + ["MR0F", "MR1F", "MR2F", "MR0B", "MR1B", "MR2B", "I0", "I1", "I2", "I8", "I3", "USTAT2"]
-       + ["S%d" % i for i in range(16)] + ["ASTATY", "STKYY"] + MS)
+       + ["S%d" % i for i in range(16)] + ["ASTATY", "STKYY"] + MS + BFF)
 # What ifz_run keeps for the C code around a block.
 SAVE = (["R%d" % i for i in range(8, 16)] + ["I0", "I1", "I2", "I3", "I5", "M0", "M1", "M2", "M3"]
         + ["L0", "L1", "L2", "L3", "B3", "I8", "M8", "M9", "L8", "I13", "MODE1", "USTAT1", "USTAT2"])
@@ -82,6 +87,10 @@ PEYEN = 1 << 21
 MODE1_BITS = MODE1_OPS | PEYEN
 BUF_I = ("I0", "I1", "I2", "I8")
 SIMD_SHARE = 0.0  # of the blocks run in SIMD (MODE1.PEYEN): none until selsim has SIMD branches
+# Of the blocks in ISA (48-bit, normal-word) code, where Type 10a lives:
+# a region of ISA_WORDS after the vector table, taken from L1 block 0.
+ISA_SHARE = 0.15
+ISA_WORDS = 0x800
 
 
 def rint(r):
@@ -108,8 +117,14 @@ def rfloat(r):
 
 
 class Gen:
-    def __init__(self, r):
+    def __init__(self, r, isa=False, simd=False):
         self.r = r
+        self.isa = isa
+        self.simd = simd
+
+    def cond(self):
+        """A condition: the bit FIFO's SF too, out of SIMD."""
+        return self.r.choice(CONDS + ([] if self.simd else ["SF", "NOT SF"]))
 
     def reg(self, lo=0, hi=15):
         return self.r.randrange(lo, hi + 1)
@@ -168,7 +183,19 @@ class Gen:
                  f"{n} = FEXT {x} BY {y}{se}", f"{n} = FDEP {x} BY {y}{se}", f"{n} = {n} OR FDEP {x} BY {y}",
                  f"{n} = LEFTZ {x}", f"{n} = LEFTO {x}", f"{n} = EXP {x}", f"{n} = EXP {x} (EX)",
                  f"{n} = FPACK F{x[1:]}", f"F{n[1:]} = FUNPACK {x}"]
+        if not self.simd and r.random() < 0.25:  # the bit FIFO: SISD only
+            return self.bitfifo()
         return r.choice(forms)
+
+    def bitfifo(self):
+        """BITDEP, BITEXT and BFFWRP, by a register or an immediate: counts
+        of 0 to 33 mostly, past 32 at times."""
+        r, n, x, y = self.r, self.R(), self.R(), self.R()
+        c = r.randrange(34) if r.random() < 0.85 else r.choice([r.randrange(64), r.randrange(4096)])
+        nu = r.choice(["", " (NU)"])
+        return r.choice([f"BITDEP {x} BY {y}", f"BITDEP {x} BY {c}", f"{n} = BITEXT {y}{nu}",
+                         f"{n} = BITEXT {c}{nu}", f"{n} = BITEXT ({c}){nu}", f"{n} = BFFWRP",
+                         f"BFFWRP = {y}", f"BFFWRP = {r.randrange(65) if r.random() < 0.9 else r.randrange(128)}"])
 
     def multi(self):
         r = self.r
@@ -229,7 +256,7 @@ class Gen:
         immediate shift."""
         while True:
             t = self.r.choice([self.alu, self.falu, self.mul, self.shift, self.multi])()
-            if not re.search(r"BY -?[0-9]", t):
+            if not re.search(r"BY -?[0-9]|BITEXT \(?[0-9]|BFFWRP = [0-9]", t):
                 return t
 
     def move(self):
@@ -277,13 +304,13 @@ class Gen:
     def shift_imm(self):
         while True:
             t = self.shift()
-            if re.search(r"BY -?[0-9]", t) and "FEXT" not in t and "FDEP" not in t:
+            if re.search(r"BY -?[0-9]|BITEXT \(?[0-9]|BFFWRP = [0-9]", t) and "FEXT" not in t and "FDEP" not in t:
                 return t
 
     def flow(self):
         """A branch, call, return or loop of Types 8, 9, 11, 12 or 20, a
         list of lines with labels %L1, %L2 of its own."""
-        r, c = self.r, r"IF " + self.r.choice(CONDS) + " "
+        r, c = self.r, r"IF " + self.cond() + " "
         k = r.randrange(9)
         x = [self.comp() for _ in range(4)]
         if k == 0:
@@ -306,8 +333,23 @@ class Gen:
             return ["PUSH STS", x[0], f"BIT TGL ASTATX 0x{r.getrandbits(14):X}", x[1], "POP STS", x[2]]
         return ["NOP", x[0]]
 
+    def jump_else(self):
+        """Type 10a, ISA only: IF cond JUMP (Md,Ic) or (PC,n), ELSE a DM
+        access through I0 with or without a compute.  (M13,I13) lands on
+        %L1, (M8,I13) an instruction on, (M9,I13) one before."""
+        r, d = self.r, self.R()
+        acc = r.choice([f"{d} = DM(I0, M{r.randrange(2)})", f"DM(I0, M{r.randrange(2)}) = {d}"])
+        els = f"ELSE {self.comp()}, {acc}" if r.random() < 0.7 else f"ELSE {acc}"
+        c = "IF " + self.cond() + " "
+        x = [self.comp() for _ in range(3)]
+        if r.random() < 0.5:
+            return [f"{c}JUMP (PC, %L1), {els}", x[0], "%L1:", x[1]]
+        return ["I13 = %L1", f"{c}JUMP (M{r.choice([13, 8, 9])}, I13), {els}", x[0], "%L1:", x[1], x[2]]
+
     def one(self):
         r = self.r
+        if self.isa and r.random() < 0.15:
+            return self.jump_else()
         if r.random() < 0.08:
             return self.flow()
         if r.random() < 0.15:
@@ -330,19 +372,21 @@ class Gen:
         else:
             t = f"{self.R()} = {self.R()}"
         if r.random() < 0.2 and not t.startswith(("BIT", "MR", "DM", "ASTATX")) and "= ASTATX" not in t and "," not in t:
-            t = f"IF {r.choice(CONDS)} {t}"
+            t = f"IF {self.cond()} {t}"
         return t
 
 
 def block(r, k, length):
-    g = Gen(r)
+    isa = r.random() < ISA_SHARE
+    simd = r.random() < SIMD_SHARE
+    g = Gen(r, isa, simd)
     st = {"R%d" % i: rfloat(r) if r.random() < 0.3 else rint(r) for i in range(16)}
     for m in ["MR0F", "MR1F", "MR2F", "MR0B", "MR1B", "MR2B"] + MS:
         st[m] = rint(r) & (0xFFFF if m[2] == "2" else 0xFFFFFFFF)  # MR2 holds 16 bits
     st["ASTATX"] = r.getrandbits(32) & ASTAT_MASK
     st["ASTATY"] = r.getrandbits(32) & ASTAT_MASK
     st.update({"S%d" % i: rfloat(r) if r.random() < 0.3 else rint(r) for i in range(16)})
-    st["MODE1"] = r.getrandbits(32) & MODE1_OPS | (PEYEN if r.random() < SIMD_SHARE else 0)
+    st["MODE1"] = r.getrandbits(32) & MODE1_OPS | (PEYEN if simd else 0)
     st["I0"] = r.randrange(24, 40) * 4       # word aligned
     st["I1"] = r.randrange(100, 156)
     st["I2"] = r.randrange(50, 78) * 2       # half-word aligned
@@ -352,6 +396,9 @@ def block(r, k, length):
     st["L3"] = r.choice([0, 0, r.randrange(1, 40), r.randrange(1, 40) * 4])
     st["I3"] = (st["B3"] + r.randrange(0, st["L3"] + 3)) & 0xFFFFFFFF
     st["USTAT2"] = rint(r)
+    st["BFF0"], st["BFF1"] = rint(r), rint(r)
+    st["BFFWRP"] = r.choice([0, 32, 64, r.randrange(65), r.randrange(65), r.randrange(128)])
+    st["ISA"] = isa  # not state: where the block's code goes
     # Groups of lines kept or dropped whole (a branch with its slots and
     # labels, a loop): flattened once screened (`generate`).
     body = []
@@ -364,7 +411,8 @@ def block(r, k, length):
 
 
 def state(regs=(), **kw):
-    """A directed block's start: R0, R1, ... as given, the rest zero."""
+    """A directed block's start: R0, R1, ... as given, the rest zero (the
+    bit FIFO too)."""
     st = {n: 0 for n in IN}
     st.update({"R%d" % i: v for i, v in enumerate(regs)}, I0=30 * 4, I1=120, I2=120, I8=30 * 4)
     st.update(kw)
@@ -421,6 +469,12 @@ def asm(blocks):
             L += ["R0 = DM(I5,M6);", f"{x} = R0;"]
         elif x == "ASTATX":
             L += ["NOP;", "NOP;", "ASTATX = DM(I5,M6);"]
+        elif x == "BFF0":  # the bit FIFO's two words, then its pointer
+            L += ["BFFWRP = 0;", "R0 = DM(I5,M6);", "BITDEP R0 BY 32;"]
+        elif x == "BFF1":
+            L += ["R0 = DM(I5,M6);", "BITDEP R0 BY 32;"]
+        elif x == "BFFWRP":
+            L += ["R0 = DM(I5,M6);", "BFFWRP = R0;"]
         elif x.startswith("MR"):  # not universal registers
             L += ["R0 = DM(I5,M6);", f"{x} = R0;"]
         else:
@@ -429,7 +483,7 @@ def asm(blocks):
     # Out of SIMD first: PEYEN takes effect an instruction late.
     L += [".GLOBAL ifz_leave.;", "ifz_leave.:", f"BIT CLR MODE1 0x{PEYEN:X};", "NOP;", "NOP;", "I5 = DM(ifz_outp.);"]
     for x in OUT:
-        if x in MS:
+        if x in MS or x in BFF:
             continue
         if x.startswith("R"):
             L += [f"DM(I5,M6) = {x};"]
@@ -439,17 +493,44 @@ def asm(blocks):
             L += [f"R0 = {x};", "DM(I5,M6) = R0;"]
     L += [f"BIT SET MODE1 0x{PEYEN:X};", "NOP;", "NOP;"] + [f"R{i} = MR{x[2:]};" for i, x in enumerate(MS)]
     L += [f"BIT CLR MODE1 0x{PEYEN:X};", "NOP;", "NOP;"] + [f"DM(I5,M6) = S{i};" for i in range(6)]
+    L += ["R0 = BFFWRP;", "DM(I5,M6) = R0;", "BFFWRP = 64;", "R0 = BITEXT 32;", "DM(I5,M6) = R0;",
+          "R0 = BITEXT 32;", "DM(I5,M6) = R0;"]
     L += ["I4 = ifz_sav.;"]
     for x in SAVE:
         L += ["R0 = DM(I4,M6);", f"{x} = R0;"] if x[0] in "IMLB" else [f"{x} = DM(I4,M6);"]
     L += ["I4 = DM(ifz_i4.);", "NOP;", "NOP;", "I12 = DM(M7,I6);", "JUMP (M14,I12) (DB);", "RFRAME;", "NOP;", ""]
-    for k, (st, body) in enumerate(blocks):
+    for isa in (False, True):
+        L += [".SECTION/PM/NW seg_isa_code;"] if isa else []
+        L += block_asm([(k, b) for k, b in enumerate(blocks) if bool(b[0].get("ISA")) == isa])
+    return "\n".join(l if l.endswith(":") or l.startswith(".") or not l else "    " + l for l in L) + "\n"
+
+
+def block_asm(blocks):
+    L = []
+    for k, (st, body) in blocks:
         L += [f".GLOBAL ifz{k}.;", f"ifz{k}.:"]
         for t in body:
             t = re.sub(r"%L(\d+)", rf"ifz{k}_\1.", t).replace("%B", "ifz_buf.")
             L.append(t if t.endswith(":") else t + ";")
         L.append("JUMP ifz_leave.;")
-    return "\n".join(l if l.endswith(":") or l.startswith(".") or not l else "    " + l for l in L) + "\n"
+    return L
+
+
+def ldf():
+    """libsel's link.ldf with an ISA code region, seg_isa_code, of
+    ISA_WORDS after the vector table, which L1 block 0 gives up (six bytes
+    a word)."""
+    s = LDF.read_text()
+    iv = re.search(r"(mem_iv_code\s*\{[^}]*END\(0x([0-9a-fA-F]+)\)[^}]*\}\n)", s)
+    b0 = re.search(r"mem_l1_block0\s*\{ TYPE\(BW RAM\) START\(0x([0-9a-fA-F]+)\)", s)
+    lo = int(iv.group(2), 16) + 1
+    s = s.replace(b0.group(0), b0.group(0).replace(b0.group(1), "%08x" % (int(b0.group(1), 16) + ISA_WORDS * 6)))
+    s = s.replace(iv.group(1), iv.group(1) + "   mem_isa { TYPE(PM RAM) START(0x%08x) END(0x%08x) WIDTH(48) }\n"
+                  % (lo, lo + ISA_WORDS - 1))
+    sec = "      } > mem_iv_code\n"
+    assert sec in s
+    return s.replace(sec, sec + "      isa_code PM\n      {\n         INPUT_SECTIONS( $OBJECTS(seg_isa_code) )\n"
+                     "      } > mem_isa\n")
 
 
 def driver(blocks, bufinit, full=()):
@@ -494,17 +575,19 @@ def tool(cmd, log):
     return p.returncode == 0
 
 
-def screen(lines, d):
+def screen(lines, d, isa=False):
     """Drop the instructions selas refuses (the generator writes some forms
     that are not instructions, such as a multifunction's registers outside
-    their classes); assembled one at a time."""
+    their classes); assembled one at a time, in ISA code for an ISA
+    block."""
+    sec = ".SECTION/PM/NW seg_isa_code;" if isa else ".SECTION/SW seg_l1_block0_swco;"
     keep = []
     for t in lines:
         if t.endswith(":"):  # a label
             keep.append(t)
             continue
         f = d / "one.s"
-        f.write_text(f".SECTION/SW seg_l1_block0_swco;\nx.: {re.sub(r'%L[0-9]+|%B', 'x.', t)};\n")
+        f.write_text(f"{sec}\nx.: {re.sub(r'%L[0-9]+|%B', 'x.', t)};\n")
         p = subprocess.run([str(REL / "selas"), "-proc", PROC, "-o", str(d / "one.doj"), str(f)],
                            capture_output=True, text=True)
         if p.returncode == 0:
@@ -520,20 +603,24 @@ def generate(seed, nblocks, length, d, directed_too=False):
     bufinit = [r.getrandbits(32) for _ in range(NBUF)]
     # One pass of screening over every line, cached by text.
     blocks = [(st, [g if isinstance(g, list) else [g] for g in body]) for st, body in blocks]
-    texts = sorted({t for _, body in blocks for g in body for t in g})
-    ok = set(screen(texts, d))
-    return [(st, [t for g in body if all(t in ok for t in g) for t in g]) for st, body in blocks], bufinit
+    ok = {}
+    for isa in (False, True):
+        texts = sorted({t for st, body in blocks if bool(st.get("ISA")) == isa for g in body for t in g})
+        ok[isa] = set(screen(texts, d, isa))
+    return [(st, [t for g in body if all(t in ok[bool(st.get("ISA"))] for t in g) for t in g])
+            for st, body in blocks], bufinit
 
 
 def image(blocks, bufinit, d, full=()):
     """Build the boot image in d; (ok, tool output)."""
     (d / "ifz.s").write_text(asm(blocks))
     (d / "ifz.c").write_text(driver(blocks, bufinit, full))
+    (d / "ifz.ldf").write_text(ldf())
     log = []
     ok = (tool([REL / "selcc", *SELCC_FLAGS, "-S", "-o", d / "ifz_c.s", d / "ifz.c"], log)
           and tool([REL / "selas", "-proc", PROC, "-o", d / "ifz_c.doj", d / "ifz_c.s"], log)
           and tool([REL / "selas", "-proc", PROC, "-o", d / "ifz.doj", d / "ifz.s"], log)
-          and tool([REL / "seld", "-proc", PROC, "-T", LDF, "-o", d / "ifz.dxe", d / "ifz_c.doj", d / "ifz.doj", ARCHIVE], log)
+          and tool([REL / "seld", "-proc", PROC, "-T", d / "ifz.ldf", "-o", d / "ifz.dxe", d / "ifz_c.doj", d / "ifz.doj", ARCHIVE], log)
           and tool([REL / "selload", "-proc", PROC, "-b", "UARTHOST", "-f", "ascii", "-Width", "8",
                     "-o", d / "ifz.0x0.ldr", d / "ifz.dxe"], log))
     return ok, "".join(log)
@@ -555,7 +642,7 @@ def describe(k, blocks, a, b):
     bb = dict(w.split(":") for w in b[len(OUT):])
     diffs += [f"buf[{i}] board {ba.get(i, '-')} selsim {bb.get(i, '-')}"
               for i in sorted(set(ba) | set(bb), key=int) if ba.get(i) != bb.get(i)]
-    s = [f"block {k}: " + "; ".join(diffs[:8]),
+    s = [f"block {k}{' (ISA)' if st.get('ISA') else ''}: " + "; ".join(diffs[:8]),
          "  start: " + " ".join("%s=%x" % (x, st[x]) for x in IN)] + ["  " + t for t in body]
     return "\n".join(s)
 

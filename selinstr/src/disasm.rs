@@ -456,6 +456,13 @@ fn decode_shift(opcode: u8, rn: u32, rx: u32, ry: u32) -> String {
         0xC4 => format!("{} = BCLR {} BY {}", r(rn), r(rx), r(ry)),
         0xC8 => format!("{} = BTGL {} BY {}", r(rn), r(rx), r(ry)),
         0xCC => format!("BTST {} BY {}", r(rx), r(ry)),
+        // The bit FIFO (the board: the count and the written pointer in
+        // the Ry field).
+        0x74 => format!("BITDEP {} BY {}", r(rx), r(ry)),
+        0x50 => format!("{} = BITEXT {}", r(rn), r(ry)),
+        0x58 => format!("{} = BITEXT {} (NU)", r(rn), r(ry)),
+        0x70 => format!("{} = BFFWRP", r(rn)),
+        0x7C => format!("BFFWRP = {}", r(ry)),
         _ => format!("SHIFT opcode 0x{opcode:02X}"),
     }
 }
@@ -1088,12 +1095,24 @@ fn imm_shift_text(op_field: u8, imm8: u8, len_hi: u32, rn: u32, rx: u32) -> Stri
         0x30..=0x33 if imm8 > 31 || len_hi != 0 => {
             format!("ILLEGAL SHIFT(0x{op_field:02X}) R{rn},R{rx} BY 0x{imm8:X} DATAEX 0x{len_hi:X}")
         }
+        // The bit FIFO's immediate forms (the board, 2026-12-07): BITEXT
+        // 0x14, BITEXT (NU) 0x16, BITDEP 0x1D and BFFWRP 0x1F, the bit
+        // count uimm12 in dataex:data; a register field the form does not
+        // use set traps ILOPI, as does BFFWRP's data7 past 0x7F or with
+        // dataex set.
+        0x14 | 0x16 if rx == 0 => {
+            let nu = if op_field == 0x16 { " (NU)" } else { "" };
+            format!("R{rn}=BITEXT 0x{:X}{nu}", (len_hi & 0xF) << 8 | imm8 as u32)
+        }
+        0x1D if rn == 0 => format!("BITDEP R{rx} BY 0x{:X}", (len_hi & 0xF) << 8 | imm8 as u32),
+        0x1F if rn == 0 && rx == 0 && imm8 < 0x80 && len_hi == 0 => format!("BFFWRP=0x{imm8:X}"),
         // Table 18-9's field codes: FEXT 0x10, FDEP 0x11, FEXT (SE) 0x12,
         // FDEP (SE) 0x13, OR FDEP 0x19, OR FDEP (SE) 0x1B (the table's
         // shiftimm column gives the OR FDEP rows one row low, 0x1B and
         // 0x1D; its shiftop column and the board agree on 0x19 and 0x1B).
         // On the board (2026-12-07) every other code from 0x14 to 0x1F
-        // traps ILOPI.
+        // traps ILOPI, and the bit FIFO's above with a field they do not
+        // use.
         0x10..=0x1F if !matches!(op_field, 0x10..=0x13 | 0x19 | 0x1B) => {
             format!("ILLEGAL SHIFT(0x{op_field:02X}) R{rn},R{rx} BY 0x{imm8:X} DATAEX 0x{len_hi:X}")
         }
