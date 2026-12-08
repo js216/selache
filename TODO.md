@@ -1,33 +1,3 @@
-4. [correctness] The assembler fuzzer misses whole classes (PRs #8, #9
-   and the PR #7 comment came after item 40 closed).  Make it exhaustive
-   from the Programming Reference, so that outside reports find nothing:
-   - Syntax tables as the source: for every instruction type, every
-     slot (destination, source, condition, modifier list, constant),
-     every member of every register class, every condition (FOREVER
-     and the NOT forms included), every modifier, alone, repeated and
-     combined.  Forms the Reference allows must encode as it says;
-     every other combination must be refused with an error.
-   - Negative cases on purpose: modifiers an instruction lacks, the
-     wrong register class (F for R, DAG for data, PC and other
-     read-only registers as destinations), stack ops on one stack
-     twice, conditions on unconditional forms, suffixes after any
-     instruction.
-   - Every constant field at its limits, one past them, at 32 and 64
-     bits, negative, and as an expression that overflows.
-   - Every register name in the Reference's register tables (EMUSTAT
-     and other system registers) in every move form.
-   - Data directives and literal syntax (fractional, float edges,
-     denormals) checked against the Reference's number formats.
-   - Spellings: case, spacing, line breaks and comments inside every
-     form.
-   - A coverage count per syntax-table entry, accepted and refused, so
-     anything never generated shows up; zero uncovered entries to close.
-   - Disagreements settled on the board where the Reference is silent.
-   Expected encodings come only from the Reference's tables and the board.
-   Run it to a clean pass of at least 10 million statements, then keep
-   it running in the background.  Every bug found is fixed before the
-   item closes.
-
 41. [correctness] An instruction-level fuzzer, selsim against the board,
    below selcc.  Generated instruction sequences (not C), each from random
    register, flag and status state, many to one boot image; compare the
