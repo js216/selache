@@ -5198,6 +5198,25 @@ impl<'p> Machine<'p> {
         res
     }
 
+    /// The other way round: an ELSE compute that SF's test skips beside
+    /// a jump not taken changes the bit FIFO as if run, and nothing else
+    /// (the board, 2026-12-08: `BITDEP R5 BY R11` making SF, then `IF SF
+    /// JUMP (M9, I13), ELSE BITDEP R13 BY R7, DM(I0, M0) = R3` falls
+    /// through with the second deposit made, `R9 = BITEXT R7` or `BFFWRP
+    /// = R7` there move the pointer and leave R9; Type 9's `IF SF JUMP
+    /// (PC, 3), ELSE BITDEP R13 BY R7` alike; an ELSE add or `R9 =
+    /// BFFWRP` there writes nothing).
+    fn fifo_beside_skipped_else(&mut self, op: &ComputeOp) -> Result<(), String> {
+        if !matches!(op, ComputeOp::Shift(ShiftOp::Bitdep { .. } | ShiftOp::Bitext { .. } | ShiftOp::BffwrpWrite { .. })) {
+            return Ok(());
+        }
+        let (r, astat, stky, cycles) = (self.r, self.astat, self.stky, self.cycles);
+        let producers = self.producers;
+        let res = self.compute(op);
+        (self.r, self.astat, self.stky, self.cycles, self.producers) = (r, astat, stky, cycles, producers);
+        res
+    }
+
     /// A compute, its operands as `fwd_stale` has them right after a
     /// conditional instruction.
     fn compute(&mut self, op: &ComputeOp) -> Result<(), String> {
@@ -7025,6 +7044,8 @@ impl<'p> Machine<'p> {
                 // board, item 40, 2026-12-07).
                 if let Some(c) = compute.filter(|_| els != x_cond) {
                     self.branch_compute(&c, els && taken)?;
+                } else if let (Some(c), true, false, false) = (compute, els, taken, self.simd) {
+                    self.fifo_beside_skipped_else(&c)?;
                 }
                 if taken {
                     self.flush(delayed);
@@ -7134,6 +7155,8 @@ impl<'p> Machine<'p> {
                 // NOT PEx) compute"; board, item 40, 2026-12-07).
                 if compute.els != x_cond {
                     self.branch_compute(&compute.op, compute.els && taken)?;
+                } else if compute.els && !taken && !self.simd {
+                    self.fifo_beside_skipped_else(&compute.op)?;
                 }
                 if taken {
                     self.compute_branch_at = Some(self.instret);
@@ -7362,6 +7385,8 @@ impl<'p> Machine<'p> {
                     // As Type 9a's PC-relative form (BranchCompute).
                     if c.els != x_cond {
                         self.branch_compute(&c.op, c.els && taken)?;
+                    } else if c.els && !taken && !self.simd {
+                        self.fifo_beside_skipped_else(&c.op)?;
                     }
                 }
                 if taken {
@@ -7471,6 +7496,9 @@ impl<'p> Machine<'p> {
                         // disagree.
                         self.dag_wait(16 + (dm.m_reg & 7) as usize);
                         self.post_modify((dm.i_reg & 7) as usize, self.m[(dm.m_reg & 7) as usize] as i32);
+                        if let (false, Some(c)) = (self.simd, compute) {
+                            self.fifo_beside_skipped_else(&c)?;
+                        }
                     }
                     if jump {
                         if compute.is_some() {
@@ -11192,6 +11220,14 @@ mod tests {
         let m = run(&["BFFWRP = 17", "R6 = 0xA24654C8", "R7 = 10", "R5 = 0x100", "BITDEP R6 BY 24",
                       "IF NOT SF JUMP (PC, 1), ELSE R5 = BITEXT R7", "R8 = BFFWRP"]);
         assert_eq!((m.rf(8), m.rf(5) != 0x100), (41, true));
+        // The other way round, the jump not taken and the ELSE skipped,
+        // the FIFO changes and nothing else does (the board, 2026-12-08).
+        let m = run(&["BFFWRP = 17", "R6 = 0xA24654C8", "R7 = 10", "R5 = 0x100", "I0 = 0x20000400", "M0 = 0", "BITDEP R6 BY 24",
+                      "IF SF JUMP (PC, 1), ELSE R5 = BITEXT R7, DM(I0, M0) = R3", "R8 = BFFWRP"]);
+        assert_eq!((m.rf(8), m.rf(5)), (31, 0x100));
+        let m = run(&["BFFWRP = 17", "R6 = 0xA24654C8", "R7 = 10", "R5 = 0x100", "BITDEP R6 BY 24",
+                      "IF SF JUMP (PC, 1), ELSE R5 = BITEXT R7", "R8 = BFFWRP"]);
+        assert_eq!((m.rf(8), m.rf(5)), (31, 0x100));
     }
 
     /// A conditional write by SF right after a change of the bit FIFO's
