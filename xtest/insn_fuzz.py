@@ -1,0 +1,648 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0
+# insn_fuzz.py --- instruction-level fuzzer: selsim against the board
+# Copyright (c) 2026 Jakob Kastelic
+
+"""usage: insn_fuzz.py [-s SEED] [-n IMAGES] [-b BLOCKS] [-k LEN] [--forever] [--sim]
+                    [--directed] [--detail N] [-l LOG] [--keep DIR]
+
+Random instruction sequences, not C, run on the board and in selsim; the
+machine state each ends in must be equal.  Each block starts from a
+random state: R0-R15, S0-S15, MRF and MRB, ASTATx and ASTATy, MODE1's
+ALUSAT, SSE, TRUNC, RND32, CBUFEN (PEYEN: SIMD_SHARE), USTAT2, a
+64-word buffer with I0 (words), I1 (bytes), I2 (shorts) and I8 (PM) in
+it, and a circular buffer B3, L3, I3 that no access uses.  It runs LEN
+groups of instructions: a compute (fixed and float ALU, multiplier,
+shifter, multifunctions), a data move of Types 1, 3-7 and 14-19 with or
+without a compute, a BIT operation or a write of ASTATx, STKYx, USTAT1
+or MODE1, or a branch, call, return, loop or status push of Types 8, 9,
+11, 12 and 20, with its slots and labels.  Then it stores R0-R15,
+S0-S15, ASTATx/y, STKYx/y, USTAT1-2, MRF, MRB and the index registers;
+the C driver hashes them with the buffer.  A group selas refuses as a
+whole is dropped.  BLOCKS blocks go into one boot image, built with selas
+and seld from a generated .s and a small C driver.  A block whose hash
+differs is run again with its whole state printed, and the differences
+are reported with the block's start and its instructions (at most
+--detail, 4, of them; the board's output has room for about 40).
+
+-k 1 makes every block one group: the quickest way to a reduced case.
+-s seeds image 0 (random unless given, always printed); image i uses
+SEED+i.  --forever keeps going, one line per image to LOG (default
+build/insn_fuzz.log).  --sim checks only that selsim runs the image to
+the end.  --directed puts blocks of chosen operands ahead of the random
+ones (float CLIP over NaN, zeros, infinities and denormals; ROT by an
+immediate at the count's bounds).  $BOARD as for board.py.
+"""
+
+import argparse
+import os
+import random
+import re
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent
+REL = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")) / "release"
+PROC = os.environ.get("SEL_PROC", "ADSP-21565")
+BAUD_DIV = os.environ.get("BAUD_DIV", "928")
+LDF = ROOT / "libsel" / "link.ldf"
+ARCHIVE = HERE / "build" / "sel" / "libxtest_sel.dlb"
+SELCC_FLAGS = ["-proc", PROC, "-char-size-8", f"-DBOARD_BAUD_DIV={BAUD_DIV}U", f"-I{HERE}",
+               f"-I{ROOT / 'libsel' / 'include'}"]
+
+NBUF = 64            # words in the data buffer
+# The state a block starts from, in the order the prologue loads it:
+# MODE1's bits in MODE1_BITS, I0-I2 as byte offsets into the buffer, the
+# rest as they are.  R0-R15 come last.
+IN = (["MR0F", "MR1F", "MR2F", "MR0B", "MR1B", "MR2B", "MODE1", "I0", "I1", "I2", "I8", "B3", "L3", "I3",
+       "USTAT2", "ASTATY", "ASTATX"] + ["S%d" % i for i in range(16)] + ["R%d" % i for i in range(16)])
+# The state a block ends in, as the epilogue stores it (I0-I2 as offsets).
+OUT = (["R%d" % i for i in range(16)] + ["ASTATX", "STKYX", "USTAT1"]
+       + ["MR0F", "MR1F", "MR2F", "MR0B", "MR1B", "MR2B", "I0", "I1", "I2", "I8", "I3", "USTAT2"]
+       + ["S%d" % i for i in range(16)] + ["ASTATY", "STKYY"])
+# What ifz_run keeps for the C code around a block.
+SAVE = (["R%d" % i for i in range(8, 16)] + ["I0", "I1", "I2", "I3", "I5", "M0", "M1", "M2", "M3"]
+        + ["L0", "L1", "L2", "L3", "B3", "I8", "M8", "M9", "L8", "I13", "MODE1", "USTAT1", "USTAT2"])
+CONDS = ["EQ", "NE", "LT", "GE", "LE", "GT", "AC", "NOT AC", "AV", "NOT AV", "MV", "NOT MV",
+         "MS", "NOT MS", "SV", "NOT SV", "SZ", "NOT SZ", "TF", "NOT TF"]
+# ASTATx bits a block starts with: AZ AV AN AC AS AI MN MV MU MI AF SV SZ SS
+ASTAT_MASK = 0x3FFF
+# MODE1: ALUSAT (13), SSE (14), TRUNC (15), RND32 (16), CBUFEN (24)
+MODE1_OPS = (1 << 13) | (1 << 14) | (1 << 15) | (1 << 16) | (1 << 24)
+# and PEYEN (21), SIMD, for a block as a whole
+PEYEN = 1 << 21
+MODE1_BITS = MODE1_OPS | PEYEN
+BUF_I = ("I0", "I1", "I2", "I8")
+SIMD_SHARE = 0.0  # of the blocks run in SIMD (MODE1.PEYEN): none until selsim has SIMD branches
+
+
+def rint(r):
+    """A 32-bit value, biased to the edges."""
+    k = r.random()
+    if k < 0.15:
+        return r.choice([0, 1, 2, 0xFFFFFFFF, 0x7FFFFFFF, 0x80000000, 0x80000001, 0xFFFFFFFE, 31, 32, 33])
+    if k < 0.35:
+        return r.randrange(-300, 300) & 0xFFFFFFFF
+    if k < 0.5:
+        return 1 << r.randrange(32) ^ (r.randrange(2) * 0xFFFFFFFF)
+    return r.getrandbits(32)
+
+
+def rfloat(r):
+    """A float's bits: ordinary values mostly, zeros, small integers."""
+    k = r.random()
+    if k < 0.2:
+        return r.choice([0, 0x80000000, 0x3F800000, 0xBF800000, 0x40000000, 0x3F000000])
+    if k < 0.4:
+        return struct.unpack("<I", struct.pack("<f", float(r.randrange(-1000, 1000))))[0]
+    e = r.randrange(100, 155)
+    return (r.randrange(2) << 31) | (e << 23) | r.getrandbits(23)
+
+
+class Gen:
+    def __init__(self, r):
+        self.r = r
+
+    def reg(self, lo=0, hi=15):
+        return self.r.randrange(lo, hi + 1)
+
+    def R(self):
+        return "R%d" % self.reg()
+
+    def F(self):
+        return "F%d" % self.reg()
+
+    def alu(self):
+        r, n, x, y = self.r, self.R(), self.R(), self.R()
+        forms = [f"{n} = {x} + {y}", f"{n} = {x} - {y}", f"{n} = {x} + {y} + CI", f"{n} = {x} - {y} + CI - 1",
+                 f"{n} = ({x} + {y})/2", f"COMP({x}, {y})", f"COMPU({x}, {y})", f"{n} = {x} + CI",
+                 f"{n} = {x} + CI - 1", f"{n} = {x} + 1", f"{n} = {x} - 1", f"{n} = -{x}", f"{n} = ABS {x}",
+                 f"{n} = PASS {x}", f"{n} = {x} AND {y}", f"{n} = {x} OR {y}", f"{n} = {x} XOR {y}",
+                 f"{n} = NOT {x}", f"{n} = MIN({x}, {y})", f"{n} = MAX({x}, {y})", f"{n} = CLIP {x} BY {y}"]
+        return r.choice(forms)
+
+    def falu(self):
+        r, n, x, y = self.r, self.F(), self.F(), self.F()
+        forms = [f"{n} = {x} + {y}", f"{n} = {x} - {y}", f"{n} = ABS ({x} + {y})", f"{n} = ABS ({x} - {y})",
+                 f"{n} = ({x} + {y})/2", f"COMP({x}, {y})", f"{n} = -{x}", f"{n} = ABS {x}", f"{n} = PASS {x}",
+                 f"{n} = RND {x}", f"{n} = MIN({x}, {y})", f"{n} = MAX({x}, {y})", f"{n} = CLIP {x} BY {y}",
+                 f"{n} = {x} COPYSIGN {y}", f"{n} = SCALB {x} BY R{self.reg()}", f"R{self.reg()} = FIX {x}",
+                 f"R{self.reg()} = TRUNC {x}", f"{n} = FLOAT R{self.reg()}", f"R{self.reg()} = LOGB {x}",
+                 f"{n} = {x} * {y}", f"{n} = RECIPS {x}", f"{n} = RSQRTS {x}", f"R{self.reg()} = MANT {x}",
+                 f"R{self.reg()} = FIX {x} BY R{self.reg()}", f"R{self.reg()} = TRUNC {x} BY R{self.reg()}"]
+        return r.choice(forms)
+
+    def mul(self):
+        r, n, x, y = self.r, self.R(), self.R(), self.R()
+        mod = r.choice(["SSI", "SUI", "USI", "UUI", "SSF", "SUF", "USF", "UUF", "SSFR", "SUFR", "USFR", "UUFR"])
+        mr = r.choice(["MRF", "MRB"])
+        forms = [f"{n} = {x} * {y} ({mod})", f"{mr} = {x} * {y} ({mod})", f"{mr} = {mr} + {x} * {y} ({mod})",
+                 f"{mr} = {mr} - {x} * {y} ({mod})", f"{n} = {mr} + {x} * {y} ({mod})",
+                 f"{n} = {mr} - {x} * {y} ({mod})",
+                 f"{n} = SAT {mr} ({r.choice(['SI', 'UI', 'SF', 'UF'])})", f"{mr} = SAT {mr} ({r.choice(['SI', 'UI', 'SF', 'UF'])})",
+                 f"{n} = RND {mr} ({r.choice(['SF', 'UF'])})", f"{mr} = RND {mr} ({r.choice(['SF', 'UF'])})",
+                 f"{mr} = 0", f"{n} = MR{r.randrange(3)}{mr[2]}", f"MR{r.randrange(3)}{mr[2]} = {n}"]
+        return r.choice(forms)
+
+    def shift(self):
+        r, n, x, y = self.r, self.R(), self.R(), self.R()
+        c = r.randrange(-128, 128) if r.random() < 0.5 else r.randrange(-40, 41)
+        p, l = r.randrange(64) if r.random() < 0.2 else r.randrange(33), r.randrange(64) if r.random() < 0.2 else r.randrange(33)
+        b = r.randrange(32)
+        se = r.choice(["", " (SE)"])
+        forms = [f"{n} = LSHIFT {x} BY {y}", f"{n} = ASHIFT {x} BY {y}", f"{n} = ROT {x} BY {y}",
+                 f"{n} = {n} OR LSHIFT {x} BY {y}", f"{n} = {n} OR ASHIFT {x} BY {y}",
+                 f"{n} = LSHIFT {x} BY {c}", f"{n} = ASHIFT {x} BY {c}", f"{n} = ROT {x} BY {c}",
+                 f"{n} = {n} OR LSHIFT {x} BY {c}", f"{n} = {n} OR ASHIFT {x} BY {c}",
+                 f"{n} = BSET {x} BY {b}", f"{n} = BCLR {x} BY {b}", f"{n} = BTGL {x} BY {b}", f"BTST {x} BY {b}",
+                 f"{n} = BSET {x} BY {y}", f"{n} = BCLR {x} BY {y}", f"{n} = BTGL {x} BY {y}", f"BTST {x} BY {y}",
+                 f"{n} = FEXT {x} BY {p}:{l}{se}", f"{n} = FDEP {x} BY {p}:{l}{se}", f"{n} = {n} OR FDEP {x} BY {p}:{l}{se}",
+                 f"{n} = FEXT {x} BY {y}{se}", f"{n} = FDEP {x} BY {y}{se}", f"{n} = {n} OR FDEP {x} BY {y}",
+                 f"{n} = LEFTZ {x}", f"{n} = LEFTO {x}", f"{n} = EXP {x}", f"{n} = EXP {x} (EX)",
+                 f"{n} = FPACK F{x[1:]}", f"F{n[1:]} = FUNPACK {x}"]
+        return r.choice(forms)
+
+    def multi(self):
+        r = self.r
+        xm, ym, xa, ya = self.reg(0, 3), self.reg(4, 7), self.reg(8, 11), self.reg(12, 15)
+        m, a, s = self.reg(), self.reg(), self.reg()
+        fx = [f"R{m} = R{xm} * R{ym} (SSFR)", f"MRF = MRF + R{xm} * R{ym} (SSF)", f"R{m} = MRF + R{xm} * R{ym} (SSFR)",
+              f"MRF = MRF - R{xm} * R{ym} (SSF)", f"R{m} = MRF - R{xm} * R{ym} (SSFR)"]
+        fa = [f"R{a} = R{xa} + R{ya}", f"R{a} = R{xa} - R{ya}", f"R{a} = (R{xa} + R{ya})/2"]
+        fl = [f"F{a} = F{xa} + F{ya}", f"F{a} = F{xa} - F{ya}", f"F{a} = FLOAT R{xa} BY R{ya}",
+              f"R{a} = FIX F{xa} BY R{ya}", f"F{a} = (F{xa} + F{ya})/2", f"F{a} = ABS F{xa}",
+              f"F{a} = MAX(F{xa}, F{ya})", f"F{a} = MIN(F{xa}, F{ya})"]
+        k = r.randrange(6)
+        if k == 0:
+            return f"{r.choice(fx)}, {r.choice(fa)}"
+        if k == 1:
+            return f"F{m} = F{xm} * F{ym}, {r.choice(fl)}"
+        if k == 2:
+            return f"R{m} = R{xm} * R{ym} (SSFR), R{a} = R{xa} + R{ya}, R{s} = R{xa} - R{ya}"
+        if k == 3:
+            return f"F{m} = F{xm} * F{ym}, F{a} = F{xa} + F{ya}, F{s} = F{xa} - F{ya}"
+        x, y = self.R(), self.R()
+        if k == 4:
+            return f"R{a} = {x} + {y}, R{s} = {x} - {y}"
+        return f"F{a} = F{x[1:]} + F{y[1:]}, F{s} = F{x[1:]} - F{y[1:]}"
+
+    def mem(self):
+        r, d = self.r, self.R()
+        k = r.randrange(8)
+        if k == 0:
+            return f"{d} = DM(I0, M{r.randrange(2)})"
+        if k == 1:
+            return f"DM(I0, M{r.randrange(2)}) = {d}"
+        if k == 2:
+            return f"{d} = DM({r.randrange(-3, 4)}, I0)"
+        if k == 3:
+            return f"{d} = DM(I1, M2) ({r.choice(['BW', 'BWSE'])})"
+        if k == 4:
+            return f"DM(I1, M2) = {d} (BW)"
+        if k == 5:
+            return f"{d} = DM(I2, M3) ({r.choice(['SW', 'SWSE'])})"
+        if k == 6:
+            return f"DM(I2, M3) = {d} (SW)"
+        return f"{d} = DM({r.randrange(-6, 7)}, I1) ({r.choice(['BW', 'BWSE'])})"
+
+    def bit(self):
+        r = self.r
+        op = r.choice(["SET", "CLR", "TGL", "TST", "XOR"])
+        reg = r.choice(["USTAT1", "ASTATX", "ASTATX", "STKYX", "MODE1"])
+        if reg == "MODE1":  # only the bits of the computes
+            op = r.choice(["SET", "CLR", "TST"])
+        if reg == "ASTATX" and r.random() < 0.3:
+            return r.choice([f"ASTATX = {self.R()}", f"{self.R()} = ASTATX"])
+        v = rint(r) & {"ASTATX": ASTAT_MASK, "MODE1": MODE1_OPS, "STKYX": 0x3FF}.get(reg, 0xFFFFFFFF)
+        return f"BIT {op} {reg} 0x{v:X}"
+
+    def comp(self):
+        """A compute that fits the compute field of Types 1-5, 7, 9-11: no
+        immediate shift."""
+        while True:
+            t = self.r.choice([self.alu, self.falu, self.mul, self.shift, self.multi])()
+            if not re.search(r"BY -?[0-9]", t):
+                return t
+
+    def move(self):
+        """A data move of Types 1, 3-5, 7, 14-17 or 19, most with a compute."""
+        r, c, d, e = self.r, self.comp(), self.R(), self.R()
+        dm = f"DM(I0, M{r.randrange(2)})"
+        pm = f"PM(I8, M{r.randrange(8, 10)})"
+        k = r.randrange(16)
+        if k == 0:
+            return r.choice([f"{c}, {dm} = {d}, {e} = {pm}", f"{c}, {d} = {dm}, {pm} = {e}",
+                             f"{c}, {d} = {dm}, {e} = {pm}", f"{dm} = {d}, {pm} = {e}"])
+        if k in (1, 2):
+            return r.choice([f"{c}, {d} = {dm}", f"{c}, {dm} = {d}", f"{c}, {d} = {pm}", f"{c}, {pm} = {d}",
+                             f"{c}, USTAT2 = {dm}", f"{c}, {dm} = I3"])
+        if k == 3:
+            o = r.randrange(-8, 8)
+            return r.choice([f"{c}, {d} = DM({o}, I0)", f"{c}, DM({o}, I0) = {d}", f"{c}, {d} = PM({o}, I8)",
+                             f"{c}, PM({o}, I8) = {d}"])
+        if k == 4:
+            return r.choice([f"{c}, {d} = USTAT2", f"{c}, USTAT2 = {d}", f"{c}, {d} = I3", f"{c}, I3 = {d}",
+                             f"{c}, {d} = {e}"])
+        if k == 5:
+            return f"{c}, MODIFY (I3, M3)"
+        if k == 6:
+            o = r.randrange(NBUF) * 4
+            return r.choice([f"{d} = DM(%B + {o})", f"DM(%B + {o}) = {d}", f"USTAT2 = DM(%B + {o})"])
+        if k == 7:
+            return f"{d} = DM({r.randrange(-20, 21)}, I0)"  # in the buffer
+        if k == 8:
+            v = rint(r)
+            return r.choice([f"DM(I0, M{r.randrange(2)}) = 0x{v:X}", f"PM(I8, M8) = 0x{v:X}"])
+        if k == 9:
+            v = rint(r)
+            return r.choice([f"{d} = 0x{v:X}", f"USTAT2 = 0x{v:X}", f"I3 = 0x{v & 0x0FFFFFFF:X}",
+                             f"L3 = {r.randrange(0, 40)}", f"B3 = 0x{v & 0x0FFFFFFC:X}"])
+        if k == 10:
+            n = r.randrange(-64, 64)
+            return r.choice([f"MODIFY (I3, {n})", f"I3 = MODIFY (I3, {n})", f"BITREV (I3, {n & 0xFFFF})",
+                             f"I3 = BITREV (I3, {n & 0xFFFF})", "MODIFY (I3, M3)"])
+        if k == 11:
+            sh = self.shift_imm()
+            return r.choice([f"{sh}, {dm} = {d}", f"{sh}, {d} = {dm}", f"{sh}, {pm} = {d}", f"{sh}, {d} = {pm}"])
+        return self.mem()
+
+    def shift_imm(self):
+        while True:
+            t = self.shift()
+            if re.search(r"BY -?[0-9]", t) and "FEXT" not in t and "FDEP" not in t:
+                return t
+
+    def flow(self):
+        """A branch, call, return or loop of Types 8, 9, 11, 12 or 20, a
+        list of lines with labels %L1, %L2 of its own."""
+        r, c = self.r, r"IF " + self.r.choice(CONDS) + " "
+        k = r.randrange(9)
+        x = [self.comp() for _ in range(4)]
+        if k == 0:
+            return [f"{r.choice(['', c])}JUMP %L1", x[0], "%L1:"]
+        if k == 1:
+            return [f"{r.choice(['', c])}JUMP %L1 (DB)", x[0], x[1], x[2], "%L1:"]
+        if k == 2:
+            return [f"{c}JUMP (PC, %L1), {x[0]}", x[1], "%L1:"]
+        if k == 3:
+            return [f"{c}JUMP (PC, %L1), ELSE {x[0]}", x[1], "%L1:"]
+        if k == 4:
+            return [f"{r.choice(['', c])}CALL %L1", "JUMP %L2", "%L1:", x[0], f"{c}RTS, {x[1]}", x[2], "RTS", "%L2:"]
+        if k == 5:
+            return ["CALL %L1 (DB)", x[0], x[1], "JUMP %L2", "%L1:", f"{c}RTS (DB), {x[2]}", x[3], "NOP", "RTS", "%L2:"]
+        if k == 6:
+            n = r.randrange(1, 5)
+            body = [self.comp() for _ in range(r.randrange(3, 6))]
+            return [f"LCNTR = {n}, DO %L1 UNTIL LCE"] + body[:-1] + ["%L1:", body[-1]]
+        if k == 7:
+            return ["PUSH STS", x[0], f"BIT TGL ASTATX 0x{r.getrandbits(14):X}", x[1], "POP STS", x[2]]
+        return ["NOP", x[0]]
+
+    def one(self):
+        r = self.r
+        if r.random() < 0.08:
+            return self.flow()
+        if r.random() < 0.15:
+            return self.move()
+        k = r.random()
+        if k < 0.25:
+            t = self.alu()
+        elif k < 0.37:
+            t = self.falu()
+        elif k < 0.55:
+            t = self.mul()
+        elif k < 0.72:
+            t = self.shift()
+        elif k < 0.82:
+            t = self.multi()
+        elif k < 0.92:
+            t = self.mem()
+        elif k < 0.96:
+            t = self.bit()
+        else:
+            t = f"{self.R()} = {self.R()}"
+        if r.random() < 0.2 and not t.startswith(("BIT", "MR", "DM", "ASTATX")) and "= ASTATX" not in t and "," not in t:
+            t = f"IF {r.choice(CONDS)} {t}"
+        return t
+
+
+def block(r, k, length):
+    g = Gen(r)
+    st = {"R%d" % i: rfloat(r) if r.random() < 0.3 else rint(r) for i in range(16)}
+    for m in ["MR0F", "MR1F", "MR2F", "MR0B", "MR1B", "MR2B"]:
+        st[m] = rint(r) & (0xFFFF if m[2] == "2" else 0xFFFFFFFF)  # MR2 holds 16 bits
+    st["ASTATX"] = r.getrandbits(32) & ASTAT_MASK
+    st["ASTATY"] = r.getrandbits(32) & ASTAT_MASK
+    st.update({"S%d" % i: rfloat(r) if r.random() < 0.3 else rint(r) for i in range(16)})
+    st["MODE1"] = r.getrandbits(32) & MODE1_OPS | (PEYEN if r.random() < SIMD_SHARE else 0)
+    st["I0"] = r.randrange(24, 40) * 4       # word aligned
+    st["I1"] = r.randrange(100, 156)
+    st["I2"] = r.randrange(50, 78) * 2       # half-word aligned
+    st["I8"] = r.randrange(24, 40) * 4
+    # A circular buffer for I3, which no access uses: MODIFY and BITREV.
+    st["B3"] = r.getrandbits(32) & ~3 & 0x0FFFFFFF
+    st["L3"] = r.choice([0, 0, r.randrange(1, 40), r.randrange(1, 40) * 4])
+    st["I3"] = (st["B3"] + r.randrange(0, st["L3"] + 3)) & 0xFFFFFFFF
+    st["USTAT2"] = rint(r)
+    # Groups of lines kept or dropped whole (a branch with its slots and
+    # labels, a loop): flattened once screened (`generate`).
+    body = []
+    for n in range(length):
+        t = g.one()
+        # Each group's labels its own: %L1 of the nth is %L(10n+1).
+        t = [re.sub(r"%L(\d)", lambda m: f"%L{10 * n + int(m.group(1))}", x) for x in (t if isinstance(t, list) else [t])]
+        body.append(t)
+    return st, body
+
+
+def state(regs=(), **kw):
+    """A directed block's start: R0, R1, ... as given, the rest zero."""
+    st = {n: 0 for n in IN}
+    st.update({"R%d" % i: v for i, v in enumerate(regs)}, I0=30 * 4, I1=120, I2=120, I8=30 * 4)
+    st.update(kw)
+    return st
+
+
+SPECIAL = [0xFFFFFFFF, 0x7FC00000, 0x00000000, 0x80000000, 0x7F800000, 0xFF800000, 0x00000001, 0x807FFFFF]
+NORMAL = [0x3FC00000, 0xC0200000, 0x00800000, 0x7F7FFFFF]
+
+
+def directed(r):
+    """Blocks that check chosen operands rather than random ones: float
+    CLIP over NaN, +-0, +-Inf and denormals (each with ordinary values), and
+    ROT by an immediate at the count's bounds."""
+    out = []
+    vals = SPECIAL + NORMAL
+    for x in range(12):
+        st = state(vals)
+        out.append((st, [f"F{12 + j % 4} = CLIP F{x} BY F{j}" for j in range(4)]))
+        out.append((st, [f"F{12 + j % 4} = CLIP F{x} BY F{4 + j}" for j in range(4)]))
+        out.append((st, [f"F{12 + j % 4} = CLIP F{x} BY F{8 + j}" for j in range(4)]))
+    counts = [-128, -127, -33, -32, -31, -1, 0, 1, 31, 32, 33, 126, 127]
+    for x in (0x80000001, 0x12345678):
+        out.append((state([x]), [f"R{1 + i} = ROT R0 BY {c}" for i, c in enumerate(counts)]))
+    return out
+
+
+def asm(blocks):
+    L = [".EXTERN ifz_buf., ifz_sav., ifz_outp., ifz_blk., ifz_mode., ifz_i4.;",
+         ".SECTION/SW seg_l1_block0_swco;",
+         # ifz_run(block, in, out): R4, R8, R12.
+         ".GLOBAL ifz_run.;", "ifz_run.:", "DM(ifz_i4.) = I4;", "I4 = ifz_sav.;"]
+    for x in SAVE:  # a DAG1 register does not go through a DAG1 access
+        L += [f"R0 = {x};", "DM(I4,M6) = R0;"] if x[0] in "IMLB" else [f"DM(I4,M6) = {x};"]
+    L += ["DM(ifz_blk.) = R4;", "DM(ifz_outp.) = R12;", "I5 = R8;",
+          "M0 = 1;", "M1 = -2;", "M2 = 3;", "M3 = -2;", "L0 = 0;", "L1 = 0;", "L2 = 0;", "L3 = 0;",
+          "M8 = 1;", "M9 = -1;", "L8 = 0;",
+          "USTAT1 = 0;", "STKYX = 0;", "STKYY = 0;"]
+    for x in IN:
+        if x == "MODE1":
+            L += ["R0 = DM(I5,M6);", "R1 = MODE1;", f"R2 = 0x{MODE1_BITS:X};", "R2 = NOT R2;",
+                  "R1 = R1 AND R2;", "R1 = R1 OR R0;", "DM(ifz_mode.) = R1;"]
+        elif x in BUF_I:
+            L += ["R0 = DM(I5,M6);", "R1 = ifz_buf.;", "R0 = R0 + R1;", f"{x} = R0;"]
+        elif x in ("B3", "L3", "I3"):  # B3 sets I3 too: I3 after it
+            L += ["R0 = DM(I5,M6);", f"{x} = R0;"]
+        elif x == "ASTATX":
+            L += ["NOP;", "NOP;", "ASTATX = DM(I5,M6);"]
+        elif x.startswith("MR"):  # not universal registers
+            L += ["R0 = DM(I5,M6);", f"{x} = R0;"]
+        else:
+            L += [f"{x} = DM(I5,M6);"]
+    L += ["I12 = DM(ifz_blk.);", "MODE1 = DM(ifz_mode.);", "NOP;", "NOP;", "JUMP (M13,I12);", ""]
+    # Out of SIMD first: PEYEN takes effect an instruction late.
+    L += [".GLOBAL ifz_leave.;", "ifz_leave.:", f"BIT CLR MODE1 0x{PEYEN:X};", "NOP;", "NOP;", "I5 = DM(ifz_outp.);"]
+    for x in OUT:
+        if x.startswith("R"):
+            L += [f"DM(I5,M6) = {x};"]
+        elif x in BUF_I:
+            L += [f"R0 = {x};", "R1 = ifz_buf.;", "R0 = R0 - R1;", "DM(I5,M6) = R0;"]
+        else:
+            L += [f"R0 = {x};", "DM(I5,M6) = R0;"]
+    L += ["I4 = ifz_sav.;"]
+    for x in SAVE:
+        L += ["R0 = DM(I4,M6);", f"{x} = R0;"] if x[0] in "IMLB" else [f"{x} = DM(I4,M6);"]
+    L += ["I4 = DM(ifz_i4.);", "NOP;", "NOP;", "I12 = DM(M7,I6);", "JUMP (M14,I12) (DB);", "RFRAME;", "NOP;", ""]
+    for k, (st, body) in enumerate(blocks):
+        L += [f".GLOBAL ifz{k}.;", f"ifz{k}.:"]
+        for t in body:
+            t = re.sub(r"%L(\d+)", rf"ifz{k}_\1.", t).replace("%B", "ifz_buf.")
+            L.append(t if t.endswith(":") else t + ";")
+        L.append("JUMP ifz_leave.;")
+    return "\n".join(l if l.endswith(":") or l.startswith(".") or not l else "    " + l for l in L) + "\n"
+
+
+def driver(blocks, bufinit, full=()):
+    """The C side: per block, reset the buffer, run it, and print `bK
+    HASH` (FNV-1a over the state words and the buffer), or for the blocks
+    in `full` every word, to find what differs."""
+    n, ni, no = len(blocks), len(IN), len(OUT)
+    ins = ", ".join("0x%08xu" % st[x] for st, _ in blocks for x in IN)
+    fl = ", ".join("1" if k in full else "0" for k in range(n))
+    out = ["/* @expect 0x0 */", "#include <stdio.h>",
+           f"static const unsigned ifz_in[{n * ni}] = {{{ins}}};", f"static unsigned ifz_out[{no}];",
+           f"unsigned long long ifz_buf[{NBUF // 2}];", f"unsigned ifz_sav[{len(SAVE)}];",
+           "unsigned ifz_outp, ifz_blk, ifz_mode, ifz_i4;",
+           f"static const unsigned char full[{n}] = {{{fl}}};",
+           f"static const unsigned bufinit[{NBUF}] = {{{', '.join('0x%08xu' % v for v in bufinit)}}};",
+           "void ifz_run(void (*)(void), const unsigned *, unsigned *);"]
+    out += [f"void ifz{k}(void);" for k in range(n)]
+    out += [f"static void (*const blk[{n}])(void) = {{{', '.join(f'ifz{k}' for k in range(n))}}};",
+            "int test_main(void)", "{", "   unsigned *b = (unsigned *)ifz_buf;",
+            f"   for (int k = 0; k < {n}; k++) {{",
+            f"      unsigned w[{no + NBUF}], h = 2166136261u;",
+            f"      for (int i = 0; i < {NBUF}; i++) b[i] = bufinit[i];",
+            f"      ifz_run(blk[k], ifz_in + k * {ni}, ifz_out);",
+            f"      for (int i = 0; i < {no}; i++) w[i] = ifz_out[i];",
+            f"      for (int i = 0; i < {NBUF}; i++) w[{no} + i] = b[i];",
+            "      printf(\"b%d\", k);",
+            "      if (full[k]) {",
+            f"         for (int i = 0; i < {no}; i++) printf(\" %x\", w[i]);",
+            f"         for (int i = 0; i < {NBUF}; i++)",
+            "            if (b[i] != bufinit[i]) printf(\" %d:%x\", i, b[i]);",
+            "      } else {",
+            f"         for (int i = 0; i < {no + NBUF}; i++) h = (h ^ w[i]) * 16777619u;",
+            "         printf(\" %x\", h);",
+            "      }",
+            "      printf(\"\\r\\n\");", "   }", "   return 0;", "}", ""]
+    return "\n".join(out)
+
+
+def tool(cmd, log):
+    p = subprocess.run([str(c) for c in cmd], capture_output=True, text=True, errors="replace")
+    log.append(p.stdout + p.stderr)
+    return p.returncode == 0
+
+
+def screen(lines, d):
+    """Drop the instructions selas refuses (the generator writes some forms
+    that are not instructions, such as a multifunction's registers outside
+    their classes); assembled one at a time."""
+    keep = []
+    for t in lines:
+        if t.endswith(":"):  # a label
+            keep.append(t)
+            continue
+        f = d / "one.s"
+        f.write_text(f".SECTION/SW seg_l1_block0_swco;\nx.: {re.sub(r'%L[0-9]+|%B', 'x.', t)};\n")
+        p = subprocess.run([str(REL / "selas"), "-proc", PROC, "-o", str(d / "one.doj"), str(f)],
+                           capture_output=True, text=True)
+        if p.returncode == 0:
+            keep.append(t)
+    return keep
+
+
+def generate(seed, nblocks, length, d, directed_too=False):
+    r = random.Random(seed)
+    blocks = [block(r, k, length) for k in range(nblocks)]
+    if directed_too:
+        blocks = directed(r) + blocks
+    bufinit = [r.getrandbits(32) for _ in range(NBUF)]
+    # One pass of screening over every line, cached by text.
+    blocks = [(st, [g if isinstance(g, list) else [g] for g in body]) for st, body in blocks]
+    texts = sorted({t for _, body in blocks for g in body for t in g})
+    ok = set(screen(texts, d))
+    return [(st, [t for g in body if all(t in ok for t in g) for t in g]) for st, body in blocks], bufinit
+
+
+def image(blocks, bufinit, d, full=()):
+    """Build the boot image in d; (ok, tool output)."""
+    (d / "ifz.s").write_text(asm(blocks))
+    (d / "ifz.c").write_text(driver(blocks, bufinit, full))
+    log = []
+    ok = (tool([REL / "selcc", *SELCC_FLAGS, "-S", "-o", d / "ifz_c.s", d / "ifz.c"], log)
+          and tool([REL / "selas", "-proc", PROC, "-o", d / "ifz_c.doj", d / "ifz_c.s"], log)
+          and tool([REL / "selas", "-proc", PROC, "-o", d / "ifz.doj", d / "ifz.s"], log)
+          and tool([REL / "seld", "-proc", PROC, "-T", LDF, "-o", d / "ifz.dxe", d / "ifz_c.doj", d / "ifz.doj", ARCHIVE], log)
+          and tool([REL / "selload", "-proc", PROC, "-b", "UARTHOST", "-f", "ascii", "-Width", "8",
+                    "-o", d / "ifz.0x0.ldr", d / "ifz.dxe"], log))
+    return ok, "".join(log)
+
+
+LINE = re.compile(r"^b(\d+) (.*)$", re.M)
+
+
+def dumps(text):
+    return {int(m.group(1)): m.group(2).split() for m in LINE.finditer(text)}
+
+
+def describe(k, blocks, a, b):
+    """What differs in block k between the board's full dump a and
+    selsim's b: the state words, then the buffer words either changed."""
+    st, body = blocks[k]
+    diffs = [f"{x} board {u} selsim {v}" for x, u, v in zip(OUT, a, b) if u != v]
+    ba = dict(w.split(":") for w in a[len(OUT):])
+    bb = dict(w.split(":") for w in b[len(OUT):])
+    diffs += [f"buf[{i}] board {ba.get(i, '-')} selsim {bb.get(i, '-')}"
+              for i in sorted(set(ba) | set(bb), key=int) if ba.get(i) != bb.get(i)]
+    s = [f"block {k}: " + "; ".join(diffs[:8]),
+         "  start: " + " ".join("%s=%x" % (x, st[x]) for x in IN)] + ["  " + t for t in body]
+    return "\n".join(s)
+
+
+def run_sim(d):
+    p = subprocess.run([str(REL / "selsim"), "-max", "400000000", str(d / "ifz.dxe")],
+                       capture_output=True, text=True, errors="replace", timeout=600)
+    return p.stdout + p.stderr
+
+
+def run_both(d, n, brd):
+    """selsim's and the board's dumps of the image in d, or a failure."""
+    sim = run_sim(d)
+    sd = dumps(sim)
+    if len(sd) != n:
+        return "SIMFAIL", sim[-2000:]
+    if brd is None:
+        return sd, None
+    res = list(brd.run([str(d / "ifz.0x0.ldr")], None))
+    bd = dumps(brd.text)
+    if len(bd) != n:
+        return "BOARDFAIL", f"{res[0][1] if res else ''}: {len(bd)} of {n} blocks\n{brd.text[-1500:]}"
+    return sd, bd
+
+
+def one_image(seed, args, brd):
+    d = Path(args.keep) / f"s{seed}" if args.keep else Path(tempfile.mkdtemp(prefix="ifz"))
+    d.mkdir(parents=True, exist_ok=True)
+    blocks, bufinit = generate(seed, args.blocks, args.length, d, args.directed)
+    ok, log = image(blocks, bufinit, d)
+    if not ok:
+        return "BUILDFAIL", log[-2000:]
+    sd, bd = run_both(d, len(blocks), brd)
+    if isinstance(sd, str):
+        return sd, bd
+    if args.sim:
+        return "SIMOK", ""
+    bad = [k for k in range(len(blocks)) if bd[k] != sd[k]]
+    if not bad:
+        return "PASS", ""
+    # Again with the whole state of the first few that differ: the same
+    # blocks in the same order, so that anything one leaves behind for the
+    # next is as it was.
+    nbad, bad = len(bad), bad[:min(args.detail, 40)]  # the board's output has room for 40
+    f = d / "full"
+    f.mkdir(exist_ok=True)
+    ok, log = image(blocks[:bad[-1] + 1], bufinit, f, set(bad))
+    if not ok:
+        return "BUILDFAIL", log[-2000:]
+    sd, bd = run_both(f, bad[-1] + 1, brd)
+    if isinstance(sd, str):
+        return sd, bd
+    why = [f"{nbad} of {len(blocks)} blocks differ"]
+    why += [describe(k, blocks, bd[k], sd[k]) for k in bad if bd[k] != sd[k]]
+    if len(why) == 1:
+        why.append(f"blocks {bad}: the hashes differed, the full dumps not")
+    return "DIFF", "\n".join(why)
+
+
+def main(argv):
+    ap = argparse.ArgumentParser(add_help=False)
+    ap.add_argument("-s", type=int, default=None)
+    ap.add_argument("-n", type=int, default=1)
+    ap.add_argument("-b", "--blocks", type=int, default=40)
+    ap.add_argument("-k", "--length", type=int, default=12)
+    ap.add_argument("--forever", action="store_true")
+    ap.add_argument("--sim", action="store_true")
+    ap.add_argument("-l", default=str(HERE / "build" / "insn_fuzz.log"))
+    ap.add_argument("--keep", default=None)
+    ap.add_argument("--directed", action="store_true")
+    ap.add_argument("--detail", type=int, default=4)
+    ap.add_argument("-h", "--help", action="store_true")
+    args = ap.parse_args(argv)
+    if args.help:
+        print(__doc__)
+        return 0
+    seed = args.s if args.s is not None else random.randrange(1 << 31)
+    print(f"seed {seed}", flush=True)
+    brd = None
+    if not args.sim:
+        sys.path.insert(0, str(HERE))
+        import board
+        brd = board.Board()
+    i = 0
+    fails = 0
+    try:
+        while args.forever or i < args.n:
+            verdict, why = one_image(seed + i, args, brd)
+            line = f"{time.strftime('%F %T')} seed={seed + i} {verdict}"
+            print(line, flush=True)
+            if why:
+                print(why, flush=True)
+            if args.forever:
+                with open(args.l, "a") as f:
+                    f.write(line + ("\n" + why if why else "") + "\n")
+            fails += verdict not in ("PASS", "SIMOK")
+            i += 1
+    finally:
+        if brd:
+            brd.close()
+    return 1 if fails else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
