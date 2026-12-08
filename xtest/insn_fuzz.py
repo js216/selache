@@ -43,6 +43,7 @@ import re
 import struct
 import subprocess
 import sys
+import shutil
 import tempfile
 import time
 from pathlib import Path
@@ -669,8 +670,18 @@ def run_both(d, n, brd):
 
 
 def one_image(seed, args, brd):
-    d = Path(args.keep) / f"s{seed}" if args.keep else Path(tempfile.mkdtemp(prefix="ifz"))
-    d.mkdir(parents=True, exist_ok=True)
+    if args.keep:
+        d = Path(args.keep) / f"s{seed}"
+        d.mkdir(parents=True, exist_ok=True)
+        return one_image_in(d, seed, args, brd)
+    d = Path(tempfile.mkdtemp(prefix="ifz"))
+    try:
+        return one_image_in(d, seed, args, brd)
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def one_image_in(d, seed, args, brd):
     blocks, bufinit = generate(seed, args.blocks, args.length, d, args.directed)
     ok, log = image(blocks, bufinit, d)
     if not ok:
