@@ -32,6 +32,9 @@ pub struct Preprocessor {
     include_dirs: Vec<PathBuf>,
     /// Guard against infinite include recursion.
     include_depth: u32,
+    /// Why the last `#if` or `#elif` expression has no value, if it has
+    /// none: it was read as 0 without a word.
+    eval_error: std::cell::RefCell<Option<String>>,
 }
 
 const MAX_INCLUDE_DEPTH: u32 = 64;
@@ -47,6 +50,7 @@ impl Preprocessor {
             if_stack: Vec::new(),
             include_dirs: include_dirs.iter().map(PathBuf::from).collect(),
             include_depth: 0,
+            eval_error: std::cell::RefCell::new(None),
         };
 
         // User-supplied -D defines
@@ -183,6 +187,7 @@ impl Preprocessor {
                 } else {
                     false
                 };
+                self.take_eval_error(rest, filename, line_num)?;
                 self.if_stack.push(IfState {
                     active: cond,
                     seen_true: cond,
@@ -221,6 +226,7 @@ impl Preprocessor {
                 } else {
                     self.eval_condition_with_parent(rest, parent_active)
                 };
+                self.take_eval_error(rest, filename, line_num)?;
                 if let Some(state) = self.if_stack.last_mut() {
                     state.active = cond;
                     if cond {
@@ -277,6 +283,21 @@ impl Preprocessor {
         }
 
         Ok(())
+    }
+
+    /// An `#if` or `#elif` whose expression has no value is an error: a
+    /// constant expression must evaluate to one its type represents
+    /// (C99 6.6p4, a constraint, which 6.10.1p4 applies here), and
+    /// `#if 0x7FFFFFFFFFFFFFFF + 1` used to be read as 0.  An identifier
+    /// left after macro expansion is still 0 (6.10.1p4).
+    fn take_eval_error(&self, expr: &str, filename: &str, line_num: usize) -> Result<()> {
+        match self.eval_error.borrow_mut().take() {
+            Some(why) => Err(Error::Parse {
+                line: line_num as u32,
+                msg: format!("{filename}: #if {}: {why}", expr.trim()),
+            }),
+            None => Ok(()),
+        }
     }
 
     fn eval_condition(&self, expr: &str) -> bool {
@@ -345,6 +366,10 @@ impl Preprocessor {
                 let sym = inner.trim();
                 return self.defines.contains_key(sym);
             }
+            // `defined X`, without parentheses (C99 6.10.1p1).
+            if !rest.is_empty() && rest.chars().all(|c| c.is_alphanumeric() || c == '_') {
+                return self.defines.contains_key(rest);
+            }
         }
 
         // Comparison operators: ==, !=, >=, <=, >, <
@@ -382,7 +407,9 @@ impl Preprocessor {
             .or_else(|| expanded.strip_prefix("0X"))
         {
             let hex = hex.trim_end_matches(['u', 'U', 'l', 'L']);
-            return i64::from_str_radix(hex, 16).unwrap_or(0);
+            if let Ok(v) = i64::from_str_radix(hex, 16) {
+                return v;
+            }
         }
 
         // Decimal literal
@@ -396,6 +423,17 @@ impl Preprocessor {
             return v;
         }
 
+        // An identifier left after expansion is 0 (C99 6.10.1p4): `#if
+        // UNDEFINED + 1` is 1, where the whole expression used to be 0.
+        // What then gives no value overflowed, divided by zero, or is no
+        // expression.
+        let zeroed = zero_identifiers(expanded);
+        if let Some(v) = crate::asmparse::eval_const_expr_pub(&zeroed) {
+            return v;
+        }
+        self.eval_error
+            .borrow_mut()
+            .get_or_insert_with(|| format!("`{expanded}` has no value (an overflow, a division by zero, or no expression)"));
         0
     }
 
@@ -729,6 +767,32 @@ fn trim_directive(trimmed: &str) -> Option<&str> {
     Some(s.trim_start())
 }
 
+/// `expr` with every name replaced by 0, the digits and suffixes of a
+/// number (`0xFFu`) left alone, and the suffixes dropped.
+fn zero_identifiers(expr: &str) -> String {
+    let b = expr.as_bytes();
+    let mut out = String::with_capacity(expr.len());
+    let mut i = 0;
+    while i < b.len() {
+        let start = i;
+        if b[i].is_ascii_digit() {
+            while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') {
+                i += 1;
+            }
+            out.push_str(expr[start..i].trim_end_matches(['u', 'U', 'l', 'L']));
+        } else if b[i].is_ascii_alphabetic() || b[i] == b'_' || b[i] >= 0x80 {
+            while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_' || b[i] >= 0x80) {
+                i += 1;
+            }
+            out.push('0');
+        } else {
+            out.push(b[i] as char);
+            i += 1;
+        }
+    }
+    out
+}
+
 /// Split a directive body into (keyword, rest). E.g. "if DEFINED(X)" -> ("if", "DEFINED(X)")
 fn split_keyword(body: &str) -> (&str, &str) {
     let body = body.trim();
@@ -966,6 +1030,24 @@ mod tests {
         let input = "#if defined(X)\nyes\n#endif\n";
         let out = pp.process(input, "test.asm").unwrap();
         assert!(out.contains("yes"));
+    }
+
+    /// An `#if` whose numbers and operators give no value (an overflow,
+    /// a division by zero, a hex literal past 64 bits) is an error; it
+    /// was read as 0, the branch silently dropped.  A name left after
+    /// expansion is still 0, as C99 6.10.1p4 has it.
+    #[test]
+    fn an_if_without_a_value_is_an_error() {
+        let run = |e: &str| Preprocessor::new(None, &[], &[]).process(&format!("#if {e}\nyes\n#endif\n"), "t.asm");
+        for e in ["0x7FFFFFFFFFFFFFFF + 1", "1 / 0", "0x1FFFFFFFFFFFFFFFF", "1 << 64", "(2 +", "-9223372036854775807 - 2"] {
+            assert!(run(e).is_err(), "#if {e} was read");
+        }
+        assert!(run("0x10 + 1").unwrap().contains("yes"));
+        assert!(run("0xFFu").unwrap().contains("yes"));
+        assert!(!run("UNDEFINED_NAME").unwrap().contains("yes"));
+        assert!(run("UNDEFINED_NAME + 1").unwrap().contains("yes"));
+        assert!(!run("defined UNDEFINED_NAME").unwrap().contains("yes"));
+        assert!(run("!defined UNDEFINED_NAME").unwrap().contains("yes"));
     }
 
     #[test]

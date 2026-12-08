@@ -142,43 +142,52 @@ fn parse_var_body(raw: &str) -> (String, Option<VarInit>) {
     if let Some((lhs, rhs)) = s.split_once('=') {
         let name = lhs.trim().to_string();
         let val_str = rhs.trim();
-        if let Some(num) = parse_u32_literal(val_str) {
-            (name, Some(VarInit::Num(num)))
-        } else if let Some(v) = crate::asmparse::eval_const_expr_pub(val_str) {
-            // A constant expression is the word it computes, -2^31 to
-            // 2^32 - 1: `-1` and `1 << 4` used to be relocations against
-            // symbols of those names, and a wider one is no word.
-            match u32::try_from(v).ok().or_else(|| i32::try_from(v).ok().map(|v| v as u32)) {
-                Some(w) => (name, Some(VarInit::Num(w))),
-                None => (name, Some(VarInit::Bad(format!(".VAR value {val_str} does not fit 32 bits")))),
-            }
-        } else if !val_str.is_empty() {
-            let (sym, addend) = parse_sym_plus_offset(val_str);
-            let name_ok = !sym.is_empty()
-                && !sym.as_bytes()[0].is_ascii_digit()
-                && sym.chars().all(|c| c.is_alphanumeric() || "_.$".contains(c));
-            if !name_ok {
-                (name, Some(VarInit::Bad(format!("invalid .VAR value: {val_str}"))))
-            } else if i32::try_from(addend).is_err() && u32::try_from(addend).is_err() {
-                (name, Some(VarInit::Bad(format!(".VAR value {val_str}: the offset does not fit 32 bits"))))
-            } else {
-                (name, Some(VarInit::Sym(val_str.to_string())))
-            }
-        } else {
+        if val_str.is_empty() {
             (name, None)
+        } else {
+            (name, Some(data_value(val_str)))
         }
     } else {
         (s.to_string(), None)
     }
 }
 
-/// Parse a numeric literal: hex (0x...), octal (0...), or decimal.
+/// A `.VAR` or `.SET` value: a constant expression is the 32-bit word it
+/// computes, -2^31 to 2^32 - 1 (`-1` and `1 << 4` used to be relocations
+/// against symbols of those names, and a wider value is no word);
+/// otherwise a symbol, or a symbol and a 32-bit offset.  Anything else is
+/// `Bad`.
+fn data_value(val_str: &str) -> VarInit {
+    if let Some(num) = parse_u32_literal(val_str) {
+        return VarInit::Num(num);
+    }
+    if let Some(v) = crate::asmparse::eval_const_expr_pub(val_str) {
+        return match u32::try_from(v).ok().or_else(|| i32::try_from(v).ok().map(|v| v as u32)) {
+            Some(w) => VarInit::Num(w),
+            None => VarInit::Bad(format!("value {val_str} does not fit 32 bits")),
+        };
+    }
+    let (sym, addend) = parse_sym_plus_offset(val_str);
+    let name_ok = !sym.is_empty()
+        && !sym.as_bytes()[0].is_ascii_digit()
+        && sym.chars().all(|c| c.is_alphanumeric() || "_.$".contains(c));
+    if !name_ok {
+        VarInit::Bad(format!("invalid value: {val_str}"))
+    } else if i32::try_from(addend).is_err() && u32::try_from(addend).is_err() {
+        VarInit::Bad(format!("value {val_str}: the offset does not fit 32 bits"))
+    } else {
+        VarInit::Sym(val_str.to_string())
+    }
+}
+
+/// Parse a numeric literal: hex (0x...) or decimal.  A leading zero is
+/// decimal, as in an instruction: `.VAR x = 010` was octal 8 while `R0 =
+/// 010` loads 10.  The Programming Reference writes its constants in
+/// hex and decimal only.
 fn parse_u32_literal(s: &str) -> Option<u32> {
     let s = s.trim();
     if let Some(hex) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
         u32::from_str_radix(hex, 16).ok()
-    } else if s.starts_with('0') && s.len() > 1 && s.chars().all(|c| c.is_ascii_digit()) {
-        u32::from_str_radix(s, 8).ok()
     } else {
         s.parse::<u32>().ok()
     }
@@ -1141,7 +1150,7 @@ fn process_directives(line: &ParsedLine, state: &mut DirectiveState<'_>) -> Resu
                     });
                 }
                 Some(VarInit::Bad(msg)) => {
-                    return Err(crate::error::Error::Assemble(msg))
+                    return Err(crate::error::Error::Assemble(format!(".VAR: {msg}")))
                 }
                 None => sec.code.extend(std::iter::repeat_n(0u8, 4 * words)),
             }
@@ -1175,7 +1184,15 @@ fn process_directives(line: &ParsedLine, state: &mut DirectiveState<'_>) -> Resu
             }
         }
         Directive::Set(name, value) => {
-            state.aliases.insert(name.clone(), value.clone());
+            // The same values as `.VAR`'s: `.SET k, 1 << 4` and `.SET k,
+            // -1` used to be aliases of symbols named `1 << 4` and `-1`,
+            // and `.SET k, 0x100000000` of one named `0x100000000`.
+            let value = match data_value(value) {
+                VarInit::Num(n) => format!("0x{n:X}"),
+                VarInit::Sym(s) => s,
+                VarInit::Bad(msg) => return Err(crate::error::Error::Assemble(format!(".SET {name}: {msg}"))),
+            };
+            state.aliases.insert(name.clone(), value);
         }
         Directive::NoCompress | Directive::Compress => {
             // The `.NOCOMPRESS;` / `.COMPRESS;` toggles do not change
@@ -1240,7 +1257,7 @@ fn resolve_aliases(
                 .find(|(n, _)| *n == base)
                 .map(|(_, off)| *off);
             if let Some(addr) = hit {
-                let final_addr = (addr as i64 + addend) as u32;
+                let final_addr = (addr as i64).wrapping_add(addend) as u32;
                 sec.1.symbols.push((alias_name.clone(), final_addr));
                 found = true;
                 break;
@@ -1263,7 +1280,7 @@ fn resolve_aliases(
 
 /// Decompose a `.SET` value into a `(base_symbol, signed_addend)` pair.
 /// Recognises `name`, `name + N`, `name - N`, where `N` is a numeric
-/// literal (decimal, hex, or octal). A bare `name` yields `(name, 0)`.
+/// literal (decimal or hex). A bare `name` yields `(name, 0)`.
 /// A value that does not parse as `sym +/- num` returns `(value, 0)` so
 /// the existing numeric-literal fall-back can still apply.
 fn parse_sym_plus_offset(value: &str) -> (String, i64) {
@@ -1786,6 +1803,26 @@ mod tests {
             assert!(matches!(parse_var_body(body).1, Some(VarInit::Bad(_))), "{body}");
             assert!(assemble_source(&format!(".SECTION/DM seg_dmda;\n.VAR {body};\n"), false).is_err(), "{body}");
         }
+    }
+
+    /// `.SET` takes `.VAR`'s values: a 32-bit constant expression, a
+    /// symbol, or a symbol and a 32-bit offset.  `.SET k, 0x100000000`
+    /// and `.SET k, 1 << 4` were aliases of symbols of those names.  A
+    /// leading zero is decimal in data as in instructions: `.VAR x = 010`
+    /// was octal 8, `R0 = 010` loads 10.
+    #[test]
+    fn set_values_and_leading_zeros() {
+        for v in ["-1", "1 << 4", "0x10", "f. + 4", "f."] {
+            assert!(assemble_source(&format!(".SECTION/DM seg_dmda;\nf.: .VAR x = 1;\n.SET k, {v};\n"), false).is_ok(), "{v}");
+        }
+        for v in ["0x100000000", "1 << 40", "foo bar", "f. + 0x100000000"] {
+            assert!(assemble_source(&format!(".SECTION/DM seg_dmda;\nf.: .VAR x = 1;\n.SET k, {v};\n"), false).is_err(), "{v}");
+        }
+        match parse_var_body("x = 010").1 {
+            Some(VarInit::Num(n)) => assert_eq!(n, 10),
+            _ => panic!("010: expected a number"),
+        }
+        assert_eq!(crate::asmparse::parse_number("010"), Some(10));
     }
 
     /// Read a 48-bit big-endian instruction word from 6 bytes.
