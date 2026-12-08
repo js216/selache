@@ -1178,7 +1178,13 @@ fn parse_register_swap(text: &str, line: u32) -> Result<Instruction> {
     let right = swap_text[arrow_pos + 3..].trim();
 
     let dreg = parse_dreg(left, line)?;
-    let cdreg = parse_reg_index(right, 'S', line)? as Ureg;
+    // SREG: S0-S15, and SF0-SF15 their floating-point alias (Register
+    // Files chapter, SREG Syntax), as F0-F15 are of R0-R15: `F0 <-> SF1`
+    // is Type 5a's swap, which selas refused.
+    let cdreg = match right.strip_prefix("SF") {
+        Some(n) => parse_reg_index(&format!("S{n}"), 'S', line)?,
+        None => parse_reg_index(right, 'S', line)?,
+    } as Ureg;
     if cdreg > 15 {
         return Err(Error::Parse {
             line,
@@ -1609,16 +1615,13 @@ fn parse_conditional(text: &str, line: u32) -> Result<(Instruction, Option<Strin
         ));
     }
 
-    // IF cond NOP
+    // NOP takes no condition (Type 21a's syntax, `NOP;`): `IF EQ NOP`
+    // used to assemble as a plain NOP, its condition dropped.
     if rest == "NOP" {
-        // Conditional NOP is encoded as Type 2 with cond and zero compute.
-        // The disassembler will output "IF cond NOP" for these. We represent
-        // it as a PASS R0 with the condition, which the disassembler roundtrips
-        // correctly only when the compute field is literally 0. Since there is
-        // no "conditional NOP" variant in our Instruction enum, we use Nop and
-        // accept that the condition is dropped for now. A future improvement
-        // could add a dedicated ConditionalNop variant.
-        return Ok((Instruction::Nop, None));
+        return Err(Error::Parse {
+            line,
+            msg: format!("NOP takes no condition (Type 21a): {text}"),
+        });
     }
 
     // IF cond [compute] , mem_op — conditional memory/dag ops
@@ -1966,6 +1969,9 @@ fn cond_code_base(name: &str) -> Option<u8> {
         // and the rest.  Both reach the same code, and this one is kept
         // in the family.
         "NSF" | "NBM" => Some(30),
+        // Code 11111 of an IF, which is no condition at all; no table
+        // names it.  As a DO termination it is FOREVER, and TRUE is
+        // refused there (parse_do_until).
         "TRUE" => Some(31),
         _ => None,
     }
@@ -2185,9 +2191,15 @@ fn parse_do_until(text: &str, line: u32) -> Result<(Instruction, Option<String>)
         },
         None => bare_do_target(addr_str, line)?,
     };
+    // Type 13a's TERM Encode Table: 11111 is FOREVER, a loop that never
+    // ends (Table 4-21, "always false"), which selas refused; and TRUE,
+    // which no table has, took that code, a loop that never ends spelled
+    // as one that ends at once.
     let term = match term_str.strip_prefix("NOT ") {
-        Some(t) if t.trim() != "LCE" => cond_code_base(t.trim()).map(negate_condition),
+        Some(t) if !matches!(t.trim(), "LCE" | "TRUE" | "FOREVER") => cond_code_base(t.trim()).map(negate_condition),
         Some(_) => None,
+        None if term_str == "FOREVER" => Some(31),
+        None if term_str == "TRUE" => None,
         None => cond_code_base(term_str),
     }
     .ok_or_else(|| Error::UnknownCondition {
@@ -2324,7 +2336,19 @@ fn parse_stack_op(text: &str, line: u32) -> Result<Instruction> {
             line,
             msg: format!("unknown stack operation: {part}"),
         })?;
+        if ops & mask != 0 {
+            return Err(Error::Parse { line, msg: format!("{part} written twice: {text}") });
+        }
         ops |= mask;
+    }
+    // "Any set of pushes or pops may be combined in a single
+    // instruction, but a push may not be combined with a pop" (Type
+    // 20a): `PUSH STS, POP STS` used to set both bits.
+    if ops & 0x54 != 0 && ops & 0x2A != 0 {
+        return Err(Error::Parse {
+            line,
+            msg: format!("a push and a pop in one instruction (Type 20a): {text}"),
+        });
     }
     Ok(Instruction::StackOp { ops })
 }
@@ -3012,6 +3036,11 @@ fn parse_mem_store(
 
     let (i_reg, offset, post) = parse_ireg_and_offset(op1, op2, line)?;
     if post {
+        // A post-modify by an immediate is Type 4a alone, which has no
+        // (LW) (its ACCESS Encode Table): the (LW) used to be dropped.
+        if is_lw {
+            return Err(Error::Parse { line, msg: "DM|PM(Ii, n) has no (LW) form (Type 4a); DM|PM(n, Ii) has (Type 15)".into() });
+        }
         return type4_access(MemAccess { pm, write: true, i_reg, post_modify: true }, rhs, offset, None, line).map(|i| (i, None));
     }
     let i_field = dag_field(pm, 'I', i_reg, line)?;
@@ -3065,6 +3094,11 @@ fn parse_mem_load(
     // Type 4 is only used when a parallel compute is present.
     let (i_reg, offset, post) = parse_ireg_and_offset(op1, op2, line)?;
     if post {
+        // A post-modify by an immediate is Type 4a alone, which has no
+        // (LW) (its ACCESS Encode Table): the (LW) used to be dropped.
+        if is_lw {
+            return Err(Error::Parse { line, msg: "DM|PM(Ii, n) has no (LW) form (Type 4a); DM|PM(n, Ii) has (Type 15)".into() });
+        }
         return type4_access(MemAccess { pm, write: false, i_reg, post_modify: true }, dest, offset, None, line);
     }
     let i_field = dag_field(pm, 'I', i_reg, line)?;
@@ -4160,6 +4194,19 @@ fn parse_compute_or_load(text: &str, line: u32) -> Result<Instruction> {
             }
         }
 
+        // `0.5r`: a fractional literal, which the Programming Reference
+        // does not have (its constants are hex and decimal, and floats).
+        let frac = rhs.strip_suffix('R').is_some_and(|n| {
+            let n = n.trim_start_matches('-');
+            !n.is_empty() && n.contains('.') && n.chars().all(|c| c.is_ascii_digit() || c == '.')
+        });
+        if frac {
+            return Err(Error::Parse {
+                line,
+                msg: format!("{rhs}: fractional literals are not in the Programming Reference; write the word in hex"),
+            });
+        }
+
         // Float constant expressions: "F8 = 1.5 * 2", "F2 = 1.647E-1"
         if rhs.contains('.') || rhs.contains('E') {
             if let Some(fval) = eval_float_expr(rhs) {
@@ -4246,6 +4293,12 @@ fn parse_compute_or_load(text: &str, line: u32) -> Result<Instruction> {
                     compute: None,
                 });
             }
+        }
+    }
+
+    if find_comma_outside_parens(text).is_none() {
+        if let Some(msg) = reg_class_error(text) {
+            return Err(Error::Parse { line, msg });
         }
     }
 
@@ -4521,11 +4574,83 @@ fn try_parse_imm_fext_fdep(text: &str, line: u32) -> Result<Option<Instruction>>
 // Compute operation parser (ALU / FALU / MUL / SHIFT)
 // ---------------------------------------------------------------------------
 
+/// A compute whose registers are of the wrong file for its operation:
+/// the Computation chapter gives each operand as RREG (R0-R15, fixed
+/// point) or FREG (F0-F15, floating point), and the parser took an F
+/// where an R stands and the other way about, so `R0 = R0 + F8` was
+/// `R0 = R0 + R8` and `R0 = FIX R1` a FIX of F1.  Mixed operands only
+/// where an operation has them: MANT, LOGB, FIX and TRUNC (an R from an
+/// F), FLOAT (an F from an R), SCALB's and the BY forms' R count, FPACK
+/// and FUNPACK.  `None` when the registers fit.
+fn reg_class_error(text: &str) -> Option<String> {
+    let mut tmpl = String::new();
+    let b = text.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        let c = b[i];
+        let word_start = i == 0 || !(b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'_');
+        if word_start && (c == b'R' || c == b'F') && i + 1 < b.len() && b[i + 1].is_ascii_digit() {
+            let mut j = i + 1;
+            while j < b.len() && b[j].is_ascii_digit() {
+                j += 1;
+            }
+            if j == b.len() || !(b[j].is_ascii_alphanumeric() || b[j] == b'_' || b[j] == b':') {
+                tmpl.push(c as char);
+                i = j;
+                continue;
+            }
+        }
+        tmpl.push(c as char);
+        i += 1;
+    }
+    // Modifiers in parentheses at the end do not name registers.
+    let spaced = tmpl.split(" (").next().unwrap_or(&tmpl).to_string();
+    let words: Vec<&str> = spaced.split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| !w.is_empty()).collect();
+    let tmpl = spaced.replace(' ', "");
+    let has_r = words.contains(&"R");
+    let has_f = words.contains(&"F");
+    const MIXED: [&str; 11] = [
+        "R=MANTF", "R=LOGBF", "R=FIXF", "R=FIXFBYR", "R=TRUNCF", "R=TRUNCFBYR", "F=FLOATR", "F=FLOATRBYR",
+        "F=SCALBFBYR", "R=FPACKF", "F=FUNPACKR",
+    ];
+    let mixed_op = ["MANT", "LOGB", "FIX", "TRUNC", "FLOAT", "SCALB", "FPACK", "FUNPACK"].iter().any(|k| words.contains(k));
+    let float_op = ["RND", "RECIPS", "RSQRTS", "COPYSIGN"].iter().any(|k| words.contains(k));
+    let fixed_op = [
+        "AND", "OR", "XOR", "NOT", "LSHIFT", "ASHIFT", "ROT", "BSET", "BCLR", "BTGL", "BTST", "FEXT", "FDEP", "EXP",
+        "LEFTZ", "LEFTO", "BITEXT", "BITDEP", "CI",
+    ]
+    .iter()
+    .any(|k| words.contains(k));
+    // The multiplier's MR registers: `Rn = RND MRF`, `SAT MRB` are
+    // fixed-point results of the multiplier, not the ALU's RND.
+    let mr = words.iter().any(|w| w.starts_with("MR"));
+    // A DBLREG pair (`F1:0`) is read by the 64-bit parsers, which know
+    // their forms.
+    let bad = if tmpl.contains(':') && !words.iter().any(|w| matches!(*w, "FEXT" | "FDEP")) {
+        false
+    } else if mr {
+        has_f
+    } else if mixed_op {
+        !MIXED.contains(&tmpl.as_str())
+    } else if has_r && has_f {
+        true
+    } else {
+        (float_op && has_r) || (fixed_op && has_f)
+    };
+    bad.then(|| format!("registers of the wrong file for this operation (R fixed point, F floating point): {text}"))
+}
+
 fn parse_compute_op(text: &str, line: u32) -> Result<ComputeOp> {
     let text = text.trim();
 
     if find_pair(text).is_some() {
         return parse_dcompute(text, line);
+    }
+
+    if find_comma_outside_parens(text).is_none() {
+        if let Some(msg) = reg_class_error(text) {
+            return Err(Error::Parse { line, msg });
+        }
     }
 
     // Try multifunction compute (comma-separated mul + alu)
@@ -7885,6 +8010,67 @@ mod tests {
             ("BIT XOR ASTATX(1 << 4)", "BIT XOR ASTATX 0x10"),
         ] {
             assert_eq!(w(tight), w(spaced), "{tight}");
+        }
+    }
+
+    /// The differences of PR #7's comment.  The Reference's forms selas
+    /// refused: DO UNTIL FOREVER (Type 13a's TERM Encode Table, term
+    /// 11111 in bits 37:33 of Figure 15-9) and the SF spelling of an
+    /// SREG (SREG Syntax).  `(NW)` on a word access is the default width
+    /// spelled out (Table 6-12's `dm(i0,m0)=r0(nw)`, Table 13-1).  Forms
+    /// it does not have, which used to assemble as something else: a
+    /// conditional NOP (Type 21a), writes to PC, FADDR and DADDR
+    /// (read-only, the Ureg table), a push with a pop (Type 20a), mixed
+    /// register files, TRUE as a DO termination (no TERM row; it took
+    /// FOREVER's code), (LW) on a post-modify by an
+    /// immediate (Type 4a), and fractional literals.
+    #[test]
+    fn the_forms_of_the_pr7_comment() {
+        let w = |t: &str| encode::encode_word(&parse_instruction(t).unwrap()).unwrap();
+        assert_eq!(w("DO (PC, 2) UNTIL FOREVER"), 0x0e_u64 << 40 | 31 << 33 | 2);
+        assert_eq!(w("F0 <-> SF1"), w("R0 <-> S1"));
+        assert_eq!(w("R3 <-> SF15"), w("R3 <-> S15"));
+        assert_eq!(w("R0 = DM(I0, M0) (NW)"), w("R0 = DM(I0, M0)"));
+        assert_eq!(w("R0 = FIX F1 BY R2"), w("R0 = FIX F1 BY R2"));
+        for t in ["F0 = FLOAT R1", "R0 = MANT F1", "R0 = LOGB F1", "F0 = SCALB F1 BY R2", "R0 = FPACK F1", "F0 = FUNPACK R1",
+            "R0 = TRUNC F1", "F0 = F1 COPYSIGN F2", "R0 = PC", "PUSH STS, PUSH LOOP", "POP PCSTK, FLUSH CACHE"]
+        {
+            assert!(parse_instruction(t).is_ok(), "{t} was refused");
+        }
+        for t in [
+            "IF EQ NOP",
+            "IF NOT AC NOP",
+            "PC = R0",
+            "FADDR = 5",
+            "DADDR = R2",
+            "PC = DM(I0, M0)",
+            "PUSH STS, POP STS",
+            "PUSH LOOP, POP PCSTK",
+            "PUSH STS, PUSH STS",
+            "R0 = R0 + F8",
+            "F0 = F1 + R2",
+            "R0 = R1 * F2 (SSI)",
+            "COMP(F1, R2)",
+            "R0 = FIX R1",
+            "F0 = FIX F1",
+            "F0 = FLOAT F1",
+            "F0 = SCALB F1 BY F2",
+            "F0 = LSHIFT F1 BY 3",
+            "F0 = FEXT F1 BY 3:4",
+            "F0 = F1 AND F2",
+            "R0 = RECIPS F1",
+            "R2 = R2 COPYSIGN R3",
+            "BTST F1 BY 3",
+            "DO (PC, 2) UNTIL TRUE",
+            "DO (PC, 2) UNTIL NOT FOREVER",
+            "LCNTR = 4, DO (PC, 2) UNTIL FOREVER",
+            "R0 = DM(I0, 3) (LW)",
+            "DM(I0, -3) = R1 (LW)",
+            "R0 = 0.5r",
+            "F0 = -1.0R",
+        ] {
+            let refused = parse_instruction(t).map_or(true, |i| encode::encode_word(&i).is_err());
+            assert!(refused, "{t} was accepted");
         }
     }
 

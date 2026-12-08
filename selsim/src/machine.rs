@@ -13517,7 +13517,7 @@ mod tests {
         };
         let nop = |set: &str| after(set, "NOP", false);
         assert_eq!(after("F0 = F5 - F4", "F1 = RECIPS F3", true), nop("F0 = F5 - F4") + 1);
-        assert_eq!(after("F0 = F5 - F4", "F1 = FIX F3", true), nop("F0 = F5 - F4") + 1);
+        assert_eq!(after("F0 = F5 - F4", "R1 = FIX F3", true), nop("F0 = F5 - F4") + 1);
         assert_eq!(after("F0 = F5 - F4", "IF NE R1 = PASS R4", true), nop("F0 = F5 - F4") + 1);
         assert_eq!(after("F0 = F5 - F4", "IF EQ R1 = PASS R4", true), nop("F0 = F5 - F4") + 1);
         assert_eq!(after("F1 = F5 - F4", "F1 = RECIPS F3", true), nop("F1 = F5 - F4"));

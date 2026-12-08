@@ -1323,7 +1323,29 @@ pub fn encode(instr: &Instruction) -> Result<[u8; 6], EncodeError> {
 // Internal: encode to 48-bit u64
 // ---------------------------------------------------------------------------
 
+/// The universal register an instruction writes, if any.
+fn written_ureg(instr: &Instruction) -> Option<Ureg> {
+    match *instr {
+        Instruction::LoadImm { ureg, .. } => Some(ureg),
+        Instruction::UregTransfer { dst_ureg, .. } => Some(dst_ureg),
+        Instruction::URegMove { dest, .. } => Some(dest),
+        Instruction::UregDagMove { write: false, ureg, .. }
+        | Instruction::UregMemAccess { write: false, ureg, .. }
+        | Instruction::UregAbsAccess { write: false, ureg, .. } => Some(ureg),
+        _ => None,
+    }
+}
+
 pub fn encode_word(instr: &Instruction) -> Result<u64, EncodeError> {
+    // PC, FADDR and DADDR are read-only (the Ureg table of the Register
+    // Files chapter): `PC = R0` used to assemble.
+    if let Some(u) = written_ureg(instr) {
+        if matches!(u, 0x60 | 0x61 | 0x63) {
+            return Err(EncodeError {
+                msg: "PC, FADDR and DADDR are read-only".into(),
+            });
+        }
+    }
     match *instr {
         Instruction::Nop => Ok(0),
         Instruction::Idle => Ok(1u64 << 39),

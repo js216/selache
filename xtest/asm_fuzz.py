@@ -392,6 +392,18 @@ class Gen:
                     and not any(n == 4 for n, _, _ in self.v):
                 self.v.append(v2b(it[1] & 0x7FFFFF, it[2]))  # Type 2b of a multifunction
             return it
+        if r.random() < 0.05:
+            # Forms the Programming Reference does not have: NOP with a
+            # condition (Type 21a), a write to read-only PC, FADDR or DADDR
+            # (Ureg table), operands of the wrong register file for the
+            # operation (the Computation chapter's RREG and FREG), (LW)
+            # on a post-modify by an immediate (Type 4a), TRUE as a DO
+            # termination, a fractional literal.
+            return r.choice(["IF EQ NOP", "IF NOT SZ NOP", "PC = R3", "FADDR = R1", "DADDR = 0x10",
+                             "PC = DM(I0, M1)", "R0 = R0 + F8", "F1 = F2 + R3", "R0 = FIX R1", "F0 = FLOAT F1",
+                             "F0 = LSHIFT F1 BY 3", "F2 = F3 AND F4", "R1 = RECIPS F2", "R0 = R1 * F2 (SSI)",
+                             "R0 = DM(I1, 3) (LW)", "DM(I1, -2) = R4 (LW)", "DO (PC, 4) UNTIL TRUE",
+                             "R0 = 0.5r", "PUSH STS, PUSH STS"]), None, 0
         # Type 17a again with a word-sized negative literal
         u = f"R{self.reg()}"
         v = -r.randrange(1, 1 << 31) if r.random() < 0.7 else -r.randrange(1, 1 << 15)
@@ -674,8 +686,8 @@ class Gen:
             return (f"LCNTR = {self.num(n)}, DO (PC, {rel}) UNTIL LCE",
                     (0x0C << 40) | (n << 24) | (rel & 0x7FFFFF), 0xFFFFFFFFFFFF)
         if k == 12:  # Type 13a: DO (PC, reladdr) UNTIL term
-            c = r.choice([c for c in COND if c not in ("TF", "BM") and "FLAG" not in c] + ["LCE"])
-            term = 15 if c == "LCE" else COND[c]
+            c = r.choice([c for c in COND if c not in ("TF", "BM") and "FLAG" not in c] + ["LCE", "FOREVER"])
+            term = {"LCE": 15, "FOREVER": 31}.get(c, COND.get(c))  # TERM Encode Table, Type 13a
             rel = r.randrange(1, 1 << 15)
             # Figure 15-9: 00001110 term (37:33), mode 23, reladdr.
             return f"DO (PC, {self.num(rel, 24)}) UNTIL {c}", (0x0E << 40) | (term << 33) | rel, 0xFFFFFFFFFFFF
@@ -683,9 +695,9 @@ class Gen:
             bits = {"PUSH LOOP": 39, "POP LOOP": 38, "PUSH STS": 37, "POP STS": 36, "PUSH PCSTK": 35, "POP PCSTK": 34,
                     "FLUSH CACHE": 33}
             ops = r.sample(sorted(bits), r.randrange(1, 3))
-            if ("PUSH LOOP" in ops and "POP LOOP" in ops) or ("PUSH STS" in ops and "POP STS" in ops) \
-                    or ("PUSH PCSTK" in ops and "POP PCSTK" in ops):
-                return None
+            if any(o.startswith("PUSH") for o in ops) and any(o.startswith("POP") for o in ops):
+                # "a push may not be combined with a pop" (Type 20a).
+                return ", ".join(ops), None, 0
             w = 0x17 << 40
             for o in ops:
                 w |= 1 << bits[o]

@@ -1,28 +1,3 @@
-5. [correctness] Leomayoral's comment on PR #7 (2026-12-08): other
-   differences his sweep found on main.  Checked with selas on main at
-   01ddaaa94 (our tools only):
-   - Still wrong on main, accepted silently:
-     `LCNTR = n, DO (PC, m) UNTIL FOREVER` assembles as UNTIL LCE;
-     `R0 = EMUSTAT` assembles as `R0 = 0x0`;
-     `IF EQ NOP` drops its condition;
-     `R0 = R0 + F8` reads F8 as R8;
-     `(NW)` on a DM access is ignored;
-     `PC = R0` and `PUSH STS, POP STS` are accepted;
-     a width or other suffix on an instruction without that field.
-   - Refused on main: `BITEXT` with an immediate, `DO (PC, n) UNTIL
-     FOREVER` without LCNTR, fractional literals (`0.5r`), multiplier
-     mode (SSIR), `Fn <-> SFm`.
-   - `F0 = 1E-40` stores the denormal's bits.
-   - The rest of his bit FIFO list already assembles on main.
-   For each: decide from the Programming Reference (and the board where
-   it is silent) whether the form exists and what it encodes, then fix
-   selas, selinstr and selsim to match, with tests.  Never use the
-   comment's quoted words.  Not differences in meaning (no
-   change needed unless the Reference says so): DO's fast-loop bit,
-   the unused Ry field of single-operand computes, width choices in
-   compressed code.  Credit: Reported-by Leomayoral, mention PR #7's
-   comment.
-
 4. [correctness] The assembler fuzzer misses whole classes (PRs #8, #9
    and the PR #7 comment came after item 40 closed).  Make it exhaustive
    from the Programming Reference, so that outside reports find nothing:
