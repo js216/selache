@@ -1052,6 +1052,37 @@ fn recover_label_case(upper_label: &str, original: &str) -> String {
 // Return (RTS / RTI)
 // ---------------------------------------------------------------------------
 
+/// The modifiers of a return, spaces removed: `RTS`, `RTS(DB)`,
+/// `RTS(LR)`, `RTS(DB,LR)`, `RTI(DB)`; several groups combine, as on a
+/// jump.  RTS takes (DB) and (LR), RTI only (DB): Type 11a's and 11c's
+/// RETURN Encode Tables have no other row.  Any other word, or one
+/// written twice, is an error; before this the parser looked for DB and
+/// LR anywhere in the text, so `RTS (LA)`, `RTI (CI)` and `(NW)`
+/// assembled as plain returns and `RTI (LR)` set bit 24.  Returns
+/// (delayed, loop reentry).
+fn return_mods(norm: &str, interrupt: bool, line: u32) -> Result<(bool, bool)> {
+    let name = ["RETURN", "RTS", "RTI"].into_iter().find(|n| norm.starts_with(n)).unwrap_or("RTS");
+    let rest = &norm[name.len()..];
+    let allowed = if interrupt { "only (DB)" } else { "only (DB) and (LR)" };
+    let err = |msg: String| Err(Error::Parse { line, msg });
+    let (mut db, mut lr) = (false, false);
+    let mut groups = rest;
+    while !groups.is_empty() {
+        let Some(end) = groups.strip_prefix('(').and_then(|g| g.find(')')).map(|e| e + 1) else {
+            return err(format!("{name} takes {allowed}: {rest}"));
+        };
+        for w in groups[1..end].split(',') {
+            match w {
+                "DB" if !db => db = true,
+                "LR" if !interrupt && !lr => lr = true,
+                _ => return err(format!("{name} takes {allowed}, each once: {rest}")),
+            }
+        }
+        groups = &groups[end + 1..];
+    }
+    Ok((db, lr))
+}
+
 fn try_parse_return(text: &str, line: u32) -> Result<Option<Instruction>> {
     // Handle: RTS, RTI, RTS(DB), RTI(DB), RTS(LR), RTS(DB,LR), and with
     // optional compute after comma.
@@ -1083,8 +1114,7 @@ fn try_parse_return(text: &str, line: u32) -> Result<Option<Instruction>> {
         return Ok(None);
     }
 
-    let delayed = main_norm.contains("DB");
-    let lr = main_norm.contains("LR");
+    let (delayed, lr) = return_mods(&main_norm, interrupt, line)?;
 
     let (els, compute) = match compute_text {
         Some(ct) => {
@@ -1490,8 +1520,7 @@ fn parse_conditional(text: &str, line: u32) -> Result<(Instruction, Option<Strin
     let rts_part = rts_part.trim();
     let rts_norm = rts_part.replace(' ', "");
     if rts_norm.starts_with("RTS") && (rts_norm == "RTS" || rts_norm.starts_with("RTS(")) {
-        let delayed = rts_norm.contains("DB");
-        let lr = rts_norm.contains("LR");
+        let (delayed, lr) = return_mods(&rts_norm, false, line)?;
         let (els, compute) = match compute_text {
             Some(ct) => {
                 let (els, ct) = split_else(ct.trim());
@@ -1512,8 +1541,7 @@ fn parse_conditional(text: &str, line: u32) -> Result<(Instruction, Option<Strin
         ));
     }
     if rts_norm.starts_with("RTI") && (rts_norm == "RTI" || rts_norm.starts_with("RTI(")) {
-        let delayed = rts_norm.contains("DB");
-        let lr = rts_norm.contains("LR");
+        let (delayed, lr) = return_mods(&rts_norm, true, line)?;
         let (els, compute) = match compute_text {
             Some(ct) => {
                 let (els, ct) = split_else(ct.trim());
@@ -7579,6 +7607,32 @@ mod tests {
             let bytes = w(t);
             let text = &disasm::disassemble(&bytes, 0, false)[0].text;
             assert_eq!(w(text), bytes, "{text}");
+        }
+    }
+
+    /// Type 11a's RTS takes (DB) and (LR), RTI only (DB) (its RETURN
+    /// Encode Table).  Any other word in the group was dropped: `RTS
+    /// (LA)`, `RTI (LR)` and `RTS (NW)` assembled as plain returns, and
+    /// `RTS (CI)`, which no table has, is refused rather than guessed.
+    /// The words are Figure 15-5's fields: 000_0101x in bits 47-40 (x,
+    /// bit 40, RTI), cond in 37-33, j (DB) bit 26, lr bit 24.
+    #[test]
+    fn a_return_refuses_modifiers_it_does_not_have() {
+        let w = |t: &str| encode::encode_word(&parse_instruction(t).unwrap()).unwrap();
+        let (rts, rti, always, eq, j, lr) = (0x0a_u64 << 40, 0x0b_u64 << 40, 31_u64 << 33, 0, 1 << 26, 1 << 24);
+        assert_eq!(w("RTS (DB, LR)"), rts | always | j | lr);
+        assert_eq!(w("RTS (LR,DB)"), rts | always | j | lr);
+        assert_eq!(w("RTI (DB)"), rti | always | j);
+        assert_eq!(w("IF EQ RTS (LR)"), rts | eq | lr);
+        assert_eq!(w("RTS (LR) (DB)"), rts | always | j | lr);
+        // The compute: Rn = Rx + Ry is ALUOP 0x01 in bits 19:12 (Table
+        // 18-5), Rn 11:8, Rx 7:4, Ry 3:0.
+        assert_eq!(w("IF EQ RTI (DB), R0 = R1 + R2"), rti | eq | j | 0x1012);
+        for t in [
+            "RTS (LA)", "RTS (CI)", "RTS (NW)", "RTS (DB, DB)", "RTS ()", "RTI (LR)", "RTI (CI)", "RTI (LA)",
+            "RTI (DB, LR)", "IF EQ RTS (CI)", "IF EQ RTI (LR), R0 = R1 + R2", "IF NE RTS (LA), ELSE R7 = R4 * R4 (SSI)",
+        ] {
+            assert!(parse_instruction(t).is_err(), "{t} was accepted");
         }
     }
 
