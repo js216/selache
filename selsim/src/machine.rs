@@ -2715,14 +2715,17 @@ impl<'p> Machine<'p> {
     /// Circular wrap of `next` into [B, B + len) when L is non-zero.
     /// I7 wrapping is the stack run past its reserve: on the part it
     /// lands on the other end of the stack and the program carries on.
-    fn wrap(&mut self, n: usize, next: i64, len: i64) -> u32 {
+    /// A step forward wraps only past the end, a step back only below
+    /// the base (the board, 2026-12-07: with B3 0x1000 and L3 0x10, I3
+    /// 0x1100 stepped by -8 is 0x10F8, by 12 0x10FC).
+    fn wrap(&mut self, n: usize, from: i64, next: i64, len: i64) -> u32 {
         if len == 0 {
             return next as u32;
         }
         let base = self.b[n] as i64;
-        let wrapped = if next >= base + len {
+        let wrapped = if next >= from && next >= base + len {
             next - len
-        } else if next < base {
+        } else if next < from && next < base {
             next + len
         } else {
             return next as u32;
@@ -2751,7 +2754,7 @@ impl<'p> Machine<'p> {
             0
         };
         let next = addr as i64 + modv as i64 * s;
-        self.i[n] = self.wrap(n, next, len);
+        self.i[n] = self.wrap(n, addr as i64, next, len);
         addr
     }
 
@@ -2990,7 +2993,7 @@ impl<'p> Machine<'p> {
             MemWidth::Sw => return Err(format!("(SW) MODIFY of 0x{addr:08x}, outside byte space: ILADI")),
         };
         let len = self.l[n] as i64 * s;
-        self.i[dst] = self.wrap(n, addr as i64 + v as i64 * s, len);
+        self.i[dst] = self.wrap(n, addr as i64, addr as i64 + v as i64 * s, len);
         Ok(())
     }
 
@@ -3555,6 +3558,12 @@ impl<'p> Machine<'p> {
                 if x == 0.0 {
                     self.astat.av = true;
                 }
+                // A reciprocal too small for a normal is a flushed underflow,
+                // AUS (the board, 2026-12-07: RECIPS of a value near the top
+                // of the range).
+                if recip && x.is_finite() && x != 0.0 && self.r40(rn) & 0x7F_FFFF_FFFF == 0 {
+                    self.fp_under = true;
+                }
             }
             Fix { rn, rx } | Trunc { rn, rx } | FixBy { rn, rx, .. } | TruncBy { rn, rx, .. } => {
                 let scale = match op {
@@ -3661,7 +3670,21 @@ impl<'p> Machine<'p> {
             }
             Min { rn, rx, ry } | Max { rn, rx, ry } => {
                 let (x, y) = (fx(self, rx), fx(self, ry));
-                let v = if matches!(op, Min { .. }) { x.min(y) } else { x.max(y) };
+                // -0 is below +0 (the board, 2026-12-07: MIN of +0 and -0
+                // is -0, MAX +0, in either order; a denormal reads as the
+                // zero of its sign).
+                let v = if x == 0.0 && y == 0.0 {
+                    let neg = if matches!(op, Min { .. }) {
+                        x.is_sign_negative() || y.is_sign_negative()
+                    } else {
+                        x.is_sign_negative() && y.is_sign_negative()
+                    };
+                    if neg { -0.0 } else { 0.0 }
+                } else if matches!(op, Min { .. }) {
+                    x.min(y)
+                } else {
+                    x.max(y)
+                };
                 let ai = nan(self, rx) || nan(self, ry);
                 self.set_float(rn, v, ai, 31);
             }
@@ -6289,9 +6312,15 @@ impl<'p> Machine<'p> {
                 // The PM half takes no block from the fetch (the conflict
                 // cache settles it); keep only the DM half's blocks.
                 let dm_blocks = self.data_blocks;
+                let dm_loaded = self.r[(dm.dreg & 15) as usize];
                 match pm_val {
                     Some(v) => self.write32(pm_addr, v)?,
                     None => self.load_via(8 + (pm.i_reg & 7) as usize, pm.dreg, pm_addr, false)?,
+                }
+                // Two loads into one register keep the DM half's word
+                // (the board, 2026-12-07: `R6 = DM(I0,M0), R6 = PM(I8,M8)`).
+                if dm_val.is_none() && pm_val.is_none() && dm.dreg & 15 == pm.dreg & 15 {
+                    self.r[(dm.dreg & 15) as usize] = dm_loaded;
                 }
                 self.data_blocks = dm_blocks | (self.data_blocks & (DATA_IN_L2 | DATA_WRITTEN));
                 // Both in one L1 block: the block serves one, then the
@@ -6498,10 +6527,19 @@ impl<'p> Machine<'p> {
                 if ops & 0x10 != 0 {
                     // A status push clears MODE1's bits MMASK names.
                     self.sts.push((self.mode1, self.astat_x()));
+                    // As late for the instruction after it as a write (the
+                    // board, 2026-12-07: an add right after PUSH STS still
+                    // saturates under ALUSAT).
+                    self.mode1_written = Some((self.instret, self.mode1));
                     self.mode1 &= !self.mmask;
                 }
                 if ops & 0x08 != 0 {
                     let (m1, a) = self.sts.pop().ok_or("POP STS with an empty stack")?;
+                    // The instruction after it runs under MODE1 as it was
+                    // before (the board, 2026-12-07: with ALUSAT on, which
+                    // the PUSH cleared by MMASK, an add right after the POP
+                    // wraps).
+                    self.mode1_written = Some((self.instret, self.mode1));
                     self.mode1 = m1;
                     self.astat = Astat::from_u32(a);
                 }
@@ -7637,6 +7675,21 @@ mod tests {
         assert_eq!(r0_after(0xFF80_0000, 0, 0, "R0 = LOGB F1"), (0x7F80_0000, 0x402, STKY_AVS));
         assert_eq!(r0_after(0x7FC0_0000, 0, 0, "R0 = LOGB F1"), (0xFFFF_FFFF, 0x420, STKY_AIS));
         assert_eq!(r0_after(0x3F00_0000, 0, 0, "R0 = LOGB F1"), (0xFFFF_FFFF, 0x404, 0));
+    }
+
+    /// RECIPS of a number near the top of the range underflows: AUS.
+    #[test]
+    fn recips_of_a_huge_number_sets_aus() {
+        assert_eq!(r0_after(0x7F7F_FFFF, 0, 0, "F0 = RECIPS F1").2, STKY_AUS);
+    }
+
+    /// MIN and MAX take -0 below +0.
+    #[test]
+    fn min_and_max_order_the_zeros() {
+        assert_eq!(r0_after(0, 0x8000_0000, 0, "F0 = MIN(F1, F2)").0, 0x8000_0000);
+        assert_eq!(r0_after(0x8000_0000, 0, 0, "F0 = MIN(F1, F2)").0, 0x8000_0000);
+        assert_eq!(r0_after(0x8000_0001, 0, 0, "F0 = MAX(F1, F2)").0, 0);
+        assert_eq!(r0_after(0, 0x8000_0000, 0, "F0 = MAX(F1, F2)").0, 0);
     }
 
     /// MANT: an infinity's with AV, a NaN's all ones with AI; AF set.
@@ -9681,6 +9734,37 @@ mod tests {
             "DM(I0, M0) = R1",
         ]);
         assert_eq!(m.i[0], 0x2C0008);
+    }
+
+    /// After POP STS one instruction runs under the MODE1 before it (the
+    /// PUSH having cleared ALUSAT by MMASK);
+    /// two DM and PM loads into one register keep the DM word (the board,
+    /// 2026-12-07, xtest/insn_fuzz.py).
+    #[test]
+    fn pop_sts_lag_and_a_dual_load_into_one_register() {
+        for (sat, tgl, want) in [(0u32, 0u32, 0x8000_0000u32), (1, 0, 0x8000_0000), (0, 1, 0x7FFF_FFFF), (1, 1, 0x7FFF_FFFF)] {
+            let mode = format!("R3 = 0x{:X}", MODE1_CBUFEN | MODE1_RND32 | sat << 13);
+            let toggle = if tgl == 1 { "BIT TGL MODE1 0x2000" } else { "NOP" };
+            let m = run(&[&mode, "MODE1 = R3", "NOP", "R1 = 0x7FFFFFFF", "R2 = 1", "PUSH STS", toggle, "POP STS", "R5 = R1 + R2"]);
+            assert_eq!(m.rf(5), want, "ALUSAT {sat}, toggled {tgl}");
+            let m = run(&[&mode, "MODE1 = R3", "NOP", "R1 = 0x7FFFFFFF", "R2 = 1", "PUSH STS", "R5 = R1 + R2", "POP STS"]);
+            assert_eq!(m.rf(5), if sat == 1 { 0x7FFF_FFFF } else { 0x8000_0000 }, "right after the PUSH");
+        }
+        let m = run(&["B0 = 0x2C0000", "I0 = 0x2C0000", "R1 = 0x11", "DM(I0, M5) = R1", "B8 = 0x2C0010", "I8 = 0x2C0010",
+                      "R1 = 0x22", "PM(I8, M13) = R1", "R6 = DM(I0, M5), R6 = PM(I8, M13)"]);
+        assert_eq!(m.rf(6), 0x11);
+    }
+
+    /// A circular step forward wraps only past the end, back only below
+    /// the base, from an index outside the buffer too; BITREV does not
+    /// wrap (the board, 2026-12-07, xtest/insn_fuzz.py).
+    #[test]
+    fn circular_steps_wrap_by_their_direction() {
+        let m = run(&["B3 = 0x1000", "L3 = 0x10", "I3 = 0x1100", "I3 = MODIFY (I3, -8)", "I4 = 0x1100",
+                      "B5 = 0x1000", "L5 = 0x10", "I5 = 0x1100", "I5 = MODIFY (I5, 12)"]);
+        assert_eq!((m.i[3], m.i[5]), (0x10F8, 0x10FC));
+        let m = run(&["B3 = 0x1000", "L3 = 0x10", "I3 = 0x1004", "BITREV (I3, 0xC)"]);
+        assert_eq!(m.i[3], 0x0808_0000);
     }
 
     #[test]
