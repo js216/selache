@@ -50,6 +50,12 @@ import tempfile
 import time
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+# One data register written twice in one instruction is no instruction
+# (Data and Complementary Data Register Access Priorities): asm_fuzz's
+# rule, which selas keeps.
+from asm_fuzz import twice  # noqa: E402
+
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 REL = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")) / "release"
@@ -392,6 +398,14 @@ class Gen:
         return ["I13 = %L1", f"{c}JUMP (M{r.choice([13, 8, 9])}, I13), {els}", x[0], "%L1:", x[1], x[2]]
 
     def one(self):
+        """An instruction, or a group of them, none writing a data
+        register twice."""
+        while True:
+            t = self.one_any()
+            if not any(twice(x) for x in (t if isinstance(t, list) else [t])):
+                return t
+
+    def one_any(self):
         r = self.r
         if self.isa and r.random() < 0.15:
             return self.jump_else()

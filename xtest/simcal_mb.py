@@ -8754,12 +8754,12 @@ def set393():
 
     A = "F0 = F0 + F2, R1 = DM(I0, M6), R4 = PM(I8, M14);"
     same, b2, far = "I9 = R3;", "I9 = I4;", "R0 = 32; R0 = R3 + R0; I9 = R0;"
-    st = "F2 = F1 * F4, R2 = DM(I2, M6), PM(I9, M14) = R0;"
+    st = "F2 = F1 * F4, R1 = DM(I2, M6), PM(I9, M14) = R0;"
     run("st_same", same, A + " {L}e: " + st)
     run("st_b2", b2, A + " {L}e: " + st)
     run("st_far", far, A + " {L}e: " + st)
     run("main3", same, "F0 = F0 + F2, R2 = DM(I2, M6), R4 = PM(I8, M14); F2 = F1 * F4, PM(I9, M14) = R0; {L}e: R1 = DM(I0, M6);")
-    run("ldld", same, A + " {L}e: F2 = F1 * F4, R2 = DM(I2, M6), R0 = PM(I9, M14);")
+    run("ldld", same, A + " {L}e: F2 = F1 * F4, R1 = DM(I2, M6), R0 = PM(I9, M14);")
     run("st_nocomp", same, "R1 = DM(I0, M6), R4 = PM(I8, M14); {L}e: R2 = DM(I2, M6), PM(I9, M14) = R0;")
     run("st_only", same, "R1 = DM(I0, M6), R4 = PM(I8, M14); {L}e: PM(I9, M14) = R0;")
     run("empty", same, "NOP; {L}e: NOP;")
@@ -8770,7 +8770,10 @@ def set393():
     # same: the product and the load both write F2 here, selsim takes the
     # load's value and charges no wait for the product, the board waits for
     # it.  selcc never writes one register twice in an instruction; st_b2's
-    # gap against the board is that, not the store's block.
+    # gap against the board is that, not the store's block.  selas now
+    # refuses such an instruction (item 43), so the paired load goes to
+    # R1, which the next instruction loads again: the logs before that
+    # are of the R2 load.
     def run2(name, store_at, body):
         v(name, B0, "raw", q("R5 = 32; {L}o: I0 = R3; R0 = 64; R0 = R3 + R0; I8 = R0; R0 = 128; R0 = R3 + R0; I2 = R0; " + store_at +
                              " LCNTR = 16, DO {L}e UNTIL LCE; " + body + " R5 = R5 - 1; IF NE JUMP {L}o;"))
@@ -8778,7 +8781,7 @@ def set393():
     for sn, sat in (("b1", "R0 = 192; R0 = R3 + R0; I9 = R0;"), ("b2", "I9 = I4;")):
         for dn, add in (("dep", "F0 = F0 + F2"), ("nodep", "F0 = F0 + F0")):
             run2(f"sx_{sn}_{dn}", sat, add + ", R1 = DM(I0, M6), R4 = PM(I8, M14); {L}e: " + st)
-            run2(f"sx_{sn}_{dn}_pmrd", sat, add + ", R1 = DM(I0, M6), R4 = PM(I8, M14); {L}e: F2 = F1 * F4, R2 = DM(I2, M6), R0 = PM(I9, M14);")
+            run2(f"sx_{sn}_{dn}_pmrd", sat, add + ", R1 = DM(I0, M6), R4 = PM(I8, M14); {L}e: F2 = F1 * F4, R1 = DM(I2, M6), R0 = PM(I9, M14);")
     # s1115 itself: aa, cc and bb 36 x 36 in buf1c (block 1), aa walked by
     # I0 and stored by I9 a word a pass, bb by I2, cc down a column by I8
     # (M8 = 36, its old value kept in buf0); 35 passes, 16 times.
@@ -8787,7 +8790,7 @@ def set393():
                              "I0 = R3; I9 = R3; R0 = 1296; R0 = R3 + R0; I8 = R0; R0 = 2592; R0 = R3 + R0; I2 = R0; "
                              "LCNTR = 35, DO {L}e UNTIL LCE; " + body + " R5 = R5 - 1; IF NE JUMP {L}o; R0 = DM(15, I3); M8 = R0; R3 = I0;"))
 
-    two = "F0 = F0 + F2, R1 = DM(I0, M6), R4 = PM(I8, M8); {L}e: F2 = F1 * F4, R2 = DM(I2, M6), PM(I9, M14) = R0;"
+    two = "F0 = F0 + F2, R1 = DM(I0, M6), R4 = PM(I8, M8); {L}e: F2 = F1 * F4, R1 = DM(I2, M6), PM(I9, M14) = R0;"
     three = "F0 = F0 + F2, R2 = DM(I2, M6), R4 = PM(I8, M8); F2 = F1 * F4, PM(I9, M14) = R0; {L}e: R1 = DM(I0, M6);"
     s15("s15_two", two, 36)
     s15("s15_three", three, 36)
@@ -8840,7 +8843,7 @@ def set393():
         "nodep_mul": "F14 = F14 + F14, R1 = DM(I0, M6), R4 = PM(I8, M8); {L}e: F2 = F1 * F4, R14 = DM(I2, M6), PM(I9, M14) = R2;",
         "nodep": "F14 = F1 + F4, R1 = DM(I0, M6), R4 = PM(I8, M8); {L}e: F2 = F1 * F4, R14 = DM(I2, M6), PM(I9, M14) = R2;",
         "pmrd": "F2 = F2 + F14, R1 = DM(I0, M6), R4 = PM(I8, M8); {L}e: F2 = F1 * F4, R14 = DM(I2, M6), R0 = PM(I9, M14);",
-        "dmst": "F2 = F2 + F14, R1 = DM(I0, M6), R4 = PM(I8, M8); {L}e: F2 = F1 * F4, R14 = PM(I9, M14), DM(I2, M6) = R2;",
+        "dmst": "F2 = F2 + F14, R1 = DM(I0, M6), R4 = PM(I8, M8); {L}e: F2 = F1 * F4, DM(I2, M6) = R2, R14 = PM(I9, M14);",
         "noalu": "F2 = F2 + F14, R1 = DM(I0, M6), R4 = PM(I8, M8); {L}e: R14 = DM(I2, M6), PM(I9, M14) = R2;",
         "noalu_nodep": "F2 = F2 + F2, R1 = DM(I0, M6), R4 = PM(I8, M8); {L}e: R14 = DM(I2, M6), PM(I9, M14) = R2;",
         "dmonly": "F2 = F2 + F14, R1 = DM(I0, M6), R4 = PM(I8, M8); {L}e: F2 = F1 * F4, R14 = DM(I2, M6);",
