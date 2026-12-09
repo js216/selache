@@ -1250,8 +1250,10 @@ pub struct Machine<'p> {
     /// (instruction, whether it ran, the register file before it).
     fwd_miss: std::cell::Cell<[Option<(u64, bool, [u64; 16], bool)>; 2]>,
     /// What the compute of the instruction after such a one reads, for
-    /// PEx and PEy: (that instruction, values, registers taken).
-    fwd_stale: [Option<(u64, [u64; 16], u16, bool)>; 2],
+    /// PEx and PEy: (that instruction, values, registers taken, whether
+    /// a shift reads them as written, registers whose reading takes
+    /// them all as written).
+    fwd_stale: [Option<(u64, [u64; 16], u16, bool, u16)>; 2],
     /// A copy of the machine running such an instruction as if its
     /// condition held: (instruction, PEy).
     fwd_force: Option<(u64, bool)>,
@@ -3207,7 +3209,7 @@ impl<'p> Machine<'p> {
                 if pe == 1 { sh.s } else { sh.r }
             };
             let mask = (0..16).filter(|&k| alt[k] != now[k]).fold(0u16, |m, k| m | 1 << k);
-            self.fwd_stale[pe] = (mask != 0).then_some((self.instret + 1, alt, mask, shift && sf));
+            self.fwd_stale[pe] = (mask != 0).then_some((self.instret + 1, alt, mask, shift && sf, 0));
         }
     }
 
@@ -5518,21 +5520,21 @@ impl<'p> Machine<'p> {
     /// A compute, its operands as `fwd_stale` has them right after a
     /// conditional instruction.
     fn compute(&mut self, op: &ComputeOp) -> Result<(), String> {
-        self.fwd_read(&Self::compute_writes(op), matches!(op, ComputeOp::Shift(_)), |m| m.compute_op(op))
+        self.fwd_read(&Self::compute_writes(op), &Self::compute_reads(op), matches!(op, ComputeOp::Shift(_)), |m| m.compute_op(op))
     }
 
-    /// Run `f`, a compute writing `writes`, on the operands `fwd_stale`
-    /// gives it.
-    fn fwd_read(&mut self, writes: &[u32], shifter: bool, f: impl FnOnce(&mut Self) -> Result<(), String>) -> Result<(), String> {
+    /// Run `f`, a compute reading `reads` and writing `writes`, on the
+    /// operands `fwd_stale` gives it.
+    fn fwd_read(&mut self, writes: &[u32], reads: &[u32], shifter: bool, f: impl FnOnce(&mut Self) -> Result<(), String>) -> Result<(), String> {
         let pe = usize::from(self.pey);
-        let Some((at, alt, mask, to_shift)) = self.fwd_stale[pe] else {
+        let Some((at, alt, mask, to_shift, hold)) = self.fwd_stale[pe] else {
             return f(self);
         };
         if at != self.instret {
             self.fwd_stale[pe] = None;
             return f(self);
         }
-        if to_shift && shifter {
+        if to_shift && shifter || reads.iter().any(|&r| r < 16 && hold & 1 << r != 0) {
             return f(self);
         }
         let real = self.r;
@@ -6085,6 +6087,12 @@ impl<'p> Machine<'p> {
         }
     }
 
+    /// The registers an immediate shift reads: Rx, and Rn in the forms
+    /// that OR into it.
+    fn imm_shift_reads(sub_op: u8, rn: u32, rx: u32) -> Vec<u32> {
+        if sub_op & 0x8 != 0 { vec![rx, rn] } else { vec![rx] }
+    }
+
     fn imm_shift(
         &mut self,
         shift_type: u8,
@@ -6455,6 +6463,15 @@ impl<'p> Machine<'p> {
         if self.refill {
             self.y_hist = [y.saturating_sub(1), y.saturating_sub(2), y.saturating_sub(3)];
             self.refill = false;
+            // The first instruction after a refill reads its operands as
+            // written: no forward misread reaches it (the board,
+            // 2026-12-08: `BFFWRP = 16` from 79, then `IF SF JUMP (PC,
+            // L), ELSE R12 = R2 + 1` or `ELSE R12 = DM(I0, M1)` taken
+            // with the ELSE run, and `R10 = PASS R12` at L reads the new
+            // R12; `IF SF JUMP (PC, L), R12 = R2 + 1` taken without the
+            // compute, the old; a change by BITEXT alike; insn_fuzz seed
+            // 2018613194).
+            self.fwd_stale = [None, None];
         }
         if self.held_pipeline {
             let d = HELD_D;
@@ -7688,7 +7705,7 @@ impl<'p> Machine<'p> {
                 if let Some(alt) = fwd_alt {
                     let mask = (0..16).filter(|&k| alt[k] != self.r[k]).fold(0u16, |m, k| m | 1 << k);
                     let shift = matches!(compute.op, ComputeOp::Shift(_));
-                    self.fwd_stale[0] = (mask != 0).then_some((self.instret + 1, alt, mask, shift));
+                    self.fwd_stale[0] = (mask != 0).then_some((self.instret + 1, alt, mask, shift, 0));
                 }
                 if taken {
                     self.compute_branch_at = Some(self.instret);
@@ -7985,13 +8002,26 @@ impl<'p> Machine<'p> {
                 // or `R13 = PASS R14` reads the word loaded, `R13 = R14`
                 // and a store of R14 the BITEXT's; insn_fuzz seed
                 // 636973095).
-                let fwd_load = (!self.pey
+                // So does the ELSE's compute, an ALU operation or a shift
+                // as an ALU compute of Type 9 does, with or without a load
+                // or a store beside it; a product or a float ALU result
+                // goes as made, and a compute reading the register it
+                // would have written reads the load as made too (the
+                // board, 2026-12-08: `BFFWRP = 16` from 79, `IF NOT SF JUMP
+                // (PC, 2), ELSE R5 = R5 + 1, R13 = DM(I0, M1)` not taken
+                // and the ELSE not run, then `R7 = PASS R5` reads R5 + 1,
+                // `R7 = R13 + R5` the word and R5 + 1; with `ELSE R5 = R5 *
+                // R1 (SSI)` or `ELSE F5 = F5 + F0` there `R7 = PASS R13`
+                // reads the word, `R7 = R13 + R5` neither; `ELSE R5 =
+                // ASHIFT R5 BY R1` and `R7 = LSHIFT R13 BY 0` reads R13 as
+                // it is; insn_fuzz seed 2018613679).
+                let fwd_before = (!self.pey
                     && !self.simd
-                    && !dm.write
+                    && !jump
                     && matches!(cond, 14 | 30)
                     && self.bffwrp_changed.0.wrapping_add(1) == self.instret
                     && ((self.bffwrp_changed.1 >= 32) == (cond == 14)) != own)
-                    .then(|| (self.i[(dm.i_reg & 7) as usize], self.r[(dm.dreg & 15) as usize]));
+                    .then(|| (self.i[(dm.i_reg & 7) as usize], self.r));
                 if self.pey {
                     // PEy's half: astat and astat_y are swapped, so `own`
                     // is PEy's condition; PEx's half took the jump.
@@ -8048,11 +8078,32 @@ impl<'p> Machine<'p> {
                             self.fifo_beside_skipped_else(&c)?;
                         }
                     }
-                    if let Some((addr, before)) = fwd_load {
-                        let k = (dm.dreg & 15) as usize;
+                    if let Some((addr, before)) = fwd_before {
                         let mut alt = self.r;
-                        alt[k] = if own { u64::from(self.peek32(addr)) << 8 } else { before };
-                        self.fwd_stale[0] = Some((self.instret + 1, alt, 1 << k, false));
+                        let mut hold = 0u16;
+                        let mut shift = false;
+                        if let Some(c) = compute {
+                            shift = matches!(c, ComputeOp::Shift(_));
+                            if matches!(c, ComputeOp::Mul(_) | ComputeOp::Falu(_) | ComputeOp::Dfalu(_)) {
+                                hold = Self::compute_writes(&c).iter().filter(|&&r| r < 16).fold(0, |m, &r| m | 1 << r);
+                            } else if own {
+                                let mut sh = self.clone();
+                                sh.trace = false;
+                                if sh.compute(&c).is_ok() {
+                                    alt = sh.r;
+                                }
+                            } else {
+                                for r in Self::compute_writes(&c).into_iter().filter(|&r| r < 16) {
+                                    alt[r as usize] = before[r as usize];
+                                }
+                            }
+                        }
+                        if !dm.write {
+                            let k = (dm.dreg & 15) as usize;
+                            alt[k] = if own { u64::from(self.peek32(addr)) << 8 } else { before[k] };
+                        }
+                        let mask = (0..16).filter(|&k| alt[k] != self.r[k]).fold(0u16, |m, k| m | 1 << k);
+                        self.fwd_stale[0] = (mask != 0).then_some((self.instret + 1, alt, mask, shift, hold));
                     }
                     if jump {
                         if compute.is_some() {
@@ -8478,7 +8529,7 @@ impl<'p> Machine<'p> {
                         self.cycles += 1;
                         self.compute_held += 1;
                     }
-                    self.fwd_read(&Self::imm_shift_writes(shift_type, sub_op, rn), true, |m| m.imm_shift(shift_type, sub_op, imm, rn, rx, data_hi))?;
+                    self.fwd_read(&Self::imm_shift_writes(shift_type, sub_op, rn), &Self::imm_shift_reads(sub_op, rn, rx), true, |m| m.imm_shift(shift_type, sub_op, imm, rn, rx, data_hi))?;
                     self.set_flags(&[FLAGS_SHIFT]);
                     if late {
                         self.mark_cond_late();
@@ -8520,7 +8571,7 @@ impl<'p> Machine<'p> {
                         self.cycles += 1;
                         self.compute_held += 1;
                     }
-                    self.fwd_read(&Self::imm_shift_writes(shift_type, sub_op, rn), true, |m| m.imm_shift(shift_type, sub_op, imm, rn, rx, len_hi))?;
+                    self.fwd_read(&Self::imm_shift_writes(shift_type, sub_op, rn), &Self::imm_shift_reads(sub_op, rn, rx), true, |m| m.imm_shift(shift_type, sub_op, imm, rn, rx, len_hi))?;
                     self.set_flags(&[FLAGS_SHIFT]);
                     match stored {
                         Some(v) => self.write32(addr, v)?,
@@ -12067,6 +12118,43 @@ mod tests {
         assert_eq!(j("IF SF JUMP (PC, 2), ELSE R14 = R2 + 1", "R13 = PASS R14"), (8, 0x55));
         assert_eq!(j("IF SF JUMP (PC, 2), R14 = R2 + 1", "R13 = PASS R14"), (0x55, 8));
         assert_eq!(j("IF SF JUMP (PC, 2), ELSE R14 = R2 * R5 (SSI)", "R13 = PASS R14"), (0x55, 0x55));
+    }
+
+    /// The same jump taken: the target reads its operands as written,
+    /// the ELSE part run or not (the board, 2026-12-08, insn_fuzz seed
+    /// 2018613194).
+    #[test]
+    fn the_target_of_a_taken_sf_branch_reads_its_part_as_run() {
+        let j = |mid: &str| {
+            let m = run(&["R5 = 48", "R2 = 7", "R14 = 0x55", "R3 = 0x22222222", "DM(0x2C2AF8) = R3", "I0 = 0x2C2AF8", "M0 = 1", "BFFWRP = 79",
+                          "NOP", "NOP", "NOP", "NOP", "NOP", "NOP", "BFFWRP = 16", mid, "R3 = 1", "R13 = PASS R14"]);
+            (m.rf(13), m.rf(3))
+        };
+        assert_eq!(j("IF SF JUMP (PC, 2), ELSE R2 = R2 + 1, R14 = DM(I0, M0)"), (0x2222_2222, 0x2222_2222));
+        assert_eq!(j("IF SF JUMP (PC, 2), ELSE R14 = R2 + 1"), (8, 0x2222_2222));
+        assert_eq!(j("IF SF JUMP (PC, 2), R14 = R2 + 1"), (0x55, 0x2222_2222));
+    }
+
+    /// A Type 10a ELSE that the new SF skips beside a jump the old SF
+    /// does not take: the next compute reads its ALU or shift result as
+    /// made, its product or float ALU result not, and then not the load
+    /// either if it reads that register (the board, 2026-12-08, insn_fuzz
+    /// seed 2018613679).
+    #[test]
+    fn the_next_compute_sees_a_skipped_type_10a_else_by_the_old_pointer() {
+        let j = |c: &str, u: &str| {
+            let b = format!("IF NOT SF JUMP (PC, 2), ELSE {c}, R13 = DM(I0, M0)");
+            let m = run(&["R0 = 0x3F800000", "R1 = 3", "R5 = 0x40400000", "R13 = 0x10D", "R3 = 0x11111111", "DM(0x2C2AF8) = R3", "I0 = 0x2C2AF8",
+                          "M0 = 1", "BFFWRP = 79", "NOP", "NOP", "NOP", "NOP", "NOP", "NOP", "BFFWRP = 16", &b, u, "NOP"]);
+            (m.rf(7), m.rf(5), m.rf(13))
+        };
+        assert_eq!(j("R5 = R5 + 1", "R7 = PASS R5"), (0x4040_0001, 0x4040_0000, 0x10D));
+        assert_eq!(j("R5 = R5 + 1", "R7 = R13 + R5"), (0x5151_1112, 0x4040_0000, 0x10D));
+        assert_eq!(j("R5 = R5 * R1 (SSI)", "R7 = PASS R13"), (0x1111_1111, 0x4040_0000, 0x10D));
+        assert_eq!(j("R5 = R5 * R1 (SSI)", "R7 = R13 + R5"), (0x4040_010D, 0x4040_0000, 0x10D));
+        assert_eq!(j("F5 = F5 + F0", "R7 = R13 + R5"), (0x4040_010D, 0x4040_0000, 0x10D));
+        assert_eq!(j("R5 = ASHIFT R5 BY R1", "R7 = PASS R5"), (0x0200_0000, 0x4040_0000, 0x10D));
+        assert_eq!(j("R5 = ASHIFT R5 BY R1", "R7 = LSHIFT R13 BY 0"), (0x10D, 0x4040_0000, 0x10D));
     }
 
     /// A NaN result has its low eight bits clear under RND32, whatever
