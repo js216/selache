@@ -1354,6 +1354,184 @@ pub fn encode(instr: &Instruction) -> Result<[u8; 6], EncodeError> {
 // Internal: encode to 48-bit u64
 // ---------------------------------------------------------------------------
 
+impl ComputeOp {
+    /// The data registers the compute writes, one entry per write: a
+    /// register twice in the list is written twice (a multifunction's
+    /// multiply and ALU result in one register).  A 64-bit result is both
+    /// registers of its pair; an MR register is no data register.
+    pub fn dreg_writes(&self) -> Vec<Ureg> {
+        match *self {
+            ComputeOp::Alu(AluOp::Comp { .. } | AluOp::CompU { .. }) => vec![],
+            ComputeOp::Alu(
+                AluOp::Add { rn, .. }
+                | AluOp::Sub { rn, .. }
+                | AluOp::AddCi { rn, .. }
+                | AluOp::SubCi { rn, .. }
+                | AluOp::Avg { rn, .. }
+                | AluOp::Pass { rn, .. }
+                | AluOp::Neg { rn, .. }
+                | AluOp::PassCi { rn, .. }
+                | AluOp::PassCiMinus1 { rn, .. }
+                | AluOp::Inc { rn, .. }
+                | AluOp::Dec { rn, .. }
+                | AluOp::Abs { rn, .. }
+                | AluOp::And { rn, .. }
+                | AluOp::Or { rn, .. }
+                | AluOp::Xor { rn, .. }
+                | AluOp::Not { rn, .. }
+                | AluOp::Min { rn, .. }
+                | AluOp::Max { rn, .. }
+                | AluOp::Clip { rn, .. },
+            ) => vec![rn],
+            ComputeOp::Falu(FaluOp::Comp { .. }) => vec![],
+            ComputeOp::Falu(
+                FaluOp::Add { rn, .. }
+                | FaluOp::Sub { rn, .. }
+                | FaluOp::Avg { rn, .. }
+                | FaluOp::AbsAdd { rn, .. }
+                | FaluOp::AbsSub { rn, .. }
+                | FaluOp::Pass { rn, .. }
+                | FaluOp::Neg { rn, .. }
+                | FaluOp::Rnd { rn, .. }
+                | FaluOp::Mant { rn, .. }
+                | FaluOp::Abs { rn, .. }
+                | FaluOp::Scalb { rn, .. }
+                | FaluOp::Logb { rn, .. }
+                | FaluOp::Recips { rn, .. }
+                | FaluOp::Rsqrts { rn, .. }
+                | FaluOp::Fix { rn, .. }
+                | FaluOp::Float { rn, .. }
+                | FaluOp::Trunc { rn, .. }
+                | FaluOp::FixBy { rn, .. }
+                | FaluOp::FloatBy { rn, .. }
+                | FaluOp::TruncBy { rn, .. }
+                | FaluOp::Copysign { rn, .. }
+                | FaluOp::Min { rn, .. }
+                | FaluOp::Max { rn, .. }
+                | FaluOp::Clip { rn, .. },
+            ) => vec![rn],
+            ComputeOp::Mul(m) => m.result_reg().into_iter().collect(),
+            ComputeOp::Shift(ShiftOp::Btst { .. } | ShiftOp::Bitdep { .. } | ShiftOp::BffwrpWrite { .. }) => vec![],
+            ComputeOp::Shift(
+                ShiftOp::Lshift { rn, .. }
+                | ShiftOp::OrLshift { rn, .. }
+                | ShiftOp::Ashift { rn, .. }
+                | ShiftOp::OrAshift { rn, .. }
+                | ShiftOp::Rot { rn, .. }
+                | ShiftOp::Bclr { rn, .. }
+                | ShiftOp::Bset { rn, .. }
+                | ShiftOp::Btgl { rn, .. }
+                | ShiftOp::Fext { rn, .. }
+                | ShiftOp::Fdep { rn, .. }
+                | ShiftOp::FextSe { rn, .. }
+                | ShiftOp::OrFdep { rn, .. }
+                | ShiftOp::OrFdepSe { rn, .. }
+                | ShiftOp::FdepSe { rn, .. }
+                | ShiftOp::Exp { rn, .. }
+                | ShiftOp::ExpEx { rn, .. }
+                | ShiftOp::Leftz { rn, .. }
+                | ShiftOp::Lefto { rn, .. }
+                | ShiftOp::Fpack { rn, .. }
+                | ShiftOp::Funpack { rn, .. }
+                | ShiftOp::Bitext { rn, .. }
+                | ShiftOp::BffwrpRead { rn },
+            ) => vec![rn],
+            // The fixed-point multiply selectors 1 and 3 accumulate in
+            // MRF; the others, and the floating-point multiply, write Rm.
+            ComputeOp::Multi(MultiOp::MulAlu { fp, mul_sel, rm, ra, .. }) => {
+                if fp || !matches!(mul_sel, 1 | 3) {
+                    vec![rm, ra]
+                } else {
+                    vec![ra]
+                }
+            }
+            ComputeOp::Multi(MultiOp::MulDualAddSub { rm, ra, rs, .. }) => vec![rm, ra, rs],
+            ComputeOp::Multi(MultiOp::DualAddSub { ra, rs, .. }) => vec![ra, rs],
+            ComputeOp::Multi(m @ MultiOp::DMulAddSub { .. }) => m.pair_regs().map(|r| r.1).unwrap_or_default(),
+            ComputeOp::Dfalu(d) => d.regs().1,
+            ComputeOp::Dmul(d) => d.regs().1,
+        }
+    }
+}
+
+/// The data registers an instruction writes, one entry per write (see
+/// [`ComputeOp::dreg_writes`]): its compute's results and the registers
+/// its transfers load.  A long-word load writes the register and its
+/// neighbour (Table 2-2: R0 and R1, R2 and R3, ...).
+pub fn dreg_writes(instr: &Instruction) -> Vec<Ureg> {
+    let comp = |c: Option<ComputeOp>| c.map(|c| c.dreg_writes()).unwrap_or_default();
+    let dreg = |u: Ureg| u < 16;
+    match *instr {
+        Instruction::Compute { compute, .. } => compute.dreg_writes(),
+        Instruction::Return { compute, .. } => comp(compute),
+        Instruction::BranchCompute { compute, .. } => compute.op.dreg_writes(),
+        Instruction::IndirectBranch { compute, .. } => comp(compute.map(|c| c.op)),
+        Instruction::DagModify { compute, .. } | Instruction::AddrSwitch { compute, .. } => comp(compute),
+        Instruction::ComputeLoadStore { compute, access, dreg, .. } => {
+            let mut w = comp(compute);
+            if !access.write {
+                w.push(dreg);
+            }
+            w
+        }
+        Instruction::DualMove { compute, dm, pm } => {
+            let mut w = comp(compute);
+            w.extend([dm, pm].iter().filter(|a| !a.write).map(|a| a.dreg));
+            w
+        }
+        Instruction::JumpElseMove { compute, dm, .. } => {
+            let mut w = comp(compute);
+            if !dm.write {
+                w.push(dm.dreg);
+            }
+            w
+        }
+        Instruction::UregDagMove { write, ureg, compute, lw, .. } => {
+            let mut w = comp(compute);
+            if !write && dreg(ureg) {
+                w.push(ureg);
+                if lw {
+                    w.push(ureg ^ 1);
+                }
+            }
+            w
+        }
+        Instruction::UregTransfer { dst_ureg, compute, .. } => {
+            let mut w = comp(compute);
+            if dreg(dst_ureg) {
+                w.push(dst_ureg);
+            }
+            w
+        }
+        Instruction::RegisterSwap { dreg, compute, .. } => {
+            let mut w = comp(compute);
+            w.push(dreg);
+            w
+        }
+        Instruction::ImmShiftMem { shift_type, sub_op, rn, write, dreg, .. } => {
+            // BTST, BITDEP and `BFFWRP = data7` write no register.
+            let mut w = if matches!((shift_type, sub_op), (3, 3) | (1, 0xD) | (1, 0xF)) { vec![] } else { vec![rn] };
+            if !write {
+                w.push(dreg);
+            }
+            w
+        }
+        _ => vec![],
+    }
+}
+
+/// A data register an instruction writes twice: by its compute and a
+/// load or move, by two results of one compute, or by both loads of a
+/// dual move.  The Programming Reference gives such a write a precedence
+/// (Data and Complementary Data Register Access Priorities) and says to
+/// avoid it, and has the assembler refuse two loads of one register
+/// (Mixed-Word Width Addressing of Long Word with Short Word): one of
+/// the writes is lost, so every such form is refused.
+fn written_twice(instr: &Instruction) -> Option<Ureg> {
+    let w = dreg_writes(instr);
+    w.iter().enumerate().find(|&(i, r)| w[..i].contains(r)).map(|(_, &r)| r)
+}
+
 /// The universal register an instruction writes, if any.
 fn written_ureg(instr: &Instruction) -> Option<Ureg> {
     match *instr {
@@ -1362,7 +1540,9 @@ fn written_ureg(instr: &Instruction) -> Option<Ureg> {
         Instruction::URegMove { dest, .. } => Some(dest),
         Instruction::UregDagMove { write: false, ureg, .. }
         | Instruction::UregMemAccess { write: false, ureg, .. }
-        | Instruction::UregAbsAccess { write: false, ureg, .. } => Some(ureg),
+        | Instruction::UregAbsAccess { write: false, ureg, .. }
+        | Instruction::SubWordMove { write: false, ureg, .. }
+        | Instruction::ExclusiveMove { write: false, ureg, .. } => Some(ureg),
         _ => None,
     }
 }
@@ -1376,6 +1556,11 @@ pub fn encode_word(instr: &Instruction) -> Result<u64, EncodeError> {
                 msg: "PC, FADDR and DADDR are read-only".into(),
             });
         }
+    }
+    if let Some(r) = written_twice(instr) {
+        return Err(EncodeError {
+            msg: format!("R{r} is written twice in one instruction"),
+        });
     }
     match *instr {
         Instruction::Nop => Ok(0),
@@ -4874,12 +5059,30 @@ mod tests {
             cdreg: 0,
             cond: 31,
             compute: Some(ComputeOp::Alu(AluOp::Add {
-                rn: 0,
+                rn: 3,
                 rx: 1,
                 ry: 2,
             })),
         });
-        assert_eq!(text, "R0 = R1 + R2 , R0<->S0");
+        assert_eq!(text, "R3 = R1 + R2 , R0<->S0");
+    }
+
+    /// One data register written twice in one instruction is refused:
+    /// the compute's result and the swap's R0 here.
+    #[test]
+    fn a_register_written_twice_is_refused() {
+        let swap = Instruction::RegisterSwap {
+            dreg: 0,
+            cdreg: 0,
+            cond: 31,
+            compute: Some(ComputeOp::Alu(AluOp::Add { rn: 0, rx: 1, ry: 2 })),
+        };
+        assert!(encode_word(&swap).is_err());
+        let dual = Instruction::Compute {
+            cond: 31,
+            compute: ComputeOp::Multi(MultiOp::DualAddSub { fp: false, ra: 4, rs: 4, rx: 1, ry: 2 }),
+        };
+        assert!(encode_word(&dual).is_err());
     }
 
     #[test]
