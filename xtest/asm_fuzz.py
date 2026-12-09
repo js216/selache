@@ -22,6 +22,18 @@ generator also writes such forms on purpose (a modifier the instruction
 lacks, a register of the wrong class, a condition on an unconditional
 form, a constant one past its field, text after the instruction).
 
+The Programming Reference's prose rules hold as well as its tables: a
+data register written twice in one instruction (by a compute and a load
+or move, two results of a compute, both loads of a dual move) and a
+load of a read-only register are refused, whatever the form.  A
+mutation stage (mutant()) changes a share of the valid statements by
+one such rule each -- every literal respelled, a constant a form fixes
+changed, an operand of another register class, a destination made
+read-only or another's, a modifier where none stands, the compute put
+after the transfer, a part added -- and gives each mutant its words or
+its refusal; the generators' own view of the tables is then not the
+only one the run checks.
+
 Each statement is assembled twice: in 48 bits (.NOCOMPRESS) and as VISA
 code, where selas may choose any of the 16-, 32- or 48-bit words the
 Programming Reference has for it, and the word it chooses must be one of
@@ -425,7 +437,8 @@ class Case:
     its coverage keys.  No words at all: selas must refuse it.  isa_sec:
     it is ISA code only (Type 10a), assembled in an ISA section in both
     runs."""
-    __slots__ = ("text", "isa", "visa", "keys", "isa_sec", "canon", "single", "nosemi", "reloc", "data", "isa_only")
+    __slots__ = ("text", "isa", "visa", "keys", "isa_sec", "canon", "single", "nosemi", "reloc", "data", "isa_only",
+                 "comp")
 
     def __init__(self, text, isa=(), visa=None, keys=(), isa_sec=False, single=False):
         self.text, self.canon = text, text
@@ -435,6 +448,9 @@ class Case:
         # reloc: the (symbol, addend) of the relocation it must carry;
         # data: a .VAR in a data section (its word); isa_only: no VISA run.
         self.reloc, self.data, self.isa_only = None, False, False
+        # comp: the text of its compute (single, multifunction or dual),
+        # as single() or multi() wrote it, if it has one.
+        self.comp = None
 
     @property
     def bad(self):
@@ -532,6 +548,7 @@ class Gen:
         2b without a condition, Type 2c where Table 18-2 has it."""
         r = self.r
         c = any_compute(r)
+        self.ctext = c.text
         cv, ct, ck = self.cond()
         w = (0x01 << 40) | (cv << 33) | c.f
         visa = []
@@ -546,6 +563,7 @@ class Gen:
         if self.r.random() < p:
             return "", 0, 0x7FFFFF, ["comp:-"]
         c = any_compute(self.r)
+        self.ctext = c.text
         return c.text + ", ", c.f, c.mask, c.keys + ["comp:+"]
 
     def t1a(self):
@@ -557,8 +575,6 @@ class Gen:
         dd, pd = r.randrange(2), r.randrange(2)
         di, dm, pi, pm = self.reg(0, 7), self.reg(0, 7), self.reg(0, 7), self.reg(0, 7)
         dr, pr = self.reg(), self.reg()
-        if not dd and not pd and dr == pr:
-            return None
         dmv = f"DM(I{di}, M{dm}) = {rf(r, dr, True)}" if dd else f"{rf(r, dr, True)} = DM(I{di}, M{dm})"
         pmv = f"PM(I{pi + 8}, M{pm + 8}) = {rf(r, pr, True)}" if pd else f"{rf(r, pr, True)} = PM(I{pi + 8}, M{pm + 8})"
         keys = [f"T1a:dmd{dd}", f"T1a:pmd{pd}"] + ck
@@ -629,15 +645,24 @@ class Gen:
         i, m, n = self.reg(0, 7), self.reg(0, 7), self.reg()
         cv, ct, ck = self.cond()
         mem = f"{'PM' if g else 'DM'}({'I%d, M%d' % (i + 8 * g, m + 8 * g) if u else 'M%d, I%d' % (m + 8 * g, i + 8 * g)})"
-        text = ct + (f"{mem} = {rf(r, n)} ({wd})" if d else f"{rf(r, n)} = {mem} ({wd})")
+        # The register is a UREG (Type 3d's ACCESS Encode Table: UREG for a
+        # pre-modify load, UREGXDAG1 or UREGXDAG2 for a store or a
+        # post-modify load), as Type 3a's; read-only ones load nothing.
+        pool = UNAMES if (not d and not u) else XDAG[g]
+        dn = n
+        reg = rf(r, n) if r.random() < 0.5 else r.choice(pool)
+        n = UREG[reg]
+        text = ct + (f"{mem} = {reg} ({wd})" if d else f"{reg} = {mem} ({wd})")
         l, x, ww, ex = ex_fields(wd)
         keys = [f"T3d:u{u}g{g}d{d}:{wd}", ck]
+        if reg in READONLY and not d:
+            return Case(text, keys=keys + [f"NEG:UR:T3d.ld:{reg}"])
         if r.random() < 0.1:
             # No compute with (EX) (Semaphores), and no Type 4 form; no
             # SE on a store; a width twice.
-            return r.choice([bad(f"R{(n + 1) % 16} = R{n} + R{n}, " + text[len(ct):], "NEG:T3d:compute"),
+            return r.choice([bad(f"R{(dn + 1) % 16} = R{dn} + R{dn}, " + text[len(ct):], "NEG:T3d:compute"),
                              bad(text.replace(f"M{m + 8 * g}", "3"), "NEG:T3d:imm") if ex else None,
-                             bad(f"{mem} = R{n} ({r.choice(['BWSE', 'SWSE', 'BWSE,EX', 'SWSE,EX'])})", "NEG:T3d:store-se"),
+                             bad(f"{mem} = R{dn} ({r.choice(['BWSE', 'SWSE', 'BWSE,EX', 'SWSE,EX'])})", "NEG:T3d:store-se"),
                              bad(text.replace(f"({wd})", f"({wd},{wd})"), "NEG:T3d:twice"),
                              bad(text.replace(f"({wd})", f"({wd}) ({wd})"), "NEG:T3d:twice"),
                              bad(text.replace(f"({wd})", r.choice(["(BW,SW)", "(LW,SW)", "(EX,BW)", "(SE)", "(BWEX)",
@@ -837,8 +862,6 @@ class Gen:
             x = 0
         if mem:
             g, d, i, m, dreg = r.randrange(2), r.randrange(2), self.reg(0, 7), self.reg(0, 7), self.reg()
-            if not d and dreg == n and used_n:
-                return None
             mv = (f"{'PM' if g else 'DM'}(I{i + 8 * g}, M{m + 8 * g}) = {rf(r, dreg)}" if d
                   else f"{rf(r, dreg)} = {'PM' if g else 'DM'}(I{i + 8 * g}, M{m + 8 * g})")
             text = ct + text + ", " + mv
@@ -1604,13 +1627,27 @@ class Gen:
         r = self.r
         names, weights = zip(*self.TYPES)
         while True:
+            self.ctext = None
             c = getattr(self, r.choices(names, weights)[0])()
             if c is None:
                 continue
+            if self.ctext and self.ctext in c.text:
+                c.comp = self.ctext
+            if not c.bad and not c.data and twice(c.text):
+                # One data register written twice in one instruction
+                # (Data and Complementary Data Register Access Priorities:
+                # only the write of higher precedence takes place, and the
+                # assembler refuses two loads of one register).
+                c = Case(c.text, keys=c.keys + ["NEG:twice"])
             if not c.bad and not c.data and not c.reloc and not c.isa_only and r.random() < 0.04:
                 c = self.mutate(c)
                 if c is None:
                     continue
+            elif not c.bad and not c.data and not c.reloc and "lab." not in c.text and r.random() < MUTATE:
+                m = mutant(c, r)
+                if m is None:
+                    continue
+                c = m
             return c
 
     def mutate(self, c):
@@ -1700,6 +1737,314 @@ class Gen:
             "R0 = DM(I0 + M0)", "R0 = DM(I0, M0, M1)", "R0 = DM(I0)", "R0 = DM()", "R0 = DM(I0, I1)", "R0 = DM(M0, M1)",
             "R0 = DM(I0, M8)", "R0 = PM(I8, M0)", "R0 = DM(I0, M0) (SW, BW)", "R0 = XM(I0, M0)",
             "DM(I0, M0) = DM(I1, M1)", "R0 = DM(DM(5))", "R0 = DM[I0, M0]", "R0 = DM{I0, M0}"]), "NEG:junk:stmt")
+
+
+# ----------------------------------------------------------------
+# One write per register, and the mutation stage
+
+def top_parts(t):
+    """The comma-separated parts of a statement, outside parentheses:
+    [(start, text)]."""
+    out, depth, start = [], 0, 0
+    for i, ch in enumerate(t):
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+        elif ch == "," and depth == 0:
+            out.append((start, t[start:i]))
+            start = i + 1
+    out.append((start, t[start:]))
+    return out
+
+
+PART = re.compile(r"^(\s*(?:IF\s+(?:NOT\s+)?\w+\s+)?(?:ELSE\s+)?)([A-Za-z][A-Za-z0-9:]*)(\s*)(<->|=)(.*)$", re.S)
+MEM = re.compile(r"\b(DM|PM)\s*\(", re.I)
+
+
+def dests(text):
+    """The register each part writes, as it names it: [(start, end,
+    name, part)], the part's text after the `=` too."""
+    out = []
+    for at, p in top_parts(text):
+        m = PART.match(p)
+        if m and not re.match(r"(?i)(IF|ELSE|JUMP|CALL|DO|BIT|MODIFY|BITREV)$", m.group(2)):
+            s = at + len(m.group(1))
+            out.append((s, s + len(m.group(2)), m.group(2).upper(), m.group(5)))
+    return out
+
+
+def stmt_writes(text):
+    """The data registers a statement writes, one entry per write: a
+    compute's results and the registers its loads and moves fill (a
+    long-word load the register and its neighbour, Table 2-2; a pair
+    named in a load without (LW) its even register, Table 3-20, and in
+    a compute both)."""
+    w = []
+    for _, _, lhs, rhs in dests(text):
+        mem = MEM.search(rhs)
+        lw = mem and re.search(r"\(\s*LW\s*\)\s*$", rhs, re.I)
+        m = re.fullmatch(r"[RF](\d+)", lhs)
+        q = re.fullmatch(r"F(\d+):(\d+)", lhs)
+        if m and int(m.group(1)) < 16:
+            n = int(m.group(1))
+            w += [n, n ^ 1] if lw else [n]
+        elif q:
+            lo = int(q.group(2))
+            w += ([lo, lo ^ 1] if lw else [lo]) if mem else [lo, lo + 1]
+    return w
+
+
+def twice(text):
+    w = stmt_writes(text)
+    return len(w) != len(set(w))
+
+
+# The share of the valid statements the mutation stage changes.
+MUTATE = 0.35
+# Modifiers of every kind, for the places none may stand.
+ANYMOD = ["(SW)", "(BW)", "(SWSE)", "(BWSE)", "(LW)", "(NW)", "(EX)", "(SE)", "(DB)", "(LA)", "(CI)", "(SSF)",
+          "(SSFR)", "(UUI)", "(SI)", "(NU)", "(F)", "(LR)", "(LW,EX)", "(BW,EX)", "(SW, EX)"]
+# Names of every class but the data registers', for a data register's
+# place: complementary, DAG, system, read-only, no register at all.
+NOTDREG = (["S{n}", "SF{n}", "I{n}", "M{n}", "L{n}", "B{n}"] + ["USTAT1", "MODE1", "ASTATX", "PX", "PX1", "LCNTR",
+           "CURLCNTR", "IMASK", "PCSTK", "EMUCLK", "PC", "FADDR", "DADDR", "R16", "F16", "MRF", "MR0F", "R1:0"])
+# Names no register class has.
+NOUREG = ["R16", "F16", "S16", "SF16", "I16", "M16", "B16", "L16", "USTAT5", "R1:0", "F0:1", "F2:1", "SF0:1",
+          "ASTATZ", "PC1"]
+LIT = re.compile(r"(?<![A-Za-z0-9_.$#])(0[xX][0-9A-Fa-f]+|\d+)(?![A-Za-z0-9_.])")
+DREG = re.compile(r"(?<![A-Za-z0-9_:])(F\d+:\d+|[RF]\d+)(?![A-Za-z0-9_:])")
+# Types whose syntax tables give no compute beside them.
+NOCOMP = ("T3d", "T4d", "T14a", "T14d", "T15a", "T16a", "T17a", "T12a", "T13a", "T18a", "T19a", "T20a", "T8a",
+          "T21a", "T22a", "T26a", "T25a", "UR:T17a", "UR:T14a", "UR:T15a")
+# Types whose transfer register is a data register only (the dreg and
+# RFREG fields of Types 1, 4, 4d, 5 swap, 6a, 10a and 14d; Type 3d's is
+# a UREG, its ACCESS Encode Table).
+DREGONLY = ("T1a", "T4d", "T14d", "T6a:g", "T10a", "T5a.swap")
+
+
+def literals(text):
+    """The integer literals of a statement: [(start, end, value)], not
+    the halves of a register pair, nor the digits of a float."""
+    out = []
+    for m in LIT.finditer(text):
+        before = text[:m.start()]
+        if re.search(r"[A-Za-z]\d+:$", before) or re.search(r"\d[eE][-+]?$", before):
+            continue
+        tok = m.group(1)
+        out.append((m.start(), m.end(), int(tok, 16) if tok[:2].lower() == "0x" else int(tok)))
+    return out
+
+
+def spell(r, v):
+    """Another literal for a value v >= 0: decimal, leading zeros, hex in
+    either case."""
+    return r.choice([str(v), "0" + str(v), "00" + str(v), f"0x{v:X}", f"0x{v:x}", f"0X{v:X}", f"0x0{v:X}"])
+
+
+def sub(text, a, b, new):
+    return text[:a] + new + text[b:]
+
+
+def like(c, text, key):
+    """A mutant of c that is c's form: the same words."""
+    m = Case(text, keys=[key], isa_sec=c.isa_sec, single=c.single)
+    m.isa, m.visa, m.nosemi, m.isa_only = list(c.isa), list(c.visa), c.nosemi, c.isa_only
+    return m
+
+
+def refused(c, text, key):
+    return Case(text, keys=[key], isa_sec=c.isa_sec, single=c.single)
+
+
+def groups(text, names=("DM", "PM", "MODIFY", "BITREV", "JUMP", "CALL")):
+    """The parenthesised operand groups after names: [(open, close)]."""
+    out = []
+    for m in re.finditer(r"\b(" + "|".join(names) + r")\s*\(", text, re.I):
+        o = m.end() - 1
+        depth = 0
+        for j in range(o, len(text)):
+            depth += text[j] == "("
+            depth -= text[j] == ")"
+            if not depth:
+                out.append((o, j))
+                break
+    return out
+
+
+def mutant(c, r):
+    """A valid statement c changed by one rule of the Programming
+    Reference's, and what the rule makes of it (None when it has no
+    place in c): the same words, or a refusal.
+
+    lit      every literal in another spelling of its value (decimal,
+             leading zeros, hex; a + sign where an operand starts): the
+             same words.  The constants a form fixes (Rx + 1, Rx - 1,
+             + CI - 1, (Rx + Ry)/2, MRF = 0) are literals too.
+    fixed    such a constant of another value: refused.
+    class    a compute's register of another file (R for F, F for R) or
+             any other class: refused (each operand is RREG or FREG,
+             Computation chapter).
+    dreg     a data register's place of a transfer (Types 1, 3d, 4 with
+             a compute, a condition or a post-modify, 5 swap, 6a, 10a,
+             14d) given any other class: refused.
+    dag      an I or M register of an address given another class or
+             the other DAG: refused.
+    sys      Type 18a's system register given any other: refused.
+    readonly a written register made PC, FADDR or DADDR (Table 2-1,
+             read-only): refused.
+    twice    one written data register made another's, in R or F
+             spelling, a long word's neighbour too: refused.
+    mod      a modifier inside an address, before the `=` of a load,
+             between `=` and DM or PM, or inside a compute: refused.
+    order    the compute after the transfer: refused (the tables put it
+             first).
+    add      a compute added where the type has none, a shift beside a
+             compute (no multifunction has one), an access on a bus that
+             has one: refused."""
+    t = c.text
+    k = r.randrange(12)
+    has = lambda ps: any(q.startswith(ps) for q in c.keys)
+    cs = t.find(c.comp) if c.comp else -1
+    ce = cs + len(c.comp) if cs >= 0 else -1
+    incomp = lambda a: cs <= a < ce
+    if k == 0 or k == 1:
+        if any(x.startswith("FLT:") for x in c.keys):
+            return None
+        out, last = [], 0
+        for a, b, v in literals(t):
+            if r.random() < 0.7:
+                lead = t[:a].rstrip()
+                # No sign on a constant a compute's form fixes: `MRF = +0`
+                # is an expression where the form has the digit.
+                sign = "+" if r.random() < 0.3 and not incomp(a) and (
+                    lead.endswith(("(", ",", "=")) or lead.upper().endswith(" BY")) else ""
+                out.append(t[last:a] + sign + spell(r, v))
+                last = b
+        if not out:
+            return None
+        return like(c, "".join(out) + t[last:], "MUT:lit")
+    if k == 2:
+        ls = [(a, b, v) for a, b, v in literals(t) if incomp(a)]
+        if not ls:
+            return None
+        a, b, v = r.choice(ls)
+        return refused(c, sub(t, a, b, spell(r, r.choice([x for x in range(5) if x != v]))), "NEG:MUT:fixed")
+    if k == 3:
+        regs = [m for m in DREG.finditer(t) if incomp(m.start()) and ":" not in m.group(1)]
+        if not regs:
+            return None
+        m = r.choice(regs)
+        n = int(m.group(1)[1:])
+        new = r.choice([("F" if m.group(1)[0] == "R" else "R") + str(n)] * 4 + NOTDREG
+                       + [m.group(1)[0] + "0" + str(n), m.group(1)[0] + str(n + 16)]).format(n=n)
+        return refused(c, sub(t, m.start(), m.end(), new), "NEG:MUT:class")
+    if k == 4 and r.random() < 0.3:
+        # A written register made a name no register class has (a
+        # source may be a symbol, which such a name can be: `R4 = I16`
+        # loads its address).
+        ds = [d for d in dests(t) if not incomp(d[0])]
+        if not ds:
+            return None
+        a, b, name, _ = r.choice(ds)
+        q = re.fullmatch(r"([A-Z]+)(\d+)", name)
+        spelt = [f"{q.group(1)}0{q.group(2)}", f"{q.group(1)}+{q.group(2)}"] if q else []
+        return refused(c, sub(t, a, b, r.choice(NOUREG + spelt)), "NEG:MUT:noureg")
+    if k == 4:
+        if not has(DREGONLY) and not (has("T4a:") and (c.comp or t.startswith("IF ") or c.keys[0].endswith("u1"))):
+            return None
+        regs = [m for m in DREG.finditer(t) if not incomp(m.start()) and not any(o < m.start() < e for o, e in groups(t))]
+        if not regs:
+            return None
+        m = r.choice(regs)
+        n = int(re.match(r"F?R?(\d+)", m.group(1)).group(1)) if m.group(1)[0] in "RF" else 0
+        return refused(c, sub(t, m.start(), m.end(), r.choice(NOTDREG).format(n=n % 16)), "NEG:MUT:dreg")
+    if k == 5:
+        toks = [(m, o, e) for o, e in groups(t) for m in re.finditer(r"\b([IM])(\d+)\b", t[o:e])]
+        if not toks:
+            return None
+        m, o, e = r.choice(toks)
+        cl, n = m.group(1), int(m.group(2))
+        other = "M" if cl == "I" else "I"
+        opts = [f"{other}{n}", f"L{n}", f"B{n}", f"R{n}", f"S{n}", "PC", "USTAT1"]
+        modify = re.match(r"(?i)MODIFY|BITREV", t[:o].split()[-1] if t[:o].split() else "")
+        # MODIFY and BITREV by a constant take an I register of either
+        # DAG, and by a symbol any name no register has (`MODIFY (I1,
+        # M08)`).
+        if re.search(r"\bM\d", t[o:e]) or not modify:
+            opts.append(f"{cl}{(n + 8) % 16}")
+        if not modify or cl == "I":
+            opts += [f"{cl}0{n}", f"{cl}{n + 16}"]
+        new = r.choice(opts)
+        return refused(c, sub(t, o + m.start(), o + m.end(), new), "NEG:MUT:dag")
+    if k == 6:
+        if not has("T18a"):
+            return None
+        m = re.match(r"(BIT \w+ )(\w+)", t)
+        new = r.choice([u for u in UNAMES if u not in SYSREG] + ["R16", "MRF"])
+        return refused(c, t[:m.start(2)] + new + t[m.end(2):], "NEG:MUT:sys")
+    if k == 7:
+        ds = [d for d in dests(t) if d[2] in UREG or d[2] in PAIRS or re.fullmatch(r"[A-Z]+\d*", d[2])]
+        if not ds:
+            return None
+        a, b, _, _ = r.choice(ds)
+        return refused(c, sub(t, a, b, r.choice(sorted(READONLY))), "NEG:MUT:readonly")
+    if k == 8:
+        ds = [d for d in dests(t) if re.fullmatch(r"[RF]\d+|F\d+:\d+", d[2])]
+        if len(ds) < 2:
+            return None
+        (a, b, name, _), (_, _, src, rhs) = r.sample(ds, 2)
+        w = stmt_writes(t)
+        n = r.choice([int(x) for x in re.findall(r"\d+", src)] + ([x ^ 1 for x in w] if "(LW)" in t.upper() else []))
+        if ":" in name:
+            lo = n & ~1
+            new = f"F{lo + 1}:{lo}"
+        else:
+            new = r.choice("RF") + str(n) if not incomp(a) else name[0] + str(n)
+        m = sub(t, a, b, new)
+        return refused(c, m, "NEG:MUT:twice") if twice(m) else None
+    if k == 9:
+        places = []
+        cond = re.match(r"IF\s+(NOT\s+)?\w+\s+", t)
+        places += [0] + ([cond.end()] if cond else [])
+        for o, e in groups(t, ("DM", "PM", "MODIFY", "BITREV", "JUMP", "CALL", "DO", "B2W", "W2B", "CJUMP")):
+            places += [o + 1, e] + [o + 1 + q.end() for q in re.finditer(r",\s*", t[o + 1:e])]
+            pre = t[:o].rstrip()
+            mm = re.search(r"(DM|PM)\s*$", pre, re.I)
+            if mm and t[:mm.start()].rstrip().endswith("="):
+                places.append(mm.start())
+        for _, b, _, rhs in dests(t):
+            if MEM.match(rhs.lstrip()):
+                places.append(b)
+        if cs >= 0:
+            for p0, part in top_parts(c.comp):
+                body = part.rstrip()
+                places += [cs + p0 + q.start() for q in re.finditer(r"(?<=\S) (?=\S)", body) if q.start() > 0]
+        if not places:
+            return None
+        p = r.choice(places)
+        return refused(c, t[:p] + " " + r.choice(ANYMOD) + " " + t[p:], "NEG:MUT:mod")
+    if k == 10:
+        if cs < 0 or ce >= len(t) or not t[ce:].startswith(", "):
+            return None
+        rest = top_parts(t[ce + 2:])
+        nxt = rest[0][1]
+        after = t[ce + 2 + len(nxt):]
+        return refused(c, t[:cs] + nxt + ", " + c.comp + after, "NEG:MUT:order")
+    # k == 11
+    sh = f"R{r.randrange(16)} = LSHIFT R{r.randrange(16)} BY R{r.randrange(16)}"
+    # Type 15a's access with a 6-bit offset is Type 4a's too, which has a
+    # compute.
+    if has(NOCOMP) and not c.comp and not any(w >> 44 == 0b0110 for _, w, _ in c.isa):
+        cond = re.match(r"IF\s+(NOT\s+)?\w+\s+", t)
+        at = cond.end() if cond else 0
+        return refused(c, t[:at] + sh + ", " + t[at:], "NEG:MUT:add")
+    if c.comp and r.random() < 0.5:
+        return refused(c, t[:ce] + ", " + sh + t[ce:], "NEG:MUT:add")
+    acc = [(at, p) for at, p in top_parts(t) if MEM.search(p) and not incomp(at)]
+    if len(acc) == 1 and "ELSE" not in t.upper():
+        return refused(c, t + ", " + acc[0][1].strip(), "NEG:MUT:add")
+    return None
 
 
 def respell(c, r):
@@ -1909,7 +2254,7 @@ def universe():
     for k in ["C:MF:dual-R", "C:MF:dual-F", "C:MF64:add", "C:MF64:sub", "C:DUAL:R", "C:DUAL:F", "comp:+", "comp:-",
               "T2a:-", "T2a:cond", "T5a.swap", "T6a:mem", "T6a:-", "T21a", "T22a:emu0", "T22a:emu1", "T25a:rframe",
               "T25a:cjump:r0", "T25a:cjump:r1", "T26a", "T13a:mode0", "T13a:mode1", "T9a:e0", "T9a:e1", "T11a:e0",
-              "T11a:e1"]:
+              "T11a:e1", "MUT:lit"]:
         acc(k)
     for k in SHIFTIMM:
         acc(f"C:SHIFTIMM:{k}")
@@ -1940,6 +2285,8 @@ def universe():
     for name in UNAMES:
         for form in ["T3a.ld", "T14a.ld", "T15a.ld", "T5a.dst", "T17a"]:
             (ref if name in READONLY else acc)(f"UR:{form}:{name}" if name not in READONLY else f"NEG:UR:{form}:{name}")
+        if name in READONLY:
+            ref(f"NEG:UR:T3d.ld:{name}")
         for form in ["T3a.st", "T14a.st", "T15a.st", "T5a.src", "T12a"]:
             acc(f"UR:{form}:{name}")
     for name in SYSREG:
