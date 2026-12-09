@@ -2822,6 +2822,12 @@ impl<'p> Machine<'p> {
                 0x4 => self.mode2,
                 0x5 => self.flags_read(),
                 0x6 => self.astat_x(),
+                // PEy's read of ASTATy reads its complement, PEx's ASTATx,
+                // SF included (the board, 2026-12-08: in SIMD `R5 = ASTATY`
+                // leaves S5 with bit 14 as BFFWRP 32 or more gives it, where
+                // `R1 = ASTATX` leaves S1 without; insn_fuzz seeds 318484372
+                // and 1495366444's probes).
+                0x7 if self.pey => self.astat_y.to_u32() | u32::from(self.bffwrp >= 32) << 14,
                 0x7 => self.astat_y.to_u32(),
                 0x8 => self.stky | self.stack_flags(),
                 0x9 => self.stky_y | self.stack_flags(),
@@ -3235,7 +3241,10 @@ impl<'p> Machine<'p> {
                 // A branch's compute tests by the ALUSAT the flags were
                 // made under once ASTATx or ASTATy was read after them,
                 // not MODE1's as it stands (`sysreg_read_wait`).
-                (CondOf::BranchCompute, (at, made)) if self.astat_read_at > at => made,
+                // Not when ASTAT was written as a register since those
+                // flags were made (insn_fuzz seed 1495366444: a stale tag
+                // from an earlier block's last add).
+                (CondOf::BranchCompute, (at, made)) if self.astat_read_at > at && self.flags_instret[FLAGS_STAT] < at => made,
                 _ => self.mode1 & MODE1_ALUSAT != 0,
             };
             a.an ^ (a.av && !sat)
@@ -15068,5 +15077,30 @@ mod tests {
         };
         assert_eq!(run_it("R8 = DM(M3, I3) (BWSE)"), (0, 0x1122_3344, true));
         assert_eq!(run_it("DM(M3, I3) = R7 (BW)"), (0x77, 0x1122_3344, true));
+    }
+
+    /// In SIMD PEy's read of ASTATY has SF, PEy's of ASTATX not (the
+    /// board, 2026-12-08).
+    #[test]
+    fn pey_reads_sf_in_astaty_not_astatx() {
+        let m = run(&["BFFWRP = 40", "BIT SET MODE1 0x200000", "NOP", "NOP", "R5 = ASTATY", "R1 = ASTATX", "BIT CLR MODE1 0x200000", "NOP", "NOP",
+                      "R6 = S5", "R2 = S1"]);
+        assert_eq!((m.rf(6) >> 14 & 1, m.rf(2) >> 14 & 1), (1, 0));
+    }
+
+    /// A branch's compute after an ASTAT read keeps to MODE1's ALUSAT when
+    /// ASTAT was written as a register after the last add: the add's tag
+    /// is not the flags' (insn_fuzz seed 1495366444, a tag left from an
+    /// earlier block: the board).
+    #[test]
+    fn an_astat_write_ends_an_add_s_alusat_tag() {
+        let run_it = |w: &str| {
+            let m = run(&["MMASK = 0x2000", "BIT SET MODE1 0x2000", "NOP", "R1 = 0x80000000", "R2 = 0x80000000", "R9 = 5", "I0 = 0x2C2AF8", "M0 = 1",
+                          "R13 = 0xA", "PUSH STS", "POP STS", "R3 = R1 + R2", w, "NOP", "NOP", "R11 = ASTATX", "NOP",
+                          "IF LT JUMP (PC, 2), ELSE R9 = DM(I0, M0)", "R5 = 7", "NOP"]);
+            m.rf(9) != 5
+        };
+        // The add's flags again by a write: the ELSE runs by MODE1's ALUSAT.
+        assert!(!run_it("NOP") && run_it("ASTATX = R13"));
     }
 }
