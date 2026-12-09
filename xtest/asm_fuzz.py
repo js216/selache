@@ -1758,7 +1758,7 @@ def top_parts(t):
     return out
 
 
-PART = re.compile(r"^(\s*(?:IF\s+(?:NOT\s+)?\w+\s+)?(?:ELSE\s+)?)([A-Za-z][A-Za-z0-9:]*)(\s*)(<->|=)(.*)$", re.S)
+PART = re.compile(r"^(\s*(?:[A-Za-z_.$%{}][\w.$%{}]*\s*:(?!\d)\s*)*(?:IF\s+(?:NOT\s+)?\w+\s+)?(?:ELSE\s+)?)([A-Za-z][A-Za-z0-9:]*)(\s*)(<->|=)(.*)$", re.S)
 MEM = re.compile(r"\b(DM|PM)\s*\(", re.I)
 
 
@@ -1901,9 +1901,11 @@ def mutant(c, r):
              first).
     add      a compute added where the type has none, a shift beside a
              compute (no multifunction has one), an access on a bus that
-             has one: refused."""
+             has one: refused.
+    regnum   any register spelt with a number that names none (R16,
+             R05): refused, no register and no symbol."""
     t = c.text
-    k = r.randrange(12)
+    k = r.randrange(13)
     has = lambda ps: any(q.startswith(ps) for q in c.keys)
     cs = t.find(c.comp) if c.comp else -1
     ce = cs + len(c.comp) if cs >= 0 else -1
@@ -1936,13 +1938,14 @@ def mutant(c, r):
             return None
         m = r.choice(regs)
         n = int(m.group(1)[1:])
-        new = r.choice([("F" if m.group(1)[0] == "R" else "R") + str(n)] * 4 + NOTDREG
+        # (An MR register is no class error in a compute: `MRF = SAT MRF`
+        # and `R1 = MR0F` are forms of their own.)
+        new = r.choice([("F" if m.group(1)[0] == "R" else "R") + str(n)] * 4
+                       + [x for x in NOTDREG if not x.startswith("MR")]
                        + [m.group(1)[0] + "0" + str(n), m.group(1)[0] + str(n + 16)]).format(n=n)
         return refused(c, sub(t, m.start(), m.end(), new), "NEG:MUT:class")
     if k == 4 and r.random() < 0.3:
-        # A written register made a name no register class has (a
-        # source may be a symbol, which such a name can be: `R4 = I16`
-        # loads its address).
+        # A written register made a name no register class has.
         ds = [d for d in dests(t) if not incomp(d[0])]
         if not ds:
             return None
@@ -1969,12 +1972,11 @@ def mutant(c, r):
         opts = [f"{other}{n}", f"L{n}", f"B{n}", f"R{n}", f"S{n}", "PC", "USTAT1"]
         modify = re.match(r"(?i)MODIFY|BITREV", t[:o].split()[-1] if t[:o].split() else "")
         # MODIFY and BITREV by a constant take an I register of either
-        # DAG, and by a symbol any name no register has (`MODIFY (I1,
-        # M08)`).
+        # DAG.  A register file's letter and a number that names none
+        # (I16, M08) is no symbol either.
         if re.search(r"\bM\d", t[o:e]) or not modify:
             opts.append(f"{cl}{(n + 8) % 16}")
-        if not modify or cl == "I":
-            opts += [f"{cl}0{n}", f"{cl}{n + 16}"]
+        opts += [f"{cl}0{n}", f"{cl}{n + 16}"]
         new = r.choice(opts)
         return refused(c, sub(t, o + m.start(), o + m.end(), new), "NEG:MUT:dag")
     if k == 6:
@@ -2031,6 +2033,17 @@ def mutant(c, r):
         nxt = rest[0][1]
         after = t[ce + 2 + len(nxt):]
         return refused(c, t[:cs] + nxt + ", " + c.comp + after, "NEG:MUT:order")
+    if k == 12:
+        # Any register, in any place, spelt with a number that names none
+        # (R16, R05, SF16): refused, as no register and no symbol.
+        regs = [m for m in re.finditer(r"(?<![A-Za-z0-9_.:$])(SF|[RFIMLBS])(\d+)(?![A-Za-z0-9_.:$])", t)
+                if int(m.group(2)) < 16 and m.group(2) == str(int(m.group(2)))]
+        if not regs:
+            return None
+        m = r.choice(regs)
+        n = int(m.group(2))
+        return refused(c, sub(t, m.start(), m.end(), m.group(1) + r.choice([f"0{n}", str(n + 16), str(n + 16 * r.randrange(1, 6))])),
+                       "NEG:MUT:regnum")
     # k == 11
     sh = f"R{r.randrange(16)} = LSHIFT R{r.randrange(16)} BY R{r.randrange(16)}"
     # Type 15a's access with a 6-bit offset is Type 4a's too, which has a
