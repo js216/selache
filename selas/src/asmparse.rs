@@ -364,11 +364,11 @@ fn symbolic_operand(text: &str) -> Option<(String, String)> {
     let up = text.to_uppercase();
     let sym_expr = |e: &str| -> Option<(String, i64)> {
         let e = e.trim();
-        if is_symbol_name(e) && has_label_ident(e) && ureg_code(e).is_none() {
+        if is_symbol_name(e) && has_label_ident(e) && !is_register_name(e) {
             return Some((e.to_string(), 0));
         }
         let (l, n) = split_label_addend(e)?;
-        (is_symbol_name(l) && ureg_code(l).is_none()).then(|| (l.to_string(), n))
+        (is_symbol_name(l) && !is_register_name(l)).then(|| (l.to_string(), n))
     };
     let swap = |start: usize, end: usize| -> Option<(String, String)> {
         let (sym, n) = sym_expr(&up[start..end])?;
@@ -560,6 +560,9 @@ fn parse_instruction_inner_with_extra(
     } else {
         Vec::new()
     };
+    if let Some((r, _)) = extra.iter().find(|(n, _)| is_register_name(n)) {
+        return Err(Error::Parse { line, msg: format!("a register where a constant or symbol goes: {r}") });
+    }
     Ok((instr, label_ref, extra))
 }
 
@@ -6845,7 +6848,20 @@ fn parse_address_or_label(s: &str, line: u32) -> Result<(u32, Option<String>)> {
 /// no symbol (`.VAR x = R0;` used to be a relocation against "R0").
 pub(crate) fn is_register_name(name: &str) -> bool {
     let up = name.to_uppercase();
-    ureg_code(&up).is_some() || MRREG_NAMES.contains(&up.as_str())
+    ureg_code(&up).is_some() || MRREG_NAMES.contains(&up.as_str()) || register_shaped(&up)
+}
+
+/// A register file's letter and a number, R16 or R05, which names no
+/// register: no symbol either, but a misspelt register, refused where it
+/// stands.  `R10 = R16 + 1` used to load the address of a symbol R16
+/// plus one.  Pairs too (`F1:00`, `R1:0`).
+fn register_shaped(up: &str) -> bool {
+    let up = up.split_once(':').map_or(up, |(a, _)| a);
+    let digits = up.trim_start_matches(|c: char| c.is_ascii_alphabetic());
+    let file = &up[..up.len() - digits.len()];
+    !digits.is_empty()
+        && digits.bytes().all(|c| c.is_ascii_digit())
+        && matches!(file, "R" | "F" | "I" | "M" | "L" | "B" | "S" | "SF")
 }
 
 const MRREG_NAMES: [&str; 8] = ["MRF", "MRB", "MR0F", "MR1F", "MR2F", "MR0B", "MR1B", "MR2B"];
@@ -9906,6 +9922,9 @@ mod tests {
         }
         assert!(takes("DO (PC, (5)) UNTIL LCE"));
         for t in ["I16 = MODIFY (I9, M12)", "I01 = MODIFY (I1, M2)", "R01 = R1 + R2", "R0 = DM(I0, M01)",
+                  "R10 = R16 + 1", "R1 = R31 - 1", "R5 = R05 - 1", "R12 = F16 - 1", "R0 = R16", "R0 = I16",
+                  "MODIFY (I1, M08)", "JUMP R16", "DM(I0, M1) = S16", "R0 = DM(R16)", "R0 = ext. + R16",
+                  "R0 = DM(I0, M1), R1 = PM(I8, M16)", "LCNTR = R16, DO (PC, 3) UNTIL LCE",
                   "F1:00 = F3:2 + F5:4", "F01:0 = F3:2 + F5:4", "R00 = R1 * R4 (SSFR), R8 = R8 + R12"] {
             assert!(!takes(t), "{t}");
         }
