@@ -1,3 +1,32 @@
+43. [correctness] GitHub PR #7, comment of 2026-12-09 by Leo Mayoral
+   (Leomayoral): a differential sweep of about 3.18M statements against
+   main at 1b43ce1b7 found no wrong encodings, but selas still takes
+   forms it should refuse, and refuses one it should take:
+   - a sub-word load (SW, BW, SWSE, BWSE) into a read-only register,
+     such as PC, FADDR or DADDR: SubWordMove's read is missing from
+     written_ureg() in selinstr/src/encode.rs;
+   - mixed R and F operands in the averaging add, `R12 = (R11 +
+     F12)/2`: reg_class_error() splits on " (" and stops short of it;
+   - one register written twice in one instruction, by a compute and a
+     transfer, or by two computes of a multifunction (examples in the
+     comment: a multiply and an average to F0; SAT MRF and a move to
+     R9; an average and a load to R9; an average to R1 and a load to
+     F1);
+   - a width modifier inside the address, `R0 = DM(I0 (SW), M1)`;
+   - refused but valid: a hex spelling of the constant 1 in the
+     increment and decrement computes (`R0 = R0 + 0x1`, `R5 = R0 -
+     0x1`, `R9 = R14 - R2 + CI - 0x1`, also in a parallel form), where
+     the decimal 1 works.
+   Check each on main first.  What is refused or taken, and the words,
+   come from the Programming Reference and the board, never from
+   another assembler.  Fix every spelling of each class (all read-only
+   registers, every sub-word and width form, every multifunction and
+   parallel form that writes a register twice, every literal spelling
+   of the constants a form fixes), and have the assembler fuzzer
+   generate them, as forms to refuse or take, so it would have found
+   them.  Credit as in items 9/10: Reported-by Leo Mayoral, Fixes
+   nothing (a PR comment, not an issue).
+
 41. [correctness] An instruction-level fuzzer, selsim against the board,
    below selcc.  Generated instruction sequences (not C), each from random
    register, flag and status state, many to one boot image; compare the
