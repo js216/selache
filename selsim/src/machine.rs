@@ -370,9 +370,23 @@ struct HwLoop {
     /// (`arith_done`).
     seen: u8,
     seen_n: u64,
+    /// The newest instruction's condition with its own write seen.
+    seen_full: bool,
     /// The body's length in instructions, for an arithmetic loop (0 for
     /// another).
     len: usize,
+    /// In this pass of an arithmetic loop: the places in the body of the
+    /// BIT SET, CLR or TGL writes of a status register (ASTATx, ASTATy,
+    /// STKYx, STKYy), how many, and whether anything else read or wrote
+    /// one (`stat_exit`).
+    stat_at: usize,
+    stat_writes: u8,
+    stat_other: bool,
+    /// Whether the body's first instruction uses a data register (Some
+    /// true), uses none and is of the kinds measured (Some false: NOP,
+    /// a Type 19 MODIFY, a BIT operation, an immediate store), or is of
+    /// another kind (`stat_exit`).
+    first_dreg: Option<bool>,
     /// An F1-active counter loop of eleven instructions or more unrolled:
     /// it tests its counter at fetch and leaves without the E2 flush.
     f1: bool,
@@ -399,6 +413,53 @@ impl HwLoop {
     /// last three of a pass is seen a pass later).  Programming
     /// Reference, "Arithmetic Loops": tested when the instruction L-2 is
     /// in E2, the last one in a body of 1 or 2.
+    /// What an arithmetic loop's exit costs beyond its flush for a write
+    /// of a status register in its last pass (the board, 2026-12-08, by
+    /// EMUCLK: one BIT SET, CLR or TGL of ASTATx, ASTATy or STKYx at each
+    /// place of bodies of 1 to 12, ending after 3 or 4 passes, against
+    /// the same loop with the write on USTAT1: the same a pass, and at
+    /// the exit by its place q: 3 in a body of one; 2 at the end of a
+    /// body of 2 or 3; in one of 4, 1 at q 2; in one of 5 and more, 1 at
+    /// q 2, 2 at q 3 and 4, and one less than selsim's own waits give at
+    /// L-1).  Two such writes, a move to one, a read of one (a BIT TST
+    /// or XOR included) or PUSH or POP STS were not measured: selsim
+    /// stops rather than guess.
+    fn stat_exit(&self) -> Result<i64, String> {
+        if self.stat_other || self.stat_writes > 1 {
+            return Err(format!(
+                "the exit of an arithmetic loop (0x{:x} to 0x{:x}) whose last pass reads or writes ASTATx, ASTATy, STKYx or STKYy other than by one BIT SET, CLR or TGL is not modelled",
+                self.start, self.end
+            ));
+        }
+        if self.stat_writes == 0 {
+            return Ok(0);
+        }
+        let (len, q) = (self.len, self.stat_at);
+        // In a body of 3 or 4, the write at L-1 costs one more when the
+        // first instruction uses no data register (the board: NOP, MODIFY,
+        // BIT TGL USTAT1, an immediate store; a compute of each unit, a
+        // load, a store or a move of a data register not).
+        if matches!(len, 3 | 4) && q + 1 == len {
+            return match self.first_dreg {
+                Some(d) => Ok(i64::from(!d)),
+                None => Err(format!(
+                    "the exit of an arithmetic loop (0x{:x} to 0x{:x}) with a status register write at L-1 and this first instruction is not modelled",
+                    self.start, self.end
+                )),
+            };
+        }
+        Ok(match (len, q) {
+            (1, _) => 3,
+            (2 | 3, q) if q == len => 2,
+            (4, 2) => 1,
+            (4, _) | (2 | 3, _) => 0,
+            (_, q) if q + 1 == len => -1,
+            (_, 2) => 1,
+            (_, 3 | 4) => 2,
+            _ => 0,
+        })
+    }
+
     fn arith_done(&self, a: u64) -> bool {
         let e = self.seen_n as i64 - 1 + a as i64;
         if e < 3 || a > 3 {
@@ -406,6 +467,30 @@ impl HwLoop {
         }
         let back = 3 - a;
         self.seen_n > back && self.seen >> back & 1 != 0
+    }
+}
+
+/// Whether an instruction uses a data register: Some(true) for a compute,
+/// a load or store of one or a move to or from one; Some(false) for the
+/// kinds measured to use none (`HwLoop::stat_exit`); None for the rest.
+fn uses_dreg(instr: &Instruction) -> Option<bool> {
+    use Instruction::*;
+    let dreg = |u: u32| u & 0xF0 == 0;
+    if Machine::instr_compute(instr).is_some() {
+        return Some(true);
+    }
+    match *instr {
+        ImmShift { .. } | ImmShiftMem { .. } | DualMove { .. } | ComputeLoadStore { .. } => Some(true),
+        URegMove { dest, src } => Some(dreg(dest) || dreg(src)),
+        UregTransfer { src_ureg, dst_ureg, .. } => Some(dreg(src_ureg) || dreg(dst_ureg)),
+        UregDagMove { ureg, .. } | UregMemAccess { ureg, .. } | UregAbsAccess { ureg, .. } | SubWordMove { ureg, .. }
+        | LoadImm { ureg, .. }
+            if dreg(ureg) =>
+        {
+            Some(true)
+        }
+        Nop | Modify { .. } | BitOp { .. } | ImmStore { .. } => Some(false),
+        _ => None,
     }
 }
 
@@ -841,6 +926,8 @@ pub struct Machine<'p> {
     /// The last write of ASTATx, ASTATy, STKYx or STKYy as a register,
     /// a BIT operation's included (`stat_wait`).
     stat_written_at: u64,
+    /// The last read of one, a BIT operation's included.
+    stat_read_at: u64,
     /// The cycle that write cost the instruction running (`stat_wait`),
     /// which a branch's SF test comes after.
     stat_held: u64,
@@ -1573,6 +1660,7 @@ impl<'p> Machine<'p> {
             mode1_written: None,
             late_cond: false,
             stat_written_at: u64::MAX - 2,
+            stat_read_at: u64::MAX - 2,
             stat_held: 0,
             bffwrp_hist_raw: (u64::MAX - 2, Vec::new()),
             sts_op_at: u64::MAX - 2,
@@ -3880,6 +3968,9 @@ impl<'p> Machine<'p> {
     /// set 3, c0_j_astat_read and c0_j_mode1_read).
     fn sysreg_read_wait(&mut self, u: u32) {
         let u = u & 0xFF;
+        if (0x76..=0x79).contains(&u) {
+            self.stat_read_at = self.instret;
+        }
         let always = matches!(u, 0x60 | 0x61 | 0x64 | 0x65 | 0x68 | 0x6E | 0x6F | 0x72 | 0x75..=0x7A | 0x7C | 0x7D);
         let written = matches!(u, 0x70 | 0x71 | 0x73 | 0x74 | 0x7B | 0x7E | 0x7F)
             && self.sysreg_written == Some((u, self.instret.wrapping_sub(1)));
@@ -6965,8 +7056,46 @@ impl<'p> Machine<'p> {
         }
 
         // An arithmetic loop's condition after this instruction, for
-        // the test at the end of a pass three instructions on.
+        // the test at the end of a pass three instructions on; and its
+        // accesses of the status registers, for its exit (`stat_exit`).
         if self.loops.iter().any(|lp| lp.term != 15 && lp.term != 31) {
+            let now = self.instret;
+            let bit_write = matches!(instr, Instruction::BitOp { op: 0 | 1 | 4, sreg: 6..=9, .. });
+            let touched = self.stat_written_at == now || self.stat_read_at == now || self.sts_op_at == now;
+            if touched {
+                let k = self.loops.len() - 1;
+                let place = if bit_write { self.loop_body(self.loops[k].start, self.loops[k].end).ok().and_then(|b| b.iter().position(|&a| a == pc)) } else { None };
+                for j in 0..self.loops.len() {
+                    let lp = &mut self.loops[j];
+                    if lp.term == 15 || lp.term == 31 {
+                        continue;
+                    }
+                    match place {
+                        Some(q) if j == k => {
+                            lp.stat_at = q + 1;
+                            lp.stat_writes += 1;
+                        }
+                        _ => lp.stat_other = true,
+                    }
+                }
+            }
+            // Some instructions right after the write make it seen at
+            // once: a compute whose field has 101 or 110 in bits 14:12,
+            // single-function or multifunction (the board, 2026-12-08:
+            // ADD CI, RND, MANT, SCALB, MRB = Rx * Ry, SAT MRF, MRF = Rx
+            // * Ry (USFR), the dual add/subtracts and multiplies with an
+            // add whose registers put 101 or 110 there; with 000, 001 or
+            // 100 not; the shifter's not, but EXP (EX)), the same as see
+            // it in straight code (`late_op`, `late_cond`); and a read of
+            // LADDR, CURLCNTR, LCNTR or MODE1 (USTAT1 not).  A write after
+            // the instruction the test looks at is not seen, whatever
+            // follows it (bodies of 5 to 11).
+            let exposes = dec.compute.is_some_and(|c| matches!(c >> 12 & 7, 5 | 6))
+                && matches!(Self::instr_compute(&instr), Some(ComputeOp::Alu(_) | ComputeOp::Falu(_) | ComputeOp::Mul(_) | ComputeOp::Multi(_)))
+                && !matches!(instr, Instruction::ImmShift { .. } | Instruction::ImmShiftMem { .. })
+                || matches!(Self::instr_compute(&instr), Some(ComputeOp::Shift(ShiftOp::ExpEx { .. })))
+                || matches!(instr, Instruction::URegMove { src, .. } | Instruction::UregTransfer { src_ureg: src, .. }
+                    if matches!(src & 0xFF, 0x66 | 0x67 | 0x68 | 0x72));
             for k in 0..self.loops.len() {
                 let term = self.loops[k].term;
                 if term != 15 && term != 31 {
@@ -6978,18 +7107,23 @@ impl<'p> Machine<'p> {
                     // back): the condition as before it.  Not in a body of
                     // one, where it is seen three back too (the board: a
                     // BIT TGL alone, its passes by EMUCLK and BTF after).
+                    let full = self.cond_both(term).map_err(Self::stop)?;
                     let v = match self.astat_written {
                         Some((at, x, y)) if at == self.instret && self.loops[k].len != 1 => {
                             let now = (self.astat, self.astat_y);
                             (self.astat, self.astat_y) = (x, y);
                             let v = self.cond_both(term);
                             (self.astat, self.astat_y) = now;
-                            v
+                            v.map_err(Self::stop)?
                         }
-                        _ => self.cond_both(term),
-                    }
-                    .map_err(Self::stop)?;
+                        _ => full,
+                    };
                     let lp = &mut self.loops[k];
+                    // The previous instruction's write seen at once.
+                    if exposes && lp.seen_n > 0 {
+                        lp.seen = lp.seen & !1 | u8::from(lp.seen_full);
+                    }
+                    lp.seen_full = full;
                     lp.seen = (lp.seen << 1 | u8::from(v)) & 0xF;
                     lp.seen_n += 1;
                 }
@@ -7085,6 +7219,9 @@ impl<'p> Machine<'p> {
                     // An arithmetic loop's costs a cycle less (the board,
                     // 2026-12-08, by EMUCLK: bodies of 1 to 12, ending
                     // after 3 to 5 passes, all a cycle under selsim's).
+                    if lp.term != 15 && lp.term != 31 {
+                        self.cycles = self.cycles.wrapping_add_signed(lp.stat_exit().map_err(Self::stop)?);
+                    }
                     if !lp.f1 {
                         self.cycles += if lp.term == 15 { 11 } else { 10 };
                         self.refill = true;
@@ -7099,6 +7236,7 @@ impl<'p> Machine<'p> {
                     self.fetch_addr -= (self.fetch_addr - lp.start) % 3;
                     if let Some(top) = self.loops.last_mut() {
                         top.first = None;
+                        (top.stat_at, top.stat_writes, top.stat_other) = (0, 0, false);
                     }
                 }
             }
@@ -8663,7 +8801,12 @@ impl<'p> Machine<'p> {
             term,
             seen: 0,
             seen_n: 0,
+            seen_full: false,
             len: if term != 15 && term != 31 { self.loop_body(start, end).map_or(0, |b| b.len()) } else { 0 },
+            stat_at: 0,
+            stat_writes: 0,
+            stat_other: false,
+            first_dreg: self.prog.code.get(&start).and_then(|d| d.instr.as_ref().ok()).and_then(uses_dreg),
             f1: false,
             frame: self.i[6],
             first: Some(FirstPass {
@@ -12951,11 +13094,68 @@ mod tests {
         };
         let clr = ["USTAT1 = 0", "BIT CLR ASTATX 0x40000"];
         assert_eq!(passes(&["I0 = MODIFY (I0, 1)", "BIT TGL ASTATX 0x40000", "NOP", "NOP", "NOP"], &clr), 2);
-        assert_eq!(passes(&["R3 = R3 XOR R4", "ASTATX = R3", "I0 = MODIFY (I0, 1)", "NOP", "NOP"], &clr), 2);
+        // A move to ASTATx is seen as late (the board: two passes), but
+        // the exit it makes was not measured: selsim stops there.
+        let mut l: Vec<&str> = vec!["I0 = 0", "R3 = 0", "R4 = 0x40000"];
+        l.extend(clr);
+        l.extend(["DO (PC, 5) UNTIL TF", "R3 = R3 XOR R4", "ASTATX = R3", "I0 = MODIFY (I0, 1)", "NOP", "NOP"]);
+        let p = Box::leak(Box::new(program(&l)));
+        let mut m = zeroed(p);
+        m.mode1 = MODE1_CBUFEN | MODE1_RND32;
+        assert!(matches!(m.run(10_000), Stop::Fault(f) if f.contains("not modelled")));
+        assert_eq!(m.i[0], 2);
         assert_eq!(passes(&["BIT TGL USTAT1 0x1", "BIT TST USTAT1 0x1", "I0 = MODIFY (I0, 1)", "NOP", "NOP"], &clr), 1);
         for (pre, n) in [("BIT CLR ASTATX 0x40000", 4u32), ("BIT SET ASTATX 0x40000", 3)] {
             let m = run(&[pre, "DO (PC, 1) UNTIL TF", "BIT TGL ASTATX 0x40000", "R5 = ASTATX"]);
             assert_eq!(m.rf(5) >> 18 & 1, u32::from(pre.contains("SET")) ^ (n & 1), "{pre}");
+        }
+    }
+
+    /// Instructions that see a status-register write right before them
+    /// (`late_op`, EXP (EX), a read of LADDR, CURLCNTR, LCNTR or MODE1)
+    /// make it seen by an arithmetic loop's test at once (the board,
+    /// 2026-12-08: BIT TGL ASTATX at the place the test of a body of
+    /// five looks at, the next instruction each of these).
+    #[test]
+    fn an_instruction_that_waits_shows_the_write_to_the_loop() {
+        for (next, seen) in [
+            ("NOP", false),
+            ("R9 = R1 + R2", false),
+            ("R9 = R11 * R12 (SSI)", false),
+            ("R9 = R1 + R2, R5 = R1 - R2", true),
+            ("R9 = R11 + R12 + CI", true),
+            ("R0 = EXP R10 (EX)", true),
+            ("R9 = LADDR", true),
+            ("R9 = USTAT1", false),
+        ] {
+            let mut l = vec!["BIT CLR ASTATX 0x40000", "DO (PC, 5) UNTIL TF", "NOP", "BIT TGL ASTATX 0x40000"];
+            l.extend([next, "NOP", "NOP", "R5 = ASTATX"]);
+            let m = run(&l);
+            // Seen: the first pass's test sees BTF set and the loop ends
+            // with it so; else after the second, BTF clear.
+            assert_eq!(m.rf(5) >> 18 & 1 == 1, seen, "{next}");
+        }
+    }
+
+    /// An arithmetic loop's exit after a BIT write of a status register
+    /// in its body: the cycles over the same loop with the write on
+    /// USTAT1, as the board's (2026-12-08, EMUCLK; R1 counted down from 3
+    /// at the first place, or the second with the write first; three
+    /// passes).
+    #[test]
+    fn an_arithmetic_loop_exit_waits_for_a_status_write() {
+        let cycles = |len: usize, q: usize, w: &str| {
+            let d = if q == 1 { 2 } else { 1 };
+            let mut l = vec!["R1 = 3".to_string(), "R0 = 1".into(), "R0 = PASS R0".into(), format!("DO (PC, {len}) UNTIL LE")];
+            for k in 1..=len {
+                l.push(if k == q { w.to_string() } else if k == d { "R1 = R1 - 1".into() } else { "NOP".into() });
+            }
+            let l: Vec<&str> = l.iter().map(String::as_str).collect();
+            run(&l).cycles
+        };
+        for (len, q, board) in [(2, 1, 5), (2, 2, 6), (3, 3, 6), (4, 2, 4), (4, 3, 3), (5, 3, 5), (5, 4, 2), (6, 4, 5), (8, 5, 3), (8, 7, 2)] {
+            let d = cycles(len, q, "BIT TGL ASTATX 0x40000") as i64 - cycles(len, q, "BIT TGL USTAT1 0x1") as i64;
+            assert_eq!(d, board, "body {len}, write at {q}");
         }
     }
 
