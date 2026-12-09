@@ -55,7 +55,7 @@ pub fn assemble_text(
 ) -> error::Result<Vec<u8>> {
     let mut pp = preproc::Preprocessor::new(proc, include_dirs, defines);
     let processed = pp.process(src, "<memory>")?;
-    assemble::assemble_source(&processed, visa)
+    assemble::assemble_source_for(&processed, visa, proc)
 }
 
 pub fn run(opts: &cli::Options) -> error::Result<()> {
@@ -92,7 +92,7 @@ pub fn run(opts: &cli::Options) -> error::Result<()> {
     }
 
     let is_visa = supports_visa(opts.proc.as_deref());
-    let bytes = assemble::assemble_source(&processed, is_visa)?;
+    let bytes = assemble::assemble_source_for(&processed, is_visa, opts.proc.as_deref())?;
     std::fs::write(&opts.output, bytes)?;
 
     if opts.verbose {

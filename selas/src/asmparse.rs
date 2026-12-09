@@ -83,11 +83,20 @@ pub enum Directive {
 pub struct AsmParser<'a> {
     src: &'a str,
     line: u32,
+    /// The part has no exclusive access: an (EX) access is an error
+    /// (`selinstr::encode::lacks_exclusive_access`).
+    no_exclusive: bool,
 }
 
 impl<'a> AsmParser<'a> {
     pub fn new(src: &'a str) -> Self {
-        Self { src, line: 0 }
+        Self { src, line: 0, no_exclusive: false }
+    }
+
+    /// The parser for the part `proc` (a `-proc` name), if one is given.
+    pub fn for_proc(src: &'a str, proc: Option<&str>) -> Self {
+        let no_exclusive = proc.is_some_and(selinstr::encode::lacks_exclusive_access);
+        Self { src, line: 0, no_exclusive }
     }
 
     pub fn parse_all(&mut self) -> Result<Vec<ParsedLine>> {
@@ -95,6 +104,9 @@ impl<'a> AsmParser<'a> {
         for (line, text) in split_statements(self.src)? {
             self.line = line;
             let parsed = self.parse_line(&text)?;
+            if self.no_exclusive && matches!(parsed.instruction, Some(Instruction::ExclusiveMove { .. })) {
+                return Err(Error::Parse { line, msg: selinstr::encode::NO_EXCLUSIVE_ACCESS.into() });
+            }
             if parsed.label.is_some() || parsed.instruction.is_some() || parsed.directive.is_some() {
                 results.push(parsed);
             }

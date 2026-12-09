@@ -1320,6 +1320,31 @@ impl fmt::Display for EncodeError {
 // ---------------------------------------------------------------------------
 
 /// Encode a machine instruction into 6 bytes (little-endian).
+/// Whether `proc` (a `-proc` name such as `ADSP-21569`) is an
+/// ADSP-2156x, which has no exclusive access: the Programming
+/// Reference's semaphore chapter gives (EX) to the ADSP-SC57x, SC58x
+/// and SC59x, and on the ADSP-21569 board an (EX) load or store is a
+/// plain access, its store always succeeding (2026-12-07), so a lock
+/// built on it locks nothing.
+pub fn lacks_exclusive_access(proc: &str) -> bool {
+    let name = proc.trim().to_uppercase();
+    let chip = name.strip_prefix("ADSP-").or_else(|| name.strip_prefix("ADSP")).unwrap_or(&name);
+    chip.starts_with("2156")
+}
+
+/// The error for an (EX) access on such a part (`lacks_exclusive_access`).
+pub const NO_EXCLUSIVE_ACCESS: &str = "the ADSP-2156x has no exclusive access: (EX) is the ADSP-SC57x/SC58x/SC59x's \
+     (Programming Reference, semaphores), and on the 2156x it runs as a plain access, so a lock built on it locks nothing";
+
+/// `encode`, for the part `proc`: an (EX) access (Types 3d and 14d) is
+/// refused on an ADSP-2156x (`lacks_exclusive_access`).
+pub fn encode_for(instr: &Instruction, proc: Option<&str>) -> Result<[u8; 6], EncodeError> {
+    if matches!(instr, Instruction::ExclusiveMove { .. }) && proc.is_some_and(lacks_exclusive_access) {
+        return Err(EncodeError { msg: NO_EXCLUSIVE_ACCESS.into() });
+    }
+    encode(instr)
+}
+
 pub fn encode(instr: &Instruction) -> Result<[u8; 6], EncodeError> {
     let word = encode_word(instr)?;
     Ok(pack_be(word))
@@ -4178,6 +4203,27 @@ mod tests {
     }
 
     // -- Error cases --
+
+    /// (EX) is refused on an ADSP-2156x and kept elsewhere (the
+    /// Programming Reference's semaphores: the SC57x/58x/59x).
+    #[test]
+    fn exclusive_access_is_refused_on_the_2156x() {
+        let ex = Instruction::ExclusiveMove {
+            width: ExWidth::Nw,
+            write: true,
+            ureg: 9,
+            addr: SubAddr::Dag { pm: false, i_reg: 0, m_reg: 0, post_modify: true },
+            cond: 31,
+        };
+        for p in ["ADSP-21569", "ADSP-21565", "adsp-21562", "ADSP21566"] {
+            assert!(lacks_exclusive_access(p), "{p}");
+            assert!(encode_for(&ex, Some(p)).is_err(), "{p}");
+        }
+        for p in [None, Some("ADSP-SC589"), Some("ADSP-SC594")] {
+            assert_eq!(encode_for(&ex, p).unwrap(), encode(&ex).unwrap());
+        }
+        assert!(encode_for(&Instruction::Nop, Some("ADSP-21569")).is_ok());
+    }
 
     #[test]
     fn error_cjump_and_do_until_fields_too_large() {

@@ -1115,13 +1115,13 @@ fn dump_disasm(
                 resolve_symbols_in_text(&line.text, line.addr, &sym_map)
             };
             if mnemonic_only {
-                writeln!(w, "  {text}")?;
+                writeln!(w, "  {text}{}", selinstr::disasm::note(&line.text).map(|n| format!("   {n}")).unwrap_or_default())?;
             } else {
                 write!(w, "  {:08x}   ", line.addr)?;
                 for &b in &line.raw {
                     write!(w, "{b:02x}")?;
                 }
-                writeln!(w, "   {text}")?;
+                writeln!(w, "   {text}{}", selinstr::disasm::note(&line.text).map(|n| format!("   {n}")).unwrap_or_default())?;
             }
         }
     } else {
@@ -1142,13 +1142,13 @@ fn dump_disasm(
                 resolve_symbols_in_text(&line.text, line.addr, &sym_map)
             };
             if mnemonic_only {
-                writeln!(w, "  {text}")?;
+                writeln!(w, "  {text}{}", selinstr::disasm::note(&line.text).map(|n| format!("   {n}")).unwrap_or_default())?;
             } else {
                 write!(w, "  {:08x}   ", line.addr)?;
                 for &b in &line.raw {
                     write!(w, "{b:02x}")?;
                 }
-                writeln!(w, "   {text}")?;
+                writeln!(w, "   {text}{}", selinstr::disasm::note(&line.text).map(|n| format!("   {n}")).unwrap_or_default())?;
             }
         }
     }

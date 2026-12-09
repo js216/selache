@@ -60,6 +60,10 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 REL = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")) / "release"
 PROC = os.environ.get("SEL_PROC", "ADSP-21565")
+# The ADSP-2156x has no exclusive access (the Programming Reference's
+# semaphores give it to the SC57x/58x/59x; on the 2156x board an (EX)
+# access is a plain one): selas refuses every (EX) form there (item 1).
+NO_EX = PROC.upper().replace("ADSP-", "").replace("ADSP", "").startswith("2156")
 M32 = 0xFFFFFFFF
 FULL = 0xFFFFFFFFFFFF
 # Constants no 32-bit field holds (-2^31 to 2^32 - 1 is a word, signed
@@ -646,6 +650,8 @@ class Gen:
         # exclusive access is 48 bits in VISA code too.
         if not ex:
             visa.append(vtop(w, 0x3C | x))
+        if ex and NO_EX:
+            return Case(text, keys=keys)
         return Case(text, [(w, FULL)], visa, keys)
 
     def t4a(self):
@@ -1177,6 +1183,8 @@ class Gen:
             return r.choice([bad(text.replace("DM(", "PM("), "NEG:T14d:pm"), bad("IF EQ " + text, "NEG:T14d:cond"),
                              bad(text.replace(f"R{n}", f"I{n}").replace(f"F{n}", f"I{n}"), "NEG:T14d:ureg"),
                              bad(f"DM({self.num(a)}) = R{n} ({r.choice(['BWSE', 'SWSE'])})", "NEG:T14d:store-se")])
+        if ex and NO_EX:
+            return Case(text, keys=keys)
         return Case(text, [(((0x0D << 41) | (d << 40) | (ex << 39) | (l << 38) | (w << 37) | (x << 36) | (n << 32)
                              | (a & M32)), FULL)], [], keys)
 
@@ -1919,9 +1927,10 @@ def universe():
                 for d in range(2):
                     if d and "SE" in wd:
                         continue
-                    acc(f"T3d:u{u_}g{g}d{d}:{wd}")
+                    ex_k = ref if NO_EX and wd.endswith("EX") else acc
+                    ex_k(f"T3d:u{u_}g{g}d{d}:{wd}")
                     if not u_ and not g:
-                        acc(f"T14d:d{d}:{wd}")
+                        ex_k(f"T14d:d{d}:{wd}")
             for d in range(2):
                 acc(f"T4a:g{g}d{d}u{u_}")
                 acc(f"T6a:g{g}d{d}") if not u_ else None

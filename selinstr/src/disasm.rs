@@ -17,6 +17,17 @@ pub struct DisasmLine {
     pub text: String,
 }
 
+/// A remark for a disassembled instruction, if it needs one: an (EX)
+/// access (Types 3d and 14d) runs as a plain access on the ADSP-2156x,
+/// which has no exclusive access (`encode::lacks_exclusive_access`);
+/// selas refuses it there.  The text is left as it is, so it assembles
+/// again.
+pub fn note(text: &str) -> Option<&'static str> {
+    let up = text.to_uppercase();
+    let exclusive = up.contains(",EX)") || (up.contains("(EX)") && !up.contains("EXP"));
+    exclusive.then_some("/* (EX): a plain access on the ADSP-2156x, which has no exclusive access */")
+}
+
 /// Disassemble a code section.
 ///
 /// `data`: raw bytes of section content
@@ -2464,7 +2475,10 @@ mod tests {
             (0x1a02_0001_2456, "R2=DM (0x12456) (BW)"),
         ] {
             assert_eq!(decode_instruction(w), text, "{w:012x}");
+            // Marked: the ADSP-2156x has none (item 1).
+            assert_eq!(note(text).is_some(), text.contains("EX)"), "{text}");
         }
+        assert!(note("R0 = EXP R1 (EX)").is_none());
         for w in [0x503e_0032_0000u64, 0x503e_0033_0000, 0x503e_0037_0000, 0x1a20_2000_0100, 0x1ab0_2000_0100] {
             assert!(decode_instruction(w).starts_with("ILLEGAL"), "{w:012x}: {}", decode_instruction(w));
         }

@@ -552,7 +552,13 @@ pub fn assemble_file_visa(input: &str, output: &str) -> Result<()> {
 /// bytes. Callers that already have the source in memory can use this to
 /// avoid a round-trip through the filesystem.
 pub fn assemble_source(src: &str, visa: bool) -> Result<Vec<u8>> {
-    assemble_source_inner(src, visa)
+    assemble_source_inner(src, visa, None)
+}
+
+/// `assemble_source` for the part `proc` (a `-proc` name): an (EX)
+/// access is an error on an ADSP-2156x, which has none.
+pub fn assemble_source_for(src: &str, visa: bool, proc: Option<&str>) -> Result<Vec<u8>> {
+    assemble_source_inner(src, visa, proc)
 }
 
 /// Map every label defined in any section to its `(section_idx, word_offset)`.
@@ -571,9 +577,9 @@ fn build_label_map(
     map
 }
 
-fn assemble_source_inner(raw_src: &str, visa: bool) -> Result<Vec<u8>> {
+fn assemble_source_inner(raw_src: &str, visa: bool, proc: Option<&str>) -> Result<Vec<u8>> {
     let src = preprocess(raw_src);
-    let mut parser = AsmParser::new(&src);
+    let mut parser = AsmParser::for_proc(&src, proc);
     let lines = parser.parse_all()?;
 
     let mut sections: Vec<(String, SectionData)> = Vec::new();
@@ -2628,4 +2634,26 @@ mod tests {
         }
     }
 
+
+    /// (EX) on an ADSP-2156x is an error that says why (item 1, the
+    /// user's decision of 2026-12-08: the Programming Reference's
+    /// semaphores give it to the SC57x/58x/59x, and on the 2156x board it
+    /// is a plain access); for another part, or none, it assembles.
+    #[test]
+    fn exclusive_access_is_refused_on_the_2156x() {
+        for st in ["DM(I0,M0) = R9 (EX)", "R2 = DM(I0,M0) (LW,EX)", "R3 = DM(M4,I0) (SWSE,EX)", "DM(0x200) = R0 (EX)",
+                   "IF EQ DM(I1,M2) = R5 (EX)"] {
+            let src = format!(".SECTION/SW seg_swco;\nf.: {st};\n");
+            for visa in [false, true] {
+                let e = assemble_source_for(&src, visa, Some("ADSP-21569")).expect_err(st).to_string();
+                assert!(e.contains("line 2") && e.contains("no exclusive access"), "{st}: {e}");
+                assert!(assemble_source_for(&src, visa, Some("ADSP-21565")).is_err(), "{st}");
+                assert!(assemble_source_for(&src, visa, Some("ADSP-SC589")).is_ok(), "{st}");
+                assert!(assemble_source(&src, visa).is_ok(), "{st}");
+            }
+        }
+        // The shifter's EXP ... (EX) is no exclusive access.
+        let src = ".SECTION/SW seg_swco;\nf.: R0 = EXP R1 (EX);\n";
+        assert!(assemble_source_for(src, true, Some("ADSP-21569")).is_ok());
+    }
 }
