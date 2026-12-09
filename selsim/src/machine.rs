@@ -831,6 +831,39 @@ impl ConflictCache {
     }
 }
 
+/// A transfer into a DAG register whose source the compute beside it
+/// writes, then a branch on that compute's flags
+/// (Machine::xfer_fwd_apply).
+#[derive(Clone, Copy)]
+struct XferFwd {
+    at: u64,
+    /// The register written: an I, M, L or B register, as a ureg.
+    reg: u32,
+    /// What a DAG use sees for it: the compute's result for the source,
+    /// or None where that is not modelled.
+    new: Option<u32>,
+    /// What a use right after the branch sees: None for the register
+    /// as it is.
+    first: Option<u32>,
+    /// Status reads since the branch.
+    reads: u64,
+    /// The last instruction a use may come in: the second delay slot
+    /// once the branch jumps (delayed), else the fifth after it.
+    last: u64,
+}
+
+/// A DAG register swapped for an instruction (Machine::xfer_fwd_apply):
+/// its group, number, the value swapped in and the real I and B or M
+/// or L.
+#[derive(Clone, Copy)]
+struct XferSwap {
+    group: u32,
+    n: usize,
+    v: u32,
+    real: u32,
+    real_b: u32,
+}
+
 /// A transfer the board may give a wrong DAG base (Machine::glitch_track).
 #[derive(Clone)]
 struct Glitch {
@@ -1292,6 +1325,13 @@ pub struct Machine<'p> {
     /// it in this instruction.
     glitch_watch: Option<usize>,
     glitch_used: std::cell::Cell<(bool, bool)>,
+    /// `bsat` as the instruction began (alu_lt).
+    bsat_in: bool,
+    /// A transfer the board forwards a compute's result for to later DAG
+    /// uses (xfer_fwd_apply), and whether a DAG moved its I register in
+    /// this instruction.
+    xfer_fwd: Option<XferFwd>,
+    xfer_moved: std::cell::Cell<bool>,
     /// The ALUSAT a branch's LT corrects AV by: a compute's own as it
     /// sets the flags, MODE1's from an instruction after a write of it,
     /// with the one before in `bsat_prev` (alu_lt).
@@ -1836,6 +1876,9 @@ impl<'p> Machine<'p> {
             glitch_i: None,
             glitch_watch: None,
             glitch_used: std::cell::Cell::new((false, false)),
+            bsat_in: false,
+            xfer_fwd: None,
+            xfer_moved: std::cell::Cell::new(false),
             bsat: false,
             bsat_prev: false,
             bsat_at: u64::MAX - 1,
@@ -3228,7 +3271,13 @@ impl<'p> Machine<'p> {
             let sat = match (of, made) {
                 (CondOf::Branch, _) if self.bsat_at + 1 == self.instret => self.bsat_prev,
                 (CondOf::Branch, _) => self.bsat,
-                (CondOf::Forward, _) if made.0 + 2 == self.instret => self.bsat,
+                // As the instruction found it: PEy's too, though PEx's
+                // half has run (the board, 2026-12-09: in SIMD after
+                // `PUSH STS; ...; POP STS` with ALUSAT on, `R6 = R8 + R0,
+                // R6 = R8 - R0` wrapping in both, a NOP, then `IF GE R3 =
+                // R12 + CI - 1` run in neither and `R8 = PASS R3` reads S3
+                // as PEy would have made it; insn_fuzz seed 1216178867).
+                (CondOf::Forward, _) if made.0 + 2 == self.instret => self.bsat_in,
                 // A compute that waits for its operands tests by MODE1
                 // as it stands (the board, 2026-12-08: after `PUSH STS;
                 // POP STS` with ALUSAT on, `R11 = R0 * R6 (SSFR), R7 = R11
@@ -3680,8 +3729,213 @@ impl<'p> Machine<'p> {
         }
     }
 
+    /// The board's forwarded DAG base: a transfer from a data register
+    /// into an I, M, L or B register beside a compute that writes that
+    /// data register, then a conditional branch on that compute's
+    /// flags (`branch_flags`: a jump, call, return or Type 10a, direct or
+    /// indirect, delayed or not, with or without a compute or ELSE;
+    /// not with (LA)) that does not jump.  A DAG operation that
+    /// addresses through the register (post-modify, pre-modify,
+    /// MODIFY; for M, L and B as the DAG reads them) sees the compute's
+    /// result in place of the transferred value the second to the
+    /// fifth instruction after the branch, one fewer for each status
+    /// read (`reads_status`) after the branch; right after the branch,
+    /// after a fixed-point ALU or shifter compute the result too, after
+    /// a multiply the register as it is, and after a float ALU compute
+    /// the fixed-point adder's output (its first, or its second for a
+    /// dual add/subtract's difference) as the transfer found it.  Reads
+    /// of the register as such see it right.  A DAG use that moves the
+    /// register, a write of it, a taken branch's target or a BIT SET or
+    /// CLR of MODE1 ends it.  The board, 2026-12-08, seed 1216177536's
+    /// start state (I3 0x0D296ACC, M3 -2, R1 0x452F564D, R7 0x871A51C2):
+    /// `R7 = R7 + R1, I3 = R7; IF EQ JUMP (PC, 2); NOP; MODIFY (I3, M3)`
+    /// leaves I3 0xCC49A80D, the sum less 2, where 0x871A51C0 follows
+    /// from the transfer, as it does with `IF NE` (taken), with `IF AC
+    /// R5 = R5 + 1` or a NOP in place of the branch, a NOP before the
+    /// branch, or five NOPs after it; `R7 = R7 + R1, M3 = R7` the same
+    /// way leaves I3 the old one plus the sum, `L3 = R7` wraps by the
+    /// sum, `B3 = R7` addresses and wraps from the sum; `F7 = F1 * F7, I3
+    /// = R7` then `IF MV JUMP` leaves the product less 2 with a NOP
+    /// after the branch, I3's own less 2 without; `F7 = F7 + F1, I3 =
+    /// R7` then `IF AC JUMP` and `MODIFY (I3, M3)` a value of no
+    /// register's (insn_fuzz seed 1216177536, a multifunction multiply
+    /// and FLOAT, `IF AC JUMP (PC, 2), F15 = F1 + F12, F13 = F1 - F12`
+    /// not taken, a multiply-accumulate, then `MODIFY (I3, M3)`).  A
+    /// 64-bit compute was not measured and stops the run where it
+    /// would matter.
+    fn xfer_fwd_arm(&mut self, c: &ComputeOp, src: u32, dst: u32, latch: (u32, u32)) {
+        self.xfer_fwd = None;
+        if src >> 4 & 0xF != 0 || !matches!(dst >> 4 & 0xF, 1..=4) || !Self::compute_writes(c).iter().any(|d| d & 15 == src & 15) {
+            return;
+        }
+        let new = self.rf(src);
+        let s = src & 15;
+        let (new, first) = match *c {
+            ComputeOp::Alu(_) | ComputeOp::Shift(_) => (Some(new), Some(new)),
+            ComputeOp::Mul(_) => (Some(new), None),
+            ComputeOp::Falu(_) => (Some(new), Some(latch.0)),
+            ComputeOp::Multi(MultiOp::DualAddSub { fp, ra, .. }) | ComputeOp::Multi(MultiOp::MulDualAddSub { fp, ra, .. }) if ra & 15 == s => {
+                (Some(new), Some(if fp { latch.0 } else { new }))
+            }
+            ComputeOp::Multi(MultiOp::DualAddSub { fp, rs, .. }) | ComputeOp::Multi(MultiOp::MulDualAddSub { fp, rs, .. }) if rs & 15 == s => {
+                (Some(new), Some(if fp { latch.1 } else { new }))
+            }
+            ComputeOp::Multi(MultiOp::MulAlu { fp, ra, .. }) if ra & 15 == s => (Some(new), Some(if fp { latch.0 } else { new })),
+            ComputeOp::Multi(MultiOp::MulAlu { .. } | MultiOp::MulDualAddSub { .. }) => (Some(new), None),
+            _ => (None, None),
+        };
+        self.xfer_fwd = Some(XferFwd { at: self.instret, reg: dst & 0xFF, new, first, reads: 0, last: 6 });
+    }
+
+    /// Before an instruction: the branch after the transfer keeps the
+    /// tracking or ends it; later, a DAG use of the register gets the
+    /// value the board forwards (xfer_fwd_arm), swapped in for the
+    /// instruction and undone by `xfer_fwd_after`.
+    fn xfer_fwd_apply(&mut self, instr: &Instruction, restart: bool) -> Result<Option<XferSwap>, String> {
+        use Instruction::*;
+        self.xfer_moved.set(false);
+        let Some(x) = self.xfer_fwd else { return Ok(None) };
+        let k = self.instret - x.at;
+        if k == 0 {
+            return Ok(None);
+        }
+        if k == 1 {
+            let (cond, la) = match *instr {
+                Branch { cond, la, .. } | BranchCompute { cond, la, .. } | IndirectBranch { cond, la, .. } => (cond, la),
+                Return { cond, .. } | JumpElseMove { cond, .. } => (cond, false),
+                _ => (31, false),
+            };
+            let late = cond != 31 && Self::branch_flags(cond).iter().any(|&g| self.flags_instret[g] + 1 == self.instret);
+            if la || !late {
+                self.xfer_fwd = None;
+            }
+            return Ok(None);
+        }
+        if restart || k + x.reads > x.last {
+            self.xfer_fwd = None;
+            return Ok(None);
+        }
+        let (group, n) = (x.reg >> 4 & 0xF, (x.reg & 15) as usize);
+        let addressed = i_regs_addressed(instr);
+        let uses = if group == 2 { addressed != 0 } else { addressed & 1 << n != 0 };
+        if !uses {
+            return Ok(None);
+        }
+        let name = ["", "I", "M", "L", "B"][group as usize];
+        let v = match (k, x.first, x.new) {
+            (_, _, None) => {
+                return Err(format!(
+                    "a DAG use of {name}{n} after a transfer into it beside a 64-bit compute writing its source and a branch on that compute's flags is not modelled"
+                ))
+            }
+            (2, None, _) => return Ok(None),
+            (2, Some(v), _) | (_, _, Some(v)) => v,
+        };
+        if Self::ureg_read_by(instr) == Some(x.reg) || (group == 4 && Self::ureg_read_by(instr) == Some(0x10 | n as u32)) {
+            return Err(format!("a read of {name}{n} beside a DAG use of it after a transfer the board forwards is not modelled"));
+        }
+        let (real, real_b) = match group {
+            1 => (std::mem::replace(&mut self.i[n], v), 0),
+            2 => (std::mem::replace(&mut self.m[n], v), 0),
+            3 => (std::mem::replace(&mut self.l[n], v), 0),
+            _ => (std::mem::replace(&mut self.i[n], v), std::mem::replace(&mut self.b[n], v)),
+        };
+        Ok(Some(XferSwap { group, n, v, real, real_b }))
+    }
+
+    /// After an instruction: the real register back where it used and
+    /// kept it, and the tracking (xfer_fwd_arm) ended by a move or a
+    /// write of the register, a BIT SET or CLR of MODE1, or the end of
+    /// the window.
+    fn xfer_fwd_after(&mut self, instr: &Instruction, swap: Option<XferSwap>, flushes_before: u64) {
+        let set = Self::ureg_set_by(instr);
+        let moved = self.xfer_moved.get();
+        let mut done = false;
+        if let Some(s) = swap {
+            let written = |g: u32| set == Some(g << 4 | s.n as u32);
+            match s.group {
+                1 | 4 => {
+                    if moved || written(1) || written(4) || self.i[s.n] != s.v {
+                        done = true;
+                    } else {
+                        self.i[s.n] = s.real;
+                    }
+                    if s.group == 4 && !written(4) && self.b[s.n] == s.v {
+                        self.b[s.n] = s.real_b;
+                    }
+                }
+                g => {
+                    let r = if g == 2 { &mut self.m[s.n] } else { &mut self.l[s.n] };
+                    if written(g) || *r != s.v {
+                        done = true;
+                    } else {
+                        *r = s.real;
+                    }
+                }
+            }
+        }
+        let Some(x) = self.xfer_fwd.as_mut() else { return };
+        let k = self.instret - x.at;
+        if k == 0 {
+            return;
+        }
+        let (group, n) = (x.reg >> 4 & 0xF, x.reg & 15);
+        if k >= 2 {
+            x.reads += u64::from(Self::reads_status(instr));
+        } else if self.flushes != flushes_before {
+            // Taken: its delay slots only (the board, 2026-12-08: `IF NE
+            // JUMP (PC, 3) (DB)` taken, a MODIFY in either slot sees the
+            // sum, one at the target the transfer's value; a jump to the
+            // next instruction the transfer's).
+            use Instruction::*;
+            let delayed = match *instr {
+                Branch { delayed, .. } | BranchCompute { delayed, .. } | IndirectBranch { delayed, .. } | Return { delayed, .. } => delayed,
+                _ => false,
+            };
+            x.last = if delayed { 3 } else { 0 };
+        }
+        let hit = |g: u32| set == Some(g << 4 | n);
+        done |= hit(group) || (group == 1 && hit(4)) || (group == 4 && hit(1)) || (matches!(group, 1 | 4) && moved);
+        if done || matches!(*instr, Instruction::BitOp { op: 0 | 1, sreg: 2, .. }) || k + x.reads >= x.last {
+            self.xfer_fwd = None;
+        }
+    }
+
+    /// The universal register an instruction sets outright: a move, a
+    /// transfer, an immediate or a load into it, or `Ia = MODIFY (Ib,
+    /// ...)`'s Ia.
+    fn ureg_set_by(instr: &Instruction) -> Option<u32> {
+        use Instruction::*;
+        Some(match *instr {
+            URegMove { dest, .. } | UregTransfer { dst_ureg: dest, .. } | LoadImm { ureg: dest, .. } => dest & 0xFF,
+            UregDagMove { write: false, ureg, .. }
+            | UregMemAccess { write: false, ureg, .. }
+            | UregAbsAccess { write: false, ureg, .. }
+            | SubWordMove { write: false, ureg, .. } => ureg & 0xFF,
+            Modify { dst, .. } => 0x10 | dst as u32,
+            _ => return None,
+        })
+    }
+
+    /// The universal register an instruction reads as such: a move's or
+    /// a transfer's source, or a register stored.
+    fn ureg_read_by(instr: &Instruction) -> Option<u32> {
+        use Instruction::*;
+        Some(match *instr {
+            URegMove { src, .. } | UregTransfer { src_ureg: src, .. } => src & 0xFF,
+            UregDagMove { write: true, ureg, .. }
+            | UregMemAccess { write: true, ureg, .. }
+            | UregAbsAccess { write: true, ureg, .. }
+            | SubWordMove { write: true, ureg, .. } => ureg & 0xFF,
+            _ => return None,
+        })
+    }
+
     /// I as a DAG reads it for an address (glitch_track).
     fn dag_i(&self, n: usize, moves: bool) -> u32 {
+        if moves && self.xfer_fwd.is_some_and(|x| matches!(x.reg >> 4 & 0xF, 1 | 4) && (x.reg & 15) as usize == n) {
+            self.xfer_moved.set(true);
+        }
         if self.glitch_watch == Some(n) {
             let (r, m) = self.glitch_used.get();
             self.glitch_used.set((r || !moves, m || moves));
@@ -6574,10 +6828,18 @@ impl<'p> Machine<'p> {
     /// cycle more, every other multiply into MRF or MRB, with or without
     /// accumulating, and into a register as `late_op` has them; in an
     /// arithmetic loop it shows the toggle to the test at the pass's end
-    /// as `late_op`'s do: insn_fuzz seed 1181114028).
-    fn mrf_add_uui(instr: &Instruction) -> bool {
-        matches!(Self::instr_compute(instr), Some(ComputeOp::Mul(m)) if m.opcode().is_some_and(|o| o.0 == 0x84))
-            && !matches!(instr, Instruction::ImmShift { .. } | Instruction::ImmShiftMem { .. })
+    /// as `late_op`'s do: insn_fuzz seed 1181114028).  So does a
+    /// multifunction compute whose field reads as that opcode in bits
+    /// 21:12, a float multiply into F4 with an add (`F4 = F2 * F4, F9 =
+    /// F11 + F12`), as the board decodes it (the board, 2026-12-09: a
+    /// cycle more after the toggle, and the toggle seen by the test of a
+    /// loop at once; into F0, F1 or F12, or F4 with a subtract, FLOAT,
+    /// ABS or a dual add/subtract not; insn_fuzz seed 1216178276).
+    fn mrf_add_uui(instr: &Instruction, field: Option<u32>) -> bool {
+        !matches!(instr, Instruction::ImmShift { .. } | Instruction::ImmShiftMem { .. })
+            && (matches!(Self::instr_compute(instr), Some(ComputeOp::Mul(m)) if m.opcode().is_some_and(|o| o.0 == 0x84))
+                || matches!(Self::instr_compute(instr), Some(ComputeOp::Multi(_)))
+                    && field.is_some_and(|c| c >> 20 & 3 == 1 && c >> 12 & 0xFF == 0x84))
     }
 
     /// A write of ASTATx, ASTATy, STKYx or STKYy as a register, by a
@@ -6816,7 +7078,7 @@ impl<'p> Machine<'p> {
         self.in_slot = in_delay;
         self.dp_imposed = 0;
         self.y_hist = [y, self.y_hist[0], self.y_hist[1]];
-        let before = self.i;
+        let mut before = self.i;
         let simd = self.peyen_lag;
         self.simd = simd;
         self.peyen_lag = self.mode1 & MODE1_PEYEN != 0;
@@ -6830,14 +7092,19 @@ impl<'p> Machine<'p> {
         // CI, RND, SCALB, MANT, TRUNC, RSQRTS, MRB = Rx * Ry, ...) sees an
         // ASTATx written as a register by the instruction before; any
         // other compute does not (the board, 2026-12-07, every compute
-        // after `BIT SET ASTATX 1`).
+        // after `BIT SET ASTATX 1`).  A multifunction one with 101 or 110
+        // in those bits (its multiply's register: `F13 = F2 * F4, F9 =
+        // F11 + F12`, `R9 = R1 + R2, R5 = R1 - R2`) has no condition but
+        // waits as they do (`stat_wait`; the board, 2026-12-09, by
+        // EMUCLK: a cycle more after `BIT TGL ASTATX 0x40000`; with R4 or
+        // F12 there not; insn_fuzz seed 1216178276).
         // Of the shifter's, EXP (EX) alone, which reads AV (the board,
         // 2026-12-07: every
         // shifter operation under `IF EQ` after `BIT SET ASTATX 1`).
         let late_op = dec.compute.is_some_and(|c| matches!(c >> 12 & 7, 5 | 6))
             && !matches!(instr, Instruction::ImmShift { .. } | Instruction::ImmShiftMem { .. })
-            && matches!(Self::instr_compute(&instr), Some(ComputeOp::Alu(_) | ComputeOp::Falu(_) | ComputeOp::Mul(_)))
-            || Self::mrf_add_uui(&instr);
+            && matches!(Self::instr_compute(&instr), Some(ComputeOp::Alu(_) | ComputeOp::Falu(_) | ComputeOp::Mul(_) | ComputeOp::Multi(_)))
+            || Self::mrf_add_uui(&instr, dec.compute);
         self.late_cond = late_op || matches!(Self::instr_compute(&instr), Some(ComputeOp::Shift(ShiftOp::ExpEx { .. })));
         self.flag_wait(&instr);
         self.stat_wait(&instr, late_op);
@@ -6917,6 +7184,17 @@ impl<'p> Machine<'p> {
             return Err(Self::stop(e));
         }
         let glitch_m = self.glitch_apply();
+        let xfer = match self.xfer_fwd_apply(&instr, restart) {
+            Ok(x) => x,
+            Err(e) => return Err(Self::stop(e)),
+        };
+        // PEy addresses from the forwarded base too (the board,
+        // 2026-12-08: in SIMD `R7 = R7 + R1, I3 = R7`, `IF EQ JUMP` not
+        // taken, a NOP, then `R0 = DM(I3, M3)` loads S0 from the word
+        // after the sum's).
+        if let Some(s) = xfer.filter(|s| matches!(s.group, 1 | 4)) {
+            before[s.n] = s.v;
+        }
         let latch = self.alu_latch;
         let branch = matches!(instr, Instruction::Branch { .. } | Instruction::IndirectBranch { .. } | Instruction::Return { .. } | Instruction::BranchCompute { .. });
         self.in_branch = matches!(
@@ -6943,6 +7221,7 @@ impl<'p> Machine<'p> {
             && Self::instr_cond(&instr).is_some_and(|c| c < 31)
             && matches!(self.astat_written, Some((at, ..)) if at + 1 == self.instret))
         .then(|| self.clone());
+        self.bsat_in = self.bsat;
         let halted = self.exec(&instr, pc, next, in_delay);
         // A conditional add right after a fixed ALU compute whose stale
         // condition went the other way from the ASTAT written takes its
@@ -7075,6 +7354,7 @@ impl<'p> Machine<'p> {
             self.simd_y(&instr, before, pc, next)
                 .map_err(|e| Self::stop(format!("{e} at 0x{pc:x} ({}): {}", self.prog.locate(pc), dec.text)))?;
         }
+        self.xfer_fwd_after(&instr, xfer, flushes_before);
         if self.fwd_miss.get() != [None, None] {
             self.fwd_after(&instr, pc, next, in_delay, before);
         }
@@ -7440,7 +7720,7 @@ impl<'p> Machine<'p> {
                 && matches!(Self::instr_compute(&instr), Some(ComputeOp::Alu(_) | ComputeOp::Falu(_) | ComputeOp::Mul(_) | ComputeOp::Multi(_)))
                 && !matches!(instr, Instruction::ImmShift { .. } | Instruction::ImmShiftMem { .. })
                 || matches!(Self::instr_compute(&instr), Some(ComputeOp::Shift(ShiftOp::ExpEx { .. })))
-                || Self::mrf_add_uui(&instr)
+                || Self::mrf_add_uui(&instr, dec.compute)
                 || matches!(instr, Instruction::URegMove { src, .. } | Instruction::UregTransfer { src_ureg: src, .. }
                     if matches!(src & 0xFF, 0x66 | 0x67 | 0x68 | 0x72));
             for k in 0..self.loops.len() {
@@ -8856,10 +9136,16 @@ impl<'p> Machine<'p> {
                     } else {
                         None
                     };
+                    let latch = self.alu_latch;
                     if let Some(c) = compute {
                         self.compute(&c)?;
                     }
                     let late = self.cond_set_just_before(cond);
+                    // Under a condition it does not (the board, 2026-12-08: `IF
+                    // EQ R7 = R7 + R1, I3 = R7` run; xfer_fwd_arm).
+                    if let Some(c) = compute.filter(|_| !self.pey && cond == 31) {
+                        self.xfer_fwd_arm(&c, src_ureg, dst_ureg, latch);
+                    }
                     if let Some(x) = px_in {
                         self.set_r40(dst_ureg, x);
                         self.producers[(dst_ureg & 15) as usize] = Producer { at: self.instret, ..Producer::default() };
@@ -12305,6 +12591,20 @@ mod tests {
         assert_eq!((m.rf(9), (m.s[9] >> 8) as u32), (7, 0));
     }
 
+    /// A forward the other way from a condition two after a fixed-point
+    /// ALU compute takes the ALUSAT as the instruction found it in PEy
+    /// too (the board, 2026-12-09, insn_fuzz seed 1216178867's probes:
+    /// S3 as PEy would have made it).
+    #[test]
+    fn pey_s_forward_takes_the_alusat_the_instruction_found() {
+        let m = run(&["S0 = 0xBD7EAD50", "S8 = 0x62882762", "S12 = 0xBD7EAD51", "S3 = 0x3D7EAD51", "BIT SET MODE1 0x2000", "MMASK = 0x2000",
+                      "BIT SET MODE1 0x200000", "NOP", "NOP", "PUSH STS", "NOP", "MRB = MRB + R4 * R13 (SUFR)", "POP STS",
+                      "R6 = R8 + R0, R6 = R8 - R0", "NOP", "IF GE R3 = R12 + CI - 1", "R8 = PASS R3"]);
+        // PEy's difference wraps: AN and AV, LT by ALUSAT on, so GE is
+        // false and S3 stays; the PASS reads it as the add would make it.
+        assert_eq!(((m.s[3] >> 8) as u32, (m.s[8] >> 8) as u32), (0x3D7E_AD51, 0xBD7E_AD51));
+    }
+
     /// LOGB's and MANT's results are as late as FIX's: the next compute
     /// reading one waits a cycle (the board, 2026-12-08, by EMUCLK).
     #[test]
@@ -13642,6 +13942,13 @@ mod tests {
             ("R0 = EXP R10 (EX)", true),
             ("R9 = LADDR", true),
             ("R9 = USTAT1", false),
+            // The board, 2026-12-09 (insn_fuzz seed 1216178276): a
+            // multifunction compute by its bits (mrf_add_uui).
+            ("F4 = F2 * F4, F9 = F11 + F12", true),
+            ("F4 = F2 * F4, F9 = F11 - F12", false),
+            ("F0 = F2 * F4, F9 = F11 + F12", false),
+            ("F5 = F2 * F4, F9 = F11 + F12", true),
+            ("R4 = R2 * R4 (SSFR), R9 = R11 + R12", false),
         ] {
             let mut l = vec!["BIT CLR ASTATX 0x40000", "DO (PC, 5) UNTIL TF", "NOP", "BIT TGL ASTATX 0x40000"];
             l.extend([next, "NOP", "NOP", "R5 = ASTATX"]);
@@ -14931,6 +15238,29 @@ mod tests {
         assert_eq!(t("MRF = MRF - R12 * R9 (UUI)"), t("MRF = MRF + R12 * R9 (SSI)"));
     }
 
+    /// A multifunction compute waits after an ASTATx write as a
+    /// single-function one with its bits would: 101 or 110 in bits
+    /// 14:12, or 0x84 in bits 21:12 (the board, 2026-12-09, insn_fuzz
+    /// seed 1216178276's probes, by EMUCLK).
+    #[test]
+    fn a_multifunction_compute_waits_after_an_astat_write_by_its_bits() {
+        let t = |x: &str| clocked(&[], &["BIT TGL ASTATX 0x40000", x]);
+        let nop = t("NOP");
+        for (x, wait) in [
+            ("F4 = F2 * F4, F9 = F11 + F12", 1),
+            ("F0 = F2 * F4, F9 = F11 + F12", 0),
+            ("F12 = F2 * F4, F9 = F11 + F12", 0),
+            ("F13 = F2 * F4, F9 = F11 + F12", 1),
+            ("F4 = F2 * F4, F9 = F11 + F12, F10 = F11 - F12", 0),
+            ("R5 = R2 * R4 (SSFR), R9 = R11 + R12", 1),
+            ("R4 = R2 * R4 (SSFR), R9 = R11 + R12", 0),
+            ("R9 = R1 + R2, R5 = R1 - R2", 1),
+            ("R9 = R1 + R2, R4 = R1 - R2", 0),
+        ] {
+            assert_eq!(t(x), nop + wait, "{x}");
+        }
+    }
+
     /// A conflict-cache entry from VISA code does not supply a fetch of
     /// ISA code, nor one from ISA code a fetch of VISA code (the board,
     /// 2026-12-08, insn_fuzz seed 318483753's probes).
@@ -14990,6 +15320,56 @@ mod tests {
             run(&v).rf(3) == 0
         };
         assert!(jumped(3) && !jumped(4));
+    }
+
+    /// A transfer into a DAG register beside a compute that writes its
+    /// source, then a branch on the compute's flags that does not jump:
+    /// a DAG use of the register up to five instructions after the
+    /// branch addresses from the compute's result (the board,
+    /// 2026-12-08, insn_fuzz seed 1216177536; xfer_fwd_arm).
+    #[test]
+    fn a_dag_use_after_an_untaken_branch_sees_the_compute_s_result() {
+        let m = |a: &str, j: &str, mid: &[&str], u: &str| {
+            let mut v = vec!["R7 = 0x1000", "R1 = 0x100", "R10 = 0x3000", "R11 = 0x40", "R12 = 0x3F800000", "M3 = -2", "B3 = 0x1000", "L3 = 0", "R0 = 0", "NOP", "NOP",
+                             "NOP", "NOP", "NOP", "NOP", "R9 = R10 + R11", a, j];
+            v.extend_from_slice(mid);
+            v.extend([u, "NOP"]);
+            run(&v)
+        };
+        let i3 = |a: &str, j: &str, mid: &[&str]| m(a, j, mid, "MODIFY (I3, M3)").i[3];
+        let add = "R7 = R7 + R1, I3 = R7";
+        let eq = "IF EQ JUMP (PC, 2)";
+        // The sum less 2, from right after the branch to five on.
+        for mid in [&[][..], &["NOP"], &["NOP"; 4]] {
+            assert_eq!(i3(add, eq, mid), 0x10FE, "{mid:?}");
+        }
+        assert_eq!(i3(add, eq, &["NOP"; 5]), 0xFFE);
+        // Taken, no branch, a NOP before it, a condition of its own.
+        assert_eq!(i3(add, "IF NE JUMP (PC, 2)", &["NOP"]), 0xFFE);
+        assert_eq!(i3(add, "IF AC R5 = R5 + 1", &["NOP"]), 0xFFE);
+        assert_eq!(m(add, "NOP", &[eq, "NOP"], "MODIFY (I3, M3)").i[3], 0xFFE);
+        assert_eq!(i3("IF EQ R7 = R7 + R1, I3 = R7", eq, &["NOP"]), 0xFFE);
+        // A status read brings the end nearer; BIT SET MODE1 ends it.
+        assert_eq!(i3(add, eq, &["R0 = ASTATX", "NOP", "NOP"]), 0x10FE);
+        assert_eq!(i3(add, eq, &["R0 = ASTATX", "R0 = ASTATX", "NOP", "NOP"]), 0xFFE);
+        assert_eq!(i3(add, eq, &["BIT SET MODE1 0", "NOP"]), 0xFFE);
+        // A move of the register uses it once; a read sees it as it is.
+        assert_eq!(i3(add, eq, &["MODIFY (I3, M3)"]), 0x10FC);
+        let r = m(add, eq, &["NOP"], "R0 = I3");
+        assert_eq!((r.rf(0), r.i[3]), (0x1000, 0x1000));
+        // M: every use in the window; B: the base as well.
+        assert_eq!(i3("R7 = R7 + R1, M3 = R7", eq, &["NOP"]), 0x2100);
+        assert_eq!(m("R7 = R7 + R1, M3 = R7", eq, &["NOP", "MODIFY (I3, M3)"], "MODIFY (I3, M3)").i[3], 0x3200);
+        // A product: not right after the branch.
+        let mul = "R7 = R7 * R1 (SSI), I3 = R7";
+        assert_eq!(i3(mul, "IF MV JUMP (PC, 2)", &[]), 0xFFE);
+        assert_eq!(i3(mul, "IF MV JUMP (PC, 2)", &["NOP"]), 0xF_FFFE);
+        // A float sum: right after the branch, the fixed-point adder's
+        // last output; then the sum.
+        let fadd = "F7 = F12 + F12, I3 = R7";
+        assert_eq!(i3(fadd, eq, &[]), 0x303E);
+        let f = m(fadd, eq, &["NOP"], "MODIFY (I3, M3)");
+        assert_eq!(f.i[3], f.rf(7).wrapping_sub(2));
     }
 
     /// The board's wrong DAG base with a PM access between, for which
