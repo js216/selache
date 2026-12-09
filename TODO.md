@@ -1,14 +1,3 @@
-2. [correctness] Absolute 24-bit addresses (JUMP, CALL, CJUMP, DO and
-   the other imm24 fields): the Programming Reference's chapter 26
-   gives imm24 the range -0x800000:0x7fffff, signed.  selas (item 4)
-   takes 0..0xFFFFFF instead: it refuses `JUMP -1` and accepts
-   `JUMP 0x800000` to 0xFFFFFF.  Measure on the board what the chip does
-   with such a word (is the field sign-extended to 32 bits?), then make
-   selas, selinstr's encoder and disassembler, and selsim follow the
-   Reference and the board, with tests.  If the chip sign-extends, a
-   jump selas encodes to 0x800000 or above goes elsewhere: wrong code;
-   check whether selcc, seld relocations or libsel can produce one.
-
 1. [correctness] (EX) loads and stores on the ADSP-2156x: selas accepts
    them, but the Programming Reference's semaphore chapter limits
    exclusive access to the SC57x/58x/59x, and on the board the 2156x

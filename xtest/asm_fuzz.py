@@ -405,13 +405,13 @@ IMMKIND = {"LSHIFT": "imm8c12", "ASHIFT": "imm8c12", "ROT": "imm8c12", "OR LSHIF
            "BITEXT": "uimm12", "BITEXT NU": "uimm12", "BITDEP": "uimm12", "BFFWRP": "uimm7c12"}
 RANGE = {"imm8c12": (-0x80, 0x7F), "uimm5c12": (0, 0x1F), "uimm6": (0, 0x3F), "uimm12": (0, 0xFFF),
          "uimm7c12": (0, 0x7F), "imm6": (-0x20, 0x1F), "imm7visa": (-0x40, 0x3F), "imm16visa": (-0x8000, 0x7FFF),
-         "uimm16": (0, 0xFFFF), "imm23pc": (-0x400000, 0x3FFFFF), "imm24": (0, 0xFFFFFF),
+         "uimm16": (0, 0xFFFF), "imm23pc": (-0x400000, 0x3FFFFF), "imm24": (-0x800000, 0xFFFFFF),
          "imm24pc": (-0x800000, 0x7FFFFF), "imm32": (-0x80000000, 0xFFFFFFFF)}
 # The PC-relative fields have chapter 26's signed ranges; an absolute
-# address (imm24, Types 8a and 25a) is 0 to 0xFFFFFF, every address the
-# 24-bit field holds (the chapter's -0x800000:0x7fffff is the field read
-# signed, and no address is negative); a 32-bit constant is a word, read
-# signed or unsigned.
+# address (imm24, Types 8a and 25a) is the chapter's -0x800000:0x7fffff
+# or the same 24-bit word unsigned, 0x800000 to 0xFFFFFF: the sequencer's
+# addresses are 24 bits, and the board's L2 code is at 0xB8xxxx (item 2,
+# 2026-12-08); a 32-bit constant is a word, read signed or unsigned.
 
 
 class Case:
@@ -1488,12 +1488,13 @@ class Gen:
         1 in ISA code (the next 48-bit word).  imm32c (Type 18a) and the
         shift counts take none."""
         r = self.r
-        n = r.choice([0, 0, 4, -8, 0x7FFFFFFF])
+        n = r.choice([0, 0, 4, -8, 0x7FFFFFFF, 0x7FFFFF, 0x800000, -0x800000, -0x800001])
         sym = "ext." if not n else f"ext. {'+' if n > 0 else '-'} {abs(n)}"
         k = r.randrange(11)
         def case(text, w, key, mask=FULL):
-            # A 24-bit address field holds no offset past 24 bits.
-            if key in ("LBL:T8a", "LBL:T25a") and not -0x800000 <= n <= 0xFFFFFF:
+            # A 24-bit address's offset is imm24 read signed, the
+            # relocation's addend.
+            if key in ("LBL:T8a", "LBL:T25a") and not -0x800000 <= n <= 0x7FFFFF:
                 return bad(text, "NEG:LBL:wide24")
             c = Case(text, [(w, mask)], keys=[key], single=True)
             c.reloc = ("ext.", n)

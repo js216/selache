@@ -82,11 +82,45 @@ fn compute_reloc_value(
     rela: &Elf32Rela,
     sym_addr: u32,
     pc_addr: u32,
+    do_loop: bool,
     section_name: &str,
     object_path: &str,
 ) -> Result<(u32, RelocEffect)> {
     let rela_type = rela.r_info & 0xff;
-    let target = (sym_addr as i64 + rela.r_addend as i64) as u32;
+    let wide = sym_addr as i64 + rela.r_addend as i64;
+    let target = wide as u32;
+    // A value that does not fit its field is a link error: it used to be
+    // cut to the field's bits, a branch or a load somewhere else.  The
+    // ranges are chapter 26's (Programming Reference) for the field,
+    // with an absolute field's unsigned spelling of the same bits: imm24
+    // -0x800000 to 0xffffff (the sequencer's addresses are 24 bits, and
+    // the board's L2 code at 0xb8xxxx needs the top one), imm32 -2^31 to
+    // 2^32 - 1; PC-relative fields signed: imm24pc, imm23pc (a DO
+    // loop's, its mode in bit 23 above it), imm6pc.
+    let fits = |lo: i64, hi: i64, v: i64, what: &str| -> Result<()> {
+        if (lo..=hi).contains(&v) {
+            return Ok(());
+        }
+        Err(Error::Relocation(format!(
+            "{what} 0x{v:x} at offset 0x{:x} in `{section_name}` of {object_path} does not fit its field ({lo:#x} to {hi:#x})",
+            rela.r_offset
+        )))
+    };
+    let delta = || target.wrapping_sub(pc_addr) as i32 as i64;
+    match rela_type {
+        R_SHARC_ADDR32 | R_SHARC_ADDR_VAR | R_SHARC_PM32 | R_SHARC_DATA32 | R_SHARC_DM_ADDR32 => {
+            fits(-(1 << 31), u32::MAX as i64, wide, "address")?
+        }
+        R_SHARC_PM24 => fits(-0x80_0000, 0xFF_FFFF, wide, "address")?,
+        R_SHARC_PM_PCREL24 if do_loop => fits(-0x40_0000, 0x3F_FFFF, delta(), "loop end offset")?,
+        R_SHARC_PM_PCREL24 => fits(-0x80_0000, 0x7F_FFFF, delta(), "PC-relative offset")?,
+        R_SHARC_PM_LOOP16 => fits(-0x8000, 0x7FFF, delta(), "loop end offset")?,
+        R_SHARC_PM_PCREL6 => fits(-0x20, 0x1F, delta(), "PC-relative offset")?,
+        R_SHARC_DATA6 => fits(-0x20, 0x3F, wide, "value")?,
+        R_SHARC_DATA7 => fits(-0x40, 0x7F, wide, "value")?,
+        R_SHARC_DATA16 => fits(-0x8000, 0xFFFF, wide, "value")?,
+        _ => {}
+    }
 
     match rela_type {
         R_SHARC_NONE => Ok((0, RelocEffect::Noop)),
@@ -108,6 +142,12 @@ fn compute_reloc_value(
         // negative deltas wrap into the upper bits of the 24-bit
         // field; the patcher writes the low three bytes verbatim so
         // the bit pattern already has the right sign extension.
+        // A DO loop's (Types 12 and 13) is 23 bits, the mode in bit 23
+        // (`patch_pm_pcrel24` keeps it).
+        R_SHARC_PM_PCREL24 if do_loop => {
+            let delta = target.wrapping_sub(pc_addr);
+            Ok((delta & 0x007f_ffff, RelocEffect::Write))
+        }
         R_SHARC_PM_PCREL24 => {
             let delta = target.wrapping_sub(pc_addr);
             Ok((delta & 0x00ff_ffff, RelocEffect::Write))
@@ -214,9 +254,18 @@ fn patch_pm_pcrel24(data: &mut [u8], offset: usize, value: u32) {
     if offset + 6 > data.len() {
         return;
     }
-    data[offset + 3] = ((value >> 16) & 0xff) as u8;
+    // A DO loop's mode, bit 23, is no part of its offset: an `(F)` loop
+    // to a label in another section used to lose it.
+    let keep = if is_do_loop(data, offset) { data[offset + 3] & 0x80 } else { 0 };
+    data[offset + 3] = keep | ((value >> 16) & 0xff) as u8;
     data[offset + 4] = ((value >> 8) & 0xff) as u8;
     data[offset + 5] = (value & 0xff) as u8;
+}
+
+/// Whether the 48-bit instruction at `offset` is a DO loop, Type 12a,
+/// 12b or 13a (bits 47:40 0x0c, 0x0d, 0x0e): its reladdr is imm23pc.
+fn is_do_loop(data: &[u8], offset: usize) -> bool {
+    data.get(offset).is_some_and(|&op| (0x0c..=0x0e).contains(&op))
 }
 
 /// Patch a 16-bit signed PC-relative loop-end delta into bytes 4..5
@@ -408,15 +457,17 @@ pub fn apply_relocations(
                 } else {
                     sym_final_addr
                 };
+                let offset =
+                    reloc_byte_offset(rela_type, rela.r_offset, placed[site_ps_idx].qualifier);
+                let do_loop = rela_type == R_SHARC_PM_PCREL24 && is_do_loop(&placed[site_ps_idx].data, offset);
                 let (value, effect) = compute_reloc_value(
                     rela,
                     sym_final_addr,
                     pc_addr,
+                    do_loop,
                     &section_name,
                     &obj.path,
                 )?;
-                let offset =
-                    reloc_byte_offset(rela_type, rela.r_offset, placed[site_ps_idx].qualifier);
                 patch_reloc(
                     &mut placed[site_ps_idx].data,
                     offset,
@@ -529,7 +580,7 @@ mod tests {
     use crate::ldf_ast::SectionQualifier;
 
     fn call(rela: &Elf32Rela, sym: u32, pc: u32) -> Result<u32> {
-        compute_reloc_value(rela, sym, pc, "sec", "obj").map(|(v, _)| v)
+        compute_reloc_value(rela, sym, pc, false, "sec", "obj").map(|(v, _)| v)
     }
 
     fn call_with_sym(
@@ -538,7 +589,7 @@ mod tests {
         pc: u32,
         _name: &str,
     ) -> Result<(u32, RelocEffect)> {
-        compute_reloc_value(rela, sym, pc, "sec", "obj")
+        compute_reloc_value(rela, sym, pc, false, "sec", "obj")
     }
 
     #[test]
@@ -568,10 +619,12 @@ mod tests {
         let rela = Elf32Rela {
             r_offset: 0,
             r_info: R_SHARC_DATA16,
-            r_addend: 0,
+            r_addend: -0x11,
         };
-        let val = call(&rela, 0x12345678, 0).unwrap();
-        assert_eq!(val, 0x5678);
+        // A negative value as its field's bits; past the field is an
+        // error (a_value_past_its_field_is_a_link_error).
+        let val = call(&rela, 0x10, 0).unwrap();
+        assert_eq!(val, 0xFFFF);
     }
 
     #[test]
@@ -579,9 +632,11 @@ mod tests {
         let rela = Elf32Rela {
             r_offset: 0,
             r_info: R_SHARC_DATA6,
-            r_addend: 0,
+            r_addend: -0x11,
         };
-        let val = call(&rela, 0xFF, 0).unwrap();
+        // A negative value as its field's bits; past the field is an
+        // error (a_value_past_its_field_is_a_link_error).
+        let val = call(&rela, 0x10, 0).unwrap();
         assert_eq!(val, 0x3F);
     }
 
@@ -590,9 +645,11 @@ mod tests {
         let rela = Elf32Rela {
             r_offset: 0,
             r_info: R_SHARC_DATA7,
-            r_addend: 0,
+            r_addend: -0x11,
         };
-        let val = call(&rela, 0xFF, 0).unwrap();
+        // A negative value as its field's bits; past the field is an
+        // error (a_value_past_its_field_is_a_link_error).
+        let val = call(&rela, 0x10, 0).unwrap();
         assert_eq!(val, 0x7F);
     }
 
@@ -627,7 +684,7 @@ mod tests {
             r_info: 0xFF,
             r_addend: 0,
         };
-        let err = compute_reloc_value(&rela, 0, 0, "code", "a.doj").unwrap_err();
+        let err = compute_reloc_value(&rela, 0, 0, false, "code", "a.doj").unwrap_err();
         match err {
             Error::UnsupportedRelocationType {
                 reloc_type,
@@ -683,10 +740,61 @@ mod tests {
         let rela = Elf32Rela {
             r_offset: 0,
             r_info: R_SHARC_PM24,
-            r_addend: 0,
+            r_addend: -1,
         };
-        let val = call(&rela, 0xdead_beef, 0).unwrap();
-        assert_eq!(val, 0x00ad_beef);
+        // lbl - 1 below address 0 is imm24's -1, the word 0xffffff.
+        assert_eq!(call(&rela, 0, 0).unwrap(), 0x00ff_ffff);
+        // L2 code at 0xb8xxxx: bit 23 is an address bit (the board,
+        // 2026-12-08: an absolute JUMP there reaches it).
+        assert_eq!(call(&rela, 0x00b8_0001, 0).unwrap(), 0x00b8_0000);
+    }
+
+    /// A value its field cannot hold is a link error, where seld cut it
+    /// to the field's bits: imm24 -0x800000 to 0xffffff, imm24pc and
+    /// imm6pc signed, a DO loop's imm23pc (chapter 26).
+    #[test]
+    fn a_value_past_its_field_is_a_link_error() {
+        let r = |t: u32, a: i32| Elf32Rela { r_offset: 0, r_info: t, r_addend: a };
+        let ok = |t: u32, a: i32, sym: u32, pc: u32, do_loop: bool| {
+            compute_reloc_value(&r(t, a), sym, pc, do_loop, "sec", "obj").is_ok()
+        };
+        assert!(ok(R_SHARC_PM24, 0, 0x00ff_ffff, 0, false));
+        assert!(!ok(R_SHARC_PM24, 0, 0x0100_0000, 0, false));
+        assert!(!ok(R_SHARC_PM24, 0, 0x2000_0000, 0, false));
+        assert!(ok(R_SHARC_PM24, -0x80_0000, 0, 0, false));
+        assert!(!ok(R_SHARC_PM24, -0x80_0001, 0, 0, false));
+        assert!(ok(R_SHARC_PM_PCREL24, 0, 0x7f_ffff, 0, false));
+        assert!(!ok(R_SHARC_PM_PCREL24, 0, 0x80_0000, 0, false));
+        assert!(ok(R_SHARC_PM_PCREL24, 0, 0, 0x80_0000, false));
+        assert!(!ok(R_SHARC_PM_PCREL24, 0, 0, 0x80_0001, false));
+        assert!(ok(R_SHARC_PM_PCREL24, 0, 0x3f_ffff, 0, true));
+        assert!(!ok(R_SHARC_PM_PCREL24, 0, 0x40_0000, 0, true));
+        assert!(ok(R_SHARC_PM_PCREL24, 0, 0, 0x40_0000, true));
+        assert!(!ok(R_SHARC_PM_PCREL24, 0, 0, 0x40_0001, true));
+        assert!(ok(R_SHARC_PM_PCREL6, 0, 0x101f, 0x1000, false));
+        assert!(!ok(R_SHARC_PM_PCREL6, 0, 0x1020, 0x1000, false));
+        assert!(ok(R_SHARC_PM_PCREL6, 0, 0x0fe0, 0x1000, false));
+        assert!(!ok(R_SHARC_PM_PCREL6, 0, 0x0fdf, 0x1000, false));
+        assert!(ok(R_SHARC_PM32, 1, 0xffff_fffe, 0, false));
+        assert!(!ok(R_SHARC_PM32, 2, 0xffff_fffe, 0, false));
+        assert!(!ok(R_SHARC_DATA16, 0, 0x1_0000, 0, false));
+        assert!(!ok(R_SHARC_DATA6, 0, 0x40, 0, false));
+        assert!(!ok(R_SHARC_DATA7, 0, 0x80, 0, false));
+    }
+
+    /// A DO loop's offset is bits 22:0, its mode (`(F)`) bit 23 (Types 12
+    /// and 13): the patch keeps the mode.
+    #[test]
+    fn a_do_loop_keeps_its_mode_bit() {
+        let rela = Elf32Rela { r_offset: 0, r_info: R_SHARC_PM_PCREL24, r_addend: 0 };
+        let (v, e) = compute_reloc_value(&rela, 0x1000 - 3, 0x1000, true, "sec", "obj").unwrap();
+        assert_eq!(v, 0x7f_fffd);
+        let mut data = [0x0e, 0x00, 0x00, 0x80, 0x00, 0x00];
+        patch_reloc(&mut data, 0, R_SHARC_PM_PCREL24, v, e);
+        assert_eq!(data, [0x0e, 0x00, 0x00, 0xff, 0xff, 0xfd]);
+        let mut data = [0x0c, 0x03, 0x00, 0x00, 0x00, 0x00];
+        patch_reloc(&mut data, 0, R_SHARC_PM_PCREL24, 0x7f_fffd, e);
+        assert_eq!(data, [0x0c, 0x03, 0x00, 0x7f, 0xff, 0xfd]);
     }
 
     #[test]

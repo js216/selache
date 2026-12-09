@@ -363,6 +363,16 @@ struct HwLoop {
     end: u32,
     /// Termination condition code as a DO UNTIL reads it (15 = LCE).
     term: u8,
+    /// An arithmetic loop's (term neither LCE nor FOREVER) condition as
+    /// the loop's test sees it after each of the last four instructions
+    /// since the DO,
+    /// the DO's own first: bit 0 the newest; and how many there were
+    /// (`arith_done`).
+    seen: u8,
+    seen_n: u64,
+    /// The body's length in instructions, for an arithmetic loop (0 for
+    /// another).
+    len: usize,
     /// An F1-active counter loop of eleven instructions or more unrolled:
     /// it tests its counter at fetch and leaves without the E2 flush.
     f1: bool,
@@ -374,6 +384,29 @@ struct HwLoop {
     /// What the first pass's waits cost beyond themselves, charged when
     /// the loop ends (on the board it shows at the exit).
     exit: LoopExit,
+}
+
+impl HwLoop {
+    /// Whether an arithmetic loop ends with the pass whose last
+    /// instruction is `a` after the newest one `seen` holds.  The
+    /// condition is the one after the instruction three before that last
+    /// one (the DO itself counting as instruction 0), and no pass ending
+    /// before instruction 3 tests it (the board, 2026-12-08: bodies of 1
+    /// to 12 instructions, LE, EQ, NE, LT, GE, GT, AC and NOT AC, the
+    /// flags set before the DO, first, last or between, `(F)` or not:
+    /// a body of one ends after the third pass at the earliest, one of
+    /// two after the second; the condition set by an instruction in the
+    /// last three of a pass is seen a pass later).  Programming
+    /// Reference, "Arithmetic Loops": tested when the instruction L-2 is
+    /// in E2, the last one in a body of 1 or 2.
+    fn arith_done(&self, a: u64) -> bool {
+        let e = self.seen_n as i64 - 1 + a as i64;
+        if e < 3 || a > 3 {
+            return false;
+        }
+        let back = 3 - a;
+        self.seen_n > back && self.seen >> back & 1 != 0
+    }
 }
 
 /// The I registers (0 to 15) an instruction loads through.
@@ -1353,8 +1386,28 @@ fn byte_to_word(a: u32) -> Option<u32> {
         .map(|&(lo, _, b)| lo + (a - b) / 4)
 }
 
-fn sext24(v: u32) -> i32 {
-    ((v << 8) as i32) >> 8
+/// A DO loop's reladdr (Types 12a, 12b and 13a): imm23pc, bits 22:0,
+/// the mode `(F)` in bit 23 above it (Figures 15-7 to 15-9).  Type 13a's
+/// used to be read as 24 bits, so `DO lab UNTIL EQ (F)` ended 0x800000
+/// words short of lab.
+fn do_offset(field: u32) -> i32 {
+    ((field << 9) as i32) >> 9
+}
+
+/// LADDR's loop type, bits 31:29, of a counter loop: by the body's
+/// length in instructions (the board, 2026-12-08: 1 reads 2, 2 reads 3,
+/// 3 reads 4, 4 and 5 read 5, 6 to 10 read 6, 11 and up 7, whatever
+/// the count, `(F)` or the counter's source); an arithmetic or FOREVER
+/// loop reads 0.
+fn loop_type(len: usize) -> u32 {
+    match len {
+        0 | 1 => 2,
+        2 => 3,
+        3 => 4,
+        4 | 5 => 5,
+        6..=10 => 6,
+        _ => 7,
+    }
 }
 
 /// A data register or an S register: one with a SIMD complement.
@@ -1549,7 +1602,9 @@ impl<'p> Machine<'p> {
             irptl: 0,
             ustat: [0; 4],
             px: 0,
-            lcntr: 0,
+            // As the boot ROM leaves it: the board, 2026-12-08, reads 4
+            // before any loop of the program's, on two boots (selsim 0).
+            lcntr: 4,
             curlcntr: Vec::new(),
             loops: Vec::new(),
             pcstk: Vec::new(),
@@ -2549,10 +2604,21 @@ impl<'p> Machine<'p> {
                 0x3 => self.pc,
                 0x4 => *self.pcstk.last().unwrap_or(&0),
                 0x5 => self.pcstk.len() as u32,
-                0x6 => self.loops.last().map_or(0, |l| l.end),
+                0x6 => match self.loop_seen(8) {
+                    Some(k) => {
+                        let lp = &self.loops[k];
+                        let ty = if lp.term == 15 {
+                            loop_type(self.loop_body(lp.start, lp.end).map_or(0, |b| b.len()))
+                        } else {
+                            0
+                        };
+                        lp.end & 0xFF_FFFF | u32::from(lp.term) << 24 | ty << 29
+                    }
+                    None => 0xFFFF_FFFF,
+                },
                 // With no loop open CURLCNTR reads all ones (board, item
                 // 40, 2026-12-07: before a loop and after one left by (LA)).
-                0x7 => *self.curlcntr.last().unwrap_or(&0xFFFF_FFFF),
+                0x7 => self.loop_seen(9).map_or(0xFFFF_FFFF, |k| self.curlcntr[k]),
                 0x8 => self.lcntr,
                 0x9 => self.board_cycles() as u32,
                 0xA => (self.board_cycles() >> 32) as u32,
@@ -6017,9 +6083,7 @@ impl<'p> Machine<'p> {
     fn loop_abort(&mut self) -> Result<(), String> {
         let lp = self.loops.pop().ok_or("(LA) outside a hardware loop")?;
         self.cycles += lp.exit.cost(false);
-        if lp.term == 15 {
-            self.curlcntr.pop();
-        }
+        self.curlcntr.pop();
         self.pcstk.pop();
         // Programming Reference table 4-42: a jump with loop abort
         // stalls four cycles.
@@ -6900,6 +6964,38 @@ impl<'p> Machine<'p> {
             }
         }
 
+        // An arithmetic loop's condition after this instruction, for
+        // the test at the end of a pass three instructions on.
+        if self.loops.iter().any(|lp| lp.term != 15 && lp.term != 31) {
+            for k in 0..self.loops.len() {
+                let term = self.loops[k].term;
+                if term != 15 && term != 31 {
+                    // A write of ASTATx or ASTATy as a register (a move,
+                    // BIT SET, CLR or TGL) is seen an instruction later
+                    // than a compute's flags or a BIT TST's BTF (the
+                    // board, 2026-12-08: TF by `BIT TGL ASTATX` or `ASTATX
+                    // = R3` four back from a pass's end, by `BIT TST` three
+                    // back): the condition as before it.  Not in a body of
+                    // one, where it is seen three back too (the board: a
+                    // BIT TGL alone, its passes by EMUCLK and BTF after).
+                    let v = match self.astat_written {
+                        Some((at, x, y)) if at == self.instret && self.loops[k].len != 1 => {
+                            let now = (self.astat, self.astat_y);
+                            (self.astat, self.astat_y) = (x, y);
+                            let v = self.cond_both(term);
+                            (self.astat, self.astat_y) = now;
+                            v
+                        }
+                        _ => self.cond_both(term),
+                    }
+                    .map_err(Self::stop)?;
+                    let lp = &mut self.loops[k];
+                    lp.seen = (lp.seen << 1 | u8::from(v)) & 0xF;
+                    lp.seen_n += 1;
+                }
+            }
+        }
+
         // Loop back at the end of a hardware loop.
         if let Some(lp) = self.loops.last().cloned() {
             if pc == lp.end && self.pending.is_none() && self.pc == next {
@@ -6914,7 +7010,7 @@ impl<'p> Machine<'p> {
                 } else if lp.term == 31 {
                     false
                 } else {
-                    self.branch_cond(lp.term).map_err(Self::stop)?
+                    lp.arith_done(0)
                 };
                 if done {
                     self.loops.pop();
@@ -6982,14 +7078,15 @@ impl<'p> Machine<'p> {
                             _ => 0,
                         };
                     }
-                    if lp.term == 15 {
-                        self.curlcntr.pop();
-                    }
+                    self.curlcntr.pop();
                     self.pcstk.pop();
                     // E2-active termination flushes the pipeline; an
                     // F1-active one has fetched past the loop already.
+                    // An arithmetic loop's costs a cycle less (the board,
+                    // 2026-12-08, by EMUCLK: bodies of 1 to 12, ending
+                    // after 3 to 5 passes, all a cycle under selsim's).
                     if !lp.f1 {
-                        self.cycles += 11;
+                        self.cycles += if lp.term == 15 { 11 } else { 10 };
                         self.refill = true;
                         self.fetch_seq = u32::MAX;
                     }
@@ -7168,7 +7265,9 @@ impl<'p> Machine<'p> {
             // Under a condition PEy's holding alone steps it too (the
             // board, 2026-12-07: `IF EQ MODIFY (I2, M3)`).
             DagModify { compute: None, cond, .. } | AddrSwitch { compute: None, cond, .. } if cond != 31 => true,
-            DoLoop { .. } | Nop | Modify { .. } | DagModify { compute: None, .. } | AddrSwitch { compute: None, .. } | BitOp { .. } => false,
+            // A loop's condition holds when it holds in both elements
+            // (Programming Reference, Type 13a; `cond_both`).
+            DoLoop { .. } | DoUntil { .. } | Nop | Modify { .. } | DagModify { compute: None, .. } | AddrSwitch { compute: None, .. } | BitOp { .. } => false,
             // A store goes to both locations whatever is stored: a register
             // with no complement, or an immediate, is written twice
             // (Programming Reference, "Accesses in SIMD mode transfer both an
@@ -7513,8 +7612,7 @@ impl<'p> Machine<'p> {
                     LoopCounter::Immediate(c) => c as u32,
                     LoopCounter::Ureg(u) => self.ureg(u)?,
                 };
-                let rel = ((end_pc << 9) as i32) >> 9;
-                let end = (pc as i64 + rel as i64) as u32;
+                let end = (pc as i64 + do_offset(end_pc) as i64) as u32;
                 // Bit 23 asks for an F1-active loop (PRM "Loop
                 // Categorization"): the same iterations, the counter
                 // tested as the last instruction is fetched, so leaving
@@ -7541,7 +7639,7 @@ impl<'p> Machine<'p> {
                 }
             }
             DoUntil { addr, term } => {
-                let end = (pc as i64 + sext24(addr) as i64) as u32;
+                let end = (pc as i64 + do_offset(addr) as i64) as u32;
                 self.push_loop(next, end, term, None)?;
             }
             DualMove { compute, dm, pm } => {
@@ -7906,9 +8004,7 @@ impl<'p> Machine<'p> {
                 if ops & 0x20 != 0 {
                     let lp = self.loops.pop().ok_or("POP LOOP with an empty loop stack")?;
                     self.cycles += lp.exit.cost(false);
-                    if lp.term == 15 {
-                        self.curlcntr.pop();
-                    }
+                    self.curlcntr.pop();
                 }
                 if ops & 0x02 != 0 {
                     self.pcstk.pop().ok_or("POP PCSTK with an empty PC stack")?;
@@ -8491,6 +8587,38 @@ impl<'p> Machine<'p> {
         Ok(())
     }
 
+    /// The loop stack entry a read of LADDR or CURLCNTR sees, or None for
+    /// an empty stack, which reads all ones (Programming Reference,
+    /// "Loop Address Stack Manipulation"; the board, 2026-12-08).  The
+    /// entry reads end address, termination code << 24 and loop type <<
+    /// 29 (`loop_type`; the board, 2026-12-08: LCE 0x0f, EQ 0, LT 1, LE
+    /// 2, AC 3, FOREVER 0x1f).  A loop that is ending reads as popped
+    /// already (PRM, "Loop Address Stack Status": an F1-active loop
+    /// pops before its end): an F1-active counter loop in its last
+    /// `last` instructions unrolled, the read among them (the board,
+    /// 2026-12-08: LADDR in the last 8, CURLCNTR in the last 9, of
+    /// bodies of 2 to 12 run 2 to 11 times; an E2-active loop at no
+    /// point), and an arithmetic loop in the last two instructions of the
+    /// pass it ends with (the board: bodies of 2 to 12, the read
+    /// anywhere; the condition is known by then, `arith_done`).
+    fn loop_seen(&self, last: u64) -> Option<usize> {
+        let top = self.loops.len().checked_sub(1)?;
+        let lp = &self.loops[top];
+        let arith = lp.term != 15 && lp.term != 31;
+        if !(lp.f1 || arith) {
+            return Some(top);
+        }
+        let Ok(body) = self.loop_body(lp.start, lp.end) else { return Some(top) };
+        let Some(k) = body.iter().position(|&a| a == self.cur_pc) else { return Some(top) };
+        let after = (body.len() - 1 - k) as u64;
+        let ending = if lp.f1 {
+            u64::from(self.curlcntr[top].saturating_sub(1)) * body.len() as u64 + after < last
+        } else {
+            after <= 1 && lp.arith_done(after + 1)
+        };
+        if ending { top.checked_sub(1) } else { Some(top) }
+    }
+
     fn push_loop(&mut self, start: u32, end: u32, term: u8, count: Option<u32>) -> Result<(), String> {
         if self.loops.len() >= 6 {
             return Err("loop stack overflow".into());
@@ -8518,15 +8646,24 @@ impl<'p> Machine<'p> {
                 return Err(format!("hardware loop ends on a branch at 0x{end:x}"));
             }
         }
+        // The counter stack pops and pushes with the loop stack (PRM,
+        // "Loop Address Stack Status"): a DO UNTIL other than LCE pushes
+        // LCNTR as it stands and leaves it (the board, 2026-12-08:
+        // CURLCNTR reads it in an arithmetic or FOREVER loop, all ones
+        // after; selsim pushed nothing, so CURLCNTR read an outer loop's
+        // count).
         if let Some(c) = count {
             self.lcntr = c;
-            self.curlcntr.push(c);
         }
+        self.curlcntr.push(self.lcntr);
         self.pcstk.push(start);
         self.loops.push(HwLoop {
             start,
             end,
             term,
+            seen: 0,
+            seen_n: 0,
+            len: if term != 15 && term != 31 { self.loop_body(start, end).map_or(0, |b| b.len()) } else { 0 },
             f1: false,
             frame: self.i[6],
             first: Some(FirstPass {
@@ -8611,8 +8748,8 @@ impl<'p> Machine<'p> {
                 && !b.iter().any(|&a| {
                     let Some(d) = self.prog.code.get(&a) else { return true };
                     let inner_end = match d.instr {
-                        Ok(Instruction::DoLoop { end_pc, .. }) => Some((a as i64 + i64::from(((end_pc << 9) as i32) >> 9)) as u32),
-                        Ok(Instruction::DoUntil { addr, .. }) => Some((a as i64 + i64::from(sext24(addr))) as u32),
+                        Ok(Instruction::DoLoop { end_pc, .. }) => Some((a as i64 + i64::from(do_offset(end_pc))) as u32),
+                        Ok(Instruction::DoUntil { addr, .. }) => Some((a as i64 + i64::from(do_offset(addr))) as u32),
                         _ => None,
                     };
                     self.changes_flow(a) || inner_end.is_some_and(|e| !self.body_in_order(a + d.len, e))
@@ -12745,6 +12882,150 @@ mod tests {
             "R2 = PCSTKP",
         ]);
         assert_eq!((m.rf(0), m.rf(1), m.rf(2)), (3, 3, 0));
+    }
+
+    /// An arithmetic DO UNTIL loop of `len` instructions, R1 = R1 - 1 at
+    /// `at` (1-based), a pass count in I0 and NOPs elsewhere, after
+    /// `R1 = init` and flags set by `R0 = PASS pre`: R1 at the end, and
+    /// the passes.
+    fn arith_loop(len: usize, at: usize, cond: &str, init: i32, pre: i32) -> (i32, u32) {
+        let mut l = vec![format!("R1 = {init}"), format!("R0 = {pre}"), "I0 = 0".into(), "R0 = PASS R0".into()];
+        l.push(format!("DO (PC, {len}) UNTIL {cond}"));
+        for k in 1..=len {
+            l.push(if k == at { "R1 = R1 - 1".into() } else if k == 1 || (k == 2 && at == 1) { "I0 = MODIFY (I0, 1)".into() } else { "NOP".into() });
+        }
+        let l: Vec<&str> = l.iter().map(String::as_str).collect();
+        let m = run(&l);
+        assert!(m.loops.is_empty());
+        let passes = if len == 1 { (init - m.rf(1) as i32) as u32 } else { m.i[0] };
+        (m.rf(1) as i32, passes)
+    }
+
+    /// An arithmetic loop (any condition but LCE) tests its condition
+    /// after the instruction three before a pass's last, the DO counting
+    /// as instruction 0, and no pass ending before instruction 3 tests it
+    /// (the board, 2026-12-08, bodies of 1 to 12, conditions LE, EQ, NE,
+    /// LT, GE, GT, AC and NOT AC, the flags set before the loop or in it,
+    /// `(F)` or not; Programming Reference, "Arithmetic Loops": the
+    /// condition is tested when the instruction L-2 is in E2).  selsim
+    /// tested the flags at the end of every pass.
+    #[test]
+    fn an_arithmetic_loop_tests_its_condition_three_instructions_back() {
+        // (len, at, cond, init, pre) -> (R1, passes), each the board's.
+        for &(len, at, cond, init, pre, want) in &[
+            (1, 1, "LE", 3, 1, (-3, 6)),
+            (2, 1, "LE", 3, 1, (-1, 4)),
+            (2, 2, "LE", 3, 1, (-2, 5)),
+            (3, 1, "LE", 3, 1, (-1, 4)),
+            (3, 3, "LE", 3, 1, (-1, 4)),
+            (4, 1, "LE", 3, 1, (0, 3)),
+            (4, 2, "LE", 3, 1, (-1, 4)),
+            (12, 9, "LE", 3, 1, (0, 3)),
+            (12, 10, "LE", 3, 1, (-1, 4)),
+            (1, 1, "EQ", 10, 0, (7, 3)),
+            (2, 2, "EQ", 10, 0, (8, 2)),
+            (3, 3, "EQ", 10, 0, (9, 1)),
+            (1, 1, "NE", 3, 0, (-1, 4)),
+            (2, 2, "NE", 3, 0, (0, 3)),
+            (4, 4, "NE", 3, 1, (2, 1)),
+            (6, 1, "NOT AC", 3, 0, (-1, 4)),
+        ] {
+            assert_eq!(arith_loop(len, at, cond, init, pre), want, "{len} {at} {cond} {init} {pre}");
+        }
+    }
+
+    /// A write of ASTATx as a register (a move, BIT SET, CLR or TGL) is
+    /// seen by an arithmetic loop's test an instruction later than a
+    /// compute's flags or a BIT TST's BTF, in a body of two or more (the
+    /// board, 2026-12-08: TF from `BIT TGL ASTATX` three back from a pass
+    /// of five's end is seen a pass later, from `BIT TST` at once; in a
+    /// body of one BIT TGL alone, BTF after it and the passes by EMUCLK).
+    #[test]
+    fn an_astat_write_reaches_an_arithmetic_loop_late() {
+        let passes = |body: &[&str], pre: &[&str]| {
+            let mut l: Vec<&str> = vec!["I0 = 0", "R3 = 0", "R4 = 0x40000"];
+            l.extend(pre);
+            l.push("DO (PC, 5) UNTIL TF");
+            l.extend(body);
+            run(&l).i[0]
+        };
+        let clr = ["USTAT1 = 0", "BIT CLR ASTATX 0x40000"];
+        assert_eq!(passes(&["I0 = MODIFY (I0, 1)", "BIT TGL ASTATX 0x40000", "NOP", "NOP", "NOP"], &clr), 2);
+        assert_eq!(passes(&["R3 = R3 XOR R4", "ASTATX = R3", "I0 = MODIFY (I0, 1)", "NOP", "NOP"], &clr), 2);
+        assert_eq!(passes(&["BIT TGL USTAT1 0x1", "BIT TST USTAT1 0x1", "I0 = MODIFY (I0, 1)", "NOP", "NOP"], &clr), 1);
+        for (pre, n) in [("BIT CLR ASTATX 0x40000", 4u32), ("BIT SET ASTATX 0x40000", 3)] {
+            let m = run(&[pre, "DO (PC, 1) UNTIL TF", "BIT TGL ASTATX 0x40000", "R5 = ASTATX"]);
+            assert_eq!(m.rf(5) >> 18 & 1, u32::from(pre.contains("SET")) ^ (n & 1), "{pre}");
+        }
+    }
+
+    /// LADDR reads the loop's end address, its termination code << 24 and
+    /// its type << 29: by the body's length for a counter loop, 0 for an
+    /// arithmetic or FOREVER loop; all ones with no loop (the board,
+    /// 2026-12-08).  selsim read the address alone, and 0 for none.
+    #[test]
+    fn laddr_reads_the_loop_stack_entry() {
+        for &(len, ty) in &[(1, 2), (2, 3), (3, 4), (4, 5), (5, 5), (6, 6), (10, 6), (11, 7), (20, 7)] {
+            let mut l = vec!["R4 = LADDR".to_string(), format!("LCNTR = 3, DO (PC, {len}) UNTIL LCE")];
+            l.push("R5 = LADDR".into());
+            l.extend((1..len).map(|_| "NOP".to_string()));
+            l.push("R6 = LADDR".into());
+            let l: Vec<&str> = l.iter().map(String::as_str).collect();
+            let m = run(&l);
+            assert_eq!(m.rf(4), 0xFFFF_FFFF);
+            assert_eq!(m.rf(5) >> 24, ty << 5 | 0x0F, "{len}");
+            assert_eq!(m.rf(6), 0xFFFF_FFFF);
+        }
+        for &(cond, code) in &[("EQ", 0u32), ("LT", 1), ("LE", 2), ("AC", 3)] {
+            let l = ["R1 = 2", "R0 = 1", "R0 = PASS R0", &format!("DO (PC, 3) UNTIL {cond}"), "R5 = LADDR", "NOP", "R1 = PASS R1"];
+            let mut m = Machine::new(Box::leak(Box::new(program(&l))));
+            for _ in 0..5 {
+                m.step().unwrap();
+            }
+            assert_eq!(m.rf(5) >> 24, code, "{cond}");
+        }
+    }
+
+    /// An F1-active counter loop reads as popped in its last instructions
+    /// unrolled: LADDR in the last eight, CURLCNTR in the last nine (the
+    /// board, 2026-12-08: a body of 12 run twice, the read at each place
+    /// of the second pass; bodies of 4 and 5 run 3 and 11 times); an
+    /// E2-active one, under eleven unrolled whatever its opcode, never.
+    #[test]
+    fn an_f1_loop_reads_as_popped_in_its_last_instructions() {
+        for k in 1..=12 {
+            let mut l = vec!["R5 = 0x5A".to_string(), "R6 = 0x5A".to_string(), "LCNTR = 2, DO (PC, 12) UNTIL LCE (F)".to_string()];
+            for j in 1..=12 {
+                l.push(if j == k { "R5 = LADDR" } else if j == k + 1 { "R6 = CURLCNTR" } else { "NOP" }.into());
+            }
+            let l: Vec<&str> = l.iter().map(String::as_str).collect();
+            let m = run(&l);
+            // The second pass's reads: the read k is 24 - (12 + k) + 1 from the end.
+            assert_eq!(m.rf(5) == 0xFFFF_FFFF, 13 - k <= 8, "LADDR at {k}");
+            if k < 12 {
+                assert_eq!(m.rf(6) == 0xFFFF_FFFF, 12 - k <= 9, "CURLCNTR at {}", k + 1);
+            }
+        }
+        let m = run(&["LCNTR = 2, DO (PC, 5) UNTIL LCE (F)", "NOP", "R5 = LADDR", "NOP", "NOP", "R6 = CURLCNTR"]);
+        assert_eq!((m.rf(5) >> 24, m.rf(6)), (0xAF, 1));
+    }
+
+    /// A DO UNTIL other than LCE pushes LCNTR as it stands on the counter
+    /// stack, and CURLCNTR reads it in the loop, all ones after; an
+    /// arithmetic loop reads as popped in the last two instructions of
+    /// its last pass (the board, 2026-12-08).  LCNTR is 4 as the boot ROM
+    /// leaves it.  A Type 13a loop's `(F)` is bit 23, above its 23-bit
+    /// offset: selsim read it as part of a 24-bit one and ended the loop
+    /// 0x800000 words away.
+    #[test]
+    fn an_arithmetic_loop_pushes_lcntr_and_pops_early() {
+        let m = run(&["R4 = LCNTR", "LCNTR = 5", "R1 = 1", "DO (PC, 3) UNTIL EQ (F)", "R5 = CURLCNTR", "R6 = LADDR", "R1 = R1 - 1", "R7 = CURLCNTR", "R8 = LCNTR"]);
+        assert_eq!((m.rf(4), m.rf(5), m.rf(7), m.rf(8)), (4, 5, 0xFFFF_FFFF, 5));
+        // Two passes (the first sees the flags before the loop), the last
+        // one's LADDR read popped.
+        assert_eq!((m.rf(1) as i32, m.rf(6)), (-1, 0xFFFF_FFFF));
+        let m = run(&["R1 = 4", "R0 = 1", "R0 = PASS R0", "DO (PC, 4) UNTIL EQ", "R5 = LADDR", "R6 = LADDR", "R7 = LADDR", "R1 = R1 - 1", "R9 = R0"]);
+        assert_eq!((m.rf(5) >> 24, m.rf(6) >> 24, m.rf(7)), (0, 0, 0xFFFF_FFFF));
     }
 
     /// In SIMD mode a load fills Rn from its address and Sn from the next

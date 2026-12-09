@@ -333,10 +333,10 @@ class Gen:
                 return t
 
     def flow(self):
-        """A branch, call, return or loop of Types 8, 9, 11, 12 or 20, a
+        """A branch, call, return or loop of Types 8, 9, 11, 12, 13 or 20, a
         list of lines with labels %L1, %L2 of its own."""
         r, c = self.r, r"IF " + self.cond() + " "
-        k = r.randrange(9)
+        k = r.randrange(10)
         x = [self.comp() for _ in range(4)]
         if k == 0:
             return [f"{r.choice(['', c])}JUMP %L1", x[0], "%L1:"]
@@ -356,6 +356,26 @@ class Gen:
             return [f"LCNTR = {n}, DO %L1 UNTIL LCE"] + body[:-1] + ["%L1:", body[-1]]
         if k == 7:
             return ["PUSH STS", x[0], f"BIT TGL ASTATX 0x{r.getrandbits(14):X}", x[1], "POP STS", x[2]]
+        if k == 8:
+            # An arithmetic loop (Type 13a) of 1 to 12 instructions that
+            # ends: BTF (ASTATx bit 18), which no compute writes, toggled
+            # once a pass, so TF changes from one test to the next.  Reads
+            # of the loop stack (LADDR, CURLCNTR, LCNTR) here and there.
+            # In SIMD the loop ends when TF holds in both elements
+            # (Programming Reference, Type 13a); a BIT op on ASTATx there
+            # is on ASTATy too, so the toggle is both elements', and a
+            # BIT CLR first makes the two BTFs equal (a BIT TST or XOR
+            # before may have set PEx's alone), or the loop never ends.
+            n = r.randrange(1, 13)
+            body = [self.comp() for _ in range(n)]
+            body[r.randrange(n)] = "BIT TGL ASTATX 0x40000"
+            for _ in range(r.randrange(3)):
+                k2 = r.randrange(n)
+                if not body[k2].startswith("BIT"):
+                    body[k2] = f"{self.R()} = {r.choice(['LADDR', 'CURLCNTR', 'LCNTR'])}"
+            f = " (F)" if r.random() < 0.3 else ""
+            same = ["BIT CLR ASTATX 0x40000"] if self.simd else []
+            return same + [f"DO %L1 UNTIL {r.choice(['TF', 'NOT TF'])}{f}"] + body[:-1] + ["%L1:", body[-1]]
         return ["NOP", x[0]]
 
     def jump_else(self):

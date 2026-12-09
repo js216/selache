@@ -1394,8 +1394,15 @@ pub fn encode_word(instr: &Instruction) -> Result<u64, EncodeError> {
         } => encode_type4(compute, access, dreg, offset, cond),
         Instruction::DoLoop { counter, end_pc } => encode_do_loop(counter, end_pc),
         Instruction::DoUntil { addr, term } => {
-            // Type 13: bits[47:40]=0x0E, bits[37:33]=term, bits[23:0]=addr24
-            let word = (0x0Eu64 << 40) | ((term as u64 & 0x1F) << 33) | (addr as u64 & 0xFFFFFF);
+            // Type 13: bits[47:40]=0x0E, bits[37:33]=term, bit 23 the
+            // mode and bits[22:0] reladdr (imm23pc), as Type 12's: a
+            // field past 24 bits used to lose its top bits.
+            if addr > 0xFFFFFF {
+                return Err(EncodeError {
+                    msg: format!("loop end field 0x{addr:X} exceeds 24 bits"),
+                });
+            }
+            let word = (0x0Eu64 << 40) | ((term as u64 & 0x1F) << 33) | addr as u64;
             Ok(word)
         }
         Instruction::DualMove { compute, dm, pm } => encode_type1(compute, dm, pm),
@@ -1450,9 +1457,16 @@ pub fn encode_word(instr: &Instruction) -> Result<u64, EncodeError> {
             }
             Ok((0x17u64 << 40) | ((ops as u64) << 27))
         }
+        // imm24 (chapter 26), its 24 bits: an address past them used to
+        // lose its top bits, a CJUMP somewhere else.
         Instruction::CJump { addr, delayed } => {
+            if addr > 0xFFFFFF {
+                return Err(EncodeError {
+                    msg: format!("absolute address 0x{addr:X} exceeds 24 bits"),
+                });
+            }
             let db = if delayed { 1u64 << 34 } else { 0 };
-            Ok((0x18u64 << 40) | db | (addr as u64 & 0xFFFFFF))
+            Ok((0x18u64 << 40) | db | addr as u64)
         }
         Instruction::CJumpPc { offset } => {
             if !(-(1 << 23)..1 << 23).contains(&offset) {
@@ -4164,6 +4178,14 @@ mod tests {
     }
 
     // -- Error cases --
+
+    #[test]
+    fn error_cjump_and_do_until_fields_too_large() {
+        assert!(encode(&Instruction::CJump { addr: 0x1000000, delayed: true }).is_err());
+        assert!(encode(&Instruction::CJump { addr: 0xFFFFFF, delayed: true }).is_ok());
+        assert!(encode(&Instruction::DoUntil { addr: 0x1000000, term: 0 }).is_err());
+        assert!(encode(&Instruction::DoUntil { addr: 0xFFFFFF, term: 0 }).is_ok());
+    }
 
     #[test]
     fn error_absolute_addr_too_large() {
