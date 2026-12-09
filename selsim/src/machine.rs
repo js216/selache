@@ -854,6 +854,8 @@ struct XferFwd {
     /// The last instruction a use may come in: the second delay slot
     /// once the branch jumps (delayed), else the fifth after it.
     last: u64,
+    /// A status read in place of the branch (`xfer_fwd_apply`).
+    status: bool,
 }
 
 /// A DAG register swapped for an instruction (Machine::xfer_fwd_apply):
@@ -1264,6 +1266,8 @@ pub struct Machine<'p> {
     prev_addr: u64,
     /// The last instruction that stored over the PM bus.
     pm_store_at: u64,
+    /// The last Type 10a whose ELSE stored, not jumping (`reads_memory`).
+    else_store_at: u64,
     /// Per I register, the instruction that loaded it from memory with a
     /// PM store among the two before it.
     pm_store_load: [u64; 16],
@@ -1942,6 +1946,7 @@ impl<'p> Machine<'p> {
             dag_held: 0,
             prev_addr: 0,
             pm_store_at: 0,
+            else_store_at: 0,
             pm_store_load: [0; 16],
             addr_ready: 0,
             compute_held: 0,
@@ -3802,7 +3807,7 @@ impl<'p> Machine<'p> {
             ComputeOp::Multi(MultiOp::MulAlu { .. } | MultiOp::MulDualAddSub { .. }) => (Some(new), None),
             _ => (None, None),
         };
-        self.xfer_fwd = Some(XferFwd { at: self.instret, reg: dst & 0xFF, new, first, reads: 0, last: 6 });
+        self.xfer_fwd = Some(XferFwd { at: self.instret, reg: dst & 0xFF, new, first, reads: 0, last: 6, status: false });
     }
 
     /// Before an instruction: the branch after the transfer keeps the
@@ -3824,10 +3829,38 @@ impl<'p> Machine<'p> {
                 _ => (31, false),
             };
             let late = cond != 31 && Self::branch_flags(cond).iter().any(|&g| self.flags_instret[g] + 1 == self.instret);
-            if la || !late {
+            // A status read there (`reads_status`) in place of the branch
+            // keeps it for a read of the register as such right after,
+            // which sees what a use right after the branch would, and
+            // nothing else (the board, 2026-12-09: `R1 = R5 + R11, I3 =
+            // R1` or the float add, then `BIT TST ASTATX 0x3FFF`, `R6 =
+            // ASTATX`, `BIT TST MODE1 0x1`, `R6 = STKYX` or `BIT SET ASTATX
+            // 0x0`, then `R4 = I3` reads the sum or the fixed-point adder's
+            // last output, after a multiply R1 as it was; with `R6 =
+            // USTAT1` or a NOP there, a NOP before the read, or `MODIFY (I3,
+            // M3)` before it, R1 as it was; insn_fuzz seed 1362952638).
+            if !late && Self::reads_status(instr) {
+                if let Some(x) = self.xfer_fwd.as_mut() {
+                    x.status = true;
+                }
+            } else if la || !late {
                 self.xfer_fwd = None;
             }
             return Ok(None);
+        }
+        if x.status {
+            self.xfer_fwd = None;
+            let (group, n) = (x.reg >> 4 & 0xF, (x.reg & 15) as usize);
+            let Some(v) = x.first.filter(|_| k == 2 && Self::ureg_read_by(instr) == Some(x.reg)) else {
+                return Ok(None);
+            };
+            let (real, real_b) = match group {
+                1 => (std::mem::replace(&mut self.i[n], v), 0),
+                2 => (std::mem::replace(&mut self.m[n], v), 0),
+                3 => (std::mem::replace(&mut self.l[n], v), 0),
+                _ => (self.i[n], std::mem::replace(&mut self.b[n], v)),
+            };
+            return Ok(Some(XferSwap { group, n, v, real, real_b }));
         }
         if restart || k + x.reads > x.last {
             self.xfer_fwd = None;
@@ -3988,6 +4021,19 @@ impl<'p> Machine<'p> {
 
     /// Whether the instruction loads or stores data memory: `Some(true)`
     /// for a store.
+    /// Whether an instruction reads data memory (`else_store_at`).
+    fn reads_memory(instr: &Instruction) -> bool {
+        use Instruction::*;
+        match *instr {
+            UregDagMove { write, .. } | UregMemAccess { write, .. } | UregAbsAccess { write, .. } | SubWordMove { write, .. } => !write,
+            ExclusiveMove { write, .. } | ImmShiftMem { write, .. } => !write,
+            ComputeLoadStore { access, .. } => !access.write,
+            DualMove { dm, pm, .. } => !dm.write || !pm.write,
+            JumpElseMove { dm, .. } => !dm.write,
+            _ => false,
+        }
+    }
+
     fn data_access(instr: &Instruction) -> Option<bool> {
         use Instruction::*;
         match *instr {
@@ -6055,6 +6101,41 @@ impl<'p> Machine<'p> {
         }
     }
 
+    /// What the next compute's operands see after a branch's compute or
+    /// ELSE compute under SF right after a change of the FIFO's pointer
+    /// that the old pointer would run the other way: the registers as
+    /// they were if it runs, as it would leave them if not (Type 9's
+    /// rule, `sf_fwd_set` completing it), or None.
+    fn sf_fwd_alt(&self, cond: u8, els: bool, op: &ComputeOp, runs: bool) -> Option<[u64; 16]> {
+        if self.pey
+            || self.simd
+            || !matches!(cond, 14 | 30)
+            || self.bffwrp_changed.0.wrapping_add(1) != self.instret
+            || (els != ((self.bffwrp_changed.1 >= 32) == (cond == 14))) == runs
+            || matches!(op, ComputeOp::Mul(_) | ComputeOp::Falu(_) | ComputeOp::Dfalu(_))
+        {
+            return None;
+        }
+        if runs {
+            return Some(self.r);
+        }
+        let mut sh = self.clone();
+        sh.trace = false;
+        sh.compute(op).ok().map(|_| sh.r)
+    }
+
+    /// After the compute: `sf_fwd_alt`'s registers to `fwd_stale`, those
+    /// `fwd_as_made` names as made.
+    fn sf_fwd_set(&mut self, alt: Option<[u64; 16]>, op: &ComputeOp) {
+        let Some(mut alt) = alt else { return };
+        for k in Self::fwd_as_made(op) {
+            alt[k] = self.r[k];
+        }
+        let mask = (0..16).filter(|&k| alt[k] != self.r[k]).fold(0u16, |m, k| m | 1 << k);
+        let shift = matches!(op, ComputeOp::Shift(_));
+        self.fwd_stale[0] = (mask != 0).then_some((self.instret + 1, alt, mask, shift, 0));
+    }
+
     /// A compute, its operands as `fwd_stale` has them right after a
     /// conditional instruction.
     fn compute(&mut self, op: &ComputeOp) -> Result<(), String> {
@@ -6116,7 +6197,7 @@ impl<'p> Machine<'p> {
         // waited for a DAG register count against it
         // (cctest_const_array: a product read beside a load through I1
         // set three instructions before, one cycle a pass on the board).
-        let stall = self.operand_wait(op).saturating_sub(self.dag_held);
+        let stall = self.operand_wait(op).saturating_sub(self.dag_held + self.flag_held);
         self.cycles += stall;
         self.compute_held += stall;
         self.set_flags(Self::op_flags(op));
@@ -6253,10 +6334,19 @@ impl<'p> Machine<'p> {
     /// 210 to 212: a delayed conditional jump to itself whose flags slot 2
     /// sets takes 8 cycles a pass, 7 when slot 1 sets them; a jump k
     /// instructions past the target waits nothing).
+    /// Nor are they the instruction just before's for the target's rules
+    /// of a condition set just before (`i_late`, `branch_late`,
+    /// `cond_set_just_before`), the flush between (the board,
+    /// 2026-12-09, by EMUCLK: `F9 = MAX(F0, F1)`, `R9 = R0 + R1` or a
+    /// product in slot 2 of a taken `IF NOT SF JUMP` or `JUMP (DB)`, then
+    /// at the target `IF LE JUMP (PC, L), ELSE DM(I0, M0) = R5` not taken
+    /// and a load through I0, Type 9's `ELSE R13 = R2 + R10`, `IF LE R13
+    /// = R2 + R10` or a 10a ELSE load and a read of R13, none waits;
+    /// insn_fuzz seed 1362951955).
     fn set_flags(&mut self, units: &[usize]) {
         let lead = if self.in_slot { 6 - 2 } else { 0 };
         for &g in units {
-            self.flags_instret[g] = self.instret;
+            self.flags_instret[g] = if self.in_slot { self.instret - 1 } else { self.instret };
             self.flags_cycle[g] = self.cycles.saturating_sub(lead);
         }
     }
@@ -6881,12 +6971,18 @@ impl<'p> Machine<'p> {
     /// F11 + F12`), as the board decodes it (the board, 2026-12-09: a
     /// cycle more after the toggle, and the toggle seen by the test of a
     /// loop at once; into F0, F1 or F12, or F4 with a subtract, FLOAT,
-    /// ABS or a dual add/subtract not; insn_fuzz seed 1216178276).
+    /// ABS or a dual add/subtract not; insn_fuzz seed 1216178276).  The
+    /// multiply with a dual add/subtract whose bits 19:12 read so too,
+    /// fixed or float (the board, 2026-12-09: `F4 = F0 * F4, F7 = F11 +
+    /// F15, F8 = F11 - F15` or `R4 = R0 * R4 (SSFR), R7 = R11 + R15, R8 =
+    /// R11 - R15` right after the toggle in a `DO UNTIL NOT TF` loop shows
+    /// it to the test at once, a second pass where selsim had one; with
+    /// F10 or F7 the difference not; insn_fuzz seed 1362952022).
     fn mrf_add_uui(instr: &Instruction, field: Option<u32>) -> bool {
         !matches!(instr, Instruction::ImmShift { .. } | Instruction::ImmShiftMem { .. })
             && (matches!(Self::instr_compute(instr), Some(ComputeOp::Mul(m)) if m.opcode().is_some_and(|o| o.0 == 0x84))
                 || matches!(Self::instr_compute(instr), Some(ComputeOp::Multi(_)))
-                    && field.is_some_and(|c| c >> 20 & 3 == 1 && c >> 12 & 0xFF == 0x84))
+                    && field.is_some_and(|c| c >> 20 & 3 != 0 && c >> 12 & 0xFF == 0x84))
     }
 
     /// A write of ASTATx, ASTATy, STKYx or STKYy as a register, by a
@@ -7158,6 +7254,19 @@ impl<'p> Machine<'p> {
         // A compute right after an exclusive load over the fabric waits a
         // cycle, a plain data access two; a NOP, an EMUCLK read or another
         // exclusive access does not (board, 2026-12-07).
+        // A read of memory right after a Type 10a that did not jump and
+        // stored waits a cycle, through any DAG register, DM or PM; one
+        // after a plain store, a 10a load or a jump with no access does
+        // not, nor a store or a compute there (the board, 2026-12-09, by
+        // EMUCLK: `IF LE JUMP (PC, L), ELSE DM(I0, M0) = R5` not taken,
+        // with a compute beside, through (M8, I13), or storing through I2,
+        // then `R0 = DM(I1, M1)`, `R0 = PM(I8, M8)` or both, a cycle more
+        // than `DM(I0, M0) = R5` before them; with a NOP between none;
+        // insn_fuzz seed 1362951955's probes).  A wait of the read's own
+        // DAG register covers it.
+        if self.else_store_at != 0 && self.else_store_at + 1 == self.instret && Self::reads_memory(&instr) {
+            self.cycles += 1;
+        }
         let prev = std::mem::replace(&mut self.ex_prev, ExPrev::Other);
         if prev == ExPrev::ExLoad && exclusive.is_none() {
             if Self::data_access(&instr).is_some() {
@@ -7298,6 +7407,24 @@ impl<'p> Machine<'p> {
         };
         let halted = self.exec(&instr, pc, next, in_delay);
         let now = self.instret;
+        // Taken, not delayed, the instruction after the branch in memory
+        // takes that cycle, if a compute there reads such a register, run
+        // or not, and the target nothing (the board, 2026-12-09, by
+        // EMUCLK: after `R9 = R0 + R1`, `IF GT JUMP (PC, L), ELSE R13 = R2
+        // + R10`, `, R13 = R2 + R10`, `ELSE R13 = DM(I0, M0)`, the 10a with
+        // a compute and a store, or through (M8, I13), taken, `R11 = PASS
+        // R13` or `R11 = R13 * R2 (SSI)` after it a cycle more, at L the
+        // cycle any read of a branch's compute's result costs there, both
+        // a cycle each; with a NOP before the branch none of this).
+        let branch_late = if !branch_late.is_empty() && self.flushes != flushes_before && self.pending.is_none() {
+            let after = self.prog.code.get(&next).and_then(|d| d.instr.as_ref().ok()).and_then(Self::instr_compute);
+            if after.is_some_and(|c| Self::compute_reads(&c).iter().any(|r| branch_late.contains(&(r & 15)))) {
+                self.cycles += 1;
+            }
+            Vec::new()
+        } else {
+            branch_late
+        };
         for r in branch_late.into_iter().filter(|&r| r < 16).map(|r| r as usize) {
             for ps in [&mut self.producers, &mut self.producers_y] {
                 if ps[r].at == now {
@@ -7332,9 +7459,10 @@ impl<'p> Machine<'p> {
         // board, 2026-12-08: `R0 = LOGB F10; IF NOT SF JUMP (PC, 1), ELSE
         // MRB = 0, DM(I0, M0) = R1` taken a cycle longer than with R9 the
         // result).
-        if self.branch_lead > self.compute_held {
-            self.cycles += self.branch_lead - self.compute_held;
-            self.compute_held = self.branch_lead;
+        let lead = self.branch_lead.saturating_sub(self.flag_held);
+        if lead > self.compute_held {
+            self.cycles += lead - self.compute_held;
+            self.compute_held = lead;
         }
         // An ALU compute under a condition, run or not, gives a later
         // branch's LT the ALUSAT it would make its flags under; a
@@ -8290,10 +8418,22 @@ impl<'p> Machine<'p> {
                 // Type 11a: a compute runs if the return is taken, an ELSE
                 // compute if it is not (Figure 15-5's e; as Type 9a's on the
                 // board, item 40, 2026-12-07).
+                // Its compute under SF right after a change of the FIFO's
+                // pointer goes to the next compute's operands as Type 9's
+                // does (`sf_fwd_alt`; the board, 2026-12-09: `BFFWRP = R12`
+                // to 76 from 0, then `IF SF RTS, R3 = R6 + R8, R12 = R6 - R8`
+                // not taken and its compute run, then `R13 = PASS R12` or
+                // `R13 = TRUNC F12` reads R12 as it was, `R13 = R12` as
+                // made; with `IF NOT SF` or a NOP between, as made;
+                // insn_fuzz seed 272940853).
+                let fwd_alt = compute.and_then(|c| self.sf_fwd_alt(cond, els, &c, els != x_cond));
                 if let Some(c) = compute.filter(|_| els != x_cond) {
                     self.branch_compute(&c, els && taken)?;
                 } else if let (Some(c), true, false, false) = (compute, els, taken, self.simd) {
                     self.fifo_beside_skipped_else(&c)?;
+                }
+                if let Some(c) = compute {
+                    self.sf_fwd_set(fwd_alt, &c);
                 }
                 if taken {
                     self.flush(delayed);
@@ -8411,36 +8551,13 @@ impl<'p> Machine<'p> {
                 // register as it is), as a compute under SF does
                 // (`fwd_after`).
                 let runs = compute.els != x_cond;
-                let fwd_alt = if !self.pey
-                    && !self.simd
-                    && matches!(cond, 14 | 30)
-                    && self.bffwrp_changed.0.wrapping_add(1) == self.instret
-                    && (compute.els != ((self.bffwrp_changed.1 >= 32) == (cond == 14))) != runs
-                    && !matches!(compute.op, ComputeOp::Mul(_) | ComputeOp::Falu(_) | ComputeOp::Dfalu(_))
-                {
-                    if runs {
-                        Some(self.r)
-                    } else {
-                        let mut sh = self.clone();
-                        sh.trace = false;
-                        sh.compute(&compute.op).ok().map(|_| sh.r)
-                    }
-                } else {
-                    None
-                };
+                let fwd_alt = self.sf_fwd_alt(cond, compute.els, &compute.op, runs);
                 if runs {
                     self.branch_compute(&compute.op, compute.els && taken)?;
                 } else if compute.els && !taken && !self.simd {
                     self.fifo_beside_skipped_else(&compute.op)?;
                 }
-                if let Some(mut alt) = fwd_alt {
-                    for k in Self::fwd_as_made(&compute.op) {
-                        alt[k] = self.r[k];
-                    }
-                    let mask = (0..16).filter(|&k| alt[k] != self.r[k]).fold(0u16, |m, k| m | 1 << k);
-                    let shift = matches!(compute.op, ComputeOp::Shift(_));
-                    self.fwd_stale[0] = (mask != 0).then_some((self.instret + 1, alt, mask, shift, 0));
-                }
+                self.sf_fwd_set(fwd_alt, &compute.op);
                 if taken {
                     self.compute_branch_at = Some(self.instret);
                     self.flush(delayed);
@@ -8678,12 +8795,19 @@ impl<'p> Machine<'p> {
                     self.loop_abort()?;
                 }
                 if let Some(c) = compute {
-                    // As Type 9a's PC-relative form (BranchCompute).
+                    // As Type 9a's PC-relative form (BranchCompute), the
+                    // next compute's view under SF too (the board,
+                    // 2026-12-09: `BFFWRP = R12` or BITDEP, then `IF SF JUMP
+                    // (M8, I13), R12 = R6 - R8` and its ELSE form, then `R13
+                    // = PASS R12` or `R13 = R12 + R6`; insn_fuzz seed
+                    // 272940853's probes).
+                    let fwd_alt = self.sf_fwd_alt(cond, c.els, &c.op, c.els != x_cond);
                     if c.els != x_cond {
                         self.branch_compute(&c.op, c.els && taken)?;
                     } else if c.els && !taken && !self.simd {
                         self.fifo_beside_skipped_else(&c.op)?;
                     }
+                    self.sf_fwd_set(fwd_alt, &c.op);
                 }
                 if taken {
                     // Table 4-40: the load-to-use stall holds for an
@@ -8756,6 +8880,9 @@ impl<'p> Machine<'p> {
                 self.else_dag_lead = self.cycles - waited;
                 let jump = self.branch_cond(cond)? && (!self.simd || self.cond_on(cond, &self.astat_y, CondOf::Branch)?);
                 self.else_dag_lead = 0;
+                if !jump && dm.write {
+                    self.else_store_at = self.instret;
+                }
                 // Under SF right after a change of the FIFO's pointer the
                 // next compute's operands see the ELSE's load as the
                 // pointer was before: loaded if the old SF says the ELSE
@@ -8898,6 +9025,7 @@ impl<'p> Machine<'p> {
                     // six; the first at L past it nothing; after a NOP, or
                     // `IF SF` or `IF FLAG0_IN` after an add, none of this;
                     // insn_fuzz seed 2018613875).
+                    let before_late = self.cycles;
                     if let Some(ready) = i_late {
                         let n = (dm.i_reg & 7) as usize;
                         if jump {
@@ -8912,6 +9040,15 @@ impl<'p> Machine<'p> {
                         } else {
                             self.dag_ready[n] = self.dag_ready[n].max(ready);
                         }
+                    }
+                    // Taken, a store here costs the read after the jump in
+                    // memory its cycle all the same (`else_store_at`; the
+                    // board, 2026-12-09: `IF MV JUMP (PC, L), ELSE DM(I0, M0)
+                    // = R5` or `IF TF ...` taken, `R0 = DM(I1, M1)` after it
+                    // and an EMUCLK read at L, a cycle more than with a NOP
+                    // there); a wait for the I register there covers it.
+                    if jump && dm.write && self.cycles == before_late && self.prog.code.get(&next).and_then(|d| d.instr.as_ref().ok()).is_some_and(Self::reads_memory) {
+                        self.cycles += 1;
                     }
                     if jump {
                         if compute.is_some() {
@@ -12842,6 +12979,137 @@ mod tests {
         // sees the change; without the load it does not.
         assert!(jumped("BITDEP R8 BY R10, R8 = DM(I0, M0)"));
         assert!(!jumped("BITDEP R8 BY R10"));
+    }
+
+    /// Cycles from an EMUCLK read before `body` to one after it.
+    fn clk(pre: &[&str], body: &[&str]) -> u32 {
+        let mut v: Vec<&str> = pre.to_vec();
+        v.push("R6 = EMUCLK");
+        v.extend_from_slice(body);
+        v.extend(["R8 = EMUCLK", "R5 = R8 - R6"]);
+        run(&v).rf(5)
+    }
+
+    /// A branch's compute waits for a float ALU result made just before
+    /// within the branch's wait for its flags (the board, 2026-12-09,
+    /// insn_fuzz seed 1362951955's probes: the same cycles as with an
+    /// operand made long before, every branch form).
+    #[test]
+    fn a_branch_compute_waits_for_its_operand_within_the_flag_wait() {
+        let pre = ["R0 = 0x47E9DAA2", "R1 = 0x2441B3C0", "R2 = 0x3F800000", "R10 = 0x3F800000"];
+        for j in ["IF LE JUMP (PC, 3), ELSE F13 = {x} + F10", "IF GT JUMP (PC, 3), ELSE F13 = {x} + F10", "IF LE JUMP (PC, 3), F13 = {x} + F10"] {
+            let t = |x: &str| clk(&pre, &["F9 = MAX(F0, F1)", &j.replace("{x}", x), "R11 = R14 + R1", "NOP"]);
+            assert_eq!(t("F9"), t("F2"), "{j}");
+        }
+    }
+
+    /// A read of memory right after a Type 10a with a store waits a cycle,
+    /// the 10a taken or not (the board, 2026-12-09, insn_fuzz seed
+    /// 1362951955's probes).
+    #[test]
+    fn a_read_right_after_a_10a_store_waits_a_cycle() {
+        let pre = ["R0 = 0x47E9DAA2", "R1 = 0x2441B3C0", "I0 = 0x2C2AF8", "M0 = 1", "I1 = 0x2C2B10", "M1 = 1", "I8 = 0x2C0010", "M8 = 0",
+                   "R9 = R0 + R1", "NOP", "NOP", "NOP", "NOP", "NOP", "NOP", "NOP"];
+        let t = |a: &str, n: &str| clk(&pre, &[a, n, "R12 = R14 + R1", "NOP"]);
+        let more = |a: &str, n: &str| t(a, n) - t(a, "NOP");
+        for n in ["R0 = DM(I1, M1)", "R0 = PM(I8, M8)"] {
+            assert_eq!(more("IF LE JUMP (PC, 3), ELSE DM(I0, M0) = R5", n), more("DM(I0, M0) = R5", n) + 1);
+            assert_eq!(more("IF LE JUMP (PC, 3), ELSE R6 = DM(I0, M0)", n), more("R6 = DM(I0, M0)", n));
+        }
+        assert_eq!(t("IF LE JUMP (PC, 3), ELSE DM(I0, M0) = R5", "DM(I1, M1) = R0"), t("IF LE JUMP (PC, 3), ELSE DM(I0, M0) = R5", "NOP"));
+        // Taken (MV after an overflowing product): the read skipped.
+        let pre = ["R0 = 0x47E9DAA2", "R1 = 0x2441B3C0", "I0 = 0x2C2AF8", "M0 = 1", "I1 = 0x2C2B10", "M1 = 1", "R9 = R0 * R1 (SSI)", "NOP"];
+        let t = |n: &str| clk(&pre, &["IF MV JUMP (PC, 3), ELSE DM(I0, M0) = R5", n, "R12 = R14 + R1", "NOP"]);
+        assert_eq!(t("R0 = DM(I1, M1)"), t("NOP") + 1);
+    }
+
+    /// Flags set in a taken delayed branch's second slot are not set just
+    /// before the target: a 10a there not taken leaves its I register
+    /// ready, with only the store's cycle for a load after it (the board,
+    /// 2026-12-09, insn_fuzz seed 1362951955's probes: 13 cycles and 12
+    /// with a NOP for the load, where with the flags set just before in
+    /// straight code the load waits for I0).
+    #[test]
+    fn flags_from_a_delay_slot_are_not_set_just_before_the_target() {
+        let pre = ["R0 = 0x47E9DAA2", "R1 = 0x2441B3C0", "I0 = 0x2C2AF8", "M0 = 1", "BFFWRP = 8"];
+        let t = |n: &str| {
+            clk(&pre, &["IF NOT SF JUMP (PC, 4) (DB)", "NOP", "F9 = MAX(F0, F1)", "R11 = R14 + R1", "IF LE JUMP (PC, 3), ELSE DM(I0, M0) = R5", n,
+                        "R12 = R14 + R1", "NOP"])
+        };
+        assert_eq!(t("R0 = DM(I0, M1)"), t("NOP") + 1);
+    }
+
+    /// Taken, a branch's compute under a condition set just before costs
+    /// its late cycle to a compute right after the branch in memory that
+    /// reads it, not to the target (the board, 2026-12-09, insn_fuzz
+    /// seed 1362951955's probes: a read after the branch a cycle more, a
+    /// read at the target in place of a NOP none).
+    #[test]
+    fn a_taken_branch_compute_is_late_for_the_instruction_after_it_in_memory() {
+        let pre = ["R0 = 0x47E9DAA2", "R1 = 0x2441B3C0", "R2 = 5", "R10 = 7"];
+        let t = |skip: &str, at: &str| clk(&pre, &["R9 = R0 + R1", "IF GT JUMP (PC, 3), ELSE R13 = R2 + R10", skip, "R12 = R14 + R1", at]);
+        let base = t("NOP", "NOP");
+        assert_eq!(t("R11 = PASS R13", "NOP"), base + 1);
+        assert_eq!(t("NOP", "R11 = PASS R13"), base);
+        assert_eq!(t("R11 = PASS R13", "R11 = PASS R13"), base + 1);
+    }
+
+    /// A transfer into a DAG register beside a compute writing its
+    /// source, then a status read: a read of the register right after
+    /// sees the compute's result (the board, 2026-12-09, insn_fuzz seed
+    /// 1362952638's probes).
+    #[test]
+    fn a_status_read_after_a_forwarded_transfer_shows_the_result_to_a_read() {
+        let r4 = |c: &str, mid: &str| {
+            let m = run(&["R1 = 0x100", "R5 = 2", "R11 = 3", "R12 = 3", "R13 = 5", "R12 = R12 + R13", c, mid, "R4 = I3"]);
+            (m.rf(4), m.i[3])
+        };
+        assert_eq!(r4("R1 = R5 + R11, I3 = R1", "BIT TST ASTATX 0x3FFF"), (5, 0x100));
+        assert_eq!(r4("R1 = R5 + R11, I3 = R1", "R6 = STKYX"), (5, 0x100));
+        assert_eq!(r4("R1 = R5 + R11, I3 = R1", "NOP"), (0x100, 0x100));
+        assert_eq!(r4("R1 = R5 + R11, I3 = R1", "R6 = USTAT1"), (0x100, 0x100));
+        // A float add: the fixed-point adder's last output; a product: R1.
+        assert_eq!(r4("F1 = F5 + F11, I3 = R1", "BIT TST ASTATX 0x3FFF"), (8, 0x100));
+        assert_eq!(r4("F1 = F5 * F11, I3 = R1", "BIT TST ASTATX 0x3FFF"), (0x100, 0x100));
+    }
+
+    /// A multiply with a dual add/subtract whose compute field reads as
+    /// opcode 0x84 in bits 19:12 shows a toggle of BTF just before it to
+    /// the test of a `DO UNTIL NOT TF` loop at once (the board,
+    /// 2026-12-09, insn_fuzz seed 1362952022's probes).
+    #[test]
+    fn a_multiply_with_dual_add_read_as_0x84_shows_a_toggle_to_the_loop_test() {
+        let passes = |x: &str| {
+            let m = run(&["R0 = 0x3F800000", "R1 = 0x40000000", "R2 = 0x3F000000", "R14 = 0x40400000", "R5 = 0", "BIT SET ASTATX 0x40000",
+                          "DO (PC, 12) UNTIL NOT TF (F)", "R5 = R5 + 1", "R3 = NOT R10", "R6 = CURLCNTR", "R13 = MIN(R13, R12)", "COMP(F1, F0)",
+                          "F13 = F13 + F2, F7 = F13 - F2", "F9 = PASS F14", "R4 = R0 * R4 (SSFR), R7 = R8 + R12, R12 = R8 - R12",
+                          "BIT TGL ASTATX 0x40000", x, "F8 = F2 * F7, F12 = (F9 + F13)/2", "NOP"]);
+            m.rf(5)
+        };
+        let a = passes("F4 = F0 * F4, F7 = F11 + F15, F8 = F11 - F15");
+        assert_eq!(a, passes("F4 = F0 * F4, F7 = F11 + F15"));
+        assert_ne!(a, passes("F4 = F0 * F4, F7 = F11 + F15, F10 = F11 - F15"));
+        assert_eq!(a, passes("R4 = R0 * R4 (SSFR), R7 = R11 + R15, R8 = R11 - R15"));
+    }
+
+    /// A return's compute (or an indirect jump's) under SF right after a
+    /// change of the FIFO's pointer goes to the next compute's operands as
+    /// Type 9's does (the board, 2026-12-09, insn_fuzz seed 272940853's
+    /// probes).
+    #[test]
+    fn a_return_compute_under_sf_forwards_as_type_9s() {
+        let r13 = |b: &str, rd: &str| {
+            let m = run(&["R6 = 0x10", "R8 = 4", "R12 = 76", "BFFWRP = 0", "CALL (PC, 3)", "JUMP (PC, 7)", "NOP",
+                          "BFFWRP = R12", b, rd, "RTS", "NOP", "NOP", "NOP", "NOP"]);
+            m.rf(13)
+        };
+        // The branch sees SF clear, the compute set: it runs, and the next
+        // compute reads R12 as it was, a move as made.
+        assert_eq!(r13("IF SF RTS, R12 = R6 - R8", "R13 = PASS R12"), 76);
+        assert_eq!(r13("IF SF RTS, R12 = R6 - R8", "R13 = R12"), 0xC);
+        // The ELSE form not run: the next compute reads what it would make.
+        assert_eq!(r13("IF SF RTS, ELSE R12 = R6 - R8", "R13 = PASS R12"), 0xC);
+        assert_eq!(r13("IF SF RTS, ELSE R12 = R6 - R8", "R13 = R12"), 76);
     }
 
 
