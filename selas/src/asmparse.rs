@@ -537,6 +537,13 @@ fn parse_instruction_inner_with_extra(
     line: u32,
 ) -> Result<(Instruction, Option<String>, Vec<(String, i64)>)> {
     let (instr, label_ref) = parse_instruction_inner(normalized, line)?;
+    // A register's name is no symbol: `JUMP (PC, I12)` was a branch to a
+    // symbol I12.
+    if let Some(l) = label_ref.as_deref() {
+        if let Some(r) = l.split(|c: char| !(c.is_alphanumeric() || "_.$".contains(c))).find(|t| is_register_name(t)) {
+            return Err(Error::Parse { line, msg: format!("a register where a constant or symbol goes: {r}") });
+        }
+    }
     // Only LoadImm with a label_ref is a candidate for multi-symbol
     // expansion: the SHARC+ assembly syntax lets `ureg = symA + symB`
     // resolve at link time via two relocations against the same imm32
@@ -618,6 +625,8 @@ fn extract_extra_label_addends(rhs: &str, primary: &str) -> Vec<(String, i64)> {
 }
 
 fn parse_instruction_inner(normalized: &str, line: u32) -> Result<(Instruction, Option<String>)> {
+    let normalized = canon_small_literals(normalized);
+    let normalized = normalized.as_ref();
     let upper = normalized.to_uppercase();
 
     let tokens: Vec<&str> = upper.split_whitespace().collect();
@@ -1147,12 +1156,12 @@ fn parse_register_swap(text: &str, line: u32) -> Result<Instruction> {
             let comp = parse_compute_op(before, line)?;
             (after, Some(comp))
         } else if before.contains("<->") {
-            // "Rn<->Sm , compute" — use first comma instead
-            let first_comma = all_commas[0];
-            let b = text[..first_comma].trim();
-            let a = text[first_comma + 1..].trim();
-            let comp = parse_compute_op(a, line)?;
-            (b, Some(comp))
+            // The compute goes first (Type 5a's syntax, `COMPUTE , DREG
+            // <-> CDREG`): `Rn<->Sm , compute` was taken.
+            return Err(Error::Parse {
+                line,
+                msg: format!("the compute goes before the register swap: {text}"),
+            });
         } else {
             return Err(Error::Parse {
                 line,
@@ -2665,19 +2674,13 @@ fn parse_mem_access(text: &str, line: u32) -> Result<(Instruction, Option<String
         let (instr, sym) = parse_mem_access(rest.trim(), line)?;
         return Ok((exclusive(instr, width, line)?, sym));
     }
-    // The width trails the statement, or on a store may sit before the `=`.
-    let upper = text.to_uppercase();
-    for (m, width) in [
-        ("(BWSE)", SubWord::Bwse),
-        ("(SWSE)", SubWord::Swse),
-        ("(BW)", SubWord::Bw),
-        ("(SW)", SubWord::Sw),
-    ] {
-        if let Some(at) = upper.find(m) {
-            let rest = format!("{}{}", &text[..at], &text[at + m.len()..]);
-            let (instr, sym) = parse_mem_access(rest.trim(), line)?;
-            return Ok((sub_word(instr, width, line)?, sym));
-        }
+    // The width trails the statement, or on a store may sit before the
+    // `=`; anywhere else (`DM(I0 (SW), M1)`) it is no width, and the
+    // address does not read.
+    if let Some((at, len, width)) = find_sub_word_group(text) {
+        let rest = format!("{}{}", &text[..at], &text[at + len..]);
+        let (instr, sym) = parse_mem_access(rest.trim(), line)?;
+        return Ok((sub_word(instr, width, line)?, sym));
     }
 
     // Extract memory width modifier before stripping
@@ -2792,6 +2795,39 @@ fn find_exclusive_group(text: &str) -> Option<(usize, usize, ExWidth)> {
     let open = t[..close].rfind('(')?;
     let width = group_width(t, close)?;
     Some((open, close + 1 - open, width))
+}
+
+/// The sub-word width group of a memory access, as
+/// [`find_exclusive_group`] finds `(EX)`: (start, length, width).
+fn find_sub_word_group(text: &str) -> Option<(usize, usize, SubWord)> {
+    let t = text.trim_end();
+    let width = |close: usize| -> Option<(usize, SubWord)> {
+        let open = t[..close].rfind('(')?;
+        let inner: String = t[open + 1..close].chars().filter(|c| !c.is_whitespace()).collect();
+        let w = match inner.to_uppercase().as_str() {
+            "BW" => SubWord::Bw,
+            "BWSE" => SubWord::Bwse,
+            "SW" => SubWord::Sw,
+            "SWSE" => SubWord::Swse,
+            _ => return None,
+        };
+        Some((open, w))
+    };
+    let close = match t.strip_suffix(')') {
+        Some(_) if width(t.len() - 1).is_some() => t.len() - 1,
+        _ => {
+            let eq = find_eq_outside_parens(t)?;
+            let before = t[..eq].trim_end();
+            before.strip_suffix(')')?;
+            before.len() - 1
+        }
+    };
+    let (open, w) = width(close)?;
+    // Before the `=` only on a store: `R0 (SW) = DM(I0, M1)` is none.
+    if close + 1 != t.len() && !has_mem_prefix(t[..open].trim()) {
+        return None;
+    }
+    Some((open, close + 1 - open, w))
 }
 
 /// The exclusive width the group closing at `close` names, if any.
@@ -3285,14 +3321,16 @@ fn try_parse_compound_mem(text: &str, is_lw: bool, line: u32) -> Result<Option<I
             break;
         }
     }
-    // Also check if memory comes first (unusual)
+    // The compute comes first: every syntax table writes `compute,
+    // ACCESS` (Types 1, 3, 4, 6), and a memory access before it, which
+    // was taken, is no form.
     if split.is_none() {
-        for &pos in &commas {
-            let after = text[pos + 1..].trim();
-            let before = text[..pos].trim();
-            if has_mem_prefix_anywhere(before) && !has_mem_prefix_anywhere(after) {
-                split = Some(pos);
-                break;
+        if let Some(&pos) = commas.first() {
+            if has_mem_prefix_anywhere(&text[..pos]) && !has_mem_prefix_anywhere(&text[pos + 1..]) {
+                return Err(Error::Parse {
+                    line,
+                    msg: format!("the compute goes before the memory access: {text}"),
+                });
             }
         }
     }
@@ -3301,15 +3339,8 @@ fn try_parse_compound_mem(text: &str, is_lw: bool, line: u32) -> Result<Option<I
         None => return Ok(None),
     };
 
-    let before = text[..comma_pos].trim();
-    let after = text[comma_pos + 1..].trim();
-
-    let (compute_text, mem_text) =
-        if has_mem_prefix_anywhere(after) && !has_mem_prefix_anywhere(before) {
-            (before, after)
-        } else {
-            (after, before)
-        };
+    let compute_text = text[..comma_pos].trim();
+    let mem_text = text[comma_pos + 1..].trim();
 
     // Check for dual DM+PM move (Type 1)
     if let Some(dual) = try_parse_dual_move(compute_text, mem_text, line)? {
@@ -3857,7 +3888,7 @@ fn pair_reg(name: &str, line: u32) -> Result<Ureg> {
         msg: format!("{name} is not a register pair: a pair is Fn+1:n with n even, F1:0 to F15:14"),
     };
     let (x, y) = body[1..].split_once(':').ok_or_else(bad)?;
-    let (x, y): (u32, u32) = (x.parse().map_err(|_| bad())?, y.parse().map_err(|_| bad())?);
+    let (x, y) = (reg_num(x).ok_or_else(bad)?, reg_num(y).ok_or_else(bad)?);
     if y > 14 || y & 1 != 0 || x != y + 1 {
         return Err(bad());
     }
@@ -3978,9 +4009,11 @@ fn parse_dcompute(text: &str, line: u32) -> Result<ComputeOp> {
     let dst = d_opnd(dst, line)?;
     let by = |t: &str| -> Result<(DOpnd, Option<Ureg>)> {
         match t.split_once("BY") {
+            // The scale is an R register (`BY Ry`, 64-bit Floating-Point
+            // Computations): an F name was taken.
             Some((x, y)) => match d_opnd(y, line)? {
-                Reg(_, r) => Ok((d_opnd(x, line)?, Some(r))),
-                Pair(_) => Err(err()),
+                Reg('R', r) => Ok((d_opnd(x, line)?, Some(r))),
+                _ => Err(err()),
             },
             None => Ok((d_opnd(t, line)?, None)),
         }
@@ -4038,7 +4071,7 @@ fn mf_reg(s: &str) -> Option<(char, u8, &str)> {
         return None;
     }
     let digits = s[1..].chars().take_while(|c| c.is_ascii_digit()).count();
-    if digits == 0 || digits > 2 {
+    if digits == 0 || digits > 2 || (digits == 2 && s.as_bytes()[1] == b'0') {
         return None;
     }
     let n: u8 = s[1..1 + digits].parse().ok()?;
@@ -4626,8 +4659,20 @@ fn reg_class_error(text: &str) -> Option<String> {
         tmpl.push(c as char);
         i += 1;
     }
-    // Modifiers in parentheses at the end do not name registers.
-    let spaced = tmpl.split(" (").next().unwrap_or(&tmpl).to_string();
+    // Modifiers in parentheses at the end do not name registers; a
+    // parenthesis with registers in it (`(R11 + F12)/2`, `ABS (F1 +
+    // F2)`) is operands, and the check used to stop at it.
+    let mut spaced = tmpl.trim_end().to_string();
+    while spaced.ends_with(')') {
+        let Some(open) = spaced.rfind('(') else { break };
+        let inner = &spaced[open + 1..spaced.len() - 1];
+        let words = inner.split([',', ' ']).filter(|w| !w.is_empty());
+        let modifier = inner.bytes().all(|c| c.is_ascii_uppercase() || c == b',' || c == b' ');
+        if !modifier || words.clone().count() == 0 || words.clone().any(|w| w.len() < 2) {
+            break;
+        }
+        spaced = spaced[..open].trim_end().to_string();
+    }
     let words: Vec<&str> = spaced.split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| !w.is_empty()).collect();
     let tmpl = spaced.replace(' ', "");
     let has_r = words.contains(&"R");
@@ -4663,8 +4708,61 @@ fn reg_class_error(text: &str) -> Option<String> {
     bad.then(|| format!("registers of the wrong file for this operation (R fixed point, F floating point): {text}"))
 }
 
+/// The compute with each literal of value 0, 1 or 2 in decimal: the
+/// forms that fix a constant (`Rn = Rx + 1`, `Rn = Rx - 1`, `+ CI - 1`,
+/// `(Rx + Ry)/2`, `MRF = 0`) are matched on its text, and `R0 = R0 +
+/// 0x1` was refused where `R0 = R0 + 1` is taken.  A literal is any
+/// spelling a constant has (decimal, leading zeros or not, and hex); a
+/// value is unchanged by it, so no other form reads differently.
+fn canon_small_literals(text: &str) -> std::borrow::Cow<'_, str> {
+    let b = text.as_bytes();
+    let word = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
+    let mut out = String::new();
+    let mut last = 0;
+    let mut i = 0;
+    while i < b.len() {
+        let starts = b[i].is_ascii_digit() && (i == 0 || !(word(b[i - 1]) || matches!(b[i - 1], b'.' | b'#' | b'$')));
+        if !starts {
+            i += 1;
+            continue;
+        }
+        let mut j = i;
+        while j < b.len() && word(b[j]) {
+            j += 1;
+        }
+        let tok = &text[i..j];
+        let v = if let Some(h) = tok.strip_prefix("0X").or_else(|| tok.strip_prefix("0x")) {
+            u64::from_str_radix(h, 16).ok()
+        } else if tok.bytes().all(|c| c.is_ascii_digit()) {
+            tok.parse::<u64>().ok()
+        } else {
+            None
+        };
+        let float = j < b.len() && b[j] == b'.';
+        // The low half of a register pair, `F1:0`, is no literal.
+        let pair = i > 1 && b[i - 1] == b':' && {
+            let head = text[..i - 1].trim_end_matches(|c: char| c.is_ascii_digit());
+            head.len() < i - 1 && head.ends_with(|c: char| c.is_ascii_alphabetic())
+        };
+        if let Some(v) = v.filter(|&v| v <= 2 && !float && !pair) {
+            if tok != v.to_string() {
+                out.push_str(&text[last..i]);
+                out.push_str(&v.to_string());
+                last = j;
+            }
+        }
+        i = j;
+    }
+    if last == 0 {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    out.push_str(&text[last..]);
+    std::borrow::Cow::Owned(out)
+}
+
 fn parse_compute_op(text: &str, line: u32) -> Result<ComputeOp> {
-    let text = text.trim();
+    let text = canon_small_literals(text.trim());
+    let text = text.as_ref();
 
     if find_pair(text).is_some() {
         return parse_dcompute(text, line);
@@ -4811,6 +4909,18 @@ fn try_parse_bitfifo_imm(text: &str, line: u32) -> Result<Option<Instruction>> {
 /// The bit FIFO's register forms: `BITDEP Rx BY Ry`, `Rn = BITEXT Rx
 /// [(NU)]`, `Rn = BFFWRP` and `BFFWRP = Rx`.
 fn parse_bitfifo_reg(text: &str, line: u32) -> Result<Option<ComputeOp>> {
+    // The register forms take RREG only (Bit FIFO operations: `RREG =
+    // bitext RREG`, `bitdep RREG by RREG`, `bffwrp = RREG`): an F name
+    // was taken.
+    let parse_dreg = |s: &str, line: u32| -> Result<Ureg> {
+        if s.trim().starts_with('F') {
+            return Err(Error::Parse {
+                line,
+                msg: format!("the bit FIFO takes R registers, not F: {text}"),
+            });
+        }
+        parse_dreg(s, line)
+    };
     if let Some(rest) = text.strip_prefix("BITDEP ") {
         let (x, y) = split_at_str(rest, " BY ").ok_or_else(|| Error::Parse {
             line,
@@ -6196,21 +6306,18 @@ fn find_eq_outside_parens(text: &str) -> Option<usize> {
     None
 }
 
+/// A register's number, 0 to 15, as its name writes it: digits alone,
+/// no leading zero (`R01`, `R+5` and `I16` are no registers; every
+/// register file has 16).
+fn reg_num(rest: &str) -> Option<Ureg> {
+    let n: Ureg = rest.parse().ok()?;
+    (n <= 15 && rest == n.to_string()).then_some(n)
+}
+
 fn parse_dreg(name: &str, line: u32) -> Result<Ureg> {
     let name = name.trim();
-    if let Some(rest) = name.strip_prefix('R') {
-        if let Ok(n) = rest.parse::<u8>() {
-            if n <= 15 {
-                return Ok(n as Ureg);
-            }
-        }
-    }
-    if let Some(rest) = name.strip_prefix('F') {
-        if let Ok(n) = rest.parse::<u8>() {
-            if n <= 15 {
-                return Ok(n as Ureg);
-            }
-        }
+    if let Some(n) = name.strip_prefix('R').or_else(|| name.strip_prefix('F')).and_then(reg_num) {
+        return Ok(n);
     }
     Err(Error::UnknownRegister {
         line,
@@ -6225,7 +6332,8 @@ fn parse_reg_index(name: &str, prefix: char, line: u32) -> Result<u8> {
             line,
             name: name.to_string(),
         })?;
-    rest.parse::<u8>().map_err(|_| Error::UnknownRegister {
+    // `I16 = MODIFY (I9, M12)` was taken.
+    reg_num(rest).map(|n| n as u8).ok_or_else(|| Error::UnknownRegister {
         line,
         name: name.to_string(),
     })
@@ -6675,8 +6783,12 @@ fn parse_signed_number(s: &str) -> Option<i64> {
     // Handle negative hex: "-0xNNNN" or "-0XNNNN"
     if let Some(rest) = s.strip_prefix('-') {
         let rest = rest.trim();
+        // `-0x266 + 635` is an expression, which the evaluator below
+        // reads: a hex literal alone is read here.
         if let Some(hex) = rest.strip_prefix("0X").or_else(|| rest.strip_prefix("0x")) {
-            return u32::from_str_radix(hex, 16).ok().map(|v| -(v as i64));
+            if let Ok(v) = u32::from_str_radix(hex, 16) {
+                return Some(-(v as i64));
+            }
         }
         if let Ok(v) = rest.parse::<i64>() {
             return Some(-v);
@@ -6705,8 +6817,20 @@ fn parse_address_or_label(s: &str, line: u32) -> Result<(u32, Option<String>)> {
         return Ok((val, None));
     }
     // Symbolic label — return 0 placeholder + the label name
-    // Labels may start with '_', '.', or an alphabetic character.
+    // Labels may start with '_', '.', or an alphabetic character.  A
+    // comma or an unbalanced parenthesis is no part of one: `DO (L16, 5)`
+    // and `DO (PC, (SW) (5))`, stripped of their outer parentheses, were
+    // labels `L16, 5` and `SW) (5`.
+    let balanced = s
+        .bytes()
+        .try_fold(0i32, |d, c| {
+            let d = d + (c == b'(') as i32 - (c == b')') as i32;
+            (d >= 0).then_some(d)
+        })
+        == Some(0);
     if !s.is_empty()
+        && balanced
+        && !s.contains(',')
         && (s.starts_with('_') || s.starts_with('.') || s.starts_with(char::is_alphabetic))
     {
         return Ok((0, Some(s.to_string())));
@@ -6787,57 +6911,39 @@ fn ureg_code(name: &str) -> Option<Ureg> {
     }
     // Data registers: R0-R15
     if let Some(rest) = name.strip_prefix('R') {
-        return rest.parse::<Ureg>().ok().filter(|&n| n <= 15);
+        return reg_num(rest);
     }
     // F-alias for data registers: F0-F15
     if let Some(rest) = name.strip_prefix('F') {
-        return rest.parse::<Ureg>().ok().filter(|&n| n <= 15);
+        return reg_num(rest);
     }
     // Index registers: I0-I15
     if let Some(rest) = name.strip_prefix('I') {
-        return rest
-            .parse::<Ureg>()
-            .ok()
-            .filter(|&n| n <= 15)
+        return reg_num(rest)
             .map(|n| 0x10 + n);
     }
     // Modify registers: M0-M15
     if let Some(rest) = name.strip_prefix('M') {
-        return rest
-            .parse::<Ureg>()
-            .ok()
-            .filter(|&n| n <= 15)
+        return reg_num(rest)
             .map(|n| 0x20 + n);
     }
     // Length registers: L0-L15
     if let Some(rest) = name.strip_prefix('L') {
-        return rest
-            .parse::<Ureg>()
-            .ok()
-            .filter(|&n| n <= 15)
+        return reg_num(rest)
             .map(|n| 0x30 + n);
     }
     // Base registers: B0-B15
     if let Some(rest) = name.strip_prefix('B') {
-        return rest
-            .parse::<Ureg>()
-            .ok()
-            .filter(|&n| n <= 15)
+        return reg_num(rest)
             .map(|n| 0x40 + n);
     }
     // Shadow/complementary registers: S0-S15 and SF0-SF15 (float alias)
     if let Some(rest) = name.strip_prefix("SF") {
-        return rest
-            .parse::<Ureg>()
-            .ok()
-            .filter(|&n| n <= 15)
+        return reg_num(rest)
             .map(|n| 0x50 + n);
     }
     if let Some(rest) = name.strip_prefix('S') {
-        return rest
-            .parse::<Ureg>()
-            .ok()
-            .filter(|&n| n <= 15)
+        return reg_num(rest)
             .map(|n| 0x50 + n);
     }
     None
@@ -7266,9 +7372,10 @@ mod tests {
         ] {
             assert!(parse_instruction(text).is_err(), "{text}");
         }
-        // Type 3 has the field (Figure 14-6, L).
-        let instr = parse_instruction("R0 = R1 + R2, R1 = DM(I1,M0) (LW)").unwrap();
-        assert_eq!(encode::encode_word(&instr).unwrap(), 0x523E_4080_1012);
+        // Type 3 has the field (Figure 14-6, L).  (R0 is R1's neighbour,
+        // which the long-word load writes: the compute writes R4.)
+        let instr = parse_instruction("R4 = R1 + R2, R1 = DM(I1,M0) (LW)").unwrap();
+        assert_eq!(encode::encode_word(&instr).unwrap(), 0x523E_4080_1412);
     }
 
     // `DM(Mm,Ii)` is the pre-modify spelling: the address is I + M and
@@ -9652,5 +9759,155 @@ mod tests {
     fn lirptl_is_a_register() {
         let w = |t: &str| encode::encode_word(&parse_instruction(t).unwrap()).unwrap();
         assert_eq!(w("R0 = LIRPTL"), w("R0 = MODE1STK"));
+    }
+
+    /// Whether a statement assembles to a 48-bit word.
+    fn takes(t: &str) -> bool {
+        parse_instruction(t).ok().and_then(|i| encode::encode_word(&i).ok()).is_some()
+    }
+
+    fn word(t: &str) -> u64 {
+        encode::encode_word(&parse_instruction(t).unwrap()).unwrap()
+    }
+
+    /// PC, FADDR and DADDR are read-only (Table 2-1) in every load, the
+    /// sub-word and exclusive ones too: `PC = DM(I0, M1) (SW)` was taken.
+    #[test]
+    fn read_only_registers_load_nothing() {
+        for r in ["PC", "FADDR", "DADDR"] {
+            for w in ["", " (SW)", " (BW)", " (SWSE)", " (BWSE)", " (LW)"] {
+                for m in ["DM(I0, M1)", "DM(M1, I0)", "PM(I9, M8)", "DM(I0, 3)", "DM(0x100)", "DM(5, I2)"] {
+                    assert!(!takes(&format!("{r} = {m}{w}")), "{r} = {m}{w}");
+                }
+            }
+            assert!(!takes(&format!("{r} = R0")));
+            assert!(!takes(&format!("{r} = 5")));
+        }
+        assert!(takes("USTAT1 = DM(M1, I0) (SW)"));
+        assert!(takes("DM(I0, M1) = PC (SW)"));
+    }
+
+    /// The averaging add's operands are of one file, `(Rx + Ry)/2` or
+    /// `(Fx + Fy)/2`: the file check stopped at the parenthesis.
+    #[test]
+    fn averaging_add_takes_one_file() {
+        for t in ["R12 = (R11 + F12)/2", "R12 = (F11 + R12)/2", "F12 = (F11 + R12)/2", "F12 = (R11 + R12)/2",
+                  "R12 = (F11 + F12)/2", "F0 = ABS (F1 + R2)", "F0 = ABS (R1 - F2)", "COMP(R1, F2)"] {
+            assert!(!takes(t), "{t}");
+        }
+        assert!(takes("R12 = (R11 + R12)/2"));
+        assert!(takes("F12 = (F11 + F12)/2"));
+        assert!(takes("F0 = ABS (F1 + F2)"));
+    }
+
+    /// One data register written twice in one instruction, by a compute
+    /// and a load or move, by two results of a compute or by both loads
+    /// of a dual move, is refused (Data and Complementary Data Register
+    /// Access Priorities; the assembler refuses two loads of one
+    /// register).
+    #[test]
+    fn a_register_is_written_once() {
+        for t in [
+            "F0 = F1 * F5, F0 = (F8 + F12)/2",
+            "R0 = R1 * R5 (SSFR), R0 = R8 + R12",
+            "R9 = SAT MRF, R9 = R3",
+            "R9 = (R1 + R2)/2, R9 = DM(I0, M1)",
+            "R1 = (R1 + R2)/2, F1 = DM(I0, M1)",
+            "R0 = R1 + R2, R1 = DM(I0, M0) (LW)",
+            "R1 = R2 + R3, R1 = DM(I0, 2)",
+            "R1 = R2 + R3, R1 <-> S2",
+            "R0 = DM(I0, M0), R0 = PM(I8, M8)",
+            "R0 = DM(I0, M0), F0 = PM(I8, M8)",
+            "R1 = R2 + R3, DM(I0, M0) = R4, R1 = PM(I8, M8)",
+            "R2 = R8 + R12, R2 = R8 - R12",
+            "R0 = R1 * R5 (SSFR), R2 = R8 + R12, R2 = R8 - R12",
+            "R2 = R1 * R5 (SSFR), R2 = R8 + R12, R3 = R8 - R12",
+            "F1:0 = F1:0 * F5:4, F1:0 = F9:8 + F13:12",
+            "F1:0 = F3:2 + F5:4, R1 = DM(I0, M1)",
+            "R1 = FEXT R2 BY 3:4, R1 = DM(I0, M1)",
+            "IF EQ JUMP (PC, 3), ELSE R1 = R2 + R3, R1 = DM(I0, M1)",
+            "R3 = R1 + R2, R3 = USTAT1",
+        ] {
+            assert!(!takes(t), "{t}");
+        }
+        for t in [
+            "R0 = R1 + R2, R2 = DM(I0, M0) (LW)",
+            "R1 = R2 + R3, DM(I0, M1) = R1",
+            "R1 = R2 + R3, S1 = DM(I0, M1)",
+            "BTST R1 BY 3, R0 = DM(I0, M4)",
+            "BFFWRP = 0, R0 = PM(I13, M8)",
+            "MRF = MRF + R1 * R5 (SSF), R1 = R8 + R12",
+            "COMP(R1, R2), R1 = DM(I0, M1)",
+        ] {
+            assert!(takes(t), "{t}");
+        }
+    }
+
+    /// A width goes after the access, or on a store before its `=`; in
+    /// the address it is no width.
+    #[test]
+    fn a_width_is_not_in_the_address() {
+        for t in ["R0 = DM(I0 (SW), M1)", "R0 = DM(I0, M1 (SW))", "DM(I0, M1 (BW)) = R0", "R0 = DM((SW) I0, M1)",
+                  "R0 (SW) = DM(I0, M1)", "R0 = PM(I8 (SWSE), M9)"] {
+            assert!(!takes(t), "{t}");
+        }
+        assert_eq!(word("DM(I0, M1) (SW) = R0"), word("DM(I0, M1) = R0 (SW)"));
+        assert!(takes("R0 = DM(I0, M1) (SW)"));
+    }
+
+    /// The constants a compute's form fixes in any spelling of their
+    /// value: `R0 = R0 + 0x1` was refused.
+    #[test]
+    fn fixed_constants_in_any_spelling() {
+        for (a, b) in [
+            ("R0 = R0 + 0x1", "R0 = R0 + 1"),
+            ("R5 = R0 - 0X01", "R5 = R0 - 1"),
+            ("R5 = R0 - 01", "R5 = R0 - 1"),
+            ("R9 = R14 - R2 + CI - 0x1", "R9 = R14 - R2 + CI - 1"),
+            ("R9 = R14 + CI - 0x1", "R9 = R14 + CI - 1"),
+            ("R0 = (R1 + R2)/0x2", "R0 = (R1 + R2)/2"),
+            ("F0 = (F1 + F2)/0x2", "F0 = (F1 + F2)/2"),
+            ("MRF = 0x0", "MRF = 0"),
+            ("MRB = 00", "MRB = 0"),
+            ("R0 = R0 + 0x1, R1 = DM(I0, M1)", "R0 = R0 + 1, R1 = DM(I0, M1)"),
+            ("MRF = MRF - R1 * R6 (SSF), R15 = (R11 + R15)/0x02", "MRF = MRF - R1 * R6 (SSF), R15 = (R11 + R15)/2"),
+            ("IF EQ R0 = R0 - 0x1", "IF EQ R0 = R0 - 1"),
+            ("R1 = BTGL R11 BY -0x266 + 635", "R1 = BTGL R11 BY 21"),
+            ("R1 = FEXT R2 BY 0x2:0x1", "R1 = FEXT R2 BY 2:1"),
+        ] {
+            assert_eq!(word(a), word(b), "{a}");
+        }
+        for t in ["R0 = R0 + 0x2", "R0 = R0 + 2", "R0 = R0 - 0", "R0 = (R1 + R2)/4", "MRF = 1", "R0 = R1 + CI - 2"] {
+            assert!(!takes(t), "{t}");
+        }
+    }
+
+    /// The compute comes first (`compute, ACCESS`, `COMPUTE , DREG <->
+    /// CDREG`); a register is no symbol; the bit FIFO takes R registers.
+    #[test]
+    fn order_symbols_and_bit_fifo_files() {
+        for t in ["DM(I2, M7) = R1, R5 = SAT MRF (UI)", "R1 = DM(I0, M1), R2 = R3 + R4",
+                  "R12 = PM(28, I8), F5:4 = F7:6 * F6", "R10 <-> S8, R1 = R2 + R3", "CALL (PC, I12) (DB)",
+                  "JUMP I12", "JUMP (PC, R3)", "R0 = BITEXT F0", "F0 = BITEXT R1", "BITDEP F1 BY R2", "BFFWRP = F3",
+                  "F3 = BFFWRP"] {
+            assert!(!takes(t), "{t}");
+        }
+        assert!(takes("R0 = BITEXT R1"));
+        // A 64-bit compute's scale is an R register.
+        for t in ["F11:10 = SCALB F1:0 BY F11", "F7:6 = FLOAT R4 BY F4", "R1 = FIX F1:0 BY F2", "R1 = TRUNC F3:2 BY F4"] {
+            assert!(!takes(t), "{t}");
+        }
+        assert!(takes("F11:10 = SCALB F1:0 BY R11"));
+        // A DO loop's end is (PC, n) or a label, and nothing in its
+        // parentheses is a label but a symbol.
+        for t in ["DO (L16, 5) UNTIL LCE", "DO (FOO, 5) UNTIL LCE", "DO (PC, (SW) (5)) UNTIL LCE",
+                  "LCNTR = 3, DO (USTAT5, 5) UNTIL LCE"] {
+            assert!(!takes(t), "{t}");
+        }
+        assert!(takes("DO (PC, (5)) UNTIL LCE"));
+        for t in ["I16 = MODIFY (I9, M12)", "I01 = MODIFY (I1, M2)", "R01 = R1 + R2", "R0 = DM(I0, M01)",
+                  "F1:00 = F3:2 + F5:4", "F01:0 = F3:2 + F5:4", "R00 = R1 * R4 (SSFR), R8 = R8 + R12"] {
+            assert!(!takes(t), "{t}");
+        }
     }
 }
