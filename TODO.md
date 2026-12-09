@@ -1,3 +1,12 @@
+43. [correctness] Reopened: the mutation stage (e694235a6) finds two
+   classes in its first hour.  Every form with an MRF destination is
+   expected to be refused, though selas gives the same words as before
+   and the forms are valid: a fault in the fuzzer's own rules.  And
+   register numbers 16 and up or with leading zeros are still taken in
+   source operands (`R10 = R16 + 1`, `R5 = R05 - 1`).  Fix both in
+   every position, then run the fuzzer for millions of statements on
+   random seeds with no difference before closing.
+
 41. [correctness] An instruction-level fuzzer, selsim against the board,
    below selcc.  Generated instruction sequences (not C), each from random
    register, flag and status state, many to one boot image; compare the
