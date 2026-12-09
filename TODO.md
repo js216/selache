@@ -36,6 +36,17 @@
    Type 6a's immediate shift with a PM move (`shift, PM(...)`, g = 1),
    which the Programming Reference has and selas refuses.
 
+44. [tooling] The C fuzzer throws away a third of its programs: of
+   1.42M runs in fuzz.log since 2026-11-20, 486k are REJECT, and 472k
+   of those are gcc refusing the case under -pedantic-errors, nearly
+   all for pointer comparisons and assignments between distinct or
+   differently signed pointer types.  Those programs never reach
+   selcc.  Let the host check take them (turn just those diagnostics
+   back into warnings, for gcc and clang alike), check what selcc
+   does with each kind (C99 needs a diagnostic; a warning is enough),
+   and keep refusing real undefined behaviour.  Then confirm the
+   REJECT rate drops and the recovered cases pass.
+
 3. [perf] Regression from 6238598c1 ("one array's walks on one DAG",
    the same_bus rule), found on outside code: a loop that loads four
    walks from L2 and stores four to L1, with nothing paired, now has
