@@ -28,7 +28,8 @@ struct __sel_fft_last {
 };
 
 /* A stage of few groups, each group's butterflies in turn, the twiddles
-   stepped with them: pairs >= 2. */
+   stepped with them: pairs >= 2.  A group's pairs need not all be done:
+   re, im and the twiddles may start part way into the first group. */
 void __sel_fft_dif_j(const struct __sel_fft_stage *d);
 
 /* A stage of many groups, each pair of butterflies through every group
@@ -36,5 +37,17 @@ void __sel_fft_dif_j(const struct __sel_fft_stage *d);
 void __sel_fft_dif_g(const struct __sel_fft_stage *d);
 
 void __sel_fft_dif_last2(const struct __sel_fft_last *d);
+
+/* Bin order: count entries from out, for bins k on, each k with its
+   32 bits reversed and shifted right by -shift (shift < 0). */
+struct __sel_fft_bins {
+	unsigned *out;
+	unsigned k;
+	unsigned count;
+	int shift;
+};
+
+/* count >= 1. */
+void __sel_fft_bins(const struct __sel_fft_bins *d);
 
 #endif /* LIBSEL_FFT_INTERNAL_H */

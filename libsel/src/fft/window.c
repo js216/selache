@@ -46,15 +46,3 @@ float sel_window(unsigned w, unsigned k, unsigned n)
 		return 1.0f;
 	}
 }
-
-void sel_window_apply(unsigned w, float *re, float *im, unsigned n)
-{
-	unsigned k;
-
-	for (k = 0U; k < n; k++) {
-		const float v = sel_window(w, k, n);
-
-		re[k] *= v;
-		im[k] *= v;
-	}
-}

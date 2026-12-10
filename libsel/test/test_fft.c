@@ -164,12 +164,94 @@ TEST(test_windows)
 		ASSERT_TEST(fabsf(sel_window(w, 10U, n) - sel_window(w, n - 10U, n)) < 1e-5f);
 }
 
+/* Every stage one call at a time, and in chunks of units, are
+   sel_fft_rev bit for bit. */
+TEST(test_fft_stages)
+{
+	static float r2[SEL_FFT_MAX], i2[SEL_FFT_MAX];
+	struct sel_fft f;
+	unsigned n, j, s, chunk;
+
+	for (n = SEL_FFT_MIN; n <= SEL_FFT_MAX; n *= 2U) {
+		ASSERT_TEST(sel_fft_init(&f, n, twr, twi) == 0);
+		for (chunk = 1U; chunk <= SEL_FFT_UNITS(n); chunk = chunk * 3U + 1U) {
+			for (j = 0; j < n; j++) {
+				re[j] = r2[j] = rnd();
+				im[j] = i2[j] = rnd();
+			}
+			sel_fft_rev(&f, re, im);
+			s = 0U;
+			do {
+				unsigned u = 0U, next = (n >> (s + 1U)) < 4U ? 0U : s + 1U;
+
+				while (u < SEL_FFT_UNITS(n)) {
+					unsigned e = u + chunk < SEL_FFT_UNITS(n) ? u + chunk : SEL_FFT_UNITS(n);
+
+					sel_fft_stage_part(&f, r2, i2, s, u, e);
+					u = e;
+				}
+				s = next;
+			} while (s != 0U);
+			for (j = 0; j < n; j++)
+				ASSERT_TEST(re[j] == r2[j] && im[j] == i2[j]);
+		}
+		for (j = 0; j < n; j++) {
+			re[j] = r2[j] = rnd();
+			im[j] = i2[j] = rnd();
+		}
+		sel_fft_rev(&f, re, im);
+		s = 0U;
+		do
+			s = sel_fft_stage(&f, r2, i2, s);
+		while (s != 0U);
+		for (j = 0; j < n; j++)
+			ASSERT_TEST(re[j] == r2[j] && im[j] == i2[j]);
+	}
+}
+
+/* The set-up in steps fills the same tables as in one call. */
+TEST(test_fft_init_steps)
+{
+	static float r2[SEL_FFT_MAX], i2[SEL_FFT_MAX];
+	struct sel_fft f, g;
+	unsigned n, j, step;
+
+	for (n = SEL_FFT_MIN; n <= SEL_FFT_MAX; n *= 2U) {
+		ASSERT_TEST(sel_fft_init(&f, n, twr, twi) == 0);
+		for (step = 1U; step < n; step = step * 5U + 3U) {
+			ASSERT_TEST(sel_fft_plan(&g, n, r2, i2) == 0);
+			for (j = 0; j < SEL_FFT_TWIDDLES(n); j += step)
+				sel_fft_init_step(&g, j, j + step < SEL_FFT_TWIDDLES(n) ? j + step : SEL_FFT_TWIDDLES(n));
+			for (j = 0; j < SEL_FFT_TWIDDLES(n); j++)
+				ASSERT_TEST(twr[j] == r2[j] && twi[j] == i2[j]);
+		}
+	}
+	ASSERT_TEST(sel_fft_plan(&g, 12U, r2, i2) != 0);
+}
+
+/* The bin table is sel_fft_bin, filled in steps or at once. */
+TEST(test_fft_bin_table)
+{
+	static unsigned t[SEL_FFT_MAX];
+	unsigned n, k;
+
+	for (n = SEL_FFT_MIN; n <= SEL_FFT_MAX; n *= 2U) {
+		sel_fft_bin_table(n, t, 0U, n / 3U);
+		sel_fft_bin_table(n, t, n / 3U, n);
+		for (k = 0; k < n; k++)
+			ASSERT_TEST(t[k] == sel_fft_bin(n, k));
+	}
+}
+
 int main(void)
 {
 	RUN(test_fft_bad_sizes);
 	RUN(test_fft_sizes_windows);
 	RUN(test_fft_rev_bins);
 	RUN(test_windows);
+	RUN(test_fft_stages);
+	RUN(test_fft_init_steps);
+	RUN(test_fft_bin_table);
 	printf("all fft tests passed\n");
 	return 0;
 }

@@ -20,16 +20,31 @@
 #define SEL_FFT_MAX 16384U
 
 /* The twiddle factors of an n-point transform: each array n floats,
-   eight-byte aligned, the caller's for as long as the plan is used. */
+   eight-byte aligned, the caller's for as long as the plan is used; the
+   first SEL_FFT_TWIDDLES(n) entries of each are filled. */
 struct sel_fft {
 	unsigned n;
 	float *tw_re;
 	float *tw_im;
 };
 
+#define SEL_FFT_TWIDDLES(n) ((n) - 4U)
+
 /* Fills f's twiddles for n points; 0, or -1 when n is not a supported
-   size. */
+   size.  On the board, with libsel's code in L1, 75,000 cycles at 4096
+   points, 295,000 at 16384: about 18 an entry. */
 int sel_fft_init(struct sel_fft *f, unsigned n, float *tw_re, float *tw_im);
+
+/* The same in steps, for a caller that may not hold the core that long:
+   sel_fft_plan sets f up without filling its tables (0, or -1 for a
+   size not supported), and sel_fft_init_step fills entries [from, to)
+   of SEL_FFT_TWIDDLES(n).  The steps must go in order, as those from
+   n / 2 on are copied from those below; they fill the tables exactly as
+   sel_fft_init does.  On the board, about 34 cycles an entry below n / 2
+   and 3 from there on, plus some 200 a call: 9,000 at most for 256
+   entries. */
+int sel_fft_plan(struct sel_fft *f, unsigned n, float *tw_re, float *tw_im);
+void sel_fft_init_step(const struct sel_fft *f, unsigned from, unsigned to);
 
 /* The forward and the inverse transform, the output in natural order. */
 void sel_fft(const struct sel_fft *f, float *re, float *im);
@@ -43,7 +58,40 @@ void sel_fft_rev(const struct sel_fft *f, float *re, float *im);
 void sel_ifft_rev(const struct sel_fft *f, float *re, float *im);
 unsigned sel_fft_bin(unsigned n, unsigned k);
 
-/* Puts n points in bit-reversed order into natural order and back. */
+/* The stages one call at a time: stage s in place, s from 0, returning
+   the next stage, or 0 after the last (the last two stages run as one,
+   so there are log2(n) - 1 calls).  Running them all is sel_fft_rev;
+   with re and im swapped, sel_ifft_rev.  On the board, the data in
+   L1 (re and im, and tw_re and tw_im, in different blocks), the longest
+   stage of 4096 points takes 8,500 cycles, of 8192 16,700, of 16384
+   33,100; with the data in L2 a stage of 4096 takes up to 58,000
+   (selsim: 41,000, as it undercounts L2 there).  A whole transform:
+   65,000 cycles at 4096 points in L1, 131,000 at 8192, 304,000 at
+   16384, 367,000 at 4096 in L2. */
+unsigned sel_fft_stage(const struct sel_fft *f, float *re, float *im,
+		       unsigned s);
+
+/* Part of stage s: its units [from, to) of SEL_FFT_UNITS(n), a unit
+   being four butterflies (or two runs of four points of the last two
+   stages).  The units of a stage may run in any order and any split;
+   all of them make the same stage as sel_fft_stage, bit for bit.  For
+   buffers in L2, where a whole stage holds the core long.  On the
+   board a call costs about 600 cycles and then 10 a unit in L1, 60 to
+   100 a unit in L2: 16 units of a 4096-point stage in L2 take 1,500
+   to 2,100. */
+#define SEL_FFT_UNITS(n) ((n) / 8U)
+void sel_fft_stage_part(const struct sel_fft *f, float *re, float *im,
+			unsigned s, unsigned from, unsigned to);
+
+/* The bit-reversed order as a table: out[k] = sel_fft_bin(n, k) for k
+   in [from, to), so a caller may fill it in steps.  Bin k lies at k's
+   log2(n) low bits reversed, nothing more.  On the board 10 cycles an
+   entry; sel_fft_bin, about 95 a call. */
+void sel_fft_bin_table(unsigned n, unsigned *out, unsigned from,
+		       unsigned to);
+
+/* Puts n points in bit-reversed order into natural order and back; on
+   the board 26 cycles a point, 106,600 at 4096 points. */
 void sel_fft_bitrev(float *re, float *im, unsigned n);
 
 /* Windows, periodic: w(k) for point k of n, those that taper least at
@@ -56,10 +104,15 @@ void sel_fft_bitrev(float *re, float *im, unsigned n);
 #define SEL_WIN_KAISER 4U /* beta 8 */
 #define SEL_WINDOWS 5U
 
-/* Window w at point k of n; an unknown w is the uniform window. */
+/* Window w at point k of n; an unknown w is the uniform window.  On
+   the board 270 to 1,050 cycles a call, the Kaiser 7,300.  These
+   functions are in small objects, linked only when used, and
+   placed by seld like any function, by its estimate of heat: from L2
+   the set-up and the windows take about twice the cycles. */
 float sel_window(unsigned w, unsigned k, unsigned n);
 
-/* Multiplies n points, re and im alike, by window w. */
+/* Multiplies n points, re and im alike, by window w: on the board 453
+   cycles a point with the Hann window. */
 void sel_window_apply(unsigned w, float *re, float *im, unsigned n);
 
 #endif /* LIBSEL_SELFFT_H */

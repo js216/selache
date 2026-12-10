@@ -28,7 +28,8 @@
 //   R4 = d: re, im, tw_re, tw_im, h, groups, pairs
 // One stage, its groups one after another, each group's pairs of
 // butterflies j, j + 1 in turn, the twiddles stepped with them: for the
-// first stages, of few groups of many butterflies.  pairs = h / 2 >= 2.
+// first stages, of few groups of many butterflies.  pairs >= 2, h / 2
+// for whole groups, fewer for part of one.
 .GLOBAL __sel_fft_dif_j.;
 __sel_fft_dif_j.:
       R0 = I0;  DM(I7, M7) = R0;
@@ -464,3 +465,57 @@ sel_fft_bitrev.:
       NOP;
 .sel_fft_bitrev..end:
       .type sel_fft_bitrev.,STT_FUNC;
+
+.SECTION/SW seg_auto_swco.sel_fft_bin.;
+
+// unsigned sel_fft_bin(unsigned n, unsigned k)   (selfft.h)
+//   R4 = n, a power of two, R8 = k < n
+// k's log2(n) bits reversed: all 32 reversed by BITREV, then shifted
+// right by 32 - log2(n), which is LEFTZ(n) + 1.
+.GLOBAL sel_fft_bin.;
+sel_fft_bin.:
+      I4 = R8;
+      R1 = LEFTZ R4;
+      R2 = 1;
+      R1 = R1 + R2;
+      BITREV (I4, 0);
+      R1 = -R1;
+      R0 = I4;
+      R0 = LSHIFT R0 BY R1;
+      I12 = DM(M7, I6);
+      JUMP (M14, I12) (DB);
+      RFRAME;
+      NOP;
+.sel_fft_bin..end:
+      .type sel_fft_bin.,STT_FUNC;
+
+.SECTION/SW seg_auto_swco.__sel_fft_bins.;
+
+// void __sel_fft_bins(const struct __sel_fft_bins *d)   (fft_internal.h)
+//   R4 = d: out, k, count >= 1, shift < 0
+// out[i] = k + i, its 32 bits reversed by BITREV and shifted by shift.
+.GLOBAL __sel_fft_bins.;
+__sel_fft_bins.:
+      R0 = I1;  DM(I7, M7) = R0;
+      I4 = R4;
+      R2 = DM(1, I4);
+      R3 = DM(2, I4);
+      R5 = DM(3, I4);
+      R0 = DM(0, I4);
+      I1 = R0;
+      R6 = 1;
+      LCNTR = R3, DO .__sel_fft_bins_end UNTIL LCE;
+            I4 = R2;
+            BITREV (I4, 0);
+            R0 = I4;
+            R0 = LSHIFT R0 BY R5;
+            DM(I1, M6) = R0;
+.__sel_fft_bins_end:
+            R2 = R2 + R6;
+      R0 = DM(1, I7);  I1 = R0;
+      I12 = DM(M7, I6);
+      JUMP (M14, I12) (DB);
+      RFRAME;
+      NOP;
+.__sel_fft_bins..end:
+      .type __sel_fft_bins.,STT_FUNC;
