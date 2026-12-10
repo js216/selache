@@ -16,8 +16,11 @@ $(BUILD)/%.o: src/%.c | $(BUILD)
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -Iinclude -c -o $@ $<
 
+# A test links its area's objects and those of the areas named here.
+USES_fft = math
+
 $(BUILD)/test_%: test/test_%.c $(OBJS) | $(BUILD)
-	$(CC) $(CFLAGS) -o $@ $< $(filter-out $(BUILD)/support/bss.o,$(sort $(wildcard $(BUILD)/$*/*.o) $(BUILD)/support/errno.o))
+	$(CC) $(CFLAGS) -o $@ $< $(filter-out $(BUILD)/support/bss.o,$(sort $(foreach a,$* $(USES_$*),$(wildcard $(BUILD)/$(a)/*.o)) $(BUILD)/support/errno.o)) -lm
 
 test: $(TBINS)
 	@fail=0; for t in $(TBINS); do \
