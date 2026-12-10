@@ -9,7 +9,8 @@ Core toolchain:
 
 Libraries:
 
-- **libsel**: C library: string, math, stdlib, ctype, stdio, signal
+- **libsel**: C library: string, math, stdlib, ctype, stdio, signal;
+  an FFT and a FIR accelerator driver
 - **selelf**: ELF/archive parsing and writing
 - **selinstr**: SHARC+ instruction encoder, disassembler, VISA packing
 
@@ -50,6 +51,9 @@ Example workflow:
 - `__builtin_copysignf`/`fminf`/`fmaxf`: as C has them, NaN included
 - `__SELACHE__`: predefined by selcc
 - `<selbss.h>`: `__sel_zero_bss()` zeroes what the boot leaves out
+- `<selfft.h>`: complex FFT of 2^k points, planar, in place, and windows
+- `<selfir.h>`: one pass of the FIR accelerator
+- `<sel2156x.h>`: the ADSP-2156x memory-mapped registers
 - `__builtin_` names libsel's headers expand to: `va_start_sel`,
   `complex_i`, `nanf`, `inff`, `huge_val`/`f`/`l`, and one per `<math.h>`
   classification or comparison macro

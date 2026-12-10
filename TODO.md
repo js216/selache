@@ -1,18 +1,3 @@
-45. [libsel] User decision, 2026-12-10: three pieces of in-house DSP
-   firmware move into libsel, with libsel's usual MIT header: the
-   ADSP-2156x memory-mapped register definitions as a chip header,
-   the FFT (windows, twiddles, radix-2 stages, and the hand-scheduled
-   SIMD decimation-in-frequency kernel: in place, planar, two
-   butterflies at once on PEx and PEy, one twiddle table per stage)
-   behind a plain C interface for 2^k sizes, and a driver for the FIR
-   accelerator.  Adapt the names to libsel's conventions and drop
-   every mention of the product they came from.  Check that the
-   register header is written from the Hardware Reference, not copied
-   from a vendor header.  Test each in libsel's suite: the FFT against
-   a direct DFT for every size, both directions and windows, in selsim
-   and on the board; the FIR driver against a C reference, on the
-   board.
-
 41. [correctness] An instruction-level fuzzer, selsim against the board,
    below selcc.  Generated instruction sequences (not C), each from random
    register, flag and status state, many to one boot image; compare the
