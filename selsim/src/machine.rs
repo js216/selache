@@ -1266,6 +1266,8 @@ pub struct Machine<'p> {
     prev_addr: u64,
     /// The last instruction that stored over the PM bus.
     pm_store_at: u64,
+    /// The instruction that last put a FIFO pointer change on `bffwrp_hist`.
+    wrp_pushed_at: u64,
     /// The last Type 10a whose ELSE stored, not jumping (`reads_memory`).
     else_store_at: u64,
     /// Per I register, the instruction that loaded it from memory with a
@@ -1946,6 +1948,7 @@ impl<'p> Machine<'p> {
             dag_held: 0,
             prev_addr: 0,
             pm_store_at: 0,
+            wrp_pushed_at: 0,
             else_store_at: 0,
             pm_store_load: [0; 16],
             addr_ready: 0,
@@ -3495,7 +3498,16 @@ impl<'p> Machine<'p> {
         self.bffwrp_hist.retain(|&(from, _)| from > now);
         if w != self.bffwrp {
             self.bffwrp_hist.push((now + 6, self.bffwrp));
-            if self.bffwrp_changed.0 != self.instret {
+            self.wrp_pushed_at = self.instret;
+            // One in a taken delayed branch's second slot is no change
+            // just before for the target's SF tests, the flush between
+            // (the board, 2026-12-09: BITEXT or `BFFWRP = R6` from 32 to
+            // 21 in slot 2 of `CALL (DB)`, then at the target `IF SF R10
+            // = PASS R9`, `IF NOT SF ...`, or `IF SF RTS (DB), R10 = PASS
+            // R9` and its ELSE form, and `R13 = PASS R10` reads R10 as
+            // made; in slot 1 alike; insn_fuzz seed 234089939).
+            let slot2 = self.in_slot && self.slot_lead.1 == self.instret;
+            if self.bffwrp_changed.0 != self.instret && !slot2 {
                 self.bffwrp_changed = (self.instret, self.bffwrp);
             }
         }
@@ -5851,10 +5863,17 @@ impl<'p> Machine<'p> {
             ComputeOp::Shift(s) => {
                 use ShiftOp::*;
                 match *s {
-                    Lshift { rx, ry, .. } | OrLshift { rx, ry, .. } | Ashift { rx, ry, .. }
-                    | OrAshift { rx, ry, .. } | Rot { rx, ry, .. } | Btst { rx, ry } | Bclr { rx, ry, .. }
+                    // The OR forms read Rn too, and wait for it (the board,
+                    // 2026-12-09, by EMUCLK: after a product or a float
+                    // result into R9, `R9 = R9 OR LSHIFT R8 BY R14`, OR
+                    // ASHIFT, OR FDEP and OR FDEP (SE) a cycle longer, `R9 =
+                    // FDEP R8 BY R14` not; in SIMD such a wait makes a
+                    // condition test by MODE1 as it stands, insn_fuzz seed
+                    // 127859632).
+                    OrLshift { rn, rx, ry } | OrAshift { rn, rx, ry } | OrFdep { rn, rx, ry } | OrFdepSe { rn, rx, ry } => v.extend([rx, ry, rn]),
+                    Lshift { rx, ry, .. } | Ashift { rx, ry, .. } | Rot { rx, ry, .. } | Btst { rx, ry } | Bclr { rx, ry, .. }
                     | Bset { rx, ry, .. } | Btgl { rx, ry, .. } | Fext { rx, ry, .. } | Fdep { rx, ry, .. }
-                    | FextSe { rx, ry, .. } | OrFdep { rx, ry, .. } | OrFdepSe { rx, ry, .. } | FdepSe { rx, ry, .. } => v.extend([rx, ry]),
+                    | FextSe { rx, ry, .. } | FdepSe { rx, ry, .. } => v.extend([rx, ry]),
                     Exp { rx, .. } | ExpEx { rx, .. } | Leftz { rx, .. } | Lefto { rx, .. }
                     | Fpack { rx, .. } | Funpack { rx, .. } | Bitext { rx, .. } => v.push(rx),
                     Bitdep { rx, ry } => v.extend([rx, ry]),
@@ -7758,6 +7777,20 @@ impl<'p> Machine<'p> {
         }
         if blocked && !last_of_loop || self.dual_reads_one_block && alone {
             self.cycles += 1;
+            // Two loads in one block hold a change of the bit FIFO's
+            // pointer beside them that cycle too, as a load and a store do
+            // (exec, DualMove; the board, 2026-12-09: `BFFWRP = R1, R12 =
+            // DM(I0, M1), R5 = PM(I8, M8)` in one block from 49 to 0, two
+            // instructions, then `IF SF JUMP (PC, 2), ELSE ..., DM(I0, M1) =
+            // R14` waiting a cycle for its compute's operand jumps, with a
+            // NOP more not; with the PM load alone it does not at one
+            // instruction fewer, the change
+            // comes as before; insn_fuzz seed 127860149).
+            if dual_conflict && self.wrp_pushed_at == self.instret {
+                if let Some(last) = self.bffwrp_hist.last_mut() {
+                    last.0 += 1;
+                }
+            }
             // The fetch the conflict puts off holds the instructions behind
             // it, and with them the requests the L2 reads among them make
             // three stages early (xtest/simcal_mb.py set 176, lu_st_k1:
@@ -13110,6 +13143,48 @@ mod tests {
         // The ELSE form not run: the next compute reads what it would make.
         assert_eq!(r13("IF SF RTS, ELSE R12 = R6 - R8", "R13 = PASS R12"), 0xC);
         assert_eq!(r13("IF SF RTS, ELSE R12 = R6 - R8", "R13 = R12"), 76);
+    }
+
+    /// A change of the FIFO's pointer in a taken delayed branch's second
+    /// slot is no change just before for the target's SF tests (the
+    /// board, 2026-12-09, insn_fuzz seed 234089939's probes).
+    #[test]
+    fn a_fifo_change_in_slot_2_does_not_misread_at_the_target() {
+        let r13 = |t: &str| {
+            let m = run(&["BFFWRP = 32", "R6 = 21", "R9 = 0x1234", "R10 = 0x55", "CALL (PC, 4) (DB)", "NOP", "BFFWRP = R6", "JUMP (PC, 5)", t,
+                          "R13 = PASS R10", "NOP", "RTS", "NOP"]);
+            m.rf(13)
+        };
+        assert_eq!(r13("IF SF R10 = PASS R9"), 0x55);
+        assert_eq!(r13("IF NOT SF R10 = PASS R9"), 0x1234);
+        assert_eq!(r13("IF SF RTS (DB), R10 = PASS R9"), 0x55);
+    }
+
+    /// An OR shift reads its Rn and waits for it (the board, 2026-12-09,
+    /// insn_fuzz seed 127859632's probes, by EMUCLK).
+    #[test]
+    fn an_or_shift_waits_for_its_rn() {
+        let t = |s: &str, c: &str| clk(&["R1 = 3", "R6 = 5", "R8 = 1", "R14 = 3"], &[s, c]);
+        for c in ["R9 = R9 OR LSHIFT R8 BY R14", "R9 = R9 OR ASHIFT R8 BY R14", "R9 = R9 OR FDEP R8 BY R14"] {
+            assert_eq!(t("R9 = R1 * R6 (SSI)", c), t("R9 = R1 + R6", c) + 1, "{c}");
+        }
+        assert_eq!(t("R9 = R1 * R6 (SSI)", "R9 = FDEP R8 BY R14"), t("R9 = R1 + R6", "R9 = FDEP R8 BY R14"));
+    }
+
+    /// Two loads in one block beside a change of the bit FIFO's pointer
+    /// hold the change their extra cycle too (the board, 2026-12-09,
+    /// insn_fuzz seed 127860149's probes).
+    #[test]
+    fn two_loads_in_one_block_hold_a_fifo_change() {
+        let jumped = |nops: usize| {
+            let mut v = vec!["I0 = 0x2C2AF8", "M0 = 1", "I8 = 0x2C2B10", "M8 = 0", "R1 = 0", "R4 = 0x3F800000", "BFFWRP = 49", "R6 = 0x11",
+                             "NOP", "NOP", "NOP", "NOP", "NOP", "NOP", "BFFWRP = R1, R12 = DM(I0, M0), R5 = PM(I8, M8)"];
+            v.extend(std::iter::repeat("NOP").take(nops));
+            v.extend(["R7 = R4 * R4 (SSI)", "IF SF JUMP (PC, 2), ELSE R3 = PASS R7, DM(I0, M0) = R14", "R6 = 0x22", "NOP"]);
+            run(&v).rf(6) == 0x11
+        };
+        assert!(jumped(1));
+        assert!(!jumped(2));
     }
 
 
