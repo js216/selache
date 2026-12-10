@@ -6152,6 +6152,12 @@ impl<'p> Machine<'p> {
         match *op {
             ComputeOp::Multi(MultiOp::MulAlu { fp: true, .. } | MultiOp::MulDualAddSub { fp: true, .. } | MultiOp::DualAddSub { fp: true, .. })
             | ComputeOp::Multi(MultiOp::DMulAddSub { .. }) => w(),
+            // `MRF = MRF +/- Rx * Ry` writes no Rm (the board, 2026-12-09:
+            // `IF SF JUMP (PC, L), ELSE MRF = MRF - R3 * R5 (SSF), R6 = R11
+            // + R12, R10 = DM(I0, M1)` after a BITDEP, the ELSE not run,
+            // then `R10 = R10 OR FDEP R0 BY R9` or `R13 = R10 + R0` reads
+            // R10 as loaded, R0 as it is; insn_fuzz seed 1983546926).
+            ComputeOp::Multi(MultiOp::MulAlu { mul_sel: 1 | 3, .. }) => Vec::new(),
             ComputeOp::Multi(MultiOp::MulAlu { rm, .. } | MultiOp::MulDualAddSub { rm, .. }) => vec![(rm & 15) as usize],
             _ => Vec::new(),
         }
@@ -7672,7 +7678,15 @@ impl<'p> Machine<'p> {
         // BFFWRP from 20 to 124, then `IF SF R10 = BSET R14 BY 26` and
         // `R11 = PASS R10` reads R10 as made; with a NOP before the
         // BITEXT as it was; insn_fuzz seed 1362950967).
-        if self.bffwrp_changed.0 == self.instret && (Self::uses_pm_bus(&instr) || fifo_cond_late) {
+        // A write of BFFWRP under such a condition is not: the next
+        // compute still reads as before (the board, 2026-12-09: `IF AV F9
+        // = -F3`, `IF AV R9 = R9 + 1` or `F9 = -F3`, then `IF NOT AC
+        // BFFWRP = 12` from 61, then `IF NOT SF JUMP (PC, L), R3 = R11 +
+        // R12` not taken and its compute run, then `COMPU(R14, R3)` reads
+        // R3 as it was; with a NOP before the write as well; insn_fuzz
+        // seed 1983546788).
+        let cond_late_compute = fifo_cond_late && matches!(instr, Instruction::Compute { .. });
+        if self.bffwrp_changed.0 == self.instret && (Self::uses_pm_bus(&instr) || cond_late_compute) {
             self.bffwrp_changed.0 = u64::MAX - 1;
         }
         if self.fwd_miss.get() != [None, None] {
@@ -16011,6 +16025,32 @@ mod tests {
         assert_eq!(near, [8, 21, 34]);
         let far: Vec<u32> = (1..=2).map(|n| t("R11 = PM(I8, M8)", 5, n)).collect();
         assert_eq!(far, [11, 27]);
+    }
+
+    /// A BFFWRP write under a condition the instruction before set still
+    /// leaves the next compute reading a branch compute's register as it
+    /// was (the board, 2026-12-09, insn_fuzz seed 1983546788).
+    #[test]
+    fn a_conditional_bffwrp_write_keeps_the_stale_sf_forward() {
+        let r = |before: &str| {
+            let m = run(&["BFFWRP = 61", "NOP", "NOP", "NOP", "NOP", "NOP", "NOP", "NOP", "NOP", "R3 = 0xF1782C2B", "R11 = 0", "R12 = 0x126", "R9 = 0",
+                          before, "IF NOT AC BFFWRP = 12", "IF NOT SF JUMP (PC, 3), R3 = R11 + R12", "R0 = PASS R3", "NOP", "NOP"]);
+            (m.rf(0), m.rf(3))
+        };
+        assert_eq!(r("R9 = R9 + 1"), (0xF178_2C2B, 0x126));
+        assert_eq!(r("NOP"), (0xF178_2C2B, 0x126));
+    }
+
+    /// `MRF = MRF - Rx * Ry` beside a Type 10a ELSE writes no data
+    /// register: after a FIFO change the next compute reads the ELSE's
+    /// load as loaded and R0 as it is (the board, 2026-12-09, insn_fuzz
+    /// seed 1983546926).
+    #[test]
+    fn an_mrf_product_beside_a_skipped_else_holds_no_data_register() {
+        let m = run(&["I0 = 0x2C0000", "M1 = 0", "R0 = 1", "R2 = 0x1234", "DM(I0, M1) = R2", "BFFWRP = 30", "NOP", "NOP", "NOP", "NOP", "NOP", "NOP",
+                      "NOP", "NOP", "R10 = 5", "R9 = 0x12", "R14 = 8", "BITDEP R9 BY R14",
+                      "IF SF JUMP (PC, 2), ELSE MRF = MRF - R3 * R5 (SSF), R6 = R11 + R12, R10 = DM(I0, M1)", "R13 = R10 + R0", "NOP"]);
+        assert_eq!(m.rf(13), 0x1235);
     }
 
     /// A conditional ALU compute not run right after a write of MODE1
