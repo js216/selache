@@ -22,6 +22,14 @@
    Type 6a's immediate shift with a PM move (`shift, PM(...)`, g = 1),
    which the Programming Reference has and selas refuses.
 
+46. [perf] User decision, 2026-12-10: make libsel's FFT kernel faster
+   (from item 45), and the natural-order output too.  Work from first
+   principles only: the Programming Reference's pipeline, SIMD and
+   memory rules, the board's cycle counts, and published FFT methods
+   (radix-4, split radix, stage merging, twiddle layout).  The cycle
+   target is kept privately, outside the repo; no other library's
+   source is read for this.
+
 44. [tooling] The C fuzzer throws away a third of its programs: of
    1.42M runs in fuzz.log since 2026-11-20, 486k are REJECT, and 472k
    of those are gcc refusing the case under -pedantic-errors, nearly
