@@ -1039,6 +1039,10 @@ pub struct Machine<'p> {
     mode1_written: Option<(u64, u32)>,
     /// This instruction's condition sees such an ASTAT write (`step`).
     late_cond: bool,
+    /// The instruction's compute is a single multiply (`cond`).
+    mul_cond: bool,
+    /// The last ASTAT write was a BIT operation (`cond`).
+    astat_written_bit: bool,
     /// The last write of ASTATx, ASTATy, STKYx or STKYy as a register,
     /// a BIT operation's included (`stat_wait`).
     stat_written_at: u64,
@@ -1378,9 +1382,10 @@ pub struct Machine<'p> {
     /// wrote, which the ASTAT as written would have decided the other
     /// way: its instruction count and whether it ran (`cond`); then, if
     /// it did not, the AC it would have left, a conditional add's carry
-    /// in right after (`alu`).
-    cond_other: std::cell::Cell<Option<(u64, bool)>>,
-    ac_other: Option<(u64, bool, bool)>,
+    /// in right after (`alu`), and its AV, with whether it is a float
+    /// ALU compute's (`ExpEx`); each element its own.
+    cond_other: std::cell::Cell<[Option<(u64, bool)>; 2]>,
+    ac_other: [Option<(u64, bool, bool, bool)>; 2],
     /// The last instruction a compute's condition was tested in.
     cond_tested: std::cell::Cell<u64>,
     /// Where a compute's condition last came out false (`step`).
@@ -1811,6 +1816,8 @@ impl<'p> Machine<'p> {
             stky_written_at: u64::MAX - 1,
             mode1_written: None,
             late_cond: false,
+            mul_cond: false,
+            astat_written_bit: false,
             stat_written_at: u64::MAX - 2,
             stat_read_at: u64::MAX - 2,
             astat_read_at: 0,
@@ -1913,8 +1920,8 @@ impl<'p> Machine<'p> {
             cond_as_branch: false,
             in_branch: false,
             ci_from_cond: std::cell::Cell::new([None, None]),
-            cond_other: std::cell::Cell::new(None),
-            ac_other: None,
+            cond_other: std::cell::Cell::new([None, None]),
+            ac_other: [None, None],
             cond_tested: std::cell::Cell::new(u64::MAX),
             cond_false: std::cell::Cell::new(u64::MAX),
             fwd_miss: std::cell::Cell::new([None, None]),
@@ -3043,6 +3050,7 @@ impl<'p> Machine<'p> {
                             || self.stky_written_at + 1 == self.instret;
                         self.astat_write_pc = self.cur_pc;
                         self.astat_written = Some((self.instret, x, y));
+                        self.astat_written_bit = self.bit_op;
                     }
                     self.bsat = self.mode1 & MODE1_ALUSAT != 0;
                     self.bsat_at = u64::MAX - 1;
@@ -3355,7 +3363,18 @@ impl<'p> Machine<'p> {
             return Ok(true);
         }
         let a = match self.astat_written {
-            Some((at, x, y)) if at + 1 == self.instret && !self.late_cond && !self.astat_rewritten => {
+            // A multiply sees one written as a register, not by BIT (the
+            // board, 2026-12-10: `MRB = 0` clearing MV, `ASTATX = R3` or
+            // `ASTATX = 0x93` setting it, then `IF MV R0 = R10 * R10
+            // (SSI)`, `IF EQ F0 = F10 * F10`, `IF MV MRF = MRF + R10 * R10
+            // (SSI)` run, `IF NOT MV` ones not; after `BIT SET ASTATX
+            // 0x93` or `BIT TGL ASTATX 0x80` the other way; `IF MV MRF = 0`,
+            // `SAT MRF`, an ALU operation, a shift, a move and a
+            // multifunction compute the other way after either; insn_fuzz
+            // seed 1282743843's grid).
+            Some((at, x, y))
+                if at + 1 == self.instret && !self.late_cond && !self.astat_rewritten && !(self.mul_cond && !self.astat_written_bit) =>
+            {
                 let a = if self.pey { y } else { x };
                 if c & 15 == 3 {
                     let mut v = self.ci_from_cond.get();
@@ -3370,8 +3389,10 @@ impl<'p> Machine<'p> {
         if !taken {
             self.cond_false.set(self.instret);
         }
-        if !self.pey && !self.simd && c < 31 && !std::ptr::eq(&a, &self.astat) && self.cond_on(c, &self.astat, CondOf::Compute)? != taken {
-            self.cond_other.set(Some((self.instret, taken)));
+        if c < 31 && self.cond_on(c, &self.astat, CondOf::Compute)? != taken {
+            let mut o = self.cond_other.get();
+            o[usize::from(self.pey)] = Some((self.instret, taken));
+            self.cond_other.set(o);
         }
         // SF the same way: the next compute's operands see it as before a
         // change the instruction before made (the board, 2026-12-07:
@@ -4634,9 +4655,9 @@ impl<'p> Machine<'p> {
         // CI` with R8's AC set adds the AC before the write (the board,
         // 2026-12-07; with `IF EQ` for the middle condition, or with the
         // add unconditional, the AC written).
-        let ci = match (self.ci_from_cond.get()[usize::from(self.pey)], self.ac_other) {
+        let ci = match (self.ci_from_cond.get()[usize::from(self.pey)], self.ac_other[usize::from(self.pey)]) {
             (Some((at, ac)), _) if at + 1 == self.instret && self.cond_tested.get() == self.instret => ac,
-            (_, Some((at, ac, _))) if at + 1 == self.instret && !self.pey && self.cond_tested.get() == self.instret => ac,
+            (_, Some((at, ac, ..))) if at + 1 == self.instret && self.cond_tested.get() == self.instret => ac,
             _ => self.astat.ac,
         } as u32;
         let (lx, ly) = match *op {
@@ -5603,8 +5624,8 @@ impl<'p> Machine<'p> {
                 // EXP R13 (EX)` gives 0, as with the negate run; with a
                 // NOP between, unconditional, or a multiply in place of
                 // the negate, the AV written; insn_fuzz seed 367569651).
-                let av_in = match self.ac_other {
-                    Some((at, _, av)) if at + 1 == self.instret && !self.pey && self.cond_tested.get() == self.instret => av,
+                let av_in = match self.ac_other[usize::from(self.pey)] {
+                    Some((at, _, av, float)) if at + 1 == self.instret && (float || self.cond_tested.get() == self.instret) => av,
                     _ => self.astat.av,
                 };
                 let av = matches!(op, ExpEx { .. }) && av_in;
@@ -6220,8 +6241,26 @@ impl<'p> Machine<'p> {
         // 124, `IF SF R10 = R14 + 1` or `IF SF R10 = BSET R14 BY 26`, then
         // `R11 = R10 * R10 (SSI)`, which waits for both operands, reads
         // R10 as made, `MRF = R10 * R1 (SSI)` and `R11 = PASS R10` as it
-        // was; insn_fuzz seed 1362950967).
-        if to_shift && shifter || reads.iter().any(|&r| r < 16 && hold & 1 << r != 0) || self.cond_wait > 0 {
+        // was; insn_fuzz seed 1362950967).  So does a branch's compute or
+        // ELSE compute while the branch waits for its flags (the board,
+        // 2026-12-10: after `BFFWRP = R6` to 82 from 6, `IF SF R1 = R10 +
+        // R13`, then `IF EQ JUMP (PC, L), ELSE R2 = PASS R1` or `IF NE
+        // JUMP (PC, L), MRB = R0 * R1 (UUF)` reads R1 as made, under any
+        // ALU condition and under MS after `R12 = RND MRB (UF)` two
+        // instructions before, but as it was under MS set long before, as
+        // `IF EQ R2 = PASS R1` does; insn_fuzz seed 1282743341).  And a
+        // compute whose instruction's address waits for its I register
+        // (the board, the same day: after `IF NE R10 = MANT F8, DM(I0, M1)
+        // = R14` right after the flags were set, then the BFFWRP write and
+        // `IF SF R1 = R10 + R13`, `R2 = PASS R1, DM(I0, M0) = R12` or `MRB
+        // = R0 * R1 (UUF), R12 = DM(I0, M0)` reads R1 as made, with I1 as
+        // it was).
+        if to_shift && shifter
+            || reads.iter().any(|&r| r < 16 && hold & 1 << r != 0)
+            || self.cond_wait > 0
+            || self.flag_held > 0
+            || self.dag_held > 0
+        {
             return f(self);
         }
         let real = self.r;
@@ -7321,6 +7360,7 @@ impl<'p> Machine<'p> {
             && matches!(Self::instr_compute(&instr), Some(ComputeOp::Alu(_) | ComputeOp::Falu(_) | ComputeOp::Mul(_) | ComputeOp::Multi(_)))
             || Self::mrf_add_uui(&instr, dec.compute);
         self.late_cond = late_op || matches!(Self::instr_compute(&instr), Some(ComputeOp::Shift(ShiftOp::ExpEx { .. })));
+        self.mul_cond = matches!(Self::instr_compute(&instr), Some(ComputeOp::Mul(MulOp::Fix { .. } | MulOp::FMul { .. })));
         self.flag_wait(&instr);
         self.stat_wait(&instr, late_op);
         // A compute right after an exclusive load over the fabric waits a
@@ -7459,7 +7499,16 @@ impl<'p> Machine<'p> {
             _ => 0,
         };
         // Only where `cond` can test a stale ASTAT: cloning is costly.
-        let shadow = (matches!(Self::instr_compute(&instr), Some(ComputeOp::Alu(_)))
+        let float_alu = matches!(
+            Self::instr_compute(&instr),
+            Some(
+                ComputeOp::Falu(_)
+                    | ComputeOp::Multi(
+                        MultiOp::MulAlu { fp: true, .. } | MultiOp::MulDualAddSub { fp: true, .. } | MultiOp::DualAddSub { fp: true, .. }
+                    )
+            )
+        );
+        let shadow = ((float_alu || matches!(Self::instr_compute(&instr), Some(ComputeOp::Alu(_))))
             && Self::instr_cond(&instr).is_some_and(|c| c < 31)
             && matches!(self.astat_written, Some((at, ..)) if at + 1 == self.instret))
         .then(|| self.clone());
@@ -7527,19 +7576,26 @@ impl<'p> Machine<'p> {
         // (R10 + R8)/2` not run, whose sum carries, then `IF NOT SZ R11 =
         // R12 - R0 + CI - 1` adds 1; unconditional, 0; insn_fuzz seed
         // 318483966): the AC of the compute run, run or not.
-        self.ac_other = match (self.cond_other.take(), shadow) {
-            (Some((at, ran)), Some(mut sh)) if at == self.instret => {
-                if ran {
-                    None
-                } else {
-                    sh.trace = false;
-                    sh.fwd_force = Some((self.instret, false));
-                    sh.cond_other.set(None);
-                    sh.exec(&instr, pc, next, in_delay).ok().map(|_| (self.instret, sh.astat.ac, sh.astat.av))
-                }
+        // A float one not run gives the next EXP (EX), conditional or
+        // not, the AV it would have left (the board, 2026-12-10: `MRB = 0`
+        // clearing MV, `ASTATX = R3` with AV and MV, `IF MV F0 = -F10`,
+        // `ABS F10` or `FLOAT R10` not run, then `R8 = EXP R12 (EX)` or
+        // `IF MV R8 = EXP R12 (EX)` takes AV clear; after `IF MV R0 =
+        // -R10` the first AV as written; in SIMD each element its own;
+        // a float multifunction compute the same, `IF EQ F0 = F2 * F6, F9
+        // = F10 + F14` with AZ written; insn_fuzz seed 1282743843).
+        // PEy's after its half (below): its compute reads its own.
+        let other = self.cond_other.replace([None, None]);
+        self.ac_other[0] = None;
+        let had_shadow = shadow.is_some();
+        if let (Some((at, false)), Some(mut sh)) = (other[0], shadow) {
+            if at == self.instret {
+                sh.trace = false;
+                sh.fwd_force = Some((self.instret, false));
+                sh.cond_other.set([None, None]);
+                self.ac_other[0] = sh.exec(&instr, pc, next, in_delay).ok().map(|_| (self.instret, sh.astat.ac, sh.astat.av, float_alu));
             }
-            _ => None,
-        };
+        }
         self.in_branch = false;
         // A branch's compute waits for its operands run or not (the
         // board, 2026-12-08: `R0 = LOGB F10; IF NOT SF JUMP (PC, 1), ELSE
@@ -7652,9 +7708,23 @@ impl<'p> Machine<'p> {
                 }
             }
         }
+        let ac_other_y = std::mem::take(&mut self.ac_other[1]);
         if simd && !halted {
+            self.ac_other[1] = ac_other_y;
+            let shadow_y = had_shadow.then(|| self.clone());
             self.simd_y(&instr, before, pc, next)
                 .map_err(|e| Self::stop(format!("{e} at 0x{pc:x} ({}): {}", self.prog.locate(pc), dec.text)))?;
+            let other = self.cond_other.replace([None, None]);
+            self.ac_other[1] = None;
+            if let (Some((at, false)), Some(mut sh)) = (other[1], shadow_y) {
+                if at == self.instret {
+                    sh.trace = false;
+                    sh.fwd_force = Some((self.instret, true));
+                    sh.cond_other.set([None, None]);
+                    self.ac_other[1] =
+                        sh.simd_y(&instr, before, pc, next).ok().map(|_| (self.instret, sh.astat_y.ac, sh.astat_y.av, float_alu));
+                }
+            }
         }
         self.xfer_fwd_after(&instr, xfer, flushes_before);
         // Not before PEy's half has run, which sets its own (the board,
@@ -16039,6 +16109,58 @@ mod tests {
         };
         assert_eq!(r("R9 = R9 + 1"), (0xF178_2C2B, 0x126));
         assert_eq!(r("NOP"), (0xF178_2C2B, 0x126));
+    }
+
+    /// After a FIFO change and a compute under SF, a compute that waits,
+    /// for its branch's flags or for its address's I register, reads the
+    /// SF compute's result as made; one that does not reads it as it was
+    /// (the board, 2026-12-10, insn_fuzz seed 1282743341).
+    #[test]
+    fn a_compute_that_waits_reads_the_sf_compute_as_made() {
+        let r = |first: &str, last: &str| {
+            let m = run(&["BFFWRP = 6", "NOP", "NOP", "NOP", "NOP", "NOP", "NOP", "NOP", "NOP", "I0 = 0x2C0000", "I1 = 0x2C0010", "M0 = 0", "M1 = 1",
+                          "R1 = 0x99", "R2 = 0", "R6 = 0x52", "R10 = 5", "R13 = 7", "R11 = 3", "NOP", "NOP", "NOP", "NOP", "NOP", "NOP",
+                          "R11 = PASS R11", first, "BFFWRP = R6", "IF SF R1 = R10 + R13", last, "NOP", "NOP"]);
+            (m.rf(1), m.rf(2))
+        };
+        assert_eq!(r("NOP", "R2 = PASS R1"), (12, 0x99));
+        assert_eq!(r("NOP", "IF EQ JUMP (PC, 2), ELSE R2 = PASS R1"), (12, 12));
+        assert_eq!(r("NOP", "IF EQ R2 = PASS R1"), (12, 0));
+        assert_eq!(r("IF NE R14 = PASS R14, DM(I0, M1) = R14", "R2 = PASS R1, R12 = DM(I0, M0)"), (12, 12));
+        assert_eq!(r("IF NE R14 = PASS R14, DM(I0, M1) = R14", "R2 = PASS R1, R12 = DM(I1, M0)"), (12, 0x99));
+    }
+
+    /// A multiply's condition sees an ASTAT written as a register by the
+    /// instruction before, not one written by BIT, as other computes do
+    /// not (the board, 2026-12-10, insn_fuzz seed 1282743843's grid).
+    #[test]
+    fn a_multiply_sees_an_astat_written_as_a_register() {
+        let r = |w: &str, c: &str| {
+            let m = run(&["R0 = 5", "R1 = 3", "R2 = 0x80", "MRF = 0", "NOP", w, c, "NOP"]);
+            m.rf(0)
+        };
+        assert_eq!(r("ASTATX = R2", "IF MV R0 = R1 * R1 (SSI)"), 9);
+        assert_eq!(r("ASTATX = 0x80", "IF NOT MV R0 = R1 * R1 (SSI)"), 5);
+        assert_eq!(r("BIT SET ASTATX 0x80", "IF MV R0 = R1 * R1 (SSI)"), 5);
+        assert_eq!(r("ASTATX = R2", "IF MV R0 = PASS R1"), 5);
+        assert_eq!(r("ASTATX = R2", "IF MV R0 = SAT MRF (SI)"), 5);
+    }
+
+    /// A float ALU compute a stale condition skipped gives the next EXP
+    /// (EX), conditional or not, the AV it would have left; a fixed one
+    /// only a conditional one (the board, 2026-12-10, insn_fuzz seed
+    /// 1282743843).
+    #[test]
+    fn exp_ex_after_a_skipped_float_compute_reads_its_av() {
+        let e = |c: &str, x: &str| {
+            let m = run(&["R3 = 0x82", "R10 = 0x3F800000", "R12 = 0x40000000", "R8 = 7", "MRF = 0", "NOP", "ASTATX = R3", c, x, "NOP"]);
+            (m.rf(0), m.rf(8))
+        };
+        assert_eq!(e("IF MV F0 = -F10", "R8 = EXP R12 (EX)").1, 0);
+        assert_eq!(e("IF MV F0 = ABS F10", "IF MV R8 = EXP R12 (EX)").1, 0);
+        assert_eq!(e("IF MV R0 = -R10", "R8 = EXP R12 (EX)").1, 1);
+        assert_eq!(e("IF MV R0 = -R10", "IF MV R8 = EXP R12 (EX)").1, 0);
+        assert_eq!(e("NOP", "R8 = EXP R12 (EX)").1, 1);
     }
 
     /// `MRF = MRF - Rx * Ry` beside a Type 10a ELSE writes no data
