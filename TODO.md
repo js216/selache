@@ -1,3 +1,14 @@
+45. [libsel] Reopened, user decision 2026-12-10: the FFT from item 45
+   must be usable from a cooperative main loop, in which no call may
+   hold the core more than about 34,000 cycles.  A call that runs one
+   stage in place (and, for buffers in L2, a bounded range of one
+   stage's butterflies), returning what is next; a set-up that can be
+   done in steps; the bit-reversal order as a table filled once (or
+   documented so the caller can fill one); and no unused libsel code
+   pulled into L1: split window.c so an unreferenced function is not
+   linked, and keep code that is not hot out of L1.  Tests for each,
+   in selsim and on the board, with the cycles of each call measured.
+
 41. [correctness] An instruction-level fuzzer, selsim against the board,
    below selcc.  Generated instruction sequences (not C), each from random
    register, flag and status state, many to one boot image; compare the
