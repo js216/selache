@@ -51,6 +51,9 @@ impl SectionData {
     }
 }
 
+/// A VISA NOP parcel, as selinstr encodes it, for `.ALIGN`'s padding.
+const VISA_NOP: [u8; 2] = [0x00, 0x01];
+
 /// Parse a `.SECTION` name string produced by the parser.
 ///
 /// SHARC+ section directives can stack any number of slash-separated
@@ -1192,9 +1195,26 @@ fn process_directives(line: &ParsedLine, state: &mut DirectiveState<'_>) -> Resu
         Directive::Align(boundary) => {
             if let Some(idx) = *state.current_section_idx {
                 let sec = &mut state.sections[idx].1;
+                let b = *boundary as usize;
+                if sec.is_visa {
+                    // VISA code is addressed by the 16-bit parcel: align
+                    // the parcel address, padding with NOP parcels, which
+                    // labels then count (a label after the padding used
+                    // to keep the address before it, and the padding went
+                    // in 48-bit words), and start the section on the
+                    // boundary.
+                    if b > 0 {
+                        let pad = (b - sec.parcel_count as usize % b) % b;
+                        for _ in 0..pad {
+                            sec.code.extend_from_slice(&VISA_NOP);
+                        }
+                        sec.parcel_count += pad as u32;
+                        sec.align_bytes = sec.align_bytes.max((b * 2) as u32);
+                    }
+                    return Ok(());
+                }
                 let unit = if sec.is_pm { 6 } else { 4 };
                 let current_words = sec.code.len() / unit;
-                let b = *boundary as usize;
                 if !sec.is_pm {
                     sec.align_bytes = sec.align_bytes.max((b * unit) as u32);
                 }
@@ -1354,7 +1374,9 @@ fn emit_elf_bytes(
     let mut elf_indices: Vec<u16> = Vec::new();
     for (name, sec_data) in sections {
         let idx = if sec_data.is_visa {
-            writer.add_text_section_sw(name, &sec_data.code)
+            let idx = writer.add_text_section_sw(name, &sec_data.code);
+            writer.align_at_least(idx, sec_data.align_bytes);
+            idx
         } else if sec_data.is_pm {
             writer.add_text_section(name, &sec_data.code)
         } else {
@@ -1772,6 +1794,39 @@ mod tests {
         for src in [".VAR a.[2] = 1, 2;", ".VAR a.[x];", ".VAR a.[0];"] {
             assert!(crate::assemble::assemble_source(&format!(".SECTION/DM seg_dmda;\n{src}\n"), false).is_err(), "{src}");
         }
+    }
+
+    /// `.ALIGN` in VISA code aligns the parcel address: the label after
+    /// it is where the next instruction is, on the boundary, the padding
+    /// NOP parcels and the section aligned to match.  It used to pad in
+    /// 48-bit words the labels did not count, so a jump to the label
+    /// landed before it.
+    #[test]
+    fn align_in_visa_code_aligns_the_parcel_address() {
+        let src = ".SECTION/SW seg_swco;\n\
+                   .GLOBAL a., b.;\n\
+                   a.:\n\
+                   NOP;\n\
+                   NOP;\n\
+                   R0 = PM(I8, M8);\n\
+                   .ALIGN 8;\n\
+                   b.:\n\
+                   R1 = R1 + 1;\n";
+        let data = assemble_source(src, true).expect("assemble");
+        let hdr = selelf::elf::parse_header(&data).unwrap();
+        let sec = find_section_by_name(&data, &hdr, "seg_swco").unwrap();
+        let symtab = find_section_by_name(&data, &hdr, ".symtab").unwrap();
+        let b = (0..symtab.sh_size as usize / 16)
+            .map(|i| (symbol_name(&data, &hdr, i), selelf::elf::parse_symbol(&data[symtab.sh_offset as usize + 16 * i..], hdr.ei_data).st_value))
+            .find(|(n, _)| n == "b.")
+            .unwrap()
+            .1;
+        assert_eq!(b, 8);
+        let code = &data[sec.sh_offset as usize..(sec.sh_offset + sec.sh_size) as usize];
+        // Two NOPs and a 32-bit PM load, then four NOP parcels.
+        assert!(code[8..16].chunks(2).all(|p| p == VISA_NOP), "{code:02x?}");
+        assert_eq!(code.len(), 16 + 2);
+        assert!(sec.sh_addralign >= 16, "{}", sec.sh_addralign);
     }
 
     #[test]

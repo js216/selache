@@ -816,6 +816,13 @@ impl ConflictCache {
         self.sets[Self::set(addr)].iter().flatten().any(|&e| isa(e) == isa(addr))
     }
 
+    /// Whether both ways of the address's set hold an entry from code
+    /// of its kind (`any_in_set`).
+    fn set_full(&self, addr: u32) -> bool {
+        let isa = |a: u32| (0x0008_0000..0x0010_0000).contains(&a);
+        self.sets[Self::set(addr)].iter().all(|e| e.is_some_and(|e| isa(e) == isa(addr)))
+    }
+
     /// Whether the unit is cached, leaving the cache as it is.
     fn holds(&self, unit: u32) -> bool {
         self.sets[Self::set(unit)].contains(&Some(unit))
@@ -1289,6 +1296,9 @@ pub struct Machine<'p> {
     /// were made under (`alu_lt`).
     cond_wait: u64,
     flag_held: u64,
+    /// The last conditional branch that waited for its flags: where it
+    /// ran and how many instructions after its flags' last setter.
+    flag_branch: Option<(u64, u64)>,
     /// The running instruction is in a taken delayed branch's slots.
     in_slot: bool,
     /// The instret of the last conditional shift whose condition the
@@ -1370,9 +1380,11 @@ pub struct Machine<'p> {
     /// it did not, the AC it would have left, a conditional add's carry
     /// in right after (`alu`).
     cond_other: std::cell::Cell<Option<(u64, bool)>>,
-    ac_other: Option<(u64, bool)>,
+    ac_other: Option<(u64, bool, bool)>,
     /// The last instruction a compute's condition was tested in.
     cond_tested: std::cell::Cell<u64>,
+    /// Where a compute's condition last came out false (`step`).
+    cond_false: std::cell::Cell<u64>,
     /// A conditional instruction whose condition the next compute's
     /// operands see the other way (CondOf::Forward), for PEx and PEy:
     /// (instruction, whether it ran, the register file before it).
@@ -1904,6 +1916,7 @@ impl<'p> Machine<'p> {
             cond_other: std::cell::Cell::new(None),
             ac_other: None,
             cond_tested: std::cell::Cell::new(u64::MAX),
+            cond_false: std::cell::Cell::new(u64::MAX),
             fwd_miss: std::cell::Cell::new([None, None]),
             fwd_stale: [None, None],
             fwd_force: None,
@@ -1957,6 +1970,7 @@ impl<'p> Machine<'p> {
             else_dag_lead: 0,
             cond_wait: 0,
             flag_held: 0,
+            flag_branch: None,
             in_slot: false,
             late_cond_shift: (0, Vec::new()),
             l2_fetch_part: 0,
@@ -3353,6 +3367,9 @@ impl<'p> Machine<'p> {
             _ => self.astat,
         };
         let taken = self.cond_on(c, &a, CondOf::Compute)?;
+        if !taken {
+            self.cond_false.set(self.instret);
+        }
         if !self.pey && !self.simd && c < 31 && !std::ptr::eq(&a, &self.astat) && self.cond_on(c, &self.astat, CondOf::Compute)? != taken {
             self.cond_other.set(Some((self.instret, taken)));
         }
@@ -3360,8 +3377,17 @@ impl<'p> Machine<'p> {
         // change the instruction before made (the board, 2026-12-07:
         // `BFFWRP = 40; IF SF R14 = R9; R5 = PASS R14` writes R14 and
         // passes the old one; a NOP before the condition or after it,
-        // and both see the new).
-        if matches!(c, 14 | 30) && self.bffwrp_changed.0.wrapping_add(1) == self.instret {
+        // and both see the new).  Not when ASTATx, ASTATy, STKYx or STKYy was
+        // written right before the change, as a register or by BIT (the
+        // board, 2026-12-09: `ASTATX = R10; BFFWRP = R7; IF SF R15 = R9;
+        // R5 = PASS R15` passes R9; with USTAT1, an add or a NOP there,
+        // the old R15; insn_fuzz seed 367570130; BIT SET, CLR and TGL alike,
+        // BIT TST not: seed 367570825).
+        let status_before = |m: &Self| {
+            let ch = m.bffwrp_changed.0;
+            m.astat_written.is_some_and(|(at, ..)| at.wrapping_add(1) == ch) || m.stky_written_at.wrapping_add(1) == ch
+        };
+        if matches!(c, 14 | 30) && self.bffwrp_changed.0.wrapping_add(1) == self.instret && !status_before(self) {
             let fwd = (self.bffwrp_changed.1 >= 32) == (c == 14);
             if fwd != taken {
                 let mut m = self.fwd_miss.get();
@@ -4610,7 +4636,7 @@ impl<'p> Machine<'p> {
         // add unconditional, the AC written).
         let ci = match (self.ci_from_cond.get()[usize::from(self.pey)], self.ac_other) {
             (Some((at, ac)), _) if at + 1 == self.instret && self.cond_tested.get() == self.instret => ac,
-            (_, Some((at, ac))) if at + 1 == self.instret && !self.pey && self.cond_tested.get() == self.instret => ac,
+            (_, Some((at, ac, _))) if at + 1 == self.instret && !self.pey && self.cond_tested.get() == self.instret => ac,
             _ => self.astat.ac,
         } as u32;
         let (lx, ly) = match *op {
@@ -5570,7 +5596,18 @@ impl<'p> Machine<'p> {
                 let x = self.rf(rx);
                 let neg = x >> 31 != 0;
                 let lead = if neg { x.leading_ones() } else { x.leading_zeros() };
-                let av = matches!(op, ExpEx { .. }) && self.astat.av;
+                // Under a condition right after a stale-condition ALU
+                // compute, the AV of the outcome it did not have, as an
+                // add's carry is (`ac_other`; the board, 2026-12-09:
+                // `BIT TGL ASTATX 0x1A42; IF NOT MS R10 = -R0; IF SF R9 =
+                // EXP R13 (EX)` gives 0, as with the negate run; with a
+                // NOP between, unconditional, or a multiply in place of
+                // the negate, the AV written; insn_fuzz seed 367569651).
+                let av_in = match self.ac_other {
+                    Some((at, _, av)) if at + 1 == self.instret && !self.pey && self.cond_tested.get() == self.instret => av,
+                    _ => self.astat.av,
+                };
+                let av = matches!(op, ExpEx { .. }) && av_in;
                 let e = if av { 1 } else { 1 - lead as i32 };
                 self.set_shift(rn, e as u32, false);
                 self.astat.ss = neg ^ av;
@@ -6922,15 +6959,15 @@ impl<'p> Machine<'p> {
     fn flush(&mut self, delayed: bool) {
         self.flushes += 1;
         self.branch_at = self.instret;
-        // A fetch put off by a PM access at most two instructions before
-        // is looked up where the fetch restarts (`step`): what it costs is
+        // A fetch put off by a PM access at most three instructions before
+        // is looked up as the fetch restarts (`step`): what it costs is
         // not known until then, so it is not counted ahead either (the
         // board, 2026-12-08: `R6 = PM(I8, M8); I13 = L; IF EQ JUMP (M8,
         // I13), ELSE R9 = R9 + 1` taken, a NOP at L, `BFFWRP = 40` and
         // five NOPs, then `IF SF JUMP` jumps as with a DM load in place of
         // the PM one; insn_fuzz seed 318483753).
         let now = self.instret;
-        self.due_early.retain(|&d| !(now + 3..=now + 5).contains(&d));
+        self.due_early.retain(|&d| !(now + 2..=now + 5).contains(&d));
         let slots = if delayed { 2 } else { 0 };
         self.cycles += 6 - slots;
         if delayed {
@@ -6976,6 +7013,16 @@ impl<'p> Machine<'p> {
             self.flag_held = self.flag_held.max(1);
         }
         self.cycles += self.flag_held;
+        if self.flag_held > 0 {
+            let set = Self::branch_flags(cond).iter().map(|&g| self.flags_instret[g]).max().unwrap_or(0);
+            let dist = self.instret - set;
+            self.flag_branch = Some((self.instret, dist));
+            // Its miss is not counted ahead either (`step`).
+            if (3..=4).contains(&dist) {
+                let due = self.instret - (dist - 1) + 5;
+                self.due_early.retain(|&d| d != due);
+            }
+        }
     }
 
     /// `MRF = MRF + Rx * Ry (UUI)`, opcode 0x84, whose 100 in bits 14:12
@@ -7304,49 +7351,63 @@ impl<'p> Machine<'p> {
             self.restart_at = pc;
         }
         self.seq_next = next;
-        // A fetch put off by a PM access outside a hardware loop that a
-        // taken branch at most two instructions on flushed is looked up
-        // where the fetch restarted: any entry in that address's set
-        // supplies it, whatever its address, and the entry for the fetch
-        // put off, which ran past the branch, never does.  On the board a
-        // jump loop of `PM(I12, M13) = R4; R3 = PASS R3; JUMP` misses every
-        // pass from an empty cache, and hits from the start once a PM read
-        // anywhere, in block 0 or block 1, has filled the loop top's set
-        // (xtest/simcal_mb.py set 389: a read 18 short words before an
-        // address of that set, one place in 16 at every tag; sets 378 and
-        // 383 to 388, 391).  With the branch four instructions on the
-        // lookup is the fetch's own (cctest_gcc_dgt_pr110702's loop).
-        // cctest_llvm_bench_shootout_ary3 -298000 -> 0.  A key inside a
-        // hardware loop that has none of its own is the instruction's
-        // address, as every other key is, not its unit.  Such a lookup's
-        // cycle is lost as the fetch restarts, before the target runs
-        // (the board, 2026-12-08, by EMUCLK: `R6 = PM(I8, M8); I13 = L;
-        // JUMP (M8, I13)` a cycle more than with a DM load there to an
-        // EMUCLK read at the target, and to one, two or three NOPs on;
-        // insn_fuzz seed 318483753's probes).
+        // A fetch put off by a PM access outside a hardware loop that
+        // a taken branch at most three instructions on flushed is
+        // looked up by its own address, past the branch, as it
+        // restarts: its set supplies it only when both its ways hold
+        // an entry, whatever their addresses, and it is cached as any
+        // miss is.  So from an empty cache a jump loop pays every
+        // pass; one entry from elsewhere in the set and the loop's
+        // own make it hit (on the board from the third pass, with two
+        // from elsewhere from the second: the first pass's fetch lies
+        // further on); straight code never hits (the board,
+        // 2026-12-09, by EMUCLK, ISA and VISA alike: loops of `R9 =
+        // R9 - 1; PM access; d NOPs; IF NE JUMP top` with d = 0 to 2,
+        // load or store, PC-relative, absolute or indirect;
+        // cctest_llvm_bench_stanford_intmm's and _shootout_ary3's
+        // inner loops; a PM read placed so that its entry falls in
+        // the set, from code in any L1 block, once or twice; a PM
+        // read then one 0 or 1 before a taken jump in straight code,
+        // its entry in every set; insn_fuzz seed 1362951955's
+        // probes).  A conditional branch that waits for flags set
+        // right before an access two or three instructions before it
+        // hides the access's miss, taken or not (the loops above with
+        // `R9 = R9 - 1` right before the access); with the access
+        // right before the branch, or the flags set elsewhere, it
+        // does not.  Such a lookup's cycle is lost as the fetch
+        // restarts, before the target runs (the board, 2026-12-08, by
+        // EMUCLK: `R6 = PM(I8, M8); I13 = L; JUMP (M8, I13)` a cycle
+        // more than with a DM load there to an EMUCLK read at the
+        // target, and to one, two or three NOPs on; insn_fuzz seed
+        // 318483753's probes).  A key inside a hardware loop that has
+        // none of its own is the instruction's address, as every
+        // other key is, not its unit.
         let flushed_near = |d: &(u64, Option<u32>, u64), flushes: u64, branch_at: u64| {
-            d.2 != u64::MAX && d.2 != flushes && branch_at <= d.0 - 5 + 2
+            d.2 != u64::MAX && d.2 != flushes && branch_at <= d.0 - 5 + 3
         };
         let (flushes, branch_at) = (self.flushes, self.branch_at);
         let due = |d: &(u64, Option<u32>, u64)| d.0 == now || restart && d.0 > now && flushed_near(d, flushes, branch_at);
-        let keys: Vec<(u32, bool, bool)> = self
+        let keys: Vec<(u32, bool, bool, u64)> = self
             .cache_due
             .iter()
             .filter(|d| due(d))
-            .map(|d| (d.1.unwrap_or(pc), d.2 == flushes, d.2 != u64::MAX && branch_at <= d.0 - 5 + 2))
+            .map(|d| (d.1.unwrap_or(pc), d.2 == flushes, d.2 != u64::MAX && branch_at <= d.0 - 5 + 3, d.0 - 5))
             .collect();
         self.cache_due.retain(|d| !due(d));
         self.due_early.retain(|&d| d > now);
         let mut missed_in_line = 0;
-        for (key, in_line, near_branch) in keys {
+        for (key, in_line, near_branch, access) in keys {
+            // The access two or three instructions before a conditional
+            // branch whose flags were set right before it.
+            let hidden = self.flag_branch.is_some_and(|(at, dist)| at.checked_sub(access).is_some_and(|d| (2..=3).contains(&d) && dist == d + 1));
             let hit = if !in_line && near_branch {
-                let any = self.conflict_cache.any_in_set(self.restart_at);
+                let full = self.conflict_cache.set_full(key);
                 self.conflict_cache.fetch(key);
-                any
+                full
             } else {
                 self.conflict_cache.fetch(key)
             };
-            if self.mode2 & MODE2_CADIS != 0 || !hit {
+            if self.mode2 & MODE2_CADIS != 0 || !hit && !hidden {
                 self.cycles += 1;
                 self.conflict_misses += 1;
                 missed_in_line += u64::from(in_line);
@@ -7468,7 +7529,7 @@ impl<'p> Machine<'p> {
                     sh.trace = false;
                     sh.fwd_force = Some((self.instret, false));
                     sh.cond_other.set(None);
-                    sh.exec(&instr, pc, next, in_delay).ok().map(|_| (self.instret, sh.astat.ac))
+                    sh.exec(&instr, pc, next, in_delay).ok().map(|_| (self.instret, sh.astat.ac, sh.astat.av))
                 }
             }
             _ => None,
@@ -7490,11 +7551,18 @@ impl<'p> Machine<'p> {
         // cleared by MMASK, `R6 = R2 - 1` wraps; then `IF TF R0 = -R4`,
         // `R0 = R4 + R4` or `F0 = F4 + F4`, TF false, a NOP before or
         // after it or neither, and `IF GE JUMP` jumps; with a NOP, a
-        // shift, a multiply or a load there it does not).
+        // shift, a multiply or a load there it does not).  One not run
+        // right after a write of MODE1 gives it the new ALUSAT, not the
+        // one a run compute makes its flags under (the board, 2026-12-09:
+        // ASTATX with AN and AV, `BIT SET MODE1 ALUSAT` or `BIT CLR`, then
+        // `IF GT R3 = R12 + 1`, `IF EQ R3 = R12 + 1` or `IF GT F3 = F12 +
+        // F12`, not run, and `IF LT JUMP` jumps by the new ALUSAT, a NOP
+        // after the branch or not; insn_fuzz seed 367569489).
         let alu_compute = Self::instr_compute(&instr)
             .is_some_and(|c| matches!(c, ComputeOp::Alu(_) | ComputeOp::Falu(_) | ComputeOp::Multi(_) | ComputeOp::Dfalu(_)));
         if !branch && alu_compute {
-            self.bsat = self.mode1c() & MODE1_ALUSAT != 0;
+            let ran = self.cond_false.get() != self.instret;
+            self.bsat = (if ran { self.mode1c() } else { self.mode1 }) & MODE1_ALUSAT != 0;
             self.bsat_at = u64::MAX - 1;
         }
         // Only an ALU compute under the stale AC hands it on as the next
@@ -11694,11 +11762,11 @@ mod tests {
     /// A jump loop whose PM store comes two instructions before its JUMP
     /// misses the conflict cache every pass from an empty cache, its own
     /// entry being for the fetch the jump flushed, and hits every pass when
-    /// anything at all is in the loop top's set; four instructions before
+    /// the set of that fetch is full (`step`); four instructions before
     /// the jump the store's own entry serves it after the first pass
     /// (xtest/simcal_mb.py sets 385 and 389; cctest_gcc_dgt_pr110702).
     #[test]
-    fn a_pm_access_just_before_a_loops_jump_looks_up_the_top() {
+    fn a_pm_access_just_before_a_loops_jump_needs_a_full_set() {
         let run = |store: &str, gap: usize, seed: bool| {
             let mut src = vec!["R3 = 0", "R8 = 40", "R9 = 1", "R4 = 0", "I12 = 0x2c0000", "I4 = 0x2c0100", "M13 = 0", "M5 = 0", "NOP", "NOP"];
             let top = 0x12_0000 + src.len() as u32;
@@ -11709,7 +11777,9 @@ mod tests {
             let p = Box::leak(Box::new(program_at(0x12_0000, &src)));
             let mut m = zeroed(p);
             if seed {
-                m.conflict_cache.sets[(top & 15) as usize][0] = Some(top ^ 0x3_0000);
+                for (k, set) in m.conflict_cache.sets.iter_mut().enumerate() {
+                    *set = [Some(top & !15 ^ 0x3_0000 | k as u32), Some(top & !15 ^ 0x5_0000 | k as u32)];
+                }
             }
             assert!(matches!(m.run(10_000), Stop::Halted));
             m.cycles
@@ -11717,9 +11787,10 @@ mod tests {
         let pm = "R3 = R3 + R9, PM (I12, M13) = R4";
         let dm = "R3 = R3 + R9, DM (I4, M5) = R4";
         // 41 stores, each missing at the restart it caused, the last
-        // before the exit too (`step`).
+        // before the exit too (`step`); with both ways of every set
+        // filled from elsewhere they hit.
         assert_eq!(run(pm, 0, false) - run(dm, 0, false), 41);
-        assert_eq!(run(pm, 0, true), run(dm, 0, true));
+        assert!(run(pm, 0, true) - run(dm, 0, true) <= 1);
         assert!(run(pm, 2, false) - run(dm, 2, false) <= 2);
     }
 
@@ -15905,7 +15976,106 @@ mod tests {
         assert!(c.any_in_set(0x900AE));
     }
 
-    /// A fetch a PM access put off and a taken branch at most two
+    /// A flushed fetch's lookup finds its set full or nothing: two
+    /// entries of its kind, whatever their addresses (the board,
+    /// 2026-12-09, insn_fuzz seed 1362951955's probes).
+    #[test]
+    fn a_flushed_lookup_needs_its_set_full() {
+        let mut c = ConflictCache::default();
+        c.fetch(0x18_0010);
+        assert!(!c.set_full(0x18_0040));
+        c.fetch(0x16_0020);
+        assert!(c.set_full(0x18_0040) && !c.set_full(0x900A0));
+    }
+
+    /// A jump loop pays a PM access's miss every pass from an empty
+    /// cache, but a branch waiting for flags set right before an access
+    /// one or two instructions before it hides it, taken or not (the
+    /// board, 2026-12-09, by EMUCLK: `R9 = R9 - 1; R11 = PM(I8, M8); NOP;
+    /// IF NE JUMP top` 8 cycles for one pass, 13 a pass after; with five
+    /// NOPs between the decrement and the access 11, then 16; insn_fuzz seed
+    /// 1362951955's probes).
+    #[test]
+    fn a_flag_wait_hides_a_jump_loop_s_pm_miss() {
+        let t = |acc: &str, gap: usize, n: u32| {
+            let r9 = format!("R9 = {n}");
+            let mut v = vec!["I8 = 0x2C0010", "M8 = 0", "I0 = 0x2C2AF8", "M1 = 0", &r9, "FLUSH CACHE", "NOP", "NOP", "NOP", "NOP", "NOP", "NOP",
+                             "R6 = EMUCLK", "R9 = R9 - 1"];
+            v.extend(std::iter::repeat_n("NOP", gap));
+            let back = format!("IF NE JUMP (PC, -{})", gap + 3);
+            v.extend([acc, "NOP", &back, "R8 = EMUCLK", "R5 = R8 - R6"]);
+            run(&v).rf(5)
+        };
+        // The board's cycles between the EMUCLK reads, by passes.
+        let near: Vec<u32> = (1..=3).map(|n| t("R11 = PM(I8, M8)", 0, n)).collect();
+        assert_eq!(near, [8, 21, 34]);
+        let far: Vec<u32> = (1..=2).map(|n| t("R11 = PM(I8, M8)", 5, n)).collect();
+        assert_eq!(far, [11, 27]);
+    }
+
+    /// A conditional ALU compute not run right after a write of MODE1
+    /// gives a later branch's LT the new ALUSAT (the board, 2026-12-09,
+    /// insn_fuzz seed 367569489).
+    #[test]
+    fn an_unrun_compute_after_a_mode1_write_takes_the_new_alusat() {
+        let j = |flip: &str, x: &str| {
+            let mut v = vec!["R5 = 0", "R2 = 6"];
+            if flip.contains("CLR") {
+                v.extend(["BIT SET MODE1 0x2000", "NOP", "NOP"]);
+            }
+            v.extend(["ASTATX = R2", "NOP", "NOP", flip, x, "IF LT JUMP (PC, 2)", "R5 = R5 + 1", "NOP"]);
+            run(&v).rf(5) == 0
+        };
+        assert!(j("BIT SET MODE1 0x2000", "IF GT R3 = R12 + 1"));
+        assert!(j("BIT SET MODE1 0x2000", "IF GT F3 = F12 + F12"));
+        assert!(!j("BIT CLR MODE1 0x2000", "IF EQ R3 = R12 + 1"));
+        assert!(j("BIT SET MODE1 0x2000", "IF GT R3 = R12 * R12 (SSI)"));
+    }
+
+    /// `EXP (EX)` under a condition right after a stale-condition ALU
+    /// compute reads the AV of the outcome that compute did not have
+    /// (the board, 2026-12-09, insn_fuzz seed 367569651).
+    #[test]
+    fn exp_ex_after_a_stale_condition_reads_the_other_av() {
+        let e = |x: &str| {
+            let m = run(&["R0 = 0x80000000", "R13 = 0x40", "R9 = 7", "BFFWRP = 40", "R2 = 0", "ASTATX = R2", "NOP", "NOP",
+                          "BIT TGL ASTATX 0x42", x, "IF SF R9 = EXP R13 (EX)", "NOP"]);
+            m.rf(9)
+        };
+        // Run or not, as with the negate run (the board: 0 either way).
+        let ran = e("R10 = -R0");
+        assert_eq!(e("IF MS R10 = -R0"), ran);
+        assert_eq!(e("IF NOT MS R10 = -R0"), ran);
+    }
+
+    /// A status write right before a change of the FIFO's pointer leaves
+    /// a conditional move on SF right after it no stale forward (the
+    /// board, 2026-12-09, insn_fuzz seeds 367570130 and 367570825: a
+    /// register write or a BIT SET, CLR or TGL of ASTATx, ASTATy, STKYx
+    /// or STKYy does it; BIT TST, USTAT1 or a NOP between does not).
+    #[test]
+    fn a_status_write_before_a_fifo_change_cancels_the_stale_sf_forward() {
+        let q = |x: &[&str]| {
+            let mut l = vec!["R9 = 5", "R15 = 9", "R7 = 40", "R10 = 0"];
+            l.extend_from_slice(x);
+            l.extend_from_slice(&["BFFWRP = R7", "IF SF R15 = R9", "R5 = PASS R15", "NOP"]);
+            run(&l).rf(5)
+        };
+        let p = |x: &str| q(&[x]);
+        assert_eq!(p("ASTATX = R10"), 5);
+        assert_eq!(p("STKYX = R10"), 5);
+        assert_eq!(p("STKYY = R10"), 5);
+        assert_eq!(p("BIT TGL STKYX 0x2C9"), 5);
+        assert_eq!(p("BIT SET STKYY 0x4"), 5);
+        assert_eq!(p("BIT CLR ASTATX 0x1"), 5);
+        assert_eq!(p("BIT TGL ASTATY 0x2"), 5);
+        assert_eq!(p("BIT TST ASTATX 0x1"), 9);
+        assert_eq!(p("BIT SET USTAT1 0x1"), 9);
+        assert_eq!(p("NOP"), 9);
+        assert_eq!(q(&["BIT TGL STKYX 0x2C9", "NOP"]), 9);
+    }
+
+    /// A fetch a PM access put off and a taken branch at most three
     /// instructions on flushed costs its cycle as the fetch restarts,
     /// before the target runs (the board, 2026-12-08, insn_fuzz seed
     /// 318483753's probes: an EMUCLK read at the target a cycle on).
