@@ -1048,8 +1048,6 @@ pub struct Machine<'p> {
     stat_written_at: u64,
     /// The last read of one, a BIT operation's included.
     stat_read_at: u64,
-    /// The last read of ASTATx or ASTATy (`alu_lt`).
-    astat_read_at: u64,
     /// The cycle that write cost the instruction running (`stat_wait`),
     /// which a branch's SF test comes after.
     stat_held: u64,
@@ -1365,6 +1363,11 @@ pub struct Machine<'p> {
     bsat: bool,
     bsat_prev: bool,
     bsat_at: u64,
+    /// The cycle a compute set `bsat` to the ALUSAT it made its flags
+    /// under, while that stands (alu_lt).
+    bsat_cyc: Option<u64>,
+    /// Whether PEx's half of a Type 10a jumped.
+    jump_x: bool,
     /// PEy's half of a branch's compute: its condition is the branch's
     /// (branch_cond), not a compute's.
     cond_as_branch: bool,
@@ -1820,7 +1823,6 @@ impl<'p> Machine<'p> {
             astat_written_bit: false,
             stat_written_at: u64::MAX - 2,
             stat_read_at: u64::MAX - 2,
-            astat_read_at: 0,
             stat_held: 0,
             bffwrp_hist_raw: (u64::MAX - 2, Vec::new()),
             sts_op_at: u64::MAX - 2,
@@ -1917,6 +1919,8 @@ impl<'p> Machine<'p> {
             bsat: false,
             bsat_prev: false,
             bsat_at: u64::MAX - 1,
+            bsat_cyc: None,
+            jump_x: false,
             cond_as_branch: false,
             in_branch: false,
             ci_from_cond: std::cell::Cell::new([None, None]),
@@ -3053,6 +3057,7 @@ impl<'p> Machine<'p> {
                         self.astat_written_bit = self.bit_op;
                     }
                     self.bsat = self.mode1 & MODE1_ALUSAT != 0;
+                    self.bsat_cyc = None;
                     self.bsat_at = u64::MAX - 1;
                     // A conditional branch waits for it a cycle longer
                     // than for a compute's flags (`branch_flags`).
@@ -3314,6 +3319,15 @@ impl<'p> Machine<'p> {
             let made = self.alu_sat_at[usize::from(self.pey)];
             let sat = match (of, made) {
                 (CondOf::Branch, _) if self.bsat_at + 1 == self.instret => self.bsat_prev,
+                // The ALUSAT the flags were made under, while it differs
+                // from MODE1's, lasts six cycles from the compute (the
+                // board, 2026-12-10: after `PUSH STS; POP STS` with ALUSAT
+                // on, which the push cleared by MMASK, `R3 = R1 + R2`
+                // wrapping, then `IF LT JUMP (PC, L)` five NOPs on jumps,
+                // six on not; an ASTATx read, a multiply's result waited
+                // for or any other cycle of wait counts as a NOP; insn_fuzz
+                // seeds 318484372 and 1282744158's grids).
+                (CondOf::Branch, _) if self.bsat_cyc.is_some_and(|c| self.cycles > c + 6) => self.mode1 & MODE1_ALUSAT != 0,
                 (CondOf::Branch, _) => self.bsat,
                 // As the instruction found it: PEy's too, though PEx's
                 // half has run (the board, 2026-12-09: in SIMD after
@@ -3331,13 +3345,6 @@ impl<'p> Machine<'p> {
                 // R14` does).
                 (CondOf::Compute, (at, made)) if at + 1 == self.instret && self.cond_wait == 0 => made,
                 (CondOf::Forward, (at, made)) if at + 1 == self.instret => made,
-                // A branch's compute tests by the ALUSAT the flags were
-                // made under once ASTATx or ASTATy was read after them,
-                // not MODE1's as it stands (`sysreg_read_wait`).
-                // Not when ASTAT was written as a register since those
-                // flags were made (insn_fuzz seed 1495366444: a stale tag
-                // from an earlier block's last add).
-                (CondOf::BranchCompute, (at, made)) if self.astat_read_at > at && self.flags_instret[FLAGS_STAT] < at => made,
                 _ => self.mode1 & MODE1_ALUSAT != 0,
             };
             a.an ^ (a.av && !sat)
@@ -3363,17 +3370,17 @@ impl<'p> Machine<'p> {
             return Ok(true);
         }
         let a = match self.astat_written {
-            // A multiply sees one written as a register, not by BIT (the
-            // board, 2026-12-10: `MRB = 0` clearing MV, `ASTATX = R3` or
-            // `ASTATX = 0x93` setting it, then `IF MV R0 = R10 * R10
-            // (SSI)`, `IF EQ F0 = F10 * F10`, `IF MV MRF = MRF + R10 * R10
-            // (SSI)` run, `IF NOT MV` ones not; after `BIT SET ASTATX
-            // 0x93` or `BIT TGL ASTATX 0x80` the other way; `IF MV MRF = 0`,
-            // `SAT MRF`, an ALU operation, a shift, a move and a
-            // multifunction compute the other way after either; insn_fuzz
-            // seed 1282743843's grid).
+            // A multiply that waits for its operands sees one written as
+            // a register, not by BIT (the board, 2026-12-10: `R7 = PASS
+            // R7`, `F7 = PASS F7` or `R7 = R7 * R7 (SSI)`, then `ASTATX =
+            // R4` setting MV, then `IF MV R3 = R7 * R7 (SSI)`, a cycle
+            // late, runs; `IF MV R3 = R7 * R8 (SSI)` or `R8 * R7`, which
+            // do not wait, do not; nor after a NOP or a move `R7 = R7`;
+            // after `BIT SET ASTATX 0x93` the other way; `IF MV R0 = PASS
+            // R10` or `SAT MRF` the other way too; insn_fuzz seeds
+            // 1282743843 and 183885768's grids).
             Some((at, x, y))
-                if at + 1 == self.instret && !self.late_cond && !self.astat_rewritten && !(self.mul_cond && !self.astat_written_bit) =>
+                if at + 1 == self.instret && !self.late_cond && !self.astat_rewritten && !(self.mul_cond && self.cond_wait > 0 && !self.astat_written_bit) =>
             {
                 let a = if self.pey { y } else { x };
                 if c & 15 == 3 {
@@ -4564,20 +4571,6 @@ impl<'p> Machine<'p> {
         if (0x76..=0x79).contains(&u) {
             self.stat_read_at = self.instret;
         }
-        // A read of ASTATx or ASTATy gives a later branch's LT MODE1's
-        // ALUSAT as it stands, a branch's compute's the ALUSAT its flags
-        // were made under (`alu_lt`; the board, 2026-12-08: in SIMD after
-        // `PUSH STS; ...; POP STS` with ALUSAT on, which the push cleared
-        // by MMASK, `R15 = R1 * R6 (SSFR), R2 = R10 + R14, R3 = R10 - R14`
-        // with AV and not AN, then `BIT XOR ASTATX 0xE8C`, `BIT TST
-        // ASTATX` or `R11 = ASTATX` before `IF LT JUMP (PC, L), ELSE
-        // DM(I0, M0) = R9`: no jump and no ELSE; with a NOP there both;
-        // insn_fuzz seed 318484372).
-        if (0x76..=0x77).contains(&u) {
-            self.astat_read_at = self.instret;
-            self.bsat = self.mode1 & MODE1_ALUSAT != 0;
-            self.bsat_at = u64::MAX - 1;
-        }
         let always = matches!(u, 0x60 | 0x61 | 0x64 | 0x65 | 0x68 | 0x6E | 0x6F | 0x72 | 0x75..=0x7A | 0x7C | 0x7D);
         let written = matches!(u, 0x70 | 0x71 | 0x73 | 0x74 | 0x7B | 0x7E | 0x7F)
             && self.sysreg_written == Some((u, self.instret.wrapping_sub(1)));
@@ -4620,6 +4613,7 @@ impl<'p> Machine<'p> {
         let tag = (self.instret, m & MODE1_ALUSAT != 0);
         self.alu_sat_at[usize::from(self.pey)] = tag;
         self.bsat = tag.1;
+        self.bsat_cyc = Some(self.cycles);
         self.bsat_at = u64::MAX - 1;
         self.set_rf(rn, v);
         self.astat.az = v == 0;
@@ -7625,6 +7619,9 @@ impl<'p> Machine<'p> {
         if !branch && alu_compute {
             let ran = self.cond_false.get() != self.instret;
             self.bsat = (if ran { self.mode1c() } else { self.mode1 }) & MODE1_ALUSAT != 0;
+            if !ran {
+                self.bsat_cyc = None;
+            }
             self.bsat_at = u64::MAX - 1;
         }
         // Only an ALU compute under the stale AC hands it on as the next
@@ -7641,6 +7638,7 @@ impl<'p> Machine<'p> {
         // between).
         if branch {
             self.bsat = self.mode1 & MODE1_ALUSAT != 0;
+            self.bsat_cyc = None;
             self.bsat_at = u64::MAX - 1;
         }
         self.glitch_i = None;
@@ -7662,6 +7660,7 @@ impl<'p> Machine<'p> {
         if (self.mode1 & MODE1_ALUSAT != sat_before || waiting_bit) && self.bsat_at != self.instret {
             self.bsat_prev = if waiting_bit { sat_before != 0 } else { self.bsat };
             self.bsat = self.mode1 & MODE1_ALUSAT != 0;
+            self.bsat_cyc = None;
             self.bsat_at = self.instret;
         }
         match exclusive {
@@ -8651,14 +8650,27 @@ impl<'p> Machine<'p> {
                     // had set them, however long before its condition was
                     // set (set 227).  A float ALU result is as late as if it
                     // had been made, wherever the condition was set (set
-                    // 236, c_k_ca_fa_skip against c_k_ca_fa_run).
+                    // 236, c_k_ca_fa_skip against c_k_ca_fa_run).  So is
+                    // any multiplier result into a data register (the board,
+                    // 2026-12-10: `IF EQ R6 = R14 * R8 (SSI)`, `IF EQ R6 = MRB
+                    // + R14 * R8 (SUFR)`, `IF EQ F6 = F14 * F8`, `IF EQ R6 =
+                    // SAT MRF (SI)` or `IF EQ R6 = MR0F` not run, then `R14 =
+                    // ABS R6`, `I3 = R6` or `USTAT2 = R6` takes 2 cycles, a
+                    // store of R6, `R14 = R6` or `R14 = ABS R5` 1, as when
+                    // they run; insn_fuzz seed 183886404).
                     self.compute_not_run(Some(compute));
+                    let (fp, mul) = match &compute {
+                        ComputeOp::Falu(_) | ComputeOp::Mul(MulOp::FMul { .. }) => (true, false),
+                        ComputeOp::Mul(_) => (false, true),
+                        _ => (false, false),
+                    };
                     for r in Self::compute_writes(&compute) {
                         self.producers[(r & 15) as usize] = Producer {
                             at: self.instret,
                             cond: late,
                             compute: true,
-                            fp_compute: matches!(compute, ComputeOp::Falu(_)),
+                            fp_compute: fp,
+                            mul,
                             ..Producer::default()
                         };
                     }
@@ -9063,7 +9075,13 @@ impl<'p> Machine<'p> {
                 self.dag_wait(16 + (dm.m_reg & 7) as usize);
                 self.dag_wait((dm.i_reg & 7) as usize);
                 self.else_dag_lead = self.cycles - waited;
-                let jump = self.branch_cond(cond)? && (!self.simd || self.cond_on(cond, &self.astat_y, CondOf::Branch)?);
+                // PEy's half takes PEx's: the branch is tested once.
+                let jump = if self.pey {
+                    self.jump_x
+                } else {
+                    self.branch_cond(cond)? && (!self.simd || self.cond_on(cond, &self.astat_y, CondOf::Branch)?)
+                };
+                self.jump_x = jump;
                 self.else_dag_lead = 0;
                 if !jump && dm.write {
                     self.else_store_at = self.instret;
@@ -9104,7 +9122,15 @@ impl<'p> Machine<'p> {
                     if !own {
                         let n = (dm.i_reg & 7) as usize;
                         let stored = if dm.write { Some(self.rf(dm.dreg)) } else { None };
-                        let addr = self.post_modify(n, self.m[(dm.m_reg & 7) as usize] as i32);
+                        // Taken, its access leaves the I register as it
+                        // is, as PEx's does (the board, 2026-12-10: in
+                        // SIMD after `PUSH STS; POP STS`, `R11 = R1 * R7
+                        // (SSFR), R15 = R8 + R15, R3 = R8 - R15` wrapping,
+                        // `IF LT JUMP (PC, L), ELSE DM(I0, M0) = R9` two
+                        // instructions on jumps by the ALUSAT the flags
+                        // were made under, PEy's ELSE by MODE1's: I0
+                        // unmoved; insn_fuzz seed 1282744158's grid).
+                        let addr = if jump { self.i[n] } else { self.post_modify(n, self.m[(dm.m_reg & 7) as usize] as i32) };
                         if let Some(c) = compute {
                             self.compute(&c)?;
                         }
@@ -9376,6 +9402,7 @@ impl<'p> Machine<'p> {
                     self.bffwrp_hist.clear();
                     self.bsat_prev = self.bsat;
                     self.bsat = m1 & MODE1_ALUSAT != 0;
+                    self.bsat_cyc = None;
                     self.bsat_at = self.instret;
                     self.astat_y = Astat::from_u32(ay);
                     // The instruction after it runs under MODE1 as it was
@@ -16135,15 +16162,39 @@ mod tests {
     /// not (the board, 2026-12-10, insn_fuzz seed 1282743843's grid).
     #[test]
     fn a_multiply_sees_an_astat_written_as_a_register() {
-        let r = |w: &str, c: &str| {
-            let m = run(&["R0 = 5", "R1 = 3", "R2 = 0x80", "MRF = 0", "NOP", w, c, "NOP"]);
+        let r = |pre: &str, w: &str, c: &str| {
+            let m = run(&["R0 = 5", "R1 = 3", "R4 = 2", "R2 = 0x80", "MRF = 0", "NOP", pre, w, c, "NOP"]);
             m.rf(0)
         };
-        assert_eq!(r("ASTATX = R2", "IF MV R0 = R1 * R1 (SSI)"), 9);
-        assert_eq!(r("ASTATX = 0x80", "IF NOT MV R0 = R1 * R1 (SSI)"), 5);
-        assert_eq!(r("BIT SET ASTATX 0x80", "IF MV R0 = R1 * R1 (SSI)"), 5);
-        assert_eq!(r("ASTATX = R2", "IF MV R0 = PASS R1"), 5);
-        assert_eq!(r("ASTATX = R2", "IF MV R0 = SAT MRF (SI)"), 5);
+        let p = "R1 = PASS R1";
+        assert_eq!(r(p, "ASTATX = R2", "IF MV R0 = R1 * R1 (SSI)"), 9);
+        assert_eq!(r("F1 = PASS F1", "ASTATX = R2", "IF MV R0 = R1 * R1 (SSI)"), 0);
+        assert_eq!(r(p, "ASTATX = 0x80", "IF NOT MV R0 = R1 * R1 (SSI)"), 5);
+        assert_eq!(r(p, "BIT SET ASTATX 0x80", "IF MV R0 = R1 * R1 (SSI)"), 5);
+        assert_eq!(r(p, "ASTATX = R2", "IF MV R0 = PASS R1"), 5);
+        assert_eq!(r(p, "ASTATX = R2", "IF MV R0 = SAT MRF (SI)"), 5);
+        // Not waiting, it tests ASTAT as it was (insn_fuzz seed
+        // 183885768: `ASTATX = R10; IF AV R7 = R12 * R1 (SUF)`).
+        assert_eq!(r(p, "ASTATX = R2", "IF MV R0 = R1 * R4 (SSI)"), 5);
+        assert_eq!(r("NOP", "ASTATX = R2", "IF MV R0 = R1 * R1 (SSI)"), 5);
+        assert_eq!(r("R1 = R1", "ASTATX = R2", "IF MV R0 = R1 * R1 (SSI)"), 5);
+    }
+
+    /// A multiplier result into a data register that a condition skips is
+    /// as late for the next compute, or a move into a DAG or system
+    /// register, as one made (the board, 2026-12-10, insn_fuzz seed
+    /// 183886404).
+    #[test]
+    fn a_skipped_product_is_as_late_as_a_made_one() {
+        let c = |p: &str, u: &str| cycles(&["R2 = 0", "ASTATX = R2", "NOP", "NOP", "NOP", "NOP", p, u, "NOP"]);
+        for p in ["R6 = R14 * R8 (SSI)", "R6 = MRB + R14 * R8 (SUFR)", "F6 = F14 * F8", "R6 = SAT MRF (SI)", "R6 = MR0F"] {
+            let skipped = format!("IF EQ {p}");
+            let base = c(&skipped, "R14 = ABS R5");
+            assert_eq!(c(&skipped, "R14 = ABS R6"), base + 1, "{p}");
+            assert_eq!(c(&skipped, "USTAT2 = R6"), base + 1, "{p}");
+            assert_eq!(c(&skipped, "R14 = R6"), base, "{p}");
+            assert_eq!(c(&format!("IF NE {p}"), "R14 = ABS R6"), base + 1, "{p}");
+        }
     }
 
     /// A float ALU compute a stale condition skipped gives the next EXP
@@ -16354,22 +16405,37 @@ mod tests {
         assert_eq!(stop("R12 = R11 + R5, I3 = R4", "PX1 = PM(-3, I8)"), Stop::Halted);
     }
 
-    /// After an ASTATx read a branch's LT takes MODE1's ALUSAT as it
-    /// stands and its compute the ALUSAT the flags were made under (the
-    /// board, 2026-12-08, insn_fuzz seed 318484372).
+    /// After `POP STS` brings ALUSAT back, a branch's LT takes the ALUSAT
+    /// the flags were made under for six cycles after they were made,
+    /// MODE1's from then on; its compute, its ELSE's access included,
+    /// MODE1's throughout (the board, 2026-12-10: an ASTATx read, which
+    /// waits a cycle, counts as two NOPs and no more; insn_fuzz seeds
+    /// 318484372 and 1282744158's grids).
     #[test]
-    fn an_astat_read_swaps_the_alusat_of_a_branch_and_its_compute() {
-        let run_it = |mid: &str| {
-            let m = run(&["MMASK = 0x2000", "BIT SET MODE1 0x2000", "NOP", "R1 = 0x80000000", "R2 = 0x80000000", "R9 = 5", "I0 = 0x2C2AF8", "M0 = 1", "PUSH STS", "POP STS",
-                          "R3 = R1 + R2", mid, "NOP", "IF LT JUMP (PC, 2), ELSE R9 = DM(I0, M0)", "R5 = 7", "NOP"]);
-            (m.rf(5) == 7, m.rf(9) != 5)
+    fn a_branch_s_lt_takes_the_made_alusat_six_cycles_after_a_pop() {
+        let run_it = |mid: &[&str], simd: bool| {
+            let mut v = vec!["MMASK = 0x2000", "BIT SET MODE1 0x2000", "NOP", "R1 = 0x80000000", "R2 = 0x80000000", "R9 = 5", "I0 = 0x2C2AF8", "M0 = 1"];
+            if simd {
+                v.extend_from_slice(&["BIT SET MODE1 0x200000", "NOP", "S1 = 0x80000000", "S2 = 0x80000000", "S9 = 5"]);
+            }
+            v.extend_from_slice(&["PUSH STS", "POP STS", "R3 = R1 + R2"]);
+            v.extend_from_slice(mid);
+            v.extend_from_slice(&["IF LT JUMP (PC, 2), ELSE R9 = DM(I0, M0)", "R5 = 7", "NOP"]);
+            let m = run(&v);
+            (m.rf(5) != 7, m.rf(9) != 5, m.i[0])
         };
-        // (not taken, ELSE run): the sum wraps to 0 with AV, LT set
-        // without ALUSAT, clear with it.
-        let (n, e) = run_it("NOP");
-        assert!(!n && e);
-        assert_eq!(run_it("BIT TST ASTATX 0x4"), (true, false));
-        assert_eq!(run_it("R11 = ASTATX"), (true, false));
+        // The sum wraps to 0 with AV: LT set without ALUSAT, clear with
+        // it.  (jumped, ELSE run, I0.)
+        let tst = "BIT TST ASTATX 0x4";
+        assert_eq!(run_it(&["NOP"], false), (true, true, 0x2C2AF8));
+        assert_eq!(run_it(&[tst, "NOP"], false), (true, true, 0x2C2AF8));
+        assert_eq!(run_it(&["R11 = ASTATX", "NOP"], false), (true, true, 0x2C2AF8));
+        assert_eq!(run_it(&["NOP"; 5], false), (true, true, 0x2C2AF8));
+        assert_eq!(run_it(&["NOP"; 6], false), (false, true, 0x2C2AFC));
+        assert_eq!(run_it(&[tst, "NOP", "NOP", "NOP", "NOP"], false), (false, true, 0x2C2AFC));
+        // In SIMD PEy's ELSE, run beside the jump, leaves I0 as it is
+        // too.
+        assert_eq!(run_it(&["NOP", "NOP"], true), (true, true, 0x2C2AF8));
     }
 
     /// A loop of one BIT TGL of ASTATX: its last pass's write is not seen
@@ -16432,10 +16498,10 @@ mod tests {
         assert_eq!((m.rf(6) >> 14 & 1, m.rf(2) >> 14 & 1), (1, 0));
     }
 
-    /// A branch's compute after an ASTAT read keeps to MODE1's ALUSAT when
-    /// ASTAT was written as a register after the last add: the add's tag
-    /// is not the flags' (insn_fuzz seed 1495366444, a tag left from an
-    /// earlier block: the board).
+    /// A branch's compute after an ASTAT read keeps to MODE1's ALUSAT,
+    /// ASTAT written as a register after the last add or not (insn_fuzz
+    /// seed 1495366444, a tag left from an earlier block, and seed
+    /// 318484372's grid: the board).
     #[test]
     fn an_astat_write_ends_an_add_s_alusat_tag() {
         let run_it = |w: &str| {
@@ -16444,7 +16510,6 @@ mod tests {
                           "IF LT JUMP (PC, 2), ELSE R9 = DM(I0, M0)", "R5 = 7", "NOP"]);
             m.rf(9) != 5
         };
-        // The add's flags again by a write: the ELSE runs by MODE1's ALUSAT.
-        assert!(!run_it("NOP") && run_it("ASTATX = R13"));
+        assert!(run_it("NOP") && run_it("ASTATX = R13"));
     }
 }
