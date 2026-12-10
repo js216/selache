@@ -8,3 +8,4 @@ xtest/fuzz.log
 build
 target
 __pycache__
+/tmp/
