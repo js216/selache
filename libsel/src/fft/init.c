@@ -4,6 +4,9 @@
 
 #include "selfft.h"
 
+/* Set-up, not the stages: `cold`, so the link gives L1 to the caller's hot
+   code and the stages first (seld place.rs). */
+__attribute__((cold))
 int sel_fft_init(struct sel_fft *f, unsigned n, float *tw_re, float *tw_im)
 {
 	if (sel_fft_plan(f, n, tw_re, tw_im) != 0)

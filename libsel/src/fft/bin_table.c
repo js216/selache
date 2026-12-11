@@ -9,6 +9,9 @@
 typedef int bin_table_unit_not_empty;
 
 #ifdef __SELACHE__
+/* Set-up, not the stages: `cold`, so the link gives L1 to the caller's hot
+   code and the stages first (seld place.rs). */
+__attribute__((cold))
 void sel_fft_bin_table(unsigned n, unsigned *out, unsigned from,
 		       unsigned to)
 {

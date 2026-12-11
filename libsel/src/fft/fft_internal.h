@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT */
-/* fft_internal.h --- The FFT's stage kernels (dif.s) and their arguments */
+/* fft_internal.h --- The FFT's stage kernels (dif_*.s) and their arguments */
 /* Copyright (c) 2026 Jakob Kastelic */
 
 #ifndef LIBSEL_FFT_INTERNAL_H
@@ -8,7 +8,7 @@
 /* A radix-2 decimation-in-frequency stage: groups of 2h points, the
    butterfly j of each between points j and j + h with twiddle j, two
    butterflies at a time (pairs = h / 2).  A butterfly puts a + b in a and
-   (a - b) w in b.  Word offsets: dif.s reads the members in this order. */
+   (a - b) w in b.  Word offsets: the kernels read the members in this order. */
 struct __sel_fft_stage {
 	float *re;
 	float *im;

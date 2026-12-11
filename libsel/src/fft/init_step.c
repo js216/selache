@@ -75,6 +75,9 @@ static void octant(float *re, float *im, unsigned o, unsigned q,
    by octant.  From n / 2 on, stage s's table at n - 2h (h = n /
    2^(s+1)), whose entry j is the first table's j 2^s: copied, so those
    come after the first table's. */
+/* Set-up, not the stages: `cold`, so the link gives L1 to the caller's hot
+   code and the stages first (seld place.rs). */
+__attribute__((cold))
 void sel_fft_init_step(const struct sel_fft *f, unsigned from, unsigned to)
 {
 	const unsigned n = f->n;

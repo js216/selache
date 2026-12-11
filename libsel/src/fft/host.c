@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT */
-/* host.c --- dif.s in C, for libsel built elsewhere than the SHARC+ */
+/* host.c --- The FFT's assembly in C, for libsel built elsewhere than the SHARC+ */
 /* Copyright (c) 2026 Jakob Kastelic */
 
 #include "selfft.h"
