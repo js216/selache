@@ -35,6 +35,25 @@ const MODE2_CADIS: u32 = 1 << 4;
 const MMR_GRID: u64 = 8;
 const L2_WBUF: usize = 8;
 const L2_WBUF_FIRST: u64 = 13;
+/// L2 reads under way at once: a read requests only once the one this
+/// many before it has its data.  Four reads within four instructions
+/// overlap (set 2), but eight in four, two to a dual move, do not: on
+/// the board a run of eight dual loads from L2 takes 11 cycles each,
+/// where a DM load alone takes 6 (item 45 probes, l2_ld_dual8 against
+/// l2_ld_dm8; libsel's FFT, its last two stages from L2).
+const L2_READS_IN_FLIGHT: usize = 4;
+/// A dual store of two words to L2 takes two of those places from where
+/// it forms its address, for this long: an L2 read after it in program
+/// order waits for a place, and goes out no sooner than the pair did
+/// (item 45 probes: two dual loads and two dual stores from and to L2,
+/// a loop of 4, take 28 cycles a pass, with one dual store or a store
+/// of one word for either 26; with three words loaded, 26.5 either way).
+const L2_PAIR_HOLD: u64 = 3;
+/// A dual store of two words to L2 takes the port this long after the
+/// one before it, its two words together (item 45 probes: the last two
+/// stages of libsel's FFT from L2, four dual loads and four dual stores
+/// a pass, 56 cycles where single words would take 52 or 72).
+const L2_PAIR_GAP: u64 = 3;
 const HELD_D: u64 = 3;
 const MMR_L2_GAP: u64 = 20;
 const MODE1_CBUFEN: u32 = 1 << 24;
@@ -1248,6 +1267,16 @@ pub struct Machine<'p> {
     l2_read_issue: u64,
     /// The word the last L2 read read, and when it was requested.
     l2_read_word: (u32, u64),
+    /// When the last `L2_READS_IN_FLIGHT` L2 reads had their data, and
+    /// when the places dual stores took free again.
+    l2_inflight: Vec<u64>,
+    /// The instruction of the last L2 write.
+    l2_write_instret: u64,
+    /// No L2 read requests sooner: the last dual store to L2 went out
+    /// then.
+    l2_pair_out: u64,
+    /// When the words of dual stores to L2 drain from the buffer.
+    l2_pair_drains: Vec<u64>,
     /// When the last read from the void past the boot ROM requested.
     l2_void_read: Option<u64>,
     /// The interval `void_time` gives the void read last.
@@ -1958,6 +1987,10 @@ impl<'p> Machine<'p> {
             l2_read_early: false,
             l2_read_issue: 0,
             l2_read_word: (u32::MAX, 0),
+            l2_inflight: Vec::new(),
+            l2_write_instret: u64::MAX,
+            l2_pair_out: 0,
+            l2_pair_drains: Vec::new(),
             l2_void_read: None,
             void_interval: VOID_INTERVAL,
             void_serial: false,
@@ -2194,6 +2227,11 @@ impl<'p> Machine<'p> {
                     let r = f.read(a, self.cycles, self);
                     self.fir = f;
                     self.cycles += Self::FIR_READ_STALL;
+                    // A system MMR read as any: a PM load from L2 after it
+                    // asks late (item 45 probes: a read of FIR0's status,
+                    // two NOPs and a PM load from L2, 32 cycles a pass, 24
+                    // without the read; cctest_fir0_disable's check loop).
+                    self.l2_pm_late = true;
                     return r;
                 }
                 let v = match a {
@@ -2409,6 +2447,13 @@ impl<'p> Machine<'p> {
 
     fn l2_read(&mut self, p: u32, k: u32, whole: bool, latency: u64) {
         self.data_blocks |= DATA_L2_READ;
+        // PEy's word of a SIMD access comes with PEx's, one 64-bit read
+        // (item 45 probes: two SIMD dual loads from L2 and two NOPs take
+        // 26.2 cycles a pass, where PEy's words read on their own made
+        // 28.2).
+        if self.pey && self.l2_read_at == self.instret && p >> 3 == self.l2_read_word.0 >> 1 {
+            return;
+        }
         let word = p >> 2;
         // Of a byte or short write, only a read of one of its bytes waits
         // (xtest/simcal_mb.py set 380: after a store to byte 1 a load of
@@ -2427,15 +2472,15 @@ impl<'p> Machine<'p> {
         // loads its vectors: 56 cycles on the board, 36 when the request
         // went out three stages early regardless).
         // Over the PM bus the request goes out a stage before the load
-        // executes, not three, after a system MMR read or a PM access to
-        // L1 until a DM access or a taken jump: a loop of one PM load from
-        // L2 takes 22 cycles a pass, 24, 24 and 26 with 1 to 3 NOPs, where
-        // one of a DM load takes 6 (xtest/simcal_mb.py set 136); in DO
-        // loops a PM load from L2 after a load from L2 or a store to or a
-        // load from block 1 overlaps as a DM load does, after a PM access
-        // to block 1 it does not (sets 270 to 272; sets 247, 252 and 265
-        // to 269 in jump loops and in line).  The word the DM half just
-        // read is another matter, below.
+        // executes, not three, after a system MMR read until a DM access
+        // or a taken jump: a loop of one PM load from L2 takes 22 cycles
+        // a pass, 24, 24 and 26 with 1 to 3 NOPs, where one of a DM load
+        // takes 6 (xtest/simcal_mb.py set 136); in DO loops a PM load from
+        // L2 after a load from L2 or a store to or a load from block 1
+        // overlaps as a DM load does, after only a PM access it does not
+        // (sets 270 to 272; sets 247, 252 and 265 to 269 in jump loops
+        // and in line).  The word the DM half just read is another
+        // matter, below.
         // An instruction held forming its address holds the one behind it
         // there too: a read right after `DM(3, I4) = R1`, which waited for
         // `I4 = R3`, requests a cycle after that store formed its address
@@ -2517,6 +2562,19 @@ impl<'p> Machine<'p> {
             self.l2_void_read = Some(request);
             self.void_read_instret = self.instret;
         }
+        if self.l2_inflight.len() >= L2_READS_IN_FLIGHT {
+            let mut v = self.l2_inflight.clone();
+            v.sort_unstable();
+            request = request.max(v[v.len() - L2_READS_IN_FLIGHT]);
+        }
+        // Behind a dual store in program order, and not in a cycle the
+        // buffer drains one of such a store's words to the port (item 45
+        // probes: four dual loads and four dual stores a pass, 56 cycles,
+        // 54 with the drains left out).
+        request = request.max(self.l2_pair_out);
+        while self.l2_pair_drains.contains(&request) {
+            request += 1;
+        }
         self.l2_read_word = (word, request);
         self.l2_read_at = self.instret;
         let mut data = sysclk_edge(request + latency).max(self.mmr_done + MMR_L2_GAP);
@@ -2534,6 +2592,11 @@ impl<'p> Machine<'p> {
             data = (data.max(self.cycles) + Self::L2_PM_SAME_WAIT).max(self.l2_pm_same + Self::L2_PM_SAME_INTERVAL);
             self.l2_pm_same = data;
         }
+        // The PM half of a dual load reading the DM half's word takes no
+        // place of its own (set 136, l2_same_*: 11 cycles a pass).
+        if !same_pm {
+            self.l2_in_flight(data);
+        }
         self.l2_read_early = data <= self.cycles;
         self.l2_read_issue = self.y_hist[0];
         self.cycles = self.cycles.max(data);
@@ -2547,8 +2610,70 @@ impl<'p> Machine<'p> {
         (((1u32 << k.min(4)) - 1) << (p & 3)) as u8 & 0xF
     }
 
+    /// An L2 read, or a dual store's place, under way until `until`.
+    fn l2_in_flight(&mut self, until: u64) {
+        if self.l2_inflight.len() >= 2 * L2_READS_IN_FLIGHT {
+            self.l2_inflight.remove(0);
+        }
+        self.l2_inflight.push(until);
+    }
+
     fn l2_write(&mut self, p: u32, k: u32) {
         let sub_word = k < 4;
+        let second_half = !self.pey && self.l2_write_instret == self.instret;
+        self.l2_write_instret = self.instret;
+        // The second word of a dual store goes out with the first, a pair
+        // (item 45 probes: two dual stores and two NOPs, 16 cycles a pass;
+        // a run of eight, 32).  The pair takes two of the places L2 reads
+        // take, from where it formed its address, and holds the address
+        // of the instruction behind it a cycle (item 45 probes: two dual
+        // loads, three NOPs, a dual store, 32 cycles a pass, 30 with a
+        // NOP or a single store for it).
+        if second_half && !sub_word {
+            let mut at = self.cur_x0.max(self.l2_pair_out);
+            for _ in 0..2 {
+                if self.l2_inflight.len() >= L2_READS_IN_FLIGHT {
+                    let mut v = self.l2_inflight.clone();
+                    v.sort_unstable();
+                    at = at.max(v[v.len() - L2_READS_IN_FLIGHT]);
+                }
+                self.l2_in_flight(at + L2_PAIR_HOLD);
+            }
+            self.l2_pair_out = at;
+            self.addr_conflict = true;
+            let mut now = self.cycles;
+            self.l2_wbuf.retain(|&d| d > now);
+            if self.l2_wbuf.len() >= L2_WBUF {
+                let wait = self.l2_wbuf[0] - self.cycles;
+                self.cycles += wait;
+                self.cur_x += wait;
+                self.l2_wbuf.remove(0);
+                now = self.cycles;
+            }
+            let first = self.l2_wbuf.last().copied();
+            let drained = first.map_or(0, |d| d + 2).max(now + L2_WBUF_FIRST);
+            self.l2_wbuf.push(drained);
+            self.l2_pair_drains.retain(|&d| d + 64 > now);
+            self.l2_pair_drains.extend(first);
+            self.l2_pair_drains.push(drained);
+            self.l2_write_free = now + L2_PAIR_GAP;
+            self.l2_write_second = false;
+            let done = sysclk_edge(now + Self::L2_WRITE_LATENCY);
+            self.l2_writes.retain(|w| w.1 > now);
+            self.l2_writes.push((p >> 2, done, Self::byte_mask(p, k)));
+            return;
+        }
+        // PEy's word of a SIMD store goes with PEx's, one 64-bit write: a
+        // SIMD dual store to L2 takes the port as a word store does (item
+        // 45 probes: two SIMD dual stores and two NOPs, 8.1 cycles a pass).
+        if self.pey && !sub_word {
+            let now = self.cycles;
+            if let Some(&(_, done, _)) = self.l2_writes.last().filter(|w| w.0 >> 1 == p >> 3) {
+                self.l2_writes.retain(|w| w.1 > now);
+                self.l2_writes.push((p >> 2, done, Self::byte_mask(p, k)));
+                return;
+            }
+        }
         let mut back_to_back = self.cycles <= self.l2_write_free;
         if self.cycles < self.l2_write_free {
             let wait = self.l2_write_free - self.cycles;
@@ -7783,9 +7908,12 @@ impl<'p> Machine<'p> {
         // and block 1 alike); only DM accesses take the block from it.
         let pm_bus = Self::uses_pm_bus(&instr);
         let dual = matches!(instr, Instruction::DualMove { .. });
-        if pm_bus && !dual && self.data_blocks & 0x0F != 0 {
-            self.l2_pm_late = true;
-        } else if (!pm_bus || dual) && self.data_blocks != 0 || self.flushes != flushes_before {
+        // A PM access to L1 leaves the late request as it was: two PM
+        // loads from L2 after a PM load or store in block 1 or 2 overlap
+        // (item 45 probes, a loop of 4: 24 cycles a pass, as two DM loads;
+        // set 270's px_pldb1 is late from the timer's read before its
+        // loop, as px_none).
+        if (!pm_bus || dual) && self.data_blocks != 0 || self.flushes != flushes_before {
             // A dual move's DM half counts as a DM access (set 273,
             // sg_b1_nogather: its DM half in block 1, its PM half in L2).
             self.l2_pm_late = false;
@@ -7947,8 +8075,13 @@ impl<'p> Machine<'p> {
             // three stages early (xtest/simcal_mb.py set 176, lu_st_k1:
             // an L2 load, a NOP and a stack store, code in block 0, a
             // copy 25 cycles where a block 1 store leaves it 14).
+            // A conflict of the two halves of a dual move holds them as
+            // well (item 45 probes: two dual loads from L2, a dual load
+            // with both words in one block and a NOP, 30 cycles a pass, 26
+            // in two blocks; the same with a load and a store or two
+            // stores in one block).
+            self.y_hist = [self.y_hist[0] + 1, self.y_hist[0], self.y_hist[1]];
             if conflict {
-                self.y_hist = [self.y_hist[0] + 1, self.y_hist[0], self.y_hist[1]];
                 self.addr_conflict = true;
             }
         }
@@ -8924,6 +9057,7 @@ impl<'p> Machine<'p> {
                             // the first pass and at the exit too (step).
                             if !self.dual_reads_one_block {
                                 self.cycles += 1;
+                                self.y_hist = [self.y_hist[0] + 1, self.y_hist[0], self.y_hist[1]];
                                 // The cycle comes before a change of the
                                 // bit FIFO's pointer by the compute, which
                                 // a branch sees six cycles on from then
@@ -11796,7 +11930,8 @@ mod tests {
     }
 
     /// A PM load from L2 requests three stages early after a DM access,
-    /// one after a PM access to L1 (xtest/simcal_mb.py sets 270 to 272).
+    /// one where only a PM access went before (xtest/simcal_mb.py sets
+    /// 270 to 272).
     #[test]
     fn a_pm_load_from_l2_requests_late_after_a_pm_access_to_l1() {
         let with = |before: &str| {
@@ -12017,6 +12152,77 @@ mod tests {
         assert_eq!(pass("R4 = DM(I2, M6)"), 6);
         // Both halves reading one word: 11 a pass.
         assert_eq!(pass("R4 = DM(I2, M6), R3 = PM(I10, M14)"), 11);
+    }
+
+    /// Cycles a pass of a DO loop of `body`, I0, I1, I8 and I9 in L2,
+    /// I2 and I10 in L1 block 1 (both), I12 in block 2, I3 at FIR0's
+    /// status register.
+    fn l2_pass(body: &[&str]) -> u64 {
+        let run = |n: u32| {
+            let lc = format!("LCNTR = {n} , DO (PC, {}) UNTIL LCE", body.len());
+            let mut v = vec!["I0 = 0x20000400", "I1 = 0x20000000", "I8 = 0x20001400", "I9 = 0x20001000", "I3 = 0x310C3004"];
+            v.extend(["I2 = 0x2C1000", "I10 = 0x2C2000", "I12 = 0x300000", "M6 = 1", "M14 = 1"]);
+            v.extend(["R0 = DM(I1, M6)", "NOP", "NOP", "NOP", "NOP", &lc]);
+            v.extend(body);
+            v.push("NOP");
+            cycles(&v)
+        };
+        (run(48) - run(16)) / 32
+    }
+
+    const L2_LL: &str = "F12 = DM(I0, M6), F10 = PM(I8, M14)";
+    const L2_SS: &str = "DM(I1, M6) = F6, PM(I9, M14) = F13";
+
+    /// At most four L2 reads are under way: a run of dual loads from L2
+    /// takes 11 cycles each, a DM load alone 6 (item 45 probes,
+    /// l2_ld_dual8 and l2_ld_dm8).
+    #[test]
+    fn four_l2_reads_under_way() {
+        assert_eq!(l2_pass(&[L2_LL; 8]), 88);
+        assert_eq!(l2_pass(&["F12 = DM(I0, M6)"; 8]), 48);
+    }
+
+    /// A dual store of two L2 words takes two of the places L2 reads
+    /// take: two dual loads and two such stores, 28 cycles a pass, with
+    /// one store in either place 26 (item 45 probes, LLSS against LLSN,
+    /// LLNS and LLsS); a dual store holds the address of the load behind
+    /// it a cycle (LLNNNS 32, LLNNNN 30).
+    #[test]
+    fn dual_l2_stores_take_read_places() {
+        assert_eq!(l2_pass(&[L2_LL, L2_LL, L2_SS, L2_SS]), 28);
+        assert_eq!(l2_pass(&[L2_LL, L2_LL, L2_SS, "NOP"]), 26);
+        assert_eq!(l2_pass(&[L2_LL, L2_LL, "NOP", L2_SS]), 26);
+        assert_eq!(l2_pass(&[L2_LL, L2_LL, "DM(I1, M6) = F6", L2_SS]), 26);
+        assert_eq!(l2_pass(&[L2_LL, L2_LL, "NOP", "NOP", "NOP", L2_SS]), 32);
+        assert_eq!(l2_pass(&[L2_LL, L2_LL, "NOP", "NOP", "NOP", "NOP"]), 30);
+    }
+
+    /// A dual move with both words in one L1 block holds the L2 reads
+    /// behind it as a conflict with the fetch does: beside two dual
+    /// loads from L2 it costs 4 cycles a pass, in two blocks none (item
+    /// 45 probes, LLTN, LLCN and LLDN against LLUN; LTLN costs none).
+    #[test]
+    fn a_one_block_dual_move_holds_l2_reads() {
+        assert_eq!(l2_pass(&[L2_LL, L2_LL, "F4 = DM(I2, M6), F5 = PM(I10, M14)", "NOP"]), 30);
+        assert_eq!(l2_pass(&[L2_LL, L2_LL, "F4 = DM(I2, M6), PM(I10, M14) = F5", "NOP"]), 30);
+        assert_eq!(l2_pass(&[L2_LL, L2_LL, "DM(I2, M6) = F4, PM(I10, M14) = F5", "NOP"]), 30);
+        assert_eq!(l2_pass(&[L2_LL, L2_LL, "F4 = DM(I2, M6), F5 = PM(I12, M14)", "NOP"]), 26);
+        assert_eq!(l2_pass(&[L2_LL, "F4 = DM(I2, M6), F5 = PM(I10, M14)", L2_LL, "NOP"]), 26);
+    }
+
+    /// A PM access to L1 does not make the PM loads from L2 after it ask
+    /// late: two PM loads, a NOP and a PM load or store in L1, 24 cycles
+    /// a pass, as with DM loads (item 45 probes, qqNV, qqNX, qqNY).
+    #[test]
+    fn a_pm_access_to_l1_leaves_pm_l2_loads_early() {
+        let q = "F10 = PM(I8, M14)";
+        assert_eq!(l2_pass(&[q, q, "NOP", "F5 = PM(I10, M14)"]), 24);
+        assert_eq!(l2_pass(&[q, q, "NOP", "PM(I12, M14) = F5"]), 24);
+        assert_eq!(l2_pass(&["F12 = DM(I0, M6)", "F12 = DM(I0, M6)", "NOP", "F5 = PM(I10, M14)"]), 24);
+        // A read of FIR0's status, a system MMR, makes it late (pm: mNNa
+        // 32, NNNa 24).
+        assert_eq!(l2_pass(&["R2 = DM(0, I3)", "NOP", "NOP", q]), 32);
+        assert_eq!(l2_pass(&["NOP", "NOP", "NOP", q]), 24);
     }
 
     /// From idle a character starts on the grid edge at least 6 cycles
