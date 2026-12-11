@@ -289,6 +289,12 @@ fn try_32bit(instr: &Instruction, isa: &[u8; 6]) -> Option<u32> {
         Instruction::UregDagMove { compute: None, .. } | Instruction::ComputeLoadStore { compute: None, .. } => {
             Some(top | 0x3F)
         }
+        // Type 1b, the dual move, and the Type 5b swap: the top 32 bits
+        // of Type 1a and the Type 5a swap with compute bits 22:16
+        // 0111111 (Programming Reference, Figures 14-2 and 14-16).
+        Instruction::DualMove { compute: None, .. } | Instruction::RegisterSwap { compute: None, .. } => {
+            Some(top | 0x3F)
+        }
         Instruction::SubWordMove {
             addr: SubAddr::Dag { .. },
             ..

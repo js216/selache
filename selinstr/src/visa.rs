@@ -473,6 +473,7 @@ fn decode_32(word: u32) -> String {
 
     match top3 {
         0b000 => decode_32_group0(p1, p2),
+        0b001 => decode_32_type1b(p1, p2),
         0b010 => decode_32_type3b(p1, p2),
         0b011 => decode_32_group3(p1, p2),
         0b100 => decode_32_group4(p1, p2),
@@ -778,6 +779,32 @@ fn decode_32_type17b(p1: u16, p2: u16) -> String {
 }
 
 // ---------------------------------------------------------------------------
+// Type 1b (top3=001) and Type 5b swap: the 48-bit form with no compute
+// ---------------------------------------------------------------------------
+
+/// The 48-bit word whose top 32 bits a no-compute 32-bit form is, with
+/// a zero compute: the Type 1b dual move and the Type 5b swap are the
+/// top 32 bits of Type 1a and the Type 5a swap with compute bits 22:16
+/// 0111111 (Programming Reference, Figures 14-2 and 14-16), and read as
+/// those with no compute.  Other values of those bits are no such
+/// instruction.
+fn decode_32_as_48(p1: u16, p2: u16, what: &str) -> String {
+    if p2 & 0x7F != 0x3F {
+        return format!("illegal {what} 0x{p1:04x} 0x{p2:04x}");
+    }
+    let word = (p1 as u64) << 32 | ((p2 & !0x7F) as u64) << 16;
+    compact_isa_output(&crate::disasm::decode_instruction(word))
+}
+
+/// Type 1b: `DM(Ia,Mb) = dreg, PM(Ic,Md) = dreg` and the loads and mixed
+/// pairs, post-modify only, with no compute (Figure 14-2): `dmd` 44,
+/// `dmi` 43:41, `dmm` 40:38, `pmd` 37, DM dreg 36:33, `pmi` 32:30, `pmm`
+/// 29:27, PM dreg 26:23 of the 48-bit numbering.
+fn decode_32_type1b(p1: u16, p2: u16) -> String {
+    decode_32_as_48(p1, p2, "type1b")
+}
+
+// ---------------------------------------------------------------------------
 // Type 3b (top3=010): ureg <-> DM/PM with register addressing
 // ---------------------------------------------------------------------------
 
@@ -843,6 +870,11 @@ fn decode_32_group3(p1: u16, p2: u16) -> String {
     // Bit 12 clear: Type 4b (dreg<->DM|PM with immediate)
     if (p1 >> 12) & 1 == 0 {
         return decode_32_type4b(p1, p2);
+    }
+    // 01111: Type 5b swap, `IF cond dreg <-> cdreg` (Figure 14-16):
+    // cdreg 41:38, cond 37:33, dreg 26:23 of the 48-bit numbering.
+    if (sub5 >> 3) == 0b11 {
+        return decode_32_as_48(p1, p2, "type5b swap");
     }
     format!("??? 0x{p1:04x} 0x{p2:04x}")
 }
@@ -1110,6 +1142,97 @@ mod tests {
     #[test]
     fn a_short_multifunction_decodes_whole() {
         assert_eq!(decode_32(0x01d8_8c00), "f8 = f0 * f4 , f12 = f8 + f12");
+    }
+
+    fn compressed(i: &crate::encode::Instruction) -> Option<u32> {
+        let isa = crate::encode::encode(i).unwrap();
+        match crate::visa_encode::visa_encode(i, &isa) {
+            crate::visa_encode::VisaEncoded::W32(w) => Some(w),
+            _ => None,
+        }
+    }
+
+    fn text32(w: u32) -> String {
+        let l = disassemble_visa(&w.to_be_bytes(), 0, crate::disasm::decode_instruction);
+        assert_eq!((l.len(), l[0].raw.len()), (1, 4), "{w:08x}");
+        l[0].text.clone()
+    }
+
+    /// Type 1b, the dual move with no compute, in every direction and
+    /// with every I, M and data register: the word is Figure 14-2's (001,
+    /// dmd 28, dmi 27:25, dmm 24:22, pmd 21, DM dreg 20:17, pmi 16:14,
+    /// pmm 13:11, PM dreg 10:7, 0111111 in 6:0), and it reads back as the
+    /// move.  It read as `???`, and selsim stopped there; the board runs
+    /// it (2026-12-11).
+    #[test]
+    fn type_1b_every_field() {
+        use crate::encode::{DagAccess, Instruction};
+        let mut fields = Vec::new();
+        for dmd in 0..2u32 {
+            for pmd in 0..2u32 {
+                for dag in 0..4096u32 {
+                    let (di, dm, pi, pm) = (dag >> 9, dag >> 6 & 7, dag >> 3 & 7, dag & 7);
+                    fields.push((dmd, di, dm, (di + pm) & 15, pmd, pi, pm, (dm + pi + 8) & 15));
+                }
+                for regs in 0..256u32 {
+                    fields.push((dmd, regs & 7, regs >> 5, regs >> 4, pmd, regs >> 1 & 7, regs >> 2 & 7, regs & 15));
+                }
+            }
+        }
+        for (dmd, di, dm, dr, pmd, pi, pm, pr) in fields {
+            let want = 1 << 29 | dmd << 28 | di << 25 | dm << 22 | pmd << 21 | dr << 17 | pi << 14 | pm << 11 | pr << 7 | 0x3F;
+            let i = Instruction::DualMove {
+                compute: None,
+                dm: DagAccess { write: dmd == 1, i_reg: di as u8, m_reg: dm as u8, dreg: dr },
+                pm: DagAccess { write: pmd == 1, i_reg: pi as u8, m_reg: pm as u8, dreg: pr },
+            };
+            // Two loads of one register are no instruction.
+            if dmd == 0 && pmd == 0 && dr == pr {
+                assert!(crate::encode::encode(&i).is_err(), "{i:?}");
+                continue;
+            }
+            assert_eq!(compressed(&i), Some(want), "{i:?}");
+            let d = if dmd == 1 { format!("dm (i{di}, m{dm})=r{dr}") } else { format!("r{dr}=dm (i{di}, m{dm})") };
+            let p = if pmd == 1 {
+                format!("pm (i{}, m{})=r{pr}", pi + 8, pm + 8)
+            } else {
+                format!("r{pr}=pm (i{}, m{})", pi + 8, pm + 8)
+            };
+            assert_eq!(text32(want), format!("{d}, {p}"));
+        }
+    }
+
+    /// Type 5b's swap, every register pair and condition: Figure 14-16's
+    /// word (01111, cdreg 25:22, cond 21:17, dreg 10:7, 0111111 in 6:0).
+    /// It read as `???`; the board runs it (2026-12-11).
+    #[test]
+    fn type_5b_swap_every_field() {
+        use crate::encode::Instruction;
+        for cond in 0..32u32 {
+            for dreg in 0..16u32 {
+                for cdreg in 0..16u32 {
+                    let want = 0b01111 << 27 | cdreg << 22 | cond << 17 | dreg << 7 | 0x3F;
+                    let i = Instruction::RegisterSwap { dreg, cdreg, cond: cond as u8, compute: None };
+                    assert_eq!(compressed(&i), Some(want), "{i:?}");
+                    let c = if cond == 31 { String::new() } else { format!("if {} ", cond_name_lower(cond as u16)) };
+                    assert_eq!(text32(want), format!("{c}r{dreg}<->s{cdreg}"));
+                }
+            }
+        }
+    }
+
+    /// Bits 6:0 of Type 1b and the Type 5b swap are 0111111; with 21:19
+    /// set and others the word is still 32 bits but no instruction, and
+    /// the board traps on it (2026-12-11: 0x2000_0238, 0x2000_023b,
+    /// 0x2000_023e, 0x787e_0038 and 0x787e_003c fault).
+    #[test]
+    fn type_1b_and_5b_swap_other_low_bits_are_illegal() {
+        for top in [0x2000_0200u32, 0x3286_5280, 0x787e_0000, 0x7b80_0780] {
+            for low in 0x38..0x3F {
+                assert!(text32(top | low).starts_with("illegal"), "{:08x}", top | low);
+            }
+            assert!(!text32(top | 0x3F).starts_with("illegal"));
+        }
     }
 
     // Type 16b's fields; on the board (2026-12-07) the three words
