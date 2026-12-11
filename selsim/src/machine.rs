@@ -1056,6 +1056,20 @@ pub struct Machine<'p> {
     /// The instret of the last write of ASTATx or ASTATy as a register,
     /// and the two before it, for the next instruction's conditions.
     astat_written: Option<(u64, Astat, Astat)>,
+    /// The instruction executing is a 64-bit compute that stalls before
+    /// it runs (`dp_stall`): its condition sees an ASTAT written just
+    /// before as written, not as `astat_written` keeps it (the board,
+    /// 2026-12-10: `BIT CLR ASTATX 0x80` or `ASTATX = R15` clearing MV,
+    /// then `IF NOT MV F5:4 = F1:0 + F3:2`, `* F3:2`, `* F5`, `COMP (F1:0,
+    /// F3:2)`, `R6 = FIX F1:0`, `TRUNC` or `F13:12 = FLOAT R7 BY R9` runs,
+    /// and the multifunction `F1:0 = F1:0 * F5:4, F11:10 = F9:8 + F13:12`;
+    /// `ABS`, `-F1:0`, `FLOAT R7`, `SCALB` and `CVT F7`, which do not
+    /// stall, do not, as a 32-bit compute; insn_fuzz seed 1774829920's
+    /// grids).
+    dp_cond_late: bool,
+    /// Such a compute's condition as the stale ASTAT had it and as it
+    /// went, by instret and element (`dp_mul_split`).
+    dp_stale: std::cell::Cell<Option<(u64, bool, bool, bool)>>,
     /// That write came right after another: the next compute sees it
     /// (cond).
     astat_rewritten: bool,
@@ -1856,6 +1870,8 @@ impl<'p> Machine<'p> {
             simd: false,
             fp_under: false,
             astat_written: None,
+            dp_cond_late: false,
+            dp_stale: std::cell::Cell::new(None),
             astat_rewritten: false,
             astat_write_pc: u32::MAX,
             stky_written_at: u64::MAX - 1,
@@ -3541,6 +3557,7 @@ impl<'p> Machine<'p> {
         if self.fwd_force == Some((self.instret, self.pey)) {
             return Ok(true);
         }
+        let mut dp_stale = None;
         let a = match self.astat_written {
             // A multiply that waits for its operands sees one written as
             // a register, not by BIT (the board, 2026-12-10: `R7 = PASS
@@ -3552,19 +3569,27 @@ impl<'p> Machine<'p> {
             // R10` or `SAT MRF` the other way too; insn_fuzz seeds
             // 1282743843 and 183885768's grids).
             Some((at, x, y))
-                if at + 1 == self.instret && !self.late_cond && !self.astat_rewritten && !(self.mul_cond && self.cond_wait > 0 && !self.astat_written_bit) =>
+                if at + 1 == self.instret && (!self.late_cond || self.dp_cond_late) && !self.astat_rewritten && !(self.mul_cond && self.cond_wait > 0 && !self.astat_written_bit) =>
             {
                 let a = if self.pey { y } else { x };
-                if c & 15 == 3 {
-                    let mut v = self.ci_from_cond.get();
-                    v[usize::from(self.pey)] = Some((self.instret, a.ac));
-                    self.ci_from_cond.set(v);
+                if self.dp_cond_late {
+                    dp_stale = Some(self.cond_on(c, &a, CondOf::Compute)?);
+                    self.astat
+                } else {
+                    if c & 15 == 3 {
+                        let mut v = self.ci_from_cond.get();
+                        v[usize::from(self.pey)] = Some((self.instret, a.ac));
+                        self.ci_from_cond.set(v);
+                    }
+                    a
                 }
-                a
             }
             _ => self.astat,
         };
         let taken = self.cond_on(c, &a, CondOf::Compute)?;
+        if let Some(st) = dp_stale {
+            self.dp_stale.set(Some((self.instret, self.pey, st, taken)));
+        }
         if !taken {
             self.cond_false.set(self.instret);
         }
@@ -4490,15 +4515,33 @@ impl<'p> Machine<'p> {
             // In long-word or short-word space a normal-word MODIFY
             // raises ILADI (Table 6-12; the data sheet's Table 2 puts L1's
             // long words at 0x40000-0x7FFFF and short words at
-            // 0x100000-0x1FFFFF).
+            // 0x100000-0x1FFFFF).  Masked, the MODIFY is made unscaled,
+            // as one without a width, and IRPTL's ILADI latches (the
+            // board, 2026-12-10: `BIT CLR IMASK 0x100`, then `I2 =
+            // MODIFY (I3, M3) (NW)` with M3 3 and I3 0x40000, 0x7FFFC,
+            // 0x100000 or 0x1FFFFC gives I3 + 3; I3 0x10 or 0x80000 no
+            // ILADI, I3 + 3; in byte space I3 + 12).
             MemWidth::Nw if (0x0004_0000..0x0008_0000).contains(&addr) || (0x0010_0000..0x0020_0000).contains(&addr) => {
-                return Err(format!("(NW) MODIFY of 0x{addr:08x}, in long-word or short-word space: ILADI"))
+                self.iladi(format!("(NW) MODIFY of 0x{addr:08x}, in long-word or short-word space"))?;
+                1
             }
             MemWidth::Nw => self.scale_for(addr),
             // Outside byte space a short-word MODIFY raises ILADI
-            // (Programming Reference, Table 6-12; on the board trap 8).
+            // (Programming Reference, Table 6-12; on the board trap 8),
+            // and masked is made unscaled as above (the board,
+            // 2026-12-10: `I2 = MODIFY (I3, M3) (SW)`, `I3 = MODIFY (I3,
+            // M3) (SW)`, `(I3, 3)` or beside a compute, M3 3, -3 or
+            // 0x100000, with I3 0x10, 0x3FFFC, 0x40000, 0x7FFFC, 0x80000,
+            // 0x100000, 0x1FFFFC, 0x400000 or 0x1FFFCB52, in ISA and VISA
+            // code, SISD and SIMD, in a delayed branch's slot or under a
+            // condition that holds: ILADI and I3 + M3; under one that
+            // fails nothing; I3 0x200000-0x3FFFFC or from 0x20000000 up
+            // to 0xFFFFFFFC no ILADI, I3 + 2 * M3).
             MemWidth::Sw if is_byte_space(addr) => 2,
-            MemWidth::Sw => return Err(format!("(SW) MODIFY of 0x{addr:08x}, outside byte space: ILADI")),
+            MemWidth::Sw => {
+                self.iladi(format!("(SW) MODIFY of 0x{addr:08x}, outside byte space"))?;
+                1
+            }
         };
         let len = self.l[n] as i64 * s;
         self.i[dst] = self.wrap(n, addr as i64, addr as i64 + v as i64 * s, len);
@@ -6294,7 +6337,20 @@ impl<'p> Machine<'p> {
     /// (PC, 3), ELSE R5 = BITEXT R7` writes R5 and leaves BFFWRP and the
     /// bits, with an access beside it (Type 10a) too; BITDEP and `BFFWRP
     /// = R7` alike).
-    fn branch_compute(&mut self, op: &ComputeOp, beside_jump: bool) -> Result<(), String> {
+    /// Under a condition it is a conditional compute to a stale
+    /// condition's skipped compute just before (`ac_other`): an add with
+    /// carry takes the AC that compute would have left, EXP (EX) its AV
+    /// (the board, 2026-12-10: `BIT CLR ASTATX 0x80; IF NOT MV R6 = (R1 +
+    /// R2)/2` not run, its sum carrying, then `IF EQ JUMP (PC, L), ELSE R7
+    /// = R0 + CI - 1` not taken adds 1; `IF NE JUMP (PC, L), R7 = ...`
+    /// taken, the Type 10a ELSE with a DM access and `IF EQ RTS, ELSE
+    /// ...` alike, and an overflowing add's AV to `R7 = EXP R8 (EX)`
+    /// there; in SISD and in SIMD each element its own; insn_fuzz seed
+    /// 1774829920).
+    fn branch_compute(&mut self, op: &ComputeOp, beside_jump: bool, cond: u8) -> Result<(), String> {
+        if cond != 31 {
+            self.cond_tested.set(self.instret);
+        }
         if !beside_jump {
             return self.compute(op);
         }
@@ -6981,7 +7037,53 @@ impl<'p> Machine<'p> {
         dp::from_40(if self.mode1c() & MODE1_RND32 != 0 { r & !0xFF } else { r })
     }
 
-    fn dmul_value(&mut self, x: u64, y: u64) -> u64 {
+    /// A 64-bit multiply's two steps: the product of the low words of
+    /// the two fractions goes to MRF by the condition as the ASTAT the
+    /// instruction before wrote left it stale, and the rest is summed
+    /// with MRF and written by the condition as written.  Run by the one
+    /// alone, the low product is left in MRF (`dp_mul_skipped`); by the
+    /// other alone, MRF as it was stands in for it (the board,
+    /// 2026-12-10: after `BIT SET ASTATX 0x80` and two NOPs, `BIT CLR
+    /// ASTATX 0x80` or `ASTATX = R15`, then `IF NOT MV F5:4 = F1:0 *
+    /// F3:2` with F1:0 0x3FF123456789ABCD, F3:2 0x40123456789ABCDE and
+    /// MRF 0x9A_12345678_FFFFFFFF gives the product with 0x30C71DBC54DF87C6
+    /// taken out and MRF put in; `IF MV ...` leaves F5:4 and MRF
+    /// 0x30C71DBC54DF87C6; `F1:0 * F5`, `F1 * F5` and the multifunction
+    /// `F15:14 = F1:0 * F5:4, F11:10 = F9:8 + F13:12` alike, by the low
+    /// words of their binary64 operands; in SIMD each element its own;
+    /// the multifunction too where its opcode would have another compute
+    /// see the write at once, `late_cond`).
+    fn dp_mul_split(&self) -> Option<u128> {
+        match self.dp_stale.get() {
+            Some((at, pe, false, true)) if at == self.instret && pe == self.pey => Some(self.mrf as u128 & ((1 << 80) - 1)),
+            _ => None,
+        }
+    }
+
+    /// The operands of a 64-bit multiply, as binary64.
+    fn dp_mul_operands(&self, op: &ComputeOp) -> Option<(u64, u64)> {
+        Some(match *op {
+            ComputeOp::Dmul(DmulOp::Mul { rx, ry, .. }) => (self.pair(rx), self.pair(ry)),
+            ComputeOp::Dmul(DmulOp::MulSingle { rx, ry, .. }) => (self.pair(rx), self.dp_single(ry)),
+            ComputeOp::Dmul(DmulOp::MulSingles { rx, ry, .. }) => (self.dp_single(rx), self.dp_single(ry)),
+            ComputeOp::Multi(MultiOp::DMulAddSub { rxm, rym, .. }) => (self.pair(rxm), self.pair(rym + 4)),
+            _ => return None,
+        })
+    }
+
+    /// A 64-bit multiply the stale condition ran and the written one did
+    /// not leaves its low product in MRF (`dp_mul_split`).
+    fn dp_mul_skipped(&mut self, instr: &Instruction) {
+        let Some((at, pe, true, false)) = self.dp_stale.get() else { return };
+        if at != self.instret || pe != self.pey {
+            return;
+        }
+        if let Some((x, y)) = Self::instr_compute(instr).and_then(|c| self.dp_mul_operands(&c)) {
+            self.mrf = ((x as u32 as u64) * (y as u32 as u64)) as i128;
+        }
+    }
+
+    fn dmul_value(&mut self, x: u64, y: u64, low: Option<u128>) -> u64 {
         let trunc = self.trunc_mode();
         let (nx, ny) = (dp::is_nan(x), dp::is_nan(y));
         let invalid = (dp::is_inf(x) && dp::is_zero(dp::flush(y))) || (dp::is_inf(y) && dp::is_zero(dp::flush(x)));
@@ -6997,7 +7099,10 @@ impl<'p> Machine<'p> {
         } else if dp::is_inf(x) || dp::is_inf(y) {
             ((x ^ y) & dp::SIGN | dp::INF, dp::Flags::default())
         } else {
-            dp::mul(x, y, trunc)
+            match low {
+                Some(m) => dp::mul_low(x, y, m, trunc),
+                None => dp::mul(x, y, trunc),
+            }
         };
         let mi = nx || ny || invalid;
         self.astat.mn = !mi && dp::neg(v);
@@ -7016,7 +7121,7 @@ impl<'p> Machine<'p> {
             DmulOp::MulSingle { rn, rx, ry } => (self.pair(rx), self.dp_single(ry), rn),
             DmulOp::MulSingles { rn, rx, ry } => (self.dp_single(rx), self.dp_single(ry), rn),
         };
-        let v = self.dmul_value(x, y);
+        let v = self.dmul_value(x, y, self.dp_mul_split());
         self.set_pair(rn, v);
         // The multiply works in MRF and leaves it zero (Programming
         // Reference: not valid after; xtest/dp_probe.py mrz_).
@@ -7026,7 +7131,7 @@ impl<'p> Machine<'p> {
     fn dmulti(&mut self, op: &MultiOp) {
         let MultiOp::DMulAddSub { sub, rm, ra, rxm, rym, rxa, rya } = *op else { unreachable!() };
         let (x, y) = (self.pair(rxm), self.pair(rym + 4));
-        let product = self.dmul_value(x, y);
+        let product = self.dmul_value(x, y, self.dp_mul_split());
         let alu = if sub {
             DfaluOp::Sub { rn: ra, rx: rxa + 8, ry: rya + 12 }
         } else {
@@ -7674,7 +7779,21 @@ impl<'p> Machine<'p> {
                     )
             )
         );
-        let shadow = ((float_alu || matches!(Self::instr_compute(&instr), Some(ComputeOp::Alu(_))))
+        self.dp_cond_late = Self::instr_compute(&instr).is_some_and(|c| Self::is_dp(&c) && Self::dp_stall(&c) > 0);
+        // A fixed-point multifunction compute's ALU part as a single ALU
+        // compute's (the board, 2026-12-10: `BIT CLR ASTATX 0x80`, then
+        // `IF NOT MV R4 = R3 * R5 (SSFR), R6 = R9 + R13` not run, its sum
+        // carrying, then `IF NE R7 = R0 + CI - 1` adds 1; with `MRF = MRF
+        // + R3 * R5 (SSF)`, with a dual add and subtract, with or without
+        // the multiply, alike, and an overflow's AV to a conditional `EXP
+        // (EX)`, not to an unconditional one; SISD and SIMD).
+        let fixed_multi = matches!(
+            Self::instr_compute(&instr),
+            Some(ComputeOp::Multi(
+                MultiOp::MulAlu { fp: false, .. } | MultiOp::MulDualAddSub { fp: false, .. } | MultiOp::DualAddSub { fp: false, .. }
+            ))
+        );
+        let shadow = ((float_alu || fixed_multi || matches!(Self::instr_compute(&instr), Some(ComputeOp::Alu(_))))
             && Self::instr_cond(&instr).is_some_and(|c| c < 31)
             && matches!(self.astat_written, Some((at, ..)) if at + 1 == self.instret))
         .then(|| self.clone());
@@ -7707,6 +7826,7 @@ impl<'p> Machine<'p> {
             _ => Vec::new(),
         };
         let halted = self.exec(&instr, pc, next, in_delay);
+        self.dp_mul_skipped(&instr);
         let now = self.instret;
         // Taken, not delayed, the instruction after the branch in memory
         // takes that cycle, if a compute there reads such a register, run
@@ -7885,6 +8005,10 @@ impl<'p> Machine<'p> {
             let shadow_y = had_shadow.then(|| self.clone());
             self.simd_y(&instr, before, pc, next)
                 .map_err(|e| Self::stop(format!("{e} at 0x{pc:x} ({}): {}", self.prog.locate(pc), dec.text)))?;
+            let _ = self.as_pey(|m| {
+                m.dp_mul_skipped(&instr);
+                Ok(())
+            });
             let other = self.cond_other.replace([None, None]);
             self.ac_other[1] = None;
             if let (Some((at, false)), Some(mut sh)) = (other[1], shadow_y) {
@@ -8807,7 +8931,7 @@ impl<'p> Machine<'p> {
                 // insn_fuzz seed 272940853).
                 let fwd_alt = compute.and_then(|c| self.sf_fwd_alt(cond, els, &c, els != x_cond));
                 if let Some(c) = compute.filter(|_| els != x_cond) {
-                    self.branch_compute(&c, els && taken)?;
+                    self.branch_compute(&c, els && taken, cond)?;
                 } else if let (Some(c), true, false, false) = (compute, els, taken, self.simd) {
                     self.fifo_beside_skipped_else(&c)?;
                 }
@@ -8945,7 +9069,7 @@ impl<'p> Machine<'p> {
                 let runs = compute.els != x_cond;
                 let fwd_alt = self.sf_fwd_alt(cond, compute.els, &compute.op, runs);
                 if runs {
-                    self.branch_compute(&compute.op, compute.els && taken)?;
+                    self.branch_compute(&compute.op, compute.els && taken, cond)?;
                 } else if compute.els && !taken && !self.simd {
                     self.fifo_beside_skipped_else(&compute.op)?;
                 }
@@ -9196,7 +9320,7 @@ impl<'p> Machine<'p> {
                     // 272940853's probes).
                     let fwd_alt = self.sf_fwd_alt(cond, c.els, &c.op, c.els != x_cond);
                     if c.els != x_cond {
-                        self.branch_compute(&c.op, c.els && taken)?;
+                        self.branch_compute(&c.op, c.els && taken, cond)?;
                     } else if c.els && !taken && !self.simd {
                         self.fifo_beside_skipped_else(&c.op)?;
                     }
@@ -9347,7 +9471,7 @@ impl<'p> Machine<'p> {
                             self.post_modify(n, self.m[(dm.m_reg & 7) as usize] as i32)
                         };
                         if let Some(c) = compute {
-                            self.branch_compute(&c, jump)?;
+                            self.branch_compute(&c, jump, cond)?;
                         }
                         match stored {
                             Some(v) => self.write32(addr, v)?,
@@ -16820,5 +16944,115 @@ mod tests {
             m.rf(9) != 5
         };
         assert!(run_it("NOP") && run_it("ASTATX = R13"));
+    }
+
+    /// A branch's compute under a condition is a conditional compute to a
+    /// stale condition's skipped compute just before: an add with carry
+    /// takes the AC it would have left, EXP (EX) its AV; a fixed-point
+    /// multifunction compute skipped so gives them too (the board,
+    /// 2026-12-10, insn_fuzz seed 1774829920).
+    #[test]
+    fn a_branch_compute_takes_a_stale_skipped_compute_s_carry() {
+        let r = |skip: &str, x: &str, simd: bool| {
+            let mut v = vec!["R0 = 0x10", "R1 = 0xFFFFFFFF", "R2 = 1", "R3 = 3", "R5 = 2", "R8 = 0x40000000", "R9 = 0xFFFFFFFF", "R10 = 0x7FFFFFFF",
+                             "R13 = 1", "R14 = 1", "R7 = 0x55"];
+            if simd {
+                v.extend(["BIT SET MODE1 0x200000", "NOP", "S0 = 0x10", "S1 = 0xFFFFFFFF", "S2 = 1", "S7 = 0x55"]);
+            }
+            v.extend(["R6 = R0 + R0", "BIT SET ASTATX 0x80", "NOP", "NOP", "BIT CLR ASTATX 0x80", skip, x, "NOP", "NOP", "NOP"]);
+            let m = run(&v);
+            (m.rf(7), (m.s[7] >> 8) as u32)
+        };
+        let avg = "IF NOT MV R6 = (R1 + R2)/2";
+        assert_eq!(r(avg, "R7 = R0 + CI - 1", false).0, 0xF);
+        assert_eq!(r(avg, "IF NE R7 = R0 + CI - 1", false).0, 0x10);
+        assert_eq!(r(avg, "IF EQ JUMP (PC, 2), ELSE R7 = R0 + CI - 1", false).0, 0x10);
+        assert_eq!(r(avg, "IF NE JUMP (PC, 2), R7 = R0 + CI - 1", false).0, 0x10);
+        assert_eq!(r(avg, "IF EQ JUMP (PC, 2), ELSE R7 = R0 + CI - 1", true), (0x10, 0x10));
+        assert_eq!(r(&avg.replace("MV", "MV "), "IF NE JUMP (PC, 2) (DB), ELSE R7 = R0 + CI - 1", false).0, 0x55);
+        let ovf = "IF NOT MV R6 = R10 + R14";
+        assert_eq!(r(ovf, "R7 = EXP R8 (EX)", false).0, 0);
+        assert_eq!(r(ovf, "IF EQ JUMP (PC, 2), ELSE R7 = EXP R8 (EX)", false).0, 1);
+        let multi = "IF NOT MV R4 = R3 * R5 (SSFR), R6 = R9 + R13";
+        assert_eq!(r(multi, "R7 = R0 + CI - 1", false).0, 0xF);
+        assert_eq!(r(multi, "IF NE R7 = R0 + CI - 1", false).0, 0x10);
+        assert_eq!(r("IF NOT MV R6 = R1 + R2, R11 = R1 - R2", "IF NE R7 = R0 + CI - 1", false).0, 0x10);
+        assert_eq!(r("IF NOT MV R4 = R3 * R5 (SSFR), R6 = R10 + R14", "IF NE R7 = EXP R8 (EX)", false).0, 1);
+    }
+
+    /// A 64-bit compute that stalls tests its condition by the ASTAT the
+    /// instruction before wrote; one that does not, as a 32-bit compute,
+    /// by the one before (the board, 2026-12-10).
+    #[test]
+    fn a_stalling_64_bit_compute_sees_an_astat_written_just_before() {
+        let r = |w: &str, x: &str| {
+            let m = run(&["R0 = 0x10", "R1 = 0x3FF00000", "R2 = 0", "R3 = 0x40000000", "R7 = 0x55", "R9 = 3", "R15 = 0", "R4 = 0x77", "R5 = 0x66",
+                          "R6 = 0x44", "R12 = 0x22", "R13 = 0x33", "R6 = R0 + R0", "BIT SET ASTATX 0x80", "NOP", "NOP", w, x, "NOP", "NOP"]);
+            [4, 5, 6, 12, 13].map(|n| m.rf(n))
+        };
+        for w in ["BIT CLR ASTATX 0x80", "ASTATX = R15"] {
+            assert_eq!(r(w, "IF NOT MV F5:4 = F1:0 + F3:2")[1], 0x4008_0000, "{w}");
+            assert_eq!(r(w, "IF NOT MV R6 = FIX F1:0")[2], 1, "{w}");
+            assert_eq!(r(w, "IF NOT MV F5:4 = ABS F1:0")[0], 0x77, "{w}");
+            assert_eq!(r(w, "IF NOT MV F13:12 = FLOAT R7")[4], 0x33, "{w}");
+        }
+    }
+
+    /// A 64-bit multiply sums the low words' product in MRF by the stale
+    /// condition and the rest by the written one (`dp_mul_split`).
+    #[test]
+    fn a_64_bit_multiply_s_mrf_step_goes_by_the_stale_condition() {
+        let r = |c: &str, op: &str, mrf: (u32, u32, u32), simd: bool| {
+            let mut v = vec!["R0 = 0x6789ABCD".to_string(), "R1 = 0x3FF12345".into(), "R2 = 0x789ABCDE".into(), "R3 = 0x40123456".into(),
+                             "R4 = 0x789ABCDE".into(), "R5 = 0x40123456".into(), "R8 = 0".into(), "R9 = 0x3FF00000".into(), "R12 = 0".into(),
+                             "R13 = 0x3FF00000".into(), "R14 = 0x77".into(), "R15 = 0x66".into()];
+            if simd {
+                v.extend((0..16).map(|n| format!("S{n} = R{n}")));
+            }
+            for (k, x) in [mrf.0, mrf.1, mrf.2].into_iter().enumerate() {
+                v.push(format!("R6 = 0x{x:X}"));
+                v.push(format!("MR{k}F = R6"));
+            }
+            if simd {
+                v.extend(["BIT SET MODE1 0x200000".to_string(), "NOP".into()]);
+            }
+            v.extend(["R6 = R0 + R0", "BIT SET ASTATX 0x80", "NOP", "NOP", "BIT CLR ASTATX 0x80"].map(String::from));
+            v.extend([format!("{c}{op}"), "NOP".into(), "NOP".into()]);
+            let refs: Vec<&str> = v.iter().map(String::as_str).collect();
+            let m = run(&refs);
+            (m.rf(14), m.rf(15), m.mrf as u128 & ((1 << 80) - 1), (m.s[14] >> 8) as u32)
+        };
+        let mrf = (0xFFFF_FFFF, 0x1234_5678, 0x9A);
+        let full = "F15:14 = F1:0 * F3:2";
+        assert_eq!(r("", full, mrf, false).0, 0x54CE_B38A);
+        assert_eq!(r("IF NOT MV ", full, mrf, false).0, 0x54D8_51A1);
+        assert_eq!(r("IF MV ", full, mrf, false), (0x77, 0x66, 0x30C7_1DBC_54DF_87C6, 0));
+        assert_eq!(r("IF NOT MV ", full, (0, 0, 0), false).0, 0x54CE_B07D);
+        assert_eq!(r("IF NOT MV ", "F15:14 = F1:0 * F5", mrf, false).0, 0x0207_55BD);
+        assert_eq!(r("IF MV ", "F15:14 = F1 * F5", mrf, false).2, 0x7800_0000_0000_0000);
+        assert_eq!(r("IF NOT MV ", "F15:14 = F1:0 * F5:4, F11:10 = F9:8 + F13:12", mrf, false).0, 0x54D8_51A1);
+        // PEy's MRF (MSF) zero: its element without the low product.
+        assert_eq!(r("IF NOT MV ", full, mrf, true), (0x54D8_51A1, 0x4013_7FBD, 0, 0x54CE_B07D));
+    }
+
+    /// A MODIFY with a width ILADI makes masked makes the step unscaled,
+    /// as one without a width, and latches ILADI (the board, 2026-12-10).
+    #[test]
+    fn a_masked_iladi_width_modify_steps_unscaled() {
+        let r = |i: u32, x: &str| {
+            let code = [format!("I3 = 0x{i:X}"), "M3 = 3".into(), "I2 = 0x55".into(), x.into()];
+            let refs: Vec<&str> = code.iter().map(String::as_str).collect();
+            let p = Box::leak(Box::new(program(&refs)));
+            let mut m = zeroed(p);
+            m.imask &= !ILADI;
+            assert_eq!(m.run(100), Stop::Halted);
+            (m.i[2], m.i[3], m.irptl & ILADI != 0)
+        };
+        assert_eq!(r(0x10, "I2 = MODIFY (I3, M3) (SW)"), (0x13, 0x10, true));
+        assert_eq!(r(0x8_0000, "I3 = MODIFY (I3, M3) (SW)"), (0x55, 0x8_0003, true));
+        assert_eq!(r(0x2C_20B4, "I2 = MODIFY (I3, M3) (SW)"), (0x2C_20BA, 0x2C_20B4, false));
+        assert_eq!(r(0x4_0000, "I2 = MODIFY (I3, M3) (NW)"), (0x4_0003, 0x4_0000, true));
+        assert_eq!(r(0x10, "I2 = MODIFY (I3, M3) (NW)"), (0x13, 0x10, false));
+        assert_eq!(r(0x8_0000, "IF EQ I2 = MODIFY (I3, M3) (SW)"), (0x55, 0x8_0000, false));
     }
 }

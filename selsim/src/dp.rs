@@ -150,6 +150,23 @@ pub fn mul(x: u64, y: u64, trunc: bool) -> (u64, Flags) {
     round(s, mx * my, ex + ey, false, trunc)
 }
 
+/// `mul` with the product of the low 32 bits of the two fractions
+/// replaced by `low` (a 64-bit multiply's MRF step skipped; machine.rs,
+/// `dp_mul_split`), rounding sticky still by the product left out (the
+/// board, 2026-12-10: with MRF 0, 1.5 + 3 * 2^-52 times 1 + 0x12345 *
+/// 2^-52 rounds up as the full product does, its sum without the low
+/// product a tie to even).
+pub fn mul_low(x: u64, y: u64, low: u128, trunc: bool) -> (u64, Flags) {
+    let (x, y) = (flush(x), flush(y));
+    let s = neg(x) != neg(y);
+    if is_zero(x) || is_zero(y) {
+        return (if s { SIGN } else { 0 }, Flags::default());
+    }
+    let ((mx, ex), (my, ey)) = (unpack(x), unpack(y));
+    let part = (mx & 0xFFFF_FFFF) * (my & 0xFFFF_FFFF);
+    round(s, mx * my - part + low, ex + ey, part & ((1 << 52) - 1) != 0, trunc)
+}
+
 /// x * 2^k of a flushed, finite operand.
 pub fn scale(x: u64, k: i32, trunc: bool) -> (u64, Flags) {
     let x = flush(x);
