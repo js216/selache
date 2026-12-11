@@ -50,8 +50,8 @@ void sel_fft_init_step(const struct sel_fft *f, unsigned from, unsigned to);
 
 /* The forward and the inverse transform, the output in natural order,
    the last pass writing it so (from 32 points on): on the board, the
-   data and twiddles in L1, 13,300 cycles at 1024 points, 55,300 at
-   4096, 119,100 at 8192, 244,100 at 16384. */
+   data and twiddles in L1, 12,400 cycles at 1024 points, 51,300 at
+   4096, 110,500 at 8192, 227,700 at 16384. */
 void sel_fft(const struct sel_fft *f, float *re, float *im);
 void sel_ifft(const struct sel_fft *f, float *re, float *im);
 
@@ -70,9 +70,9 @@ unsigned sel_fft_bin(unsigned n, unsigned k);
    re and im swapped, sel_ifft_rev.  On the board, the data in L1 (re
    and im, and tw_re and tw_im, in different blocks, none the code's),
    the longest pass of 4096 points takes 8,800 cycles, of 8192 17,200,
-   of 16384 33,100; with the data in L2 a pass of 4096 takes up to
-   57,700.  A whole transform: 11,700 cycles at 1024 points in L1,
-   49,500 at 4096, 107,700 at 8192, 221,600 at 16384, 258,900 at 4096
+   of 16384 32,600; with the data in L2 a pass of 4096 takes up to
+   57,700.  A whole transform: 10,800 cycles at 1024 points in L1,
+   45,500 at 4096, 99,600 at 8192, 205,300 at 16384, 258,900 at 4096
    in L2. */
 unsigned sel_fft_stage(const struct sel_fft *f, float *re, float *im,
 		       unsigned s);

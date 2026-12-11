@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x55 */
-/* @exp_ticks 0x79a4fba */
-/* @sim_err 20408555 */
+/* @exp_ticks 0x799589e */
+/* @sim_err 20398433 */
 /* @board_only */
 
 /* For every size from SEL_FFT_MIN to SEL_FFT_MAX, both directions and
