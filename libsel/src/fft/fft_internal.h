@@ -101,10 +101,22 @@ struct __sel_fft_nat {
 
 void __sel_fft_last_nat(const struct __sel_fft_nat *d);
 
-/* The same through long-word space, which reaches L1 alone: both arrays
-   there (SEL_FFT_IN_L1), a long word a at byte 8 a. */
-void __sel_fft_last_nat_lw(const struct __sel_fft_nat *d);
+/* Whether p is in L1, which long-word space reaches (a long word a at
+   byte 8 a): the long-word kernels (last_nat_lw.s, dif_last2_lw.s) need
+   both arrays there. */
 #define SEL_FFT_IN_L1(p) (((unsigned)(p) >> 21) == 1U)
+
+/* sel_fft with both arrays in L1, in one call (nat.s): the passes and
+   the last one to natural order; n >= 32. */
+struct __sel_fft_nat_all {
+	float *re;
+	float *im;
+	const float *tw_re;
+	const float *tw_im;
+	unsigned n;
+};
+
+void __sel_fft_nat(const struct __sel_fft_nat_all *d);
 
 /* Bin order: count entries from out, for bins k on, each k with its
    32 bits reversed and shifted right by -shift (shift < 0). */

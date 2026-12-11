@@ -49,9 +49,9 @@ int sel_fft_plan(struct sel_fft *f, unsigned n, float *tw_re, float *tw_im);
 void sel_fft_init_step(const struct sel_fft *f, unsigned from, unsigned to);
 
 /* The forward and the inverse transform, the output in natural order,
-   the last pass writing it so (from 32 points on): on the board, the
-   data and twiddles in L1, 12,400 cycles at 1024 points, 51,300 at
-   4096, 110,500 at 8192, 227,700 at 16384. */
+   the last pass writing it so (from 32 points on): on the board, re
+   and tw_re in one L1 block, im and tw_im in another, 1,400 cycles at
+   64 points, 12,200 at 1024, 51,000 at 4096, 110,000 at 8192. */
 void sel_fft(const struct sel_fft *f, float *re, float *im);
 void sel_ifft(const struct sel_fft *f, float *re, float *im);
 

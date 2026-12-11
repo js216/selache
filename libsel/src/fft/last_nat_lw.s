@@ -30,43 +30,13 @@
 // it goes through memory once more than sel_fft_rev's: about one
 // instruction a point more.
 //
-// The registers a function preserves (setjmp.s) are pushed and popped.
 .SECTION/SW seg_auto_swco.__sel_fft_last_nat_lw.;
 
-// void __sel_fft_last_nat_lw(const struct __sel_fft_nat *d)   (fft_internal.h)
-//   R4 = d: re, im, n >= 32, both in L1
-.GLOBAL __sel_fft_last_nat_lw.;
-__sel_fft_last_nat_lw.:
-      R0 = I0;  DM(I7, M7) = R0;
-      R0 = I1;  DM(I7, M7) = R0;
-      R0 = I2;  DM(I7, M7) = R0;
-      R0 = I3;  DM(I7, M7) = R0;
-      R0 = I8;  DM(I7, M7) = R0;
-      R0 = I9;  DM(I7, M7) = R0;
-      R0 = I10;  DM(I7, M7) = R0;
-      R0 = I11;  DM(I7, M7) = R0;
-      R0 = I12;  DM(I7, M7) = R0;
-      R0 = I13;  DM(I7, M7) = R0;
-      R0 = I14;  DM(I7, M7) = R0;
-      R0 = I15;  DM(I7, M7) = R0;
-      R0 = M0;  DM(I7, M7) = R0;
-      R0 = M1;  DM(I7, M7) = R0;
-      R0 = M2;  DM(I7, M7) = R0;
-      R0 = M3;  DM(I7, M7) = R0;
-      R0 = M4;  DM(I7, M7) = R0;
-      R0 = M8;  DM(I7, M7) = R0;
-      R0 = M9;  DM(I7, M7) = R0;
-      R0 = M10;  DM(I7, M7) = R0;
-      R0 = M11;  DM(I7, M7) = R0;
-      R0 = M12;  DM(I7, M7) = R0;
-      DM(I7, M7) = R8;
-      DM(I7, M7) = R9;
-      DM(I7, M7) = R10;
-      DM(I7, M7) = R11;
-      DM(I7, M7) = R12;
-      DM(I7, M7) = R13;
-      DM(I7, M7) = R14;
-      DM(I7, M7) = R15;
+// __sel_fft_last_nat_lw_core   (nat.s)
+//   R4 = d: re, im, n >= 32, both in L1; called with the registers a
+//   function preserves already pushed: it changes them.
+.GLOBAL __sel_fft_last_nat_lw_core.;
+__sel_fft_last_nat_lw_core.:
       I4 = R4;
       R0 = DM(0, I4);
       R1 = DM(1, I4);
@@ -258,47 +228,12 @@ __sel_fft_last_nat_lw.:
             R10 = R10 + R12;
 .__sel_fft_last_nat_lw_out:
       BIT CLR MODE1 0x200000;
-      NOP;
-      R15 = DM(1, I7);
-      R14 = DM(2, I7);
-      R13 = DM(3, I7);
-      R12 = DM(4, I7);
-      R11 = DM(5, I7);
-      R10 = DM(6, I7);
-      R9 = DM(7, I7);
-      R8 = DM(8, I7);
-      R0 = DM(9, I7);  M12 = R0;
-      R0 = DM(10, I7);  M11 = R0;
-      R0 = DM(11, I7);  M10 = R0;
-      R0 = DM(12, I7);  M9 = R0;
-      R0 = DM(13, I7);  M8 = R0;
-      R0 = DM(14, I7);  M4 = R0;
-      R0 = DM(15, I7);  M3 = R0;
-      R0 = DM(16, I7);  M2 = R0;
-      R0 = DM(17, I7);  M1 = R0;
-      R0 = DM(18, I7);  M0 = R0;
-      R0 = DM(19, I7);  I15 = R0;
-      R0 = DM(20, I7);  I14 = R0;
-      R0 = DM(21, I7);  I13 = R0;
-      R0 = DM(22, I7);  I12 = R0;
-      R0 = DM(23, I7);  I11 = R0;
-      R0 = DM(24, I7);  I10 = R0;
-      R0 = DM(25, I7);  I9 = R0;
-      R0 = DM(26, I7);  I8 = R0;
-      R0 = DM(27, I7);  I3 = R0;
-      R0 = DM(28, I7);  I2 = R0;
-      R0 = DM(29, I7);  I1 = R0;
-      R0 = DM(30, I7);  I0 = R0;
-      I12 = DM(M7, I6);
-      JUMP (M14, I12) (DB);
-      RFRAME;
-      NOP;
+      RTS;
 .__sel_fft_last_nat_lw..end:
-      .type __sel_fft_last_nat_lw.,STT_FUNC;
 
 // What the link places this code by (selcc's facts, seld place.rs): its
 // statements a run, as selcc counts them, each loop taken 10 times.
-//   fn __sel_fft_last_nat_lw. 4196 0 0
+//   fn __sel_fft_last_nat_lw. 4132 0 0
 .SECTION/DOUBLE32 .sel_place;
 .VAR .sel_place_text. = 0x5F206E66;
 .VAR = 0x6C65735F;
@@ -307,7 +242,7 @@ __sel_fft_last_nat_lw.:
 .VAR = 0x616E5F74;
 .VAR = 0x776C5F74;
 .VAR = 0x3134202E;
-.VAR = 0x30203639;
+.VAR = 0x30203233;
 .VAR = 0x000A3020;
 .VAR = 0x00000000;
 .ENDSEG;

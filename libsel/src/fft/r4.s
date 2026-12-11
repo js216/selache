@@ -51,7 +51,7 @@ __sel_fft_r4.:
       DM(I7, M7) = R14;
       DM(I7, M7) = R15;
       I4 = R4;
-      CALL .__sel_fft_r4_core;
+      CALL __sel_fft_r4_core.;
       R15 = DM(1, I7);
       R14 = DM(2, I7);
       R13 = DM(3, I7);
@@ -82,7 +82,8 @@ __sel_fft_r4.:
       JUMP (M14, I12) (DB);
       RFRAME;
       NOP;
-.__sel_fft_r4_core:
+.GLOBAL __sel_fft_r4_core.;
+__sel_fft_r4_core.:
       R0 = DM(4, I4);
       M0 = R0;
       M8 = R0;
@@ -520,7 +521,7 @@ __sel_fft_r4_all.:
       DM(5, I4) = R6;
       DM(6, I4) = R5;
       DM(7, I4) = R7;
-      CALL .__sel_fft_r4_core;
+      CALL __sel_fft_r4_core.;
       I4 = I7;
       I4 = MODIFY(I4, 1) (NW);
       R11 = DM(4, I4);
@@ -568,6 +569,7 @@ __sel_fft_r4_all.:
 //   fn __sel_fft_r4. 5501 0 0
 //   fn __sel_fft_r4_all. 109 0 0
 //   call __sel_fft_r4_all. __sel_fft_r4. 5
+//   forward __sel_fft_r4_all. __sel_fft_r4.
 .SECTION/DOUBLE32 .sel_place;
 .VAR .sel_place_text. = 0x5F206E66;
 .VAR = 0x6C65735F;
@@ -592,6 +594,16 @@ __sel_fft_r4_all.:
 .VAR = 0x5F6C6573;
 .VAR = 0x5F746666;
 .VAR = 0x202E3472;
-.VAR = 0x00000A35;
+.VAR = 0x6F660A35;
+.VAR = 0x72617772;
+.VAR = 0x5F5F2064;
+.VAR = 0x5F6C6573;
+.VAR = 0x5F746666;
+.VAR = 0x615F3472;
+.VAR = 0x202E6C6C;
+.VAR = 0x65735F5F;
+.VAR = 0x66665F6C;
+.VAR = 0x34725F74;
+.VAR = 0x00000A2E;
 .VAR = 0x00000000;
 .ENDSEG;

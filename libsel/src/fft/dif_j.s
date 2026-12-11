@@ -58,6 +58,12 @@ __sel_fft_dif_j.:
       DM(I7, M7) = R13;
       DM(I7, M7) = R14;
       DM(I7, M7) = R15;
+      CALL __sel_fft_dif_j_core.;
+      JUMP .__sel_fft_dif_j_ret;
+// The pass without the pushes and pops, for __sel_fft_nat (nat.s):
+// R4 = d; it changes the registers this function preserves.
+.GLOBAL __sel_fft_dif_j_core.;
+__sel_fft_dif_j_core.:
       I5 = R4;
       I12 = DM(0x0, I5);
       I14 = DM(0x1, I5);
@@ -134,6 +140,8 @@ __sel_fft_dif_j.:
             NOP;
 .__sel_fft_dif_j_groups:
             NOP;
+      RTS;
+.__sel_fft_dif_j_ret:
       R15 = DM(1, I7);
       R14 = DM(2, I7);
       R13 = DM(3, I7);

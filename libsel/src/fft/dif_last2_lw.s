@@ -208,6 +208,9 @@ __sel_fft_dif_last2_lw.:
 // What the link places this code by (selcc's facts, seld place.rs): its
 // statements a run, as selcc counts them, each loop taken 10 times.
 //   fn __sel_fft_dif_last2_lw. 292 0 0
+//   forward sel_fft_rev. __sel_fft_dif_last2_lw.
+//   forward sel_fft_rev. __sel_fft_passes.
+//   forward __sel_fft_passes. __sel_fft_r4_all.
 .SECTION/DOUBLE32 .sel_place;
 .VAR .sel_place_text. = 0x5F206E66;
 .VAR = 0x6C65735F;
@@ -217,6 +220,38 @@ __sel_fft_dif_last2_lw.:
 .VAR = 0x6C5F3274;
 .VAR = 0x32202E77;
 .VAR = 0x30203239;
-.VAR = 0x000A3020;
+.VAR = 0x660A3020;
+.VAR = 0x6177726F;
+.VAR = 0x73206472;
+.VAR = 0x665F6C65;
+.VAR = 0x725F7466;
+.VAR = 0x202E7665;
+.VAR = 0x65735F5F;
+.VAR = 0x66665F6C;
+.VAR = 0x69645F74;
+.VAR = 0x616C5F66;
+.VAR = 0x5F327473;
+.VAR = 0x0A2E776C;
+.VAR = 0x77726F66;
+.VAR = 0x20647261;
+.VAR = 0x5F6C6573;
+.VAR = 0x5F746666;
+.VAR = 0x2E766572;
+.VAR = 0x735F5F20;
+.VAR = 0x665F6C65;
+.VAR = 0x705F7466;
+.VAR = 0x65737361;
+.VAR = 0x660A2E73;
+.VAR = 0x6177726F;
+.VAR = 0x5F206472;
+.VAR = 0x6C65735F;
+.VAR = 0x7466665F;
+.VAR = 0x7361705F;
+.VAR = 0x2E736573;
+.VAR = 0x735F5F20;
+.VAR = 0x665F6C65;
+.VAR = 0x725F7466;
+.VAR = 0x6C615F34;
+.VAR = 0x000A2E6C;
 .VAR = 0x00000000;
 .ENDSEG;
