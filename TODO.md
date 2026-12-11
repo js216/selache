@@ -8,6 +8,14 @@
    pulled into L1: split window.c so an unreferenced function is not
    linked, and keep code that is not hot out of L1.  Tests for each,
    in selsim and on the board, with the cycles of each call measured.
+   - 2026-12-10: placement landed; selsim's L2 rules for the kernels
+     landed (cctest_libsel_fft_l2 -0.15 %, stage calls within 0.4 %).
+     Left: sel_fft_stage_part of 16 units from L2 is -2.2 % in stage 8
+     and -1.3 % in stage 9 (stages 0-5 exact).  Cause found on the
+     board: a short DO loop over L2 data costs about 4 cycles more in
+     each of its first two passes than selsim has (dif_g's loop of 2
+     passes a group; a 1-pass loop of two dual L2 stores, 24 against
+     20).  Model that start-up, then close.
 
 41. [correctness] An instruction-level fuzzer, selsim against the board,
    below selcc.  Generated instruction sequences (not C), each from random
