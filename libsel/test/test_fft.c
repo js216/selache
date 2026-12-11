@@ -182,12 +182,12 @@ TEST(test_fft_stages)
 			sel_fft_rev(&f, re, im);
 			s = 0U;
 			do {
-				unsigned u = 0U, next = (n >> (s + 1U)) < 4U ? 0U : s + 1U;
+				unsigned u = 0U, next = 0U;
 
 				while (u < SEL_FFT_UNITS(n)) {
 					unsigned e = u + chunk < SEL_FFT_UNITS(n) ? u + chunk : SEL_FFT_UNITS(n);
 
-					sel_fft_stage_part(&f, r2, i2, s, u, e);
+					next = sel_fft_stage_part(&f, r2, i2, s, u, e);
 					u = e;
 				}
 				s = next;

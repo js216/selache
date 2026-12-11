@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x55 */
-/* @exp_ticks 0xe3e9ea */
-/* @sim_err 2389849 */
+/* @exp_ticks 0x119bae1 */
+/* @sim_err 2954154 */
 /* @board_only */
 
 /* For every size: every stage run by sel_fft_stage, and by
@@ -85,11 +85,11 @@ int test_main(void)
          sel_fft_rev(&f, re, im);
          s = 0U;
          do {
-            unsigned u, next = (n >> (s + 1U)) < 4U ? 0U : s + 1U;
+            unsigned u, next = 0U;
 
             for (u = 0; u < units; u += chunks[c])
-               sel_fft_stage_part(&f, re2, im2, s, u,
-                                  u + chunks[c] < units ? u + chunks[c] : units);
+               next = sel_fft_stage_part(&f, re2, im2, s, u,
+                                         u + chunks[c] < units ? u + chunks[c] : units);
             s = next;
          } while (s != 0U);
          if (!same(n))

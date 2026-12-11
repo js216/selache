@@ -40,9 +40,56 @@ void __sel_fft_dif_j(const struct __sel_fft_stage *d)
 	dif_stage(d);
 }
 
-void __sel_fft_dif_g(const struct __sel_fft_stage *d)
+/* One radix-4 butterfly in the kernel's order of operations; the
+   twiddles w_k at tw[2 slot + s] for slot k's place in the load order. */
+static unsigned slot(unsigned k)
 {
-	dif_stage(d);
+	return k == __SEL_FFT_TW_A ? 0U : k == __SEL_FFT_TW_B ? 1U : 2U;
+}
+
+static void radix4(float *re, float *im, unsigned p, unsigned h,
+		   const float *tr, const float *ti)
+{
+	const float ar = re[p] + re[p + 2U * h], br = re[p] - re[p + 2U * h];
+	const float ai = im[p] + im[p + 2U * h], bi = im[p] - im[p + 2U * h];
+	const float cr = re[p + h] + re[p + 3U * h];
+	const float dr = re[p + h] - re[p + 3U * h];
+	const float ci = im[p + h] + im[p + 3U * h];
+	const float di = im[p + h] - im[p + 3U * h];
+	const float er = ar - cr, ei = ai - ci;
+	const float fr = br + di, gr = br - di;
+	const float gi = bi + dr, fi = bi - dr;
+	const float w1r = tr[2U * slot(1U)], w1i = ti[2U * slot(1U)];
+	const float w2r = tr[2U * slot(2U)], w2i = ti[2U * slot(2U)];
+	const float w3r = tr[2U * slot(3U)], w3i = ti[2U * slot(3U)];
+
+	re[p] = ar + cr;
+	im[p] = ai + ci;
+	re[p + h] = er * w2r - ei * w2i;
+	im[p + h] = er * w2i + ei * w2r;
+	re[p + 2U * h] = fr * w1r - fi * w1i;
+	im[p + 2U * h] = fr * w1i + fi * w1r;
+	re[p + 3U * h] = gr * w3r - gi * w3i;
+	im[p + 3U * h] = gr * w3i + gi * w3r;
+}
+
+void __sel_fft_r4(const struct __sel_fft_r4 *d)
+{
+	const unsigned step = d->ginner ? 4U * d->h : 2U;
+	const unsigned run = d->ginner ? 2U : 4U * d->h;
+	unsigned o;
+	unsigned i;
+	unsigned s;
+
+	for (o = 0U; o < d->outer; o++)
+		for (i = 0U; i < d->inner; i++) {
+			const unsigned p = o * run + i * step;
+			const unsigned t = 6U * (d->ginner ? o : i);
+
+			for (s = 0U; s < 2U; s++)
+				radix4(d->re, d->im, p + s, d->h,
+				       &d->tw_re[t + s], &d->tw_im[t + s]);
+		}
 }
 
 void __sel_fft_dif_last2(const struct __sel_fft_last *d)
@@ -55,6 +102,17 @@ void __sel_fft_dif_last2(const struct __sel_fft_last *d)
 		butterfly(d->re, d->im, q, q + 1U, 1.0f, 0.0f);
 		butterfly(d->re, d->im, q + 2U, q + 3U, 1.0f, 0.0f);
 	}
+}
+
+void __sel_fft_last_nat(const struct __sel_fft_nat *d)
+{
+	struct __sel_fft_last l;
+
+	l.re = d->re;
+	l.im = d->im;
+	l.quads = d->n / 4U;
+	__sel_fft_dif_last2(&l);
+	sel_fft_bitrev(d->re, d->im, d->n);
 }
 
 unsigned sel_fft_bin(unsigned n, unsigned k)

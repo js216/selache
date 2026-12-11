@@ -7,11 +7,13 @@
 
 /* A transform of n points, n a power of two from SEL_FFT_MIN to
    SEL_FFT_MAX, works in place on two arrays of n floats, the real parts
-   in one and the imaginary parts in the other.  It is radix 2,
-   decimation in frequency; on the SHARC+ each stage does two butterflies
-   at once, one on PEx and one on PEy, so every array it is given must
-   start on an eight-byte boundary, and it runs fastest with the real and
-   the imaginary parts in different L1 blocks.
+   in one and the imaginary parts in the other.  It is decimation in
+   frequency, in passes of two radix-2 stages each (radix 4, the output
+   order still that of radix 2), the first a single stage when log2(n)
+   is odd; on the SHARC+ each pass does two butterflies at once, one on
+   PEx and one on PEy, so every array it is given must start on an
+   eight-byte boundary, and it runs fastest with the real and the
+   imaginary parts in different L1 blocks, and those away from the code's.
 
    The forward transform is X[k] = sum over j of x[j] e^(-2 pi i j k / n),
    unscaled; the inverse is x[j] = (1 / n) sum over k of X[k]
@@ -31,22 +33,25 @@ struct sel_fft {
 #define SEL_FFT_TWIDDLES(n) ((n) - 4U)
 
 /* Fills f's twiddles for n points; 0, or -1 when n is not a supported
-   size.  On the board, with libsel's code in L1, 75,000 cycles at 4096
-   points, 295,000 at 16384: about 18 an entry. */
+   size.  On the board, with libsel's code in L1, 278,000 cycles at 4096
+   points, 1,089,000 at 16384: about 70 an entry. */
 int sel_fft_init(struct sel_fft *f, unsigned n, float *tw_re, float *tw_im);
 
 /* The same in steps, for a caller that may not hold the core that long:
    sel_fft_plan sets f up without filling its tables (0, or -1 for a
    size not supported), and sel_fft_init_step fills entries [from, to)
-   of SEL_FFT_TWIDDLES(n).  The steps must go in order, as those from
-   n / 2 on are copied from those below; they fill the tables exactly as
-   sel_fft_init does.  On the board, about 34 cycles an entry below n / 2
-   and 3 from there on, plus some 200 a call: 9,000 at most for 256
-   entries. */
+   of SEL_FFT_TWIDDLES(n).  The steps must go in order, as later
+   entries are copied from earlier ones; they fill the tables exactly as
+   sel_fft_init does.  On the board, about 100 cycles an entry computed
+   (those below n / 4 with log2(n) even, n / 2 odd) and 90 copied, plus
+   some 300 a call: 27,600 at most for 256 entries. */
 int sel_fft_plan(struct sel_fft *f, unsigned n, float *tw_re, float *tw_im);
 void sel_fft_init_step(const struct sel_fft *f, unsigned from, unsigned to);
 
-/* The forward and the inverse transform, the output in natural order. */
+/* The forward and the inverse transform, the output in natural order,
+   the last pass writing it so (from 32 points on): on the board, the
+   data and twiddles in L1, 15,900 cycles at 1024 points, 63,600 at
+   4096, 135,000 at 8192, 274,000 at 16384. */
 void sel_fft(const struct sel_fft *f, float *re, float *im);
 void sel_ifft(const struct sel_fft *f, float *re, float *im);
 
@@ -58,30 +63,32 @@ void sel_fft_rev(const struct sel_fft *f, float *re, float *im);
 void sel_ifft_rev(const struct sel_fft *f, float *re, float *im);
 unsigned sel_fft_bin(unsigned n, unsigned k);
 
-/* The stages one call at a time: stage s in place, s from 0, returning
-   the next stage, or 0 after the last (the last two stages run as one,
-   so there are log2(n) - 1 calls).  Running them all is sel_fft_rev;
-   with re and im swapped, sel_ifft_rev.  On the board, the data in
-   L1 (re and im, and tw_re and tw_im, in different blocks), the longest
-   stage of 4096 points takes 8,500 cycles, of 8192 16,700, of 16384
-   33,100; with the data in L2 a stage of 4096 takes up to 58,000
-   (selsim: 41,000, as it undercounts L2 there).  A whole transform:
-   65,000 cycles at 4096 points in L1, 131,000 at 8192, 304,000 at
-   16384, 367,000 at 4096 in L2. */
+/* The passes one call at a time: the pass from stage s in place, s
+   from 0, returning the next pass's stage, or 0 after the last.  A pass
+   is two stages, the first one alone when log2(n) is odd, so there are
+   log2(n) / 2 calls, rounded up.  Running them all is sel_fft_rev; with
+   re and im swapped, sel_ifft_rev.  On the board, the data in L1 (re
+   and im, and tw_re and tw_im, in different blocks, none the code's),
+   the longest pass of 4096 points takes 8,800 cycles, of 8192 17,200,
+   of 16384 33,100; with the data in L2 a pass of 4096 takes up to
+   57,700.  A whole transform: 12,400 cycles at 1024 points in L1,
+   50,400 at 4096, 108,600 at 8192, 222,700 at 16384, 259,800 at 4096
+   in L2. */
 unsigned sel_fft_stage(const struct sel_fft *f, float *re, float *im,
 		       unsigned s);
 
-/* Part of stage s: its units [from, to) of SEL_FFT_UNITS(n), a unit
-   being four butterflies (or two runs of four points of the last two
-   stages).  The units of a stage may run in any order and any split;
-   all of them make the same stage as sel_fft_stage, bit for bit.  For
-   buffers in L2, where a whole stage holds the core long.  On the
-   board a call costs about 600 cycles and then 10 a unit in L1, 60 to
-   100 a unit in L2: 16 units of a 4096-point stage in L2 take 1,500
-   to 2,100. */
+/* Part of the pass from stage s: its units [from, to) of
+   SEL_FFT_UNITS(n), a unit being eight points (two pairs of butterflies
+   of a lone stage, a pair of radix-4 butterflies, or two runs of four
+   points of the last pass); returns what sel_fft_stage does.  The units
+   of a pass may run in any order and any split; all of them make the
+   same pass as sel_fft_stage, bit for bit.  For buffers in L2, where a
+   whole pass holds the core long.  On the board a call costs about 350
+   to 750 cycles and then 15 a unit in L1, 80 to 110 a unit in L2: 16
+   units of a 4096-point pass in L2 take 2,000 to 2,200. */
 #define SEL_FFT_UNITS(n) ((n) / 8U)
-void sel_fft_stage_part(const struct sel_fft *f, float *re, float *im,
-			unsigned s, unsigned from, unsigned to);
+unsigned sel_fft_stage_part(const struct sel_fft *f, float *re, float *im,
+			    unsigned s, unsigned from, unsigned to);
 
 /* The bit-reversed order as a table: out[k] = sel_fft_bin(n, k) for k
    in [from, to), so a caller may fill it in steps.  Bin k lies at k's

@@ -19,6 +19,37 @@ struct __sel_fft_stage {
 	unsigned pairs;
 };
 
+/* A radix-4 decimation-in-frequency pass, two radix-2 stages at once:
+   groups of 4h points, butterfly j of each on points j, j + h, j + 2h
+   and j + 3h, a pair of butterflies j, j + 1 at a time (an iteration).
+   With a = x0 + x2, b = x0 - x2, c = x1 + x3, d = x1 - x3 it stores
+   a + c, (a - c) w2, (b - i d) w1 and (b + i d) w3 in place, w1, w2 and
+   w3 being w^j, w^2j and w^3j of the 4h-point group: the two radix-2
+   stages' output, the order bit-reversed as theirs.  The pass's
+   twiddles are six words a pair, w_a(j), w_a(j + 1), w_b(j), w_b(j + 1),
+   w_c(j), w_c(j + 1), in the order the kernel loads them: */
+#define __SEL_FFT_TW_A 2U
+#define __SEL_FFT_TW_B 1U
+#define __SEL_FFT_TW_C 3U
+/* where in that order w1 is (0, 1 or 2) */
+#define __SEL_FFT_TW_SLOT1 1U
+
+/* The iterations run in `outer` runs of `inner` each, from the pair at
+   re, im and its twiddles at tw_re, tw_im.  ginner 0: a run is a group's
+   pairs in turn, the next run the next group (4h on); ginner 1: a run is
+   one pair through `inner` groups, the next run the next pair.  Word
+   offsets: the kernel reads the members in this order. */
+struct __sel_fft_r4 {
+	float *re;
+	float *im;
+	const float *tw_re;
+	const float *tw_im;
+	unsigned h;
+	unsigned inner;
+	unsigned outer;
+	unsigned ginner;
+};
+
 /* The last two stages at once, on each run of four points: w = 1 and -i
    in the last but one, 1 in the last; quads = n / 4 >= 2. */
 struct __sel_fft_last {
@@ -32,11 +63,20 @@ struct __sel_fft_last {
    re, im and the twiddles may start part way into the first group. */
 void __sel_fft_dif_j(const struct __sel_fft_stage *d);
 
-/* A stage of many groups, each pair of butterflies through every group
-   with its twiddles held: groups >= 2, pairs >= 2. */
-void __sel_fft_dif_g(const struct __sel_fft_stage *d);
+/* inner >= 1, outer >= 1. */
+void __sel_fft_r4(const struct __sel_fft_r4 *d);
 
 void __sel_fft_dif_last2(const struct __sel_fft_last *d);
+
+/* The last pass of an n-point transform with its output in natural
+   order, in place: re and im as the passes before left them; n >= 32. */
+struct __sel_fft_nat {
+	float *re;
+	float *im;
+	unsigned n;
+};
+
+void __sel_fft_last_nat(const struct __sel_fft_nat *d);
 
 /* Bin order: count entries from out, for bins k on, each k with its
    32 bits reversed and shifted right by -shift (shift < 0). */
