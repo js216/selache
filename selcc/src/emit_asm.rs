@@ -184,6 +184,7 @@ pub fn check_scopes(unit: &TranslationUnit) -> Result<()> {
             body: vec![crate::ast::Stmt::VarDecl { name: "\u{1}init".to_string(), ty: g.ty.clone(), init: Some(init.clone()), is_static: true, vla_dim: None }],
             is_static: true,
             is_noinline: false,
+            is_cold: false,
             globals_before: i,
             block_externs: Vec::new(),
             restrict_params: Vec::new(),
@@ -15614,6 +15615,26 @@ mod tests {
         let facts = place_facts(&crate::switches::with_off("hot_data", || compile(src)).text);
         assert!(facts.lines().any(|l| l.starts_with("fn f. ")), "{facts}");
         assert!(!facts.lines().any(|l| l.starts_with("use ")), "{facts}");
+    }
+
+    /// A `cold` function, by its definition or a declaration before it,
+    /// gives the link no work and nothing for what it calls or reads; one
+    /// without the attribute keeps its own.
+    #[test]
+    fn cold_functions_give_the_link_no_heat() {
+        let src = "static int t[64];\nint g(int);\n\
+                   __attribute__((cold)) int f(int i) { int s = 0; for (int k = 0; k < i; k++) s += g(t[k & 63]); return s; }\n\
+                   int h(int) __attribute__((__cold__));\n\
+                   int h(int i) { int s = 0; for (int k = 0; k < i; k++) s += g(k); return s; }\n\
+                   int w(int i) { int s = 0; for (int k = 0; k < i; k++) s += g(k); return s; }";
+        let facts = place_facts(&compile(src).text);
+        for f in ["f.", "h."] {
+            assert!(facts.lines().any(|l| l.starts_with(&format!("fn {f} 0 "))), "{f}: {facts}");
+            assert!(facts.lines().any(|l| l == format!("call {f} g. 0")), "{f}: {facts}");
+        }
+        assert!(facts.lines().any(|l| l == "use f. t. 0"), "{facts}");
+        assert!(!facts.lines().any(|l| l.starts_with("fn w. 0 ")), "{facts}");
+        assert!(!facts.lines().any(|l| l == "call w. g. 0"), "{facts}");
     }
 
     #[test]

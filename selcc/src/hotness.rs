@@ -160,7 +160,14 @@ pub fn facts(unit: &TranslationUnit, per_fn: Tallies, machine_refs: &[(String, V
         uses.sort_by(|a, b| a.0.cmp(&b.0));
         let mut passes: Vec<(String, String, f64)> = c.passes.into_iter().map(|((f, d), n)| (f, d, n)).collect();
         passes.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
-        funcs.push(FnFacts { name: func.name.clone(), is_static: func.is_static, work: c.work, calls, uses, passes });
+        // A `cold` function runs seldom whatever its loops say: no work,
+        // and what it calls and reads gains nothing from it, so the link
+        // places it, and what only it calls, after everything hot.
+        let k = if func.is_cold { 0.0 } else { 1.0 };
+        let calls = calls.into_iter().map(|(f, n)| (f, n * k)).collect();
+        let uses = uses.into_iter().map(|(d, n)| (d, n * k)).collect();
+        let passes = passes.into_iter().map(|(f, d, n)| (f, d, n * k)).collect();
+        funcs.push(FnFacts { name: func.name.clone(), is_static: func.is_static, work: c.work * k, calls, uses, passes });
     }
     // Initialisers of globals take function addresses too.
     for g in &unit.globals {

@@ -260,6 +260,9 @@ pub struct Function {
     pub is_static: bool,
     /// Declared `__attribute__((noinline))`: never inlined.
     pub is_noinline: bool,
+    /// Declared `__attribute__((cold))`: seldom run, so the link places
+    /// it after all code with any heat (its facts give it none).
+    pub is_cold: bool,
     /// How many of the unit's `globals` came before it in the source: only
     /// those are in scope in its body.
     pub globals_before: usize,

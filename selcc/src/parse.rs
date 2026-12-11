@@ -619,6 +619,10 @@ struct Parser<'a> {
     pending_noinline_attr: bool,
     /// Functions declared or defined `noinline`.
     noinline_names: crate::det_hash::HashSet<String>,
+    /// `cold` seen in an attribute of the declaration being parsed.
+    pending_cold_attr: bool,
+    /// Functions declared or defined `cold`.
+    cold_names: crate::det_hash::HashSet<String>,
     /// The size expression of the array parameter `parse_param_array_decay`
     /// last read, when it is not a constant: the adjustment to a pointer
     /// drops it, but it is still evaluated on entry (C99 6.9.1p10).
@@ -730,6 +734,8 @@ impl<'a> Parser<'a> {
             tag_kinds: crate::det_hash::HashMap::default(),
             pending_noinline_attr: false,
             noinline_names: crate::det_hash::HashSet::default(),
+            pending_cold_attr: false,
+            cold_names: crate::det_hash::HashSet::default(),
             param_outer_size: None,
             param_depth: 0,
             unsupported_attr: None,
@@ -848,6 +854,8 @@ impl<'a> Parser<'a> {
                     depth -= 1;
                 } else if matches!(&self.current, Token::Ident(name) if name == "noinline" || name == "__noinline__") {
                     self.pending_noinline_attr = true;
+                } else if matches!(&self.current, Token::Ident(name) if name == "cold" || name == "__cold__") {
+                    self.pending_cold_attr = true;
                 } else if matches!(&self.current, Token::Ident(name) if name == "aligned" || name == "__aligned__") {
                     self.pending_aligned = 8;
                     aligned_at = Some(depth);
@@ -2548,6 +2556,7 @@ impl<'a> Parser<'a> {
                 return Err(self.err(ALIGNED_OBJECTS_ONLY.to_string()));
             }
             self.pending_noinline_attr = false;
+            self.pending_cold_attr = false;
             self.pending_aligned = 0;
             if self.pending_declarator.is_some() {
                 self.pending_aligned = std::mem::take(&mut self.pending_declarator_aligned);
@@ -2801,6 +2810,9 @@ impl<'a> Parser<'a> {
                     if self.pending_noinline_attr {
                         self.noinline_names.insert(name.clone());
                     }
+                    if self.pending_cold_attr {
+                        self.cold_names.insert(name.clone());
+                    }
                     globals.push(GlobalDecl {
                         name,
                         ty,
@@ -2918,6 +2930,7 @@ impl<'a> Parser<'a> {
                         body,
                         is_static,
                         is_noinline: self.pending_noinline_attr,
+                        is_cold: self.pending_cold_attr,
                         globals_before: globals.len(),
                         block_externs,
                         restrict_params,
@@ -3068,6 +3081,7 @@ impl<'a> Parser<'a> {
         declared_functions.extend(self.pending_block_functions.drain());
         for f in &mut functions {
             f.is_noinline |= self.noinline_names.contains(&f.name);
+            f.is_cold |= self.cold_names.contains(&f.name);
         }
         if let Some(e) = self.unsupported_attr.take() {
             return Err(e);
