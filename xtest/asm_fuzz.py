@@ -578,20 +578,26 @@ class Gen:
         dmv = f"DM(I{di}, M{dm}) = {rf(r, dr, True)}" if dd else f"{rf(r, dr, True)} = DM(I{di}, M{dm})"
         pmv = f"PM(I{pi + 8}, M{pm + 8}) = {rf(r, pr, True)}" if pd else f"{rf(r, pr, True)} = PM(I{pi + 8}, M{pm + 8})"
         keys = [f"T1a:dmd{dd}", f"T1a:pmd{pd}"] + ck
+        # Two loads may name the PM one first (Tables 14-1 to 14-3); no
+        # table writes a store PM first.
         if r.random() < 0.06:
-            return r.choice([bad(ct2 + pmv + ", " + dmv, "NEG:T1a:pm-first"),
-                             bad("IF EQ " + ct2 + dmv + ", " + pmv, "NEG:T1a:cond"),
-                             bad(ct2 + dmv.replace(f"M{dm})", f"M{dm + 8})") + ", " + pmv, "NEG:T1a:dag"),
-                             bad(ct2 + dmv + ", " + pmv.replace(f"PM(I{pi + 8}", f"PM(I{pi}"), "NEG:T1a:dag"),
-                             bad(ct2 + dmv.replace("DM(I", "DM(M").replace(f", M{dm})", f", I{dm})") + ", " + pmv,
-                                 "NEG:T1a:premodify")])
+            return r.choice(([bad(ct2 + pmv + ", " + dmv, "NEG:T1a:pm-first")] if dd or pd else [])
+                            + [bad("IF EQ " + ct2 + dmv + ", " + pmv, "NEG:T1a:cond"),
+                               bad(ct2 + dmv.replace(f"M{dm})", f"M{dm + 8})") + ", " + pmv, "NEG:T1a:dag"),
+                               bad(ct2 + dmv + ", " + pmv.replace(f"PM(I{pi + 8}", f"PM(I{pi}"), "NEG:T1a:dag"),
+                               bad(ct2 + dmv.replace("DM(I", "DM(M").replace(f", M{dm})", f", I{dm})") + ", " + pmv,
+                                   "NEG:T1a:premodify")])
         w = ((1 << 45) | (dd << 44) | (di << 41) | (dm << 38) | (pd << 37) | (dr << 33) | (pi << 30) | (pm << 27)
              | (pr << 23) | cf)
         visa = []
         if not ct2:
             visa.append((4, (1 << 29) | (dd << 28) | (di << 25) | (dm << 22) | (pd << 21) | (dr << 17) | (pi << 14)
                          | (pm << 11) | (pr << 7) | 0x3F, M32))
-        return Case(ct2 + dmv + ", " + pmv, [(w, 0xFFFFFF800000 | cm)], visa, keys)
+        text = ct2 + dmv + ", " + pmv
+        if not dd and not pd and r.random() < 0.5:
+            text = ct2 + pmv + ", " + dmv
+            keys.append("T1a:pm-first")
+        return Case(text, [(w, 0xFFFFFF800000 | cm)], visa, keys)
 
     def t3a(self):
         """Type 3a (ACCESS Encode Table; the figure is Type 1a's): 010 u i

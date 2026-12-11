@@ -3551,15 +3551,22 @@ fn try_parse_dual_move(
     // in any order, a compute after or between the accesses too.
     let is_dm = |p: &str| p.contains("DM(") || p.contains("DM (");
     let is_pm = |p: &str| p.contains("PM(") || p.contains("PM (");
-    let (compute_part, dm_part, pm_part) = match (compute_text.is_empty(), parts.as_slice()) {
+    let (compute_part, mut dm_part, mut pm_part) = match (compute_text.is_empty(), parts.as_slice()) {
         (true, [c, d, p]) => (*c, *d, *p),
         (_, [d, p]) => (compute_text, *d, *p),
         _ => return Ok(None),
     };
+    // Two loads may name the PM one first: Tables 14-1 to 14-3 give
+    // `Dreg = PM(Ic,Md), Dreg = DM(Ia,Mb)` for Types 1a and 1b beside
+    // the DM-first forms.  No table writes a store PM first.
+    let load = |p: &str| find_eq_outside_parens(p).is_some_and(|e| !has_mem_prefix_anywhere(&p[..e]));
+    if is_pm(dm_part) && !is_dm(dm_part) && is_dm(pm_part) && !is_pm(pm_part) && load(dm_part) && load(pm_part) {
+        std::mem::swap(&mut dm_part, &mut pm_part);
+    }
     if !is_dm(dm_part) || is_pm(dm_part) || !is_pm(pm_part) || is_dm(pm_part) || is_dm(compute_part) || is_pm(compute_part) {
         return Err(Error::Parse {
             line,
-            msg: "a dual move is `[compute,] DM(Ia,Mb) access, PM(Ic,Md) access`, in that order (Type 1a)".into(),
+            msg: "a dual move is `[compute,] DM(Ia,Mb) access, PM(Ic,Md) access`, in that order, or two loads PM first (Type 1a)".into(),
         });
     }
 
@@ -9680,8 +9687,23 @@ mod tests {
                   "R0 = = R1", "R0 = R1 + R2, IF EQ R3 = R4", "IF EQ, R0 = R1", "R0 = (R1)", "R0 = DM(I0)",
                   "R0 = ABS (R1 + R2)", "R0 = R1 OR LSHIFT R2 BY 3", "R0 = R1 OR ASHIFT R2 BY R3", "R0 = R1 - R2 + CI - 1 X",
                   "R0 = R1 - R2 + CI - 1 (",
-                  "R0 = R5 LSHIFT R1 BY R2", "R7 = PM(I8, M10), R1 = DM(I0, M3)", "JUMP (PC, 3) (DB) (LA)",
+                  "R0 = R5 LSHIFT R1 BY R2", "PM(I8, M10) = R7, R1 = DM(I0, M3)", "JUMP (PC, 3) (DB) (LA)",
                   "RTS (LR) (DB)", "MODIFY (I0, M1) (NW)", "MODIFY (I0, 5) (SW)", "I1 = BITREV (I0, 5) (NW)"] {
+            assert!(parse_instruction(t).is_err(), "{t} was accepted");
+        }
+    }
+
+    /// Two loads of a dual move may name the PM one first: Tables 14-1
+    /// to 14-3 give `Dreg = PM(Ic,Md), Dreg = DM(Ia,Mb)` for Types 1a and
+    /// 1b.  No table writes a store, or one load and one store, PM first.
+    #[test]
+    fn a_dual_load_may_name_pm_first() {
+        let w = |t: &str| encode::encode_word(&parse_instruction(t).unwrap()).unwrap();
+        assert_eq!(w("R7 = PM(I8, M10), R1 = DM(I0, M3)"), w("R1 = DM(I0, M3), R7 = PM(I8, M10)"));
+        assert_eq!(w("F2 = F0 * F4, F7 = PM(I15, M8), F1 = DM(I7, M0)"),
+                   w("F2 = F0 * F4, F1 = DM(I7, M0), F7 = PM(I15, M8)"));
+        for t in ["PM(I8, M10) = R7, DM(I0, M3) = R1", "PM(I8, M10) = R7, R1 = DM(I0, M3)",
+                  "R7 = PM(I8, M10), DM(I0, M3) = R1", "R1 = R2 + R3, PM(I8, M10) = R7, DM(I0, M3) = R1"] {
             assert!(parse_instruction(t).is_err(), "{t} was accepted");
         }
     }
@@ -9834,6 +9856,7 @@ mod tests {
             "R1 = R2 + R3, R1 <-> S2",
             "R0 = DM(I0, M0), R0 = PM(I8, M8)",
             "R0 = DM(I0, M0), F0 = PM(I8, M8)",
+            "R0 = PM(I8, M8), R0 = DM(I0, M0)",
             "R1 = R2 + R3, DM(I0, M0) = R4, R1 = PM(I8, M8)",
             "R2 = R8 + R12, R2 = R8 - R12",
             "R0 = R1 * R5 (SSFR), R2 = R8 + R12, R2 = R8 - R12",
