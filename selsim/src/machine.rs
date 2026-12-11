@@ -4760,7 +4760,9 @@ impl<'p> Machine<'p> {
         let w = self.read32(addr)?;
         if lw {
             let w2 = self.read32(addr + if is_byte_space(addr) { 4 } else { 1 })?;
-            if (ureg >> 4) & 0xF != 0 {
+            // A data register pair of either PE: R or, as the
+            // Programming Reference has `S0 = DM(I0, M0) (LW)`, S.
+            if (ureg >> 4) & 0xF != 0 && (ureg >> 4) & 0xF != 5 {
                 return Err("(LW) load into a non-data register".into());
             }
             self.set_ureg(ureg & !1, w)?;
@@ -8744,9 +8746,10 @@ impl<'p> Machine<'p> {
                 branch_compute = Compute { cond, compute: op };
                 &branch_compute
             }
-            // A register with no complement: its access beside a compute
-            // is PEx's alone, PEy runs the compute.
-            UregDagMove { ureg, cond, compute: Some(c), .. } if !is_complemented(ureg) => {
+            // A register with no complement, or a long word (the named
+            // pair's alone): its access beside a compute is PEx's alone,
+            // PEy runs the compute.
+            UregDagMove { ureg, cond, compute: Some(c), lw, .. } if lw || !is_complemented(ureg) => {
                 branch_compute = Compute { cond, compute: c };
                 &branch_compute
             }
@@ -8760,6 +8763,12 @@ impl<'p> Machine<'p> {
             // PEx's half runs both elements' (exec).
             DualMove { .. } => false,
             ComputeLoadStore { .. } | ImmShift { .. } | ImmShiftMem { .. } => true,
+            // A long word is the named pair's alone, R or S (the board,
+            // 2026-12-11: in SIMD `R0 = DM(I0, M0) (LW)` leaves S0 and S1,
+            // `S2 = DM(I0, M0) (LW)` R2 and R3, and their stores write
+            // two words, nothing a word on; Programming Reference: (LW)
+            // overrides PEYEN).
+            UregDagMove { lw: true, .. } | UregMemAccess { lw: true, .. } => false,
             UregDagMove { ureg, .. } | UregMemAccess { ureg, .. } | SubWordMove { ureg, .. } if is_complemented(ureg) => true,
             // PX to or from memory, a long word or 48 bits, is PEx's
             // alone (the board, 2026-12-08: `DM(I0, M0) = PX (LW)` in SIMD
@@ -15320,6 +15329,35 @@ mod tests {
         ]);
         assert_eq!((m.rf(2), m.rf(3), m.rf(4)), (3, 6, 10));
         assert_eq!(m.i[0], 0x2C0008);
+    }
+
+    /// A long-word load or store in SIMD moves the named pair alone, R or
+    /// S, nothing a word on (the board, 2026-12-11).
+    #[test]
+    fn simd_long_words_are_the_named_pairs_alone() {
+        let mut src = vec!["I0 = 0x2C0000", "M0 = 1"];
+        let vals = ["R1 = 1", "R1 = 2", "R1 = 3", "R1 = 4", "R1 = 5", "R1 = 6"];
+        for v in vals.iter() {
+            src.push(v);
+            src.push("DM(I0, M0) = R1");
+        }
+        src.extend(["I1 = 0x2C0020", "M1 = 1", "R1 = 0"]);
+        src.extend(["DM(I1, M1) = R1"; 6]);
+        src.extend([
+            "R0 = 0", "R1 = 0", "R2 = 0", "R3 = 0", "S0 = R0", "S1 = R0", "S2 = R0", "S3 = R0",
+            "R7 = 0", "S7 = R7",
+            "I0 = 0x2C0000", "M0 = 2", "I1 = 0x2C0020", "M1 = 4",
+            "BIT SET MODE1 0x200000", "NOP",
+            "R0 = DM(I0, M0) (LW)", "R7 = R7 + 1, S2 = DM(I0, M0) (LW)",
+            "DM(I1, M1) = R0 (LW)", "DM(I1, M1) = S2 (LW)",
+            "BIT CLR MODE1 0x200000", "NOP",
+            "R4 = S0", "R5 = S2", "R6 = S3", "R12 = S7", "I0 = 0x2C0020", "M0 = 1",
+            "R7 = DM(I0, M0)", "R8 = DM(I0, M0)", "R9 = DM(I0, M0)", "R10 = DM(I0, M0)", "R11 = DM(I0, M0)",
+        ]);
+        let m = run(&src);
+        assert_eq!((m.rf(0), m.rf(1), m.rf(2), m.rf(3), m.rf(4), m.rf(5), m.rf(6)), (1, 2, 0, 0, 0, 3, 4));
+        assert_eq!((m.rf(7), m.rf(8), m.rf(9), m.rf(10), m.rf(11)), (1, 2, 0, 0, 3));
+        assert_eq!(m.rf(12), 1);
     }
 
     /// `(BW)`, `(SW)` and their sign-extending forms move one or two bytes
