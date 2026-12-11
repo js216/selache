@@ -24,6 +24,8 @@
 //   R4 = d: re, im, tw_re, tw_im, h, inner, outer, ginner
 .GLOBAL __sel_fft_r4.;
 __sel_fft_r4.:
+      DM(I7, M7) = R6;
+      DM(I7, M7) = R7;
       R0 = I0;  DM(I7, M7) = R0;
       R0 = I1;  DM(I7, M7) = R0;
       R0 = I2;  DM(I7, M7) = R0;
@@ -42,11 +44,11 @@ __sel_fft_r4.:
       R0 = M12;  DM(I7, M7) = R0;
       R0 = B1;  DM(I7, M7) = R0;
       R0 = B9;  DM(I7, M7) = R0;
-      DM(I7, M7) = R8;
+      DM(I7, M7) = R3;
       DM(I7, M7) = R9;
       DM(I7, M7) = R10;
       DM(I7, M7) = R11;
-      DM(I7, M7) = R12;
+      DM(I7, M7) = R5;
       DM(I7, M7) = R13;
       DM(I7, M7) = R14;
       DM(I7, M7) = R15;
@@ -55,11 +57,11 @@ __sel_fft_r4.:
       R15 = DM(1, I7);
       R14 = DM(2, I7);
       R13 = DM(3, I7);
-      R12 = DM(4, I7);
+      R5 = DM(4, I7);
       R11 = DM(5, I7);
       R10 = DM(6, I7);
       R9 = DM(7, I7);
-      R8 = DM(8, I7);
+      R3 = DM(8, I7);
       R0 = DM(9, I7);  B9 = R0;
       R0 = DM(10, I7);  B1 = R0;
       R0 = DM(11, I7);  M12 = R0;
@@ -78,6 +80,8 @@ __sel_fft_r4.:
       R0 = DM(24, I7);  I2 = R0;
       R0 = DM(25, I7);  I1 = R0;
       R0 = DM(26, I7);  I0 = R0;
+      R7 = DM(27, I7);
+      R6 = DM(28, I7);
       I12 = DM(M7, I6);
       JUMP (M14, I12) (DB);
       RFRAME;
@@ -450,6 +454,8 @@ __sel_fft_r4_core.:
 //   __sel_fft_r4 at I4 on the stack, n and the twiddles' bases after it.
 .GLOBAL __sel_fft_r4_all.;
 __sel_fft_r4_all.:
+      DM(I7, M7) = R6;
+      DM(I7, M7) = R7;
       R0 = I0;  DM(I7, M7) = R0;
       R0 = I1;  DM(I7, M7) = R0;
       R0 = I2;  DM(I7, M7) = R0;
@@ -468,11 +474,11 @@ __sel_fft_r4_all.:
       R0 = M12;  DM(I7, M7) = R0;
       R0 = B1;  DM(I7, M7) = R0;
       R0 = B9;  DM(I7, M7) = R0;
-      DM(I7, M7) = R8;
+      DM(I7, M7) = R3;
       DM(I7, M7) = R9;
       DM(I7, M7) = R10;
       DM(I7, M7) = R11;
-      DM(I7, M7) = R12;
+      DM(I7, M7) = R5;
       DM(I7, M7) = R13;
       DM(I7, M7) = R14;
       DM(I7, M7) = R15;
@@ -534,11 +540,11 @@ __sel_fft_r4_all.:
       R15 = DM(1, I7);
       R14 = DM(2, I7);
       R13 = DM(3, I7);
-      R12 = DM(4, I7);
+      R5 = DM(4, I7);
       R11 = DM(5, I7);
       R10 = DM(6, I7);
       R9 = DM(7, I7);
-      R8 = DM(8, I7);
+      R3 = DM(8, I7);
       R0 = DM(9, I7);  B9 = R0;
       R0 = DM(10, I7);  B1 = R0;
       R0 = DM(11, I7);  M12 = R0;
@@ -557,6 +563,8 @@ __sel_fft_r4_all.:
       R0 = DM(24, I7);  I2 = R0;
       R0 = DM(25, I7);  I1 = R0;
       R0 = DM(26, I7);  I0 = R0;
+      R7 = DM(27, I7);
+      R6 = DM(28, I7);
       I12 = DM(M7, I6);
       JUMP (M14, I12) (DB);
       RFRAME;

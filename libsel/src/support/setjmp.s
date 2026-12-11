@@ -7,15 +7,16 @@
 // the callee returns by jumping to that address plus one while RFRAME
 // puts I7 back to I6 and I6 back to the caller's.  setjmp keeps those
 // three in the jmp_buf, the slots themselves being free stack once it
-// returns, and every register a function preserves: R8-R15, and the I, M
-// and B registers other than the stack's, the scratch I4 and I12, and M5-7
-// and M13-15, which hold constants.  longjmp puts them back and returns
-// from that setjmp call with its value, 1 for 0.  A write of Bn sets In
-// too, so the B registers go back first and the I registers after them,
-// I4, which points at the jmp_buf, set again right after B4.  jmp_buf (setjmp.h):
+// returns, and every register a function preserves: R3, R5-R7, R9-R11
+// and R13-R15, and the I, M and B registers other than the stack's, the
+// scratch I4 and I12, and M5-7 and M13-15, which hold constants.  longjmp
+// puts them back and returns from that setjmp call with its value, 1 for
+// 0.  A write of Bn sets In too, so the B registers go back first and the
+// I registers after them, I4, which points at the jmp_buf, set again
+// right after B4.  jmp_buf (setjmp.h):
 //   0  I6 at the call    1  the caller's I6    2  return address - 1
-//   3  R8 to R15         11 I0-3, I5, I8-11, I13-15
-//   23 M0-4, M8-12       33 B0-5, B8-15
+//   3  R3, R9-R11, R5, R13-R15            11 I0-3, I5, I8-11, I13-15
+//   23 M0-4, M8-12       33 B0-5, B8-15   47 R6, R7
 
 .SECTION/SW seg_auto_swco.setjmp.;
 .GLOBAL setjmp.;
@@ -24,14 +25,16 @@ setjmp.:
       R0 = I6; DM(0, I4) = R0;
       R0 = DM(0, I6); DM(1, I4) = R0;
       R0 = DM(M7, I6); DM(2, I4) = R0;
-      DM(3, I4) = R8;
+      DM(3, I4) = R3;
       DM(4, I4) = R9;
       DM(5, I4) = R10;
       DM(6, I4) = R11;
-      DM(7, I4) = R12;
+      DM(7, I4) = R5;
       DM(8, I4) = R13;
       DM(9, I4) = R14;
       DM(10, I4) = R15;
+      DM(47, I4) = R6;
+      DM(48, I4) = R7;
       R0 = I0; DM(11, I4) = R0;
       R0 = I1; DM(12, I4) = R0;
       R0 = I2; DM(13, I4) = R0;
@@ -83,14 +86,16 @@ longjmp.:
       R1 = 1;
       R0 = PASS R8;
       IF EQ R0 = PASS R1;
-      R8 = DM(3, I4);
+      R3 = DM(3, I4);
       R9 = DM(4, I4);
       R10 = DM(5, I4);
       R11 = DM(6, I4);
-      R12 = DM(7, I4);
+      R5 = DM(7, I4);
       R13 = DM(8, I4);
       R14 = DM(9, I4);
       R15 = DM(10, I4);
+      R6 = DM(47, I4);
+      R7 = DM(48, I4);
       R1 = DM(33, I4); B0 = R1;
       R1 = DM(34, I4); B1 = R1;
       R1 = DM(35, I4); B2 = R1;
@@ -130,8 +135,8 @@ longjmp.:
       R1 = DM(32, I4); M12 = R1;
       I12 = DM(2, I4);
       R1 = DM(1, I4);
-      R3 = DM(0, I4);
-      I7 = R3;
+      R2 = DM(0, I4);
+      I7 = R2;
       I6 = R1;
       JUMP (M14, I12) (DB);
       NOP;

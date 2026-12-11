@@ -37,6 +37,17 @@ Example workflow:
     seld -proc ADSP-21569 -T app.ldf -o app.dxe main.doj start.doj
     selload -proc ADSP-21569 -o app.ldr app.dxe
 
+### Calling convention
+
+selcc and libsel use the registers as the SHARC+ C run-time model does,
+so they link with code from other C compilers for the part:
+
+- arguments in R4, R8, R12, then the stack; results in R0 (and R1)
+- a function keeps R3, R5-R7, R9-R11, R13-R15, the I, M and B registers
+  but I4, I12, I13, M4, M12, B4, B12, B13, and leaves MODE1 as it was
+- I6 and I7 are the frame and stack; M5-M7 and M13-M15 hold 0, 1, -1;
+  the L registers are zero but L6 and L7
+
 ### Additions to C99
 
 - `#pragma section("seg")`: place the next object or function in `seg`

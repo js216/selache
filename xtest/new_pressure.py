@@ -5,7 +5,7 @@
 """Emit cctest cases that hold more live values than there are registers.
 
 Before a call the allocator migrates every live caller-saved value into a
-free callee-saved register.  There are eight of those, and when they run
+free callee-saved register.  There are ten of those, and when they run
 out it spills to the frame instead -- a path its own comment records as
 having gone wrong before, reloading zero instead of the stored value
 once several calls were chained back to back.

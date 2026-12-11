@@ -21,10 +21,11 @@
 //     Out: R0 = quotient,  R1 = remainder
 //     Clobbers: R0, R1, R3, R4, R5, R6, R8
 //               (+ BTF, M7, M14, I12, LCNTR, ASTAT).
-//     Scratch is confined to caller-saved data registers (R3/R5/R6) plus
-//     the R4/R8 argument registers, so selcc's CALLEE_SAVED set (R8-R15,
-//     of which only the R8 argument is touched) survives the call. The
-//     selcc isel lowers `/` and `%` straight to these helpers.
+//     These are not C functions: only selcc's code calls them, and it
+//     takes R3 and R5-R7 as lost across the call besides the registers
+//     a C call destroys (target::call_clobbers); R9-R11 and R13-R15
+//     survive it.  The selcc isel lowers `/` and `%` straight to these
+//     helpers.
 //
 // IMPORTANT: R2 is NOT in the C ABI's clobber list -- it is callee-
 // preserved. Every helper here spills R2 at entry and reloads it
@@ -243,8 +244,9 @@ __sel_divrem_s32.:
 //
 //   In:  R5:R4 = dividend hi:lo,  R9:R8 = divisor hi:lo
 //   Out: R1:R0 = quotient or remainder
-//   Clobbers R0, R1, R3-R7 (+ ASTAT, LCNTR, I12); R2 is spilled at
-//   entry and R8-R15 are left as they are.
+//   Clobbers R0, R1, R3-R7 (+ ASTAT, LCNTR, I12), which selcc takes as
+//   lost across these calls; R2 is spilled at entry and R8-R15 are left
+//   as they are.
 //
 // A signed entry takes the operands' magnitudes and notes whether the
 // result is negated: a quotient where the signs differ, a remainder

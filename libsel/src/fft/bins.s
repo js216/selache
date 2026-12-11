@@ -12,19 +12,19 @@ __sel_fft_bins.:
       R0 = I1;  DM(I7, M7) = R0;
       I4 = R4;
       R2 = DM(1, I4);
-      R3 = DM(2, I4);
-      R5 = DM(3, I4);
+      R8 = DM(2, I4);
+      R12 = DM(3, I4);
       R0 = DM(0, I4);
       I1 = R0;
-      R6 = 1;
-      LCNTR = R3, DO .__sel_fft_bins_end UNTIL LCE;
+      R1 = 1;
+      LCNTR = R8, DO .__sel_fft_bins_end UNTIL LCE;
             I4 = R2;
             BITREV (I4, 0);
             R0 = I4;
-            R0 = LSHIFT R0 BY R5;
+            R0 = LSHIFT R0 BY R12;
             DM(I1, M6) = R0;
 .__sel_fft_bins_end:
-            R2 = R2 + R6;
+            R2 = R2 + R1;
       R0 = DM(1, I7);  I1 = R0;
       I12 = DM(M7, I6);
       JUMP (M14, I12) (DB);

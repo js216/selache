@@ -7030,13 +7030,9 @@ fn runtime_helper_clobbers_reg(mi: &MachInstr, reg: u32) -> bool {
     let Some(reloc) = &mi.reloc else {
         return false;
     };
-    if !matches!(mi.instr, Instruction::CJump { .. }) {
-        return false;
-    }
-    matches!(
-        reloc.symbol.as_str(),
-        "___div32" | "___udiv32" | "___mod32" | "___umod32" | "__sel_divrem_s32" | "__sel_divrem_u32"
-    ) && reg == 12
+    matches!(mi.instr, Instruction::CJump { .. })
+        && target::HELPERS.contains(&reloc.symbol.as_str())
+        && target::call_clobbers(Some(&reloc.symbol)) & (1 << reg) != 0
 }
 fn instr_writes_reg(instr: &Instruction, reg: u32) -> bool {
     fn ureg_is_data_reg(ureg: u32, reg: u32) -> bool {
@@ -7993,8 +7989,9 @@ fn loop_passes(instrs: &[MachInstr], label_map: &HashMap<Label, usize>, consts: 
 /// holds when each instruction runs, where every path to it gives the
 /// same one: constants loaded, moved, and folded through adds, subtracts
 /// and shifts of constants.  Anything else written, a conditional write,
-/// or a call makes the register unknown, a call all but R9-R11 and
-/// R13-R15; M5 to M7 and M13 to M15 hold 0, 1 and -1 throughout.
+/// or a call makes the register unknown, a call all but those it keeps
+/// (`target::call_clobbers`); M5 to M7 and M13 to M15 hold 0, 1 and -1
+/// throughout.
 fn register_constants(instrs: &[MachInstr], label_map: &HashMap<Label, usize>) -> Vec<Option<[Option<i64>; 32]>> {
     type State = [Option<i64>; 32];
     let slot = |r: u32| match r {
@@ -8011,11 +8008,13 @@ fn register_constants(instrs: &[MachInstr], label_map: &HashMap<Label, usize>) -
     let step = |mi: &MachInstr, s: &State| -> State {
         let mut o = *s;
         if is_any_call(mi) {
-            // A callee keeps the callee-saved registers (target::CALLEE_SAVED)
-            // but for R8 and R12, which carry arguments.
+            // A callee keeps the registers its call does not destroy.
             o = fixed;
-            for r in [9, 10, 11, 13, 14, 15] {
-                o[r] = s[r];
+            let lost = target::call_clobbers(mi.reloc.as_ref().map(|r| r.symbol.as_str()));
+            for &r in target::CALLEE_SAVED {
+                if lost & (1 << r) == 0 {
+                    o[r as usize] = s[r as usize];
+                }
             }
             return o;
         }
@@ -12681,9 +12680,9 @@ mod tests {
                 first,
                 set_index(target::SCRATCH_I, 0),
                 load_through(false, 4),
-                add_regs(5, 4, 5),
+                add_regs(12, 4, 12),
                 last,
-                add_regs(8, 3, 7),
+                add_regs(3, 8, 7),
             ]
         };
         let mut labels = HashMap::from_iter([(end, 6)]);
@@ -12697,7 +12696,7 @@ mod tests {
         assert_eq!(pad_loop_tops(&body(add_regs(0, 13, 15), add_regs(6, 6, 6)), &mut labels, &[]).len(), 7);
         assert_eq!(labels[&end], 6);
         // R0 not computed there but set later, the next pass's value: with
-        // no register free for a copy (R3 and R7 are read after the loop),
+        // no register free for a copy (R8 and R7 are read after the loop),
         // NOPs.
         let mut labels = HashMap::from_iter([(end, 6)]);
         assert_eq!(pad_loop_tops(&body(add_regs(1, 13, 15), add_regs(0, 6, 6)), &mut labels, &[]).len(), 10);
@@ -12718,7 +12717,7 @@ mod tests {
                 first,
                 set_index(target::SCRATCH_I, 0),
                 load_through(false, 4),
-                add_regs(5, 4, 5),
+                add_regs(12, 4, 12),
                 add_regs(0, 6, 6),
             ]
         };
@@ -12726,8 +12725,8 @@ mod tests {
         let mut labels = HashMap::from_iter([(end, 6)]);
         let out = pad_loop_tops(&body(add_regs(0, 13, 15)), &mut labels, &[]);
         assert_eq!(out.len(), 6);
-        assert_eq!(out[1].instr, add_regs(3, 13, 15).instr);
-        assert_eq!(out[2].instr, set_index(target::SCRATCH_I, 3).instr);
+        assert_eq!(out[1].instr, add_regs(8, 13, 15).instr);
+        assert_eq!(out[2].instr, set_index(target::SCRATCH_I, 8).instr);
         assert_eq!(labels[&end], 6);
         // `R0 = PASS R0` computes nothing: R0 is the next pass's value at the
         // loop's end, and the transfer takes a copy of its own.
@@ -12738,7 +12737,7 @@ mod tests {
         assert_eq!(out[3].instr, set_index(target::SCRATCH_I, rn).instr);
         let mut labels = HashMap::from_iter([(end, 6)]);
         let mut after = body(add_regs(0, 13, 15));
-        after.push(add_regs(8, 3, 7));
+        after.push(add_regs(3, 8, 7));
         assert_eq!(pad_loop_tops(&after, &mut labels, &[]).len(), 10);
         let skip = 9;
         let mut entered = body(add_regs(0, 13, 15));
@@ -12803,10 +12802,10 @@ mod tests {
             add_regs(0, 13, 15),
             set_index(target::SCRATCH_I, 0),
             load_through(false, 4),
-            add_regs(5, 5, 5),
+            add_regs(12, 12, 12),
             add_regs(0, 6, 6),
-            add_regs(1, 3, 7),
-            add_regs(4, 1, 3),
+            add_regs(1, 8, 7),
+            add_regs(4, 1, 8),
         ];
         let nops = |out: &[MachInstr]| out.iter().filter(|mi| mi.instr == Instruction::Nop).count();
         let mut labels = HashMap::from_iter([(end, 7)]);
@@ -12831,10 +12830,10 @@ mod tests {
                 add_regs(0, 13, 15),
                 set_index(target::SCRATCH_I, 0),
                 load_through(false, 4),
-                add_regs(5, 5, 5),
+                add_regs(12, 12, 12),
                 add_regs(0, 6, 6),
-                add_regs(8, 1, 3),
-                add_regs(8, 7, 2),
+                add_regs(3, 1, 8),
+                add_regs(3, 7, 2),
             ]
         };
         let labels = HashMap::from_iter([(end, 6)]);
@@ -13225,19 +13224,19 @@ mod tests {
         let body = |rest: Vec<MachInstr>| {
             let mut v = vec![
                 plain_mi(Instruction::DoLoop { counter: encode::LoopCounter::Immediate(8), end_pc: end }),
-                add_regs(0, 12, 13),
+                add_regs(0, 5, 13),
                 set_index(target::SCRATCH_I, 0),
-                load(3),
+                load(8),
             ];
             v.extend(rest);
-            v.extend([add_regs(5, 3, 1), add_regs(4, 6, 7)]);
+            v.extend([add_regs(12, 8, 1), add_regs(4, 6, 7)]);
             v
         };
         let crc = body(vec![imm(1, 0xFFFF_FFE1), alu(AluOp::Pass { rn: 0, rx: 11 }), imm(14, 8)]);
         let mut labels = HashMap::from_iter([(end, crc.len())]);
         let out = pad_loop_tops(&crc, &mut labels, &[]);
         assert!(out.iter().all(|mi| mi.instr != Instruction::Nop), "{out:?}");
-        assert_eq!(out[6].instr, load(3).instr);
+        assert_eq!(out[6].instr, load(8).instr);
         let sorted = |v: &[MachInstr]| {
             let mut s: Vec<String> = v.iter().map(|mi| format!("{:?}", mi.instr)).collect();
             s.sort();
@@ -13245,11 +13244,11 @@ mod tests {
         };
         assert_eq!(sorted(&out), sorted(&crc));
         let store = plain_mi(Instruction::UregDagMove { pm: true, write: true, ureg: 9, i_reg: 12, m_reg: 13, cond: target::COND_TRUE, compute: None, post_modify: true, lw: false });
-        let loads_after_store = body(vec![store, plain_mi(Instruction::UregDagMove { pm: true, write: false, ureg: 1, i_reg: 13, m_reg: 13, cond: target::COND_TRUE, compute: None, post_modify: false, lw: false }), load(14), add_regs(0, 3, 3)]);
+        let loads_after_store = body(vec![store, plain_mi(Instruction::UregDagMove { pm: true, write: false, ureg: 1, i_reg: 13, m_reg: 13, cond: target::COND_TRUE, compute: None, post_modify: false, lw: false }), load(14), add_regs(0, 8, 8)]);
         let mut labels = HashMap::from_iter([(end, loads_after_store.len())]);
         let out = pad_loop_tops(&loads_after_store, &mut labels, &[]);
         assert!(out.iter().any(|mi| mi.instr == Instruction::Nop), "{out:?}");
-        let cond = plain_mi(Instruction::Compute { cond: target::COND_EQ, compute: ComputeOp::Alu(AluOp::Pass { rn: 9, rx: 8 }) });
+        let cond = plain_mi(Instruction::Compute { cond: target::COND_EQ, compute: ComputeOp::Alu(AluOp::Pass { rn: 9, rx: 3 }) });
         let flags = body(vec![cond, alu(AluOp::Pass { rn: 0, rx: 11 }), alu(AluOp::Add { rn: 14, rx: 14, ry: 14 })]);
         let mut labels = HashMap::from_iter([(end, flags.len())]);
         let out = pad_loop_tops(&flags, &mut labels, &[]);
@@ -13959,13 +13958,13 @@ mod tests {
         let instrs = vec![MachInstr {
             instr: Instruction::UregTransfer {
                 src_ureg: target::ureg_i(target::FRAME_PTR),
-                dst_ureg: target::ureg_r(8),
+                dst_ureg: target::ureg_r(9),
                 cond: target::COND_TRUE,
                 compute: None,
             },
             reloc: None,
         }];
-        assert!(callee_saved_used(&instrs).contains(&8));
+        assert!(callee_saved_used(&instrs).contains(&9));
     }
 
     #[test]
@@ -16133,14 +16132,14 @@ mod tests {
             r#"int f(int a) {
                    int r;
                    asm("%0 = PASS %1; R8 = 0" : "=r"(r) : "r"(a)
-                       : "r3", "r4", "r5", "r6", "r7", "r8");
+                       : "r0", "r1", "r4", "r8", "r12");
                    return r;
                }"#,
         )
         .unwrap();
-        assert!(text.contains("R9 = PASS R10"), "{text}");
+        assert!(text.contains("R3 = PASS R5"), "{text}");
         let mentions = |reg: &str| text.lines().filter(|l| l.contains(reg)).count();
-        assert!(mentions("R8") >= 3 && mentions("R9") >= 3, "{text}");
+        assert!(mentions("R3") >= 3 && mentions("R5") >= 3, "{text}");
     }
 
     /// A call that passes the wrong number of arguments to a prototyped
@@ -16324,7 +16323,7 @@ mod tests {
             }
         "#;
         let text = round_trip_disasm(src);
-        let callee_saved = ["R8", "R9", "R10", "R11", "R12", "R13", "R14", "R15"];
+        let callee_saved = ["R3", "R5", "R6", "R7", "R9", "R10", "R11", "R13", "R14", "R15"];
         let written: Vec<&str> = callee_saved
             .iter()
             .copied()
@@ -16336,7 +16335,7 @@ mod tests {
                 })
             })
             .collect();
-        assert!(!written.is_empty(), "x must survive the call in R8-R15: {text:?}");
+        assert!(!written.is_empty(), "x must survive the call in a callee-saved register: {text:?}");
         for r in written {
             let saved = text.iter().any(|t| t.contains("DM") && t.contains("I6") && t.contains(&format!("={r}")));
             assert!(saved, "{r} is written but not saved: {text:?}");

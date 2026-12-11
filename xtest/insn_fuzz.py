@@ -88,8 +88,9 @@ IN = (MS + ["MR0F", "MR1F", "MR2F", "MR0B", "MR1B", "MR2B", "MODE1", "I0", "I1",
 OUT = (["R%d" % i for i in range(16)] + ["ASTATX", "STKYX", "USTAT1"]
        + ["MR0F", "MR1F", "MR2F", "MR0B", "MR1B", "MR2B", "I0", "I1", "I2", "I8", "I3", "USTAT2", "PX1", "PX2"]
        + ["S%d" % i for i in range(16)] + ["ASTATY", "STKYY"] + MS + BFF)
-# What ifz_run keeps for the C code around a block.
-SAVE = (["R%d" % i for i in range(8, 16)] + ["I0", "I1", "I2", "I3", "I5", "M0", "M1", "M2", "M3"]
+# What ifz_run keeps for the C code around a block: the data registers
+# a function keeps (R3, R5-R7, R9-R11, R13-R15) and the rest.
+SAVE = (["R%d" % i for i in (3, 5, 6, 7, 9, 10, 11, 13, 14, 15)] + ["I0", "I1", "I2", "I3", "I5", "M0", "M1", "M2", "M3"]
         + ["L0", "L1", "L2", "L3", "B3", "I8", "M8", "M9", "L8", "I13", "MODE1", "USTAT1", "USTAT2"])
 CONDS = ["EQ", "NE", "LT", "GE", "LE", "GT", "AC", "NOT AC", "AV", "NOT AV", "MV", "NOT MV",
          "MS", "NOT MS", "SV", "NOT SV", "SZ", "NOT SZ", "TF", "NOT TF"]

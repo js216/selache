@@ -37,21 +37,7 @@ const ALLOCATABLE: [u8; 15] = [0, 1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15
 
 /// Registers a call destroys.
 fn call_clobbers(mi: &MachInstr) -> u16 {
-    let mut mask = 0u16;
-    for &r in target::CALLER_SAVED {
-        mask |= 1 << r;
-    }
-    // The divide helpers use their argument registers as scratch (see
-    // `emit_asm::runtime_helper_clobbers_reg` and libsel runtime.s).
-    if let Some(reloc) = &mi.reloc {
-        if matches!(
-            reloc.symbol.as_str(),
-            "___div32" | "___udiv32" | "___mod32" | "___umod32" | "__sel_divrem_s32" | "__sel_divrem_u32"
-        ) {
-            mask |= (1 << 8) | (1 << 12);
-        }
-    }
-    mask
+    target::call_clobbers(mi.reloc.as_ref().map(|r| r.symbol.as_str()))
 }
 
 /// What a register field holds.
@@ -2345,7 +2331,7 @@ mod tests {
         else {
             panic!()
         };
-        assert!(rn >= 8, "v10 must survive the call, got R{rn}");
+        assert!(target::CALLEE_SAVED.contains(&(rn as u8)), "v10 must survive the call, got R{rn}");
     }
 
     /// A copy that coalesces into a self-move stays when it is the last

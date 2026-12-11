@@ -10,8 +10,8 @@
  * longjmp comes back to it, from any depth, with the caller's frame and
  * stack as they were: locals not changed since are intact, volatile ones
  * changed since keep their new value.  The jumps leave from functions
- * that keep many values live across calls, so they hold R8-R15 and the
- * DAG registers.  Each bit of the answer is one check passing. */
+ * that keep many values live across calls, so they hold the registers a
+ * function keeps (R3, R5-R7, R9-R11, R13-R15) and the DAG registers.  Each bit of the answer is one check passing. */
 
 #include <setjmp.h>
 

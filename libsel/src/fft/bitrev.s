@@ -17,6 +17,9 @@ sel_fft_bitrev.:
       R0 = I2;  DM(I7, M7) = R0;
       R0 = I9;  DM(I7, M7) = R0;
       R0 = I10;  DM(I7, M7) = R0;
+      DM(I7, M7) = R3;
+      DM(I7, M7) = R5;
+      DM(I7, M7) = R6;
       R6 = LEFTZ R12;
       R0 = 3;
       R6 = R6 - R0;
@@ -37,18 +40,21 @@ sel_fft_bitrev.:
             R0 = R8 + R1;
             I10 = R0;
             COMP (R5, R1);
-            F0 = DM(I1, M5), F7 = PM(I9, M13);
+            F0 = DM(I1, M5), F12 = PM(I9, M13);
             F2 = DM(I2, M5), F1 = PM(I10, M13);
             IF LT DM(I1, M5) = F2;
             IF LT DM(I2, M5) = F0;
             IF LT PM(I9, M13) = F1;
-            IF LT PM(I10, M13) = F7;
+            IF LT PM(I10, M13) = F12;
 .sel_fft_bitrev_end:
             R5 = R5 + R3;
-      R0 = DM(1, I7);  I10 = R0;
-      R0 = DM(2, I7);  I9 = R0;
-      R0 = DM(3, I7);  I2 = R0;
-      R0 = DM(4, I7);  I1 = R0;
+      R6 = DM(1, I7);
+      R5 = DM(2, I7);
+      R3 = DM(3, I7);
+      R0 = DM(4, I7);  I10 = R0;
+      R0 = DM(5, I7);  I9 = R0;
+      R0 = DM(6, I7);  I2 = R0;
+      R0 = DM(7, I7);  I1 = R0;
       I12 = DM(M7, I6);
       JUMP (M14, I12) (DB);
       RFRAME;

@@ -48,16 +48,47 @@ pub fn variadic_reg_slots(words: &[usize]) -> usize {
     words[..ahead].iter().sum::<usize>().min(ARG_REGS.len())
 }
 
-/// Data registers that do NOT need to be preserved across a
-/// CJUMP. R2 is excluded: it holds the frame-link value (I6)
-/// and is pushed by the CJUMP delayed-branch slot for RFRAME
-/// to restore the caller's frame pointer on return.
-pub const CALLER_SAVED: &[u8] = &[0, 1, 3, 4, 5, 6, 7];
+/// Data registers a call may destroy: R0, R1 and the argument registers
+/// R4, R8 and R12, as the SHARC+ C run-time model has them, so that code
+/// from other C compilers for the part may call selcc's functions and be
+/// called by them.  R2, a scratch register there too, is left out: it
+/// holds the frame link (I6) that the CJUMP's delay slot pushes, and is
+/// never allocated.
+pub const CALLER_SAVED: &[u8] = &[0, 1, 4, 8, 12];
 
-/// Data registers the SHARC+ C-ABI expects to survive a CJUMP:
-/// R8-R15. Selcc's prologue saves each one the body actually
-/// writes, and its epilogue restores them before the RFRAME return.
-pub const CALLEE_SAVED: &[u8] = &[8, 9, 10, 11, 12, 13, 14, 15];
+/// Data registers a function keeps for its caller: R3, R5-R7, R9-R11 and
+/// R13-R15.  Selcc's prologue saves each one the body writes, and its
+/// epilogue restores them before the RFRAME return.  Of the other
+/// registers a function keeps the I, M and B registers but I4, I6, I7,
+/// I12, M5-M7 and M13-M15 (`dag_regs_used`), puts back L registers it
+/// made nonzero, and leaves MODE1 as it found it.
+pub const CALLEE_SAVED: &[u8] = &[3, 5, 6, 7, 9, 10, 11, 13, 14, 15];
+
+/// libsel's division helpers (runtime.s) are not C functions, and only
+/// selcc's code calls them: besides the caller-saved registers, they may
+/// destroy R3 and R5-R7, the registers they compute in.
+pub const HELPERS: &[&str] = &[
+    "___div32",
+    "___udiv32",
+    "___mod32",
+    "___umod32",
+    "__sel_divrem_s32",
+    "__sel_divrem_u32",
+    "___div64",
+    "___udiv64",
+    "___mod64",
+    "___umod64",
+];
+
+/// The data registers a call of `symbol` destroys, as a mask of bit n
+/// for Rn.
+pub fn call_clobbers(symbol: Option<&str>) -> u16 {
+    let mut mask = CALLER_SAVED.iter().fold(0u16, |m, &r| m | 1 << r);
+    if symbol.is_some_and(|s| HELPERS.contains(&s)) {
+        mask |= (1 << 3) | (1 << 5) | (1 << 6) | (1 << 7);
+    }
+    mask
+}
 
 /// Return value is in R0.
 pub const RETURN_REG: u8 = 0;
@@ -197,8 +228,11 @@ mod tests {
         assert_eq!(RETURN_REG, 0);
         assert_eq!(NUM_REGS, 16);
         assert_eq!(ARG_REGS, &[4, 8, 12]);
-        assert_eq!(CALLER_SAVED.len(), 7); // R2 reserved for frame link
-        assert_eq!(CALLEE_SAVED.len(), 8);
+        assert_eq!(CALLER_SAVED, &[0, 1, 4, 8, 12]); // R2 reserved for frame link
+        assert_eq!(CALLEE_SAVED, &[3, 5, 6, 7, 9, 10, 11, 13, 14, 15]);
+        assert_eq!(call_clobbers(None), 0x1113);
+        assert_eq!(call_clobbers(Some("printf")), 0x1113);
+        assert_eq!(call_clobbers(Some("___div64")), 0x11FB);
         // Caller-saved + callee-saved + 1 reserved (R2) = 16 registers.
         assert_eq!(
             CALLER_SAVED.len() + CALLEE_SAVED.len() + 1,

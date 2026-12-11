@@ -8,8 +8,8 @@
 //! R0-R15. When all registers are in use, the least-recently-used register
 //! is spilled to a stack slot via DM(I6 + offset).
 //!
-//! Allocation order: caller-saved registers (R0-R7) are preferred over
-//! callee-saved (R8-R15) to minimise the prologue/epilogue overhead and
+//! Allocation order: caller-saved registers are preferred over
+//! callee-saved ones to minimise the prologue/epilogue overhead and
 //! keep the stack frame small enough for 6-bit signed offsets.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -1144,8 +1144,9 @@ impl Allocator {
         }
     }
 
-    /// Move live vregs from caller-saved registers (R0-R7) to callee-
-    /// saved registers (R8-R15) before a CJUMP so they survive the call.
+    /// Move live vregs from the registers a call destroys (`lost`, bit n
+    /// for Rn: `target::call_clobbers`) to callee-saved registers it
+    /// keeps before a CJUMP so they survive the call.
     /// For each live caller-saved vreg, first try to migrate it to a
     /// free callee-saved register via `Rn = PASS Rm`; if no callee-saved
     /// is available, fall back to spilling to the stack frame. The
@@ -1157,12 +1158,12 @@ impl Allocator {
     /// or spill, the caller-saved physical is freed and any subsequent
     /// use of the vreg resolves to the new location via `get_phys` →
     /// either the new physical mapping or the `emit_reload` path.
-    fn spill_caller_saved(&mut self, spill: &mut Vec<MachInstr>) {
+    fn spill_caller_saved(&mut self, spill: &mut Vec<MachInstr>, lost: u16) {
         let to_handle: Vec<(u32, u8)> = self
             .vreg_to_phys
             .iter()
             .filter(|(&vreg, &phys)| {
-                target::CALLER_SAVED.contains(&phys)
+                lost & (1 << phys) != 0
                     && vreg != target::RETURN_REG_VREG
                     && vreg != target::RETURN_REG_HI_VREG
             })
@@ -1170,7 +1171,7 @@ impl Allocator {
             .collect();
 
         for (vreg, phys) in to_handle {
-            if let Some(callee_phys) = self.free_callee_saved() {
+            if let Some(callee_phys) = self.free_callee_saved().filter(|&r| lost & (1 << r) == 0) {
                 // Migrate: callee_phys = PASS phys.
                 spill.push(MachInstr {
                     instr: Instruction::Compute {
@@ -1324,8 +1325,7 @@ impl Allocator {
 
     /// Get or assign a physical register for a virtual register.
     ///
-    /// Allocation order: caller-saved (R0-R7) first, then callee-saved
-    /// (R8-R15). This minimises the number of callee-saved registers that
+    /// Allocation order: caller-saved first, then callee-saved. This minimises the number of callee-saved registers that
     /// must be saved/restored in the prologue/epilogue and keeps the frame
     /// size small, avoiding 6-bit signed offset overflows in
     /// ComputeLoadStore instructions.
@@ -1347,7 +1347,7 @@ impl Allocator {
             return phys;
         }
 
-        // Try caller-saved registers first (R0-R7). Pinned registers are
+        // Try caller-saved registers first. Pinned registers are
         // reserved for their owning vreg and must not be handed out to
         // anyone else even when they appear "free" in phys_to_vreg.
         for &candidate in target::CALLER_SAVED {
@@ -1363,7 +1363,7 @@ impl Allocator {
             }
         }
 
-        // Then try callee-saved registers (R8-R15).
+        // Then try callee-saved registers.
         for &candidate in target::CALLEE_SAVED {
             if self.pinned.contains(&candidate) {
                 continue;
@@ -1427,7 +1427,7 @@ impl Allocator {
 
     /// Pick a physical register to evict (Stage 2: Belady furthest-next-use).
     /// Among the currently-occupied, unpinned registers, prefer caller-saved
-    /// (R0-R7) over callee-saved (evicting a caller-saved costs no
+    /// over callee-saved (evicting a caller-saved costs no
     /// prologue/epilogue), and within each class evict the vreg whose NEXT
     /// use lies furthest in the future --- a dead vreg (no remaining use)
     /// wins outright, since reloading it is never needed. Ties keep the
@@ -1763,7 +1763,7 @@ impl Allocator {
                     && (src & 0x70) == 0x10
                     && (src & 0x0F) == (target::ureg_i(target::FRAME_PTR) & 0x0F);
                 if dest_is_r2 && src_is_frame {
-                    self.spill_caller_saved(&mut spill_pre);
+                    self.spill_caller_saved(&mut spill_pre, target::call_clobbers(None));
                     for p in self.arg_setup_pins.drain(..) {
                         self.pinned.remove(&p);
                     }
@@ -1803,10 +1803,12 @@ impl Allocator {
             },
 
             Instruction::CJump { .. } => {
-                // A call clobbers all caller-saved registers (R0-R7).
-                // Spill any live vregs in those registers to the stack
-                // so they can be reloaded after the call returns.
-                self.spill_caller_saved(&mut spill_pre);
+                // A call clobbers the caller-saved registers, a division
+                // helper R3 and R5-R7 as well.  Spill any live vregs in
+                // those registers so they can be reloaded after the call
+                // returns.
+                let lost = target::call_clobbers(mi.reloc.as_ref().map(|r| r.symbol.as_str()));
+                self.spill_caller_saved(&mut spill_pre, lost);
                 // Release the temporary pins placed on ARG_REGS by
                 // arg-setup Passes; the call has consumed them.
                 for p in self.arg_setup_pins.drain(..) {
@@ -1831,7 +1833,7 @@ impl Allocator {
                 // isel → regalloc pipeline.
                 let table = mi.reloc.as_ref().is_some_and(|r| r.kind == crate::mach::RelocKind::JumpTable);
                 if pm_m == 5 && !table {
-                    self.spill_caller_saved(&mut spill_pre);
+                    self.spill_caller_saved(&mut spill_pre, target::call_clobbers(None));
                     for p in self.arg_setup_pins.drain(..) {
                         self.pinned.remove(&p);
                     }
@@ -2876,7 +2878,7 @@ mod tests {
     #[test]
     fn prefer_caller_saved_registers() {
         // Allocate several vregs and verify that caller-saved registers
-        // (R0-R7) are used before any callee-saved register (R8-R15).
+        // are used before any callee-saved register.
         let mut instrs = Vec::new();
         for i in 0..9u32 {
             instrs.push(MachInstr {
@@ -2909,9 +2911,10 @@ mod tests {
                 }
             }
         }
-        // With 9 simultaneously live vregs and 7 caller-saved
-        // registers (R0-R1, R3-R7; R2 reserved), at most 7 can land
-        // in the caller-saved pool. The majority should be caller-saved.
+        // With 9 simultaneously live vregs and 5 caller-saved
+        // registers (R0, R1, R4, R8, R12; R2 reserved), at most 5 can
+        // land in the caller-saved pool. The majority should be
+        // caller-saved.
         let caller_set: crate::det_hash::HashSet<u32> =
             target::CALLER_SAVED.iter().map(|&r| r as u32).collect();
         let n_caller = assigned.iter().filter(|r| caller_set.contains(r)).count();

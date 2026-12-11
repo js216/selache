@@ -7,7 +7,7 @@
 
 /* The calling environment setjmp keeps: the frame and return address of
  * its call, and every register a function must preserve (setjmp.s). */
-typedef int jmp_buf[48];
+typedef int jmp_buf[50];
 
 int setjmp(jmp_buf env);
 void longjmp(jmp_buf env, int val);
