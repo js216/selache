@@ -8822,6 +8822,11 @@ impl<'p> Machine<'p> {
                 branch_compute = Compute { cond, compute: op };
                 &branch_compute
             }
+            // The swap is the same in SIMD as out of it (Type 5a swap):
+            // PEx's half makes it.  PEy's compute beside it, or its own
+            // condition, is not modelled.
+            RegisterSwap { cond: 31, compute: None, .. } => return Ok(()),
+            RegisterSwap { .. } => return Err("SIMD register swap with a condition or compute is not modelled".into()),
             // A register with no complement, or a long word (the named
             // pair's alone): its access beside a compute is PEx's alone,
             // PEy runs the compute.
@@ -10091,7 +10096,26 @@ impl<'p> Machine<'p> {
                     self.compute_not_run(compute);
                 }
             }
-            RegisterSwap { .. } => return Err("SIMD register swap is not modelled".into()),
+            // Type 5a/5b swap: Rn and Sm trade their 40 bits, read before
+            // the compute beside them writes (the board, 2026-12-11).
+            RegisterSwap { dreg, cdreg, cond, compute } => {
+                if self.cond(cond)? {
+                    let (x, y) = (self.r40(dreg), self.s[(cdreg & 15) as usize]);
+                    if let Some(c) = compute {
+                        self.compute(&c)?;
+                    }
+                    let late = self.cond_set_just_before(cond);
+                    self.set_r40(dreg, y);
+                    self.s[(cdreg & 15) as usize] = x;
+                    self.producers[(dreg & 15) as usize] = Producer { at: self.instret, ..Producer::default() };
+                    self.producers_y[(cdreg & 15) as usize] = Producer { at: self.instret, ..Producer::default() };
+                    if late {
+                        self.mark_cond_late();
+                    }
+                } else {
+                    self.compute_not_run(compute);
+                }
+            }
             UregTransfer {
                 src_ureg,
                 dst_ureg,
@@ -13475,6 +13499,31 @@ mod tests {
         assert_eq!((m.rf(3), m.rf(7)), (0x55, 0x99));
         let m = with("DM(I0, M5) = R5, R6 = PM(I8, M13)");
         assert_eq!(m.rf(6), 0x5555);
+    }
+
+    /// `Rn <-> Sm` trades the two registers, under its condition, and a
+    /// compute beside it reads them as they were (the board, 2026-12-11:
+    /// `R0 <-> S1`, `IF EQ R15 <-> S14` with EQ true, `IF NE R3 <-> S3`
+    /// with it false, `R2 = R6 + R1, R6 <-> S6`, `IF EQ R2 = R3 + R4, R5
+    /// <-> S9`, `IF NE R2 = R3 + R4, R5 <-> S9`).  It stopped selsim as
+    /// not modelled.
+    #[test]
+    fn a_swap_trades_r_and_s() {
+        let pre = ["R1 = 0x11", "R3 = 0x33", "R4 = 0x44", "R5 = 0x55", "R6 = 0x66", "R15 = 0xFF", "S1 = 0x1111",
+                   "S3 = 0x3333", "S6 = 0x6666", "S9 = 0x9999", "S14 = 0xEEEE", "R0 = 0", "R0 = PASS R0"];
+        let with = |i: &str| {
+            let m = run(&[&pre[..], &[i]].concat());
+            let s = |k: usize| (m.s[k] >> 8) as u32;
+            (m.rf(0), m.rf(2), m.rf(3), m.rf(5), m.rf(6), m.rf(15), s(1), s(3), s(6), s(9), s(14))
+        };
+        assert_eq!(with("R0 <-> S1"), (0x1111, 0, 0x33, 0x55, 0x66, 0xFF, 0, 0x3333, 0x6666, 0x9999, 0xEEEE));
+        assert_eq!(with("IF EQ R15 <-> S14"), (0, 0, 0x33, 0x55, 0x66, 0xEEEE, 0x1111, 0x3333, 0x6666, 0x9999, 0xFF));
+        assert_eq!(with("IF NE R3 <-> S3"), (0, 0, 0x33, 0x55, 0x66, 0xFF, 0x1111, 0x3333, 0x6666, 0x9999, 0xEEEE));
+        assert_eq!(with("R2 = R6 + R1, R6 <-> S6"), (0, 0x77, 0x33, 0x55, 0x6666, 0xFF, 0x1111, 0x3333, 0x66, 0x9999, 0xEEEE));
+        assert_eq!(with("IF EQ R2 = R3 + R4, R5 <-> S9"),
+                   (0, 0x77, 0x33, 0x9999, 0x66, 0xFF, 0x1111, 0x3333, 0x6666, 0x55, 0xEEEE));
+        assert_eq!(with("IF NE R2 = R3 + R4, R5 <-> S9"),
+                   (0, 0, 0x33, 0x55, 0x66, 0xFF, 0x1111, 0x3333, 0x6666, 0x9999, 0xEEEE));
     }
 
     /// In SIMD a BIT TST of MODE1 sets ASTATY's BTF as ASTATX's (the

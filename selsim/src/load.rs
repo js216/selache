@@ -240,6 +240,23 @@ mod tests {
         assert_eq!(visa_byte_address(0x00b8_1344), 0x2000_2688);
     }
 
+    /// The 32-bit dual move with no compute (Type 1b) and the 32-bit swap
+    /// (Type 5b) load as the instructions they are; they were `???`, and
+    /// a run stopped at the first.  Words from Figures 14-2 and 14-16.
+    #[test]
+    fn compressed_dual_moves_and_swaps_load() {
+        for (w, text) in [(0x2000_023fu32, "F0 = DM(I0,M0), F4 = PM(I8,M8)"),
+                          (0x2871_203f, "R8 = DM(I4,M1), PM(I12,M12) = R0"),
+                          (0x3286_52bf, "DM(I1,M2) = R3, R5 = PM(I9,M10)"),
+                          (0x3fff_ffbf, "DM(I7,M7) = R15, PM(I15,M15) = R15"),
+                          (0x787e_003f, "R0 <-> S1"),
+                          (0x7b80_07bf, "IF EQ R15 <-> S14")] {
+            let l = selinstr::visa::disassemble_visa(&w.to_be_bytes(), 0, selinstr::disasm::decode_instruction);
+            assert_eq!(l[0].raw.len(), 4);
+            assert_eq!(decode_text(&l[0].text), decode_text(text), "{w:08x}");
+        }
+    }
+
     /// Code in L2 past the last name there is not named after a function in
     /// L1, nor L1 code after one in L2.
     #[test]
