@@ -9265,6 +9265,92 @@ impl<'p> Machine<'p> {
                 let dm_addr = self.post_modify((dm.i_reg & 7) as usize, self.m[(dm.m_reg & 7) as usize] as i32);
                 let pm_addr =
                     self.post_modify(8 + (pm.i_reg & 7) as usize, self.m[8 + (pm.m_reg & 7) as usize] as i32);
+                // Long-word space, 0x40000 to 0x7FFFF (L1 by its long
+                // words, long word a at byte 8 a): each half moves two
+                // words, the register named taking the first and its
+                // neighbour (n ^ 1) the second, and in SIMD the DM half is
+                // PEx's pair and the PM half PEy's, nothing a word on (the
+                // board, 2026-12-11: in SIMD `R0 = DM(I0, M0), R4 = PM(I8,
+                // M8)` loads R0, R1, S4 and S5 and leaves S0, S1, R4 and R5,
+                // `R1 = DM(I0, M0), R4 = PM(I8, M8)` puts the first word in
+                // R1, the second in R0; `DM(I1, M0) = R1, PM(I9, M8) = R5`
+                // writes R1, R0 and S5, S4; in SISD both halves are PEx's;
+                // eight such loads or stores a pass of a loop take as long
+                // as normal-word dual loads, the halves in two blocks).
+                let lw_space = |a: u32| (0x0004_0000..0x0008_0000).contains(&a);
+                'normal: {
+                if !lw_space(dm_addr) && !lw_space(pm_addr) {
+                    break 'normal;
+                }
+                if !lw_space(dm_addr) || !lw_space(pm_addr) {
+                    return Err("a dual access with one half in long-word space is not modelled".into());
+                }
+                if !simd && dm.dreg & 14 == pm.dreg & 14 {
+                    return Err("SISD long-word dual access of one register pair is not modelled".into());
+                }
+                let pair = |m: &Self, n: u32| (m.rf(n), m.rf(n ^ 1));
+                let dm_val = dm.write.then(|| pair(self, dm.dreg));
+                let pm_val = match (pm.write, simd) {
+                    (false, _) => None,
+                    (true, false) => Some(pair(self, pm.dreg)),
+                    (true, true) => Some(self.as_pey(|m| Ok(pair(m, pm.dreg)))?),
+                };
+                self.dual_pm_l2 = false;
+                if let Some(c) = compute {
+                    self.compute(&c)?;
+                    if simd {
+                        self.as_pey(|m| m.compute(&c))?;
+                    }
+                }
+                let (dm_b, pm_b) = (dm_addr << 3, pm_addr << 3);
+                match dm_val {
+                    Some((a, b)) => {
+                        self.write32(dm_b, a)?;
+                        self.write32(dm_b + 4, b)?;
+                    }
+                    None => {
+                        let (a, b) = (self.read32(dm_b)?, self.read32(dm_b + 4)?);
+                        self.set_rf(dm.dreg, a);
+                        self.set_rf(dm.dreg ^ 1, b);
+                    }
+                }
+                let dm_blocks = self.data_blocks;
+                match pm_val {
+                    Some((a, b)) => {
+                        self.write32(pm_b, a)?;
+                        self.write32(pm_b + 4, b)?;
+                    }
+                    None => {
+                        let (a, b) = (self.read32(pm_b)?, self.read32(pm_b + 4)?);
+                        let set = |m: &mut Self| {
+                            m.set_rf(pm.dreg, a);
+                            m.set_rf(pm.dreg ^ 1, b);
+                            Ok(())
+                        };
+                        if simd {
+                            self.as_pey(set)?;
+                        } else {
+                            set(self)?;
+                        }
+                    }
+                }
+                self.data_blocks = dm_blocks | (self.data_blocks & (DATA_IN_L2 | DATA_WRITTEN));
+                // Both halves in one L1 block wait a cycle, loads as well
+                // as stores (the board, 2026-12-11: eight such loads or
+                // stores a pass, both in block 1, 86 cycles a run of four
+                // passes and 214 of twelve, against 53 and 117 with the PM
+                // half in block 3).
+                let block = |m: &Self, a: u32| m.phys(a).ok().flatten().and_then(l1_block);
+                if let (Some(a), Some(b)) = (block(self, dm_b), block(self, pm_b)) {
+                    if a == b {
+                        self.dual_one_block = true;
+                        self.dual_reads_one_block = false;
+                        self.cycles += 1;
+                        self.y_hist = [self.y_hist[0] + 1, self.y_hist[0], self.y_hist[1]];
+                    }
+                }
+                return Ok(false);
+                }
                 self.dual_pm_l2 = !pm.write && self.phys(pm_addr).ok().flatten().is_some_and(is_l2);
                 if let Some(c) = compute {
                     self.compute(&c)?;
@@ -15465,6 +15551,44 @@ mod tests {
         assert_eq!((m.rf(0), m.rf(1), m.rf(2), m.rf(3), m.rf(4), m.rf(5), m.rf(6)), (1, 2, 0, 0, 0, 3, 4));
         assert_eq!((m.rf(7), m.rf(8), m.rf(9), m.rf(10), m.rf(11)), (1, 2, 0, 0, 3));
         assert_eq!(m.rf(12), 1);
+    }
+
+    /// In long-word space a dual access moves a register pair a half,
+    /// the named register taking the first word; in SIMD the PM half is
+    /// PEy's pair, the DM half PEx's.
+    #[test]
+    fn long_word_space_dual_access_moves_pairs() {
+        let mut src = vec!["I0 = 0x2C0000", "I8 = 0x380000", "M0 = 1", "M8 = 1"];
+        src.extend(["R1 = 1", "DM(I0, M0) = R1", "R1 = 2", "DM(I0, M0) = R1"]);
+        src.extend(["R1 = 11", "PM(I8, M8) = R1", "R1 = 12", "PM(I8, M8) = R1"]);
+        src.extend([
+            "R0 = 0", "R1 = 0", "R4 = 0", "R5 = 0", "S0 = R0", "S1 = R0", "S4 = R0", "S5 = R0",
+            "I0 = 0x58000", "I8 = 0x70000", "I1 = 0x58001", "I9 = 0x70001",
+            "BIT SET MODE1 0x200000", "NOP",
+            "R1 = DM(I0, M0), R4 = PM(I8, M8)",
+            "NOP",
+            "DM(I1, M0) = R1, PM(I9, M8) = R4",
+            "BIT CLR MODE1 0x200000", "NOP",
+            "R8 = S4", "R9 = S5", "R10 = S0",
+            "I0 = 0x2C0008", "I8 = 0x380008",
+            "R12 = DM(I0, M0)", "R13 = DM(I0, M0)", "R14 = PM(I8, M8)", "R15 = PM(I8, M8)",
+        ]);
+        let m = run(&src);
+        assert_eq!((m.rf(0), m.rf(1), m.rf(4), m.rf(5)), (2, 1, 0, 0));
+        assert_eq!((m.rf(8), m.rf(9), m.rf(10)), (11, 12, 0));
+        assert_eq!((m.rf(12), m.rf(13), m.rf(14), m.rf(15)), (1, 2, 11, 12));
+    }
+
+    /// Both halves of a long-word dual access in one L1 block take a
+    /// cycle more, loads too.
+    #[test]
+    fn long_word_space_dual_access_in_one_block_waits() {
+        let time = |pm: &'static str| {
+            let mut src = vec!["I0 = 0x58000", pm, "M0 = 1", "M8 = 1", "NOP", "NOP", "NOP", "NOP", "NOP"];
+            src.extend(["R0 = DM(I0, M0), R4 = PM(I8, M8)"; 8]);
+            run(&src).cycles
+        };
+        assert_eq!(time("I8 = 0x58100"), time("I8 = 0x70000") + 8);
     }
 
     /// `(BW)`, `(SW)` and their sign-extending forms move one or two bytes
