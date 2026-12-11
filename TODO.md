@@ -1,13 +1,3 @@
-49. [correctness] selsim does not model MODE1's BR0 and BR8: an
-   access through I0 (BR0) or I8 (BR8) uses the address bit-reversed,
-   with the modifier scaled the other way in byte space (Programming
-   Reference, Table 6-2).  selsim uses the plain address, so such code
-   reads and writes the wrong words, silently unless the address is
-   unmapped.  Found on outside code after item 48: an FFT there sets
-   BR0 and BR8, and its first dual load stops selsim at an unmapped
-   address.  Model both, for every access and MODIFY form Table 6-2
-   lists, in byte and word space, and check each on the board.
-
 51. [correctness] seld links word-addressed data sections wrongly.
    Outside code (a DSP library's twiddle tables) carries a data
    section marked as normal-word DM: 40-bit words stored five bytes
