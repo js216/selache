@@ -54,6 +54,11 @@ const L2_PAIR_HOLD: u64 = 3;
 /// stages of libsel's FFT from L2, four dual loads and four dual stores
 /// a pass, 56 cycles where single words would take 52 or 72).
 const L2_PAIR_GAP: u64 = 3;
+/// A loop's exit: the places of the next pass whose dual stores to L2
+/// take the port before the flush, and the cycles they keep between
+/// them (`next_pass_l2`).
+const L2_NEXT_PASS_PLACES: u32 = 4;
+const L2_NEXT_PASS_GAP: u64 = 2;
 const HELD_D: u64 = 3;
 const MMR_L2_GAP: u64 = 20;
 const MODE1_CBUFEN: u32 = 1 << 24;
@@ -630,6 +635,10 @@ struct LoopExit {
     /// register none of them set, and the I registers they set.
     l2_reads: u8,
     i_set: u16,
+    /// The places of the first eight that are dual stores to L2, and of
+    /// the first two that are dual loads from it.
+    pairs: u8,
+    dual_reads: u8,
     /// A wait at place 1 of the first pass, and the extra it was charged;
     /// a wait at place 2.
     wait_1: Option<u64>,
@@ -1275,6 +1284,10 @@ pub struct Machine<'p> {
     /// No L2 read requests sooner: the last dual store to L2 went out
     /// then.
     l2_pair_out: u64,
+    /// The instruction of the last dual store to L2, and of the last
+    /// dual load from it.
+    l2_pair_instret: u64,
+    l2_dual_read_instret: u64,
     /// When the words of dual stores to L2 drain from the buffer.
     l2_pair_drains: Vec<u64>,
     /// When the last read from the void past the boot ROM requested.
@@ -1990,6 +2003,8 @@ impl<'p> Machine<'p> {
             l2_inflight: Vec::new(),
             l2_write_instret: u64::MAX,
             l2_pair_out: 0,
+            l2_pair_instret: u64::MAX,
+            l2_dual_read_instret: u64::MAX,
             l2_pair_drains: Vec::new(),
             l2_void_read: None,
             void_interval: VOID_INTERVAL,
@@ -2575,6 +2590,9 @@ impl<'p> Machine<'p> {
         while self.l2_pair_drains.contains(&request) {
             request += 1;
         }
+        if self.l2_read_at == self.instret {
+            self.l2_dual_read_instret = self.instret;
+        }
         self.l2_read_word = (word, request);
         self.l2_read_at = self.instret;
         let mut data = sysclk_edge(request + latency).max(self.mmr_done + MMR_L2_GAP);
@@ -2610,6 +2628,34 @@ impl<'p> Machine<'p> {
         (((1u32 << k.min(4)) - 1) << (p & 3)) as u8 & 0xF
     }
 
+    /// What the exit of a loop waits for the next pass's first
+    /// instructions at the L2 port (`LoopExit::pairs`, `dual_reads`).  Of
+    /// its first four places, each dual store to L2 waits for the port two
+    /// cycles behind the pair before, and costs a cycle more; a dual load
+    /// from L2 first in a body of 2 to 8 costs two cycles, one second one
+    /// (a load of one word costs nothing more: set 48).
+    fn next_pass_l2(&self, e: &LoopExit) -> u64 {
+        let mut x = 0;
+        if e.pairs != 0 && e.len > 0 {
+            let mut free = self.l2_write_free.saturating_sub(L2_PAIR_GAP) + L2_NEXT_PASS_GAP;
+            let mut t = self.cycles;
+            for i in 0..L2_NEXT_PASS_PLACES {
+                let place = i % e.len;
+                if place < 8 && e.pairs & 1 << place != 0 {
+                    let wait = free.saturating_sub(t);
+                    x += wait + 1;
+                    t += wait;
+                    free = t + L2_NEXT_PASS_GAP;
+                }
+                t += 1;
+            }
+        }
+        if (2..=8).contains(&e.len) {
+            x += 2 * u64::from(e.dual_reads & 1) + u64::from(e.dual_reads >> 1 & 1);
+        }
+        x
+    }
+
     /// An L2 read, or a dual store's place, under way until `until`.
     fn l2_in_flight(&mut self, until: u64) {
         if self.l2_inflight.len() >= 2 * L2_READS_IN_FLIGHT {
@@ -2640,6 +2686,7 @@ impl<'p> Machine<'p> {
                 self.l2_in_flight(at + L2_PAIR_HOLD);
             }
             self.l2_pair_out = at;
+            self.l2_pair_instret = self.instret;
             self.addr_conflict = true;
             let mut now = self.cycles;
             self.l2_wbuf.retain(|&d| d > now);
@@ -8176,6 +8223,12 @@ impl<'p> Machine<'p> {
                 }
                 lp.exit.l2_write |= self.data_blocks & (DATA_IN_L2 | DATA_WRITTEN) == DATA_IN_L2 | DATA_WRITTEN;
                 lp.exit.l2_first |= fp.place == 0 && self.data_blocks & DATA_L2_READ != 0;
+                if fp.place < 2 && self.l2_dual_read_instret == self.instret {
+                    lp.exit.dual_reads |= 1 << fp.place;
+                }
+                if fp.place < 8 && self.l2_pair_instret == self.instret {
+                    lp.exit.pairs |= 1 << fp.place;
+                }
                 if fp.place == 0 {
                     lp.exit.first_reads = Self::compute_operands(&instr).iter().fold(0, |m, r| m | 1 << (r & 15));
                     lp.exit.first_cond = matches!(instr, Instruction::Compute { cond, .. } if cond != 31);
@@ -8339,6 +8392,15 @@ impl<'p> Machine<'p> {
                     if self.l2_write_second && lp.exit.l2_write && lp.exit.len <= 2 {
                         self.cycles += 1;
                     }
+                    // The next pass, fetched already, has formed the
+                    // addresses of its first instructions when the exit
+                    // flushes it: its dual stores to L2 have taken their
+                    // places at the port, and its loads have asked, and the
+                    // exit waits for them (item 45 probes, loops of 1 to 12
+                    // instructions with dual stores and loads of L2 at
+                    // every place, 1 to 16 passes: SS 26 cycles for one
+                    // pass where NN takes 16, SSNN 25, NNNSS 22, LL 49).
+                    self.cycles += self.next_pass_l2(&lp.exit);
                     // The next pass, fetched already, sends the L2 read of
                     // its first instruction before the exit flushes it, and
                     // in a body of five or fewer the exit waits for the port
@@ -12332,6 +12394,47 @@ mod tests {
         let mut m = zeroed(p);
         assert!(matches!(m.run(100_000), Stop::Halted));
         m.cycles
+    }
+
+    /// Cycles of a loop of `passes` over `body`: `L` a dual load from L2,
+    /// `S` a dual store to it, `N` a NOP, with the registers of the item 45
+    /// probes (loads from one buffer, stores to two others) and, as there,
+    /// a store to L1 before the DO.
+    fn l2_dual_loop(body: &str, passes: u32) -> u64 {
+        let mut src: Vec<String> = ["I0 = 0x20008000", "I8 = 0x2000A000", "I1 = 0x20000000", "I9 = 0x20004000", "M6 = 1", "M14 = 1", "I5 = 0x2C0000", "DM(I5, M6) = R0"]
+            .map(String::from)
+            .to_vec();
+        src.push(format!("LCNTR = {passes} , DO (PC, {}) UNTIL LCE", body.len()));
+        src.extend(body.chars().map(|c| {
+            match c {
+                'L' => "F12 = DM(I0, M6), F10 = PM(I8, M14)",
+                'S' => "DM(I1, M6) = F6, PM(I9, M14) = F13",
+                _ => "NOP",
+            }
+            .to_owned()
+        }));
+        let src: Vec<&str> = src.iter().map(String::as_str).collect();
+        let p = Box::leak(Box::new(program_at(0x12_0000, &src)));
+        let mut m = zeroed(p);
+        assert!(matches!(m.run(100_000), Stop::Halted));
+        m.cycles
+    }
+
+    /// A loop's exit waits for the dual stores and dual loads of L2 the
+    /// next pass, fetched already, has under way in its first places
+    /// (item 45 probes: the board's cycles of each body over a body of
+    /// as many NOPs, the same passes).
+    #[test]
+    fn a_loop_exit_waits_for_the_next_pass_at_the_l2_port() {
+        let more = |body: &str, passes: u32| {
+            l2_dual_loop(body, passes) as i64 - l2_dual_loop(&"N".repeat(body.len()), passes) as i64
+        };
+        assert_eq!(more("NSS", 1), 23 - 17);
+        assert_eq!(more("SNN", 1), 19 - 17);
+        assert_eq!(more("SNNN", 1), 19 - 18);
+        assert_eq!(more("SSNN", 3), 39 - 26);
+        assert_eq!(more("LLSS", 1), 54 - 18);
+        assert_eq!(more("LNNN", 2), 70 - 22);
     }
 
     /// Two L2 reads in a loop's first five end it a cycle later than one,
