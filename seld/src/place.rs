@@ -16,6 +16,8 @@
 
 use std::collections::HashMap;
 
+use selelf::elf::{SHN_UNDEF, STB_GLOBAL, STB_WEAK};
+
 use crate::resolve::InputObject;
 
 /// The section selcc records its facts in; read here, never placed.
@@ -122,35 +124,44 @@ pub fn densities(objects: &[InputObject]) -> Density {
         runs = next;
     }
 
-    // Each auto section's heat.  A read of an object the reading unit
-    // does not define is of another unit's global: it goes to the unit
-    // whose section carries that name.
+    // Each auto section's heat.  A function's own code is in its own unit
+    // or nowhere: a static pinned elsewhere or inlined away has no auto
+    // section, and another unit's static of that name is not it.  A read
+    // goes to the reading unit's object of that name; only an object the
+    // unit does not define is another unit's global, credited to the unit
+    // whose auto section carries it and that defines it globally
+    // (a program's static `take`, pinned to block 1, heated the cold
+    // `take` of libsel's FFT set-up into block 0).
+    let defs = defined_symbols(objects);
     let mut sections: HashMap<(usize, &str), usize> = HashMap::new();
     let mut owner: HashMap<&str, usize> = HashMap::new();
     for (obj_idx, obj) in objects.iter().enumerate() {
         for (sec_idx, name) in obj.section_names.iter().enumerate() {
-            if AUTO_PREFIXES.iter().any(|p| name.starts_with(p)) {
+            if let Some(sym) = AUTO_PREFIXES.iter().find_map(|p| name.strip_prefix(p)) {
                 sections.insert((obj_idx, name.as_str()), sec_idx);
-                owner.entry(name.as_str()).or_insert(obj_idx);
+                if defs[obj_idx].get(sym) == Some(&true) {
+                    owner.entry(name.as_str()).or_insert(obj_idx);
+                }
             }
         }
     }
     let mut heat: HashMap<(usize, usize), f64> = HashMap::new();
-    let mut credit = |obj: usize, name: &str, v: f64| {
+    let mut credit = |obj: usize, name: &str, other: bool, v: f64| {
         let at = sections
             .get(&(obj, name))
             .map(|&s| (obj, s))
-            .or_else(|| owner.get(name).and_then(|&o| sections.get(&(o, name)).map(|&s| (o, s))));
+            .or_else(|| other.then(|| owner.get(name).and_then(|&o| sections.get(&(o, name)).map(|&s| (o, s)))).flatten());
         if let Some(k) = at {
             let e = heat.entry(k).or_insert(0.0);
             *e = (*e + v).min(RUNS_CAP);
         }
     };
     for (i, f) in funcs.iter().enumerate() {
-        credit(f.obj, &format!("{}{}", AUTO_PREFIXES[0], f.sym), runs[i] * f.work);
+        credit(f.obj, &format!("{}{}", AUTO_PREFIXES[0], f.sym), false, runs[i] * f.work);
         for (sym, n) in &f.uses {
+            let other = !defs[f.obj].contains_key(sym.as_str());
             for prefix in &AUTO_PREFIXES[1..] {
-                credit(f.obj, &format!("{prefix}{sym}"), runs[i] * n);
+                credit(f.obj, &format!("{prefix}{sym}"), other, runs[i] * n);
             }
         }
     }
@@ -187,22 +198,27 @@ pub const STACK_MEMORY: &str = "mem_l1_block0";
 /// What each auto code section's function accesses a run: the data
 /// sections its reads are in, and the stack.
 pub fn pinned(objects: &[InputObject]) -> Pinned {
-    let symbols: Vec<Vec<(String, usize)>> = objects
+    let symbols: Vec<Vec<(String, usize, bool)>> = objects
         .iter()
         .map(|o| {
             crate::resolve::read_symbols(o)
                 .into_iter()
-                .filter(|(s, _)| s.st_shndx != 0 && (s.st_shndx as usize) < o.sections.len())
-                .map(|(s, n)| (n, s.st_shndx as usize))
+                .filter(|(s, _)| s.st_shndx != SHN_UNDEF && (s.st_shndx as usize) < o.sections.len())
+                .map(|(s, n)| (n, s.st_shndx as usize, s.bind() == STB_GLOBAL || s.bind() == STB_WEAK))
                 .collect()
         })
         .collect();
+    // A name the unit does not define is another unit's global, never
+    // another unit's static of that name.
+    let global_def = |sym: &str| {
+        symbols.iter().enumerate().find_map(|(o, l)| l.iter().find(|(n, _, g)| *g && n == sym).map(|&(_, s, _)| (o, s)))
+    };
     let block_of = |obj: usize, sym: &str| -> Option<Target> {
         let def = symbols[obj]
             .iter()
-            .find(|(n, _)| n == sym)
-            .map(|&(_, s)| (obj, s))
-            .or_else(|| symbols.iter().enumerate().find_map(|(o, l)| l.iter().find(|(n, _)| n == sym).map(|&(_, s)| (o, s))))?;
+            .find(|(n, _, _)| n == sym)
+            .map(|&(_, s, _)| (obj, s))
+            .or_else(|| global_def(sym))?;
         // A `use` of code is a call or an address taken, not a data read:
         // no access shares the data's block with the fetch
         // (cctest_gcc_arith_rand: calls to ___div32 and ___mod32, in block
@@ -292,22 +308,23 @@ pub fn pinned(objects: &[InputObject]) -> Pinned {
     // A function that hands what it was passed on to others (`forward
     // FROM TO`, assembly's facts: sel_fft's kernels behind its C entry)
     // pays what they pay for it.
-    let mut forwards: Vec<(String, String)> = Vec::new();
-    for obj in objects {
+    let mut forwards: Vec<(usize, String, String)> = Vec::new();
+    for (obj_idx, obj) in objects.iter().enumerate() {
         let Some(text) = facts_text(obj) else { continue };
         for line in text.lines() {
             if let ["forward", from, to] = line.split_whitespace().collect::<Vec<_>>().as_slice() {
-                forwards.push(((*from).to_string(), (*to).to_string()));
+                forwards.push((obj_idx, (*from).to_string(), (*to).to_string()));
             }
         }
     }
-    forward_costs(&mut cost, &forwards);
+    forward_costs(&mut cost, &forwards, &defined_symbols(objects));
     // Into each function's code section, in its own unit or, for a
-    // callee another unit defines (memcpy from the library), in that one:
-    // the costs of all the units that call it added.
+    // callee another unit defines globally (memcpy from the library), in
+    // that one: the costs of all the units that call it added.
     let mut out = Pinned::new();
     for ((obj, func), c) in cost {
-        let at = code_of(obj, &func).or_else(|| (!defined.contains(&(obj, func.clone()))).then(|| (0..objects.len()).find_map(|o| code_of(o, &func))).flatten());
+        let at = code_of(obj, &func)
+            .or_else(|| (!defined.contains(&(obj, func.clone()))).then(|| global_def(&func).and_then(|(o, _)| code_of(o, &func))).flatten());
         if let Some(at) = at {
             let e = out.entry(at).or_default();
             for (m, v) in c {
@@ -319,21 +336,37 @@ pub fn pinned(objects: &[InputObject]) -> Pinned {
     out
 }
 
-/// Each `forward FROM TO`: what FROM pays in a memory, TO pays too (the
-/// larger of the two kept), for every unit's view of FROM and through
-/// chains of forwards.
-fn forward_costs(cost: &mut HashMap<(usize, String), HashMap<Target, f64>>, forwards: &[(String, String)]) {
+/// Each `forward FROM TO` of a unit: what FROM pays in a memory, TO
+/// pays too (the larger of the two kept), through chains of forwards,
+/// for each unit's view of FROM that is this unit's: the same unit, or
+/// a global for both (sel_fft, defined by fft.c, forwarded by nat.s), a
+/// static of the name in neither.  Another unit's static of the name
+/// forwards nothing.  TO is the forwarding unit's: the costs stay with
+/// the viewing unit where it sees the same TO, else go to the
+/// forwarding unit's.
+fn forward_costs(
+    cost: &mut HashMap<(usize, String), HashMap<Target, f64>>,
+    forwards: &[(usize, String, String)],
+    defs: &[HashMap<String, bool>],
+) {
+    let has = |o: usize, n: &str| defs.get(o).and_then(|m| m.get(n)).copied();
     for _ in 0..8 {
         let mut moved = false;
         let keys: Vec<(usize, String)> = cost.keys().cloned().collect();
         for (obj, func) in keys {
-            for (from, to) in forwards {
+            for (x, from, to) in forwards {
                 if *from != func {
                     continue;
                 }
+                let same_from = obj == *x || (has(obj, from) != Some(false) && has(*x, from) != Some(false));
+                if !same_from {
+                    continue;
+                }
+                let same_to = obj == *x || (has(obj, to) != Some(false) && has(*x, to) != Some(false));
+                let at = if same_to { obj } else { *x };
                 let c = cost[&(obj, func.clone())].clone();
                 for (mem, v) in c {
-                    let e = cost.entry((obj, to.clone())).or_default().entry(mem).or_insert(0.0);
+                    let e = cost.entry((at, to.clone())).or_default().entry(mem).or_insert(0.0);
                     if *e < v {
                         *e = v;
                         moved = true;
@@ -345,6 +378,25 @@ fn forward_costs(cost: &mut HashMap<(usize, String), HashMap<Target, f64>>, forw
             break;
         }
     }
+}
+
+/// The symbols each object defines, by name: true for a global (or
+/// weak) one, false for a unit's own static.
+fn defined_symbols(objects: &[InputObject]) -> Vec<HashMap<String, bool>> {
+    objects
+        .iter()
+        .map(|o| {
+            let mut m: HashMap<String, bool> = HashMap::new();
+            for (s, n) in crate::resolve::read_symbols(o) {
+                if s.st_shndx != SHN_UNDEF && (s.st_shndx as usize) < o.sections.len() {
+                    let global = s.bind() == STB_GLOBAL || s.bind() == STB_WEAK;
+                    let e = m.entry(n).or_insert(false);
+                    *e |= global;
+                }
+            }
+            m
+        })
+        .collect()
 }
 
 /// The text of an object's `.sel_place`, packed four bytes a word and
@@ -363,25 +415,52 @@ mod tests {
     use super::*;
 
     fn obj(path: &str, sections: &[(&str, u32)], facts: &str) -> InputObject {
-        let shdr = |sh_type: u32, sh_offset: u32, sh_size: u32| selelf::elf::Elf32Shdr {
+        obj_syms(path, sections, facts, &[])
+    }
+
+    /// An object with symbols too: each (name, the section it is defined
+    /// in, global).
+    fn obj_syms(path: &str, sections: &[(&str, u32)], facts: &str, syms: &[(&str, &str, bool)]) -> InputObject {
+        let shdr = |sh_type: u32, sh_offset: u32, sh_size: u32, sh_link: u32| selelf::elf::Elf32Shdr {
             sh_name: 0,
             sh_type,
             sh_flags: 0,
             sh_addr: 0,
             sh_offset,
             sh_size,
-            sh_link: 0,
+            sh_link,
             sh_info: 0,
             sh_addralign: 0,
             sh_entsize: 0,
         };
         let mut data = facts.as_bytes().to_vec();
         data.push(0);
-        let mut hdrs = vec![shdr(0, 0, 0), shdr(selelf::elf::SHT_PROGBITS, 0, data.len() as u32)];
+        let mut hdrs = vec![shdr(0, 0, 0, 0), shdr(selelf::elf::SHT_PROGBITS, 0, data.len() as u32, 0)];
         let mut names = vec![String::new(), PLACE_FACTS.to_string()];
         for (name, size) in sections {
-            hdrs.push(shdr(selelf::elf::SHT_PROGBITS, 0, *size));
+            hdrs.push(shdr(selelf::elf::SHT_PROGBITS, 0, *size, 0));
             names.push((*name).to_string());
+        }
+        if !syms.is_empty() {
+            let mut strtab = vec![0u8];
+            let mut symtab = vec![0u8; 16];
+            for (name, sec, global) in syms {
+                let shndx = names.iter().position(|n| n == sec).expect("no such section") as u16;
+                symtab.extend_from_slice(&(strtab.len() as u32).to_le_bytes());
+                symtab.extend_from_slice(&[0; 8]);
+                symtab.push(if *global { STB_GLOBAL << 4 } else { 0 });
+                symtab.push(0);
+                symtab.extend_from_slice(&shndx.to_le_bytes());
+                strtab.extend_from_slice(name.as_bytes());
+                strtab.push(0);
+            }
+            let link = hdrs.len() as u32 + 1;
+            hdrs.push(shdr(selelf::elf::SHT_SYMTAB, data.len() as u32, symtab.len() as u32, link));
+            names.push(".symtab".to_string());
+            data.extend_from_slice(&symtab);
+            hdrs.push(shdr(selelf::elf::SHT_STRTAB, data.len() as u32, strtab.len() as u32, 0));
+            names.push(".strtab".to_string());
+            data.extend_from_slice(&strtab);
         }
         InputObject { path: path.into(), data, sections: hdrs, section_names: names, endian: selelf::elf::Endian::Little }
     }
@@ -409,11 +488,40 @@ mod tests {
     fn forwarded_costs_reach_the_kernels() {
         let mut cost: HashMap<(usize, String), HashMap<Target, f64>> = HashMap::new();
         cost.entry((0, "sel_fft.".into())).or_default().insert(Target::Stack, 7.0);
-        let fw = [("sel_fft.".to_string(), "k1.".to_string()), ("k1.".to_string(), "k2.".to_string())];
-        forward_costs(&mut cost, &fw);
+        let fw = [(0, "sel_fft.".to_string(), "k1.".to_string()), (0, "k1.".to_string(), "k2.".to_string())];
+        forward_costs(&mut cost, &fw, &[HashMap::new()]);
         assert_eq!(cost[&(0, "k1.".to_string())][&Target::Stack], 7.0);
         assert_eq!(cost[&(0, "k2.".to_string())][&Target::Stack], 7.0);
         assert_eq!(cost.len(), 3);
+    }
+
+    /// A unit's forward of a global, its own or not, reaches the units
+    /// that call it, but another unit's static of that name forwards
+    /// nothing, and a static TO stays the forwarding unit's.
+    #[test]
+    fn forwards_follow_the_forwarding_unit() {
+        let g = |n: &str, global: bool| (n.to_string(), global);
+        let defs = vec![
+            HashMap::from([g("f.", true), g("k.", false)]),
+            HashMap::from([g("f.", false), g("k.", false)]),
+            HashMap::new(),
+            HashMap::new(),
+            HashMap::from([g("f.", true)]),
+        ];
+        let mut cost: HashMap<(usize, String), HashMap<Target, f64>> = HashMap::new();
+        cost.entry((1, "f.".into())).or_default().insert(Target::Stack, 3.0);
+        cost.entry((2, "f.".into())).or_default().insert(Target::Stack, 5.0);
+        cost.entry((4, "f.".into())).or_default().insert(Target::Stack, 2.0);
+        let fw = [(0, "f.".to_string(), "k.".to_string()), (3, "f.".to_string(), "m.".to_string())];
+        forward_costs(&mut cost, &fw, &defs);
+        // Unit 3 forwards the global `f.` it does not define.
+        assert_eq!(cost[&(2, "m.".to_string())][&Target::Stack], 5.0);
+        // Unit 4 defines the global `f.` itself: the same function.
+        assert_eq!(cost[&(4, "m.".to_string())][&Target::Stack], 2.0);
+        assert!(!cost.keys().any(|(o, n)| n == "m." && *o != 2 && *o != 4));
+        assert_eq!(cost[&(0, "k.".to_string())][&Target::Stack], 5.0);
+        assert!(!cost.contains_key(&(1, "k.".to_string())));
+        assert!(!cost.contains_key(&(2, "k.".to_string())));
     }
 
     /// A static in one unit is not the function of the same name in
@@ -425,5 +533,63 @@ mod tests {
         let d = densities(&[a, b]);
         assert_eq!(d[&(0, 2)], 10.0 / 8.0);
         assert_eq!(d[&(1, 2)], 3.0 / 8.0);
+    }
+
+    /// A static function pinned to a block of its own unit, hot there,
+    /// heats no other unit's cold static of its name (a program's `take`
+    /// and libsel's).
+    #[test]
+    fn pinned_static_function_stays_in_its_unit() {
+        let a = obj_syms(
+            "a.doj",
+            &[("seg_l1_block1_swco", 8), ("seg_auto_swco.fa.", 8)],
+            "fn take. 5 1 0\nfn fa. 1 0 0\ncall fa. take. 1000\n",
+            &[("take.", "seg_l1_block1_swco", false), ("fa.", "seg_auto_swco.fa.", true)],
+        );
+        let b = obj_syms(
+            "b.doj",
+            &[("seg_auto_swco.take.", 8), ("seg_auto_swco.fb.", 8)],
+            "fn take. 5 1 0\nfn fb. 1 0 0\ncall fb. take. 1\n",
+            &[("take.", "seg_auto_swco.take.", false), ("fb.", "seg_auto_swco.fb.", true)],
+        );
+        // Inlined away: no section and no symbol in its unit.
+        let c = obj("c.doj", &[("seg_auto_swco.fc.", 8)], "fn take. 5 1 0\nfn fc. 1 0 0\ncall fc. take. 1000\n");
+        let d = densities(&[a, b, c]);
+        assert_eq!(d[&(1, 2)], 5.0 / 8.0);
+    }
+
+    /// A unit reading its own static `buf.`, pinned to block 1, and
+    /// another unit's global `g.`; a second unit with statics of both
+    /// names, a third with the global.
+    fn data_units() -> [InputObject; 3] {
+        let a = obj_syms(
+            "a.doj",
+            &[("seg_l1_block1_data", 8), ("seg_auto_swco.fa.", 8)],
+            "fn fa. 1 0 0\nuse fa. buf. 50\nuse fa. g. 7\n",
+            &[("buf.", "seg_l1_block1_data", false), ("fa.", "seg_auto_swco.fa.", true)],
+        );
+        let b = obj_syms("b.doj", &[("seg_auto_data.buf.", 8), ("seg_auto_data.g.", 8)], "", &[
+            ("buf.", "seg_auto_data.buf.", false),
+            ("g.", "seg_auto_data.g.", false),
+        ]);
+        let c = obj_syms("c.doj", &[("seg_auto_data.g.", 8)], "", &[("g.", "seg_auto_data.g.", true)]);
+        [a, b, c]
+    }
+
+    /// A unit's read of its own static, pinned to a block, heats no other
+    /// unit's object of that name; a read of another unit's global heats
+    /// the unit that defines it, not a third unit's static of the name.
+    #[test]
+    fn data_uses_credit_the_defining_unit() {
+        let d = densities(&data_units());
+        assert_eq!(d[&(1, 2)], 0.0);
+        assert_eq!(d[&(1, 3)], 0.0);
+        assert_eq!(d[&(2, 2)], 7.0 / 8.0);
+        // The block cost of a read follows the same definition.
+        let p = pinned(&data_units());
+        let fa = &p[&(0, 3)];
+        assert_eq!(fa.get(&Target::Data(0, 2)), Some(&50.0));
+        assert_eq!(fa.get(&Target::Data(2, 2)), Some(&7.0));
+        assert_eq!(fa.get(&Target::Data(1, 3)), None);
     }
 }
