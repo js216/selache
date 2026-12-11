@@ -1,10 +1,15 @@
-46. [perf] User decision, 2026-12-10: make libsel's FFT kernel faster
-   (from item 45), and the natural-order output too.  Work from first
-   principles only: the Programming Reference's pipeline, SIMD and
-   memory rules, the board's cycle counts, and published FFT methods
-   (radix-4, split radix, stage merging, twiddle layout).  The cycle
-   target is kept privately, outside the repo; no other library's
-   source is read for this.
+47. [perf] User decision, 2026-12-11: make libsel's FFT faster still,
+   in natural order (sel_fft and sel_ifft), at every size from 64 to
+   8192 points, with most to gain at the small sizes.  Measured on the
+   board in one fixed harness with the data and twiddles in L1, not
+   in a layout chosen to suit the code.  Item 46 left the radix-4
+   passes, the one-call set-up and a long-word last pass; natural
+   order still costs 10-14 % more than bit-reversed output.  Clean
+   room, as in item 46: only the Programming Reference, board cycle
+   counts and published FFT methods; no other library's source is
+   read.  The cycle target is kept privately, outside the repo.  The
+   stepped calls keep their per-call bound, and selsim stays within
+   2 % of the board on the FFT cases.
 
 44. [tooling] The C fuzzer throws away a third of its programs: of
    1.42M runs in fuzz.log since 2026-11-20, 486k are REJECT, and 472k
