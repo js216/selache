@@ -1,9 +1,3 @@
-52. [priority] User priority, 2026-12-11: a private DSP benchmark
-   follow-up for another team (zoom FFT cost, a smaller zoom FFT, a
-   24-bit input link, interrupt overhead), measured on the board and
-   kept outside the repo.  No other item is worked on until it is
-   answered.
-
 47. [perf] User decision, 2026-12-11: make libsel's FFT faster still,
    in natural order (sel_fft and sel_ifft), at every size from 64 to
    8192 points, with most to gain at the small sizes.  Measured on the
