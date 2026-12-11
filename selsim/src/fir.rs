@@ -523,6 +523,10 @@ pub struct Fir {
     pending: Option<Run>,
     /// CHNPTR was written since the last disable.
     chnptr_moved: bool,
+    /// The cycles runs completed at, all their channels done, for the
+    /// SEC's FIR0 DMA source (machine.rs, `sec_fir`); the machine takes
+    /// them.
+    pub completed: Vec<u64>,
 }
 
 impl Fir {
@@ -551,6 +555,7 @@ impl Fir {
                 self.sticky |= STAT_WDONE;
                 if run.done == run.chans {
                     self.sticky |= STAT_ACDONE;
+                    self.completed.push(end);
                     self.curchnl = 0;
                     self.run = self.pending.take().map(|p| Run { next_start: end + 1, ..p });
                 } else if run.stopping {

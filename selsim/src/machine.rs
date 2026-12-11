@@ -134,6 +134,17 @@ const UART_IMSK_ETBEI: u32 = 1 << 1;
 /// it too: a tick of xtest's timer is eight cycles).
 const CCLK_PER_SCLK0: u64 = 8;
 const TIMER0_TMR0_CNT: u32 = 0x3101_8064;
+/// TIMER0's run control and timer 0's configuration (HRM, TIMER
+/// chapter): the one mode selsim models is the xtest harness's, a
+/// continuous PWM output, disabled, on SCLK, its period the largest,
+/// counting from RUN_SET (`timer0_write`).
+const TIMER0_RUN_SET: u32 = 0x3101_8008;
+const TIMER0_RUN_CLR: u32 = 0x3101_800C;
+const TIMER0_TMR0_CFG: u32 = 0x3101_8060;
+const TIMER0_TMR0_PER: u32 = 0x3101_8068;
+const TIMER0_TMR0_WID: u32 = 0x3101_806C;
+const TIMER0_TMR0_DLY: u32 = 0x3101_8070;
+const TIMER0_CFG_MODELLED: u32 = 1 << 11 | 12;
 /// The registers as the boot ROM leaves them when it jumps to the
 /// program: the same on every boot and whatever ran before (on the
 /// board, 2026-10-26, a startup that stores each first thing), in the
@@ -246,6 +257,18 @@ const L1C_CFG: u32 = 0x0003_e000;
 /// The SEC's fault status, which xtest's harness reads before its result
 /// line; selsim raises no system fault.
 const SEC0_FSTAT: u32 = 0x3108_9014;
+/// The SEC's source control and status of source 118, FIR0's DMA
+/// (HRM, SEC chapter, SEC_SCTL[n] and SEC_SSTAT[n]; the interrupt list
+/// gives 118 to FIR0_DMA).
+const SEC0_SCTL_FIR0: u32 = 0x3108_9800 + 8 * 118;
+const SEC0_SSTAT_FIR0: u32 = SEC0_SCTL_FIR0 + 4;
+/// SEC_SCTL's SEN and ES; GRP and PRIO only matter to a core interrupt,
+/// which IEN and FEN would forward and selsim does not model.
+const SCTL_SEN: u32 = 1 << 2;
+const SCTL_ES: u32 = 1 << 3;
+const SCTL_PRIO_GRP: u32 = 0xF_FF00;
+const SSTAT_PND: u32 = 1 << 8;
+const SSTAT_W1C: u32 = 1 << 9 | 1 << 8 | 1 << 0;
 
 /// The SPORTs' channels read and write memory as it is.
 impl sport::Bus for Machine<'_> {
@@ -1196,6 +1219,10 @@ pub struct Machine<'p> {
     /// The FIR accelerator, FIR0, and when the core last wrote one of
     /// its registers.
     fir: Fir,
+    /// The SEC's FIR0 DMA source: its control, its pending bit and the
+    /// cycle a run's completion shows there (`sec_fir`).
+    sec_fir_sctl: u32,
+    sec_fir_pnd: bool,
     fir_written: u64,
     pub instret: u64,
     pub cycles: u64,
@@ -1954,6 +1981,8 @@ impl<'p> Machine<'p> {
             uart_dma: uartdma::UartDma::default(),
             sports: sport::Sports::default(),
             fir: Fir::default(),
+            sec_fir_sctl: 0,
+            sec_fir_pnd: false,
             fir_written: 0,
             instret: 0,
             cycles: 0,
@@ -2346,6 +2375,11 @@ impl<'p> Machine<'p> {
                         self.mmr.get(&a).copied().unwrap_or(0)
                     }
                     SEC0_FSTAT => 0,
+                    SEC0_SCTL_FIR0 => self.sec_fir_sctl,
+                    SEC0_SSTAT_FIR0 => {
+                        self.sec_fir()?;
+                        u32::from(self.sec_fir_pnd) * SSTAT_PND
+                    }
                     CGU0_CTL | CGU0_STAT | CGU0_DIV | CGU0_DIVEX => CGU0_RESET.iter().find(|r| r.0 == a).map_or(0, |r| r.1),
                     HADC0_CTL => self.mmr.get(&a).copied().unwrap_or(HADC0_CTL_RESET),
                     HADC0_STAT => u32::from(self.hadc_up.is_some_and(|t| self.cycles >= t + HADC_READY)),
@@ -2404,6 +2438,9 @@ impl<'p> Machine<'p> {
             0x3100_3000..=0x3100_30FF | 0x3100_4000..=0x3100_40FF | 0x3102_0000..=0x3102_7FFF => (Self::UART_READ_STALL, true),
             0x3108_D000..=0x3108_DFFF => (24, false),
             0x3108_B000..=0x3108_BFFF => (26, false),
+            // SEC0: the board, 2026-12-11: one read of a source's status
+            // or control between EMUCLK reads 27 cycles, eight 209.
+            0x3108_9000..=0x3108_9FFF => (25, false),
             _ => (Self::SMMR_READ_STALL, true),
         }
     }
@@ -3006,10 +3043,106 @@ impl<'p> Machine<'p> {
                     self.uart_dma = d;
                     r?;
                 }
+                if (TIMER0_RUN_SET..=TIMER0_TMR0_DLY).contains(&a) {
+                    return self.timer0_write(a, v);
+                }
+                if a == SEC0_SCTL_FIR0 {
+                    // A source enabled as an edge, forwarded to no core and
+                    // to no fault: what the board has been measured with.
+                    if v & !(SCTL_SEN | SCTL_ES | SCTL_PRIO_GRP) != 0 || v & SCTL_SEN != 0 && v & SCTL_ES == 0 {
+                        return Err(format!("SEC_SCTL of FIR0's source 0x{v:08x}: only an edge source, no interrupt or fault, is modelled"));
+                    }
+                    self.sec_fir()?;
+                    self.sec_fir_sctl = v;
+                    return Ok(());
+                }
+                if a == SEC0_SSTAT_FIR0 {
+                    // Write one to clear; PND is all that can be set.
+                    if v & !SSTAT_W1C != 0 {
+                        return Err(format!("SEC_SSTAT of FIR0's source 0x{v:08x}: not modelled"));
+                    }
+                    self.sec_fir()?;
+                    if v & SSTAT_PND != 0 {
+                        self.sec_fir_pnd = false;
+                    }
+                    return Ok(());
+                }
+                // Any other MMR stops the run: a store selsim does not act
+                // on would let a program go on as if the peripheral had
+                // done what it asked (a SEC source's control and status
+                // were taken that way, and the read after stopped).
+                if !Self::mmr_store_modelled(a) {
+                    return Err(format!("write of 0x{v:08x} to unmodelled MMR 0x{a:08x}"));
+                }
                 self.mmr.insert(a, v);
             }
         }
         Ok(())
+    }
+
+    /// FIR0's runs up to now: each completed one, all its channels done,
+    /// sets the SEC's pending bit for FIR0's DMA source if the source is
+    /// enabled, `SEC_FIR_LATENCY` cycles after the last write-back.
+    fn sec_fir(&mut self) -> Result<(), String> {
+        let now = self.cycles;
+        if self.fir.busy() || !self.fir.completed.is_empty() {
+            // A completion not yet seen counts once its latency is past.
+            self.fir_advance()?;
+            let sen = self.sec_fir_sctl & SCTL_SEN != 0;
+            let mut keep = Vec::new();
+            for t in std::mem::take(&mut self.fir.completed) {
+                if t + Self::SEC_FIR_LATENCY > now {
+                    keep.push(t);
+                } else if sen {
+                    self.sec_fir_pnd = true;
+                }
+            }
+            self.fir.completed = keep;
+        }
+        Ok(())
+    }
+
+    /// Cycles from FIR0's last write-back of a run to its SEC source
+    /// showing pending (`sec_fir`).  The board, 2026-12-11: a run of 1, 4
+    /// or 8 channels polled by SEC_SSTAT ends 31, 22 and 26 cycles after
+    /// the same polled by DMASTAT's ACDONE, selsim 36, 18 and 18 with
+    /// none, each within a poll (26 cycles) of the board; 4 gives the
+    /// same.
+    const SEC_FIR_LATENCY: u64 = 0;
+
+    /// TIMER0 as the xtest harness sets it up (xtest_timer.c): RUN_CLR
+    /// and RUN_SET of timer 0, its configuration a continuous PWM output,
+    /// disabled, on SCLK, the largest period; the width only shapes the
+    /// disabled output and the delay is 0.  The count is the free-running
+    /// one `read32` gives, the harness reading it only after RUN_SET.
+    /// Anything else stops the run.
+    fn timer0_write(&mut self, a: u32, v: u32) -> Result<(), String> {
+        let ok = match a {
+            TIMER0_RUN_SET | TIMER0_RUN_CLR => v == 1,
+            TIMER0_TMR0_CFG => v == TIMER0_CFG_MODELLED,
+            TIMER0_TMR0_PER => v == u32::MAX,
+            TIMER0_TMR0_WID => true,
+            TIMER0_TMR0_DLY => v == 0,
+            _ => false,
+        };
+        if !ok {
+            return Err(format!("write of 0x{v:08x} to TIMER0 at 0x{a:08x} is not modelled"));
+        }
+        self.mmr.insert(a, v);
+        Ok(())
+    }
+
+    /// The MMRs a store to which selsim models (by `write32`'s own arms,
+    /// or kept for a read that returns it), or which are no-ops for what
+    /// selsim models; each no-op says why.
+    fn mmr_store_modelled(a: u32) -> bool {
+        matches!(a, UART0_THR | UART0_CTL | UART0_CLK | UART0_IMSK_SET | UART0_IMSK_CLR)
+            || matches!(a, PADS0_DAI0_IE | PADS0_DAI1_IE | SPU0_SECURECHK | PORTA_MUX | SHBTB_CFG | DPM0_PER_DIS0)
+            || matches!(a, SYSCTL | L1C_CFG | HADC0_CTL | TMU0_CTL | TMU0_AVG | TMU0_GAIN | TMU0_OFFSET)
+            || a == sport::DAI0_GBL_SP_EN
+            || dai_reset(a).is_some()
+            || (SPU0_SECUREP..SPU0_SECUREP + 4 * SPU0_SECUREPS).contains(&a) && a % 4 == 0
+            || (PORTA_FER..PORTA_FER + 0x30).contains(&a)
     }
 
     /// What TMU0_TEMP reads now: the bench's temperature once the monitor
@@ -11530,6 +11663,52 @@ mod tests {
         let p = Box::leak(Box::new(program(&["I4 = 0x3108D000", "R0 = 0x3C01", "DM (0, I4) = R0"])));
         let mut w = zeroed(p);
         assert!(matches!(w.run(100), Stop::Fault(f) if f.contains("CGU")));
+    }
+
+    /// The result of `lines`, run to the end or stopped.
+    fn stop_of(lines: &[&str]) -> Stop {
+        let p = Box::leak(Box::new(program(lines)));
+        let mut m = zeroed(p);
+        m.run(1000)
+    }
+
+    /// A store to an MMR selsim does not model stops the run, as a load
+    /// does: it went into a table and the program carried on as if the
+    /// peripheral had acted (outside code enabled a SEC source that way).
+    /// TIMER0 takes the xtest harness's set-up, nothing else.
+    #[test]
+    fn a_store_to_an_unmodelled_mmr_stops_the_run() {
+        let fault = |lines: &[&str], why: &str| {
+            let stop = stop_of(lines);
+            assert!(matches!(&stop, Stop::Fault(f) if f.contains(why)), "{lines:?}: {stop:?}");
+        };
+        fault(&["R0 = 1", "DM(0x31001000) = R0"], "unmodelled MMR");
+        fault(&["R0 = 1", "DM(0x31089808) = R0"], "unmodelled MMR");
+        fault(&["R0 = 0x80D", "DM(0x31018060) = R0"], "TIMER0");
+        fault(&["R0 = 5", "DM(0x31018068) = R0"], "TIMER0");
+        let harness = ["R0 = 1", "DM(0x3101800C) = R0", "R1 = 0x80C", "DM(0x31018060) = R1", "R1 = -1",
+                       "DM(0x31018068) = R1", "R1 = 0x80000000", "DM(0x3101806C) = R1", "R1 = 0", "DM(0x31018070) = R1",
+                       "DM(0x31018008) = R0", "R2 = DM(0x31018064)"];
+        assert_eq!(stop_of(&harness), Stop::Halted);
+    }
+
+    /// The SEC's source 118, FIR0's DMA: an edge source may be enabled
+    /// and its pending bit cleared by writing one; forwarding it to a
+    /// core or as a fault is not modelled.  A read of its status costs
+    /// 25 cycles (the board, 2026-12-11: 27 between EMUCLK reads, eight
+    /// 209).
+    #[test]
+    fn the_fir0_sec_source_is_enabled_and_polled() {
+        let m = run(&["R0 = 0xC", "DM(0x31089BB0) = R0", "R1 = DM(0x31089BB0)", "R2 = DM(0x31089BB4)", "R0 = 0x100",
+                      "DM(0x31089BB4) = R0"]);
+        assert_eq!((m.rf(1), m.rf(2)), (0xC, 0));
+        for v in ["0xD", "0x4", "0x1C"] {
+            let set = format!("R0 = {v}");
+            let stop = stop_of(&[&set, "DM(0x31089BB0) = R0"]);
+            assert!(matches!(&stop, Stop::Fault(f) if f.contains("SEC_SCTL")), "{v}: {stop:?}");
+        }
+        let m = run(&["R5 = EMUCLK", "R2 = DM(0x31089BB4)", "R6 = EMUCLK", "R1 = R6 - R5"]);
+        assert_eq!(m.rf(1), 27);
     }
 
     /// The housekeeping ADC is ready once powered up and out of reset, and
