@@ -62,6 +62,24 @@ const L2_NEXT_PASS_GAP: u64 = 2;
 const HELD_D: u64 = 3;
 const MMR_L2_GAP: u64 = 20;
 const MODE1_CBUFEN: u32 = 1 << 24;
+const MODE1_BR0: u32 = 1 << 1;
+/// MODE1's alternate register selects (Programming Reference, Table
+/// 29-18): SRCU (2), SRD1H (3), SRD1L (4), SRD2H (5), SRD2L (6), SRRFH
+/// (7), SRRFL (10).
+const MODE1_BANKS: u32 = 0x4FC;
+
+/// The registers not in use of each pair of sets MODE1 selects between.
+#[derive(Debug, Default, Clone)]
+struct AltRegs {
+    i: [u32; 16],
+    m: [u32; 16],
+    b: [u32; 16],
+    l: [u32; 16],
+    r: [u64; 16],
+    s: [u64; 16],
+    mr: [i128; 4],
+}
+const MODE1_BR8: u32 = 1 << 0;
 const STKY_AUS: u32 = 1 << 0;
 const STKY_AVS: u32 = 1 << 1;
 const STKY_AOS: u32 = 1 << 2;
@@ -1105,6 +1123,11 @@ pub struct Machine<'p> {
     pub m: [u32; 16],
     pub b: [u32; 16],
     pub l: [u32; 16],
+    /// The alternate register sets MODE1's SRD1L, SRD1H, SRD2L, SRD2H,
+    /// SRRFL, SRRFH and SRCU select, and which of them are in use
+    /// (`sync_banks`).
+    alt: Box<AltRegs>,
+    banks: u32,
     mrf: i128,
     mrb: i128,
     /// PEy's multiplier result registers, MSF and MSB, and STKYy.
@@ -1895,6 +1918,8 @@ impl<'p> Machine<'p> {
             m: boot(2),
             b: boot(4),
             l: boot(3),
+            alt: Box::default(),
+            banks: 0,
             mrf: 0,
             mrb: 0,
             msf: 0,
@@ -3906,20 +3931,48 @@ impl<'p> Machine<'p> {
         (self.stack_low != u32::MAX).then(|| (self.b[7] + self.l[7] * 4).wrapping_sub(self.stack_low))
     }
 
-    /// Post-modify: the address is I; I moves by the scaled modifier and
-    /// wraps if L is set.
+    /// Whether I`n` puts out its address bit-reversed: I0 under MODE1's
+    /// BR0, I8 under BR8 (Programming Reference, Bit-Reverse Mode).  The
+    /// mode bits take effect an instruction late, as `mode1c` reads them
+    /// (the board, 2026-12-11: `BIT SET MODE1 0x2` then at once `R1 =
+    /// DM(I0, M0)` reads the plain address, the access after it the
+    /// reversed one).
+    fn bit_reversed(&self, n: usize) -> bool {
+        let m = self.mode1c();
+        (n == 0 && m & MODE1_BR0 != 0) || (n == 8 && m & MODE1_BR8 != 0)
+    }
+
+    /// A word access's modifier scaled to bytes when the address is in
+    /// byte space; under bit reversal it is reversed, so the scaling goes
+    /// the other way, a logical shift right (Programming Reference, Table
+    /// 6-2; the board, 2026-12-11: from I0 the reverse of byte 0x2C2140,
+    /// M0 0x80000000 steps I0 by 0x20000000 and the next word read is at
+    /// 0x2C2144).  `k` is the access size's shift, 2 for a word, 1 for a
+    /// short word, 0 for a byte.
+    fn scaled_mod(rev: bool, byte: bool, modv: i32, k: u32) -> i64 {
+        match (byte, rev) {
+            (false, _) => modv as i64,
+            (true, false) => (modv as i64) << k,
+            (true, true) => ((modv as u32) >> k) as i32 as i64,
+        }
+    }
+
+    /// Post-modify: the address is I (bit-reversed under BR0 or BR8);
+    /// I moves by the scaled modifier and wraps if L is set.  The wrap
+    /// tests I itself, reversed or not (the board, 2026-12-11: BR0 with
+    /// B0 0xB0850 and L0 8, I0 the reverse of B0 and M0 0x20000000,
+    /// four reads step I0 by 0x20000000 less 8 each).
     fn post_modify(&mut self, n: usize, modv: i32) -> u32 {
         self.dag_wait(n);
         let addr = self.dag_i(n, true);
-        let s = self.scale_for(addr);
-        let len = if self.mode1 & MODE1_CBUFEN != 0 || n == 6 || n == 7 {
-            self.l[n] as i64 * s
-        } else {
-            0
-        };
-        let next = addr as i64 + modv as i64 * s;
+        let rev = self.bit_reversed(n);
+        let out = if rev { addr.reverse_bits() } else { addr };
+        let byte = is_byte_space(out);
+        let on = self.mode1 & MODE1_CBUFEN != 0 || n == 6 || n == 7;
+        let len = if on { Self::scaled_mod(rev, byte, self.l[n] as i32, 2) } else { 0 };
+        let next = addr as i64 + Self::scaled_mod(rev, byte, modv, 2);
         self.i[n] = self.wrap(n, addr as i64, next, len);
-        addr
+        out
     }
 
     /// The board's wrong DAG base: a float ALU compute with a transfer
@@ -4309,9 +4362,15 @@ impl<'p> Machine<'p> {
     }
 
     /// Pre-modify: I plus the scaled modifier, I unchanged.
+    /// Under BR0 or BR8 the sum is put out bit-reversed, the modifier
+    /// scaled by the space the reversed I is in (Table 6-2).
     fn pre_modify(&mut self, n: usize, modv: i32) -> u32 {
         self.dag_wait(n);
         let addr = self.dag_i(n, false);
+        if self.bit_reversed(n) {
+            let byte = is_byte_space(addr.reverse_bits());
+            return ((addr as i64 + Self::scaled_mod(true, byte, modv, 2)) as u32).reverse_bits();
+        }
         (addr as i64 + modv as i64 * self.scale_for(addr)) as u32
     }
 
@@ -4429,6 +4488,9 @@ impl<'p> Machine<'p> {
         let a = match addr {
             SubAddr::Dag { pm, i_reg, m_reg, post_modify } => {
                 let base = if pm { 8 } else { 0 };
+                if self.bit_reversed(((i_reg & 7) + base) as usize) {
+                    return Err("an exclusive access through I0 or I8 under BR0 or BR8 is not modelled".into());
+                }
                 let i = self.i[((i_reg & 7) + base) as usize];
                 let m = self.m[((m_reg & 7) + base) as usize] as i32 as i64;
                 let scale = if matches!(width, ExWidth::Sub(_)) { bytes as i64 } else { self.scale_for(i) };
@@ -4475,15 +4537,21 @@ impl<'p> Machine<'p> {
         if self.sub_word_void {
             self.iladi(format!("a byte or short-word access through I{n} = 0x{addr:x}, below 0x40000"))?;
         }
-        let next = (addr as i64 + v as i64 * k as i64) as u32;
+        // Under BR0 or BR8 the address is put out reversed and a short
+        // word's modifier scaled down, a byte's not (Table 6-2; the
+        // board, 2026-12-11: `(BW)` with M0 0x80000000 and `(SW)` with
+        // 0x40000000 from the reverse of a word's address step to its
+        // next byte and next word).
+        let rev = self.bit_reversed(n);
+        let step = Self::scaled_mod(rev, true, v, k.trailing_zeros());
+        let next = addr as i64 + step;
         if !post {
-            return Ok(next);
+            return Ok(if rev { (next as u32).reverse_bits() } else { next as u32 });
         }
-        if self.l[n] != 0 && (self.mode1 & MODE1_CBUFEN != 0 || n == 6 || n == 7) {
-            return Err("a circular byte or short-word access is not modelled".into());
-        }
-        self.i[n] = next;
-        Ok(addr)
+        let on = self.mode1 & MODE1_CBUFEN != 0 || n == 6 || n == 7;
+        let len = if on { Self::scaled_mod(rev, true, self.l[n] as i32, k.trailing_zeros()) } else { 0 };
+        self.i[n] = self.wrap(n, addr as i64, next, len);
+        Ok(if rev { addr.reverse_bits() } else { addr })
     }
 
     fn read_sub_word(&mut self, a: u32, k: u32) -> Result<u32, String> {
@@ -4558,6 +4626,9 @@ impl<'p> Machine<'p> {
         }
         self.dag_wait(n);
         let addr = self.dag_i(n, dst == n);
+        // The space is the reversed I's under BR0 or BR8 (Table 6-2).
+        let rev = self.bit_reversed(n);
+        let sp = if rev { addr.reverse_bits() } else { addr };
         let s = match width {
             MemWidth::Normal => 1,
             // In long-word or short-word space a normal-word MODIFY
@@ -4569,11 +4640,11 @@ impl<'p> Machine<'p> {
             // MODIFY (I3, M3) (NW)` with M3 3 and I3 0x40000, 0x7FFFC,
             // 0x100000 or 0x1FFFFC gives I3 + 3; I3 0x10 or 0x80000 no
             // ILADI, I3 + 3; in byte space I3 + 12).
-            MemWidth::Nw if (0x0004_0000..0x0008_0000).contains(&addr) || (0x0010_0000..0x0020_0000).contains(&addr) => {
-                self.iladi(format!("(NW) MODIFY of 0x{addr:08x}, in long-word or short-word space"))?;
+            MemWidth::Nw if (0x0004_0000..0x0008_0000).contains(&sp) || (0x0010_0000..0x0020_0000).contains(&sp) => {
+                self.iladi(format!("(NW) MODIFY of 0x{sp:08x}, in long-word or short-word space"))?;
                 1
             }
-            MemWidth::Nw => self.scale_for(addr),
+            MemWidth::Nw => self.scale_for(sp),
             // Outside byte space a short-word MODIFY raises ILADI
             // (Programming Reference, Table 6-12; on the board trap 8),
             // and masked is made unscaled as above (the board,
@@ -4585,12 +4656,22 @@ impl<'p> Machine<'p> {
             // condition that holds: ILADI and I3 + M3; under one that
             // fails nothing; I3 0x200000-0x3FFFFC or from 0x20000000 up
             // to 0xFFFFFFFC no ILADI, I3 + 2 * M3).
-            MemWidth::Sw if is_byte_space(addr) => 2,
+            MemWidth::Sw if is_byte_space(sp) => 2,
             MemWidth::Sw => {
-                self.iladi(format!("(SW) MODIFY of 0x{addr:08x}, outside byte space"))?;
+                self.iladi(format!("(SW) MODIFY of 0x{sp:08x}, outside byte space"))?;
                 1
             }
         };
+        // Under BR0 or BR8 a scaled MODIFY tests the space of the reversed
+        // I and scales down, a logical shift right (Table 6-2; the board,
+        // 2026-12-11: I0 the reverse of byte 0x2C2140, M0 0x20000000:
+        // `I0 = MODIFY (I0, M0) (NW)` adds 0x08000000, `(SW)` 0x10000000).
+        if rev && width != MemWidth::Normal && is_byte_space(sp) {
+            let k = if width == MemWidth::Sw { 1 } else { 2 };
+            let len = Self::scaled_mod(true, true, self.l[n] as i32, k);
+            self.i[dst] = self.wrap(n, addr as i64, addr as i64 + Self::scaled_mod(true, true, v, k), len);
+            return Ok(());
+        }
         let len = self.l[n] as i64 * s;
         self.i[dst] = self.wrap(n, addr as i64, addr as i64 + v as i64 * s, len);
         Ok(())
@@ -7492,6 +7573,47 @@ impl<'p> Machine<'p> {
         a
     }
 
+    /// Puts in use the register sets MODE1 selects, an instruction after
+    /// the write as `mode1c` reads it (Programming Reference, Alternate
+    /// (Secondary) Data Registers and DAG Registers; the board,
+    /// 2026-12-11: SRD1L swaps I0-I3, M0-M3, L0-L3 and B0-B3, SRD1H the
+    /// fours from 4, SRD2L and SRD2H DAG2's; SRRFL R0-R7 and S0-S7,
+    /// SRRFH R8-R15 and S8-S15; SRCU MRF, MRB, MSF and MSB; a register
+    /// read or written right after the BIT SET or CLR is the old set's).
+    fn sync_banks(&mut self) {
+        let want = self.mode1c() & MODE1_BANKS;
+        let flip = want ^ self.banks;
+        if flip == 0 {
+            return;
+        }
+        self.banks = want;
+        let alt = &mut *self.alt;
+        for (bit, lo) in [(4u32, 0usize), (3, 4), (6, 8), (5, 12)] {
+            if flip & 1 << bit != 0 {
+                for k in lo..lo + 4 {
+                    std::mem::swap(&mut self.i[k], &mut alt.i[k]);
+                    std::mem::swap(&mut self.m[k], &mut alt.m[k]);
+                    std::mem::swap(&mut self.b[k], &mut alt.b[k]);
+                    std::mem::swap(&mut self.l[k], &mut alt.l[k]);
+                }
+            }
+        }
+        for (bit, lo) in [(10u32, 0usize), (7, 8)] {
+            if flip & 1 << bit != 0 {
+                for k in lo..lo + 8 {
+                    std::mem::swap(&mut self.r[k], &mut alt.r[k]);
+                    std::mem::swap(&mut self.s[k], &mut alt.s[k]);
+                }
+            }
+        }
+        if flip & 1 << 2 != 0 {
+            std::mem::swap(&mut self.mrf, &mut alt.mr[0]);
+            std::mem::swap(&mut self.mrb, &mut alt.mr[1]);
+            std::mem::swap(&mut self.msf, &mut alt.mr[2]);
+            std::mem::swap(&mut self.msb, &mut alt.mr[3]);
+        }
+    }
+
     /// Execute one instruction.  `Ok(false)` once the program halts.
     pub fn step(&mut self) -> Result<bool, Stop> {
         let pc = self.pc;
@@ -7549,6 +7671,7 @@ impl<'p> Machine<'p> {
         self.pc = next;
         self.cur_pc = pc;
         self.instret += 1;
+        self.sync_banks();
         self.cycles += 1;
         let now = self.instret;
         self.due_early.retain(|&d| d >= now);
@@ -8823,10 +8946,10 @@ impl<'p> Machine<'p> {
                 &branch_compute
             }
             // The swap is the same in SIMD as out of it (Type 5a swap):
-            // PEx's half makes it.  PEy's compute beside it, or its own
-            // condition, is not modelled.
-            RegisterSwap { cond: 31, compute: None, .. } => return Ok(()),
-            RegisterSwap { .. } => return Err("SIMD register swap with a condition or compute is not modelled".into()),
+            // PEx's half makes it and runs PEy's compute beside it.  Under
+            // a condition, which element's decides is not modelled.
+            RegisterSwap { cond: 31, .. } => return Ok(()),
+            RegisterSwap { .. } => return Err("SIMD register swap with a condition is not modelled".into()),
             // A register with no complement, or a long word (the named
             // pair's alone): its access beside a compute is PEx's alone,
             // PEy runs the compute.
@@ -10101,8 +10224,14 @@ impl<'p> Machine<'p> {
             RegisterSwap { dreg, cdreg, cond, compute } => {
                 if self.cond(cond)? {
                     let (x, y) = (self.r40(dreg), self.s[(cdreg & 15) as usize]);
+                    // In SIMD each element's compute reads its registers
+                    // before the swap writes them, PEy's as PEx's.
+                    let simd = self.simd && !self.pey;
                     if let Some(c) = compute {
                         self.compute(&c)?;
+                        if simd {
+                            self.as_pey(|m| m.compute(&c))?;
+                        }
                     }
                     let late = self.cond_set_just_before(cond);
                     self.set_r40(dreg, y);
@@ -13501,6 +13630,96 @@ mod tests {
         assert_eq!(m.rf(6), 0x5555);
     }
 
+    /// Sixteen words 0xA0 + k from word 0xB0800 (byte 0x2C2000), then
+    /// `lines`.
+    fn run_on_words(lines: &[&str]) -> Machine<'static> {
+        let mut all = vec!["M1 = 1".to_string(), "I1 = 0xB0800".to_string()];
+        for k in 0..16 {
+            all.push(format!("R0 = 0x{:X}", 0xA0 + k));
+            all.push("DM(I1, M1) = R0".to_string());
+        }
+        all.extend(lines.iter().map(|l| l.to_string()));
+        run(&all.iter().map(String::as_str).collect::<Vec<_>>())
+    }
+
+    /// MODE1's BR0 and BR8: I0 and I8 put out their addresses with all
+    /// 32 bits reversed, the registers themselves not; pre-modify
+    /// reverses the sum; in byte space a word's modifier is shifted right
+    /// logically by 2, a short word's by 1, a byte's not, and a scaled
+    /// MODIFY likewise; a circular buffer wraps on I as it is (the board,
+    /// 2026-12-11, twenty probes; Programming Reference, Bit-Reverse
+    /// Mode and Table 6-2).  selsim used the plain address.
+    #[test]
+    fn bit_reverse_mode_reverses_i0_and_i8_addresses() {
+        let w = 0xB0800u32.reverse_bits();
+        let b = 0x2C2000u32.reverse_bits();
+        let on = ["BIT SET MODE1 0x3", "NOP"];
+        let with = |set: &[&str], body: &[&str]| run_on_words(&[set, &on[..], body].concat());
+        let m = with(&["I0 = 0xB0800", "I0 = BITREV (I0, 0)", "M0 = 0x20000000"],
+                     &["R1 = DM(I0, M0)", "R2 = DM(I0, M0)", "R3 = DM(I0, M0)", "R5 = DM(M0, I0)", "I1 = 0xB0803",
+                       "NOP", "R6 = DM(I1, M1)"]);
+        assert_eq!((m.rf(1), m.rf(2), m.rf(3), m.rf(5), m.i[0]), (0xA0, 0xA4, 0xA2, 0xA1, w.wrapping_add(0x6000_0000)));
+        assert_eq!(m.rf(6), 0xA3, "I1 is not reversed");
+        let m = with(&["I8 = 0xB0800", "I8 = BITREV (I8, 0)", "M8 = 0x40000000"], &["R1 = PM(I8, M8)", "R2 = PM(I8, M8)"]);
+        assert_eq!((m.rf(1), m.rf(2)), (0xA0, 0xA2));
+        let m = with(&["I0 = 0x2C2000", "I0 = BITREV (I0, 0)", "M0 = 0x80000000"], &["R1 = DM(I0, M0)", "R2 = DM(I0, M0)"]);
+        assert_eq!((m.rf(1), m.rf(2), m.i[0]), (0xA0, 0xA1, b.wrapping_add(0x4000_0000)));
+        let m = with(&["I0 = 0x2C2000", "I0 = BITREV (I0, 0)", "M0 = 0x80000000"],
+                     &["R1 = DM(I0, M0) (BW)", "R2 = DM(I0, M0) (BW)", "M0 = 0x40000000", "R3 = DM(I0, M0) (SW)",
+                       "R5 = DM(I0, M0) (SW)"]);
+        assert_eq!((m.rf(1), m.rf(2), m.rf(3), m.rf(5)), (0xA0, 0, 0xA0, 0xA1));
+        let m = with(&["I0 = 0x2C2000", "I0 = BITREV (I0, 0)", "M0 = 0x20000000"],
+                     &["I0 = MODIFY (I0, M0) (NW)", "R1 = I0", "I0 = MODIFY (I0, M0) (SW)", "R2 = I0", "MODIFY (I0, M0)"]);
+        assert_eq!((m.rf(1), m.rf(2), m.i[0]), (b + 0x0800_0000, b + 0x1800_0000, b + 0x3800_0000));
+        let m = with(&["B0 = 0xB0800", "I0 = BITREV (I0, 0)", "L0 = 8", "M0 = 0x20000000"],
+                     &["R1 = DM(I0, M0)", "R2 = DM(I0, M0)"]);
+        assert_eq!((m.rf(1), m.i[0]), (0xA0, w + 0x4000_0000 - 16));
+    }
+
+    /// MODE1's alternate register sets: SRD1L, SRD1H, SRD2L and SRD2H
+    /// swap I, M, L and B by fours, SRRFL and SRRFH R and S by eights,
+    /// SRCU the multiplier results, all an instruction after the write
+    /// (the board, 2026-12-11, twelve probes; Programming Reference,
+    /// Alternate (Secondary) Registers).  selsim had one set.
+    #[test]
+    fn mode1_selects_the_alternate_register_sets() {
+        let m = run(&["I1 = 0x1234", "M1 = 1", "BIT SET MODE1 0x10", "NOP", "I1 = 0x777", "M1 = 5", "R1 = I1", "R2 = M1",
+                      "BIT CLR MODE1 0x10", "NOP", "R3 = I1", "R5 = M1"]);
+        assert_eq!((m.rf(1), m.rf(2), m.rf(3), m.rf(5)), (0x777, 5, 0x1234, 1));
+        for (bit, k) in [(0x8, 5), (0x40, 10), (0x20, 13)] {
+            let (set, clr) = (format!("BIT SET MODE1 0x{bit:X}"), format!("BIT CLR MODE1 0x{bit:X}"));
+            let (a, b, l, r) = (format!("I{k} = 0x4444"), format!("B{k} = 0x6666"), format!("L{k} = 3"), format!("R1 = I{k}"));
+            let (rl, rb) = (format!("R2 = L{k}"), format!("R4 = B{k}"));
+            let m = run(&[&a, &set, "NOP", &b, &l, &r, &rl, &clr, "NOP", &r.replace("R1", "R3"), &rb, &rl.replace("R2", "R5")]);
+            assert_eq!((m.rf(1), m.rf(2), m.rf(3), m.rf(4), m.rf(5)), (0x6666, 3, 0x4444, 0, 0), "I{k}");
+        }
+        // One instruction late, each way.
+        let m = run(&["R1 = 0x11", "BIT SET MODE1 0x400", "R9 = R1", "R1 = 0x99", "BIT CLR MODE1 0x400", "R10 = R1", "NOP",
+                      "R11 = R1"]);
+        assert_eq!((m.rf(9), m.rf(10), m.rf(11)), (0x11, 0x99, 0x11));
+        let m = run(&["R0 = 0x77", "S9 = R0", "BIT SET MODE1 0x80", "NOP", "R0 = 0x88", "S9 = R0", "R8 = 0x1234",
+                      "BIT CLR MODE1 0x80", "NOP", "R1 = S9", "R2 = R8"]);
+        assert_eq!((m.rf(1), m.rf(2)), (0x77, 0));
+        let m = run(&["R0 = 0x55", "MR0F = R0", "R0 = 0x88", "MR1B = R0", "BIT SET MODE1 0x4", "NOP", "R0 = 0x66",
+                      "MR0F = R0", "MRB = 0", "R1 = MR0F", "R2 = MR1B", "BIT CLR MODE1 0x4", "NOP", "R3 = MR0F", "R4 = MR1B"]);
+        assert_eq!((m.rf(1), m.rf(2), m.rf(3), m.rf(4)), (0x66, 0, 0x55, 0x88));
+    }
+
+    /// A circular byte or short-word access wraps on L in its own units
+    /// (the board, 2026-12-11: B1 byte 0x2C2140, L1 3, M1 1 and -1); it
+    /// stopped selsim as not modelled.
+    #[test]
+    fn circular_sub_word_accesses_wrap() {
+        let m = run_on_words(&["B1 = 0x2C2000", "L1 = 3", "M1 = 1", "R1 = DM(I1, M1) (BW)", "R2 = DM(I1, M1) (BW)",
+                               "R3 = DM(I1, M1) (BW)", "R5 = I1"]);
+        assert_eq!((m.rf(1), m.rf(2), m.rf(3), m.rf(5)), (0xA0, 0, 0, 0x2C2000));
+        let m = run_on_words(&["B1 = 0x2C2000", "L1 = 3", "M1 = 1", "R1 = DM(I1, M1) (SW)", "R2 = DM(I1, M1) (SW)",
+                               "R3 = DM(I1, M1) (SW)", "R5 = I1"]);
+        assert_eq!((m.rf(1), m.rf(2), m.rf(3), m.rf(5)), (0xA0, 0, 0xA1, 0x2C2000));
+        let m = run_on_words(&["B1 = 0x2C2000", "L1 = 3", "M1 = -1", "R1 = DM(I1, M1) (SW)", "R2 = DM(I1, M1) (SW)", "R5 = I1"]);
+        assert_eq!((m.rf(1), m.rf(2), m.rf(5)), (0xA0, 0xA1, 0x2C2002));
+    }
+
     /// `Rn <-> Sm` trades the two registers, under its condition, and a
     /// compute beside it reads them as they were (the board, 2026-12-11:
     /// `R0 <-> S1`, `IF EQ R15 <-> S14` with EQ true, `IF NE R3 <-> S3`
@@ -13524,6 +13743,20 @@ mod tests {
                    (0, 0x77, 0x33, 0x9999, 0x66, 0xFF, 0x1111, 0x3333, 0x6666, 0x55, 0xEEEE));
         assert_eq!(with("IF NE R2 = R3 + R4, R5 <-> S9"),
                    (0, 0, 0x33, 0x55, 0x66, 0xFF, 0x1111, 0x3333, 0x6666, 0x9999, 0xEEEE));
+    }
+
+    /// In SIMD a swap beside a compute runs the compute in both elements,
+    /// each reading its registers before the swap (the board, 2026-12-11:
+    /// `R9 = R1 + R5, R3 <-> S2` then `R4 = R3 + R1, R5 <-> S3`).  It
+    /// stopped selsim as not modelled.
+    #[test]
+    fn a_simd_swap_runs_its_compute_in_both_elements() {
+        let m = run(&["R1 = 0x1001", "R3 = 0x1003", "R5 = 0x1005", "S1 = 0x77", "S5 = 0x66", "S3 = 0x33", "S2 = 0x22",
+                      "BIT SET MODE1 0x200000", "NOP", "NOP", "R9 = R1 + R5, R3 <-> S2", "R4 = R3 + R1, R5 <-> S3",
+                      "BIT CLR MODE1 0x200000", "NOP", "NOP"]);
+        let s = |k: usize| (m.s[k] >> 8) as u32;
+        assert_eq!((m.rf(3), m.rf(4), m.rf(5), m.rf(9)), (0x22, 0x1023, 0x33, 0x2006));
+        assert_eq!((s(2), s(3), s(4), s(9)), (0x1003, 0x1005, 0xAA, 0xDD));
     }
 
     /// In SIMD a BIT TST of MODE1 sets ASTATY's BTF as ASTATX's (the
