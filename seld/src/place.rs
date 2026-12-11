@@ -289,6 +289,19 @@ pub fn pinned(objects: &[InputObject]) -> Pinned {
             break;
         }
     }
+    // A function that hands what it was passed on to others (`forward
+    // FROM TO`, assembly's facts: sel_fft's kernels behind its C entry)
+    // pays what they pay for it.
+    let mut forwards: Vec<(String, String)> = Vec::new();
+    for obj in objects {
+        let Some(text) = facts_text(obj) else { continue };
+        for line in text.lines() {
+            if let ["forward", from, to] = line.split_whitespace().collect::<Vec<_>>().as_slice() {
+                forwards.push(((*from).to_string(), (*to).to_string()));
+            }
+        }
+    }
+    forward_costs(&mut cost, &forwards);
     // Into each function's code section, in its own unit or, for a
     // callee another unit defines (memcpy from the library), in that one:
     // the costs of all the units that call it added.
@@ -304,6 +317,34 @@ pub fn pinned(objects: &[InputObject]) -> Pinned {
         }
     }
     out
+}
+
+/// Each `forward FROM TO`: what FROM pays in a memory, TO pays too (the
+/// larger of the two kept), for every unit's view of FROM and through
+/// chains of forwards.
+fn forward_costs(cost: &mut HashMap<(usize, String), HashMap<Target, f64>>, forwards: &[(String, String)]) {
+    for _ in 0..8 {
+        let mut moved = false;
+        let keys: Vec<(usize, String)> = cost.keys().cloned().collect();
+        for (obj, func) in keys {
+            for (from, to) in forwards {
+                if *from != func {
+                    continue;
+                }
+                let c = cost[&(obj, func.clone())].clone();
+                for (mem, v) in c {
+                    let e = cost.entry((obj, to.clone())).or_default().entry(mem).or_insert(0.0);
+                    if *e < v {
+                        *e = v;
+                        moved = true;
+                    }
+                }
+            }
+        }
+        if !moved {
+            break;
+        }
+    }
 }
 
 /// The text of an object's `.sel_place`, packed four bytes a word and
@@ -360,6 +401,19 @@ mod tests {
         assert_eq!(d[&(0, 2)], 1000.0 * 5.0 / 64.0);
         assert_eq!(d[&(0, 3)], 5.0 / 64.0);
         assert_eq!(d[&(0, 4)], 1000.0 / 64.0);
+    }
+
+    /// What a caller passes `sel_fft` reaches the kernels it forwards
+    /// it to, along a chain, and nothing else.
+    #[test]
+    fn forwarded_costs_reach_the_kernels() {
+        let mut cost: HashMap<(usize, String), HashMap<Target, f64>> = HashMap::new();
+        cost.entry((0, "sel_fft.".into())).or_default().insert(Target::Stack, 7.0);
+        let fw = [("sel_fft.".to_string(), "k1.".to_string()), ("k1.".to_string(), "k2.".to_string())];
+        forward_costs(&mut cost, &fw);
+        assert_eq!(cost[&(0, "k1.".to_string())][&Target::Stack], 7.0);
+        assert_eq!(cost[&(0, "k2.".to_string())][&Target::Stack], 7.0);
+        assert_eq!(cost.len(), 3);
     }
 
     /// A static in one unit is not the function of the same name in
