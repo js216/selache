@@ -1811,6 +1811,37 @@ impl<'a> Parser<'a> {
         })
     }
 
+    /// The type of the file-scope array `name`, declared `decl_ty` with
+    /// `init`, as an earlier declaration giving its length or the
+    /// initializer completes it.
+    fn completed_by_init(&self, name: &str, decl_ty: Type, init: Option<&Expr>) -> Type {
+        // An earlier declaration that gave the array its length gives
+        // it to the composite type, which the initializer then fills
+        // (C99 6.2.7p3-p4).
+        let decl_ty = match (&decl_ty, self.linked_types.get(name)) {
+            (Type::Array(elem, None), Some(Type::Array(old, Some(n)))) if self.same_type(elem, old) => {
+                Type::Array(elem.clone(), Some(*n))
+            }
+            _ => decl_ty,
+        };
+        let decl_ty = match (init, self.typedef_unknown_size_array(&decl_ty)) {
+            (Some(_), Some(array)) => array,
+            _ => decl_ty,
+        };
+        match (&decl_ty, init) {
+            (Type::Array(elem, None), Some(Expr::InitList(items))) => self.sized_by_list(elem, items),
+            (Type::Array(elem, None), Some(Expr::StringLit(s))) => {
+                Type::Array(elem.clone(), Some(crate::lex::literal_len(s) + 1))
+            }
+            // A wide literal sizes its array the same way, in
+            // wide characters (C99 6.7.8p14).
+            (Type::Array(elem, None), Some(Expr::WideStringLit(w))) => {
+                Type::Array(elem.clone(), Some(w.len() + 1))
+            }
+            _ => decl_ty,
+        }
+    }
+
     /// Whether `name`, declared `ty` with `init`, is an array its list
     /// sizes only after brace elision: `struct A g[] = { 0, 1, 2, [2].C[1]
     /// = 12 }`, the designator going inside an element.
@@ -2715,6 +2746,9 @@ impl<'a> Parser<'a> {
                 } else {
                     None
                 };
+                // `void (*t[])(void) = { f, g };` has two elements.
+                let final_ty = self.completed_by_init(&name, final_ty, init.as_ref());
+                self.note_sized_later(&name, &final_ty, init.as_ref());
                 // `int (*b)(void), (*c)(void);`: the next declarator takes
                 // the specifiers alone.
                 if self.current == Token::Comma {
@@ -2960,31 +2994,7 @@ impl<'a> Parser<'a> {
                 } else {
                     None
                 };
-                // An earlier declaration that gave the array its length gives
-                // it to the composite type, which the initializer then fills
-                // (C99 6.2.7p3-p4).
-                let decl_ty = match (&decl_ty, self.linked_types.get(&name)) {
-                    (Type::Array(elem, None), Some(Type::Array(old, Some(n)))) if self.same_type(elem, old) => {
-                        Type::Array(elem.clone(), Some(*n))
-                    }
-                    _ => decl_ty,
-                };
-                let decl_ty = match (&init, self.typedef_unknown_size_array(&decl_ty)) {
-                    (Some(_), Some(array)) => array,
-                    _ => decl_ty,
-                };
-                let decl_ty = match (&decl_ty, &init) {
-                    (Type::Array(elem, None), Some(Expr::InitList(items))) => self.sized_by_list(elem, items),
-                    (Type::Array(elem, None), Some(Expr::StringLit(s))) => {
-                        Type::Array(elem.clone(), Some(crate::lex::literal_len(s) + 1))
-                    }
-                    // A wide literal sizes its array the same way, in
-                    // wide characters (C99 6.7.8p14).
-                    (Type::Array(elem, None), Some(Expr::WideStringLit(w))) => {
-                        Type::Array(elem.clone(), Some(w.len() + 1))
-                    }
-                    _ => decl_ty,
-                };
+                let decl_ty = self.completed_by_init(&name, decl_ty, init.as_ref());
                 self.note_sized_later(&name, &decl_ty, init.as_ref());
                 if self.pending_aligned > 0 {
                     self.aligned_names.insert(name.clone(), self.pending_aligned);

@@ -239,6 +239,28 @@ fn values_survive_calls() {
     assert_eq!(exec(src), 56 * 3 + 7);
 }
 
+/// An array of function pointers takes its length from its initializer
+/// at file scope too, after a comma, and after an `extern` declaration
+/// (C99 6.7.8p22); `sizeof` gave a diagnostic, and the calls run.
+#[test]
+fn function_pointer_arrays_sized_by_their_initializers() {
+    let src = "static int one(void) { return 1; }
+        static int two(void) { return 2; }
+        int (*p[])(void) = { one }, (*q[])(void) = { one, two, two };
+        extern int (*r[])(void);
+        int (*r[])(void) = { two, two, one, two, one };
+        static int (*const s[])(void) = { two, one };
+        int main(void) {
+            static int (*b[])(void) = { one, two };
+            int acc = 0;
+            for (unsigned k = 0; k < sizeof r / sizeof r[0]; k++) acc = acc * 3 + r[k]();
+            for (unsigned k = 0; k < sizeof q / sizeof q[0]; k++) acc = acc * 3 + q[k]();
+            return acc * 64 + (int)(sizeof p + sizeof s + sizeof b);
+        }";
+    // r: 2,2,1,2,1 -> 2*81+2*27+9+2*3+1 = 232; q: 1,2,2 -> 232*27 + 9 + 6 + 2
+    assert_eq!(exec(src), (232 * 27 + 17) * 64 + 4 + 8 + 8);
+}
+
 /// Floats in a loop, with an array walk.
 #[test]
 fn a_float_loop() {
