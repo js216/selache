@@ -92,6 +92,26 @@ void __sel_fft_r4(const struct __sel_fft_r4 *d)
 		}
 }
 
+void __sel_fft_r4_all(const struct __sel_fft_r4_all *d)
+{
+	struct __sel_fft_r4 r;
+	unsigned h;
+
+	r.re = d->re;
+	r.im = d->im;
+	for (h = d->h; h >= 4U; h /= 4U) {
+		const unsigned groups = d->n / (4U * h);
+
+		r.tw_re = &d->tw_re[d->n - 4U * h];
+		r.tw_im = &d->tw_im[d->n - 4U * h];
+		r.h = h;
+		r.ginner = groups > h / 2U;
+		r.inner = r.ginner ? groups : h / 2U;
+		r.outer = r.ginner ? h / 2U : groups;
+		__sel_fft_r4(&r);
+	}
+}
+
 void __sel_fft_dif_last2(const struct __sel_fft_last *d)
 {
 	unsigned q;

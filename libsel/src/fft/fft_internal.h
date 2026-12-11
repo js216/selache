@@ -66,6 +66,25 @@ void __sel_fft_dif_j(const struct __sel_fft_stage *d);
 /* inner >= 1, outer >= 1. */
 void __sel_fft_r4(const struct __sel_fft_r4 *d);
 
+/* The whole radix-4 passes of quarter h, h / 4, ... down to 4 of an
+   n-point transform, each as __sel_fft_r4 would do it, in one call:
+   tw_re and tw_im are the tables' starts (the pass of quarter h has
+   its twiddles at n - 4h).  h >= 4. */
+struct __sel_fft_r4_all {
+	float *re;
+	float *im;
+	const float *tw_re;
+	const float *tw_im;
+	unsigned n;
+	unsigned h;
+};
+
+void __sel_fft_r4_all(const struct __sel_fft_r4_all *d);
+
+/* Every pass but the last (stage.c), the radix-4 ones in one call;
+   returns the last pass's stage. */
+unsigned __sel_fft_passes(const struct sel_fft *f, float *re, float *im);
+
 void __sel_fft_dif_last2(const struct __sel_fft_last *d);
 
 /* The last pass of an n-point transform with its output in natural

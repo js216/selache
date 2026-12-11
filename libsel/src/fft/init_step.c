@@ -30,160 +30,266 @@ static float oct_cos(float x)
 	return (hi + mid) * x4 + lo;
 }
 
-/* Entries [from, to) of octant o of the first table (q entries an
-   octant), point m at angle 2 pi m / n: x is k steps of 2 pi / n into
-   the octant, or q - k back from its end in the odd octants, so that
-   |x| <= pi / 4.  2 pi / n is exact in float scaled, so x rounds once.
-   Each octant has a loop of its own, its signs and swap fixed. */
-#define OCTANT(RE, IM)                                                  \
-	for (; m < to; m++, k += dk) {                                  \
-		const float x = (float)k * step;                        \
-		const float c = oct_cos(x);                             \
-		const float s = oct_sin(x);                             \
-                                                                        \
-		re[m] = RE;                                             \
-		im[m] = IM;                                             \
-	}
+/* The steps, in order, each filling one entry.  First the base, W^j
+   for j < n / 4 (log2(n) even: the first radix-4 pass's w1, entry
+   2 + 6 (j / 2) + j % 2) or W^m for m < n / 2 (odd: the radix-2
+   stage's table, entry m).  Only j <= n / 8 is computed (|x| <= pi / 4);
+   W^(n/4 - j) is -im - i re of W^j, and W^(m + n/4) is -i W^m.  Then
+   each radix-4 pass's slots in turn, copied from the base with a
+   quarter turn: the even and the odd j of a range in loops of their
+   own, so every loop walks its entries at one stride. */
+struct steps {
+	float *re;
+	float *im;
+	unsigned from;
+	unsigned to;
+	unsigned u;
+};
 
-static void octant(float *re, float *im, unsigned o, unsigned q,
-		   float step, unsigned from, unsigned to)
+/* The part of the next len steps in [from, to): its offset o into them
+   and its length (0 for none). */
+static unsigned take(struct steps *t, unsigned len, unsigned *o)
 {
-	unsigned m = from;
-	int k = (int)(from - o * q);
-	int dk = 1;
+	const unsigned u = t->u;
+	const unsigned end = t->to < u + len ? t->to : u + len;
 
-	if (o & 1U) {
-		k = (int)q - k;
-		dk = -1;
-	}
-	switch (o) {
+	t->u = u + len;
+	*o = t->from > u ? t->from - u : 0U;
+	return u + *o < end ? end - u - *o : 0U;
+}
+
+/* cnt entries from d on, stride ds, from those at s on, stride ss,
+   times (-i)^v. */
+static void put(float *re, float *im, int d, int ds, int s, int ss,
+		unsigned cnt, unsigned v)
+{
+	float *dr = re + d, *di = im + d;
+	const float *sr = re + s, *si = im + s;
+
+	switch (v) {
 	case 0:
-		OCTANT(c, -s)
+		for (; cnt != 0U; cnt--, dr += ds, di += ds, sr += ss, si += ss) {
+			*dr = *sr;
+			*di = *si;
+		}
 		break;
 	case 1:
-		OCTANT(s, -c)
+		for (; cnt != 0U; cnt--, dr += ds, di += ds, sr += ss, si += ss) {
+			*dr = *si;
+			*di = -*sr;
+		}
 		break;
 	case 2:
-		OCTANT(-s, -c)
+		for (; cnt != 0U; cnt--, dr += ds, di += ds, sr += ss, si += ss) {
+			*dr = -*sr;
+			*di = -*si;
+		}
 		break;
 	default:
-		OCTANT(-c, -s)
+		for (; cnt != 0U; cnt--, dr += ds, di += ds, sr += ss, si += ss) {
+			*dr = -*si;
+			*di = *sr;
+		}
 		break;
 	}
 }
 
-/* W^m for m < n from W^r, r = m mod n / 4: W^m = (-i)^q W^r for
-   m = q n / 4 + r, as products by 0 and 1, which are exact (no branch). */
-static const float rot_aa[4] = { 1.0f, 0.0f, -1.0f, 0.0f };
-static const float rot_ab[4] = { 0.0f, 1.0f, 0.0f, -1.0f };
+/* Steps [o, o + cnt) of the pairs from j0 (j0, j0 + 2, ... < q): step
+   2i is W^j, j = j0 + 2i, step 2i + 1 its mirror W^(2q - j); entry j
+   at b0 + bs (j / 2) + j % 2. */
+static void pairs(float *re, float *im, unsigned b0, unsigned bs,
+		  unsigned q, unsigned j0, unsigned o, unsigned cnt,
+		  float step)
+{
+	const unsigned j = j0 + 2U * (o / 2U);
+	const unsigned m = 2U * q - j;
+	float *ar = re + b0 + bs * (j / 2U) + (j & 1U);
+	float *ai = im + b0 + bs * (j / 2U) + (j & 1U);
+	float *br = re + b0 + bs * (m / 2U) + (m & 1U);
+	float *bi = im + b0 + bs * (m / 2U) + (m & 1U);
+	float k = (float)j;
+	unsigned n2;
 
-/* The tables, pass by pass (stage.c): with log2(n) odd the radix-2
-   stage's, W^m for m < n / 2, by octant; then each radix-4 pass's of
-   quarter h at n - 4h, 3h entries: per pair of butterflies j, j + 1
-   (j even) six, w_a(j), w_a(j + 1), w_b(j), w_b(j + 1), w_c(j), w_c(j + 1),
-   w_k(j) being W^(k j n / 4h) and a, b, c the order the kernel loads
-   them in (fft_internal.h).  The first radix-4 pass's entries are
-   computed (log2(n) even) or copied from the radix-2 table; later
-   passes' are copied from the first table, W^m for m < n / 4 being
-   there, so they come after those they are copied from. */
+	if ((o & 1U) != 0U) {
+		const float x = k * step;
+
+		*br = oct_sin(x);
+		*bi = -oct_cos(x);
+		ar += bs;
+		ai += bs;
+		br -= bs;
+		bi -= bs;
+		k += 2.0f;
+		cnt--;
+	}
+	for (n2 = cnt / 2U; n2 != 0U; n2--) {
+		const float x = k * step;
+		const float c = oct_cos(x);
+		const float sn = oct_sin(x);
+
+		*ar = c;
+		*ai = -sn;
+		*br = sn;
+		*bi = -c;
+		ar += bs;
+		ai += bs;
+		br -= bs;
+		bi -= bs;
+		k += 2.0f;
+	}
+	if ((cnt & 1U) != 0U) {
+		const float x = k * step;
+
+		*ar = oct_cos(x);
+		*ai = -oct_sin(x);
+	}
+}
+
 /* Set-up, not the stages: `cold`, so the link gives L1 to the caller's hot
    code and the stages first (seld place.rs). */
 __attribute__((cold))
 void sel_fft_init_step(const struct sel_fft *f, unsigned from, unsigned to)
 {
-	static const unsigned char order[3] = {
+	static const unsigned order[3] = {
 		__SEL_FFT_TW_A, __SEL_FFT_TW_B, __SEL_FFT_TW_C
 	};
 	const unsigned n = f->n;
 	const unsigned q = n / 8U;
-	const float step = 6.28318530718f / (float)n;
-	float *const re = f->tw_re;
-	float *const im = f->tw_im;
-	unsigned l = 0U;
-	unsigned h;
-	int base1;
+	/* log2(n) odd: n's bit at an odd place */
+	const unsigned odd = (n & 0xAAAAAAAAU) != 0U;
+	struct steps t;
+	unsigned b0, bs, h, h0, p, o, cnt;
 
-	while ((1U << l) < n)
-		l++;
-	base1 = (l & 1U) != 0U;
-	if ((l & 1U) != 0U) {
-		unsigned o;
+	t.re = f->tw_re;
+	t.im = f->tw_im;
+	t.from = from;
+	t.to = to;
+	t.u = 0U;
+	/* base entry of j: b0 + bs (j / 2) + j % 2 */
+	b0 = odd ? 0U : 2U * __SEL_FFT_TW_SLOT1;
+	bs = odd ? 2U : 6U;
+	if (from < (odd ? n / 2U : n / 4U)) {
+		/* 2 pi / n, n a power of two: 2 pi times n's reciprocal,
+		   made from n's exponent (exact, as a division would be) */
+		union {
+			float f;
+			unsigned u;
+		} w;
+		float step;
 
-		for (o = 0U; o < 4U && from < to && from < n / 2U; o++) {
-			const unsigned end = (o + 1U) * q < to ? (o + 1U) * q : to;
+		w.f = (float)n;
+		w.u = (254U << 23) - w.u;
+		step = 6.28318530718f * w.f;
 
-			if (from < end) {
-				octant(re, im, o, q, step, from, end);
-				from = end;
+		/* j = 0, then the pairs j, 2q - j for 0 < j < q (the even j, then
+		   the odd, two steps each), then j = q: W^j computed, W^(2q - j)
+		   its mirror from the same sine and cosine. */
+		if (take(&t, 1U, &o) != 0U) {
+			t.re[b0] = oct_cos(0.0f);
+			t.im[b0] = -oct_sin(0.0f);
+		}
+		for (p = 0U; p < 2U; p++) {
+			const unsigned j0 = 2U - p;
+			const unsigned np = q > j0 ? (q - j0 + 1U) / 2U : 0U;
+
+			cnt = take(&t, 2U * np, &o);
+			if (cnt != 0U)
+				pairs(t.re, t.im, b0, bs, q, j0, o, cnt, step);
+		}
+		if (q != 0U && take(&t, 1U, &o) != 0U) {
+			const float x = (float)q * step;
+
+			t.re[b0 + bs * (q / 2U) + (q & 1U)] = oct_cos(x);
+			t.im[b0 + bs * (q / 2U) + (q & 1U)] = -oct_sin(x);
+		}
+		/* log2(n) odd: 2q <= m < 4q, -i W^(m - 2q) */
+		if (odd) {
+			cnt = take(&t, 2U * q, &o);
+			if (cnt == 1U) {
+				t.re[2U * q + o] = t.im[o];
+				t.im[2U * q + o] = -t.re[o];
+			} else if (cnt != 0U) {
+				put(t.re, t.im, (int)(2U * q + o), 1, (int)o, 1, cnt, 1U);
 			}
 		}
 	}
-	for (h = (l & 1U) != 0U ? n / 8U : n / 4U; h >= 4U && from < to;
-	     h /= 4U) {
+	t.u = odd ? n / 2U : n / 4U;
+	/* The radix-4 passes, slot c of pair i being entry at + 6 i + c,
+	   W^(k (2 i + c % 2) r), k = order[c / 2]: the first from the base
+	   (with log2(n) even its w1 is the base), each later one a plain
+	   copy of the one before, whose w_k(4j) it is: slot c / 2 of pair
+	   4i + 2 (c % 2) there. */
+	h0 = odd ? n / 8U : n / 4U;
+	for (h = h0; h >= 4U && t.u < to; h /= 4U) {
 		const unsigned at = n - 4U * h;
-		const unsigned end = at + 3U * h < to ? at + 3U * h : to;
-		const unsigned r = n / (4U * h);
+		const unsigned r = odd ? 2U : 1U;
+		const unsigned len = (h == n / 4U ? 4U : 6U) * (h / 2U);
 		unsigned c;
 
-		if (from >= end)
+		if (from >= t.u + len) {
+			t.u += len;
 			continue;
-		if (from < at)
-			from = at;
-		/* Slot c of pair p, butterfly 2p + s, is entry at + 6p + 2c + s:
-		   each slot and s in turn, p up. */
-		for (c = 0U; c < 6U; c++) {
-			const unsigned off = at + c;
-			const unsigned k = order[c / 2U];
-			const unsigned dm = 2U * k * r;
-			unsigned i = from > off ? (from - off + 5U) / 6U : 0U;
-			unsigned m = k * (2U * i + (c & 1U)) * r;
-			unsigned e = off + 6U * i;
+		}
 
-			if (h == n / 4U) {
-				/* log2(n) even, the first pass: W^m direct, in runs
-				   of one octant (fixed signs, no branch inside). */
-				while (e < end) {
-					const unsigned q4 = m >> (l - 2U);
-					const unsigned rr = m & (n / 4U - 1U);
-					const int up = rr > q;
-					/* entries in this octant from here on */
-					const unsigned lim = up ? n / 4U : q + 1U;
-					unsigned cnt = (lim - rr + dm - 1U) / dm;
-					int kk = up ? (int)(2U * q - rr) : (int)rr;
-					const int dk = up ? -(int)dm : (int)dm;
-					/* (a, b) = (cos, -sin) below q, (sin, -cos) above,
-					   then turned by -i q4 times */
-					const float ca = up ? 0.0f : 1.0f;
-					const float sa = up ? 1.0f : 0.0f;
-					const float ar = rot_aa[q4], br = rot_ab[q4];
+		for (c = 0U; c < 6U && t.u < to; c++) {
+			unsigned k, dm, i, m;
 
-					if (cnt > (end - e + 5U) / 6U)
-						cnt = (end - e + 5U) / 6U;
-					for (; cnt != 0U; cnt--, e += 6U, m += dm, kk += dk) {
-						const float x = (float)kk * step;
-						const float cs = oct_cos(x);
-						const float sn = oct_sin(x);
-						const float a = ca * cs + sa * sn;
-						const float b = -(sa * cs + ca * sn);
+			if (h == n / 4U && c / 2U == __SEL_FFT_TW_SLOT1)
+				continue;
+			if (from >= t.u + h / 2U) {
+				t.u += h / 2U;
+				continue;
+			}
+			k = order[c / 2U];
+			dm = 2U * k * r;
+			cnt = take(&t, h / 2U, &o);
+			if (cnt == 0U)
+				continue;
+			i = o;
+			if (h != h0) {
+				const unsigned d = at + c + 6U * i;
+				const unsigned sc = at - 12U * h + 24U * i + 12U * (c & 1U) + (c & ~1U);
 
-						re[e] = ar * a + br * b;
-						im[e] = ar * b - br * a;
-					}
+				if (cnt == 1U) {
+					/* one step a call is common: no call */
+					t.re[d] = t.re[sc];
+					t.im[d] = t.im[sc];
+				} else {
+					put(t.re, t.im, (int)d, 6, (int)sc, 24, cnt, 0U);
 				}
-			} else {
-				for (; e < end; e += 6U, m += dm) {
-					const unsigned q4 = m >> (l - 2U);
-					const unsigned rr = m & (n / 4U - 1U);
-					const unsigned src = base1 ? rr
-						: 6U * (rr >> 1) + (rr & 1U) + 2U * __SEL_FFT_TW_SLOT1;
-					const float a = re[src];
-					const float b = im[src];
+				continue;
+			}
+			m = k * (2U * i + (c & 1U)) * r;
+			while (cnt != 0U) {
+				const unsigned rr = m & (n / 4U - 1U);
+				unsigned seg = cnt;
+				unsigned v = 0U;
 
-					re[e] = rot_aa[q4] * a + rot_ab[q4] * b;
-					im[e] = rot_aa[q4] * b - rot_ab[q4] * a;
+				while (m - rr > v * (n / 4U))
+					v++;
+				if (rr + (seg - 1U) * dm >= n / 4U)
+					seg = (n / 4U - rr + dm - 1U) / dm;
+
+				if (seg > cnt)
+					seg = cnt;
+				if (seg == 1U) {
+					/* one entry: no call */
+					const unsigned d = at + c + 6U * i;
+					const unsigned sc = b0 + bs * (rr / 2U) + (rr & 1U);
+					const float a = t.re[sc];
+					const float b = t.im[sc];
+
+					t.re[d] = v == 0U ? a : v == 1U ? b : v == 2U ? -a : -b;
+					t.im[d] = v == 0U ? b : v == 1U ? -a : v == 2U ? -b : a;
+				} else {
+					put(t.re, t.im, (int)(at + c + 6U * i), 6,
+					    (int)(b0 + bs * (rr / 2U) + (rr & 1U)),
+					    (int)(bs * dm / 2U), seg, v);
 				}
+				i += seg;
+				m += seg * dm;
+				cnt -= seg;
 			}
 		}
-		from = end;
 	}
 }

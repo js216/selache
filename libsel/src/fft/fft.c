@@ -11,15 +11,13 @@
 void sel_fft(const struct sel_fft *f, float *re, float *im)
 {
 	struct __sel_fft_nat d;
-	unsigned s = 0U;
 
 	if (f->n < 32U) {
 		sel_fft_rev(f, re, im);
 		sel_fft_bitrev(re, im, f->n);
 		return;
 	}
-	while ((f->n >> (s + 1U)) > 2U)
-		s = sel_fft_stage(f, re, im, s);
+	(void)__sel_fft_passes(f, re, im);
 	d.re = re;
 	d.im = im;
 	d.n = f->n;

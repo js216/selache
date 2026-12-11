@@ -3,12 +3,16 @@
 /* Copyright (c) 2026 Jakob Kastelic */
 
 #include "selfft.h"
+#include "fft_internal.h"
 
+/* The passes but the last, then the last (h = 1) directly. */
 void sel_fft_rev(const struct sel_fft *f, float *re, float *im)
 {
-	unsigned s = 0U;
+	struct __sel_fft_last l;
 
-	do
-		s = sel_fft_stage(f, re, im, s);
-	while (s != 0U);
+	(void)__sel_fft_passes(f, re, im);
+	l.re = re;
+	l.im = im;
+	l.quads = f->n / 4U;
+	__sel_fft_dif_last2(&l);
 }
