@@ -47,7 +47,9 @@ struct steps {
 };
 
 /* The part of the next len steps in [from, to): its offset o into them
-   and its length (0 for none). */
+   and its length (0 for none).  Set-up, `cold` as sel_fft_init_step
+   is. */
+__attribute__((cold))
 static unsigned take(struct steps *t, unsigned len, unsigned *o)
 {
 	const unsigned u = t->u;
@@ -59,7 +61,8 @@ static unsigned take(struct steps *t, unsigned len, unsigned *o)
 }
 
 /* cnt entries from d on, stride ds, from those at s on, stride ss,
-   times (-i)^v. */
+   times (-i)^v.  Set-up, `cold`. */
+__attribute__((cold))
 static void put(float *re, float *im, int d, int ds, int s, int ss,
 		unsigned cnt, unsigned v)
 {

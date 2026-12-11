@@ -295,3 +295,19 @@ __sel_fft_last_nat_lw.:
       NOP;
 .__sel_fft_last_nat_lw..end:
       .type __sel_fft_last_nat_lw.,STT_FUNC;
+
+// What the link places this code by (selcc's facts, seld place.rs): its
+// statements a run, as selcc counts them, each loop taken 10 times.
+//   fn __sel_fft_last_nat_lw. 4196 0 0
+.SECTION/DOUBLE32 .sel_place;
+.VAR .sel_place_text. = 0x5F206E66;
+.VAR = 0x6C65735F;
+.VAR = 0x7466665F;
+.VAR = 0x73616C5F;
+.VAR = 0x616E5F74;
+.VAR = 0x776C5F74;
+.VAR = 0x3134202E;
+.VAR = 0x30203639;
+.VAR = 0x000A3020;
+.VAR = 0x00000000;
+.ENDSEG;

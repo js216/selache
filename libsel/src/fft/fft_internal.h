@@ -87,6 +87,10 @@ unsigned __sel_fft_passes(const struct sel_fft *f, float *re, float *im);
 
 void __sel_fft_dif_last2(const struct __sel_fft_last *d);
 
+/* The same by long words, both arrays in L1 (SEL_FFT_IN_L1) and quads
+   even and at least 8 (dif_last2_lw.s). */
+void __sel_fft_dif_last2_lw(const struct __sel_fft_last *d);
+
 /* The last pass of an n-point transform with its output in natural
    order, in place: re and im as the passes before left them; n >= 32. */
 struct __sel_fft_nat {

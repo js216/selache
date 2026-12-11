@@ -435,6 +435,13 @@ __sel_fft_r4.:
       L9 = R0;
       RTS;
 
+.__sel_fft_r4..end:
+      .type __sel_fft_r4.,STT_FUNC;
+
+// sel_fft_rev's and sel_fft's driver, in a section of its own: the
+// stepped calls (stage.c) link only the kernel above.
+.SECTION/SW seg_auto_swco.__sel_fft_r4_all.;
+
 // void __sel_fft_r4_all(const struct __sel_fft_r4_all *d)   (fft_internal.h)
 //   R4 = d: re, im, tw_re, tw_im, n, h: the passes of quarter h, h / 4,
 //   ... down to 4, each as __sel_fft_r4 with the whole pass, the
@@ -553,6 +560,38 @@ __sel_fft_r4_all.:
       JUMP (M14, I12) (DB);
       RFRAME;
       NOP;
-.__sel_fft_r4..end:
-      .type __sel_fft_r4.,STT_FUNC;
+.__sel_fft_r4_all..end:
       .type __sel_fft_r4_all.,STT_FUNC;
+
+// What the link places this code by (selcc's facts, seld place.rs): its
+// statements a run, as selcc counts them, each loop taken 10 times.
+//   fn __sel_fft_r4. 5501 0 0
+//   fn __sel_fft_r4_all. 109 0 0
+//   call __sel_fft_r4_all. __sel_fft_r4. 5
+.SECTION/DOUBLE32 .sel_place;
+.VAR .sel_place_text. = 0x5F206E66;
+.VAR = 0x6C65735F;
+.VAR = 0x7466665F;
+.VAR = 0x2E34725F;
+.VAR = 0x30353520;
+.VAR = 0x20302031;
+.VAR = 0x6E660A30;
+.VAR = 0x735F5F20;
+.VAR = 0x665F6C65;
+.VAR = 0x725F7466;
+.VAR = 0x6C615F34;
+.VAR = 0x31202E6C;
+.VAR = 0x30203930;
+.VAR = 0x630A3020;
+.VAR = 0x206C6C61;
+.VAR = 0x65735F5F;
+.VAR = 0x66665F6C;
+.VAR = 0x34725F74;
+.VAR = 0x6C6C615F;
+.VAR = 0x5F5F202E;
+.VAR = 0x5F6C6573;
+.VAR = 0x5F746666;
+.VAR = 0x202E3472;
+.VAR = 0x00000A35;
+.VAR = 0x00000000;
+.ENDSEG;
