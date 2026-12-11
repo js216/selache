@@ -272,9 +272,12 @@ struct ElfHeader {
 
 struct SectionHeader {
     sh_name: u32,
+    sh_type: u32,
     sh_addr: u32,
     sh_offset: u32,
     sh_size: u32,
+    sh_link: u32,
+    sh_entsize: u32,
 }
 
 struct ProgramHeader {
@@ -312,9 +315,12 @@ fn parse_section_headers(data: &[u8], hdr: &ElfHeader) -> Vec<SectionHeader> {
         }
         out.push(SectionHeader {
             sh_name: read_u32(data, off),
+            sh_type: read_u32(data, off + 4),
             sh_addr: read_u32(data, off + 12),
             sh_offset: read_u32(data, off + 16),
             sh_size: read_u32(data, off + 20),
+            sh_link: read_u32(data, off + 24),
+            sh_entsize: read_u32(data, off + 36),
         });
     }
     out
@@ -341,6 +347,18 @@ fn get_section_names(data: &[u8], hdr: &ElfHeader, sections: &[SectionHeader]) -
         .iter()
         .map(|s| read_cstr(strtab, s.sh_name as usize))
         .collect()
+}
+
+/// The value of symbol `name` in an executable's symbol table.
+fn symbol_value(data: &[u8], name: &str) -> Option<u32> {
+    let hdr = parse_elf_header(data)?;
+    let sections = parse_section_headers(data, &hdr);
+    let symtab = sections.iter().find(|s| s.sh_type == 2)?;
+    let strtab = &sections[symtab.sh_link as usize];
+    (0..symtab.sh_size as usize / 16).find_map(|i| {
+        let off = symtab.sh_offset as usize + i * 16;
+        (read_cstr(data, strtab.sh_offset as usize + read_u32(data, off) as usize) == name).then(|| read_u32(data, off + 4))
+    })
 }
 
 fn parse_program_headers(data: &[u8], hdr: &ElfHeader) -> Vec<ProgramHeader> {
@@ -649,45 +667,19 @@ fn two_objects_merge_into_one_section() {
     assert!(merged_size >= 48, "merged size: {merged_size}");
 }
 
+/// Code in 48-bit memory, normal-word data in 32-bit memory: each
+/// output section starts at its memory's first unit, and the data keeps
+/// five bytes a word in the executable, marked so (`sh_entsize` 5).
 #[test]
 fn multiple_memory_segments() {
+    use selelf::attributes::MemKind;
     let work = make_workdir("multi_seg");
-    let code = vec![0xAAu8; 24];
-    let data_sec = vec![0xBBu8; 16];
-
-    let doj = make_doj(
-        &[
-            DojSection {
-                name: "seg_pmco",
-                data: &code,
-                sh_type: 1,
-                sh_flags: 0x6,
-            },
-            DojSection {
-                name: "seg_dmda",
-                data: &data_sec,
-                sh_type: 1,
-                sh_flags: 0x3,
-            },
-        ],
-        &[
-            DojSymbol {
-                name: "_main",
-                section_index_1based: 1,
-                value: 0,
-                bind: 1,
-                stype: 2,
-            },
-            DojSymbol {
-                name: "_data",
-                section_index_1based: 2,
-                value: 0,
-                bind: 1,
-                stype: 1,
-            },
-        ],
-    );
-    write_file(&work, "main.doj", &doj);
+    let mut w = selelf::elf_write::ElfWriter::new();
+    let code = w.add_text_section("seg_pmco", &[0xAAu8; 24]);
+    let data = w.add_word_data_section("seg_dmda", &[0x3f, 0x80, 0, 0, 0, 0x40, 0, 0, 0, 0, 1, 2, 3, 4, 5], MemKind::DmWord, 1);
+    w.add_function("_main", code, 0, 4);
+    w.add_object("_data", data, 2, 1);
+    write_file(&work, "main.doj", &w.finish());
     write_text(&work, "test.ldf", LDF_CODE_AND_DATA);
 
     let (rc, _, err) = run_seld(&["-T", "test.ldf", "-o", "out.dxe", "main.doj"], &work);
@@ -707,11 +699,31 @@ fn multiple_memory_segments() {
         }
         if name == "dxe_data" {
             assert_eq!(sections[i].sh_addr, 0x000B_0000, "data addr");
+            assert_eq!((sections[i].sh_size, sections[i].sh_entsize), (15, 5));
+            let off = sections[i].sh_offset as usize;
+            assert_eq!(dxe[off + 10..off + 15], [1, 2, 3, 4, 5]);
             data_found = true;
         }
     }
     assert!(code_found, "dxe_code not found");
     assert!(data_found, "dxe_data not found");
+    assert_eq!(symbol_value(&dxe, "_data"), Some(0x000B_0002));
+}
+
+/// Byte-addressed data has no place in 32-bit memory: its symbols and
+/// relocations count bytes, which no normal-word address can name.
+#[test]
+fn byte_data_in_word_memory_is_refused() {
+    let work = make_workdir("byte_in_nw");
+    let mut w = selelf::elf_write::ElfWriter::new();
+    let code = w.add_text_section("seg_pmco", &[0xAAu8; 24]);
+    w.add_data_section("seg_dmda", &[0xBBu8; 16]);
+    w.add_function("_main", code, 0, 4);
+    write_file(&work, "main.doj", &w.finish());
+    write_text(&work, "test.ldf", LDF_CODE_AND_DATA);
+    let (rc, _, err) = run_seld(&["-T", "test.ldf", "-o", "out.dxe", "main.doj"], &work);
+    assert_ne!(rc, 0);
+    assert!(err.contains("byte-addressed data cannot go into 32-bit memory"), "{err}");
 }
 
 #[test]

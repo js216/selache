@@ -1560,16 +1560,7 @@ const ILADI: u32 = 1 << 8;
 /// 0x00080000 and at 0x00100000 to 0x001FFFFF (long-word and short-word
 /// space) have no byte equivalent, nor have the byte ones none of these
 /// reach.
-const WORD_SPACE: [(u32, u32, u32); 8] = [
-    (0x0008_0000, 0x0010_0000, 0x0020_0000),
-    (0x0800_0000, 0x1000_0000, 0x2000_0000),
-    (0x0100_0000, 0x0200_0000, 0x4000_0000),
-    (0x0200_0000, 0x0400_0000, 0x5000_0000),
-    (0x0400_0000, 0x0800_0000, 0x6000_0000),
-    (0x1000_0000, 0x1800_0000, 0x8000_0000),
-    (0x1800_0000, 0x2000_0000, 0xC000_0000),
-    (0x0040_0000, 0x0100_0000, 0x8100_0000),
-];
+const WORD_SPACE: [(u32, u32, u32); 8] = selelf::memmap::NW_SPACE;
 
 /// W2B: the byte address of normal-word `a`, `a` itself in byte space,
 /// or `None` where there is none (ILADI).

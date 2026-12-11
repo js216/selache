@@ -187,6 +187,11 @@ fn convert_to_boot(raw: &[u8], width: WordWidth) -> Vec<u8> {
         }
         WordWidth::ByteWidth => raw.to_vec(),
         WordWidth::NormalWord => convert_nw_to_boot(raw),
+        WordWidth::Data48 => {
+            let mut d = raw.to_vec();
+            reverse_48(&mut d);
+            d
+        }
     }
 }
 
@@ -212,6 +217,9 @@ enum WordWidth {
     ByteWidth,
     /// Normal-word data: 40-bit → 32-bit.
     NormalWord,
+    /// Data in 48-bit memory: each word's six bytes reversed, as the
+    /// memory holds a 48-bit word least significant byte first.
+    Data48,
 }
 
 /// A loadable section extracted from an ELF executable.
@@ -337,6 +345,12 @@ fn collect_sections(elf_data: &[u8], header: &elf::Elf32Header) -> Result<Vec<Lo
             } else {
                 WordWidth::IvCode
             }
+        } else if shdr.sh_entsize == 6 {
+            // seld marks data in 48-bit memory by its six bytes a word.
+            WordWidth::Data48
+        } else if shdr.sh_entsize == 5 {
+            // And data in 32-bit memory by its five (40 bits a word).
+            WordWidth::NormalWord
         } else if section_is_byte_width(name) || in_bw_l1 || in_bw_l2 {
             WordWidth::ByteWidth
         } else {
@@ -365,7 +379,19 @@ fn collect_sections(elf_data: &[u8], header: &elf::Elf32Header) -> Result<Vec<Lo
         // very small synthetic test addresses pass through unchanged.
         const SYS_FABRIC_OFFSET: u32 = 0x2800_0000;
         let a = shdr.sh_addr;
-        let translated = if in_pm_nw && matches!(width, WordWidth::IvCode) {
+        // Data in word memory: the bytes its first word is, through the
+        // fabric if in L1.
+        let fabric = |b: u32| if L1_BW.contains(&b) { b + SYS_FABRIC_OFFSET } else { b };
+        let word_data = match width {
+            WordWidth::Data48 => Some(selelf::memmap::w48_to_byte(a).map(fabric).ok_or_else(|| {
+                Error::InvalidElf(format!("section `{name}` at 0x{a:08X}: no 48-bit word there"))
+            })?),
+            WordWidth::NormalWord => selelf::memmap::nw_to_byte(a).map(fabric),
+            _ => None,
+        };
+        let translated = if let Some(b) = word_data {
+            b
+        } else if in_pm_nw && matches!(width, WordWidth::IvCode) {
             let base = a & !0xFFFF;
             base * 4 + (a - base) * 6 + SYS_FABRIC_OFFSET
         } else if in_pm_nw {
@@ -1303,6 +1329,41 @@ mod tests {
 
         assert!(!data_block.data.is_empty());
     }
+    /// A test ELF with one data section at `addr` marked `entsize` bytes
+    /// a word, as seld marks data in 32-bit (5) and 48-bit (6) memory.
+    fn make_word_data_elf(addr: u32, data: &[u8], entsize: u32) -> Vec<u8> {
+        let mut elf = make_test_data_elf(addr, data);
+        let shdr_off = u32::from_le_bytes(elf[32..36].try_into().unwrap()) as usize;
+        elf[shdr_off + 40 + 36..shdr_off + 40 + 40].copy_from_slice(&entsize.to_le_bytes());
+        elf
+    }
+
+    /// Normal words, five bytes each in the executable: the top 32 bits
+    /// least significant first at the bytes the normal word names, in L1
+    /// through the fabric and in L2 from 0x20000000 (normal word
+    /// 0x08000000, selelf memmap.rs), which used to load at the normal
+    /// word's own number.
+    #[test]
+    fn test_normal_words_load_at_their_bytes() {
+        let words = [0x11, 0x22, 0x33, 0x44, 0x55, 0x3f, 0x80, 0x00, 0x00, 0x00];
+        for (addr, at) in [(0x000B_0001, 0x282C_0004), (0x0800_0004, 0x2000_0010)] {
+            let blocks = generate_boot_stream(&make_word_data_elf(addr, &words, 5), &default_opts()).unwrap();
+            let b = blocks.iter().find(|b| b.target_addr == at).unwrap_or_else(|| panic!("no block at 0x{at:08x}"));
+            assert_eq!(b.data, [0x44, 0x33, 0x22, 0x11, 0x00, 0x00, 0x80, 0x3f]);
+        }
+    }
+
+    /// Data in 48-bit memory, six bytes a word: each word reversed (the
+    /// memory holds it least significant byte first, as 48-bit code) at
+    /// six bytes a word from its block's base.
+    #[test]
+    fn test_48_bit_data_loads_as_48_bit_words() {
+        let words = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+        let blocks = generate_boot_stream(&make_word_data_elf(0x000E_0002, &words, 6), &default_opts()).unwrap();
+        let b = blocks.iter().find(|b| b.target_addr == 0x2838_000C).expect("48-bit word 2 of block 3");
+        assert_eq!(b.data, [6, 5, 4, 3, 2, 1, 12, 11, 10, 9, 8, 7]);
+    }
+
     #[test]
     fn test_bflag_constants() {
         // Verify flag bit positions match the expected header byte layout.

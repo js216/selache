@@ -7,6 +7,7 @@
 //! Produces valid ELF32 files targeting the SHARC+ processor,
 //! suitable for linking with seld.
 
+use crate::attributes::{write_mem_kinds, MemKind, SHT_ATTRIBUTES};
 use crate::elf::{
     Endian, ELFDATA2LSB, ELF_MAGIC, SHF_ALLOC, SHF_EXECINSTR, SHF_WRITE, SHN_UNDEF, SHT_NOBITS,
     SHT_PROGBITS, SHT_RELA, SHT_STRTAB, SHT_SYMTAB, STB_GLOBAL, STB_LOCAL,
@@ -23,6 +24,7 @@ const ELFCLASS32: u8 = 1;
 const EV_CURRENT: u8 = 1;
 
 /// A user-defined section to be placed in the ELF.
+#[derive(Clone)]
 struct Section {
     name: String,
     sh_type: u32,
@@ -35,9 +37,13 @@ struct Section {
     alignment: u32,
     /// Entry size (sh_entsize). 0 for most sections; 1 for SW code.
     entsize: u32,
+    /// How its contents are addressed; the attributes section `finish`
+    /// adds says so for every kind but `Byte`.
+    mem_kind: MemKind,
 }
 
 /// A symbol to be emitted in the symbol table.
+#[derive(Clone)]
 struct Symbol {
     name: String,
     section_idx: u16,
@@ -48,6 +54,7 @@ struct Symbol {
 }
 
 /// A relocation entry targeting a section.
+#[derive(Clone)]
 struct Relocation {
     /// Index of the section being relocated (user section index, 1-based).
     section_idx: u16,
@@ -58,6 +65,7 @@ struct Relocation {
 }
 
 /// Builder for constructing ELF32 relocatable objects (.doj).
+#[derive(Clone)]
 pub struct ElfWriter {
     sections: Vec<Section>,
     symbols: Vec<Symbol>,
@@ -96,6 +104,7 @@ impl ElfWriter {
             nobits_size: 0,
             alignment: 1,
             entsize: 1,
+            mem_kind: MemKind::Byte,
         });
         self.sections.len() as u16
     }
@@ -110,6 +119,7 @@ impl ElfWriter {
             nobits_size: 0,
             alignment: 2,
             entsize: 0,
+            mem_kind: MemKind::Byte,
         });
         self.sections.len() as u16
     }
@@ -134,6 +144,20 @@ impl ElfWriter {
         idx
     }
 
+    /// Add a word-addressed data section of `kind` (`MemKind::DmWord`,
+    /// five bytes a word, or `MemKind::PmWord`, six), aligned to
+    /// `align_words` words.  Its symbol values and relocation offsets
+    /// count words; `finish` records the kind in an attributes section.
+    pub fn add_word_data_section(&mut self, name: &str, data: &[u8], kind: MemKind, align_words: u32) -> u16 {
+        let idx = self.add_section(name, SHT_PROGBITS, SHF_ALLOC | SHF_WRITE, data);
+        if let Some(sec) = self.sections.last_mut() {
+            sec.entsize = 1;
+            sec.alignment = align_words.max(1);
+            sec.mem_kind = kind;
+        }
+        idx
+    }
+
     /// Add a read-only data section (SHT_PROGBITS, SHF_ALLOC).
     pub fn add_rodata_section(&mut self, name: &str, data: &[u8]) -> u16 {
         self.add_section(name, SHT_PROGBITS, SHF_ALLOC, data)
@@ -149,6 +173,7 @@ impl ElfWriter {
             nobits_size: size,
             alignment: 4,
             entsize: 0,
+            mem_kind: MemKind::Byte,
         });
         // Section indices: 0 = NULL, 1..N = user sections
         self.sections.len() as u16
@@ -164,6 +189,7 @@ impl ElfWriter {
             nobits_size: 0,
             alignment: 4,
             entsize: 0,
+            mem_kind: MemKind::Byte,
         });
         self.sections.len() as u16
     }
@@ -282,6 +308,23 @@ impl ElfWriter {
     ///   6. .shstrtab content
     ///   7. Section header table
     pub fn finish(&self) -> Vec<u8> {
+        let kinds: Vec<(u32, MemKind)> = self
+            .sections
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.mem_kind != MemKind::Byte)
+            .map(|(i, s)| ((i + 1) as u32, s.mem_kind))
+            .collect();
+        if kinds.is_empty() {
+            return self.finish_sections();
+        }
+        let mut w = self.clone();
+        let idx = w.add_section(".sel.attributes", SHT_ATTRIBUTES, 0, &write_mem_kinds(&kinds));
+        w.sections[usize::from(idx) - 1].alignment = 1;
+        w.finish_sections()
+    }
+
+    fn finish_sections(&self) -> Vec<u8> {
         let e = Endian::Little;
 
         // Partition symbols into locals and globals. Section symbols are local.

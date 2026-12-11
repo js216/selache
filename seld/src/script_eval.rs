@@ -234,7 +234,7 @@ fn eval_call(
 
             for ps in layout.placed.iter().filter(|ps| ps.output_name == want) {
                 lo = lo.min(ps.address);
-                hi = hi.max(ps.address.saturating_add(ps.size));
+                hi = hi.max(ps.address.saturating_add(ps.units));
             }
 
             if lo == u32::MAX {

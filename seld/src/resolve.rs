@@ -8,6 +8,8 @@ use selelf::elf::{
     self, Elf32Shdr, Elf32Sym, SHN_UNDEF, SHT_RELA, SHT_STRTAB, SHT_SYMTAB, STB_GLOBAL, STB_WEAK,
 };
 
+use selelf::attributes::{section_mem_kinds, MemKind, SHT_ATTRIBUTES};
+
 use crate::error::{Error, Result};
 
 /// Information about a loaded input object file.
@@ -18,6 +20,16 @@ pub struct InputObject {
     pub sections: Vec<Elf32Shdr>,
     pub section_names: Vec<String>,
     pub endian: elf::Endian,
+    /// Each section's memory kind, from the attributes section; empty
+    /// (all byte-addressed) when there is none.
+    pub kinds: Vec<MemKind>,
+}
+
+impl InputObject {
+    /// How section `idx`'s contents are addressed.
+    pub fn kind(&self, idx: usize) -> MemKind {
+        self.kinds.get(idx).copied().unwrap_or(MemKind::Byte)
+    }
 }
 
 /// A resolved symbol definition.
@@ -74,13 +86,45 @@ pub fn load_object(path: &str, data: Vec<u8>) -> Result<InputObject> {
         section_names.push(name.to_string());
     }
 
+    let kinds = section_kinds(path, &data, &sections, endian)?;
     Ok(InputObject {
         path: path.to_string(),
         data,
         sections,
         section_names,
         endian,
+        kinds,
     })
+}
+
+/// Each section's memory kind, read from the object's attributes
+/// sections.  A word-addressed data section must hold whole words.
+fn section_kinds(path: &str, data: &[u8], sections: &[Elf32Shdr], endian: elf::Endian) -> Result<Vec<MemKind>> {
+    let mut kinds = vec![MemKind::Byte; sections.len()];
+    for s in sections.iter().filter(|s| s.sh_type == SHT_ATTRIBUTES) {
+        let body = data
+            .get(s.sh_offset as usize..s.sh_offset as usize + s.sh_size as usize)
+            .ok_or_else(|| Error::Parse(format!("{path}: the attributes section runs past the file")))?;
+        let found = section_mem_kinds(body, endian).map_err(|e| Error::Parse(format!("{path}: attributes: {e}")))?;
+        for (idx, k) in found {
+            let slot = kinds
+                .get_mut(idx as usize)
+                .ok_or_else(|| Error::Parse(format!("{path}: attributes name section {idx}, past the last")))?;
+            *slot = k;
+        }
+    }
+    for (i, k) in kinds.iter().enumerate() {
+        if let Some(w) = k.word_bytes() {
+            let s = &sections[i];
+            if s.sh_size as usize % w != 0 {
+                return Err(Error::Parse(format!(
+                    "{path}: section {i} holds {}-byte words but is 0x{:x} bytes",
+                    w, s.sh_size
+                )));
+            }
+        }
+    }
+    Ok(kinds)
 }
 
 /// Read symbols from an input object.

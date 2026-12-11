@@ -21,8 +21,13 @@ struct SectionData {
     /// In ISA mode this is not used; word_offset() uses byte length.
     parcel_count: u32,
     /// The largest `.ALIGN` in it, in bytes: the section starts on it, so
-    /// the padding `.ALIGN` puts in places what follows on it too.
+    /// the padding `.ALIGN` puts in places what follows on it too.  In a
+    /// word-addressed section, in words.
     align_bytes: u32,
+    /// A word-addressed data section (`.SECTION/NW` on data): each word
+    /// five bytes, a 40-bit word most significant byte first, its
+    /// symbols counting words.
+    is_word: bool,
 }
 
 impl SectionData {
@@ -34,6 +39,7 @@ impl SectionData {
             is_visa: is_visa && is_pm,
             parcel_count: 0,
             align_bytes: 0,
+            is_word: false,
         }
     }
 
@@ -41,7 +47,13 @@ impl SectionData {
     /// DM data words are 4 bytes.  In VISA mode: parcel_count tracks
     /// address units directly.
     fn word_offset(&self) -> u32 {
-        let unit = if self.is_pm { 6 } else { 4 };
+        let unit = if self.is_pm {
+            6
+        } else if self.is_word {
+            WORD_BYTES
+        } else {
+            4
+        };
         (self.code.len() / unit) as u32
     }
 
@@ -49,6 +61,18 @@ impl SectionData {
     fn visa_offset(&self) -> u32 {
         self.parcel_count
     }
+}
+
+/// The bytes of a word in a word-addressed data section: 40 bits.
+const WORD_BYTES: usize = 5;
+
+/// A word of a word-addressed data section: a 32-bit value in the top 32
+/// of its 40 bits, or all 40 with `.VAR/40`, most significant byte
+/// first.
+fn word_bytes(v: u64, full: bool) -> [u8; WORD_BYTES] {
+    let w = if full { v } else { v << 8 };
+    let b = w.to_be_bytes();
+    [b[3], b[4], b[5], b[6], b[7]]
 }
 
 /// A VISA NOP parcel, as selinstr encodes it, for `.ALIGN`'s padding.
@@ -128,6 +152,9 @@ fn parse_section_name(raw: &str) -> (String, bool, bool) {
 /// initialised by an address) work end-to-end.
 enum VarInit {
     Num(u32),
+    /// A constant past 32 bits but within 40: a word-addressed
+    /// section's `.VAR/40` word, an error anywhere else.
+    Wide(u64),
     Sym(String),
     /// Neither: the message for the error.
     Bad(String),
@@ -169,7 +196,10 @@ fn data_value(val_str: &str) -> VarInit {
     if let Some(v) = crate::asmparse::eval_const_expr_pub(val_str) {
         return match u32::try_from(v).ok().or_else(|| i32::try_from(v).ok().map(|v| v as u32)) {
             Some(w) => VarInit::Num(w),
-            None => VarInit::Bad(format!("value {val_str} does not fit 32 bits")),
+            None => match u64::try_from(v) {
+                Ok(w) if w < 1 << 40 => VarInit::Wide(w),
+                _ => VarInit::Bad(format!("value {val_str} does not fit 32 bits")),
+            },
         };
     }
     // A floating-point constant is its IEEE single word, as an imm32f is
@@ -1090,7 +1120,20 @@ fn process_directives(line: &ParsedLine, state: &mut DirectiveState<'_>) -> Resu
         Directive::Section(raw_name) => {
             let (name, is_pm, force_nw) = parse_section_name(raw_name);
             let visa_for_section = state.visa && !force_nw;
+            let fresh = !state.sections.iter().any(|(n, _)| *n == name);
             let idx = ensure_section(state.sections, &name, is_pm, visa_for_section);
+            // `/NW` on a data section makes it word-addressed.
+            let word = force_nw && !is_pm;
+            let sec = &mut state.sections[idx].1;
+            if fresh {
+                sec.is_word = word;
+            } else if sec.is_word != word {
+                return Err(crate::error::Error::Assemble(format!(
+                    "section {name} is {} here but was opened {}",
+                    if word { "word-addressed" } else { "not word-addressed" },
+                    if word { "without /NW" } else { "with /NW" }
+                )));
+            }
             *state.current_section_idx = Some(idx);
         }
         Directive::Global(names) => {
@@ -1125,6 +1168,11 @@ fn process_directives(line: &ParsedLine, state: &mut DirectiveState<'_>) -> Resu
                 false,
                 state.visa,
             );
+            if state.sections[idx].1.is_word {
+                return Err(crate::error::Error::Assemble(
+                    ".ADDR32 places a byte offset, and a word-addressed section has none".into(),
+                ));
+            }
             state.addr32.push((idx, place.clone(), target.clone()));
         }
         Directive::Var(raw_body) => {
@@ -1135,7 +1183,22 @@ fn process_directives(line: &ParsedLine, state: &mut DirectiveState<'_>) -> Resu
                 false,
                 state.visa,
             );
-            let (var_name, init_val) = parse_var_body(raw_body);
+            // `.VAR/40` gives a word-addressed section's whole 40-bit word.
+            let (full, raw_body) = match raw_body.trim_start().strip_prefix("/40") {
+                Some(rest) => (true, rest),
+                None => (false, raw_body.as_str()),
+            };
+            if full && !state.sections[idx].1.is_word {
+                return Err(crate::error::Error::Assemble(
+                    ".VAR/40: only a word-addressed (/NW) data section has 40-bit words".into(),
+                ));
+            }
+            let (var_name, init_val) = if full {
+                let (n, v) = parse_var_body(raw_body);
+                (n, Some(v.ok_or(crate::error::Error::Assemble(".VAR/40 with no value".into()))?))
+            } else {
+                parse_var_body(raw_body)
+            };
             // `name[N]`: N zero words (the parser refused any other array);
             // `name` alone one zero word, where it used to take none and the
             // next variable sat on it.
@@ -1150,6 +1213,38 @@ fn process_directives(line: &ParsedLine, state: &mut DirectiveState<'_>) -> Resu
             // which has its value.
             if (var_name.is_empty() && init_val.is_none()) || (!var_name.is_empty() && !crate::asmparse::is_symbol_name(&var_name)) {
                 return Err(crate::error::Error::Assemble(format!(".VAR: not a variable: {raw_body}")));
+            }
+            if state.sections[idx].1.is_word {
+                let sec = &mut state.sections[idx].1;
+                let word = sec.word_offset();
+                if !var_name.is_empty() {
+                    sec.symbols.push((var_name, word));
+                }
+                match init_val {
+                    Some(VarInit::Num(val)) => sec.code.extend_from_slice(&word_bytes(u64::from(val), full)),
+                    Some(VarInit::Wide(val)) if full => sec.code.extend_from_slice(&word_bytes(val, true)),
+                    Some(VarInit::Wide(_)) => {
+                        return Err(crate::error::Error::Assemble(format!(
+                            ".VAR: {raw_body}: a value past 32 bits needs .VAR/40"
+                        )))
+                    }
+                    Some(VarInit::Sym(target)) => {
+                        let (symbol, addend) = parse_sym_plus_offset(&target);
+                        sec.code.extend_from_slice(&[0; WORD_BYTES]);
+                        state.var_relocs.push(PendingReloc {
+                            section_idx: idx,
+                            byte_offset: word,
+                            symbol,
+                            rela_type: selelf::elf::R_SHARC_ADDR32 as u8,
+                            addend: addend as i32,
+                        });
+                    }
+                    Some(VarInit::Bad(msg)) => {
+                        return Err(crate::error::Error::Assemble(format!(".VAR: {msg}")))
+                    }
+                    None => sec.code.extend(std::iter::repeat_n(0u8, WORD_BYTES * words)),
+                }
+                return Ok(());
             }
             let sec = &mut state.sections[idx].1;
             // DM data sections use byte offsets in symbol values so
@@ -1189,6 +1284,9 @@ fn process_directives(line: &ParsedLine, state: &mut DirectiveState<'_>) -> Resu
                 Some(VarInit::Bad(msg)) => {
                     return Err(crate::error::Error::Assemble(format!(".VAR: {msg}")))
                 }
+                Some(VarInit::Wide(v)) => {
+                    return Err(crate::error::Error::Assemble(format!(".VAR: value 0x{v:X} does not fit 32 bits")))
+                }
                 None => sec.code.extend(std::iter::repeat_n(0u8, 4 * words)),
             }
         }
@@ -1213,9 +1311,18 @@ fn process_directives(line: &ParsedLine, state: &mut DirectiveState<'_>) -> Resu
                     }
                     return Ok(());
                 }
-                let unit = if sec.is_pm { 6 } else { 4 };
+                let unit = if sec.is_pm {
+                    6
+                } else if sec.is_word {
+                    WORD_BYTES
+                } else {
+                    4
+                };
                 let current_words = sec.code.len() / unit;
-                if !sec.is_pm {
+                if sec.is_word {
+                    // A word-addressed section's alignment counts words.
+                    sec.align_bytes = sec.align_bytes.max(b as u32);
+                } else if !sec.is_pm {
                     sec.align_bytes = sec.align_bytes.max((b * unit) as u32);
                 }
                 if b > 0 {
@@ -1234,6 +1341,7 @@ fn process_directives(line: &ParsedLine, state: &mut DirectiveState<'_>) -> Resu
             let value = match data_value(value) {
                 VarInit::Num(n) => format!("0x{n:X}"),
                 VarInit::Sym(s) => s,
+                VarInit::Wide(_) => return Err(crate::error::Error::Assemble(format!(".SET {name}: {value} does not fit 32 bits"))),
                 VarInit::Bad(msg) => return Err(crate::error::Error::Assemble(format!(".SET {name}: {msg}"))),
             };
             state.aliases.insert(name.clone(), value);
@@ -1379,6 +1487,8 @@ fn emit_elf_bytes(
             idx
         } else if sec_data.is_pm {
             writer.add_text_section(name, &sec_data.code)
+        } else if sec_data.is_word {
+            writer.add_word_data_section(name, &sec_data.code, selelf::attributes::MemKind::DmWord, sec_data.align_bytes)
         } else {
             let idx = writer.add_data_section(name, &sec_data.code);
             writer.align_at_least(idx, sec_data.align_bytes);
@@ -1880,7 +1990,7 @@ mod tests {
         }
         assert!(matches!(parse_var_body("x = f. + 4").1, Some(VarInit::Sym(_))));
         for body in ["x = 0x100000005", "x = -0x80000001", "x = 1 << 40", "x = foo bar", "x = foo + 0x100000000"] {
-            assert!(matches!(parse_var_body(body).1, Some(VarInit::Bad(_))), "{body}");
+            assert!(matches!(parse_var_body(body).1, Some(VarInit::Bad(_) | VarInit::Wide(_))), "{body}");
             assert!(assemble_source(&format!(".SECTION/DM seg_dmda;\n.VAR {body};\n"), false).is_err(), "{body}");
         }
     }

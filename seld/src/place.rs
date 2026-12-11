@@ -462,7 +462,7 @@ mod tests {
             names.push(".strtab".to_string());
             data.extend_from_slice(&strtab);
         }
-        InputObject { path: path.into(), data, sections: hdrs, section_names: names, endian: selelf::elf::Endian::Little }
+        InputObject { path: path.into(), data, sections: hdrs, section_names: names, endian: selelf::elf::Endian::Little, kinds: Vec::new() }
     }
 
     /// A function called a thousand times a run from `main` in another

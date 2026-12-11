@@ -4,7 +4,8 @@
 
 use std::collections::HashMap;
 
-use selelf::elf::{SHT_NOBITS, SHT_PROGBITS};
+use selelf::attributes::MemKind as SecKind;
+use selelf::elf::{Elf32Shdr, SHF_EXECINSTR, SHT_NOBITS, SHT_PROGBITS};
 
 use crate::error::{Error, Result};
 use crate::gc::LiveSections;
@@ -36,12 +37,131 @@ pub struct PlacedSection {
     pub output_name: String,
     pub object_idx: usize,
     pub input_section_idx: usize,
+    /// Where it starts, in its memory's address units.
     pub address: u32,
+    /// Its bytes in the executable (`data`'s length, or what it would be
+    /// for a NOBITS section).
     pub size: u32,
     pub data: Vec<u8>,
     pub is_nobits: bool,
     pub qualifier: SectionQualifier,
     pub target_memory: String,
+    /// The address units of its memory it takes.
+    pub units: u32,
+    /// The executable's bytes for one address unit of its memory: 1 in
+    /// byte memory, 2 for 16-bit, 5 for 32-bit (a normal word is kept as
+    /// 40 bits, the low eight zero), 6 for 48-bit and 8 for 64-bit.
+    pub unit_bytes: u32,
+    /// How a word-addressed data section was laid out; `None` for the
+    /// others.
+    pub word: Option<WordData>,
+}
+
+/// A word-addressed data section as placed: what its words' addresses
+/// are and how each is stored.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WordData {
+    /// The address of its word 0 as code reaches it: the normal-word
+    /// address in byte memory, else the address in its memory's units.
+    /// Symbol values and relocation offsets in it count words from here.
+    pub base: u32,
+    /// The bytes each word takes in `data`.
+    pub bytes: u32,
+    /// Whether a word is stored least significant byte first (four bytes
+    /// in byte memory, as the memory holds it) or most significant first
+    /// (40 or 48 bits in a word-wide memory, as the executable keeps it).
+    pub le: bool,
+}
+
+impl PlacedSection {
+    /// The address a symbol `st_value` into this section names: a
+    /// short-word address in SW code (`sw_pm_address`), a word address
+    /// in a word-addressed data section, else the memory's own address.
+    pub fn symbol_address(&self, st_value: u32) -> u32 {
+        if let Some(w) = self.word {
+            return w.base.wrapping_add(st_value);
+        }
+        match self.qualifier {
+            SectionQualifier::Sw => sw_pm_address(self.address) + st_value,
+            _ => self.address + st_value,
+        }
+    }
+}
+
+/// The executable's bytes for one address unit of a memory whose units
+/// are `stride` bytes wide (`byte_stride_for_width`): a normal word
+/// keeps 40 bits, as the loader reads it.
+pub(crate) fn unit_bytes_for_stride(stride: u32) -> u32 {
+    if stride == 4 {
+        5
+    } else {
+        stride.max(1)
+    }
+}
+
+/// How a word-addressed data section of `kind` goes into memory whose
+/// units are `stride` bytes wide: the bytes each word takes in the
+/// executable, whether least significant first, and the address units
+/// a word takes.  A normal word is four bytes of byte memory, one unit
+/// of 32-bit or 48-bit memory; 16-bit and 64-bit memory take none.
+fn word_layout(kind: SecKind, stride: u32) -> Option<(u32, bool, u32)> {
+    kind.word_bytes()?;
+    match stride {
+        1 => Some((4, true, 4)),
+        4 => Some((5, false, 1)),
+        6 => Some((6, false, 1)),
+        _ => None,
+    }
+}
+
+/// A word-addressed section's words, `in_bytes` each, most significant
+/// first, as `out_bytes` bytes each: the top 32 bits least significant
+/// first in byte memory (the low 8 of a 40-bit word and 16 of a 48-bit
+/// one dropped, as a normal word holds 32), else most significant first,
+/// cut or padded with zeros on the right (a 40-bit value sits in a
+/// 48-bit word's top 40 bits).
+pub(crate) fn convert_words(raw: &[u8], in_bytes: usize, out_bytes: u32, le: bool) -> Vec<u8> {
+    let out_bytes = out_bytes as usize;
+    let mut out = Vec::with_capacity(raw.len() / in_bytes * out_bytes);
+    for w in raw.chunks_exact(in_bytes) {
+        if le {
+            out.extend(w[..4].iter().rev());
+        } else {
+            out.extend((0..out_bytes).map(|i| w.get(i).copied().unwrap_or(0)));
+        }
+    }
+    out
+}
+
+/// What section `sec` of `kind` takes in memory of unit `stride`: its
+/// size in the cursor's byte count (units times `stride`, `allocate`
+/// divides back), its alignment in units, and its word layout.
+fn footprint(
+    sec: &Elf32Shdr,
+    kind: SecKind,
+    stride: u32,
+    code: bool,
+) -> std::result::Result<(u32, u32, Option<(u32, bool, u32)>), String> {
+    let Some(in_bytes) = kind.word_bytes() else {
+        if stride != 1 && !code && sec.sh_flags & SHF_EXECINSTR == 0 {
+            return Err(format!(
+                "byte-addressed data cannot go into {}-bit memory: its offsets count bytes",
+                stride * 8
+            ));
+        }
+        let bytes = if code { (sec.sh_size + 3) & !3 } else { sec.sh_size };
+        return Ok((bytes, sec.sh_addralign, None));
+    };
+    if code {
+        return Err("word-addressed data cannot go into a code section".into());
+    }
+    let Some(wl) = word_layout(kind, stride) else {
+        return Err(format!("word-addressed data cannot go into {}-bit memory", stride * 8));
+    };
+    let words = sec.sh_size / in_bytes as u32;
+    // Its alignment counts words; in byte memory a word is four units.
+    let align = sec.sh_addralign.max(1) * if stride == 1 { 4 } else { 1 };
+    Ok((words * wl.2 * stride, align, Some(wl)))
 }
 
 /// The result of laying out all sections.
@@ -505,8 +625,8 @@ fn held_for_later(
                     {
                         continue;
                     }
-                    let bytes = if code { (sec.sh_size + 3) & !3 } else { sec.sh_size };
-                    let align = o.alignment.unwrap_or(1).max(sec.sh_addralign).max(1);
+                    let Ok((bytes, in_align, _)) = footprint(sec, obj.kind(si), stride, code) else { continue };
+                    let align = o.alignment.unwrap_or(1).max(in_align).max(1);
                     let can_spill = named_later(&later[i + 1..], &obj.path, name, variables);
                     held.push(((oi, si), bytes.div_ceil(stride.max(1)) + align - 1, can_spill));
                 }
@@ -629,8 +749,16 @@ fn place_output_section(
                     continue;
                 }
 
-                let size = sec.sh_size;
-                let data = if is_nobits {
+                let code = matches!(out_sec.qualifier, SectionQualifier::Sw | SectionQualifier::Pm);
+                let kind = obj.kind(sec_idx);
+                let stride = cursor.byte_stride.max(1);
+                let (alloc_size, input_align, word) = footprint(sec, kind, stride, code).map_err(|e| {
+                    Error::Parse(format!(
+                        "section `{sec_name}` of {} in output section `{}` (memory `{}`): {e}",
+                        obj.path, out_sec.name, out_sec.target_memory
+                    ))
+                })?;
+                let raw = if is_nobits {
                     Vec::new()
                 } else {
                     let off = sec.sh_offset as usize;
@@ -640,22 +768,17 @@ fn place_output_section(
                     }
                     obj.data[off..off + sz].to_vec()
                 };
-
-                let input_align = sec.sh_addralign;
-                let effective_align = sec_align.max(input_align);
-                // SW/PM code sections: rounds each
-                // input section's allocation to a 4-byte boundary
-                // (2-parcel alignment). Sections whose byte size is
-                // 2 mod 4 get 2 bytes of padding so the next section
-                // starts at a 4-byte-aligned offset.
-                let alloc_size = if matches!(
-                    out_sec.qualifier,
-                    SectionQualifier::Sw | SectionQualifier::Pm
-                ) {
-                    (size + 3) & !3
-                } else {
-                    size
+                // A word-addressed section's words go in as the memory
+                // holds them; any other section's bytes as they are.
+                let (data, size) = match (word, kind.word_bytes()) {
+                    (Some((out_b, le, _)), Some(in_b)) => {
+                        let words = sec.sh_size / in_b as u32;
+                        let data = if is_nobits { Vec::new() } else { convert_words(&raw, in_b, out_b, le) };
+                        (data, words * out_b)
+                    }
+                    _ => (raw, sec.sh_size),
                 };
+                let effective_align = sec_align.max(input_align);
                 // An input section that does not fit goes to the next
                 // output section naming it, as a later rule for the same
                 // input is the LDF's way of saying where the rest may
@@ -678,6 +801,24 @@ fn place_output_section(
                     Err(e) => return Err(e),
                 };
 
+                let word = match word {
+                    Some((bytes, le, _)) => {
+                        // In byte memory the code reaches the words
+                        // through their normal-word addresses.
+                        let base = if stride == 1 {
+                            selelf::memmap::byte_to_nw(addr).ok_or_else(|| {
+                                Error::Parse(format!(
+                                    "section `{sec_name}` of {} holds normal words, but byte 0x{addr:08x} of memory `{}` has no normal-word address",
+                                    obj.path, out_sec.target_memory
+                                ))
+                            })?
+                        } else {
+                            addr
+                        };
+                        Some(WordData { base, bytes, le })
+                    }
+                    None => None,
+                };
                 placed.push(PlacedSection {
                     output_name: out_sec.name.clone(),
                     object_idx: obj_idx,
@@ -688,6 +829,9 @@ fn place_output_section(
                     is_nobits,
                     qualifier: out_sec.qualifier,
                     target_memory: out_sec.target_memory.clone(),
+                    units: alloc_size.div_ceil(stride),
+                    unit_bytes: unit_bytes_for_stride(stride),
+                    word,
                 });
                 claimed.insert((obj_idx, sec_idx));
             }
@@ -816,11 +960,7 @@ fn find_entry_address(
                         // code is placed at its instruction address and
                         // st_value counts instructions, as for a
                         // relocation (relocate.rs, find_symbol_address).
-                        let pm_addr = match ps.qualifier {
-                            SectionQualifier::Sw => sw_pm_address(ps.address) + sym.st_value,
-                            _ => ps.address + sym.st_value,
-                        };
-                        return Some(pm_addr);
+                        return Some(ps.symbol_address(sym.st_value));
                     }
                 }
             }
@@ -965,6 +1105,7 @@ mod tests {
             sections: vec![shdr(0, 0), shdr(SHT_PROGBITS, 6)],
             section_names: vec![String::new(), "seg_dmda".into()],
             endian: selelf::elf::Endian::Little,
+            kinds: Vec::new(),
         };
         let objects = vec![obj("a.doj"), obj("b.doj")];
         let live = LiveSections::all(&objects);
@@ -1021,6 +1162,7 @@ mod tests {
             sections: vec![shdr(0, 0), shdr(SHT_PROGBITS, 8)],
             section_names: vec![String::new(), "seg_auto_swco.f.".into()],
             endian: selelf::elf::Endian::Little,
+            kinds: Vec::new(),
         }];
         let live = LiveSections::all(&objects);
         let mut vars = HashMap::new();
@@ -1068,6 +1210,7 @@ mod tests {
                 .collect(),
             section_names: std::iter::once(String::new()).chain(names.iter().map(|n| n.to_string())).collect(),
             endian: selelf::elf::Endian::Little,
+            kinds: Vec::new(),
         };
         let objects = vec![obj("a.doj", &["seg_auto_data.x.", "seg_auto_data.y."]), obj("b.doj", &["seg_late"])];
         let live = LiveSections::all(&objects);
@@ -1114,6 +1257,7 @@ mod tests {
             sections: vec![shdr(0, 0, 0), shdr(SHT_PROGBITS, 0, 6), shdr(SHT_PROGBITS, 6, 10)],
             section_names: vec![String::new(), "seg_code".into(), "seg_dmda".into()],
             endian: selelf::elf::Endian::Little,
+            kinds: Vec::new(),
         }];
         let live = LiveSections::all(&objects);
         let mut vars = HashMap::new();

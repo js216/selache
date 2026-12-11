@@ -523,7 +523,7 @@ fn memory_usage(ldf: &ldf_ast::Ldf, link_layout: &layout::Layout) -> String {
             .placed
             .iter()
             .filter(|ps| ps.target_memory == seg.name)
-            .map(|ps| u64::from(ps.size).div_ceil(stride) * stride)
+            .map(|ps| u64::from(ps.units) * stride)
             .sum();
         let reserved: u64 = link_layout
             .reserves

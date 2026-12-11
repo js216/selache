@@ -118,6 +118,32 @@ fn visa_byte_address(addr: u32) -> u32 {
     }
 }
 
+/// Where a data section's bytes start and how many there are in memory.
+/// seld marks data in 32-bit memory by its five bytes a word (a normal
+/// word kept as 40 bits, the low eight dropped in memory) and data in
+/// 48-bit memory by its six; any other data section is at its byte
+/// address as it is.
+fn data_extent(sec: &Elf32Shdr) -> Result<(u32, u32), String> {
+    let a = sec.sh_addr;
+    let at = |b: Option<u32>, what: &str| b.ok_or_else(|| format!("data at {what} 0x{a:08x}, which names no memory"));
+    match sec.sh_entsize {
+        5 => Ok((at(selelf::memmap::nw_to_byte(a), "normal word")?, sec.sh_size / 5 * 4)),
+        6 => Ok((at(selelf::memmap::w48_to_byte(a), "48-bit word")?, sec.sh_size)),
+        _ => Ok((a, sec.sh_size)),
+    }
+}
+
+/// A data section's bytes as memory holds them (`data_extent`): a
+/// normal word's top 32 bits and a 48-bit word's six bytes, least
+/// significant first.
+fn data_bytes(sec: &Elf32Shdr, body: &[u8]) -> Vec<u8> {
+    match sec.sh_entsize {
+        5 => body.chunks_exact(5).flat_map(|w| w[..4].iter().rev().copied()).collect(),
+        6 => body.chunks_exact(6).flat_map(|w| w.iter().rev().copied()).collect(),
+        _ => body.to_vec(),
+    }
+}
+
 fn decode_text(text: &str) -> Result<Instruction, String> {
     selas::asmparse::parse_standalone(text).map_err(|_| text.to_string())
 }
@@ -149,18 +175,20 @@ pub fn load(data: &[u8]) -> Result<Program, String> {
         if sec.sh_flags & SHF_ALLOC == 0 {
             continue;
         }
+        let data = sec.sh_flags & SHF_EXECINSTR == 0;
         if sec.sh_type == SHT_NOBITS {
-            prog.zero.push((sec.sh_addr, sec.sh_size));
+            let (at, len) = if data { data_extent(sec)? } else { (sec.sh_addr, sec.sh_size) };
+            prog.zero.push((at, len));
             continue;
         }
         if sec.sh_type != SHT_PROGBITS {
             continue;
         }
         let body = bytes_of(sec)?;
-        if sec.sh_flags & SHF_EXECINSTR == 0 {
+        if data {
             prog.data.push(DataImage {
-                byte_addr: sec.sh_addr,
-                bytes: body.to_vec(),
+                byte_addr: data_extent(sec)?.0,
+                bytes: data_bytes(sec, body),
             });
             continue;
         }

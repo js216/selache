@@ -404,6 +404,7 @@ mod tests {
             sections,
             section_names: names,
             endian: elf::Endian::Little,
+            kinds: Vec::new(),
         }
     }
 
@@ -679,6 +680,7 @@ mod tests {
                 sections,
                 section_names: names,
                 endian: elf::Endian::Little,
+                kinds: Vec::new(),
             },
             echo,
         )

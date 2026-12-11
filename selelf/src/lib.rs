@@ -3,10 +3,12 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 pub mod archive;
+pub mod attributes;
 pub mod elf;
 pub mod elf_write;
 pub mod error;
 pub mod extnames;
 pub mod glob;
+pub mod memmap;
 pub mod symindex;
 pub mod testutil;

@@ -149,14 +149,9 @@ pub fn generate(
                         && ps.input_section_idx == resolved.section_idx as usize
                     {
                         shndx = (i + 1) as u16;
-                        // For SW code: ps.address is BW, resolved.value
-                        // is in parcel units (PM-relative). Convert base
-                        // to PM then add the parcel offset.
-                        sym_value = if sec.is_short_word {
-                            sw_pm_address(ps.address) + resolved.value
-                        } else {
-                            ps.address + resolved.value
-                        };
+                        // SW code, word-addressed data and the rest
+                        // each name their own space (`symbol_address`).
+                        sym_value = ps.symbol_address(resolved.value);
                         break;
                     }
                 }
@@ -316,7 +311,16 @@ pub fn generate(
                 sh_link: 0,
                 sh_info: 0,
                 sh_addralign: 4,
-                sh_entsize: if sec.is_short_word { 1 } else { 0 },
+                // Data in 32-bit and 48-bit memory: the bytes a word
+                // takes (5 and 6), which the loader and the simulator
+                // read to unpack it.
+                sh_entsize: if sec.is_short_word {
+                    1
+                } else if !sec.is_executable && matches!(sec.unit_bytes, 5 | 6) {
+                    sec.unit_bytes
+                } else {
+                    0
+                },
             },
         );
         shdr_pos += SHDR_SIZE;
@@ -404,6 +408,9 @@ struct MergedSection {
     /// read to tell a VISA-layout section from a pure ISA (48-bit)
     /// one; plain-PM output sections keep `sh_entsize = 0`.
     is_short_word: bool,
+    /// The executable's bytes for one address unit of its memory
+    /// (`PlacedSection::unit_bytes`).
+    unit_bytes: u32,
     placed: Vec<PlacedSection>,
 }
 
@@ -471,6 +478,7 @@ fn collect_output_sections(placed: &[PlacedSection]) -> Vec<MergedSection> {
                 is_executable: is_exec,
                 is_writable: is_write,
                 is_short_word: is_sw,
+                unit_bytes: ps.unit_bytes,
                 placed: Vec::new(),
             });
             name_to_idx.insert(ps.output_name.clone(), idx);
@@ -479,9 +487,11 @@ fn collect_output_sections(placed: &[PlacedSection]) -> Vec<MergedSection> {
 
         let merged = &mut sections[idx];
 
-        // Pad to reach this section's address
+        // Pad to reach this section's address: its distance in units
+        // times the bytes of a unit.
+        let offset = (ps.address - merged.address) * merged.unit_bytes;
         if !ps.is_nobits && !merged.is_nobits {
-            let expected_offset = (ps.address - merged.address) as usize;
+            let expected_offset = offset as usize;
             if expected_offset > merged.data.len() {
                 // Code sections use FILL(0x1) = big-endian 16-bit
                 // value 0x0001, i.e. the two-byte pattern [0x00, 0x01].
@@ -500,11 +510,7 @@ fn collect_output_sections(placed: &[PlacedSection]) -> Vec<MergedSection> {
             merged.data.extend_from_slice(&ps.data);
         }
 
-        let end = ps.address + ps.size;
-        let section_end = merged.address + merged.size;
-        if end > section_end {
-            merged.size = end - merged.address;
-        }
+        merged.size = merged.size.max(offset + ps.size);
 
         merged.placed.push(ps.clone());
     }
@@ -561,6 +567,9 @@ mod tests {
             is_nobits: false,
             qualifier: SectionQualifier::Pm,
             target_memory: "mem".into(),
+            units: 0,
+            unit_bytes: 1,
+            word: None,
         }];
         let merged = collect_output_sections(&placed);
         assert_eq!(merged.len(), 1);
@@ -583,6 +592,9 @@ mod tests {
                 is_nobits: false,
                 qualifier: SectionQualifier::Pm,
                 target_memory: "mem".into(),
+                units: 0,
+                unit_bytes: 1,
+                word: None,
             },
             PlacedSection {
                 output_name: "code".into(),
@@ -594,6 +606,9 @@ mod tests {
                 is_nobits: false,
                 qualifier: SectionQualifier::Pm,
                 target_memory: "mem".into(),
+                units: 0,
+                unit_bytes: 1,
+                word: None,
             },
         ];
         let merged = collect_output_sections(&placed);

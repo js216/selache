@@ -40,6 +40,11 @@ fn exec_cycles(src: &str) -> (u32, u64) {
 }
 
 fn run(src: &str) -> Run {
+    run_with_asm(src, &[])
+}
+
+/// `run`, with more assembly sources linked in.
+fn run_with_asm(src: &str, extra: &[&str]) -> Run {
     let n = COUNTER.fetch_add(1, Ordering::SeqCst);
     let dir = std::env::temp_dir().join(format!("selcc_exec_{}_{n}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -57,7 +62,10 @@ fn run(src: &str) -> Run {
         ("startup", std::fs::read_to_string(root().join("libsel/src/support/startup.s")).unwrap()),
         ("runtime", std::fs::read_to_string(root().join("libsel/src/support/runtime.s")).unwrap()),
         ("fdiv", fdiv_asm.clone()),
-    ] {
+    ]
+    .into_iter()
+    .chain(extra.iter().enumerate().map(|(k, a)| (["x0", "x1", "x2", "x3"][k.min(3)], a.to_string())))
+    {
         let p = dir.join(format!("{name}.doj"));
         std::fs::write(&p, assemble(&text)).unwrap();
         objs.push(p.to_string_lossy().into_owned());
@@ -89,6 +97,74 @@ fn graph() -> bool {
 
 fn exec(src: &str) -> u32 {
     exec_cycles(src).0
+}
+
+/// A word-addressed table (`.SECTION/DM/NW`, five bytes a 40-bit word
+/// in the object) in L1 and in L2: the link lays each word down as the
+/// 32-bit normal word the memory holds (the top 32 of its 40 bits), and
+/// every name of it, from code, from C and from a data word, is its
+/// normal-word address (the byte address over four in L1, from
+/// 0x08000000 for L2's bytes from 0x20000000, selelf memmap.rs).
+/// Checked on the board too (2026-12-11): the same program returned 0.
+const NW_TABLE: &str = "
+.SECTION/DM/NW seg_dmda;
+.GLOBAL nwtab.;
+.ALIGN 2;
+.VAR nwtab. = 0x11223344;
+.VAR = 1.5;
+.VAR/40 = 0x3F22F9836E;
+.VAR = nwtab.;
+.VAR = nwtab. + 2;
+.VAR = nwtab2.;
+.SECTION/DM/NW seg_l2;
+.GLOBAL nwtab2.;
+.VAR nwtab2. = 0xCAFEF00D;
+.VAR = -1;
+.SECTION/PM seg_pmco;
+.GLOBAL nwget., nwbase.;
+nwget.:
+      I4 = R4;
+      R0 = DM(I4, M5);
+      I12 = DM(M7, I6);
+      JUMP (M14, I12) (DB);
+      RFRAME;
+      NOP;
+nwbase.:
+      R0 = nwtab.;
+      I12 = DM(M7, I6);
+      JUMP (M14, I12) (DB);
+      RFRAME;
+      NOP;
+";
+
+const NW_MAIN: &str = "
+    extern unsigned nwtab[], nwtab2[];
+    unsigned nwget(unsigned a);
+    unsigned nwbase(void);
+    static int in_l1(unsigned a) { return a >= 0x90000 && a < 0xE8000; }
+    static int in_l2(unsigned a) { return a >= 0x08000000 && a < 0x08040000; }
+    int main(void) {
+        unsigned t = (unsigned)nwtab, t2 = (unsigned)nwtab2;
+        int bad = 0;
+        if (t != nwbase()) bad |= 1;
+        if (!in_l1(t)) bad |= 2;
+        if (!in_l2(t2)) bad |= 4;
+        if (nwget(t) != 0x11223344) bad |= 8;
+        if (nwget(t + 1) != 0x3FC00000) bad |= 0x10;
+        if (nwget(t + 2) != 0x3F22F983) bad |= 0x20;
+        if (nwget(t + 3) != t) bad |= 0x40;
+        if (nwget(t + 4) != t + 2) bad |= 0x80;
+        if (nwget(t + 5) != t2) bad |= 0x100;
+        if (nwget(t2) != 0xCAFEF00D) bad |= 0x200;
+        if (nwget(t2 + 1) != 0xFFFFFFFF) bad |= 0x400;
+        if (t % 2) bad |= 0x800;
+        return bad;
+    }";
+
+#[test]
+fn a_word_addressed_table_reads_back_through_its_normal_words() {
+    let r = run_with_asm(NW_MAIN, &[NW_TABLE]);
+    assert_eq!(r.r0, 0, "{}", r.asm);
 }
 
 #[test]

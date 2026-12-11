@@ -10,7 +10,7 @@ use selelf::elf::{
 };
 
 use crate::error::{Error, Result};
-use crate::layout::{sw_pm_address, PlacedSection};
+use crate::layout::PlacedSection;
 use crate::ldf_ast::SectionQualifier;
 use crate::resolve::{InputObject, SymbolTable};
 
@@ -433,9 +433,11 @@ pub fn apply_relocations(
                 // 16-bit parcels; convert (addr + offset*2) / 2.
                 // For PM48 and other sections: address is already in
                 // the native unit and r_offset is in those units.
-                let pc_addr = match placed[site_ps_idx].qualifier {
-                    SectionQualifier::Sw => (placed[site_ps_idx].address + rela.r_offset * 2) / 2,
-                    _ => placed[site_ps_idx].address + rela.r_offset,
+                let site_word = placed[site_ps_idx].word;
+                let pc_addr = match (site_word, placed[site_ps_idx].qualifier) {
+                    (Some(w), _) => w.base + rela.r_offset,
+                    (None, SectionQualifier::Sw) => (placed[site_ps_idx].address + rela.r_offset * 2) / 2,
+                    (None, _) => placed[site_ps_idx].address + rela.r_offset,
                 };
                 let section_name = obj
                     .section_names
@@ -457,6 +459,28 @@ pub fn apply_relocations(
                 } else {
                     sym_final_addr
                 };
+                // In a word-addressed data section the offset counts
+                // words, and a data relocation fills a word's 32 bits.
+                if let Some(w) = site_word {
+                    if is_instruction_reloc(rela_type) {
+                        return Err(Error::Relocation(format!(
+                            "relocation type 0x{rela_type:x} at word 0x{:x} of `{section_name}` in {} patches an instruction, but the section holds data words",
+                            rela.r_offset, obj.path
+                        )));
+                    }
+                    let (value, effect) =
+                        compute_reloc_value(rela, sym_final_addr, pc_addr, false, &section_name, &obj.path)?;
+                    let data = &mut placed[site_ps_idx].data;
+                    let at = rela.r_offset as usize * w.bytes as usize;
+                    if at + w.bytes as usize > data.len() {
+                        return Err(Error::Relocation(format!(
+                            "relocation at word 0x{:x} of `{section_name}` in {} is past its end",
+                            rela.r_offset, obj.path
+                        )));
+                    }
+                    patch_word(&mut data[at..at + w.bytes as usize], w.le, rela_type, value, effect);
+                    continue;
+                }
                 let offset =
                     reloc_byte_offset(rela_type, rela.r_offset, placed[site_ps_idx].qualifier);
                 let do_loop = rela_type == R_SHARC_PM_PCREL24 && is_do_loop(&placed[site_ps_idx].data, offset);
@@ -498,22 +522,52 @@ pub fn apply_relocations(
 /// PM address is `sw_pm_address(ps.address) + st_value`, NOT
 /// `(ps.address + st_value)/2`. L2 SW code uses the ADSP-21569
 /// 0x00b80000 PM alias rather than the L1-only `byte / 2` mapping.
+///
+/// A symbol in a word-addressed data section is the word's address in
+/// the space the code reaches it through (`PlacedSection::symbol_address`),
+/// whatever relocation names it.
 fn find_symbol_address(
     object_idx: usize,
     section_idx: usize,
     st_value: u32,
     placed: &[PlacedSection],
 ) -> Option<u32> {
-    for ps in placed {
-        if ps.object_idx == object_idx && ps.input_section_idx == section_idx {
-            let addr = match ps.qualifier {
-                SectionQualifier::Sw => sw_pm_address(ps.address) + st_value,
-                _ => ps.address + st_value,
-            };
-            return Some(addr);
+    placed
+        .iter()
+        .find(|ps| ps.object_idx == object_idx && ps.input_section_idx == section_idx)
+        .map(|ps| ps.symbol_address(st_value))
+}
+
+/// Whether a relocation type patches a field of an instruction rather
+/// than a data word.
+fn is_instruction_reloc(rela_type: u32) -> bool {
+    matches!(
+        rela_type,
+        R_SHARC_PM24 | R_SHARC_PM32 | R_SHARC_PM_PCREL24 | R_SHARC_PM_PCREL6 | R_SHARC_PM_LOOP16
+    )
+}
+
+/// Patch one word of a word-addressed data section: its top 32 bits
+/// (the whole word when `le`, least significant byte first; else the
+/// first four bytes, most significant first) take the relocation as a
+/// 32-bit data word would.
+fn patch_word(word: &mut [u8], le: bool, rela_type: u32, value: u32, effect: RelocEffect) {
+    let mut v = [0u8; 4];
+    if le {
+        v.copy_from_slice(&word[..4]);
+    } else {
+        for (i, b) in v.iter_mut().enumerate() {
+            *b = word[3 - i];
         }
     }
-    None
+    patch_reloc(&mut v, 0, rela_type, value, effect);
+    if le {
+        word[..4].copy_from_slice(&v);
+    } else {
+        for (i, b) in v.iter().enumerate() {
+            word[3 - i] = *b;
+        }
+    }
 }
 
 /// Collect relocation entries grouped by the section they apply to.
@@ -836,6 +890,9 @@ mod tests {
             is_nobits: false,
             qualifier: SectionQualifier::Pm,
             target_memory: "mem_code".into(),
+            units: 0,
+            unit_bytes: 1,
+            word: None,
         }];
 
         let data =
