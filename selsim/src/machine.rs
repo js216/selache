@@ -1212,6 +1212,13 @@ pub struct Machine<'p> {
     /// hardware loop).
     conflict_cache: ConflictCache,
     cache_due: Vec<(u64, Option<u32>, u64)>,
+    /// The instruction counts before which a miss of a PM access to L2
+    /// puts its bubble (`l2_pm_bubble`), and the counts its fetch falls
+    /// due at, paid there instead.
+    l2_bubbles: Vec<(u64, u64)>,
+    paid_at_bubble: Vec<u64>,
+    /// The PM half of the running dual move read L2.
+    dual_pm_l2: bool,
     /// The instruction counts at which the misses outside a hardware loop
     /// that the cache's state predicted when their access ran fall due:
     /// on the board the cycle is lost at the access, not five on
@@ -1950,6 +1957,9 @@ impl<'p> Machine<'p> {
             fetch_dec: 0,
             conflict_cache: ConflictCache::default(),
             cache_due: Vec::new(),
+            l2_bubbles: Vec::new(),
+            paid_at_bubble: Vec::new(),
+            dual_pm_l2: false,
             due_early: Vec::new(),
             slot_lead: (0, 0, 0),
             restart_at: 0,
@@ -2670,6 +2680,44 @@ impl<'p> Machine<'p> {
             x += 2 * u64::from(e.dual_reads & 1) + u64::from(e.dual_reads >> 1 & 1);
         }
         x
+    }
+
+    /// A fetch a PM store or a PM load from L1 put off and the conflict
+    /// cache will not supply is a bubble in the fetch stream right behind
+    /// the access: the instructions after it form their addresses as if
+    /// an instruction more stood before them, and so request from L2
+    /// later, the bubble passing the execute stage once the access is done (the
+    /// board, item 46 probes: `R0 = PM(I9, M8); R1 = DM(I0, M0); NOP`
+    /// with I9 in L1 and I0 in L2, 24 cycles a copy in straight code on a
+    /// cold cache, 13 warm, 24 with a NOP more; with one to six NOPs
+    /// between the PM access and two L2 loads three apart, the loads
+    /// overlap; `R1 = DM(I0, M0); PM(I8, M8) = R0; NOP` both in L2, 24
+    /// cycles cold where a bubble three on left 23.5).  The cycle the
+    /// miss costs is paid where the fetch falls due, as before.
+    fn fetch_bubble(&mut self) {
+        let [y, a, _] = self.y_hist;
+        self.y_hist = [self.cycles.max(y), y, a];
+    }
+
+    /// A PM load from L2 asks for the bus three stages early, and the
+    /// bubble its miss leaves stands before the instruction three on, a
+    /// NOP's cycle and place there (the board, item 46 probes: in straight
+    /// code `R0 = PM(I8, M8)` from L2 and g - 1 NOPs, cold, costs what a
+    /// DM load with g NOPs does, g from 1 to 9: 24 cycles for g = 3 where
+    /// selsim had 13; `R0 = PM(I8, M8); NOP; NOP; R1 = DM(I0, M0)` waits
+    /// for the PM load's data, 47 cycles where warm takes 26, one NOP
+    /// less 25 either way; libsel's radix-4 kernel over L2 data, its
+    /// straight code before and after the loop and the loop's first
+    /// pass, 181 cycles a run short, 84 now).  The instruction it stands before is
+    /// running: it starts a cycle later and forms its address an
+    /// instruction later.
+    fn l2_pm_bubble(&mut self) {
+        let [y, a, b] = self.y_hist;
+        self.cur_x = b;
+        self.cur_x0 = b;
+        self.cycles += 1;
+        self.conflict_misses += 1;
+        self.y_hist = [y + 1, y, a];
     }
 
     /// An L2 read, or a dual store's place, under way until `until`.
@@ -7610,6 +7658,7 @@ impl<'p> Machine<'p> {
         self.simd = simd;
         self.peyen_lag = self.mode1 & MODE1_PEYEN != 0;
         self.data_blocks = 0;
+        self.dual_pm_l2 = false;
         self.dual_one_block = false;
         self.dual_reads_one_block = false;
         self.flags_before = self.flags_cycle;
@@ -7726,11 +7775,21 @@ impl<'p> Machine<'p> {
             } else {
                 self.conflict_cache.fetch(key)
             };
-            if self.mode2 & MODE2_CADIS != 0 || !hit && !hidden {
+            let paid = self.paid_at_bubble.contains(&now);
+            if (self.mode2 & MODE2_CADIS != 0 || !hit && !hidden) && !paid {
                 self.cycles += 1;
                 self.conflict_misses += 1;
                 missed_in_line += u64::from(in_line);
             }
+        }
+        self.paid_at_bubble.retain(|&d| d > now);
+        let bubbles: Vec<u64> = self.l2_bubbles.iter().filter(|b| b.0 == now).map(|b| b.1).collect();
+        self.l2_bubbles.retain(|b| b.0 > now);
+        for due in bubbles {
+            if let Some(i) = self.due_early.iter().position(|&d| d == due) {
+                self.due_early.remove(i);
+            }
+            self.l2_pm_bubble();
         }
         let flushes_before = self.flushes;
         let ex_start = self.cycles;
@@ -8177,6 +8236,16 @@ impl<'p> Machine<'p> {
                     None => 5,
                 };
                 self.cache_due.push((self.instret + u64::from(due), key, if in_loop { u64::MAX } else { self.flushes }));
+                let k = key.or_else(|| self.loops.last().map(|lp| self.loop_ahead(lp.start, lp.end, pc, due)));
+                if k.is_some_and(|k| self.mode2 & MODE2_CADIS != 0 || !self.conflict_cache.holds(k)) {
+                    let pm_l2 = if dual { self.dual_pm_l2 } else { self.data_blocks & DATA_L2_READ != 0 };
+                    if pm_l2 && due >= 3 {
+                        self.l2_bubbles.push((self.instret + 3, self.instret + u64::from(due)));
+                        self.paid_at_bubble.push(self.instret + u64::from(due));
+                    } else {
+                        self.fetch_bubble();
+                    }
+                }
                 if let (false, Some(k)) = (in_loop, key) {
                     if self.mode2 & MODE2_CADIS != 0 || !self.conflict_cache.holds(k) {
                         self.due_early.push(self.instret + u64::from(due));
@@ -8504,6 +8573,13 @@ impl<'p> Machine<'p> {
                 };
                 if done {
                     self.loops.pop();
+                    // The exit flushes the instructions a bubble still
+                    // waits for: the miss is paid as before (item 45
+                    // probes: two dual loads and two dual stores of L2,
+                    // one pass, 54 cycles).
+                    for (_, due) in std::mem::take(&mut self.l2_bubbles) {
+                        self.paid_at_bubble.retain(|&d| d != due);
+                    }
                     let exit_from = self.cycles;
                     if lp.term == 15 && !lp.f1 && self.body_in_order(lp.start, lp.end) {
                         self.misses_at_exit((lp.start, lp.end));
@@ -9189,6 +9265,7 @@ impl<'p> Machine<'p> {
                 let dm_addr = self.post_modify((dm.i_reg & 7) as usize, self.m[(dm.m_reg & 7) as usize] as i32);
                 let pm_addr =
                     self.post_modify(8 + (pm.i_reg & 7) as usize, self.m[8 + (pm.m_reg & 7) as usize] as i32);
+                self.dual_pm_l2 = !pm.write && self.phys(pm_addr).ok().flatten().is_some_and(is_l2);
                 if let Some(c) = compute {
                     self.compute(&c)?;
                 }
@@ -10434,6 +10511,7 @@ impl<'p> Machine<'p> {
             .cache_due
             .iter()
             .filter(|d| d.2 == u64::MAX && d.1.is_some_and(|k| (start - 2..=end).contains(&k)))
+            .filter(|d| !self.paid_at_bubble.contains(&d.0))
             .filter_map(|d| d.1)
             .collect();
         self.cache_due.retain(|d| !(d.2 == u64::MAX && d.1.is_some_and(|k| (start - 2..=end).contains(&k))));
@@ -12363,6 +12441,35 @@ mod tests {
             cycles(&v)
         };
         (run(48) - run(16)) / 32
+    }
+
+    /// Straight code, `n` copies of `body` after the L2 pointers'
+    /// set-up, from a cold conflict cache: the cycles a copy from 16 to 48.
+    fn l2_straight(body: &[&str]) -> u64 {
+        let run = |n: usize| {
+            let mut v = vec!["I0 = 0x20000400", "I8 = 0x20001400", "I10 = 0x2C2000", "M6 = 1", "M14 = 1"];
+            v.extend(["R0 = DM(I0, M6)", "NOP", "NOP", "NOP", "NOP"]);
+            for _ in 0..n {
+                v.extend(body);
+            }
+            v.push("NOP");
+            cycles(&v)
+        };
+        (run(48) - run(16)) / 32
+    }
+
+    /// A conflict-cache miss of a PM load from L2 is a NOP before the
+    /// instruction three on, one of any other PM access a NOP right behind
+    /// it: from a cold cache a PM load from L2 and two NOPs cost what a DM
+    /// load and three do, 24 cycles a copy, not 13; an L1 PM store before
+    /// an L2 DM load and a NOP likewise (item 46 board probes, P2 and P7
+    /// against P2x and P7x).
+    #[test]
+    fn a_cold_pm_access_puts_a_bubble_before_the_l2_reads_behind() {
+        assert_eq!(l2_straight(&["R0 = DM(I0, M6)", "NOP", "NOP"]), 13);
+        assert_eq!(l2_straight(&["R0 = PM(I8, M14)", "NOP", "NOP"]), 24);
+        assert_eq!(l2_straight(&["PM(I10, M14) = R0", "R1 = DM(I0, M6)", "NOP"]), 24);
+        assert_eq!(l2_straight(&["R1 = DM(I0, M6)", "PM(I8, M14) = R0", "NOP"]), 24);
     }
 
     const L2_LL: &str = "F12 = DM(I0, M6), F10 = PM(I8, M14)";
