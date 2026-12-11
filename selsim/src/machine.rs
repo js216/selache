@@ -8937,10 +8937,8 @@ impl<'p> Machine<'p> {
                 &branch_compute
             }
             // The swap is the same in SIMD as out of it (Type 5a swap):
-            // PEx's half makes it and runs PEy's compute beside it.  Under
-            // a condition, which element's decides is not modelled.
-            RegisterSwap { cond: 31, .. } => return Ok(()),
-            RegisterSwap { .. } => return Err("SIMD register swap with a condition is not modelled".into()),
+            // PEx's half makes both elements' halves and computes.
+            RegisterSwap { .. } => return Ok(()),
             // A register with no complement, or a long word (the named
             // pair's alone): its access beside a compute is PEx's alone,
             // PEy runs the compute.
@@ -10213,22 +10211,38 @@ impl<'p> Machine<'p> {
             // Type 5a/5b swap: Rn and Sm trade their 40 bits, read before
             // the compute beside them writes (the board, 2026-12-11).
             RegisterSwap { dreg, cdreg, cond, compute } => {
-                if self.cond(cond)? {
+                // In SIMD each element makes its own half under its own
+                // condition: PEx's writes Rn from Sm, PEy's Sm from Rn,
+                // each beside its own compute (the board, 2026-12-11: `IF
+                // EQ R3 <-> S2`, with and without `R9 = R1 + R5`, over EQ
+                // in each element, true and false).  In SISD PEx's
+                // condition makes both.
+                let simd = self.simd && !self.pey;
+                let cx = self.cond(cond)?;
+                let cy = if simd { self.as_pey(|m| m.cond(cond))? } else { cx };
+                if cx || cy {
+                    // Each element's compute reads its registers before
+                    // the swap writes them.
                     let (x, y) = (self.r40(dreg), self.s[(cdreg & 15) as usize]);
-                    // In SIMD each element's compute reads its registers
-                    // before the swap writes them, PEy's as PEx's.
-                    let simd = self.simd && !self.pey;
                     if let Some(c) = compute {
-                        self.compute(&c)?;
-                        if simd {
+                        if cx {
+                            self.compute(&c)?;
+                        } else {
+                            self.compute_not_run(compute);
+                        }
+                        if simd && cy {
                             self.as_pey(|m| m.compute(&c))?;
                         }
                     }
                     let late = self.cond_set_just_before(cond);
-                    self.set_r40(dreg, y);
-                    self.s[(cdreg & 15) as usize] = x;
-                    self.producers[(dreg & 15) as usize] = Producer { at: self.instret, ..Producer::default() };
-                    self.producers_y[(cdreg & 15) as usize] = Producer { at: self.instret, ..Producer::default() };
+                    if cx {
+                        self.set_r40(dreg, y);
+                        self.producers[(dreg & 15) as usize] = Producer { at: self.instret, ..Producer::default() };
+                    }
+                    if cy {
+                        self.s[(cdreg & 15) as usize] = x;
+                        self.producers_y[(cdreg & 15) as usize] = Producer { at: self.instret, ..Producer::default() };
+                    }
                     if late {
                         self.mark_cond_late();
                     }
@@ -13748,6 +13762,23 @@ mod tests {
         let s = |k: usize| (m.s[k] >> 8) as u32;
         assert_eq!((m.rf(3), m.rf(4), m.rf(5), m.rf(9)), (0x22, 0x1023, 0x33, 0x2006));
         assert_eq!((s(2), s(3), s(4), s(9)), (0x1003, 0x1005, 0xAA, 0xDD));
+    }
+
+    /// Under a condition in SIMD each element makes its half of the swap
+    /// and its compute by its own flags: PEx writes R3 from S2, PEy S2
+    /// from R3 (the board, 2026-12-11, EQ true and false in each).
+    #[test]
+    fn a_simd_conditional_swap_is_each_element_s_own() {
+        for (x, y) in [(0u32, 0u32), (0, 1), (1, 0), (1, 1)] {
+            let (ax, ay) = (format!("R0 = {x}"), format!("R7 = {y}"));
+            let m = run(&["R1 = 0x1001", "R3 = 0x1003", "R5 = 0x1005", "S1 = 0x77", "S5 = 0x66", "S2 = 0x22", &ax, &ay,
+                          "ASTATX = R0", "ASTATY = R7", "BIT SET MODE1 0x200000", "NOP", "NOP",
+                          "IF EQ R9 = R1 + R5, R3 <-> S2", "BIT CLR MODE1 0x200000", "NOP", "NOP"]);
+            let s = |k: usize| (m.s[k] >> 8) as u32;
+            let want_x = if x == 1 { (0x22, 0x2006) } else { (0x1003, 0) };
+            let want_y = if y == 1 { (0x1003, 0xDD) } else { (0x22, 0) };
+            assert_eq!(((m.rf(3), m.rf(9)), (s(2), s(9))), (want_x, want_y), "EQ in PEx {x}, PEy {y}");
+        }
     }
 
     /// In SIMD a BIT TST of MODE1 sets ASTATY's BTF as ASTATX's (the

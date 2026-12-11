@@ -295,10 +295,10 @@ class Gen:
             return r.choice([f"{c}, {d} = DM({o}, I0)", f"{c}, DM({o}, I0) = {d}", f"{c}, {d} = PM({o}, I8)",
                              f"{c}, PM({o}, I8) = {d}"])
         if k == 4:
-            # The swap, Types 5a and 5b: in SIMD only bare (selsim models
-            # no other there).
+            # The swap, Types 5a and 5b, bare, beside a compute, under a
+            # condition.
             sw = f"{d} <-> S{self.reg()}"
-            swaps = [sw] if self.simd else [sw, f"{c}, {sw}", f"IF {self.cond()} {sw}", f"IF {self.cond()} {c}, {sw}"]
+            swaps = [sw, f"{c}, {sw}", f"IF {self.cond()} {sw}", f"IF {self.cond()} {c}, {sw}"]
             return r.choice([f"{c}, {d} = USTAT2", f"{c}, USTAT2 = {d}", f"{c}, {d} = I3", f"{c}, I3 = {d}",
                              f"{c}, {d} = {e}", r.choice(swaps)])
         if k == 5:
