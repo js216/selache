@@ -275,14 +275,18 @@ class Gen:
                 return t
 
     def move(self):
-        """A data move of Types 1, 3-5, 7, 14-17 or 19, most with a compute."""
+        """A data move of Types 1, 3-5 (the swap too), 7, 14-17 or 19, most
+        with a compute."""
         r, c, d, e = self.r, self.comp(), self.R(), self.R()
         dm = f"DM(I0, M{r.randrange(2)})"
         pm = f"PM(I8, M{r.randrange(8, 10)})"
         k = r.randrange(16)
         if k == 0:
+            # With no compute, Type 1b: two loads, two stores or one of
+            # each, and two loads PM first (Tables 14-1 to 14-3).
             return r.choice([f"{c}, {dm} = {d}, {e} = {pm}", f"{c}, {d} = {dm}, {pm} = {e}",
-                             f"{c}, {d} = {dm}, {e} = {pm}", f"{dm} = {d}, {pm} = {e}"])
+                             f"{c}, {d} = {dm}, {e} = {pm}", f"{dm} = {d}, {pm} = {e}", f"{d} = {dm}, {e} = {pm}",
+                             f"{dm} = {d}, {e} = {pm}", f"{d} = {dm}, {pm} = {e}", f"{e} = {pm}, {d} = {dm}"])
         if k in (1, 2):
             return r.choice([f"{c}, {d} = {dm}", f"{c}, {dm} = {d}", f"{c}, {d} = {pm}", f"{c}, {pm} = {d}",
                              f"{c}, USTAT2 = {dm}", f"{c}, {dm} = I3"])
@@ -291,8 +295,12 @@ class Gen:
             return r.choice([f"{c}, {d} = DM({o}, I0)", f"{c}, DM({o}, I0) = {d}", f"{c}, {d} = PM({o}, I8)",
                              f"{c}, PM({o}, I8) = {d}"])
         if k == 4:
+            # The swap, Types 5a and 5b: in SIMD only bare (selsim models
+            # no other there).
+            sw = f"{d} <-> S{self.reg()}"
+            swaps = [sw] if self.simd else [sw, f"{c}, {sw}", f"IF {self.cond()} {sw}", f"IF {self.cond()} {c}, {sw}"]
             return r.choice([f"{c}, {d} = USTAT2", f"{c}, USTAT2 = {d}", f"{c}, {d} = I3", f"{c}, I3 = {d}",
-                             f"{c}, {d} = {e}"])
+                             f"{c}, {d} = {e}", r.choice(swaps)])
         if k == 5:
             return f"{c}, MODIFY (I3, M3)"
         if k == 6:
