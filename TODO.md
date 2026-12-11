@@ -1,13 +1,12 @@
-48. [correctness] selsim cannot run the 32-bit compressed form of a
-   dual DM/PM data move with no compute (Type 1b): it stops with
-   "cannot decode" at the first one, while the board runs it.  Found
-   on outside code, a load of F0 through I0/M0 with a load of F4
-   through I8/M8.  seldump and selcc's own disassembly do not read it
-   either, and selas never writes it (it keeps the 48-bit Type 1a).
-   Fix the class: every Type 1b load, store and mixed pair with every
-   I, M and data register, the other 32-bit forms with no decoder
-   (check each compressed type of the Programming Reference), the
-   words that must be refused, and the assembler side, with tests.
+49. [correctness] selsim does not model MODE1's BR0 and BR8: an
+   access through I0 (BR0) or I8 (BR8) uses the address bit-reversed,
+   with the modifier scaled the other way in byte space (Programming
+   Reference, Table 6-2).  selsim uses the plain address, so such code
+   reads and writes the wrong words, silently unless the address is
+   unmapped.  Found on outside code after item 48: an FFT there sets
+   BR0 and BR8, and its first dual load stops selsim at an unmapped
+   address.  Model both, for every access and MODIFY form Table 6-2
+   lists, in byte and word space, and check each on the board.
 
 47. [perf] User decision, 2026-12-11: make libsel's FFT faster still,
    in natural order (sel_fft and sel_ifft), at every size from 64 to
