@@ -1,3 +1,18 @@
+50. [correctness] selcc and libsel do not keep the registers the
+   SHARC+ C run-time model has a function keep: R3 and R5-R7 are
+   preserved there and R8 and R12 are not, but selcc treats R3-R7 as
+   scratch and keeps R8-R15.  Code from another C compiler for the part
+   that holds a value in R3 or R5-R7 across a libsel call (printf,
+   memcpy, malloc, the math functions, the FFT) gets it back changed,
+   and a selcc function that holds a value in R8 or R12 across a call
+   of such code loses it.  Found on outside code linked against the
+   harness archive.  Fix the class: the convention in selcc, both
+   allocators, every hand-written libsel function (setjmp/longjmp, the
+   FFT), with a test calling every libsel function from a caller that
+   fills each preserved register, the fixed M registers, the L
+   registers and MODE1 with canaries, and callbacks that destroy every
+   scratch register.
+
 47. [perf] User decision, 2026-12-11: make libsel's FFT faster still,
    in natural order (sel_fft and sel_ifft), at every size from 64 to
    8192 points, with most to gain at the small sizes.  Measured on the
