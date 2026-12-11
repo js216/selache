@@ -8,6 +8,21 @@
    address.  Model both, for every access and MODIFY form Table 6-2
    lists, in byte and word space, and check each on the board.
 
+51. [correctness] seld links word-addressed data sections wrongly.
+   Outside code (a DSP library's twiddle tables) carries a data
+   section marked as normal-word DM: 40-bit words stored five bytes
+   each, alignment 2, mem_kind DM in the attributes.  seld places it
+   in byte space, resolves its symbols to byte addresses, and copies
+   the five-byte words raw, so the code reading the table through a
+   DAG gets garbage (an FFT returns 510 of 512 bins wrong on the
+   board).  Fix the class: every address space an input section can
+   name (byte, short-word, normal-word, long-word, 48-bit code, 40-bit
+   data in DM and PM), every way the kind is signalled (flags,
+   alignment, attributes), every relocation that can name such a
+   symbol (each in the unit of its space), and the loader's word width
+   per space.  Unit tests per space and relocation, a selsim test with
+   a word-addressed 40-bit table, and the board.
+
 47. [perf] User decision, 2026-12-11: make libsel's FFT faster still,
    in natural order (sel_fft and sel_ifft), at every size from 64 to
    8192 points, with most to gain at the small sizes.  Measured on the
