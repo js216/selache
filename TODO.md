@@ -1,12 +1,3 @@
-41. [correctness] An instruction-level fuzzer, selsim against the board,
-   below selcc.  Generated instruction sequences (not C), each from random
-   register, flag and status state, many to one boot image; compare the
-   whole machine state after each on the board and in selsim.  Catches
-   semantics selsim gets wrong (BIT TGL that does not toggle, PR #6) in
-   instructions selcc never emits.  Includes the forms selas still lacks:
-   Type 6a's immediate shift with a PM move (`shift, PM(...)`, g = 1),
-   which the Programming Reference has and selas refuses.
-
 46. [perf] User decision, 2026-12-10: make libsel's FFT kernel faster
    (from item 45), and the natural-order output too.  Work from first
    principles only: the Programming Reference's pipeline, SIMD and
