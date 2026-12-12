@@ -34,7 +34,7 @@ struct sel_fft {
 
 /* Fills f's twiddles for n points; 0, or -1 when n is not a supported
    size.  On the board, with libsel's code in L1, 37,600 cycles at 4096
-   points, 123,700 at 16384: under 10 an entry. */
+   points, 39,300 at 8192, 123,700 at 16384: under 10 an entry. */
 int sel_fft_init(struct sel_fft *f, unsigned n, float *tw_re, float *tw_im);
 
 /* The same in steps, for a caller that may not hold the core that long:
@@ -43,15 +43,16 @@ int sel_fft_init(struct sel_fft *f, unsigned n, float *tw_re, float *tw_im);
    SEL_FFT_TWIDDLES(n), each filling one entry.  The steps must go in
    order, as later ones copy entries earlier ones computed; all of them
    fill the tables exactly as sel_fft_init does.  On the board, about
-   20 cycles a step of the first n / 4 and a few from there on, plus
-   some 800 a call: 5,700 at most for 256 steps. */
+   20 cycles a step of the first n / 4 and a few from there on (log2(n)
+   odd: 5 to 10 a step), plus some 800 a call: 5,700 at most for 256
+   steps. */
 int sel_fft_plan(struct sel_fft *f, unsigned n, float *tw_re, float *tw_im);
 void sel_fft_init_step(const struct sel_fft *f, unsigned from, unsigned to);
 
 /* The forward and the inverse transform, the output in natural order,
    the last pass writing it so (from 32 points on): on the board, re
    and tw_re in one L1 block, im and tw_im in another, 940 cycles at
-   64 points, 11,400 at 1024, 50,000 at 4096, 108,700 at 8192; the
+   64 points, 11,400 at 1024, 50,000 at 4096, 107,100 at 8192; the
    inverse's scaling (and from 256 points on a negation) some 250 more
    at 64 points, 2,200 at 1024, 16,600 at 8192. */
 void sel_fft(const struct sel_fft *f, float *re, float *im);

@@ -5,29 +5,14 @@
 #ifndef LIBSEL_FFT_INTERNAL_H
 #define LIBSEL_FFT_INTERNAL_H
 
-/* A radix-2 decimation-in-frequency stage: groups of 2h points, the
-   butterfly j of each between points j and j + h with twiddle j, two
-   butterflies at a time (pairs = h / 2).  A butterfly puts a + b in a and
-   (a - b) w in b.  Word offsets: the kernels read the members in this
-   order.  sel_fft's radix-2 stage (nat.s); the others take r2.s. */
-struct __sel_fft_stage {
-	float *re;
-	float *im;
-	const float *tw_re;
-	const float *tw_im;
-	unsigned h;
-	unsigned groups;
-	unsigned pairs;
-};
-
 /* The radix-2 stage of log2(n) odd (r2.s): its units [from, to) of n /
    8.  The butterfly m < n/2 on points m and m + n/2 puts a + b in a and
    (a - b) W^m in b, W^m being W^k W8^t for m = k + t n/8 (k < n/8, W8 =
-   e^(-i pi / 4)), W^k the tables' entry k.  Unit u is the four
-   butterflies k = 2i and 2i + 1 of quarters t = 2h and 2h + 1, h, i = u
-   / (n/16), u % (n/16); at 8 points the one unit is the four, W^m the
-   tables' entry m.  Word offsets: the kernel reads the members in this
-   order. */
+   e^(-i pi / 4)), W^k from the radix-8 pass's table (p' = 1's slot,
+   below).  Unit u is the four butterflies k = 2i and 2i + 1 of
+   quarters t = 2h and 2h + 1, h, i = u / (n/16), u % (n/16); at 8
+   points the one unit is the four, W^m the tables' entry m.  Word
+   offsets: the kernel reads the members in this order. */
 struct __sel_fft_r2 {
 	float *re;
 	float *im;
@@ -53,6 +38,21 @@ struct __sel_fft_r2 {
 /* where in that order w1 is (0, 1 or 2) */
 #define __SEL_FFT_TW_SLOT1 1U
 
+/* With log2(n) odd and n >= 32 the first pass is radix 8 (r8.s), on
+   points k + p n/8, p = 0 to 7, for each k < n/8: three stages, the
+   eighth turns inside, then point p times W^(p' k), p' being p's bits
+   reversed (W = e^(-2 pi i / n)).  Its twiddles for odd p' are the
+   tables' first n/2 entries, eight words a pair of k (2i, 2i + 1): slot
+   s of pair i, words 8i + 2s and 8i + 2s + 1, holds W^(p' k) for p' =
+   __SEL_FFT_R8_P(s); for even p' they are the radix-4 pass of quarter
+   n/8's, which those of k are (w^k, w^2k and w^3k, w = W^2), from
+   entry n/2 on.  The radix-2 stage that pass follows when the passes
+   go one at a time reads W^k from p' = 1's slot (r2.s). */
+#define __SEL_FFT_R8_P(s) (2U * (s) + 1U)
+#define __SEL_FFT_R8_SLOT(p) (((p) - 1U) / 2U)
+#define __SEL_FFT_R8_AT(p, k) \
+	(8U * ((k) >> 1) + 2U * __SEL_FFT_R8_SLOT(p) + ((k) & 1U))
+
 /* The iterations run in `outer` runs of `inner` each, from the pair at
    re, im and its twiddles at tw_re, tw_im.  ginner 0: a run is a group's
    pairs in turn, the next run the next group (4h on); ginner 1: a run is
@@ -76,11 +76,6 @@ struct __sel_fft_last {
 	float *im;
 	unsigned quads;
 };
-
-/* A stage of few groups, each group's butterflies in turn, the twiddles
-   stepped with them: pairs >= 2.  A group's pairs need not all be done:
-   re, im and the twiddles may start part way into the first group. */
-void __sel_fft_dif_j(const struct __sel_fft_stage *d);
 
 void __sel_fft_r2(const struct __sel_fft_r2 *d);
 
@@ -158,5 +153,10 @@ struct __sel_fft_bins {
 
 /* count >= 1. */
 void __sel_fft_bins(const struct __sel_fft_bins *d);
+
+/* sel_fft_init_step's steps [from, to) for log2(n) odd (tw.s; from 32
+   points on init_step.c's in C elsewhere than the SHARC+). */
+struct sel_fft;
+void __sel_fft_tw_r8(const struct sel_fft *f, unsigned from, unsigned to);
 
 #endif /* LIBSEL_FFT_INTERNAL_H */

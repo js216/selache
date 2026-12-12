@@ -465,7 +465,8 @@ __sel_fft_r4_core.:
 //   M12, as after l0) and, outer - 1 times, one whose stores step there
 //   (as the runs loop's first) and that again, then the epilogue.  The
 //   twiddles of a group (12 words) are a circular buffer.  With ginner
-//   1 instead (the first pass after dif_j when log2(n) is odd: h, two
+//   1 instead (two groups of h, as the first pass after a radix-2 stage of
+//   log2(n) odd took them before the radix-8 pass; no caller now: h, two
 //   groups, outer = h / 2 pairs), the same windows walk a pair through
 //   the two groups: the loads step h to the second group and 2 - 7h
 //   from there to the next pair, and the twiddles go back to the pair's

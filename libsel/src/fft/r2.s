@@ -8,9 +8,9 @@
 // addresses, every count in words.  A butterfly puts a + b in a and
 // (a - b) w in b.
 //
-// The stage's twiddles W^m, m < n/2: for m = k + t n/8, quarter t of
-// the stage, W^k (the tables' entry k, fft_internal.h) times the
-// eighth turn W8^t, rounded once more than the table's W^m.  An
+// The stage's twiddles W^m, m < n/2, are the radix-8 pass's table
+// (fft_internal.h): for m = k + t n/8, quarter t of the stage, W^k (p'
+// = 1's slot, eight words a pair of k) times the eighth turn W8^t.  An
 // iteration takes the pair of butterflies k, k + 1 (k even; k on PEx,
 // k + 1 on PEy, as a SIMD access of word k hands them) of two quarters
 // that share the twiddle: half 0 quarters 0 and 1, half 1 quarters 2
@@ -85,15 +85,15 @@ __sel_fft_r2.:
       M9 = R1;
       M4 = R5;
       M12 = R5;
-      M0 = 2;
-      M8 = 2;
+      M0 = 8;
+      M8 = 8;
       R7 = 0x3F3504F3;
       S7 = R7;
       IF SZ JUMP .__sel_fft_r2_n8;
       IF GE JUMP .__sel_fft_r2_h1b;
       R6 = MIN(R12, R2);
       R9 = LSHIFT R8 BY 3;
-      R10 = LSHIFT R8 BY 3;
+      R10 = LSHIFT R8 BY 5;
       R3 = DM(0x0, I5);
       R5 = DM(0x1, I5);
       R15 = DM(0x2, I5);
@@ -176,7 +176,7 @@ __sel_fft_r2.:
       R6 = R12 - R8;
       R8 = R8 - R2;
       R9 = LSHIFT R8 BY 3;
-      R10 = LSHIFT R8 BY 3;
+      R10 = LSHIFT R8 BY 5;
       R9 = R9 + R0;
       R3 = R3 + R9;
       R5 = R5 + R9;

@@ -2,13 +2,12 @@
 /* nat.s --- The FFT to natural order in one call, data in L1 */
 /* Copyright (c) 2026 Jakob Kastelic */
 
-// sel_fft's passes with both arrays in L1: the radix-2 stage when
-// log2(n) is odd (dif_j.s), the radix-4 passes (r4.s) and the last
+// sel_fft's passes with both arrays in L1: the radix-8 pass when
+// log2(n) is odd (r8.s), the radix-4 passes (r4.s) and the last
 // pass to natural order (last_nat_lw.s), their cores called with the
 // registers saved once; the radix-4 pass of quarter 4, a group a loop
-// pass, and when log2(n) is odd the pass of two groups after dif_j, a
-// pair a loop pass, are r4.s's pair2 core.  The cores take their
-// arguments in a frame on the stack, at I4, at I5 (dif_j's) or at
+// pass, is r4.s's pair2 core.  The cores take their arguments in a
+// frame on the stack, at I4 or at
 // DM(1, I7) (last_nat_lw's), each set well before the call: a DAG
 // register read the instruction after its write waits.  The saves go
 // by DM, data registers and DAG1 registers as long-word pairs at an
@@ -127,7 +126,6 @@ sel_fft.:
       NOP;
 .__sel_fft_nat_p2:
       R1 = 16;
-.__sel_fft_nat_p2a:
       R1 = R10 - R1;
       R1 = LSHIFT R1 BY 2;
       R2 = DM(10, I7);
@@ -187,43 +185,7 @@ sel_fft.:
       RFRAME;
       NOP;
 .__sel_fft_nat_odd:
-      I5 = R4;
-      R0 = LSHIFT R10 BY -1;
-      DM(5, I7) = R0;
-      R0 = 1;
-      DM(6, I7) = R0;
-      R11 = LSHIFT R10 BY -2;
-      DM(7, I7) = R11;
-      DM(3, I7) = R6;
-      CALL __sel_fft_dif_j_core. (DB);
-      DM(4, I7) = R7;
-      NOP;
-      R10 = DM(9, I7);
-      R4 = I7;
-      R0 = 4;
-      R4 = R4 + R0;
-      R11 = LSHIFT R10 BY -3;
-      COMP (R11, R0);
-      I4 = R4;
-      IF LE JUMP .__sel_fft_nat_p2 (DB);
-      R5 = 2;
-      NOP;
-      R0 = LSHIFT R11 BY 2;
-      R1 = R10 - R0;
-      R1 = LSHIFT R1 BY 2;
-      R2 = DM(10, I7);
-      R3 = DM(11, I7);
-      R2 = R2 + R1;
-      R3 = R3 + R1;
-      R0 = LSHIFT R11 BY -1;
-      R1 = 1;
-      DM(3, I7) = R2;
-      DM(4, I7) = R3;
-      DM(5, I7) = R11;
-      DM(7, I7) = R0;
-      CALL __sel_fft_r4_pair2_core. (DB);
-      DM(8, I7) = R1;
-      NOP;
+      CALL __sel_fft_r8_core.;
       R10 = DM(9, I7);
       R4 = I7;
       R0 = 4;
@@ -233,29 +195,30 @@ sel_fft.:
       I4 = R4;
       IF GT JUMP .__sel_fft_nat_pass (DB);
       R5 = 8;
-      R1 = 16;
-      JUMP .__sel_fft_nat_p2a (DB);
+      NOP;
+      IF EQ JUMP .__sel_fft_nat_p2 (DB);
       NOP;
       NOP;
+      JUMP .__sel_fft_nat_last;
 .sel_fft..end:
       .type sel_fft.,STT_FUNC;
 
 // What the link places this code by (selcc's facts, seld place.rs): its
 // statements a run, as selcc counts them, each loop taken 10 times.
-//   fn sel_fft. 162 0 0
+//   fn sel_fft. 150 0 0
 //   frame sel_fft. 100
 //   call sel_fft. __sel_fft_gen. 1
-//   call sel_fft. __sel_fft_dif_j. 1
+//   call sel_fft. __sel_fft_r8_core. 1
 //   call sel_fft. __sel_fft_r4. 5
 //   call sel_fft. __sel_fft_last_nat_lw_core. 1
-//   forward sel_fft. __sel_fft_dif_j.
+//   forward sel_fft. __sel_fft_r8_core.
 //   forward sel_fft. __sel_fft_r4.
 //   forward sel_fft. __sel_fft_last_nat_lw_core.
 .SECTION/DOUBLE32 .sel_place;
 .VAR .sel_place_text. = 0x73206E66;
 .VAR = 0x665F6C65;
 .VAR = 0x202E7466;
-.VAR = 0x20323631;
+.VAR = 0x20303531;
 .VAR = 0x0A302030;
 .VAR = 0x6D617266;
 .VAR = 0x65732065;
@@ -275,36 +238,37 @@ sel_fft.:
 .VAR = 0x202E7466;
 .VAR = 0x65735F5F;
 .VAR = 0x66665F6C;
-.VAR = 0x69645F74;
-.VAR = 0x2E6A5F66;
-.VAR = 0x630A3120;
-.VAR = 0x206C6C61;
-.VAR = 0x5F6C6573;
-.VAR = 0x2E746666;
-.VAR = 0x735F5F20;
-.VAR = 0x665F6C65;
-.VAR = 0x725F7466;
-.VAR = 0x35202E34;
+.VAR = 0x38725F74;
+.VAR = 0x726F635F;
+.VAR = 0x31202E65;
 .VAR = 0x6C61630A;
 .VAR = 0x6573206C;
 .VAR = 0x66665F6C;
 .VAR = 0x5F202E74;
 .VAR = 0x6C65735F;
 .VAR = 0x7466665F;
-.VAR = 0x73616C5F;
-.VAR = 0x616E5F74;
-.VAR = 0x776C5F74;
-.VAR = 0x726F635F;
-.VAR = 0x31202E65;
-.VAR = 0x726F660A;
-.VAR = 0x64726177;
-.VAR = 0x6C657320;
-.VAR = 0x7466665F;
-.VAR = 0x5F5F202E;
+.VAR = 0x2E34725F;
+.VAR = 0x630A3520;
+.VAR = 0x206C6C61;
 .VAR = 0x5F6C6573;
-.VAR = 0x5F746666;
-.VAR = 0x5F666964;
-.VAR = 0x660A2E6A;
+.VAR = 0x2E746666;
+.VAR = 0x735F5F20;
+.VAR = 0x665F6C65;
+.VAR = 0x6C5F7466;
+.VAR = 0x5F747361;
+.VAR = 0x5F74616E;
+.VAR = 0x635F776C;
+.VAR = 0x2E65726F;
+.VAR = 0x660A3120;
+.VAR = 0x6177726F;
+.VAR = 0x73206472;
+.VAR = 0x665F6C65;
+.VAR = 0x202E7466;
+.VAR = 0x65735F5F;
+.VAR = 0x66665F6C;
+.VAR = 0x38725F74;
+.VAR = 0x726F635F;
+.VAR = 0x660A2E65;
 .VAR = 0x6177726F;
 .VAR = 0x73206472;
 .VAR = 0x665F6C65;

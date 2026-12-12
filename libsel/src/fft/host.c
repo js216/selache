@@ -43,8 +43,8 @@ void __sel_fft_r2(const struct __sel_fft_r2 *d)
 			for (e = 0U; e < 2U; e++) {
 				const unsigned a = 2U * i + e + t * (d->n / 8U);
 				const unsigned b = a + d->n / 2U;
-				const float wr = d->tw_re[2U * i + e];
-				const float wi = d->tw_im[2U * i + e];
+				const float wr = d->tw_re[8U * i + e];
+				const float wi = d->tw_im[8U * i + e];
 				float dr, di, yr, yi;
 
 				/* t 2, 3: -i (a - b), as b - a in the real
