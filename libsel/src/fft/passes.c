@@ -13,9 +13,21 @@ unsigned __sel_fft_passes(const struct sel_fft *f, float *re, float *im)
 	unsigned s = 0U;
 	struct __sel_fft_r4_all d;
 
-	/* log2(n) odd (n's bit at an odd place): the radix-2 stage first. */
-	if ((n & 0xAAAAAAAAU) != 0U)
-		s = sel_fft_stage(f, re, im, 0U);
+	/* log2(n) odd (n's bit at an odd place): the radix-2 stage first,
+	   all its units in one call. */
+	if ((n & 0xAAAAAAAAU) != 0U) {
+		struct __sel_fft_r2 r;
+
+		r.re = re;
+		r.im = im;
+		r.tw_re = f->tw_re;
+		r.tw_im = f->tw_im;
+		r.n = n;
+		r.from = 0U;
+		r.to = SEL_FFT_UNITS(n);
+		__sel_fft_r2(&r);
+		s = 1U;
+	}
 	d.h = n >> (s + 2U);
 	if (d.h >= 4U) {
 		d.re = re;

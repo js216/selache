@@ -23,21 +23,54 @@ static void butterfly(float *re, float *im, unsigned a, unsigned b,
 	im[b] = dr * wi + di * wr;
 }
 
-static void dif_stage(const struct __sel_fft_stage *d)
+void __sel_fft_r2(const struct __sel_fft_r2 *d)
 {
-	unsigned g;
-	unsigned j;
+	const float c = 0.70710677f;
+	const unsigned q = d->n / 16U;
+	float *re = d->re, *im = d->im;
+	unsigned u;
 
-	for (g = 0U; g < d->groups; g++)
-		for (j = 0U; j < 2U * d->pairs; j++)
-			butterfly(d->re, d->im, 2U * d->h * g + j,
-				  2U * d->h * g + j + d->h, d->tw_re[j],
-				  d->tw_im[j]);
-}
+	if (d->n == 8U) {
+		for (u = 0U; u < 4U; u++)
+			butterfly(re, im, u, u + 4U, d->tw_re[u], d->tw_im[u]);
+		return;
+	}
+	for (u = d->from; u < d->to; u++) {
+		const unsigned i = u % q;
+		unsigned t, e;
 
-void __sel_fft_dif_j(const struct __sel_fft_stage *d)
-{
-	dif_stage(d);
+		for (t = 2U * (u / q); t < 2U * (u / q) + 2U; t++)
+			for (e = 0U; e < 2U; e++) {
+				const unsigned a = 2U * i + e + t * (d->n / 8U);
+				const unsigned b = a + d->n / 2U;
+				const float wr = d->tw_re[2U * i + e];
+				const float wi = d->tw_im[2U * i + e];
+				float dr, di, yr, yi;
+
+				/* t 2, 3: -i (a - b), as b - a in the real
+				   parts */
+				if ((t & 2U) != 0U) {
+					dr = im[a] - im[b];
+					di = re[b] - re[a];
+				} else {
+					dr = re[a] - re[b];
+					di = im[a] - im[b];
+				}
+				re[a] += re[b];
+				im[a] += im[b];
+				yr = dr * wr - di * wi;
+				yi = dr * wi + di * wr;
+				/* odd t: times W8, (yi + yr, yi - yr) c */
+				if ((t & 1U) != 0U) {
+					const float s = yi + yr, w = yi - yr;
+
+					yr = s * c;
+					yi = w * c;
+				}
+				re[b] = yr;
+				im[b] = yi;
+			}
+	}
 }
 
 /* One radix-4 butterfly in the kernel's order of operations; the

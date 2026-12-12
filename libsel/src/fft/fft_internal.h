@@ -8,7 +8,8 @@
 /* A radix-2 decimation-in-frequency stage: groups of 2h points, the
    butterfly j of each between points j and j + h with twiddle j, two
    butterflies at a time (pairs = h / 2).  A butterfly puts a + b in a and
-   (a - b) w in b.  Word offsets: the kernels read the members in this order. */
+   (a - b) w in b.  Word offsets: the kernels read the members in this
+   order.  sel_fft's radix-2 stage (nat.s); the others take r2.s. */
 struct __sel_fft_stage {
 	float *re;
 	float *im;
@@ -17,6 +18,24 @@ struct __sel_fft_stage {
 	unsigned h;
 	unsigned groups;
 	unsigned pairs;
+};
+
+/* The radix-2 stage of log2(n) odd (r2.s): its units [from, to) of n /
+   8.  The butterfly m < n/2 on points m and m + n/2 puts a + b in a and
+   (a - b) W^m in b, W^m being W^k W8^t for m = k + t n/8 (k < n/8, W8 =
+   e^(-i pi / 4)), W^k the tables' entry k.  Unit u is the four
+   butterflies k = 2i and 2i + 1 of quarters t = 2h and 2h + 1, h, i = u
+   / (n/16), u % (n/16); at 8 points the one unit is the four, W^m the
+   tables' entry m.  Word offsets: the kernel reads the members in this
+   order. */
+struct __sel_fft_r2 {
+	float *re;
+	float *im;
+	const float *tw_re;
+	const float *tw_im;
+	unsigned n;
+	unsigned from;
+	unsigned to;
 };
 
 /* A radix-4 decimation-in-frequency pass, two radix-2 stages at once:
@@ -62,6 +81,8 @@ struct __sel_fft_last {
    stepped with them: pairs >= 2.  A group's pairs need not all be done:
    re, im and the twiddles may start part way into the first group. */
 void __sel_fft_dif_j(const struct __sel_fft_stage *d);
+
+void __sel_fft_r2(const struct __sel_fft_r2 *d);
 
 /* inner >= 1, outer >= 1. */
 void __sel_fft_r4(const struct __sel_fft_r4 *d);

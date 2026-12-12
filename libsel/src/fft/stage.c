@@ -15,21 +15,20 @@ static int is_radix2(unsigned n, unsigned s)
 	return s == 0U && (n & 0xAAAAAAAAU) != 0U;
 }
 
-/* count pairs of butterflies from pair `pair` of the radix-2 stage of
-   h = n / 2, its twiddles at 0. */
+/* Units [from, to) of the radix-2 stage of h = n / 2 (fft_internal.h). */
 static void radix2(const struct sel_fft *f, float *re, float *im,
-		   unsigned pair, unsigned count)
+		   unsigned from, unsigned to)
 {
-	struct __sel_fft_stage d;
+	struct __sel_fft_r2 d;
 
-	d.re = &re[2U * pair];
-	d.im = &im[2U * pair];
-	d.tw_re = &f->tw_re[2U * pair];
-	d.tw_im = &f->tw_im[2U * pair];
-	d.h = f->n / 2U;
-	d.groups = 1U;
-	d.pairs = count;
-	__sel_fft_dif_j(&d);
+	d.re = re;
+	d.im = im;
+	d.tw_re = f->tw_re;
+	d.tw_im = f->tw_im;
+	d.n = f->n;
+	d.from = from;
+	d.to = to;
+	__sel_fft_r2(&d);
 }
 
 /* count iterations from pair `pair` of each of `groups` groups from
@@ -81,7 +80,7 @@ unsigned sel_fft_stage_part(const struct sel_fft *f, float *re, float *im,
 	}
 	if (is_radix2(n, s)) {
 		if (from < to)
-			radix2(f, re, im, 2U * from, 2U * (to - from));
+			radix2(f, re, im, from, to);
 		return 1U;
 	}
 	if (from >= to)

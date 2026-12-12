@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x55 */
-/* @exp_ticks 0x45019 */
-/* @sim_err 45224 */
+/* @exp_ticks 0x47f1c */
+/* @sim_err 47150 */
 /* @board_only */
 
 /* Each FFT entry, called by the harness's xtest_abi_call (abicall.s)
@@ -17,8 +17,8 @@
    stacks as deep as before (STKYX's empty flags).  The public entries:
    the L1 path (nat.s and its cores), the general one with the data in
    L2, the bit-reversed ones, the stepped passes, sel_fft_bitrev,
-   sel_fft_bin and the bin table; and every assembly kernel the C code
-   calls (dif_j.s, r4.s both walks, r4_all.s, dif_last2.s,
+   sel_fft_bin and the bin table; and every assembly kernel's entry
+   (dif_j.s, r2.s both halves, r4.s both walks, r4_all.s, dif_last2.s,
    dif_last2_lw.s, last_nat.s, scale.s, bins.s), at 32, 64, 128 and
    256 points.  The answer is 0x55, or 0x10000 + test * 128 + the index
    of the first register out of place (abicall.s's order) for the first
@@ -42,6 +42,11 @@ struct stage {
    float *re, *im;
    const float *tw_re, *tw_im;
    unsigned h, groups, pairs;
+};
+struct r2 {
+   float *re, *im;
+   const float *tw_re, *tw_im;
+   unsigned n, from, to;
 };
 struct r4 {
    float *re, *im;
@@ -67,6 +72,7 @@ struct bins_arg {
    int shift;
 };
 void __sel_fft_dif_j(const struct stage *d);
+void __sel_fft_r2(const struct r2 *d);
 void __sel_fft_r4(const struct r4 *d);
 void __sel_fft_r4_all(const struct r4_all *d);
 void __sel_fft_dif_last2(const struct last *d);
@@ -92,6 +98,7 @@ static unsigned bins[NMAX];
 static struct sel_fft f;
 static unsigned arg[3];
 static struct stage a_stage;
+static struct r2 a_r2;
 static struct r4 a_r4g, a_r4w;
 static struct r4_all a_all;
 static struct last a_last1, a_last2, a_nat1, a_nat2;
@@ -203,6 +210,7 @@ static unsigned log2u(unsigned n)
 static void blocks(unsigned n)
 {
    a_stage = (struct stage){re1, im1, twr, twi, n / 2U, 1U, n / 4U};
+   a_r2 = (struct r2){re1, im1, twr, twi, n, 0U, n / 8U};
    a_r4g = (struct r4){re1, im1, twr, twi, n / 4U, n / 8U, 1U, 0U};
    a_r4w = (struct r4){re1, im1, twr, twi, 4U, n / 16U, 2U, 1U};
    a_all = (struct r4_all){re1, im1, twr, twi, n, 4U};
@@ -215,7 +223,7 @@ static void blocks(unsigned n)
    a_bins = (struct bins_arg){bins, 3U, n - 3U, (int)log2u(n) - 32};
 }
 
-#define CALLS 21
+#define CALLS 22
 
 static int one(unsigned n, unsigned i)
 {
@@ -228,7 +236,7 @@ static int one(unsigned n, unsigned i)
       (fn3)__sel_fft_r4_all, (fn3)__sel_fft_dif_last2,
       (fn3)__sel_fft_dif_last2, (fn3)__sel_fft_dif_last2_lw,
       (fn3)__sel_fft_last_nat, (fn3)__sel_fft_last_nat,
-      (fn3)__sel_fft_scale, (fn3)__sel_fft_scale,
+      (fn3)__sel_fft_scale, (fn3)__sel_fft_scale, (fn3)__sel_fft_r2,
    };
    const unsigned a[CALLS][3] = {
       {pf, (unsigned)re1, (unsigned)im1}, {pf, (unsigned)re1, (unsigned)im1},
@@ -239,7 +247,7 @@ static int one(unsigned n, unsigned i)
       {(unsigned)&a_stage}, {(unsigned)&a_r4g}, {(unsigned)&a_r4w},
       {(unsigned)&a_all}, {(unsigned)&a_last1}, {(unsigned)&a_last2},
       {(unsigned)&a_last1}, {(unsigned)&a_nat1}, {(unsigned)&a_nat2},
-      {(unsigned)&a_sc1}, {(unsigned)&a_sc2},
+      {(unsigned)&a_sc1}, {(unsigned)&a_sc2}, {(unsigned)&a_r2},
    };
    unsigned t;
    int k;
