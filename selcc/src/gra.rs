@@ -31,9 +31,11 @@ use selinstr::encode::{
     ShiftOp,
 };
 
-/// Data registers a vreg may be given.  R2 carries the frame link across
-/// calls and is never allocated.
-const ALLOCATABLE: [u8; 15] = [0, 1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
+/// Data registers a vreg may be given, in the order they are tried: the
+/// ones a call destroys first, which cost no save, then the ones a
+/// function keeps (`target::CALLER_SAVED`, `target::CALLEE_SAVED`).  R2
+/// carries the frame link across calls and is never allocated.
+const ALLOCATABLE: [u8; 15] = [0, 1, 4, 8, 12, 3, 5, 6, 7, 9, 10, 11, 13, 14, 15];
 
 /// Registers a call destroys.
 fn call_clobbers(mi: &MachInstr) -> u16 {
@@ -1515,7 +1517,15 @@ fn colour(
                 Slot::Other | Slot::Twin(_) => None,
             });
             let group = preferred[v].map(|(k, _)| k);
-            let in_group = group.and_then(|k| ALLOCATABLE.iter().copied().find(|&r| r / 4 == k && free(r)));
+            // A register a function keeps costs a save unless another
+            // value has it already: in a group or out of one, one that
+            // costs none goes first.
+            let saves = |r: u8| target::CALLEE_SAVED.contains(&r) && !colour.iter().any(|&k| k == Some(r));
+            let in_group = group.and_then(|k| {
+                let mut g = ALLOCATABLE.iter().copied().filter(|&r| r / 4 == k && free(r));
+                let all: Vec<u8> = g.by_ref().collect();
+                all.iter().copied().find(|&r| !saves(r)).or(all.first().copied())
+            });
             if in_group.is_some() {
                 steered = true;
             }
@@ -1529,7 +1539,9 @@ fn colour(
                     .iter()
                     .copied()
                     .filter(|&r| free(r))
-                    .min_by(|&a, &b| wanted(a / 4).partial_cmp(&wanted(b / 4)).unwrap_or(std::cmp::Ordering::Equal))
+                    .min_by(|&a, &b| {
+                        wanted(a / 4).partial_cmp(&wanted(b / 4)).unwrap_or(std::cmp::Ordering::Equal).then(saves(a).cmp(&saves(b)))
+                    })
             } else {
                 None
             };
