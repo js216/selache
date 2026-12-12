@@ -1,12 +1,3 @@
-49. [correctness] Reopened 2026-12-11: selsim does not model DMA and
-   core accesses contending for one L1 block, found while fixing item
-   49 (outside code with a memory-to-memory DMA or the FIR reading the
-   block an FFT works in runs 6 to 10 % slower on the board than in
-   selsim; with the DMA on another block it costs nothing).  Model
-   which DMA accesses take which core cycles, MDMA itself, the FIR's
-   and the SPORTs' DMA, from board probes, with the FIR model's 1.7 %
-   recalibrated; the outside cases and the probes within 2 %.
-
 47. [perf] User decision, 2026-12-11: make libsel's FFT faster still,
    in natural order (sel_fft and sel_ifft), at every size from 64 to
    8192 points, with most to gain at the small sizes.  Measured on the
