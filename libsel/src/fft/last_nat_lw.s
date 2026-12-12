@@ -92,7 +92,7 @@ __sel_fft_last_nat_lw_core.:
       R12 = I12;
       R12 = PASS R12;
       IF EQ JUMP .__sel_fft_last_nat_lw_tail;
-      LCNTR = I12, DO .__sel_fft_last_nat_lw_a UNTIL LCE;
+      LCNTR = I12, DO .__sel_fft_last_nat_lw_a UNTIL LCE (F);
             F0 = F0 + F1, F1 = F0 - F1, R8 = DM(I0, M6), R12 = PM(I8, M14);
             F6 = F6 + F3, F3 = F6 - F3, R10 = DM(I0, M4), R14 = PM(I8, M12);
             F2 = F2 + F7, F7 = F2 - F7, R12 = DM(I1, M6), R8 = PM(I9, M14);
@@ -184,7 +184,7 @@ __sel_fft_last_nat_lw_core.:
             I15 = M12;
             I14 = BITREV (I15, 0);
             MODIFY (I15, M12);
-            LCNTR = I12, DO .__sel_fft_last_nat_lw_ib UNTIL LCE;
+            LCNTR = I12, DO .__sel_fft_last_nat_lw_ib UNTIL LCE (F);
                   R15 = I14;
                   R4 = DM(I1, M5), R6 = PM(I8, M13);
                   R0 = DM(I0, M5), R2 = PM(I9, M13);

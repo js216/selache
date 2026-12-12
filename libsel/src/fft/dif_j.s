@@ -72,7 +72,7 @@ __sel_fft_dif_j_core.:
       M0 = 2;
       M8 = 2;
       R0 = DM(0x5, I5);
-      LCNTR = R0, DO .__sel_fft_dif_j_groups UNTIL LCE;
+      LCNTR = R0, DO .__sel_fft_dif_j_groups UNTIL LCE (F);
             R1 = DM(0x4, I5);
             R1 = LSHIFT R1 BY 2;
             R0 = I12;
