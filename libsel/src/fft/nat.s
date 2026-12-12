@@ -5,8 +5,9 @@
 // sel_fft's passes with both arrays in L1: the radix-2 stage when
 // log2(n) is odd (dif_j.s), the radix-4 passes (r4.s) and the last
 // pass to natural order (last_nat_lw.s), their cores called with the
-// registers saved once.  The cores take their arguments at I4 or R4 in
-// a frame on the stack.  The saves go by DM, data registers and DAG1
+// registers saved once; the radix-4 pass of quarter 4 is r4.s's pair2
+// core, a group a loop pass.  The cores take their arguments at I4 or
+// R4 in a frame on the stack.  The saves go by DM, data registers and DAG1
 // registers as long-word pairs at an 8-byte boundary, DAG2 registers a
 // word each: from code outside the stack's block (the frame fact below)
 // none waits, where a PM access in code run once misses the conflict
@@ -119,9 +120,22 @@ sel_fft.:
       R5 = DM(12, I7);
       R10 = DM(9, I7);
       I4 = R4;
-      IF GE JUMP .__sel_fft_nat_pass (DB);
+      IF GT JUMP .__sel_fft_nat_pass (DB);
       R5 = LSHIFT R5 BY 2;
       NOP;
+.__sel_fft_nat_p2:
+      R1 = 16;
+      R1 = R10 - R1;
+      R1 = LSHIFT R1 BY 2;
+      R2 = DM(10, I7);
+      R3 = DM(11, I7);
+      R2 = R2 + R1;
+      R3 = R3 + R1;
+      DM(3, I7) = R2;
+      CALL __sel_fft_r4_pair2_core. (DB);
+      DM(4, I7) = R3;
+      DM(7, I7) = R5;
+      R10 = DM(9, I7);
 .__sel_fft_nat_last:
       DM(3, I7) = R10;
       R4 = I7;
@@ -191,9 +205,11 @@ sel_fft.:
       R4 = R4 + R0;
       I4 = R4;
       R11 = LSHIFT R10 BY -3;
-      JUMP .__sel_fft_nat_pass (DB);
+      COMP (R11, R0);
+      IF GT JUMP .__sel_fft_nat_pass (DB);
       R5 = 2;
       NOP;
+      JUMP .__sel_fft_nat_p2;
 .sel_fft..end:
       .type sel_fft.,STT_FUNC;
 

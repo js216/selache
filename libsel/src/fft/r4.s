@@ -447,6 +447,129 @@ __sel_fft_r4_core.:
       L9 = R0;
       RTS;
 
+// __sel_fft_r4_pair2_core   (nat.s)
+//   R4 = d as __sel_fft_r4's, h = 4 and the group walk (ginner 0) of
+//   inner = 2, outer = n / 16 >= 2 groups: the pass of quarter 4, its
+//   two pairs a group in one loop pass, so none of the run code (runs,
+//   l1) and no slow path.  The windows are the many path's: the
+//   prologue's fill, a window whose loads step to the next group (M4,
+//   M12, as after l0) and, outer - 1 times, one whose stores step there
+//   (as the runs loop's first) and that again, then the epilogue.  The
+//   twiddles of a group (12 words) are a circular buffer.  The registers
+//   a function preserves are the caller's to keep.
+.GLOBAL __sel_fft_r4_pair2_core.;
+__sel_fft_r4_pair2_core.:
+      R6 = DM(0, I4);
+      R7 = DM(1, I4);
+      R8 = DM(2, I4);
+      R9 = DM(3, I4);
+      R10 = DM(6, I4);
+      R0 = 4;
+      M0 = R0;
+      M8 = R0;
+      R3 = 12;
+      L1 = R3;
+      L9 = R3;
+      R3 = -10;
+      M1 = R3;
+      M9 = R3;
+      R2 = 2;
+      M2 = R2;
+      M10 = R2;
+      M3 = R2;
+      M11 = R2;
+      M4 = R2;
+      M12 = R2;
+      B1 = R8;
+      B9 = R9;
+      R10 = R10 - 1;
+      I4 = R10;
+      I0 = R6;
+      I2 = R6;
+      I8 = R7;
+      I10 = R7;
+      BIT SET MODE1 0x200000;
+      NOP;
+            F8 = DM(I0, M0);
+            F5 = DM(I0, M0);
+            F13 = DM(I0, M0);
+            F10 = F8 + F13, F8 = F8 - F13, F9 = PM(I8, M8);
+            F3 = DM(I0, M1);
+            F14 = F5 + F3, F12 = F5 - F3, F3 = PM(I8, M8);
+            F13 = PM(I8, M8);
+            F7 = F10 + F14, F2 = F10 - F14;
+            F1 = F9 + F13, F9 = F9 - F13, F6 = PM(I8, M9);
+            F3 = F3 + F6, F13 = F3 - F6;
+            F11 = F1 + F3, F3 = F1 - F3, F5 = DM(I1, M2);
+            F10 = F2 * F5, F6 = PM(I9, M10);
+            F13 = F2 * F6, F4 = F8 + F13, F0 = F8 - F13, DM(I2, M0) = F7;
+            F12 = F3 * F6, F1 = F9 + F12, F6 = F9 - F12, F8 = DM(I0, M0);
+            F9 = F3 * F5, F2 = DM(I1, M2), PM(I10, M8) = F11;
+            F11 = F2 * F4, F7 = F10 - F12, F5 = DM(I0, M0), F3 = PM(I9, M10);
+            F12 = F3 * F6, F14 = F9 + F13, F13 = DM(I0, M0);
+            F13 = F2 * F6, F10 = F8 + F13, F8 = F8 - F13, DM(I2, M0) = F7, F9 = PM(I8, M8);
+            F11 = F3 * F4, F2 = F11 - F12, F3 = DM(I0, M4), PM(I10, M8) = F14;
+            F14 = F5 + F3, F12 = F5 - F3, F4 = DM(I1, M3), F3 = PM(I8, M8);
+            F11 = F0 * F4, F5 = F11 + F13, DM(I2, M0) = F2, F13 = PM(I8, M8);
+            F10 = F1 * F4, F7 = F10 + F14, F2 = F10 - F14, F4 = PM(I9, M11);
+            F14 = F1 * F4, F1 = F9 + F13, F9 = F9 - F13, F6 = PM(I8, M12);
+            F3 = F3 + F6, F13 = F3 - F6, PM(I10, M8) = F5;
+            F14 = F0 * F4, F0 = F11 - F14;
+            F11 = F1 + F3, F3 = F1 - F3, F5 = DM(I1, M2);
+            F10 = F2 * F5, F1 = F10 + F14, DM(I2, M1) = F0, F6 = PM(I9, M10);
+            F13 = F2 * F6, F4 = F8 + F13, F0 = F8 - F13, DM(I2, M0) = F7;
+            LCNTR = I4, DO .__sel_fft_r4_p2 UNTIL LCE (F);
+            F12 = F3 * F6, F1 = F9 + F12, F6 = F9 - F12, F8 = DM(I0, M0), PM(I10, M9) = F1;
+            F9 = F3 * F5, F2 = DM(I1, M2), PM(I10, M8) = F11;
+            F11 = F2 * F4, F7 = F10 - F12, F5 = DM(I0, M0), F3 = PM(I9, M10);
+            F12 = F3 * F6, F14 = F9 + F13, F13 = DM(I0, M0);
+            F13 = F2 * F6, F10 = F8 + F13, F8 = F8 - F13, DM(I2, M0) = F7, F9 = PM(I8, M8);
+            F11 = F3 * F4, F2 = F11 - F12, F3 = DM(I0, M1), PM(I10, M8) = F14;
+            F14 = F5 + F3, F12 = F5 - F3, F4 = DM(I1, M2), F3 = PM(I8, M8);
+            F11 = F0 * F4, F5 = F11 + F13, DM(I2, M0) = F2, F13 = PM(I8, M8);
+            F10 = F1 * F4, F7 = F10 + F14, F2 = F10 - F14, F4 = PM(I9, M10);
+            F14 = F1 * F4, F1 = F9 + F13, F9 = F9 - F13, F6 = PM(I8, M9);
+            F3 = F3 + F6, F13 = F3 - F6, PM(I10, M8) = F5;
+            F14 = F0 * F4, F0 = F11 - F14;
+            F11 = F1 + F3, F3 = F1 - F3, F5 = DM(I1, M2);
+            F10 = F2 * F5, F1 = F10 + F14, DM(I2, M4) = F0, F6 = PM(I9, M10);
+            F13 = F2 * F6, F4 = F8 + F13, F0 = F8 - F13, DM(I2, M0) = F7;
+            F12 = F3 * F6, F1 = F9 + F12, F6 = F9 - F12, F8 = DM(I0, M0), PM(I10, M12) = F1;
+            F9 = F3 * F5, F2 = DM(I1, M2), PM(I10, M8) = F11;
+            F11 = F2 * F4, F7 = F10 - F12, F5 = DM(I0, M0), F3 = PM(I9, M10);
+            F12 = F3 * F6, F14 = F9 + F13, F13 = DM(I0, M0);
+            F13 = F2 * F6, F10 = F8 + F13, F8 = F8 - F13, DM(I2, M0) = F7, F9 = PM(I8, M8);
+            F11 = F3 * F4, F2 = F11 - F12, F3 = DM(I0, M4), PM(I10, M8) = F14;
+            F14 = F5 + F3, F12 = F5 - F3, F4 = DM(I1, M3), F3 = PM(I8, M8);
+            F11 = F0 * F4, F5 = F11 + F13, DM(I2, M0) = F2, F13 = PM(I8, M8);
+            F10 = F1 * F4, F7 = F10 + F14, F2 = F10 - F14, F4 = PM(I9, M11);
+            F14 = F1 * F4, F1 = F9 + F13, F9 = F9 - F13, F6 = PM(I8, M12);
+            F3 = F3 + F6, F13 = F3 - F6, PM(I10, M8) = F5;
+            F14 = F0 * F4, F0 = F11 - F14;
+            F11 = F1 + F3, F3 = F1 - F3, F5 = DM(I1, M2);
+            F10 = F2 * F5, F1 = F10 + F14, DM(I2, M1) = F0, F6 = PM(I9, M10);
+.__sel_fft_r4_p2:
+            F13 = F2 * F6, F4 = F8 + F13, F0 = F8 - F13, DM(I2, M0) = F7;
+            F12 = F3 * F6, F1 = F9 + F12, F6 = F9 - F12, PM(I10, M9) = F1;
+            F9 = F3 * F5, F2 = DM(I1, M2), PM(I10, M8) = F11;
+            F11 = F2 * F4, F7 = F10 - F12, F3 = PM(I9, M10);
+            F12 = F3 * F6, F14 = F9 + F13;
+            F13 = F2 * F6, DM(I2, M0) = F7;
+            F11 = F3 * F4, F2 = F11 - F12, PM(I10, M8) = F14;
+            F4 = DM(I1, M3);
+            F11 = F0 * F4, F5 = F11 + F13, DM(I2, M0) = F2;
+            F10 = F1 * F4, F4 = PM(I9, M11);
+            F14 = F1 * F4;
+            PM(I10, M8) = F5;
+            F14 = F0 * F4, F0 = F11 - F14;
+            F1 = F10 + F14, DM(I2, M1) = F0;
+            PM(I10, M9) = F1;
+      BIT CLR MODE1 0x200000;
+      R0 = 0;
+      RTS (DB);
+      L1 = R0;
+      L9 = R0;
+
 .__sel_fft_r4..end:
       .type __sel_fft_r4.,STT_FUNC;
 
