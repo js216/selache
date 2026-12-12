@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x55 */
-/* @exp_ticks 0x317aa */
-/* @sim_err 32427 */
+/* @exp_ticks 0x316b6 */
+/* @sim_err 32388 */
 /* @board_only */
 
 /* Everything in L2, the tables as well as the data: the twiddles built

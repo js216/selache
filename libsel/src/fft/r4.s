@@ -17,6 +17,16 @@
 // the iterations of a run overlap, the pipeline filled and drained once
 // a run.  The registers a function preserves (setjmp.s) are pushed and
 // popped; the S registers are scratch.
+//
+// Code run once a call misses the conflict cache with each PM access
+// (a cycle each), so a fill loads by DM what it can: the many path's
+// its first four imaginary points through I3 (I8 starts past them, set
+// in the fill), pair2's its first twiddle through I5 (I9 stepped past
+// it in the fill).  The other fills keep PM: there the loop after
+// paid more, its first pass then held up past the cache's filling.
+// Where the loops fall against the fills matters as much: pair2's set
+// writes I3 it does not use, in a long instruction that keeps its
+// loop where its first pass fills the cache (20 cycles at 64 points).
 
 .SECTION/SW seg_auto_swco.__sel_fft_r4.;
 
@@ -36,12 +46,12 @@ __sel_fft_r4.:
       R0 = M1;  DM(I7, M7) = R0;
       R0 = M2;  DM(I7, M7) = R0;
       R0 = M3;  DM(I7, M7) = R0;
-      R0 = M4;  DM(I7, M7) = R0;
+      R0 = I3;  DM(I7, M7) = R0;
       R0 = M8;  DM(I7, M7) = R0;
       R0 = M9;  DM(I7, M7) = R0;
       R0 = M10;  DM(I7, M7) = R0;
       R0 = M11;  DM(I7, M7) = R0;
-      R0 = M12;  DM(I7, M7) = R0;
+      R0 = I5;  DM(I7, M7) = R0;
       R0 = B1;  DM(I7, M7) = R0;
       R0 = B9;  DM(I7, M7) = R0;
       DM(I7, M7) = R3;
@@ -64,12 +74,12 @@ __sel_fft_r4.:
       R3 = DM(8, I7);
       R0 = DM(9, I7);  B9 = R0;
       R0 = DM(10, I7);  B1 = R0;
-      R0 = DM(11, I7);  M12 = R0;
+      R0 = DM(11, I7);  I5 = R0;
       R0 = DM(12, I7);  M11 = R0;
       R0 = DM(13, I7);  M10 = R0;
       R0 = DM(14, I7);  M9 = R0;
       R0 = DM(15, I7);  M8 = R0;
-      R0 = DM(16, I7);  M4 = R0;
+      R0 = DM(16, I7);  I3 = R0;
       R0 = DM(17, I7);  M3 = R0;
       R0 = DM(18, I7);  M2 = R0;
       R0 = DM(19, I7);  M1 = R0;
@@ -104,8 +114,8 @@ __sel_fft_r4_core.:
       R4 = 3;
       R3 = R0 + R0;
       R3 = R3 + R0;
-      L1 = R3;
-      L9 = R3;
+      R11 = R2 + R2, L1 = R3;
+      R11 = R11 + R11, L9 = R3;
       R3 = R2 - R3;
       M1 = R3;
       M9 = R3;
@@ -123,12 +133,11 @@ __sel_fft_r4_core.:
       M2 = R2;
       M10 = R2;
       IF LE JUMP .__sel_fft_r4_slow;
-      R1 = R1 - R4;
-      I12 = R1;
-      R10 = R10 - 1;
-      I4 = R10;
-      I0 = R6;
+      R1 = R1 - R4, I3 = R7;
+      R11 = R7 + R11, I0 = R6;
+      R10 = R10 - 1, I12 = R1;
       I2 = R6;
+      I4 = R10;
       I8 = R7;
       I10 = R7;
       IF EQ JUMP .__sel_fft_r4_single (DB);
@@ -138,12 +147,12 @@ __sel_fft_r4_core.:
             F8 = DM(I0, M0);
             F5 = DM(I0, M0);
             F13 = DM(I0, M0);
-            F10 = F8 + F13, F8 = F8 - F13, F9 = PM(I8, M8);
+            F10 = F8 + F13, F8 = F8 - F13, F9 = DM(I3, M0);
             F3 = DM(I0, M1);
-            F14 = F5 + F3, F12 = F5 - F3, F3 = PM(I8, M8);
-            F13 = PM(I8, M8);
-            F7 = F10 + F14, F2 = F10 - F14;
-            F1 = F9 + F13, F9 = F9 - F13, F6 = PM(I8, M9);
+            F14 = F5 + F3, F12 = F5 - F3, F3 = DM(I3, M0);
+            F13 = DM(I3, M0);
+            F7 = F10 + F14, F2 = F10 - F14, I8 = R11;
+            F1 = F9 + F13, F9 = F9 - F13, F6 = DM(I3, M1);
             F3 = F3 + F6, F13 = F3 - F6;
             F11 = F1 + F3, F3 = F1 - F3, F5 = DM(I1, M2);
             F10 = F2 * F5, F6 = PM(I9, M10);
@@ -359,11 +368,11 @@ __sel_fft_r4_core.:
       L1 = R0;
       L9 = R0;
 .__sel_fft_r4_g:
-      M1 = R0;
-      M9 = R0;
+      R11 = R0 + R0, M1 = R0;
+      R11 = R11 + R11, M9 = R0;
       R3 = -4;
-      M3 = R3;
-      M11 = R3;
+      R11 = R11 + R11, M3 = R3;
+      R11 = R11 + R11, M11 = R3;
       R3 = R0 * R1 (SSI);
       R3 = LSHIFT R3 BY 2;
       R3 = R0 - R3;
@@ -490,17 +499,17 @@ __sel_fft_r4_pair2_core.:
       M12 = R2;
 .__sel_fft_r4_p2set:
       M2 = R2;
+      R10 = R10 - 1, I3 = R7;
       M10 = R2;
       B1 = R8;
       B9 = R9;
-      R10 = R10 - 1;
       I4 = R10;
       I0 = R6;
       I2 = R6;
       I8 = R7;
       I10 = R7;
       BIT SET MODE1 0x200000;
-      NOP;
+      I5 = R9;
             F8 = DM(I0, M0);
             F5 = DM(I0, M0);
             F13 = DM(I0, M0);
@@ -508,11 +517,11 @@ __sel_fft_r4_pair2_core.:
             F3 = DM(I0, M1);
             F14 = F5 + F3, F12 = F5 - F3, F3 = PM(I8, M8);
             F13 = PM(I8, M8);
-            F7 = F10 + F14, F2 = F10 - F14;
+            F7 = F10 + F14, F2 = F10 - F14, I9 = MODIFY(I9, M10) (NW);
             F1 = F9 + F13, F9 = F9 - F13, F6 = PM(I8, M9);
             F3 = F3 + F6, F13 = F3 - F6;
             F11 = F1 + F3, F3 = F1 - F3, F5 = DM(I1, M2);
-            F10 = F2 * F5, F6 = PM(I9, M10);
+            F10 = F2 * F5, F6 = DM(I5, M2);
             F13 = F2 * F6, F4 = F8 + F13, F0 = F8 - F13, DM(I2, M0) = F7;
             F12 = F3 * F6, F1 = F9 + F12, F6 = F9 - F12, F8 = DM(I0, M0);
             F9 = F3 * F5, F2 = DM(I1, M2), PM(I10, M8) = F11;

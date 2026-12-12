@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x55 */
-/* @exp_ticks 0x47b71 */
-/* @sim_err 47000 */
+/* @exp_ticks 0x47ab3 */
+/* @sim_err 46969 */
 /* @board_only */
 
 /* libsel's radix-4 kernel in runs of 4 to 6 iterations, its data, its
