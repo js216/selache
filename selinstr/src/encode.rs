@@ -1548,6 +1548,12 @@ fn written_ureg(instr: &Instruction) -> Option<Ureg> {
 }
 
 pub fn encode_word(instr: &Instruction) -> Result<u64, EncodeError> {
+    let w = encode_word_unrecorded(instr)?;
+    crate::cover(48, w);
+    Ok(w)
+}
+
+fn encode_word_unrecorded(instr: &Instruction) -> Result<u64, EncodeError> {
     // PC, FADDR and DADDR are read-only (the Ureg table of the Register
     // Files chapter): `PC = R0` used to assemble.
     if let Some(u) = written_ureg(instr) {

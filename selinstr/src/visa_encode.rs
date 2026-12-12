@@ -117,13 +117,19 @@ fn visa_ureg_code(ureg: Ureg) -> Option<u16> {
 ///
 /// Returns the shortest VISA form possible.
 pub fn visa_encode(instr: &Instruction, isa_bytes: &[u8; 6]) -> VisaEncoded {
-    if let Some(w16) = try_16bit(instr) {
-        return VisaEncoded::W16(w16);
+    let v = if let Some(w16) = try_16bit(instr) {
+        VisaEncoded::W16(w16)
+    } else if let Some(w32) = try_32bit(instr, isa_bytes) {
+        VisaEncoded::W32(w32)
+    } else {
+        VisaEncoded::W48(*isa_bytes)
+    };
+    match &v {
+        VisaEncoded::W16(w) => crate::cover(16, *w as u64),
+        VisaEncoded::W32(w) => crate::cover(32, *w as u64),
+        VisaEncoded::W48(b) => crate::cover(48, b.iter().fold(0, |a, &x| a << 8 | x as u64)),
     }
-    if let Some(w32) = try_32bit(instr, isa_bytes) {
-        return VisaEncoded::W32(w32);
-    }
-    VisaEncoded::W48(*isa_bytes)
+    v
 }
 
 // ---------------------------------------------------------------------------

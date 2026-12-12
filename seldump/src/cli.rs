@@ -247,6 +247,9 @@ pub fn print_help(w: &mut dyn std::io::Write) -> std::io::Result<()> {
     writeln!(w, "  -arall            apply the other options to every member of an archive")?;
     writeln!(w, "  -v                print the version")?;
     writeln!(w, "  -help             print this text")?;
+    writeln!(w, "  -words <file>     disassemble the instruction words in <file> (- for stdin), one hex")?;
+    writeln!(w, "                    word per line: 12 digits a 48-bit word, 4 or 8 digits VISA parcels;")?;
+    writeln!(w, "                    prints each word, the bytes of its first instruction and its text")?;
     writeln!(w, "  <file>            ELF file, archive, or archive(member); member may be a pattern")?;
     writeln!(w)?;
     writeln!(w, "A letter right after -n or -i (as in -nx or -ia) picks the format;")?;

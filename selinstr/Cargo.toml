@@ -5,3 +5,8 @@ edition = "2021"
 description = "SHARC+ instruction encoding, decoding, and disassembly"
 
 [dependencies]
+
+[features]
+# Records every word encoded or decoded (xtest/coverage.py): with it on,
+# each new word is appended to the file $SELINSTR_COVER names.
+cover = []

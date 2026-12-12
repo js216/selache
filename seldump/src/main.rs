@@ -24,6 +24,17 @@ fn main() {
 }
 
 fn run(args: &[String], w: &mut dyn Write) -> error::Result<()> {
+    if args.first().map(String::as_str) == Some("-words") {
+        let Some(path) = args.get(1) else {
+            return Err(error::Error::Usage("-words requires a file argument".to_string()));
+        };
+        let text = if path == "-" {
+            io::read_to_string(io::stdin())?
+        } else {
+            fs::read_to_string(path)?
+        };
+        return words(&text, w).map_err(error::Error::Io);
+    }
     let opts = cli::parse_args(args)?;
 
     if opts.show_help {
@@ -61,5 +72,39 @@ fn run(args: &[String], w: &mut dyn Write) -> error::Result<()> {
         dump::dump_elf(&file_data, &opts, w).map_err(error::Error::Io)?;
     }
 
+    Ok(())
+}
+
+/// `-words`: each line a word in hex; a 12-digit one is decoded as a 48-bit
+/// instruction, a 4- or 8-digit one as VISA parcels, whose first
+/// instruction may be shorter than the line (its byte count says so) or
+/// longer (a count of 0).  Prints `word bytes text`; a line that is not a word, `? line`.
+fn words(text: &str, w: &mut dyn Write) -> io::Result<()> {
+    for line in text.lines() {
+        let h = line.trim();
+        if h.is_empty() {
+            continue;
+        }
+        let v = match u64::from_str_radix(h, 16) {
+            Ok(v) if matches!(h.len(), 4 | 8 | 12) => v,
+            _ => {
+                writeln!(w, "? {h}")?;
+                continue;
+            }
+        };
+        if h.len() == 12 {
+            writeln!(w, "{h} 6 {}", selinstr::disasm::decode_instruction(v))?;
+        } else {
+            let n = h.len() / 2;
+            let bytes = &v.to_be_bytes()[8 - n..];
+            let lines = selinstr::visa::disassemble_visa(bytes, 0, selinstr::disasm::decode_instruction);
+            match lines.first() {
+                // A first instruction longer than the line: 0 bytes.
+                Some(l) if l.text.starts_with("??? (truncated") => writeln!(w, "{h} 0 {}", l.text)?,
+                Some(l) => writeln!(w, "{h} {} {}", l.raw.len(), l.text)?,
+                None => writeln!(w, "? {h}")?,
+            }
+        }
+    }
     Ok(())
 }
