@@ -27,7 +27,9 @@ into one boot image, built with selas and seld from a generated .s and a
 small C driver.  A block whose hash differs is run again with its whole
 state printed, and the differences are reported with the block's start
 and its instructions (at most --detail, 4, of them; the board's output
-has room for about 40).
+has room for about 40).  An image's output counts only whole: one
+start, every block once, the result line; selsim's otherwise is a
+SIMFAIL, the board's is taken again once and then a BOARDFAIL.
 
 -k 1 makes every block one group: the quickest way to a reduced case.
 -s seeds image 0 (random unless given, always printed); image i uses
@@ -305,7 +307,7 @@ class Gen:
         if k == 5:
             return f"{c}, MODIFY (I3, M3)"
         if k == 6:
-            o = r.randrange(NBUF) * 4
+            o = self.boff()
             return r.choice([f"{d} = DM(%B + {o})", f"DM(%B + {o}) = {d}", f"USTAT2 = DM(%B + {o})"])
         if k == 7:
             return f"{d} = DM({r.randrange(-20, 21)}, I0)"  # in the buffer
@@ -333,13 +335,21 @@ class Gen:
         r = self.r
         x = r.choice(["PX", "PX", "PX1", "PX2"])
         lw = " (LW)" if x == "PX" and r.random() < 0.3 else ""
-        o, i = r.randrange(NBUF) * 4, r.randrange(-3, 4)
+        o, i = self.boff(lw), r.randrange(-3, 4)
         return r.choice([f"{x} = {dm}{lw}", f"{dm} = {x}{lw}", f"{x} = {pm}{lw}", f"{pm} = {x}{lw}",
                          f"{c}, {x} = {dm}{lw}", f"{c}, {dm} = {x}{lw}", f"{c}, {x} = {pm}", f"{c}, {pm} = {x}",
                          f"{x} = DM({i}, I0)", f"DM({i}, I0) = {x}", f"{x} = PM({i}, I8)", f"PM({i}, I8) = {x}",
                          f"{x} = DM(%B + {o}){lw}", f"DM(%B + {o}) = {x}{lw}",
                          f"{x} = {d}", f"{d} = {x}", f"{c}, {x} = {d}", f"{c}, {d} = {x}",
                          f"{x} = USTAT2", f"USTAT2 = {x}", f"{x} = 0x{rint(r):X}"])
+
+    def boff(self, lw=False):
+        """A byte offset into the buffer for DM(%B + o).  In SIMD, or for a
+        long word, the access takes the word after it too, so the last
+        word is not one: whatever the linker puts after the buffer (the
+        atexit count, once) is the driver's, not the block's."""
+        o = self.r.randrange(NBUF) * 4
+        return min(o, 4 * (NBUF - 2)) if self.simd or lw else o
 
     def shift_imm(self):
         while True:
@@ -760,19 +770,48 @@ def run_sim(d):
     return p.stdout + p.stderr
 
 
+def ended(text, n):
+    """Why the output of an image of n blocks is not one run to its end,
+    or None: one `start`, every block once, then the driver's result line
+    `got 0`.  A program that starts over (a block that wrote what is not
+    its own, so the driver returns into nothing) prints its blocks again
+    and again until the board's budget cuts it off, the last line cut
+    short or run into the next `start`."""
+    text = text.replace("\0", "")
+    starts = len(re.findall(r"^start\r?$", text, re.M))
+    seen = [int(m.group(1)) for m in LINE.finditer(text)]
+    got = re.findall(r"^got ([0-9a-fA-F]+) ticks", text, re.M)
+    if starts != 1:
+        return f"{starts} starts"
+    if sorted(seen) != list(range(n)):
+        return f"{len(seen)} block lines for {n} blocks"
+    if got != ["0"]:
+        return f"result lines {got}" if got else "no result line"
+    return None
+
+
 def run_both(d, n, brd):
-    """selsim's and the board's dumps of the image in d, or a failure."""
+    """selsim's and the board's dumps of the image in d, or a failure.  A
+    board run whose output is not whole is taken again once (a stream or
+    its answer lost on the way), and is a BOARDFAIL only the second time,
+    never a DIFF."""
     sim = run_sim(d)
+    why = ended(sim, n)
+    if why:
+        return "SIMFAIL", f"selsim: {why}\n{sim[-2000:]}"
     sd = dumps(sim)
-    if len(sd) != n:
-        return "SIMFAIL", sim[-2000:]
     if brd is None:
         return sd, None
-    res = list(brd.run([str(d / "ifz.0x0.ldr")], None))
-    bd = dumps(brd.text)
-    if len(bd) != n:
-        return "BOARDFAIL", f"{res[0][1] if res else ''}: {len(bd)} of {n} blocks\n{brd.text[-1500:]}"
-    return sd, bd
+    for _ in range(2):
+        res = list(brd.run([str(d / "ifz.0x0.ldr")], None))
+        line = res[0][1] if res else ""
+        why = ended(brd.text, n)
+        if not why and "status=PASS" not in line:
+            why = "the board's verdict is not PASS"
+        if not why:
+            return sd, dumps(brd.text)
+        print(f"board: {why}; again", flush=True)
+    return "BOARDFAIL", f"{line}: {why}\n{brd.text[-1500:]}"
 
 
 def one_image(seed, args, brd):
