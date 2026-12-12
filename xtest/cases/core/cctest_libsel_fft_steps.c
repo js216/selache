@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x55 */
-/* @exp_ticks 0xd6c2ea */
-/* @sim_err 2251937 */
+/* @exp_ticks 0xd6bd21 */
+/* @sim_err 2251700 */
 /* @board_only */
 
 /* For every size: every stage run by sel_fft_stage, and by

@@ -38,14 +38,14 @@
 .SECTION/SW seg_auto_swco.__sel_fft_last_nat_lw_core.;
 
 // __sel_fft_last_nat_lw_core   (nat.s)
-//   R4 = d: re, im, n >= 32, both in L1; called with the registers a
-//   function preserves already pushed: it changes them.
+//   DM(1, I7) = re, DM(2, I7) = im, DM(3, I7) = n >= 32, both in L1
+//   (nat.s's frame); called with the registers a function preserves
+//   already pushed: it changes them.
 .GLOBAL __sel_fft_last_nat_lw_core.;
 __sel_fft_last_nat_lw_core.:
-      I4 = R4;
-      R0 = DM(0, I4);
-      R1 = DM(1, I4);
-      R8 = DM(2, I4);
+      R0 = DM(1, I7);
+      R1 = DM(2, I7);
+      R8 = DM(3, I7);
       R2 = LSHIFT R8 BY -1;
       M0 = R2;
       M8 = R2;
@@ -131,28 +131,28 @@ __sel_fft_last_nat_lw_core.:
       BIT CLR MODE1 0x200000;
       NOP;
       R8 = USTAT1;
+      R9 = USTAT3;
       R0 = LEFTZ R8;
+      R10 = USTAT2;
       R1 = 27;
       R5 = 1;
       R1 = R1 - R0;
+      R9 = R9 - R10;
       R2 = LSHIFT R1 BY -1;
+      R3 = R1 AND R5;
       R6 = LSHIFT R5 BY R2;
       R7 = R6 - R5;
-      R3 = R1 AND R5;
       R13 = R6 + R6;
+      COMP (R7, R5);
       R12 = LSHIFT R13 BY R3;
       R14 = LSHIFT R5 BY R3;
-      R9 = USTAT3;
-      R10 = USTAT2;
-      R9 = R9 - R10;
       R4 = LSHIFT R8 BY -1;
-      COMP (R7, R5);
-      IF LE JUMP .__sel_fft_last_nat_lw_small;
+      IF LE JUMP .__sel_fft_last_nat_lw_small (DB);
+      I11 = R7;
+      I12 = R14;
       R0 = LSHIFT R8 BY -3;
       R0 = R0 - R4;
-      I11 = R7;
       R0 = R0 - R5;
-      I12 = R14;
       R0 = R0 + R13;
       M9 = R14;
       M0 = R0;
@@ -244,7 +244,7 @@ __sel_fft_last_nat_lw_core.:
       I9 = R0;
 .__sel_fft_last_nat_lw_st:
       BIT SET MODE1 0x200000;
-      NOP;
+      R14 = R14 - 1;
       LCNTR = 4, DO .__sel_fft_last_nat_lw_rows UNTIL LCE (F);
             R4 = DM(I1, M5), R6 = PM(I8, M13);
             R0 = DM(I0, M5), R2 = PM(I9, M13);
@@ -257,8 +257,7 @@ __sel_fft_last_nat_lw_core.:
             DM(I1, M3) = R0, PM(I8, M11) = R2;
       BIT CLR MODE1 0x200000;
       MODIFY (I0, M1);
-      R14 = R14 - 1;
-      IF EQ RTS;
+      IF EQ RTS (DB);
       MODIFY (I8, M9);
       MODIFY (I1, M1);
       JUMP .__sel_fft_last_nat_lw_st (DB);

@@ -41,6 +41,7 @@ __sel_fft_dif_j.:
       R0 = I3;  DM(I7, M7) = R0;
       R0 = I4;  DM(I7, M7) = R0;
       R0 = I5;  DM(I7, M7) = R0;
+      I5 = R4;
       R0 = I8;  DM(I7, M7) = R0;
       R0 = I9;  DM(I7, M7) = R0;
       R0 = I10;  DM(I7, M7) = R0;
@@ -63,10 +64,9 @@ __sel_fft_dif_j.:
       CALL __sel_fft_dif_j_core.;
       JUMP .__sel_fft_dif_j_ret;
 // The pass without the pushes and pops, for sel_fft (nat.s):
-// R4 = d; it changes the registers this function preserves.
+// I5 = d; it changes the registers this function preserves.
 .GLOBAL __sel_fft_dif_j_core.;
 __sel_fft_dif_j_core.:
-      I5 = R4;
       I12 = DM(0x0, I5);
       I14 = DM(0x1, I5);
       M0 = 2;
@@ -110,9 +110,9 @@ __sel_fft_dif_j_core.:
             F15 = F1 * F4, F8 = F8 + F12, F0 = F8 - F12, F4 = DM(I2, M0), F5 = PM(I10, M8);
             F6 = F9 + F13, F1 = F9 - F13, DM(I3, M0) = F8;
             F10 = F0 * F4, F2 = F10 - F14, PM(I13, M8) = F6;
+            R7 = PASS R7;
             BIT CLR MODE1 0x200000;
             NOP;
-            R7 = PASS R7;
             IF EQ JUMP .__sel_fft_dif_j_drain_simd;
             BIT SET MODE1 0x200000;
             NOP;
@@ -123,7 +123,6 @@ __sel_fft_dif_j_core.:
                   F6 = F9 + F13, F1 = F9 - F13, DM(I3, M0) = F8, PM(I11, M8) = F3;
 .__sel_fft_dif_j_end:
                   F10 = F0 * F4, F2 = F10 - F14, DM(I4, M0) = F2, PM(I13, M8) = F6;
-            JUMP .__sel_fft_dif_j_drain;
 .__sel_fft_dif_j_drain_simd:
             BIT SET MODE1 0x200000;
             NOP;
