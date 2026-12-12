@@ -43,6 +43,15 @@ const L2_WBUF_FIRST: u64 = 13;
 /// where a DM load alone takes 6 (item 45 probes, l2_ld_dual8 against
 /// l2_ld_dm8; libsel's FFT, its last two stages from L2).
 const L2_READS_IN_FLIGHT: usize = 4;
+/// The DM half of a dual load whose PM half reads L2 as well frees its
+/// place for the reads behind this much before its data are back, not
+/// for a dual store's pair (the board, item 47 probes: a loop of a dual
+/// load and three PM loads from L2 and 11 NOPs, 52 cycles a pass where
+/// waiting for the DM half's data made 54; with a DM load alone, or the
+/// dual's PM half left out, no change; libsel's radix-4 kernel over
+/// data and twiddles in L2, 94 cycles a pass where selsim had 96; two
+/// dual loads and two dual stores keep their 28).
+const L2_DUAL_DM_EARLY: u64 = 2;
 /// A dual store of two words to L2 takes two of those places from where
 /// it forms its address, for this long: an L2 read after it in program
 /// order waits for a place, and goes out no sooner than the pair did
@@ -1374,6 +1383,12 @@ pub struct Machine<'p> {
     /// When the last `L2_READS_IN_FLIGHT` L2 reads had their data, and
     /// when the places dual stores took free again.
     l2_inflight: Vec<u64>,
+    /// The data times of `l2_inflight`'s reads that are a dual load's DM
+    /// half beside a PM half from L2 (`L2_DUAL_DM_EARLY`).
+    l2_dual_dm: Vec<u64>,
+    /// The instruction of the last L2 read over the DM bus (a DM load or
+    /// a dual load's DM half).
+    l2_dm_read_instret: u64,
     /// The instruction of the last L2 write.
     l2_write_instret: u64,
     /// No L2 read requests sooner: the last dual store to L2 went out
@@ -2165,6 +2180,8 @@ impl<'p> Machine<'p> {
             l2_read_issue: 0,
             l2_read_word: (u32::MAX, 0),
             l2_inflight: Vec::new(),
+            l2_dual_dm: Vec::new(),
+            l2_dm_read_instret: u64::MAX - 1,
             l2_write_instret: u64::MAX,
             l2_pair_out: 0,
             l2_pair_instret: u64::MAX,
@@ -2788,7 +2805,8 @@ impl<'p> Machine<'p> {
             self.void_read_instret = self.instret;
         }
         if self.l2_inflight.len() >= L2_READS_IN_FLIGHT {
-            let mut v = self.l2_inflight.clone();
+            let early = |t: u64| if self.l2_dual_dm.contains(&t) { t - L2_DUAL_DM_EARLY } else { t };
+            let mut v: Vec<u64> = self.l2_inflight.iter().map(|&t| early(t)).collect();
             v.sort_unstable();
             request = request.max(v[v.len() - L2_READS_IN_FLIGHT]);
         }
@@ -2802,6 +2820,9 @@ impl<'p> Machine<'p> {
         }
         if self.l2_read_at == self.instret {
             self.l2_dual_read_instret = self.instret;
+        }
+        if !self.l2_pm {
+            self.l2_dm_read_instret = self.instret;
         }
         self.l2_read_word = (word, request);
         self.l2_read_at = self.instret;
@@ -2823,6 +2844,12 @@ impl<'p> Machine<'p> {
         // The PM half of a dual load reading the DM half's word takes no
         // place of its own (set 136, l2_same_*: 11 cycles a pass).
         if !same_pm {
+            if self.l2_pm && !self.pey && self.l2_dual_read_instret == self.instret {
+                if self.l2_dual_dm.len() >= 2 * L2_READS_IN_FLIGHT {
+                    self.l2_dual_dm.remove(0);
+                }
+                self.l2_dual_dm.push(self.l2_read_data);
+            }
             self.l2_in_flight(data);
         }
         self.l2_read_early = data <= self.cycles;
@@ -8688,8 +8715,26 @@ impl<'p> Machine<'p> {
                         Some(self.loop_unit(start, end, pc, self.fetch_addr))
                     }
                 }
-                None if in_loop => None,
-                None => Some(self.fetch_peek(1)),
+                // A PM access beside data in L2 meets its fetch as one to
+                // L1 does: its key is the unit too, the miss paid as below
+                // (the board, item 47 probes: libsel's radix-4 kernel with
+                // its data in L2, a run's first pass of 2 to 10 costs what
+                // the board's does only so, 30 cycles a run short before).
+                None if in_loop => self
+                    .loops
+                    .last()
+                    .filter(|lp| lp.term == 15 && self.body_in_order(lp.start, lp.end))
+                    .map(|lp| match f1_last && self.loop_ahead(lp.start, lp.end, pc, 6) <= pc {
+                        true => self.past_unit(lp.start, pc, self.fetch_addr),
+                        false => self.loop_unit(lp.start, lp.end, pc, self.fetch_addr),
+                    }),
+                // Out of a loop as in one: the unit holding the short word
+                // before the instruction six on, on the fetch's grid (the
+                // board, item 47 probes: the radix-4 kernel's straight
+                // prologue, its PM accesses' entries against the loop's
+                // own, one to seven NOPs between; 28 cycles a run short with
+                // the next fetch's unit for the key).
+                None => Some(self.straight_unit(pc)),
             };
             // In a hardware loop the refetch from the top takes the miss
             // (set 106, nb_pm_st_*), as a taken branch's refill does.
@@ -8705,7 +8750,18 @@ impl<'p> Machine<'p> {
                 let k = key.or_else(|| self.loops.last().map(|lp| self.loop_ahead(lp.start, lp.end, pc, due)));
                 if k.is_some_and(|k| self.mode2 & MODE2_CADIS != 0 || !self.conflict_cache.holds(k)) {
                     let pm_l2 = if dual { self.dual_pm_l2 } else { self.data_blocks & DATA_L2_READ != 0 };
-                    if pm_l2 && due >= 3 {
+                    // A PM access missing the cache right after a PM load
+                    // from L2 that put a bubble is the second of a pair
+                    // below even when it reads L1 or stores: an L2 read
+                    // right behind it waits for the first load's data
+                    // (item 47 probes, straight code from a cold cache:
+                    // a PM load from L2, a PM load from L1 or a PM store
+                    // to L2, then a DM or PM load from L2, 20 cycles a
+                    // copy more than with a DM load from L1 or a NOP in
+                    // the middle; with a NOP for the third, no more; warm,
+                    // no more either).
+                    let after_l2_bubble = self.l2_bubble_from + 1 == self.instret;
+                    if (pm_l2 || after_l2_bubble) && due >= 3 {
                         // Two such loads back to back put both bubbles
                         // before the instruction after the second: an L2
                         // access there forms its address once the first
@@ -8714,7 +8770,7 @@ impl<'p> Machine<'p> {
                         // selsim had 29, 27, 28); in a loop not for two
                         // dual loads (their third access waits 5, not 20).
                         let dual_load = matches!(instr, Instruction::DualMove { dm, .. } if !dm.write);
-                        let pair = self.l2_bubble_from + 1 == self.instret && !(in_loop && dual_load && self.l2_bubble_dual);
+                        let pair = after_l2_bubble && !(in_loop && dual_load && self.l2_bubble_dual);
                         self.l2_bubble_dual = dual_load;
                         let prev_key = std::mem::replace(&mut self.l2_bubble_key, k);
                         let at = if pair {
@@ -8731,6 +8787,17 @@ impl<'p> Machine<'p> {
                                 b.0 = next;
                             }
                             1
+                        } else if self.l2_dm_read_instret + 1 == self.instret {
+                            // Right after an L2 read over the DM bus, a
+                            // DM load or a dual load's DM half, the bubble
+                            // stands before the instruction two on (item 47
+                            // probes, straight code from a cold cache: a
+                            // DM load from L2, a PM load from L2, a NOP and
+                            // a PM load from L2, 19 cycles a copy more than
+                            // with a NOP for the DM load; libsel's radix-4
+                            // kernel over data and twiddles in L2, 16-point
+                            // groups, 1.8 % of a call short before).
+                            2
                         } else {
                             3
                         };
@@ -11137,6 +11204,18 @@ impl<'p> Machine<'p> {
         b - (b + 3 - phase) % 3
     }
 
+    /// `past_unit` for straight code: the unit holding the short word
+    /// before the instruction six on from `pc`, on the grid the fetch
+    /// runs on.
+    fn straight_unit(&self, pc: u32) -> u32 {
+        let mut a = pc;
+        for _ in 0..6 {
+            a += self.prog.code.get(&a).map_or(1, |d| d.len.max(1));
+        }
+        let b = a - 1;
+        b - (b + 3 - self.fetch_addr % 3) % 3
+    }
+
     fn loop_ahead(&self, start: u32, end: u32, pc: u32, n: u32) -> u32 {
         let mut a = pc;
         for _ in 0..n {
@@ -13204,6 +13283,59 @@ mod tests {
         assert!((two - 3..=two + 3).contains(&three), "{three}");
     }
 
+    /// Straight code from a cold conflict cache, six copies of `body`
+    /// padded with NOPs to 15 instructions, laid out as selas would, a DM
+    /// load before it as compiled code has (a PM load from L2 asks early
+    /// then): the cycles, as the board's probes time such copies.
+    fn l2_copies(body: &[&str]) -> i64 {
+        let mut v = vec!["I1 = 0x20000000", "I8 = 0x20002000", "I9 = 0x20010000", "I2 = 0x300000", "I10 = 0x380000", "M6 = 2", "M14 = 2"];
+        v.extend(["NOP"; 6]);
+        v.extend(["R7 = DM(I2, M6)", "NOP", "NOP"]);
+        for _ in 0..6 {
+            v.extend(body);
+            v.extend(vec!["NOP"; 15 - body.len()]);
+        }
+        v.push("R2 = R0");
+        let p = Box::leak(Box::new(program_laid_out(0x12_0000, &v)));
+        let mut m = zeroed(p);
+        m.mode1 = MODE1_CBUFEN | MODE1_RND32;
+        assert!(matches!(m.run(100_000), Stop::Halted));
+        m.cycles as i64
+    }
+
+    const L2_P: &str = "R0 = PM(I9, M14)";
+    const L2_D: &str = "R1 = DM(I1, M6)";
+
+    /// A PM load from L1 or a PM store missing the conflict cache right
+    /// after a PM load from L2 that did is the second of such a pair: an
+    /// L2 read right behind it waits for the first load's data (item 47
+    /// board probes, six copies: P p P 351 cycles, P Q P 350, P p D 340,
+    /// where P d P and P N P take 225; P p and a NOP 220; the third
+    /// instruction also adds the first load's register).
+    #[test]
+    fn a_cold_pm_access_after_a_cold_pm_l2_load_holds_the_next_l2_read() {
+        let (p1, q, d1) = ("R3 = PM(I10, M14)", "PM(I8, M14) = R4", "R5 = DM(I2, M6)");
+        let (bp, bd, b) = ("R6 = R0 + R0, R0 = PM(I9, M14)", "R6 = R0 + R0, R1 = DM(I1, M6)", "R6 = R0 + R0");
+        let base = l2_copies(&[L2_P, d1, bp]);
+        assert_eq!(l2_copies(&[L2_P, "NOP", bp]), base);
+        for (x, board) in [([L2_P, p1, bp], 126), ([L2_P, q, bp], 125), ([L2_P, p1, bd], 115)] {
+            let more = l2_copies(&x) - base;
+            assert!((board - 10..=board + 10).contains(&more), "{x:?}: {more}");
+        }
+        assert!((l2_copies(&[L2_P, p1, b]) - l2_copies(&[L2_P, d1, b])).abs() <= 2);
+    }
+
+    /// A cold PM load from L2 right after an L2 read over the DM bus puts
+    /// its bubble before the instruction two on: an L2 read there waits
+    /// for its data (item 47 board probes, six copies: D P N P 338
+    /// cycles, P D N P 338, N P N P 224).
+    #[test]
+    fn a_cold_pm_l2_load_after_a_dm_l2_read_bubbles_two_on() {
+        let more = l2_copies(&[L2_D, L2_P, "NOP", L2_P]) - l2_copies(&["NOP", L2_P, "NOP", L2_P]);
+        assert!((104..=124).contains(&more), "{more}");
+        assert_eq!(l2_copies(&[L2_D, L2_P, "NOP", L2_P]), l2_copies(&[L2_P, L2_D, "NOP", L2_P]));
+    }
+
     /// A conflict-cache miss of a PM load from L2 is a NOP before the
     /// instruction three on, one of any other PM access a NOP right behind
     /// it: from a cold cache a PM load from L2 and two NOPs cost what a DM
@@ -13228,6 +13360,22 @@ mod tests {
     fn four_l2_reads_under_way() {
         assert_eq!(l2_pass(&[L2_LL; 8]), 88);
         assert_eq!(l2_pass(&["F12 = DM(I0, M6)"; 8]), 48);
+    }
+
+    /// A dual load's DM half frees its place two cycles before its data
+    /// for the reads behind: a dual load and three PM loads from L2 in a
+    /// loop of 15, 52 cycles a pass; a DM load or a NOP for the dual, 38
+    /// and 36 (item 47 probes, dppp, sppp and nppp).
+    #[test]
+    fn a_dual_loads_dm_half_frees_its_place_early() {
+        let body = |first: &'static str| {
+            let mut v = vec![first, "F1 = PM(I8, M14)", "F2 = PM(I9, M14)", "F3 = PM(I8, M14)"];
+            v.extend(["NOP"; 11]);
+            v
+        };
+        assert_eq!(l2_pass(&body(L2_LL)), 52);
+        assert_eq!(l2_pass(&body("F12 = DM(I0, M6)")), 38);
+        assert_eq!(l2_pass(&body("NOP")), 36);
     }
 
     /// A dual store of two L2 words takes two of the places L2 reads
