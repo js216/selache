@@ -172,6 +172,7 @@ __sel_fft_last_nat_lw_core.:
       BIT SET MODE1 0x200000;
       NOP;
       LCNTR = I11, DO .__sel_fft_last_nat_lw_ob UNTIL LCE;
+            I15 = M12;
             I14 = BITREV (I13, 0);
             MODIFY (I13, M10);
             R14 = I14;
@@ -181,7 +182,6 @@ __sel_fft_last_nat_lw_core.:
             R11 = R10 + R9, I8 = R15;
             I1 = R10;
             I9 = R11;
-            I15 = M12;
             I14 = BITREV (I15, 0);
             MODIFY (I15, M12);
             LCNTR = I12, DO .__sel_fft_last_nat_lw_ib UNTIL LCE (F);
