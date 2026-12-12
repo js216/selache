@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x55 */
-/* @exp_ticks 0x4720a */
-/* @sim_err 46615 */
+/* @exp_ticks 0x471ee */
+/* @sim_err 46610 */
 /* @board_only */
 
 /* Each FFT entry, called by the harness's xtest_abi_call (abicall.s)

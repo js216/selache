@@ -5,9 +5,11 @@
 // sel_fft's passes with both arrays in L1: the radix-8 pass when
 // log2(n) is odd (r8.s), the radix-4 passes (r4.s) and the last
 // pass to natural order (last_nat_lw.s), their cores called with the
-// registers saved once; the radix-4 pass of quarter 4, a group a loop
-// pass, is r4.s's pair2 core.  The cores take their arguments in a
-// frame on the stack, at I4 or at
+// registers saved once.  A radix-4 pass of one group (the first when
+// log2(n) is even) is r4.s's r4 core, one of quarter 4, a group a loop
+// pass, its pair2 core, the others, of g >= 4 groups each, its r4t
+// core, a pair at a time through the groups.  The cores take their
+// arguments in a frame on the stack, at I4 (n at DM(8, I4)) or at
 // DM(1, I7) (last_nat_lw's), each set well before the call: a DAG
 // register read the instruction after its write waits.  The saves go
 // by DM, data registers and DAG1 registers as long-word pairs at an
@@ -91,38 +93,26 @@ sel_fft.:
       IF NE JUMP .__sel_fft_nat_odd (DB);
       R11 = LSHIFT R10 BY -2;
       R5 = 1;
-.__sel_fft_nat_pass:
-      R0 = LSHIFT R11 BY 2;
-      R1 = R10 - R0;
-      R1 = LSHIFT R1 BY 2;
       R2 = DM(10, I7);
       R3 = DM(11, I7);
-      R2 = R2 + R1;
-      R3 = R3 + R1;
       R6 = LSHIFT R11 BY -1;
-      R8 = MAX (R5, R6);
-      R9 = MIN (R5, R6);
-      R7 = R6 - R5;
-      R7 = LSHIFT R7 BY -31;
+      R7 = 0;
       DM(3, I7) = R2;
       DM(4, I7) = R3;
       DM(5, I7) = R11;
-      DM(12, I7) = R5;
-      DM(6, I7) = R8;
+      DM(6, I7) = R6;
       CALL __sel_fft_r4_core. (DB);
-      DM(7, I7) = R9;
+      DM(7, I7) = R5;
       DM(8, I7) = R7;
-      R11 = DM(5, I7);
+      R10 = DM(9, I7);
       R4 = I7;
       R0 = 4;
       R4 = R4 + R0;
-      R11 = LSHIFT R11 BY -2;
+      R11 = LSHIFT R10 BY -4;
       COMP (R11, R0);
-      R5 = DM(12, I7);
-      R10 = DM(9, I7);
       I4 = R4;
       IF GT JUMP .__sel_fft_nat_pass (DB);
-      R5 = LSHIFT R5 BY 2;
+      R5 = 4;
       NOP;
 .__sel_fft_nat_p2:
       R1 = 16;
@@ -184,6 +174,36 @@ sel_fft.:
       JUMP (M14, I12) (DB);
       RFRAME;
       NOP;
+.__sel_fft_nat_pass:
+      R0 = LSHIFT R11 BY 2;
+      R1 = R10 - R0;
+      R1 = LSHIFT R1 BY 2;
+      R2 = DM(10, I7);
+      R3 = DM(11, I7);
+      R2 = R2 + R1;
+      R3 = R3 + R1;
+      R6 = LSHIFT R11 BY -1;
+      DM(3, I7) = R2;
+      DM(4, I7) = R3;
+      DM(5, I7) = R11;
+      DM(12, I7) = R5;
+      DM(6, I7) = R5;
+      CALL __sel_fft_r4t_core. (DB);
+      DM(7, I7) = R6;
+      NOP;
+      R11 = DM(5, I7);
+      R4 = I7;
+      R0 = 4;
+      R4 = R4 + R0;
+      R11 = LSHIFT R11 BY -2;
+      COMP (R11, R0);
+      R5 = DM(12, I7);
+      R10 = DM(9, I7);
+      I4 = R4;
+      IF GT JUMP .__sel_fft_nat_pass (DB);
+      R5 = LSHIFT R5 BY 2;
+      NOP;
+      JUMP .__sel_fft_nat_p2;
 .__sel_fft_nat_odd:
       CALL __sel_fft_r8_core.;
       R10 = DM(9, I7);
