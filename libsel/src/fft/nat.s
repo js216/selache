@@ -5,13 +5,14 @@
 // sel_fft's passes with both arrays in L1: the radix-2 stage when
 // log2(n) is odd (dif_j.s), the radix-4 passes (r4.s) and the last
 // pass to natural order (last_nat_lw.s), their cores called with the
-// registers saved once; the radix-4 pass of quarter 4 is r4.s's pair2
-// core, a group a loop pass.  The cores take their arguments at I4 or
-// R4 in a frame on the stack.  The saves go by DM, data registers and DAG1
-// registers as long-word pairs at an 8-byte boundary, DAG2 registers a
-// word each: from code outside the stack's block (the frame fact below)
-// none waits, where a PM access in code run once misses the conflict
-// cache.
+// registers saved once; the radix-4 pass of quarter 4, a group a loop
+// pass, and when log2(n) is odd the pass of two groups after dif_j, a
+// pair a loop pass, are r4.s's pair2 core.  The cores take their
+// arguments at I4 or R4 in a frame on the stack.  The saves go by DM,
+// data registers and DAG1 registers as long-word pairs at an 8-byte
+// boundary, DAG2 registers a word each: from code outside the stack's
+// block (the frame fact below) none waits, where a PM access in code
+// run once misses the conflict cache.
 .SECTION/SW seg_auto_swco.sel_fft.;
 
 // void sel_fft(const struct sel_fft *f, float *re, float *im)
@@ -134,6 +135,8 @@ sel_fft.:
       R3 = DM(11, I7);
       R2 = R2 + R1;
       R3 = R3 + R1;
+      R1 = 0;
+      DM(8, I7) = R1;
       DM(3, I7) = R2;
       CALL __sel_fft_r4_pair2_core. (DB);
       DM(4, I7) = R3;
@@ -210,8 +213,34 @@ sel_fft.:
       I4 = R4;
       R11 = LSHIFT R10 BY -3;
       COMP (R11, R0);
-      IF GT JUMP .__sel_fft_nat_pass (DB);
+      IF LE JUMP .__sel_fft_nat_p2 (DB);
       R5 = 2;
+      NOP;
+      R0 = LSHIFT R11 BY 2;
+      R1 = R10 - R0;
+      R1 = LSHIFT R1 BY 2;
+      R2 = DM(10, I7);
+      R3 = DM(11, I7);
+      R2 = R2 + R1;
+      R3 = R3 + R1;
+      R0 = LSHIFT R11 BY -1;
+      R1 = 1;
+      DM(3, I7) = R2;
+      DM(4, I7) = R3;
+      DM(5, I7) = R11;
+      DM(7, I7) = R0;
+      CALL __sel_fft_r4_pair2_core. (DB);
+      DM(8, I7) = R1;
+      NOP;
+      R10 = DM(9, I7);
+      R4 = I7;
+      R0 = 4;
+      R4 = R4 + R0;
+      I4 = R4;
+      R11 = LSHIFT R10 BY -5;
+      COMP (R11, R0);
+      IF GT JUMP .__sel_fft_nat_pass (DB);
+      R5 = 8;
       NOP;
       JUMP .__sel_fft_nat_p2;
 .sel_fft..end:

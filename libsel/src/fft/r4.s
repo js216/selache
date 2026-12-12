@@ -455,15 +455,26 @@ __sel_fft_r4_core.:
 //   prologue's fill, a window whose loads step to the next group (M4,
 //   M12, as after l0) and, outer - 1 times, one whose stores step there
 //   (as the runs loop's first) and that again, then the epilogue.  The
-//   twiddles of a group (12 words) are a circular buffer.  The registers
-//   a function preserves are the caller's to keep.
+//   twiddles of a group (12 words) are a circular buffer.  With ginner
+//   1 instead (the first pass after dif_j when log2(n) is odd: h, two
+//   groups, outer = h / 2 pairs), the same windows walk a pair through
+//   the two groups: the loads step h to the second group and 2 - 7h
+//   from there to the next pair, and the twiddles go back to the pair's
+//   own (M3 = -4) in the window that steps a group, on (M2) in the one
+//   that steps a pair.  The registers a function preserves are the
+//   caller's to keep.
 .GLOBAL __sel_fft_r4_pair2_core.;
 __sel_fft_r4_pair2_core.:
+      R0 = DM(4, I4);
+      R3 = DM(7, I4);
       R6 = DM(0, I4);
+      R3 = PASS R3;
       R7 = DM(1, I4);
       R8 = DM(2, I4);
       R9 = DM(3, I4);
+      IF NE JUMP .__sel_fft_r4_p2g (DB);
       R10 = DM(6, I4);
+      R2 = 2;
       R0 = 4;
       M0 = R0;
       M8 = R0;
@@ -473,13 +484,13 @@ __sel_fft_r4_pair2_core.:
       R3 = -10;
       M1 = R3;
       M9 = R3;
-      R2 = 2;
-      M2 = R2;
-      M10 = R2;
       M3 = R2;
       M11 = R2;
       M4 = R2;
       M12 = R2;
+.__sel_fft_r4_p2set:
+      M2 = R2;
+      M10 = R2;
       B1 = R8;
       B9 = R9;
       R10 = R10 - 1;
@@ -569,6 +580,26 @@ __sel_fft_r4_pair2_core.:
       RTS (DB);
       L1 = R0;
       L9 = R0;
+.__sel_fft_r4_p2g:
+      M0 = R0;
+      M8 = R0;
+      M1 = R0;
+      M9 = R0;
+      R3 = -4;
+      M3 = R3;
+      M11 = R3;
+      R3 = R0 + R0;
+      R3 = R3 + R3;
+      R3 = R3 + R3;
+      R3 = R3 - R0;
+      R3 = R2 - R3;
+      M4 = R3;
+      M12 = R3;
+      R3 = 0;
+      L1 = R3;
+      JUMP .__sel_fft_r4_p2set (DB);
+      L9 = R3;
+      NOP;
 
 .__sel_fft_r4..end:
       .type __sel_fft_r4.,STT_FUNC;
