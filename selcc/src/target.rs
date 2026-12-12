@@ -60,8 +60,8 @@ pub const CALLER_SAVED: &[u8] = &[0, 1, 4, 8, 12];
 /// R13-R15.  Selcc's prologue saves each one the body writes, and its
 /// epilogue restores them before the RFRAME return.  Of the other
 /// registers a function keeps the I, M and B registers but I4, I12, I13,
-/// M4, M12, B4, B12 and B13 (README.md; selcc's own functions keep those
-/// too, `dag_regs_used`, but a caller may not count on it), puts the stack's
+/// M4, M12, B4, B12 and B13 (README.md; selcc's callers count on none of
+/// them, and its functions keep none, `dag_regs_used`), puts the stack's
 /// I6 and I7 back, leaves M5-M7 and M13-M15 at 0, 1 and -1, puts back
 /// L registers it made nonzero, and leaves MODE1 as it found it.
 pub const CALLEE_SAVED: &[u8] = &[3, 5, 6, 7, 9, 10, 11, 13, 14, 15];

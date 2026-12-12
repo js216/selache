@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x6cd945b6 */
-/* @exp_ticks 0x780 */
-/* @sim_err 308 */
+/* @exp_ticks 0x72c */
+/* @sim_err 294 */
 
 /* Switches with more cases than are tested one after another: the
    value searched for among them, signed and unsigned, negative and past

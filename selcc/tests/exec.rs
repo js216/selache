@@ -456,7 +456,9 @@ fn dag_regs_restored(asm: &str) {
         let l = line.trim();
         let Some((dst, _)) = l.split_once('=') else { continue };
         let dst = dst.trim();
-        let kept = ["I4", "I6", "I7", "I12", "M5", "M6", "M7", "M13", "M14", "M15"];
+        let kept = [
+            "I4", "I6", "I7", "I12", "I13", "M4", "M5", "M6", "M7", "M12", "M13", "M14", "M15", "B4", "B12", "B13",
+        ];
         let dag = dst.len() >= 2
             && matches!(&dst[..1], "I" | "M" | "B")
             && dst[1..].chars().all(|c| c.is_ascii_digit());

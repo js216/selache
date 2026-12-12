@@ -3974,8 +3974,8 @@ pub(crate) fn free_dag_regs_with(ops: &[IrOp], facts: &LoopFacts, h: usize, e: u
     }
     let few = passes.is_some_and(|p| p < 4);
     let bcast = dag.bcast;
-    // I13-I15 last, kept for the caller as the others are
-    // (`emit_asm::dag_regs_used`): with only I8-I11 a loop of four walks
+    // I13-I15 last (I14 and I15 kept for the caller as the others are,
+    // `emit_asm::dag_regs_used`; I13 is scratch): with only I8-I11 a loop of four walks
     // on DAG2, cctest_perf_afft_dif_g's, could split one of the two it
     // loads and stores through, and the other's chain held its kernel at
     // 9 cycles.  SELCC_NO=high_dag_regs: I8-I11 alone.
@@ -3987,10 +3987,12 @@ pub(crate) fn free_dag_regs_with(ops: &[IrOp], facts: &LoopFacts, h: usize, e: u
         .filter_map(|r| {
             let at: &[usize] = dag.at.get(&r).map_or(&[], |a| &a[..]);
             let held = at.iter().any(|&k| (oh..=oe).contains(&k)) || (at.iter().any(|&k| k < oh) && at.iter().any(|&k| k > oe));
-            (!held && !(few && at.is_empty())).then_some((r, at.is_empty()))
+            // I13 is scratch: no save to pay for.
+            let unsaved = at.is_empty() && r != 13;
+            (!held && !(few && unsaved)).then_some((r, unsaved))
         })
         .collect();
-    // One the function saves already first.
+    // One the function saves already (or need not) first.
     free.sort_by_key(|&(_, unsaved)| unsaved);
     free.into_iter().map(|(r, _)| r).collect()
 }
@@ -4191,7 +4193,8 @@ pub fn dag_gathers(ops: &[IrOp]) -> Vec<IrOp> {
         .collect();
     // The M registers nothing else names.  Each gather loop is innermost
     // and sets its own every pass, so the loops share them.
-    let free_m: Vec<u8> = [0u8, 1, 2, 3, 4, 8, 9, 10, 11, 12].into_iter().filter(|m| !used_m.contains(m)).collect();
+    // M4 and M12 first: scratch, so the function saves neither.
+    let free_m: Vec<u8> = [4u8, 0, 1, 2, 3, 12, 8, 9, 10, 11].into_iter().filter(|m| !used_m.contains(m)).collect();
     let out = each_hardware_loop_in_pieces(ops, &mut |ops, h, e, _, cx| gather_loop(ops, cx, h, e, &mut free_m.clone()));
     dag_sources(out)
 }

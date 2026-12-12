@@ -4,8 +4,8 @@
 // Adapted for the cctest harness 2026 by Jakob Kastelic (embench-iot 09c2ed8)
 
 /* @expect 0x0 */
-/* @exp_ticks 0x638b */
-/* @sim_err 4078 */
+/* @exp_ticks 0x5d3c */
+/* @sim_err 3819 */
 
 /*
  * Simple MD5 implementation

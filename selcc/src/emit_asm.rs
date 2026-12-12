@@ -8974,8 +8974,9 @@ fn pad_loop_tops(instrs: &[MachInstr], label_map: &mut HashMap<Label, usize>, sa
 
 /// The DAG registers a DAG walk (`loops::dag_walks`) sets, which the
 /// function keeps for its caller: B before I, since loading a B register
-/// loads its I register too.  The L registers go back to zero after each
-/// walk instead.
+/// loads its I register too.  Not the scratch ones (README.md): I4, I12,
+/// I13, M4, M12, B4, B12, B13, nor the stack's I6 and I7.  The L
+/// registers go back to zero after each walk instead.
 fn dag_regs_used(instrs: &[MachInstr]) -> Vec<u32> {
     let mut used: Vec<u32> = instrs
         .iter()
@@ -8984,9 +8985,10 @@ fn dag_regs_used(instrs: &[MachInstr]) -> Vec<u32> {
                 let r = dest & 0x7F;
                 let n = r & 0xF;
                 let scratch = match r & 0x70 {
-                    0x10 => [target::SCRATCH_I, target::FRAME_PTR, target::STACK_PTR, 12].contains(&(n as u8)),
+                    0x10 => [target::SCRATCH_I, target::FRAME_PTR, target::STACK_PTR, 12, 13].contains(&(n as u8)),
                     // M5-M7 and M13-M15 hold 0, 1, -1.
-                    _ => matches!(n, 5..=7 | 13..=15) && r & 0x70 == 0x20,
+                    0x20 => matches!(n, 4..=7 | 12..=15),
+                    _ => matches!(n, 4 | 12 | 13),
                 };
                 (!scratch).then_some(r)
             }
