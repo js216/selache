@@ -28,7 +28,12 @@
 // by BITREV of a counter.  Both tiles' pointers are set up a pair
 // ahead.  The data of a pair (64 words) is twice the register file, so
 // it goes through memory once more than sel_fft_rev's: about one
-// instruction a point more.
+// instruction a point more.  With k = 1 (64 and 128 points, one or two
+// pairs) a pair goes a row at a time, a loop of eight instructions
+// four times, so that only its first pass misses the conflict cache
+// with its PM accesses (the 32 of the pair at once all did).  The two
+// NOPs before loop B keep its inner loop where the conflict cache's
+// sets hold it from one call to the next.
 //
 .SECTION/SW seg_auto_swco.__sel_fft_last_nat_lw_core.;
 
@@ -132,43 +137,42 @@ __sel_fft_last_nat_lw_core.:
       R8 = USTAT1;
       R0 = LEFTZ R8;
       R1 = 27;
+      R5 = 1;
       R1 = R1 - R0;
       R2 = LSHIFT R1 BY -1;
-      R3 = R1 - R2;
-      R3 = R3 - R2;
-      R2 = PASS R2;
-      IF EQ JUMP .__sel_fft_last_nat_lw_out;
-      R5 = 1;
       R6 = LSHIFT R5 BY R2;
-      R7 = R6 - 1;
-      I11 = R7;
-      R13 = LSHIFT R6 BY 1;
+      R7 = R6 - R5;
+      R3 = R1 AND R5;
+      R13 = R6 + R6;
+      R12 = LSHIFT R13 BY R3;
       R14 = LSHIFT R5 BY R3;
+      R9 = USTAT3;
+      R10 = USTAT2;
+      R9 = R9 - R10;
+      R4 = LSHIFT R8 BY -1;
+      COMP (R7, R5);
+      IF LE JUMP .__sel_fft_last_nat_lw_small;
+      R0 = LSHIFT R8 BY -3;
+      R0 = R0 - R4;
+      I11 = R7;
+      R0 = R0 - R5;
       I12 = R14;
+      R0 = R0 + R13;
       M9 = R14;
+      M0 = R0;
+      M8 = R0;
       R0 = R2 + R3;
-      R1 = 31;
-      R1 = R1 - R0;
-      R15 = LSHIFT R5 BY R1;
+      R1 = 0x80000000;
+      R0 = -R0;
+      R15 = LSHIFT R1 BY R0;
       M12 = R15;
-      R1 = 31;
-      R1 = R1 - R2;
-      R1 = LSHIFT R5 BY R1;
+      R2 = -R2;
+      R1 = LSHIFT R1 BY R2;
       M10 = R1;
       I13 = R1;
-      R0 = R0 + 1;
-      R12 = LSHIFT R5 BY R0;
-      R0 = LSHIFT R8 BY -1;
-      R1 = LSHIFT R8 BY -3;
-      R1 = R1 - 1;
-      R1 = R1 + R13;
-      R1 = R1 - R0;
-      M0 = R1;
-      M8 = R1;
-      R9 = USTAT3;
-      R0 = USTAT2;
-      R9 = R9 - R0;
-      R10 = R0 + R12;
+      R10 = R10 + R12;
+      NOP;
+      NOP;
       BIT SET MODE1 0x200000;
       NOP;
       LCNTR = I11, DO .__sel_fft_last_nat_lw_ob UNTIL LCE;
@@ -229,6 +233,41 @@ __sel_fft_last_nat_lw_core.:
 .__sel_fft_last_nat_lw_out:
       BIT CLR MODE1 0x200000;
       RTS;
+.__sel_fft_last_nat_lw_small:
+      IF LT RTS;
+      R0 = R13 - R4;
+      M1 = R0;
+      M9 = R0;
+      R0 = R10 + R6;
+      I0 = R0;
+      R0 = R0 + R9;
+      I8 = R0;
+      R0 = R10 + R12;
+      I1 = R0;
+      R0 = R0 + R9;
+      I9 = R0;
+.__sel_fft_last_nat_lw_st:
+      BIT SET MODE1 0x200000;
+      NOP;
+      LCNTR = 4, DO .__sel_fft_last_nat_lw_rows UNTIL LCE (F);
+            R4 = DM(I1, M5), R6 = PM(I8, M13);
+            R0 = DM(I0, M5), R2 = PM(I9, M13);
+            DM(I0, M6) = R4, PM(I9, M14) = R6;
+            DM(I1, M6) = R0, PM(I8, M14) = R2;
+            R4 = DM(I1, M5), R6 = PM(I8, M13);
+            R0 = DM(I0, M5), R2 = PM(I9, M13);
+            DM(I0, M3) = R4, PM(I9, M11) = R6;
+.__sel_fft_last_nat_lw_rows:
+            DM(I1, M3) = R0, PM(I8, M11) = R2;
+      BIT CLR MODE1 0x200000;
+      MODIFY (I0, M1);
+      R14 = R14 - 1;
+      IF EQ RTS;
+      MODIFY (I8, M9);
+      MODIFY (I1, M1);
+      JUMP .__sel_fft_last_nat_lw_st (DB);
+      MODIFY (I9, M9);
+      NOP;
 .__sel_fft_last_nat_lw_core..end:
       .type __sel_fft_last_nat_lw_core.,STT_FUNC;
 
