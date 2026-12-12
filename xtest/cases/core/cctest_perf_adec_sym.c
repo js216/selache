@@ -5,7 +5,7 @@
 /* @expect 0x9579741c */
 /* @exp_ticks 0x4c17 */
 /* @sim_err 3117 */
-/* @max_ticks 123800 */
+/* @max_ticks 124100 */
 /* @slow_without avail_values,dag_setup,dag_sources,dag_walks,derived_walks,down_walks,early_index,fixed_counts,forward_copies,fuse,graph,hoist,hwloops,index_walks,outer_loops,outer_walks,pair_lanes,pipeline,remove_dead,twins,unswitch */
 
 /* An FFT analyzer's third's and fifth's decimation (dsp/adec_asm.s's

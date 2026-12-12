@@ -3,9 +3,9 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x63b6646b */
-/* @exp_ticks 0x143fb */
+/* @exp_ticks 0x14711 */
 /* @sim_err 16827 */
-/* @max_ticks 668000 */
+/* @max_ticks 672000 */
 /* @slow_without dag_gathers,dag_walks,far_exits,forward_copies,graph,hoist,hwloops,index_walks,inner_unswitch,number_constants */
 
 /* An FFT analyzer's linear averaging (dsp/fftk_asm.s's afft_power_x

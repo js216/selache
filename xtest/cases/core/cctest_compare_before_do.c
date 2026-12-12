@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x0 */
-/* @exp_ticks 0x21 */
+/* @exp_ticks 0x22 */
 /* @sim_err 8 */
 
 /* From a yarpgen case.  `v *= (_Bool)a[i][j]` on a _Bool global that is

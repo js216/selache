@@ -5,7 +5,7 @@
 /* @expect 0x0 */
 /* @exp_ticks 0x214 */
 /* @sim_err 86 */
-/* @max_ticks 4400 */
+/* @max_ticks 4200 */
 /* @slow_without offset_chains */
 
 /* `g.lo.y` is one address and one constant offset: the member offsets

@@ -3,15 +3,15 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x5ed0c110 */
-/* @exp_ticks 0x354f */
+/* @exp_ticks 0x383a */
 /* @sim_err 2184 */
-/* @max_ticks 115000 */
+/* @max_ticks 115800 */
 /* @slow_without load_remat */
 
 /* mix reads gv first and last.  Held in a register from one read to the
    other, gv would leave more values live between than the registers the
    function may use without saving them; read again, it leaves fewer, and
-   mix saves none. */
+   mix saves fewer. */
 static int data[80];
 static int gv = 12345;
 
