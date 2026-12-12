@@ -893,6 +893,13 @@ impl ConflictCache {
         self.sets[Self::set(addr)].iter().all(|e| e.is_some_and(|e| isa(e) == isa(addr)))
     }
 
+    /// Drop the unit from the cache.
+    fn forget(&mut self, unit: u32) {
+        for e in self.sets[Self::set(unit)].iter_mut().filter(|e| **e == Some(unit)) {
+            *e = None;
+        }
+    }
+
     /// Whether the unit is cached, leaving the cache as it is.
     fn holds(&self, unit: u32) -> bool {
         self.sets[Self::set(unit)].contains(&Some(unit))
@@ -1271,6 +1278,13 @@ pub struct Machine<'p> {
     /// puts its bubble (`l2_pm_bubble`), and the counts its fetch falls
     /// due at, paid there instead.
     l2_bubbles: Vec<(u64, u64)>,
+    /// The last PM load from L2 that put a bubble: its instruction
+    /// count, whether it was a dual load, its fetch unit.
+    l2_bubble_from: u64,
+    l2_bubble_dual: bool,
+    l2_bubble_key: Option<u32>,
+    /// Fetch units a waited first pass leaves out of the conflict cache.
+    l2_no_fill: Vec<u32>,
     paid_at_bubble: Vec<u64>,
     /// The PM half of the running dual move read L2.
     dual_pm_l2: bool,
@@ -1349,6 +1363,11 @@ pub struct Machine<'p> {
     l2_merges: Vec<(u64, u64)>,
     /// The last L2 read had its data before it executed; when it issued.
     l2_read_early: bool,
+    /// When the last L2 read's data come, and what PEy's half of a SIMD
+    /// load whose word lies in the next 64-bit word makes the
+    /// instruction wait for (`l2_read`).
+    l2_read_data: u64,
+    pey_l2_wait: u64,
     l2_read_issue: u64,
     /// The word the last L2 read read, and when it was requested.
     l2_read_word: (u32, u64),
@@ -2071,6 +2090,10 @@ impl<'p> Machine<'p> {
             conflict_cache: ConflictCache::default(),
             cache_due: Vec::new(),
             l2_bubbles: Vec::new(),
+            l2_bubble_from: u64::MAX - 1,
+            l2_bubble_dual: false,
+            l2_bubble_key: None,
+            l2_no_fill: Vec::new(),
             paid_at_bubble: Vec::new(),
             dual_pm_l2: false,
             due_early: Vec::new(),
@@ -2137,6 +2160,8 @@ impl<'p> Machine<'p> {
             l2_writes: Vec::new(),
             l2_merges: Vec::new(),
             l2_read_early: false,
+            l2_read_data: 0,
+            pey_l2_wait: 0,
             l2_read_issue: 0,
             l2_read_word: (u32::MAX, 0),
             l2_inflight: Vec::new(),
@@ -2564,6 +2589,7 @@ impl<'p> Machine<'p> {
     const L2_READ_LATENCY: u64 = 22;
     const L2_WRITE_LATENCY: u64 = 22;
     const L2_READ_INTERVAL: u64 = 2;
+    const L2_NEXT_WORD_WAIT: u64 = 2;
     /// A load from where the part has no memory waits as an L2 read does,
     /// for what `void_time` gives (xtest/simcal_mb.py set 284: in a loop of
     /// 5 a load from byte 0x20200000 costs 7 cycles a pass, one from normal
@@ -2628,6 +2654,29 @@ impl<'p> Machine<'p> {
         // 26.2 cycles a pass, where PEy's words read on their own made
         // 28.2).
         if self.pey && self.l2_read_at == self.instret && p >> 3 == self.l2_read_word.0 >> 1 {
+            return;
+        }
+        // Where PEx's word is the odd one of its 64-bit word, PEy's is in
+        // the next: the port reads that one right behind, in the same
+        // place, and the data come a system clock later (the board,
+        // item 47 probes: a SIMD load from an odd word costs a loop of 1
+        // to 6 instructions a cycle a pass more at 2 or 3, two at 4 to 6,
+        // and 6.5 cycles a pass where an aligned one takes 6; a dual load
+        // one cycle more for each half so placed).
+        if self.pey && self.l2_read_at == self.instret && p >> 3 == (self.l2_read_word.0 >> 1) + 1 {
+            let data = self.l2_read_data + Self::L2_NEXT_WORD_WAIT;
+            // The PM half's place at the port is held till then; the DM
+            // half's frees as an aligned read's would (a loop of one dual
+            // load costs a cycle a pass more with the PM half so placed,
+            // none with the DM half).
+            if self.l2_pm {
+                if let Some(t) = self.l2_inflight.last_mut().filter(|t| **t == self.l2_read_data) {
+                    *t = data;
+                }
+            }
+            self.l2_read_data = data;
+            self.l2_read_word.1 += Self::L2_NEXT_WORD_WAIT;
+            self.pey_l2_wait = self.pey_l2_wait.max(data);
             return;
         }
         let word = p >> 2;
@@ -2777,6 +2826,7 @@ impl<'p> Machine<'p> {
             self.l2_in_flight(data);
         }
         self.l2_read_early = data <= self.cycles;
+        self.l2_read_data = data;
         self.l2_read_issue = self.y_hist[0];
         self.cycles = self.cycles.max(data);
     }
@@ -8179,6 +8229,10 @@ impl<'p> Machine<'p> {
             } else {
                 self.conflict_cache.fetch(key)
             };
+            if let Some(i) = self.l2_no_fill.iter().position(|&u| u == key) {
+                self.l2_no_fill.swap_remove(i);
+                self.conflict_cache.forget(key);
+            }
             let paid = self.paid_at_bubble.contains(&now);
             if (self.mode2 & MODE2_CADIS != 0 || !hit && !hidden) && !paid {
                 self.cycles += 1;
@@ -8652,7 +8706,36 @@ impl<'p> Machine<'p> {
                 if k.is_some_and(|k| self.mode2 & MODE2_CADIS != 0 || !self.conflict_cache.holds(k)) {
                     let pm_l2 = if dual { self.dual_pm_l2 } else { self.data_blocks & DATA_L2_READ != 0 };
                     if pm_l2 && due >= 3 {
-                        self.l2_bubbles.push((self.instret + 3, self.instret + u64::from(due)));
+                        // Two such loads back to back put both bubbles
+                        // before the instruction after the second: an L2
+                        // access there forms its address once the first
+                        // load's data are in (item 47 probes, straight
+                        // code: P P P 47 cycles, P N P 27, P P D 46 where
+                        // selsim had 29, 27, 28); in a loop not for two
+                        // dual loads (their third access waits 5, not 20).
+                        let dual_load = matches!(instr, Instruction::DualMove { dm, .. } if !dm.write);
+                        let pair = self.l2_bubble_from + 1 == self.instret && !(in_loop && dual_load && self.l2_bubble_dual);
+                        self.l2_bubble_dual = dual_load;
+                        let prev_key = std::mem::replace(&mut self.l2_bubble_key, k);
+                        let at = if pair {
+                            // In a loop's first pass the wait leaves the
+                            // two fetches out of the cache: the second pass
+                            // misses and waits again, the third not (item 47
+                            // probes: P P X in loops of 12, 1 to 3 passes).
+                            if in_loop && self.loops.last().is_some_and(|lp| lp.first.is_some()) {
+                                self.l2_no_fill.extend(k);
+                                self.l2_no_fill.extend(prev_key);
+                            }
+                            let next = self.instret + 1;
+                            for b in self.l2_bubbles.iter_mut().filter(|b| b.0 == next + 1) {
+                                b.0 = next;
+                            }
+                            1
+                        } else {
+                            3
+                        };
+                        self.l2_bubble_from = self.instret;
+                        self.l2_bubbles.push((self.instret + at, self.instret + u64::from(due)));
                         self.paid_at_bubble.push(self.instret + u64::from(due));
                     } else {
                         self.fetch_bubble();
@@ -8992,6 +9075,7 @@ impl<'p> Machine<'p> {
                     for (_, due) in std::mem::take(&mut self.l2_bubbles) {
                         self.paid_at_bubble.retain(|&d| d != due);
                     }
+                    self.l2_no_fill.clear();
                     let exit_from = self.cycles;
                     if lp.term == 15 && self.body_in_order(lp.start, lp.end) {
                         self.misses_at_exit((lp.start, lp.end));
@@ -9349,7 +9433,7 @@ impl<'p> Machine<'p> {
         let held = (self.dag_held, self.compute_held, self.flag_held);
         let res = f(self);
         (self.dag_held, self.compute_held, self.flag_held) = held;
-        self.cycles = cycles;
+        self.cycles = cycles.max(std::mem::take(&mut self.pey_l2_wait));
         self.pc = pc_now;
         self.pey = false;
         self.swap_pe();
@@ -13059,6 +13143,65 @@ mod tests {
             cycles(&v)
         };
         (run(48) - run(16)) / 32
+    }
+
+    /// A SIMD load from L2 whose PEx word is the odd one of its 64-bit
+    /// word reads PEy's from the next 64-bit word right behind: the data
+    /// a system clock later, the port's next place taken, the PM half's
+    /// place held (item 47 board probes: loops of 1 and 2,
+    /// 1024 passes).
+    #[test]
+    fn a_simd_l2_load_from_an_odd_word_reads_the_next_word_behind() {
+        let pass = |dm: u32, pm: u32, body: &[&str]| {
+            let run = |n: u32| {
+                let lc = format!("LCNTR = {n} , DO (PC, {}) UNTIL LCE", body.len());
+                let (i1, i9) = (format!("I1 = 0x{:X}", 0x2000_0000 + dm), format!("I9 = 0x{:X}", 0x2000_1000 + pm));
+                let mut v = vec![i1.as_str(), i9.as_str(), "M6 = 2", "M14 = 2", "BIT SET MODE1 0x200000", "NOP", &lc];
+                v.extend(body);
+                v.push("NOP");
+                cycles(&v)
+            };
+            (run(48) - run(16)) / 16
+        };
+        // Cycles a pair of passes: 6 and 6.5 a pass in a loop of one.
+        let ld = ["R0 = DM(I1, M6)", "NOP"];
+        assert_eq!([pass(0, 0, &ld), pass(4, 4, &ld)], [24, 26]);
+        assert_eq!([pass(0, 0, &ld[..1]), pass(4, 4, &ld[..1])], [12, 13]);
+        let du = ["R0 = DM(I1, M6), R1 = PM(I9, M14)", "NOP"];
+        assert_eq!([pass(0, 0, &du), pass(4, 4, &du), pass(4, 0, &du), pass(0, 4, &du)], [26, 30, 28, 28]);
+        let du1 = ["R0 = DM(I1, M6), R1 = PM(I9, M14)"];
+        assert_eq!([pass(0, 0, &du1), pass(4, 4, &du1), pass(4, 0, &du1), pass(0, 4, &du1)], [22, 24, 22, 24]);
+    }
+
+    /// Two PM loads from L2 back to back from a cold conflict cache put
+    /// both bubbles before the instruction after the second: an L2 load
+    /// there waits for the first one's data (item 47 board probes,
+    /// straight code: P P P 47 cycles, P N P 27, P P D 46; in a loop of
+    /// 12 the first two passes wait, the third not).
+    #[test]
+    fn two_cold_pm_l2_loads_hold_the_next_l2_access() {
+        let p = "R0 = PM(I9, M14)";
+        let d = "R1 = DM(I1, M6)";
+        let run = |body: &[&str]| {
+            let mut v = vec!["I1 = 0x20000000", "I9 = 0x20001000", "M6 = 2", "M14 = 2", "NOP", "NOP", "NOP", "NOP", "NOP", "NOP"];
+            v.extend(body);
+            v.push("R2 = R0");
+            cycles(&v)
+        };
+        assert!(run(&[p, p, p]) >= run(&[p, "NOP", p]) + 18);
+        assert!(run(&[p, p, d]) >= run(&[p, "NOP", d]) + 18);
+        let in_loop = |x: &str, n: u32| {
+            let lc = format!("LCNTR = {n} , DO (PC, 12) UNTIL LCE");
+            let mut v = vec!["I1 = 0x20000000", "I9 = 0x20001000", "M6 = 2", "M14 = 2", "NOP", "NOP", lc.as_str(), p, x, d];
+            v.extend(["NOP"; 9]);
+            v.push("R2 = R0");
+            cycles(&v)
+        };
+        let more = |n: u32| in_loop(p, n) as i64 - in_loop("NOP", n) as i64;
+        let (one, two, three) = (more(1), more(2), more(3));
+        assert!((18..=24).contains(&one), "{one}");
+        assert!((18..=24).contains(&(two - one)), "{two}");
+        assert!((two - 3..=two + 3).contains(&three), "{three}");
     }
 
     /// A conflict-cache miss of a PM load from L2 is a NOP before the
