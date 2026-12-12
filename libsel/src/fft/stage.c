@@ -122,25 +122,3 @@ unsigned sel_fft_stage(const struct sel_fft *f, float *re, float *im,
 	radix4(f, re, im, h2 / 2U, 0U, 1U << s, 0U, h2 / 4U);
 	return s + 2U;
 }
-
-unsigned __sel_fft_passes(const struct sel_fft *f, float *re, float *im)
-{
-	const unsigned n = f->n;
-	unsigned s = 0U;
-	struct __sel_fft_r4_all d;
-
-	if (is_radix2(n, 0U))
-		s = sel_fft_stage(f, re, im, 0U);
-	d.h = n >> (s + 2U);
-	if (d.h >= 4U) {
-		d.re = re;
-		d.im = im;
-		d.tw_re = f->tw_re;
-		d.tw_im = f->tw_im;
-		d.n = n;
-		__sel_fft_r4_all(&d);
-		for (; d.h >= 4U; d.h /= 4U)
-			s += 2U;
-	}
-	return s;
-}
