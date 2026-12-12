@@ -282,6 +282,8 @@ struct LowerCtx<'u> {
     func_seq: usize,
     /// See `LowerUnitCtx::check_constraints`.
     check_constraints: bool,
+    /// The warnings given, by message (`warn`).
+    warned: std::cell::RefCell<HashSet<String>>,
     /// Frame slot (word index) holding the hidden struct-return pointer
     /// that the caller passed in R1 at entry. `Some` exactly when the
     /// current function returns a struct larger than
@@ -410,6 +412,7 @@ impl LowerCtx<'_> {
             temp_scope: None,
             scope: 0,
             saw_volatile: false,
+            warned: std::cell::RefCell::default(),
             volatile_loads: Vec::new(),
             inner_spans: Vec::new(),
             globals: Globals { unit: empty::types(), own: HashMap::default() },
@@ -2582,7 +2585,7 @@ fn check_constraints(ctx: &LowerCtx, expr: &Expr) -> Result<()> {
                         return bad("a pointer compared with an integer other than 0 (C99 6.5.9p2)");
                     }
                     if pointer_operands_mismatch(ctx, lhs, rhs) {
-                        return bad("== or != of pointers to incompatible types (C99 6.5.9p2)");
+                        warn(ctx, "== or != of pointers to incompatible types (C99 6.5.9p2)");
                     }
                     // An object pointer, `void *` too, against a function
                     // pointer, unless it is the null pointer constant.
@@ -2596,8 +2599,13 @@ fn check_constraints(ctx: &LowerCtx, expr: &Expr) -> Result<()> {
                         return bad("== or != of an object pointer and a function pointer (C99 6.5.9p2)");
                     }
                 }
-                BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge if pointer_operands_mismatch(ctx, lhs, rhs) => {
-                    return bad("a relation of pointers to incompatible types (C99 6.5.8p2)");
+                // Pointers to distinct object types, `void *` and `int *`
+                // too, as gcc and clang take them with a warning (those
+                // to functions are refused above).
+                BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge
+                    if is_ptr(&lo) && is_ptr(&ro) && (pointer_operands_mismatch(ctx, lhs, rhs) || void_pointer(&lo) != void_pointer(&ro)) =>
+                {
+                    warn(ctx, "a relation of pointers to incompatible types (C99 6.5.8p2)");
                 }
                 // `int (*)[]` beside `int (*)[3]`: compatible pointees, one
                 // complete and one not.
@@ -2605,12 +2613,6 @@ fn check_constraints(ctx: &LowerCtx, expr: &Expr) -> Result<()> {
                     if is_ptr(&lo) && is_ptr(&ro) && pointee_incomplete(ctx, lo.as_ref()) != pointee_incomplete(ctx, ro.as_ref()) =>
                 {
                     return bad("a relation of a pointer to a complete type and one to an incomplete type (C99 6.5.8p2)");
-                }
-                // No void wildcard here: `void *` relates to `void *` only.
-                BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge
-                    if is_ptr(&lo) && is_ptr(&ro) && void_pointer(&lo) != void_pointer(&ro) =>
-                {
-                    return bad("a relation of a pointer to void and a pointer to another type (C99 6.5.8p2)");
                 }
                 BinaryOp::Sub if pointer_operands_mismatch(ctx, lhs, rhs) => {
                     return bad("a difference of pointers to incompatible types (C99 6.5.6p3)");
@@ -2973,7 +2975,45 @@ fn assignment_violation(ctx: &LowerCtx, to: &Type, value: &Expr) -> Option<&'sta
     if (b.is_const() && !a.is_const()) || (b.is_volatile() && !a.is_volatile()) || (b.is_restrict() && !a.is_restrict()) {
         return Some("a pointer conversion that discards a qualifier (C99 6.5.16.1p1)");
     }
-    pointees_mismatch(ctx, &a, &b).then_some("pointers to incompatible types (C99 6.5.16.1p1)")
+    if !pointees_mismatch(ctx, &a, &b) {
+        return None;
+    }
+    if differ_in_sign_only(ctx, &a, &b) {
+        warn(ctx, "pointers to integer types that differ in sign only (C99 6.5.16.1p1)");
+        return None;
+    }
+    Some("pointers to incompatible types (C99 6.5.16.1p1)")
+}
+
+/// Whether `a` and `b`, qualifiers aside, are integer types of one rank,
+/// one signed and one not, or two of the three character types: `int *`
+/// to `unsigned *` breaks the constraint (C99 6.5.16.1p1) as gcc and clang
+/// both take with a warning, and the conversion keeps the address.
+fn differ_in_sign_only(ctx: &LowerCtx, a: &Type, b: &Type) -> bool {
+    fn rank(t: &Type) -> Option<u8> {
+        match t {
+            Type::Char { .. } => Some(0),
+            Type::Short => Some(1),
+            // An enumeration is int here (compatible_types).
+            Type::Int | Type::Enum { .. } => Some(2),
+            Type::Long => Some(3),
+            Type::LongLong | Type::ULongLong => Some(4),
+            Type::Unsigned(inner) => rank(inner),
+            _ => None,
+        }
+    }
+    let bare = |t: &Type| resolve_type_chain(t, ctx).unqualified().clone();
+    let (a, b) = (bare(a), bare(b));
+    rank(&a).is_some() && rank(&a) == rank(&b)
+}
+
+/// A constraint violation (C99 5.1.1.3p1) that gcc and clang diagnose
+/// with a warning and translate anyway, the conversion it asks for being
+/// plain: written to stderr, once for each function and message.
+fn warn(ctx: &LowerCtx, msg: &str) {
+    if ctx.warned.borrow_mut().insert(msg.to_string()) {
+        eprintln!("warning: {}: {msg}", ctx.func_name);
+    }
 }
 
 /// Whether pointers to `a` and to `b` point to incompatible types, neither

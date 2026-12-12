@@ -30,6 +30,8 @@ import subprocess
 import sys
 import tempfile
 
+from new_csmith import POINTER_WARNINGS
+
 GCC_VERSION = "15.3.0"
 # Each set's directory under gcc/testsuite and its case-name prefix; GCC
 # reuses file names across directories, and the corpus needs them unique.
@@ -55,7 +57,7 @@ C99_BUILTIN_NAMES = re.compile(r"\b__builtin_(abort|exit|malloc|free|calloc|real
                                r"mem(?:cpy|set|cmp|move|chr)|str(?:len|n?cpy|n?cmp|n?cat|r?chr|str|pbrk)|"
                                r"s?n?printf|puts|putchar|copysign|fabsf?|sqrtf?)\b")
 WRAP = HERE / "host_wrap.c"
-LANE_FLAGS = ["-std=c99", "-pedantic-errors", "-m32", "-msse2", "-mfpmath=sse", "-funsigned-char"]
+LANE_FLAGS = ["-std=c99", "-pedantic-errors", *POINTER_WARNINGS, "-m32", "-msse2", "-mfpmath=sse", "-funsigned-char"]
 C99_HEADERS = {f"{h}.h" for h in "assert complex ctype errno fenv float inttypes iso646 limits locale math setjmp "
                "signal stdarg stdbool stddef stdint stdio stdlib string tgmath time wchar wctype".split()}
 WONT_HEADERS = {"signal.h", "time.h", "locale.h", "wchar.h", "wctype.h"}
@@ -208,7 +210,7 @@ def strict_c99_ok(text):
         c.write_text(text, encoding="latin-1")
         for cc in ("gcc", "clang"):
             b = pathlib.Path(d, cc)
-            r = capped([cc, "-std=c99", "-pedantic-errors", "-Werror=implicit-function-declaration",
+            r = capped([cc, "-std=c99", "-pedantic-errors", *POINTER_WARNINGS, "-Werror=implicit-function-declaration",
                                 "-Werror=implicit-int", "-Wno-deprecated-non-prototype", "-Wno-strict-prototypes", "-o", str(b), str(c), str(WRAP)], capture_output=True)
             if r.returncode != 0:
                 return False

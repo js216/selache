@@ -7,7 +7,8 @@
 Compiles every form of the C99 6.5 constraints (each operator over each
 pair of operand classes, the unary operators, casts, sizeof, calls,
 members, subscripts and compound literals) with gcc and clang
-(-m32 -std=c99 -pedantic-errors) and with selcc, and lists each form
+(-m32 -std=c99 -pedantic-errors, new_csmith.POINTER_WARNINGS left
+warnings, as selcc gives them too) and with selcc, and lists each form
 selcc refuses where both take it, or takes where both refuse.  The forms
 in EXPECTED differ from them by C99's text or by what selcc provides, as
 xtest/cases/core-reject/COVERAGE.md says.  Exit status 1 if any other
@@ -20,15 +21,24 @@ import subprocess
 import sys
 import tempfile
 
+import new_csmith
+
 HERE = pathlib.Path(__file__).resolve().parent
 SELCC = pathlib.Path(os.environ.get("CARGO_TARGET_DIR", HERE.parent / "target")) / "release" / "selcc"
-HOST = ["-m32", "-std=c99", "-pedantic-errors", "-fsyntax-only"]
+HOST = ["-m32", "-std=c99", "-pedantic-errors", *new_csmith.POINTER_WARNINGS, "-fsyntax-only"]
 
 # selcc refuses: double _Complex (README, 4p6), and _Bool += pointer,
 # which 6.5.16.2p1 gives no meaning though gcc and clang take it.
 EXPECTED_REFUSED = {f"{k}_{a}_{b}" for k in ("bin_add", "bin_sub", "bin_mul", "bin_div", "bin_eq", "bin_ne",
                                               "asg_addasg", "asg_subasg", "asg_mulasg") for a, b in (("C", "D"), ("D", "C"))}
 EXPECTED_REFUSED |= {"asg_addasg_B_A", "asg_addasg_B_P", "asg_addasg_B_Q", "asg_addasg_B_PFP", "asg_addasg_B_CA"}
+# selcc refuses: an object pointer beside a function pointer in a
+# comparison, which gcc and clang take as distinct pointer types (a
+# warning, POINTER_WARNINGS): C99 converts between the two in no way
+# (6.3.2.3), and orders no function pointers (6.5.8p2).
+OBJECT_POINTERS = ("A", "CA", "IA", "IP", "P", "PFP", "Q")
+EXPECTED_REFUSED |= {f"bin_{k}_{a}_{b}" for k in ("eq", "ne", "lt", "le") for o in OBJECT_POINTERS + ("VP",)
+                     for f in ("FP", "FT") for a, b in ((o, f), (f, o)) if o != "VP" or k in ("lt", "le")}
 # selcc takes: `*ip` of an incomplete struct, undefined only when its
 # value is read (6.3.2.1p2), and an lvalue still for `&*ip`.
 EXPECTED_TAKEN = {"un_deref_IP"}

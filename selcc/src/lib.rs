@@ -25420,9 +25420,9 @@ mod tests {
         for src in [
             "struct f { int *a; }; char b[10]; struct f g = {b};",
             "void h(void) { char b[10]; struct f { int *a; } x = { b }; (void)x; }",
-            "unsigned u; int *p[2] = { 0, &u };",
+            "long u; int *p[2] = { 0, &u };",
             "int x; struct s { int *p; long l; } v = { .l = 1, .p = (char *)&x };",
-            "struct s { struct { int *p; } in; } w = { { (unsigned *)0 + 1 } };",
+            "struct s { struct { int *p; } in; } w = { { (unsigned long *)0 + 1 } };",
         ] {
             let msg = format!("{:?}", compile(src));
             assert!(msg.contains("6.5.16.1p1"), "{src}: {msg}");
@@ -25432,6 +25432,8 @@ mod tests {
             "void f(void); struct o { void (*fn)(void); char *n; } t[] = { { f, \"f\" } };",
             "struct p { int x, y; } a[] = { 1, 2, 3, 4 }; int b[2][2] = { 1, 2, 3 };",
             "int i = { 3 }; char q[4] = { \"ab\" }; union U1 { int i; char c[4]; } u = { .c = { \"ab\" } };",
+            // Pointers to integer types differing in sign only: a warning.
+            "unsigned u; int *p[2] = { 0, &u }; struct s { struct { int *p; } in; } w = { { (unsigned *)0 + 1 } };",
         ] {
             assert!(compile(src).is_ok(), "refused: {src}: {:?}", compile(src).err());
         }
@@ -25505,9 +25507,6 @@ mod tests {
     fn pointers_of_incompatible_types_are_refused() {
         let compile = |src: &str| crate::compile_to_asm(src, "c.c", &Default::default());
         for (src, why) in [
-            ("unsigned u; int *pa; int t(void) { return &u == pa; }", "6.5.9p2"),
-            ("int ***a; int * volatile **b; int t(void) { return a != b; }", "6.5.9p2"),
-            ("int *a; long *b; int t(void) { return a < b; }", "6.5.8p2"),
             ("int *a; unsigned *b; int t(void) { return a - b; }", "6.5.6p3"),
             ("int *a; long *b; void *t(int f) { return f ? a : b; }", "6.5.15p3"),
             ("const char *t(int f) { return f ? \"\" : 1; }", "6.5.15p3"),
@@ -25517,7 +25516,13 @@ mod tests {
             ("void (*fp)(int, int); void g(void) { fp(1); }", "6.5.2.2p2"),
             ("void (*fp[2])(int, int); void g(void) { fp[1](1); }", "6.5.2.2p2"),
             ("void f(void); char *c = f;", "6.5.16.1p1"),
-            ("unsigned u; int *p = &u;", "6.5.16.1p1"),
+            ("long u; int *p = &u;", "6.5.16.1p1"),
+            ("unsigned u; unsigned long *p = &u;", "6.5.16.1p1"),
+            ("unsigned *u; int **p = &u;", "6.5.16.1p1"),
+            ("_Bool *b; unsigned char *p = b;", "6.5.16.1p1"),
+            ("long *a; unsigned *b; void g(void) { a = b; }", "6.5.16.1p1"),
+            ("unsigned *u; int (*p)[1] = (unsigned (*)[1])u;", "6.5.16.1p1"),
+            ("unsigned *u; int *f(void) { return (unsigned (*)[1])u; }", "6.5.16.1p1"),
             ("int x; void (*fp)(void) = (void *)&x;", "6.5.16.1p1"),
         ] {
             let msg = format!("{:?}", compile(src));
@@ -25536,6 +25541,23 @@ mod tests {
             "int k(a) int a; { return a; } int g(void) { return k(1); }",
             "int printf(const char *, ...); int g(void) { return printf(\"%d %s\", 1, \"x\"); }",
             "void f(const int *); void g(int *p) { f(p); }",
+            // gcc and clang warn of these and take them (C99 asks a
+            // diagnostic, 5.1.1.3p1): a comparison of pointers to
+            // distinct types, and pointers to integer types of one rank
+            // differing in sign, assigned, initialized, passed or
+            // returned, qualified or not.
+            "unsigned u; int *pa; int t(void) { return &u == pa; }",
+            "int ***a; int * volatile **b; int t(void) { return a != b; }",
+            "int *a; long *b; int t(void) { return (a < b) + (a <= b) + (a > b) + (a >= b); }",
+            "struct A *a; struct B *b; double *d; float *f; int t(void) { return (a == b) + (d != f); }",
+            "int (*f)(int); int (*g)(double); int t(void) { return f == g; }",
+            "unsigned u; int *p = &u;",
+            "char *c; signed char *s; unsigned char *u; void g(void) { c = s; s = u; u = c; }",
+            "short *a; unsigned short *b; long *c; unsigned long *d; long long *e; unsigned long long *f; void g(void) { a = b; c = d; f = e; }",
+            "enum E { X }; enum E *e; unsigned *u; void g(void) { u = e; }",
+            "const unsigned *c; volatile int *v; void g(const int *p, volatile unsigned *q) { c = p; v = q; }",
+            "void h(unsigned *); void g(int *p) { h(p); }",
+            "unsigned *g(int *p) { return p; }",
         ] {
             assert!(compile(src).is_ok(), "refused: {src}: {:?}", compile(src).err());
         }
@@ -25579,8 +25601,8 @@ mod tests {
             "int f(void) { long long a; unsigned long long **p; long long **q = &p[0]; (void)a; return q != 0; }",
             "int f(int c) { int i = 0; float g; return *(int *)(c ? &i : &g); }",
             "void f(int a[restrict]) { int **b = &a; (void)b; }",
-            "int f(void) { unsigned u = 1; int *p = &u; return *p; }",
-            "int f(void) { unsigned long long w = 2; long long *q = &w; return (int)*q; }",
+            "int f(void) { unsigned long u = 1; int *p = &u; return *p; }",
+            "int f(void) { unsigned w = 2; long long *q = &w; return (int)*q; }",
             "int f(int c) { int i = 0; unsigned u = 1; return *(c ? &i : &u); }",
             "void f(int *restrict p) { int **b = &p; (void)b; }",
         ] {

@@ -134,3 +134,37 @@ fn a_source_compiles_to_one_assembly() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A constraint gcc and clang only warn of is still diagnosed (C99
+/// 5.1.1.3p1): one warning a function and kind, and the source compiles.
+#[test]
+fn distinct_pointer_types_draw_a_warning() {
+    let dir = make_workdir("ptrwarn");
+    let src = dir.join("w.c");
+    std::fs::write(
+        &src,
+        "unsigned u; int *gp = &u;\n\
+         int f(int *p, unsigned *q, short *s) { unsigned *r = p; r = p; return (p == q) + (p < s) + (p != s) + (r != 0); }\n",
+    )
+    .unwrap();
+    let out = Command::new(selcc_bin())
+        .args(["-proc", "ADSP-21565", "-S", "-o"])
+        .arg(dir.join("w.s"))
+        .arg(&src)
+        .output()
+        .expect("failed to spawn selcc");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stderr: {stderr}");
+    let lines: Vec<&str> = stderr.lines().collect();
+    assert_eq!(
+        lines,
+        [
+            "warning: f: pointers to integer types that differ in sign only (C99 6.5.16.1p1)",
+            "warning: f: == or != of pointers to incompatible types (C99 6.5.9p2)",
+            "warning: f: a relation of pointers to incompatible types (C99 6.5.8p2)",
+            "warning: gp: pointers to integer types that differ in sign only (C99 6.5.16.1p1)",
+        ],
+        "stderr: {stderr}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

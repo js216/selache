@@ -2,9 +2,11 @@
 
 Each C99 (N1256) constraint selcc has to diagnose (5.1.1.3), split into
 its forms, with the case that holds selcc to each.  A form is checked
-against gcc and clang (`-m32 -std=c99 -pedantic-errors`); where they
-disagree the text of C99 decides, and the line says so.  A clause is
-done when every form here is refused or taken as C99 has it.
+against gcc and clang (`-m32 -std=c99 -pedantic-errors`, with
+`-Wpointer-sign` and `-Wcompare-distinct-pointer-types` left warnings,
+as selcc gives them); where they disagree the text of C99 decides, and
+the line says so.  A clause is done when every form here is refused or
+taken as C99 has it.
 
 ## 6.6 Constant expressions
 
@@ -287,7 +289,19 @@ Where selcc differs from gcc and clang, C99 or the README decides:
 - `_Bool += pointer` is refused: 6.5.16.2p1 gives += a pointer only on
   its left;
 - `*ip` of a pointer to an incomplete structure is taken: reading its
-  value is undefined (6.3.2.1p2), no constraint, and `&*ip` is valid.
+  value is undefined (6.3.2.1p2), no constraint, and `&*ip` is valid;
+- an object pointer compared with a function pointer is refused (gcc
+  and clang warn of distinct pointer types): C99 has no conversion
+  between them (6.3.2.3) and orders no function pointers (6.5.8p2).
+
+Two violations draw a warning, as from gcc and clang, and the program
+is translated: a comparison of pointers to distinct object types (6.5.8p2,
+6.5.9p2), and pointers to integer types of one rank, one signed and one
+not (char, signed char and unsigned char among them), assigned, passed,
+returned or given as an initializer (6.5.16.1p1).  The cases
+reject_ptr_char_from_signed_char, reject_ptr_signed_char_from_char,
+reject_string_to_signed_char_ptr and reject_compare_ptr_signed_char
+hold selcc to the warning (`@warns`).
 
 Where gcc and clang differ, C99 decides: a call through no prototype
 with a structure argument and `(void)*vp` are taken (clang refuses

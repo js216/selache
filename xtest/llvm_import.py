@@ -39,6 +39,7 @@ import tempfile
 from fractions import Fraction
 
 from gcc_import import C99_HEADERS, body_end
+from new_csmith import POINTER_WARNINGS
 
 LLVM_PROJECT = "ca7570a90f254fdf8e7567a8606c4cba15a82584"
 LLVM_TEST_SUITE = "49aac305c45301355f4eb0d077beed6b6fdd093e"
@@ -53,9 +54,9 @@ Without STEMs (PATHs: UnitTests/<stem> or Regression/C/<stem>), every
 candidate.  The sources are llvm-project {LLVM_PROJECT[:12]}
 and llvm-test-suite {LLVM_TEST_SUITE[:12]}."""
 HOST_FLAGS = ["-m32", "-msse2", "-mfpmath=sse", "-funsigned-char", "-std=c99", "-pedantic-errors",
-              "-Werror=implicit-function-declaration", "-Werror=implicit-int", "-Wno-strict-prototypes",
+              *POINTER_WARNINGS, "-Werror=implicit-function-declaration", "-Werror=implicit-int", "-Wno-strict-prototypes",
               "-Wno-deprecated-non-prototype", "-O0"]
-REJECT_FLAGS = ["-std=c99", "-pedantic-errors", "-m32", "-msse2", "-mfpmath=sse", "-funsigned-char", "-c", "-Wno-strict-prototypes",
+REJECT_FLAGS = ["-std=c99", "-pedantic-errors", *POINTER_WARNINGS, "-m32", "-msse2", "-mfpmath=sse", "-funsigned-char", "-c", "-Wno-strict-prototypes",
                 "-Wno-deprecated-non-prototype"]
 LIT = re.compile(r"^\s*(//|/\*)?\s*(RUN|REQUIRES|UNSUPPORTED|XFAIL|END)\b.*\n", re.M)
 LICENCE = re.compile(r"^//.*(Part of the LLVM Project|llvm\.org/LICENSE|SPDX-License).*\n", re.M)

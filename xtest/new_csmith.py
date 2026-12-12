@@ -294,6 +294,16 @@ def transform_csmith(src):
 
 SAFE_MATH_PATH = SCRIPT_DIR / "csmith_safe_math.h.inc"
 
+# The two constraint violations csmith writes (comparisons of pointers to
+# distinct types, and pointers to integer types differing only in sign
+# assigned, passed or returned) as warnings under -pedantic-errors, for gcc
+# and clang alike: C99 asks only a diagnostic, the conversion they imply
+# keeps the address, and selcc warns of both too.  clang needs each named
+# before -Wno-error= takes it from -pedantic-errors.
+POINTER_WARNINGS = ["-Wpointer-sign", "-Wno-error=pointer-sign",
+                    "-Wcompare-distinct-pointer-types",
+                    "-Wno-error=compare-distinct-pointer-types"]
+
 # CPU seconds a generated case may run on the host before it is discarded.
 #
 # A hang catch, not a complexity limit, and it cannot be derived from the
@@ -365,6 +375,7 @@ def host_eval(case_text, stats=None):
         "int main(void) { printf(\"got %x\\n\", test_main()); return 0; }\n"
     )
     flags = ["-m32", "-msse2", "-mfpmath=sse", "-std=c99", "-pedantic-errors",
+             *POINTER_WARNINGS,
              "-Wno-strict-prototypes", "-Wno-deprecated-non-prototype", "-O0",
              "-fsanitize=undefined"]
     with tempfile.TemporaryDirectory(prefix="csmith_eval_") as tmp:

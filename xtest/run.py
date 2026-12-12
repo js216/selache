@@ -48,10 +48,11 @@ memory map it tests; --evb leaves it off the evb unless its part is among them
 with it).  With `@expect_out` it must also print exactly what NAME.out beside
 it holds, on the host, in selsim and on the board.  `@sources a.c b.c`
 compiles those files from its directory with it.  `@rejects`: selcc must
-refuse it with an error, and `@compile_only`: selcc and selas must take it;
-neither goes to the board.  `@board_only`: no host check, for an answer the
-toolchain alone defines, such as where the linker placed something.  A
-case's directory is searched for headers.
+refuse it with an error, `@compile_only`: selcc and selas must take it, and
+`@warns`: the same, with a warning from selcc; none goes to the board.
+`@board_only`: no host check, for an answer the toolchain alone defines,
+such as where the linker placed something.  A case's directory is searched
+for headers.
 
 Builders run in parallel and keep up to READY_MAX (10) cases built ahead of
 the board; how many run at once follows the machine: no more than its cores,
@@ -108,7 +109,7 @@ BOARD = Target(PROC, BAUD_DIV, HERE / "build")
 EVB = Target(os.environ.get("EVB_PROC", "ADSP-21569"), os.environ.get("EVB_BAUD_DIV", "197"),
              HERE / "build" / "evb", ["-DBOARD_SELF_RESET"])
 HOST_FLAGS = ["-m32", "-msse2", "-mfpmath=sse", "-std=c99", "-pedantic-errors",
-              "-Wno-strict-prototypes", "-Wno-deprecated-non-prototype", "-O0"]
+              *new_csmith.POINTER_WARNINGS, "-Wno-strict-prototypes", "-Wno-deprecated-non-prototype", "-O0"]
 READY_MAX = 10
 # The largest csmith case seen peaked at 700 MiB in selcc.
 BUILD_MEM_KB = 1 << 20
@@ -122,6 +123,7 @@ EXPECT = re.compile(r"@expect\s+(0x[0-9a-fA-F]+|\d+)")
 TICKS = re.compile(r"@exp_ticks\s+(0x[0-9a-fA-F]+|\d+)")
 REJECTS = re.compile(r"/\*\s*@rejects\s*\*/")
 COMPILE_ONLY = re.compile(r"/\*\s*@compile_only\s*\*/")
+WARNS = re.compile(r"/\*\s*@warns\s*\*/")
 SOURCES = re.compile(r"/\*\s*@sources\s+([^*]*?)\s*\*/")
 EXPECT_OUT = re.compile(r"/\*\s*@expect_out\s*\*/")
 BOARD_ONLY = re.compile(r"/\*\s*@board_only\s*\*/")
@@ -268,21 +270,25 @@ def refused(p):
     return p
 
 
-def compiled(p):
-    """A @compile_only case: selcc and selas must take it."""
+def compiled(p, warns=False):
+    """A @compile_only case: selcc and selas must take it; a @warns case
+    the same, and selcc must warn of it."""
     log = []
     out = HERE / "build" / "compile"
     out.mkdir(parents=True, exist_ok=True)
     s, doj = out / f"{p.name}.s", out / f"{p.name}.doj"
     rc = selcc(p.src, s, log)
+    warned = "warning:" in "".join(log)
     if rc != 0:
         p.verdict = "CRASH" if crashed(rc) else "BUILDFAIL"
     elif not tool([REL / "selas", "-proc", PROC, "-o", doj, s], log):
         p.verdict = "ASMFAIL"
     else:
-        p.verdict = "PASS"
+        p.verdict = "NOWARN" if warns and not warned else "PASS"
     p.log = "".join(log)
-    if p.verdict == "PASS":
+    if p.verdict == "NOWARN":
+        p.why = "selcc took it without a warning"
+    elif p.verdict == "PASS":
         p.why = ""
     else:
         p.why = panic_line(p.log) if p.verdict == "CRASH" else first_error(p.log)
@@ -295,8 +301,8 @@ def prepare_corpus(key, src, board_too, evb=False):
     text = src.read_text(encoding="latin-1")
     if REJECTS.search(text):
         return refused(p)
-    if COMPILE_ONLY.search(text):
-        return compiled(p)
+    if COMPILE_ONLY.search(text) or WARNS.search(text):
+        return compiled(p, bool(WARNS.search(text)))
     m = EXPECT.search(text)
     if not m:
         p.verdict, p.why = "BUILDFAIL", "no @expect"

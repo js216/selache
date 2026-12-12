@@ -2779,3 +2779,62 @@ fn float_constant_folds_match_the_part_on_denormals_and_nans() {
         }";
     assert_eq!(exec(src), 0);
 }
+
+/// What gcc and clang take with a warning (`-Wcompare-distinct-pointer-
+/// types`, `-Wpointer-sign`), selcc takes too, and the code reads each
+/// object through the pointer's own type: comparisons of pointers to
+/// distinct types, of every operator, and pointers to integer types of
+/// one rank and other signedness assigned, initialized, passed and
+/// returned, of every rank, qualified or not.  csmith writes both.
+#[test]
+fn distinct_and_sign_differing_pointers_work_as_cast() {
+    let src = "
+        struct A { int x; } sa[2]; struct B { int y; };
+        int a[4] = { 1, -2, 3, -4 };
+        signed char sc[2] = { -1, 2 }; unsigned char uc[2] = { 0xFF, 2 };
+        short ss = -3; unsigned long long ull = 0xFFFFFFFFFFFFFFFFull;
+        enum E { X, Y } ev = Y;
+        unsigned *ga = &a[1];
+        static unsigned char *pass(char *p) { return p; }
+        static long sum(long *p, int n) { long s = 0; while (n--) s += *p++; return s; }
+        static unsigned *back(int *p) { return p; }
+        int main(void) {
+            int r = 0;
+            int *p = &a[1];
+            unsigned *q = (unsigned *)&a[2];
+            short *s = (short *)&a[1];
+            struct B *b = (struct B *)&sa[1];
+            r |= (p == q) << 0;
+            r |= !(p != q) << 1;
+            r |= !(p < q) << 2;
+            r |= !(p <= q) << 3;
+            r |= (p > q) << 4;
+            r |= (p >= q) << 5;
+            r |= !(s == p) << 6;
+            r |= !(&sa[1] == b) << 7;
+            r |= !(&sa[0] < b) << 8;
+            {
+                unsigned *u = p;
+                const unsigned char *cu = sc;
+                volatile signed char *vs = uc;
+                long long *ll = &ull;
+                unsigned short *us = &ss;
+                unsigned *eu = &ev;
+                r |= (*u != 0xFFFFFFFEu) << 9;
+                r |= (cu[0] != 0xFF) << 10;
+                r |= (vs[0] != -1) << 11;
+                r |= (*ll != -1) << 12;
+                r |= (*us != 0xFFFDu) << 13;
+                r |= (*eu != 1u) << 14;
+                u = &a[3];
+                r |= (*u != 0xFFFFFFFCu) << 15;
+            }
+            r |= (*pass(sc) != 0xFF) << 16;
+            r |= (sum((unsigned long *)a, 4) != -2) << 17;
+            r |= (sum((long *)a, 4) != -2) << 18;
+            r |= (*back(&a[3]) != 0xFFFFFFFCu) << 19;
+            r |= (*ga != 0xFFFFFFFEu) << 20;
+            return r;
+        }";
+    assert_eq!(exec(src), 0);
+}
