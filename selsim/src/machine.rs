@@ -7,7 +7,7 @@
 //! Reference; anything the simulator does not model stops the run with
 //! a message rather than guessing.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
 use selinstr::encode::{
     AluOp, BranchTarget, ComputeOp, DfaluOp, DmulOp, FaluOp, Instruction, JumpVia, LoopCounter, MemWidth, Mr, MulAcc, MulDst,
@@ -17,6 +17,7 @@ use selinstr::encode::{
 
 use crate::dp;
 use crate::fir::{self, Fir};
+use crate::mdma::Mdma;
 use crate::fp;
 use crate::load::Program;
 use crate::sport;
@@ -1219,6 +1220,10 @@ pub struct Machine<'p> {
     /// The FIR accelerator, FIR0, and when the core last wrote one of
     /// its registers.
     fir: Fir,
+    /// MDMA0 and MDMA1.
+    mdma: Mdma,
+    /// DMA word accesses to each L1 block against the core's (`contend`).
+    l1_ports: [L1Port; 4],
     /// The SEC's FIR0 DMA source: its control, its pending bit and the
     /// cycle a run's completion shows there (`sec_fir`).
     sec_fir_sctl: u32,
@@ -1897,6 +1902,67 @@ fn sysclk_edge(c: u64) -> u64 {
     (c + 1) & !1
 }
 
+/// One L1 block's DMA word accesses waiting for a cycle of the block,
+/// by the cycle each comes in, and who had the block last when both
+/// wanted it (`Machine::contend`).
+#[derive(Debug, Default, Clone)]
+struct L1Port {
+    words: VecDeque<u64>,
+    dma_last: bool,
+    /// The first cycle not yet given out.
+    at: u64,
+}
+
+impl L1Port {
+    /// The DMA words in by `upto` take the cycles before it that the
+    /// core leaves free.
+    fn drain(&mut self, upto: u64) {
+        let mut u = self.at;
+        while let Some(&a) = self.words.front() {
+            let c = u.max(a);
+            if c >= upto {
+                break;
+            }
+            self.words.pop_front();
+            u = c + 1;
+        }
+        self.at = self.at.max(upto);
+    }
+
+    /// The core takes the block at cycle `t`: the cycles it waits.  A
+    /// DMA word waiting then and the core take turns: the one that had
+    /// the block last waits (board, 2026-12-11: loops of loads and of
+    /// stores in runs of 1 to 16 against MDMA1 at every MSIZE, the
+    /// stalls of each within 0.3 % of this).
+    fn take(&mut self, mut t: u64) -> u64 {
+        let mut waited = 0;
+        loop {
+            self.drain(t);
+            match self.words.front() {
+                Some(&a) if a <= t && !self.dma_last => {
+                    self.words.pop_front();
+                    self.dma_last = true;
+                    waited += 1;
+                    t += 1;
+                    self.at = t;
+                }
+                _ => {
+                    self.dma_last = false;
+                    self.at = t + 1;
+                    return waited;
+                }
+            }
+        }
+    }
+
+    fn add(&mut self, from: u64, n: u32) {
+        for t in from..from + u64::from(n) {
+            let k = self.words.partition_point(|&w| w <= t);
+            self.words.insert(k, t);
+        }
+    }
+}
+
 /// The L1 block a byte address is in: blocks 0-3 start at 0x240000,
 /// 0x2C0000, 0x300000 and 0x380000 (link.ldf, the part's memory map).
 fn l1_block(byte: u32) -> Option<u32> {
@@ -1981,6 +2047,8 @@ impl<'p> Machine<'p> {
             uart_dma: uartdma::UartDma::default(),
             sports: sport::Sports::default(),
             fir: Fir::default(),
+            mdma: Mdma::default(),
+            l1_ports: Default::default(),
             sec_fir_sctl: 0,
             sec_fir_pnd: false,
             fir_written: 0,
@@ -2282,6 +2350,9 @@ impl<'p> Machine<'p> {
         if self.fir.busy() {
             self.fir_advance()?;
         }
+        if self.mdma.busy() {
+            self.mdma_advance()?;
+        }
         if self.sports.busy() {
             self.sport_advance()?;
         }
@@ -2321,6 +2392,13 @@ impl<'p> Machine<'p> {
                     return r;
                 }
                 let v = match a {
+                    _ if Mdma::holds(a) => {
+                        let mut d = std::mem::take(&mut self.mdma);
+                        let r = d.read(a, self.cycles, self);
+                        self.mdma = d;
+                        self.take_arrivals();
+                        r?
+                    }
                     _ if uartdma::UartDma::holds(a) => {
                         let mut d = std::mem::take(&mut self.uart_dma);
                         let r = d.read(a, self.cycles, self);
@@ -2441,6 +2519,10 @@ impl<'p> Machine<'p> {
             // SEC0: the board, 2026-12-11: one read of a source's status
             // or control between EMUCLK reads 27 cycles, eight 209.
             0x3108_9000..=0x3108_9FFF => (25, false),
+            // MDMA0 and MDMA1's channels: the board, 2026-12-11, a loop of
+            // four of their reads, two EMUCLK reads and five stores takes
+            // 180 cycles a pass, 96 with the reads free here.
+            0x310A_7000..=0x310A_71FF => (21, false),
             _ => (Self::SMMR_READ_STALL, true),
         }
     }
@@ -2906,7 +2988,71 @@ impl<'p> Machine<'p> {
         let mut f = std::mem::take(&mut self.fir);
         let r = f.advance(self.cycles, self);
         self.fir = f;
+        self.take_arrivals();
         r
+    }
+
+    /// Bring MDMA0 and MDMA1 up to the present: the transfers started by
+    /// now are made.
+    fn mdma_advance(&mut self) -> Result<(), String> {
+        let mut d = std::mem::take(&mut self.mdma);
+        let r = d.advance(self.cycles, self);
+        self.mdma = d;
+        self.take_arrivals();
+        r
+    }
+
+    /// The DMA word accesses to L1 the engines have noted, into each
+    /// block's port.
+    fn take_arrivals(&mut self) {
+        for (b, t, n) in self.mdma.arrivals.drain(..).chain(self.fir.arrivals.drain(..)) {
+            self.l1_ports[b as usize].add(t, n);
+        }
+    }
+
+    /// The running instruction's accesses to L1 against the DMA's
+    /// (board, 2026-12-11, MDMA1 reading or writing block 2 while the core
+    /// runs loops on it): a core access takes its block for a cycle, a
+    /// DMA word as well, and when both want it the one that had it last
+    /// waits (`L1Port::take`).  An instruction fetched from a block uses
+    /// it, as a data access does (a loop of NOPs there stalls as one of
+    /// loads); a dual move with both halves in one block uses it twice.
+    /// The accesses fall in the instruction's last cycles from `entry`;
+    /// the core's waits are added to its cycles.
+    fn contend(&mut self, pc: u32, entry: u64) -> Result<(), String> {
+        if self.mdma.busy() {
+            self.mdma_advance()?;
+        }
+        if self.fir.busy() {
+            self.fir_advance()?;
+        }
+        let mut uses = [0u64; 4];
+        if let Some(b) = l1_block(pc.wrapping_mul(2)) {
+            uses[b as usize] += 1;
+        }
+        for (b, u) in uses.iter_mut().enumerate() {
+            if self.data_blocks & (1 << b) != 0 {
+                *u += 1 + u64::from(self.dual_one_block);
+            }
+        }
+        let mut waited = 0;
+        let end = self.cycles;
+        let first = |n: u64| (end + 1).saturating_sub(n).max(entry + 1);
+        for (b, &n) in uses.iter().enumerate() {
+            let port = &mut self.l1_ports[b];
+            if port.words.is_empty() {
+                port.dma_last &= n == 0;
+                port.at = port.at.max(end + waited + 1);
+            } else if n == 0 {
+                port.drain(end + waited + 1);
+            } else {
+                for k in 0..n {
+                    waited += port.take((first(n) + k).min(end) + waited);
+                }
+            }
+        }
+        self.cycles += waited;
+        Ok(())
     }
 
     fn note_block(&mut self, p: u32) {
@@ -2945,6 +3091,9 @@ impl<'p> Machine<'p> {
         }
         if self.fir.busy() {
             self.fir_advance()?;
+        }
+        if self.mdma.busy() {
+            self.mdma_advance()?;
         }
         if self.sports.busy() {
             self.sport_advance()?;
@@ -2986,6 +3135,13 @@ impl<'p> Machine<'p> {
                 }
                 if a == UART0_THR {
                     self.uart_send(v as u8, self.cycles);
+                }
+                if Mdma::holds(a) {
+                    let mut d = std::mem::take(&mut self.mdma);
+                    let r = d.write(a, v, self.cycles, self);
+                    self.mdma = d;
+                    self.take_arrivals();
+                    return r;
                 }
                 if sport::Sports::holds(a) {
                     let mut sp = std::mem::take(&mut self.sports);
@@ -7796,6 +7952,7 @@ impl<'p> Machine<'p> {
         self.cur_pc = pc;
         self.instret += 1;
         self.sync_banks();
+        let entry = self.cycles;
         self.cycles += 1;
         let now = self.instret;
         self.due_early.retain(|&d| d >= now);
@@ -8975,6 +9132,9 @@ impl<'p> Machine<'p> {
                     self.pending = Some((target, left - 1));
                 }
             }
+        }
+        if self.mdma.busy() || self.fir.busy() || self.l1_ports.iter().any(|p| !p.words.is_empty()) {
+            self.contend(pc, entry).map_err(Self::stop)?;
         }
         Ok(true)
     }
@@ -17806,5 +17966,87 @@ mod tests {
         assert_eq!(r(0x4_0000, "I2 = MODIFY (I3, M3) (NW)"), (0x4_0003, 0x4_0000, true));
         assert_eq!(r(0x10, "I2 = MODIFY (I3, M3) (NW)"), (0x13, 0x10, false));
         assert_eq!(r(0x8_0000, "IF EQ I2 = MODIFY (I3, M3) (SW)"), (0x55, 0x8_0000, false));
+    }
+
+    /// MDMA1 from L1 block 2 to L2 at MSIZE `ms`, autobuffer or stop,
+    /// then `body` timed by EMUCLK into R10.
+    fn mdma1_then(ms: u32, auto: bool, n: u32, body: &[&str]) -> Vec<String> {
+        let msize = ms.trailing_zeros();
+        let flow = if auto { 1 << 12 } else { 0 };
+        let mut v: Vec<String> = vec![
+            format!("R0 = 0x20000000"), "DM(0x310A7184) = R0".into(), format!("R0 = {n}"), "DM(0x310A718C) = R0".into(),
+            "DM(0x310A710C) = R0".into(), format!("R0 = {ms}"), "DM(0x310A7190) = R0".into(), "DM(0x310A7110) = R0".into(),
+            "R0 = 0x28304000".into(), "DM(0x310A7104) = R0".into(),
+            format!("R0 = 0x{:X}", 0x23 | msize << 8 | flow), "DM(0x310A7188) = R0".into(),
+            format!("R0 = 0x{:X}", 0x21 | msize << 8 | flow), "DM(0x310A7108) = R0".into(),
+            "LCNTR = 300 , DO (PC, 1) UNTIL LCE".into(), "NOP".into(),
+            "I1 = 0x300000".into(), "M1 = 1".into(), "L1 = 0".into(), "R9 = EMUCLK".into(),
+        ];
+        v.push(format!("LCNTR = 512 , DO (PC, {}) UNTIL LCE", body.len()));
+        v.extend(body.iter().map(|s| s.to_string()));
+        v.extend(["R10 = EMUCLK".into(), "R10 = R10 - R9".into()]);
+        v
+    }
+
+    /// A stop-mode MDMA1 run copies L1 to L2, and its destination's
+    /// registers then read done.
+    #[test]
+    fn mdma_copies_and_ends() {
+        let mut v = vec!["I0 = 0x304000".to_string(), "M0 = 1".into(), "L0 = 0".into(), "R1 = 0x1234".into()];
+        v.extend(std::iter::repeat_n("DM(I0, M0) = R1".to_string(), 3));
+        v.push("R1 = 0x5678".into());
+        v.push("DM(I0, M0) = R1".into());
+        v.extend(mdma1_then(4, false, 4, &["NOP"]));
+        v.extend(["R2 = DM(0x2000000C)".into(), "R3 = DM(0x310A71B4)".into(), "R4 = DM(0x310A71B0)".into(), "R5 = DM(0x310A71AC)".into()]);
+        let lines: Vec<&str> = v.iter().map(String::as_str).collect();
+        let m = run(&lines);
+        assert_eq!((m.rf(2), m.rf(3), m.rf(4), m.rf(5)), (0x5678, 0, 0x6000, 0x2000_0010));
+    }
+
+    /// A loop of loads from the block MDMA1 reads waits for the DMA's
+    /// words (board, 2026-12-11: 512 passes of eight loads, 4109 cycles
+    /// alone; one load and a NOP four times, the same; with MDMA1 at
+    /// MSIZE 16, 8214 and 5475; at MSIZE 4, 5025 and 4110).
+    #[test]
+    fn dma_words_stall_core_accesses_to_their_block() {
+        let dm = ["R0 = DM(I1, M1)"; 8];
+        let dmx = ["R0 = DM(I1, M1)", "NOP", "R0 = DM(I1, M1)", "NOP", "R0 = DM(I1, M1)", "NOP", "R0 = DM(I1, M1)", "NOP"];
+        for (ms, body, board) in [(16, &dm[..], 8214), (16, &dmx[..], 5475), (4, &dm[..], 5025), (4, &dmx[..], 4110)] {
+            let v = mdma1_then(ms, true, 1024, body);
+            let lines: Vec<&str> = v.iter().map(String::as_str).collect();
+            let got = u64::from(run_for(&lines, 100_000).rf(10));
+            assert!(got.abs_diff(board) * 100 <= 2 * board, "MSIZE {ms}, {:?}: {got} against {board}", body[1]);
+        }
+    }
+
+    /// Code fetched from the block the DMA reads stalls as data does
+    /// (board: a loop of NOPs in block 2 against MDMA1 at MSIZE 16, 8214
+    /// cycles; in block 0, 4109).
+    #[test]
+    fn a_fetch_from_the_dma_block_stalls() {
+        let v = mdma1_then(16, true, 1024, &["NOP"; 8]);
+        let lines: Vec<&str> = v.iter().map(String::as_str).collect();
+        let p = Box::leak(Box::new(program_at(0x18_0000, &lines)));
+        let mut m = zeroed(p);
+        m.mode1 = MODE1_CBUFEN | MODE1_RND32;
+        assert_eq!(m.run(100_000), Stop::Halted);
+        let got = u64::from(m.rf(10));
+        assert!(got.abs_diff(8214) * 50 <= 8214, "{got}");
+    }
+
+    /// The block's turns: a DMA word and the core both wanting it, the
+    /// one that had it last waits; a word takes a cycle the core leaves.
+    #[test]
+    fn the_core_and_a_dma_word_take_turns() {
+        let mut p = L1Port::default();
+        p.add(10, 4);
+        // The core every cycle from 10: each word costs it one.
+        let waits: Vec<u64> = (10..14).map(|t| p.take(t + (t - 10))).collect();
+        assert_eq!(waits, [1, 1, 1, 1]);
+        let mut p = L1Port::default();
+        p.add(10, 2);
+        // Cycles the core leaves free take the words.
+        assert_eq!(p.take(12) + p.take(14), 0);
+        assert!(p.words.is_empty());
     }
 }

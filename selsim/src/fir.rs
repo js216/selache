@@ -236,10 +236,17 @@ pub fn filter(
 // ----------------------------------------------------------------------
 
 /// Loading the TCB: CLD comes up 416 cycles after the enable, whatever
-/// the pass.
+/// the pass.  From L1 it comes 287 cycles sooner and the write-back is 33
+/// shorter (board, 2026-12-11: CLD polled after the enable, the TCB in
+/// L1 or L2, the buffers in L1: 235 against 522, ACDONE 1416 against
+/// 1736; passes of 8 to 127 taps, single rate and decimating by 2 to 4,
+/// windows of 63 to 513, all 300 to 350 cycles sooner with the TCB in L1,
+/// within a poll of this).
 const TCB_LOAD: u64 = 415;
+const TCB_LOAD_L1: u64 = 128;
 /// Write-back of the two indices, from WRBK to the done bits: 64.
 const WRITE_BACK: u64 = 64;
+const WRITE_BACK_L1: u64 = 31;
 
 /// Cycles to bring `n` words into the accelerator from `region`.  The
 /// board's times fit a DMA that moves the last one to four words singly and
@@ -393,11 +400,19 @@ pub struct Phases {
 /// 3328 at 1536, most of it in the coefficient phase; why is not
 /// established.
 pub fn phases(p: &Pass) -> Result<Phases, String> {
+    phases_at(p, Region::L2)
+}
+
+/// `phases` for a TCB in `tcb`.
+pub fn phases_at(p: &Pass, tcb: Region) -> Result<Phases, String> {
     let coef_region = region(p.coef)?;
     let in_region = region(p.in_base)?;
     let out_region = region(p.out_base)?;
     let first = p.taps.min(HARD_TAPS);
-    let cld = TCB_LOAD;
+    let (cld, write_back) = match tcb {
+        Region::L2 => (TCB_LOAD, WRITE_BACK),
+        Region::L1 => (TCB_LOAD_L1, WRITE_BACK_L1),
+    };
     let dld = cld + load(first, coef_region, false) + pages(p.coef, first as u64, coef_region);
     let preload = if p.up {
         up_preload((first - 1).div_ceil(p.ratio), in_region)
@@ -419,10 +434,49 @@ pub fn phases(p: &Pass) -> Result<Phases, String> {
         dld,
         ppgs,
         wrbk: t,
-        end: t + WRITE_BACK,
+        end: t + write_back,
         blocks,
         nblocks,
     })
+}
+
+/// The L1 words a channel reads and writes and when, as (L1 block,
+/// cycle, 1): its TCB over the TCB load, the coefficients and the
+/// preload over their phases, the inputs it takes in and the outputs it
+/// writes evenly over its processing, the two indices over the
+/// write-back.  How the accelerator spaces its words within a phase is
+/// not measured; a core that uses the block every cycle loses one for
+/// each whatever the spacing (machine.rs, `contend`).  A filter longer
+/// than 1024 taps counts its first block's loads only.
+fn traffic(ch: &Channel, tcb: u32) -> Vec<(u32, u64, u32)> {
+    let (p, Some(ph)) = (&ch.pass, ch.phases) else {
+        return Vec::new();
+    };
+    let block = |sys: u32| match region(sys) {
+        Ok(Region::L1) => core_addr(sys).ok().map(|a| (a >> 19) & 3),
+        _ => None,
+    };
+    let tcb_at = (tcb.wrapping_sub(12) & 0x3FFF_FFFF) << 2;
+    let first = p.taps.min(HARD_TAPS) as u64;
+    let n_out = p.outputs() as u64;
+    let n_in = p.in_advance();
+    let mut v = Vec::new();
+    let mut spread = |sys: u32, from: u64, to: u64, n: u64| {
+        if let Some(b) = block(sys) {
+            for i in 0..n {
+                v.push((b, ch.start + from + (to - from) * i / n.max(1), 1));
+            }
+        }
+    };
+    let preload = if p.up { (first - 1).div_ceil(p.ratio as u64) } else { first };
+    spread(tcb_at, 0, ph.cld, 13);
+    spread(p.coef, ph.cld, ph.dld, first);
+    spread(p.in_base, ph.dld, ph.ppgs, preload);
+    spread(p.in_base, ph.ppgs, ph.wrbk, n_in);
+    spread(p.out_base, ph.ppgs, ph.wrbk, n_out);
+    spread(tcb_at, ph.wrbk, ph.end, 2);
+    v.sort_by_key(|a| a.1);
+    v
 }
 
 // ----------------------------------------------------------------------
@@ -527,6 +581,9 @@ pub struct Fir {
     /// SEC's FIR0 DMA source (machine.rs, `sec_fir`); the machine takes
     /// them.
     pub completed: Vec<u64>,
+    /// L1 word accesses of the channels loaded: (L1 block, cycle, words);
+    /// the machine takes them for its contention model (`traffic`).
+    pub arrivals: Vec<(u32, u64, u32)>,
 }
 
 impl Fir {
@@ -578,6 +635,7 @@ impl Fir {
                 if run.singles {
                     ch.burst_off(start)?;
                 }
+                self.arrivals.extend(traffic(&ch, run.tcb));
                 run.cur = Some(ch);
             }
         }
@@ -593,7 +651,7 @@ impl Fir {
             *w = bus.dma_read(at + 4 * k as u32)?;
         }
         let p = Pass::from_tcb(&t)?;
-        let ph = phases(&p)?;
+        let ph = phases_at(&p, region(at)?)?;
         let mut coef = Vec::with_capacity(p.taps);
         for k in 0..p.taps {
             coef.push(bus.dma_read(p.coef + 4 * k as u32)?);

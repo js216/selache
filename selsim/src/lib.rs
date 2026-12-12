@@ -11,5 +11,6 @@ pub mod fir;
 pub mod fp;
 pub mod load;
 pub mod machine;
+pub mod mdma;
 pub mod sport;
 pub mod uartdma;
