@@ -8,15 +8,15 @@
 //! unit: each function's statements per run, and its calls and data reads
 //! per run.  Only the link sees every unit, so only here can those join
 //! into one call graph: runs start at one for `main`, for a function whose
-//! address is taken and for an external one no recorded code calls, and
-//! flow along the calls.  A function's heat is its runs times its
+//! address is taken and for an external one no recorded code calls but
+//! another unit's relocation names, and flow along the calls.  A function's heat is its runs times its
 //! statements, an object's the reads of it; layout fills the fast blocks
 //! in order of heat per byte.  These are estimates from the source, not a
 //! profile.
 
 use std::collections::HashMap;
 
-use selelf::elf::{SHN_UNDEF, STB_GLOBAL, STB_WEAK};
+use selelf::elf::{parse_rela, SHN_UNDEF, SHT_RELA, STB_GLOBAL, STB_WEAK};
 
 use crate::resolve::InputObject;
 
@@ -102,11 +102,20 @@ pub fn densities(objects: &[InputObject]) -> Density {
             called[t] = true;
         }
     }
+    // A run starts at `main`, at a function whose address is taken, and
+    // at an external one no recorded code calls that another unit names
+    // (an interrupt vector in assembly, say).  One nothing names is dead
+    // code that a pulled-in unit brought along: it heats nothing (libsel's
+    // stage.c once carried __sel_fft_passes, which sent its driver's and
+    // kernels' heat into programs that only step the transform).
+    let named = foreign_references(objects);
     let entry: Vec<f64> = funcs
         .iter()
         .enumerate()
         .map(|(i, f)| {
-            let root = f.sym == "main." || f.addr_taken || (!f.is_static && !called[i]);
+            let root = f.sym == "main."
+                || f.addr_taken
+                || (!f.is_static && !called[i] && named.contains(&(f.obj, f.sym.clone())));
             if root { 1.0 } else { 0.0 }
         })
         .collect();
@@ -401,6 +410,35 @@ fn defined_symbols(objects: &[InputObject]) -> Vec<HashMap<String, bool>> {
 
 /// The text of an object's `.sel_place`, packed four bytes a word and
 /// ended by a zero byte.
+/// The (defining object, name) of each global symbol some other object's
+/// relocation names.
+fn foreign_references(objects: &[InputObject]) -> std::collections::HashSet<(usize, String)> {
+    let defs = defined_symbols(objects);
+    let mut out = std::collections::HashSet::new();
+    for obj in objects {
+        let syms = crate::resolve::read_symbols(obj);
+        for sec in &obj.sections {
+            if sec.sh_type != SHT_RELA {
+                continue;
+            }
+            let entsize = if sec.sh_entsize > 0 { sec.sh_entsize as usize } else { 12 };
+            let (off, size) = (sec.sh_offset as usize, sec.sh_size as usize);
+            for at in (off..off + size).step_by(entsize) {
+                let Some(raw) = obj.data.get(at..at + entsize) else { break };
+                let rela = parse_rela(raw, obj.endian);
+                let Some((sym, name)) = syms.get((rela.r_info >> 8) as usize) else { continue };
+                if rela.r_info & 0xff == 0 || sym.st_shndx != SHN_UNDEF {
+                    continue;
+                }
+                if let Some(o) = defs.iter().position(|d| d.get(name.as_str()) == Some(&true)) {
+                    out.insert((o, name.clone()));
+                }
+            }
+        }
+    }
+    out
+}
+
 fn facts_text(obj: &InputObject) -> Option<String> {
     let idx = obj.section_names.iter().position(|n| n == PLACE_FACTS)?;
     let sec = &obj.sections[idx];
@@ -463,6 +501,59 @@ mod tests {
             data.extend_from_slice(&strtab);
         }
         InputObject { path: path.into(), data, sections: hdrs, section_names: names, endian: selelf::elf::Endian::Little, kinds: Vec::new() }
+    }
+
+    /// A unit with `main`, which calls each of `funcs` once a run.
+    fn main_calling(funcs: &[&str]) -> InputObject {
+        let calls: String = funcs.iter().map(|f| format!("call main. {f} 1\n")).collect();
+        obj("main.doj", &[], &format!("fn main. 1 0 0\n{calls}"))
+    }
+
+    /// A unit whose one relocation names the global `name` it does not
+    /// define, as an interrupt vector table in assembly would.
+    fn referencing(name: &str) -> InputObject {
+        let mut o = obj_syms("vec.doj", &[("seg_vec", 4)], "", &[(name, "", true)]);
+        let mut rela = 0u32.to_le_bytes().to_vec();
+        rela.extend_from_slice(&((1u32 << 8) | 1).to_le_bytes());
+        rela.extend_from_slice(&0u32.to_le_bytes());
+        o.sections.push(selelf::elf::Elf32Shdr {
+            sh_name: 0,
+            sh_type: SHT_RELA,
+            sh_flags: 0,
+            sh_addr: 0,
+            sh_offset: o.data.len() as u32,
+            sh_size: rela.len() as u32,
+            sh_link: 0,
+            sh_info: 2,
+            sh_addralign: 0,
+            sh_entsize: 12,
+        });
+        o.section_names.push(".rela.seg_vec".to_string());
+        o.data.extend_from_slice(&rela);
+        o
+    }
+
+    /// A global function nothing calls runs only if something names it:
+    /// another unit's relocation (a vector table) or its address taken.
+    /// Dead code a unit brings along heats neither itself nor what it
+    /// calls.
+    #[test]
+    fn uncalled_functions_run_only_if_named() {
+        let unit = |path: &str, f: &str| {
+            let sec = format!("seg_auto_swco.{f}");
+            let facts = format!("fn {f} 4 0 0\ncall {f} k. 10\nfn k. 1 1 0\n");
+            obj_syms(path, &[(sec.as_str(), 8), ("seg_auto_swco.k.", 8)], &facts, &[
+                (f, sec.as_str(), true),
+                ("k.", "seg_auto_swco.k.", false),
+            ])
+        };
+        let taken = obj("t.doj", &[("seg_auto_swco.t.", 8)], "fn t. 2 0 1\n");
+        let d = densities(&[unit("dead.doj", "dead."), unit("isr.doj", "isr."), referencing("isr."), taken]);
+        assert_eq!(d[&(0, 2)], 0.0);
+        assert_eq!(d[&(0, 3)], 0.0);
+        assert_eq!(d[&(1, 2)], 4.0 / 8.0);
+        assert_eq!(d[&(1, 3)], 10.0 / 8.0);
+        assert_eq!(d[&(3, 2)], 2.0 / 8.0);
     }
 
     /// A function called a thousand times a run from `main` in another
@@ -530,7 +621,7 @@ mod tests {
     fn statics_resolve_within_their_unit() {
         let a = obj("a.doj", &[("seg_auto_swco.h.", 8)], "fn h. 1 1 0\nfn fa. 1 0 0\ncall fa. h. 10\n");
         let b = obj("b.doj", &[("seg_auto_swco.h.", 8)], "fn h. 1 1 0\nfn fb. 1 0 0\ncall fb. h. 3\n");
-        let d = densities(&[a, b]);
+        let d = densities(&[a, b, main_calling(&["fa.", "fb."])]);
         assert_eq!(d[&(0, 2)], 10.0 / 8.0);
         assert_eq!(d[&(1, 2)], 3.0 / 8.0);
     }
@@ -554,14 +645,14 @@ mod tests {
         );
         // Inlined away: no section and no symbol in its unit.
         let c = obj("c.doj", &[("seg_auto_swco.fc.", 8)], "fn take. 5 1 0\nfn fc. 1 0 0\ncall fc. take. 1000\n");
-        let d = densities(&[a, b, c]);
+        let d = densities(&[a, b, c, main_calling(&["fa.", "fb.", "fc."])]);
         assert_eq!(d[&(1, 2)], 5.0 / 8.0);
     }
 
     /// A unit reading its own static `buf.`, pinned to block 1, and
     /// another unit's global `g.`; a second unit with statics of both
     /// names, a third with the global.
-    fn data_units() -> [InputObject; 3] {
+    fn data_units() -> [InputObject; 4] {
         let a = obj_syms(
             "a.doj",
             &[("seg_l1_block1_data", 8), ("seg_auto_swco.fa.", 8)],
@@ -573,7 +664,7 @@ mod tests {
             ("g.", "seg_auto_data.g.", false),
         ]);
         let c = obj_syms("c.doj", &[("seg_auto_data.g.", 8)], "", &[("g.", "seg_auto_data.g.", true)]);
-        [a, b, c]
+        [a, b, c, main_calling(&["fa."])]
     }
 
     /// A unit's read of its own static, pinned to a block, heats no other
