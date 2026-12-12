@@ -101,6 +101,22 @@ struct __sel_fft_nat {
 
 void __sel_fft_last_nat(const struct __sel_fft_nat *d);
 
+/* re and im, n points each (n >= 8, a power of two), times 1 / n, im
+   negated too when sign is 1 << 31 (0 otherwise), in place (scale.s,
+   for sel_ifft).  Word offsets: the kernel reads the members in this
+   order. */
+struct __sel_fft_scale {
+	float *re;
+	float *im;
+	unsigned n;
+	unsigned sign;
+};
+
+void __sel_fft_scale(const struct __sel_fft_scale *d);
+
+/* im = -im (scale.s): with __sel_fft_scale after sel_fft, sel_ifft. */
+void __sel_fft_neg(const struct __sel_fft_scale *d);
+
 /* Whether p is in L1, which long-word space reaches (a long word a at
    byte 8 a): the long-word kernels (last_nat_lw.s, dif_last2_lw.s) need
    both arrays there. */
