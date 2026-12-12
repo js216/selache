@@ -8602,7 +8602,7 @@ impl<'p> Machine<'p> {
             let wrap = self
                 .loops
                 .last()
-                .filter(|lp| in_loop && l1 && lp.term == 15 && !lp.f1 && self.body_in_order(lp.start, lp.end))
+                .filter(|lp| in_loop && l1 && lp.term == 15 && self.body_in_order(lp.start, lp.end))
                 .map(|lp| (lp.start, lp.end));
             // The last place of the last pass puts nothing off (set 314),
             // but for a first pass that has waited two cycles or more
@@ -8610,7 +8610,11 @@ impl<'p> Machine<'p> {
             // nothing in the cache, so a run of two passes after it misses
             // again (sets 317, 318 and 331).
             let waited = |f: &FirstPass| self.cycles - self.conflict_misses - f.cycles_at_do - (self.instret - f.at_do) >= 2;
-            let last = wrap.is_some_and(|(_, end)| pc == end) && self.curlcntr.last() == Some(&1);
+            // An F1-active loop's last pass fetches on past its end
+            // (PRM "Counter-Based F1-Active Loop"): the instructions after
+            // the loop are what its PM accesses put off there.
+            let f1_last = self.loops.last().is_some_and(|lp| lp.f1) && self.curlcntr.last() == Some(&1);
+            let last = wrap.is_some_and(|(_, end)| pc == end) && self.curlcntr.last() == Some(&1) && !f1_last;
             if last && self.loops.last().and_then(|lp| lp.first.as_ref()).is_some_and(waited) {
                 self.cycles += 1;
                 self.conflict_misses += 1;
@@ -8624,7 +8628,11 @@ impl<'p> Machine<'p> {
                     // copy of the loop f NOPs further on then takes the
                     // first one's entries where the board's does (set
                     // 342, all 51 distances; with five on 21 cycles off).
-                    Some(self.loop_unit(start, end, pc, self.fetch_addr))
+                    if f1_last && self.loop_ahead(start, end, pc, 6) <= pc {
+                        Some(self.past_unit(start, pc, self.fetch_addr))
+                    } else {
+                        Some(self.loop_unit(start, end, pc, self.fetch_addr))
+                    }
                 }
                 None if in_loop => None,
                 None => Some(self.fetch_peek(1)),
@@ -8985,7 +8993,7 @@ impl<'p> Machine<'p> {
                         self.paid_at_bubble.retain(|&d| d != due);
                     }
                     let exit_from = self.cycles;
-                    if lp.term == 15 && !lp.f1 && self.body_in_order(lp.start, lp.end) {
+                    if lp.term == 15 && self.body_in_order(lp.start, lp.end) {
                         self.misses_at_exit((lp.start, lp.end));
                     }
                     self.cycles += lp.exit.cost(blocked && last_of_loop);
@@ -11030,6 +11038,18 @@ impl<'p> Machine<'p> {
         let a = self.loop_ahead(start, end, pc, 5);
         let phase = if a <= pc || a == end { start } else { restart } % 3;
         let b = self.loop_ahead(start, end, pc, 6) - 1;
+        b - (b + 3 - phase) % 3
+    }
+
+    /// `loop_unit` on an F1-active loop's last pass, the fetch run on
+    /// past the end in address order.
+    fn past_unit(&self, start: u32, pc: u32, restart: u32) -> u32 {
+        let mut a = pc;
+        for _ in 0..6 {
+            a += self.prog.code.get(&a).map_or(1, |d| d.len.max(1));
+        }
+        let phase = if pc < restart { restart } else { start } % 3;
+        let b = a - 1;
         b - (b + 3 - phase) % 3
     }
 
@@ -15307,6 +15327,35 @@ mod tests {
         ]);
         assert_eq!((m.rf(1), m.rf(5), m.rf(6)), (3, 2, 7));
         assert!(m.loops.is_empty());
+    }
+
+    /// An F1-active loop's PM accesses miss the conflict cache as an
+    /// E2-active one's do, but on the last pass the fetch they put off
+    /// is of the instructions after the loop: one in the last five
+    /// places misses there too (the board, 2026-12-11, by EMUCLK: a PM
+    /// load at each place of a body of 15, 8 passes, E2 against F1).
+    #[test]
+    fn an_f1_active_loop_s_last_pass_misses_past_its_end() {
+        let cycles = |at: usize, f1: bool| {
+            let f = if f1 { " (F)" } else { "" };
+            let mut body = vec!["R2 = R2 + 1"; 15];
+            body[14 - at] = "R3 = PM(I12, M13)";
+            let mut v = vec!["I12 = 0x2C0000", "M13 = 0", "NOP", "NOP", "NOP", "NOP"];
+            let lc = format!("LCNTR = 8 , DO (PC, 15) UNTIL LCE{f}");
+            v.push(&lc);
+            v.extend(body);
+            v.extend(["NOP"; 8]);
+            let p = Box::leak(Box::new(program(&v)));
+            let mut m = zeroed(p);
+            assert!(matches!(m.run(1000), Stop::Halted));
+            m.cycles
+        };
+        for at in [6, 9, 12] {
+            assert_eq!(cycles(at, false), cycles(at, true) + 11, "place {at} from the end");
+        }
+        for at in [0, 2, 4] {
+            assert_eq!(cycles(at, false), cycles(at, true) + 10, "place {at} from the end");
+        }
     }
 
     /// An F1-active loop (DO bit 23) runs the same iterations as an
