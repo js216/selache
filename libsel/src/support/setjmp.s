@@ -9,7 +9,8 @@
 // three in the jmp_buf, the slots themselves being free stack once it
 // returns, and every register a function preserves: R3, R5-R7, R9-R11
 // and R13-R15, and the I, M and B registers other than the stack's, the
-// scratch I4 and I12, and M5-7 and M13-15, which hold constants.  longjmp
+// scratch I4 and I12, and M5-7 and M13-15, which hold constants; the
+// scratch I13, M4, M12, B4, B12 and B13 (README.md) go along.  longjmp
 // puts them back and returns from that setjmp call with its value, 1 for
 // 0.  A write of Bn sets In too, so the B registers go back first and the
 // I registers after them, I4, which points at the jmp_buf, set again

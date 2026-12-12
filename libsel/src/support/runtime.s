@@ -19,8 +19,7 @@
 //   __sel_divrem_u32. / __sel_divrem_s32.
 //     In:  R4 = dividend,  R8 = divisor
 //     Out: R0 = quotient,  R1 = remainder
-//     Clobbers: R0, R1, R3, R4, R5, R6, R8
-//               (+ BTF, M7, M14, I12, LCNTR, ASTAT).
+//     Destroys: R0, R1, R3-R6, R8, I12, LCNTR and ASTAT.
 //     These are not C functions: only selcc's code calls them, and it
 //     takes R3 and R5-R7 as lost across the call besides the registers
 //     a C call destroys (target::call_clobbers); R9-R11 and R13-R15
