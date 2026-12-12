@@ -5,9 +5,12 @@
 // sel_fft's passes with both arrays in L1: the radix-2 stage when
 // log2(n) is odd (dif_j.s), the radix-4 passes (r4.s) and the last
 // pass to natural order (last_nat_lw.s), their cores called with the
-// registers pushed once.  The cores take their arguments at I4 or R4 in
-// a frame on the stack; the pushes and pops go by PM, which does not
-// take the fetch's turn at the block the code and the stack share.
+// registers saved once.  The cores take their arguments at I4 or R4 in
+// a frame on the stack.  The saves go by DM, data registers and DAG1
+// registers as long-word pairs at an 8-byte boundary, DAG2 registers a
+// word each: from code outside the stack's block (the frame fact below)
+// none waits, where a PM access in code run once misses the conflict
+// cache.
 .SECTION/SW seg_auto_swco.sel_fft.;
 
 // void sel_fft(const struct sel_fft *f, float *re, float *im)
@@ -15,7 +18,6 @@
 //   otherwise __sel_fft_gen (fft.c)
 .GLOBAL sel_fft.;
 sel_fft.:
-      I12 = I7;
       I4 = R4;
       R0 = LSHIFT R8 BY -21;
       R1 = LSHIFT R12 BY -21;
@@ -27,41 +29,51 @@ sel_fft.:
       R1 = R1 - 1;
       R1 = LSHIFT R1 BY -31;
       R0 = R0 OR R1;
-      PM(I12, M15) = B1;
-      R1 = B9;  PM(I12, M15) = R1;
-      PM(I12, M15) = I0;
-      PM(I12, M15) = I1;
       IF NE JUMP __sel_fft_gen.;
-      I7 = MODIFY(I7, -48) (NW);
-      PM(I12, M15) = I2;
-      PM(I12, M15) = I3;
-      PM(I12, M15) = I5;
-      R1 = I8;  PM(I12, M15) = R1;
-      R1 = I9;  PM(I12, M15) = R1;
-      R1 = I10;  PM(I12, M15) = R1;
-      R1 = I11;  PM(I12, M15) = R1;
-      R1 = I14;  PM(I12, M15) = R1;
-      R1 = I15;  PM(I12, M15) = R1;
-      PM(I12, M15) = M0;
-      PM(I12, M15) = M1;
-      PM(I12, M15) = M2;
-      PM(I12, M15) = M3;
-      R1 = M8;  PM(I12, M15) = R1;
-      R1 = M9;  PM(I12, M15) = R1;
-      R1 = M10;  PM(I12, M15) = R1;
-      R1 = M11;  PM(I12, M15) = R1;
-      PM(I12, M15) = R3;
-      PM(I12, M15) = R5;
-      PM(I12, M15) = R6;
-      PM(I12, M15) = R7;
-      PM(I12, M15) = R9;
-      PM(I12, M15) = R10;
-      PM(I12, M15) = R11;
-      PM(I12, M15) = R13;
-      PM(I12, M15) = R14;
-      PM(I12, M15) = R15;
-      R6 = DM(1, I4);
-      R7 = DM(2, I4);
+      R4 = I7;
+      R1 = 176;
+      R0 = DM(1, I4);
+      R4 = R4 - R1;
+      R1 = DM(2, I4);
+      R4 = BCLR R4 BY 2;
+      I4 = R4;
+      M4 = 2;
+      I7 = MODIFY(I7, -64) (NW);
+      DM(I4, M4) = R2 (LW);
+      DM(I4, M4) = R4 (LW);
+      DM(I4, M4) = R6 (LW);
+      DM(I4, M4) = R8 (LW);
+      DM(I4, M4) = R10 (LW);
+      DM(I4, M4) = R12 (LW);
+      DM(I4, M4) = R14 (LW);
+      R4 = I5;
+      R5 = B1;
+      DM(I4, M4) = R4 (LW);
+      R4 = I0;
+      R5 = I1;
+      DM(I4, M4) = R4 (LW);
+      R4 = I2;
+      R5 = I3;
+      DM(I4, M4) = R4 (LW);
+      R4 = M0;
+      R5 = M1;
+      DM(I4, M4) = R4 (LW);
+      R4 = M2;
+      R5 = M3;
+      DM(I4, M4) = R4 (LW);
+      DM(I4, M6) = B9;
+      DM(I4, M6) = I8;
+      DM(I4, M6) = I9;
+      DM(I4, M6) = I10;
+      DM(I4, M6) = I11;
+      DM(I4, M6) = I14;
+      DM(I4, M6) = I15;
+      DM(I4, M6) = M8;
+      DM(I4, M6) = M9;
+      DM(I4, M6) = M10;
+      DM(I4, M6) = M11;
+      R6 = PASS R0;
+      R7 = PASS R1;
       R10 = PASS R2;
       R4 = I7;
       R0 = 4;
@@ -117,40 +129,47 @@ sel_fft.:
       CALL __sel_fft_last_nat_lw_core. (DB);
       R4 = R4 + R0;
       NOP;
-      I12 = I7;
-      I12 = MODIFY(I12, 48) (NW);
-      B1 = PM(I12, M15);
-      R0 = PM(I12, M15);  B9 = R0;
-      I0 = PM(I12, M15);
-      I1 = PM(I12, M15);
-      I2 = PM(I12, M15);
-      I3 = PM(I12, M15);
-      I5 = PM(I12, M15);
-      R0 = PM(I12, M15);  I8 = R0;
-      R0 = PM(I12, M15);  I9 = R0;
-      R0 = PM(I12, M15);  I10 = R0;
-      R0 = PM(I12, M15);  I11 = R0;
-      R0 = PM(I12, M15);  I14 = R0;
-      R0 = PM(I12, M15);  I15 = R0;
-      M0 = PM(I12, M15);
-      M1 = PM(I12, M15);
-      M2 = PM(I12, M15);
-      M3 = PM(I12, M15);
-      R0 = PM(I12, M15);  M8 = R0;
-      R0 = PM(I12, M15);  M9 = R0;
-      R0 = PM(I12, M15);  M10 = R0;
-      R0 = PM(I12, M15);  M11 = R0;
-      R3 = PM(I12, M15);
-      R5 = PM(I12, M15);
-      R6 = PM(I12, M15);
-      R7 = PM(I12, M15);
-      R9 = PM(I12, M15);
-      R10 = PM(I12, M15);
-      R11 = PM(I12, M15);
-      R13 = PM(I12, M15);
-      R14 = PM(I12, M15);
-      R15 = PM(I12, M15);
-      I7 = MODIFY(I7, 48) (NW);
+      R4 = I7;
+      R1 = 176;
+      R4 = R4 + R1;
+      R4 = BCLR R4 BY 2;
+      I4 = R4;
+      M4 = 2;
+      B9 = DM(I4, M6);
+      I8 = DM(I4, M6);
+      I9 = DM(I4, M6);
+      I10 = DM(I4, M6);
+      I11 = DM(I4, M6);
+      I14 = DM(I4, M6);
+      I15 = DM(I4, M6);
+      M8 = DM(I4, M6);
+      M9 = DM(I4, M6);
+      M10 = DM(I4, M6);
+      M11 = DM(I4, M6);
+      I4 = MODIFY(I4, -21) (NW);
+      R4 = DM(I4, M4) (LW);
+      I5 = R4;
+      B1 = R5;
+      R4 = DM(I4, M4) (LW);
+      I0 = R4;
+      I1 = R5;
+      R4 = DM(I4, M4) (LW);
+      I2 = R4;
+      I3 = R5;
+      R4 = DM(I4, M4) (LW);
+      M0 = R4;
+      M1 = R5;
+      R4 = DM(I4, M4) (LW);
+      M2 = R4;
+      M3 = R5;
+      I4 = MODIFY(I4, -24) (NW);
+      R2 = DM(I4, M4) (LW);
+      R4 = DM(I4, M4) (LW);
+      R6 = DM(I4, M4) (LW);
+      R8 = DM(I4, M4) (LW);
+      R10 = DM(I4, M4) (LW);
+      R12 = DM(I4, M4) (LW);
+      R14 = DM(I4, M4) (LW);
       I12 = DM(M7, I6);
       JUMP (M14, I12) (DB);
       RFRAME;
