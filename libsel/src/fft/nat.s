@@ -181,52 +181,59 @@ sel_fft.:
 // What the link places this code by (selcc's facts, seld place.rs): its
 // statements a run, as selcc counts them, each loop taken 10 times.
 //   fn sel_fft. 162 0 0
+//   frame sel_fft. 100
 //   call sel_fft. __sel_fft_gen. 1
 //   call sel_fft. __sel_fft_dif_j. 1
 //   call sel_fft. __sel_fft_r4. 5
-//   call sel_fft. __sel_fft_last_nat_lw. 1
+//   call sel_fft. __sel_fft_last_nat_lw_core. 1
 //   forward sel_fft. __sel_fft_dif_j.
 //   forward sel_fft. __sel_fft_r4.
-//   forward sel_fft. __sel_fft_last_nat_lw.
+//   forward sel_fft. __sel_fft_last_nat_lw_core.
 .SECTION/DOUBLE32 .sel_place;
 .VAR .sel_place_text. = 0x73206E66;
 .VAR = 0x665F6C65;
 .VAR = 0x202E7466;
 .VAR = 0x20323631;
 .VAR = 0x0A302030;
-.VAR = 0x6C6C6163;
-.VAR = 0x6C657320;
-.VAR = 0x7466665F;
-.VAR = 0x5F5F202E;
+.VAR = 0x6D617266;
+.VAR = 0x65732065;
+.VAR = 0x66665F6C;
+.VAR = 0x31202E74;
+.VAR = 0x630A3030;
+.VAR = 0x206C6C61;
 .VAR = 0x5F6C6573;
-.VAR = 0x5F746666;
-.VAR = 0x2E6E6567;
+.VAR = 0x2E746666;
+.VAR = 0x735F5F20;
+.VAR = 0x665F6C65;
+.VAR = 0x675F7466;
+.VAR = 0x202E6E65;
+.VAR = 0x61630A31;
+.VAR = 0x73206C6C;
+.VAR = 0x665F6C65;
+.VAR = 0x202E7466;
+.VAR = 0x65735F5F;
+.VAR = 0x66665F6C;
+.VAR = 0x69645F74;
+.VAR = 0x2E6A5F66;
 .VAR = 0x630A3120;
 .VAR = 0x206C6C61;
 .VAR = 0x5F6C6573;
 .VAR = 0x2E746666;
 .VAR = 0x735F5F20;
 .VAR = 0x665F6C65;
-.VAR = 0x645F7466;
-.VAR = 0x6A5F6669;
-.VAR = 0x0A31202E;
-.VAR = 0x6C6C6163;
-.VAR = 0x6C657320;
-.VAR = 0x7466665F;
-.VAR = 0x5F5F202E;
-.VAR = 0x5F6C6573;
-.VAR = 0x5F746666;
-.VAR = 0x202E3472;
-.VAR = 0x61630A35;
-.VAR = 0x73206C6C;
-.VAR = 0x665F6C65;
-.VAR = 0x202E7466;
-.VAR = 0x65735F5F;
+.VAR = 0x725F7466;
+.VAR = 0x35202E34;
+.VAR = 0x6C61630A;
+.VAR = 0x6573206C;
 .VAR = 0x66665F6C;
-.VAR = 0x616C5F74;
-.VAR = 0x6E5F7473;
-.VAR = 0x6C5F7461;
-.VAR = 0x31202E77;
+.VAR = 0x5F202E74;
+.VAR = 0x6C65735F;
+.VAR = 0x7466665F;
+.VAR = 0x73616C5F;
+.VAR = 0x616E5F74;
+.VAR = 0x776C5F74;
+.VAR = 0x726F635F;
+.VAR = 0x31202E65;
 .VAR = 0x726F660A;
 .VAR = 0x64726177;
 .VAR = 0x6C657320;
@@ -253,6 +260,7 @@ sel_fft.:
 .VAR = 0x73616C5F;
 .VAR = 0x616E5F74;
 .VAR = 0x776C5F74;
-.VAR = 0x00000A2E;
+.VAR = 0x726F635F;
+.VAR = 0x000A2E65;
 .VAR = 0x00000000;
 .ENDSEG;

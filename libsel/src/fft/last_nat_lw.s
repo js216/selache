@@ -30,7 +30,7 @@
 // it goes through memory once more than sel_fft_rev's: about one
 // instruction a point more.
 //
-.SECTION/SW seg_auto_swco.__sel_fft_last_nat_lw.;
+.SECTION/SW seg_auto_swco.__sel_fft_last_nat_lw_core.;
 
 // __sel_fft_last_nat_lw_core   (nat.s)
 //   R4 = d: re, im, n >= 32, both in L1; called with the registers a
@@ -229,11 +229,12 @@ __sel_fft_last_nat_lw_core.:
 .__sel_fft_last_nat_lw_out:
       BIT CLR MODE1 0x200000;
       RTS;
-.__sel_fft_last_nat_lw..end:
+.__sel_fft_last_nat_lw_core..end:
+      .type __sel_fft_last_nat_lw_core.,STT_FUNC;
 
 // What the link places this code by (selcc's facts, seld place.rs): its
 // statements a run, as selcc counts them, each loop taken 10 times.
-//   fn __sel_fft_last_nat_lw. 4132 0 0
+//   fn __sel_fft_last_nat_lw_core. 4132 0 0
 .SECTION/DOUBLE32 .sel_place;
 .VAR .sel_place_text. = 0x5F206E66;
 .VAR = 0x6C65735F;
@@ -241,8 +242,9 @@ __sel_fft_last_nat_lw_core.:
 .VAR = 0x73616C5F;
 .VAR = 0x616E5F74;
 .VAR = 0x776C5F74;
-.VAR = 0x3134202E;
-.VAR = 0x30203233;
-.VAR = 0x000A3020;
+.VAR = 0x726F635F;
+.VAR = 0x34202E65;
+.VAR = 0x20323331;
+.VAR = 0x0A302030;
 .VAR = 0x00000000;
 .ENDSEG;
