@@ -686,6 +686,11 @@ fn append_xfer(out: &mut String, xfer: &str) {
 // ---------------------------------------------------------------------------
 
 pub fn decode_instruction(word: u64) -> String {
+    crate::cover(48, word);
+    decode_unrecorded(word)
+}
+
+fn decode_unrecorded(word: u64) -> String {
     let top3 = bits(word, 47, 45);
     match top3 {
         0b001 => decode_type1(word),
@@ -859,6 +864,11 @@ fn decode_type3(word: u64) -> String {
     if compute & !0x1_0000 == 0x32_0000 {
         return format!("ILLEGAL 0x{word:012X}");
     }
+    // A store's width is from the BH tables, which have no SE (x, bit
+    // 16): the BHSE tables are the loads' (Figures 14-7 to 14-11).
+    if d && bit(word, 16) && compute & !0x3_0000 & !0x4_0000 == 0x30_0000 {
+        return format!("ILLEGAL 0x{word:012X}");
+    }
     if compute & !0x3_0000 == 0x34_0000 {
         let width = match (bit(word, 17), bit(word, 30), bit(word, 16)) {
             (true, _, true) => return format!("ILLEGAL 0x{word:012X}"),
@@ -926,8 +936,11 @@ fn decode_type4(word: u64) -> String {
         format!("{mem} ({imm_str},I{i_addr})")
     };
     let xfer = if d { format!("{addr}={dr}") } else { format!("{dr}={addr}") };
-    // As in Type 3, with SW in bit 18.
+    // As in Type 3, with SW in bit 18; a store has no SE.
     if compute & !0x5_0000 == 0x30_0000 {
+        if d && bit(word, 16) {
+            return format!("ILLEGAL 0x{word:012X}");
+        }
         let width = sub_word_suffix(bit(word, 18), bit(word, 16));
         let cond = if cond != 31 { format!("IF {} ", cond_name(cond)) } else { String::new() };
         return format!("{cond}{xfer} {width}");
@@ -1034,6 +1047,9 @@ fn decode_type6a(word: u64) -> String {
         bits(word, 3, 0),
     );
 
+    if shift_str.starts_with("ILLEGAL") {
+        return shift_str;
+    }
     let mem = if g { "PM" } else { "DM" };
     let mem_str = if d {
         format!("{mem} (I{i_field},M{m_field})=R{dreg_val}")
@@ -1057,7 +1073,9 @@ fn decode_type6a(word: u64) -> String {
 fn decode_type6b(word: u64) -> String {
     let cond = bits(word, 37, 33);
     let body = decode_type6b_body(word);
-    if cond == 31 {
+    // An illegal word is ILLEGAL from its start, condition or not (selsim
+    // reads the start; `IF EQ ILLEGAL ...` was no ILOPI there).
+    if cond == 31 || body.starts_with("ILLEGAL") {
         body
     } else {
         format!("IF {} {body}", cond_name(cond))
@@ -1067,13 +1085,15 @@ fn decode_type6b(word: u64) -> String {
 fn decode_type6b_body(word: u64) -> String {
     // Bits 26:23 are 0 in Type 6a (nomem), Figure 14-18; on the board
     // (2026-12-07) a word with them set traps ILOPI.
-    if bits(word, 26, 23) != 0 {
+    // Bit 31 is 0 too: dataex is four bits, 30:27 (Figure 14-18), and
+    // read as a fifth it made field lengths past 63.
+    if bits(word, 26, 23) != 0 || bit(word, 31) {
         return format!("ILLEGAL 0x{word:012X}");
     }
     imm_shift_text(
         bits(word, 23, 16) as u8,
         bits(word, 15, 8) as u8,
-        bits(word, 31, 27),
+        bits(word, 30, 27),
         bits(word, 7, 4),
         bits(word, 3, 0),
     )
@@ -1229,6 +1249,15 @@ fn decode_type7(word: u64) -> String {
 
 /// `(DB)`, `(LA)` and `(CI)` as one modifier group: bits 26, 38 and 24
 /// of Types 8 and 9.
+/// Whether a branch's modifier bits are none the Programming Reference
+/// has: a CALL takes only (DB), a JUMP (DB), (LA), (CI), (DB,LA) or
+/// (DB,CI) (Types 8a and 9a/9b, syntax summaries), never (LA) with
+/// (CI).  Such a word is no instruction.
+fn bad_branch_mods(word: u64, call: bool) -> bool {
+    let (la, ci) = (bit(word, 38), bit(word, 24));
+    (call && (la || ci)) || (la && ci)
+}
+
 fn branch_mods(word: u64) -> String {
     let mut m = Vec::new();
     if bit(word, 26) {
@@ -1256,6 +1285,9 @@ fn decode_type8a(word: u64) -> String {
     let cond = bits(word, 37, 33);
     let addr24 = bits(word, 23, 0);
 
+    if bad_branch_mods(word, j) {
+        return format!("ILLEGAL 0x{word:012X}");
+    }
     let op = if j { "CALL" } else { "JUMP" };
     let mut out = String::new();
     if cond != 31 {
@@ -1276,6 +1308,9 @@ fn decode_type8b(word: u64) -> String {
     let offset24 = bits(word, 23, 0);
     let rel = sign_extend(offset24, 24);
 
+    if bad_branch_mods(word, j) {
+        return format!("ILLEGAL 0x{word:012X}");
+    }
     let op = if j { "CALL" } else { "JUMP" };
     let mut out = String::new();
     if cond != 31 {
@@ -1302,6 +1337,9 @@ fn decode_type9a(word: u64) -> String {
     let pmm = bits(word, 29, 27);
     let compute = bits(word, 22, 0);
 
+    if bad_branch_mods(word, j) {
+        return format!("ILLEGAL 0x{word:012X}");
+    }
     let op = if j { "CALL" } else { "JUMP" };
     let mut out = String::new();
     if cond != 31 {
@@ -1336,6 +1374,9 @@ fn decode_type9b(word: u64) -> String {
     let else_flag = bit(word, 25);
     let compute = bits(word, 22, 0);
 
+    if bad_branch_mods(word, j) {
+        return format!("ILLEGAL 0x{word:012X}");
+    }
     let op = if j { "CALL" } else { "JUMP" };
     let mut out = String::new();
     if cond != 31 {
@@ -1470,6 +1511,10 @@ fn decode_type11(word: u64, rti: bool) -> String {
     let lr = bit(word, 24);
     let compute = bits(word, 22, 0);
 
+    // RTI takes only (DB) (Type 11a's syntax summary and description).
+    if rti && lr {
+        return format!("ILLEGAL 0x{word:012X}");
+    }
     let op = if rti { "RTI" } else { "RTS" };
     let mut out = String::new();
     if cond != 31 {
@@ -1792,6 +1837,10 @@ fn decode_type20(word: u64) -> String {
     if ops.is_empty() {
         return format!("STACK OP 0x{sub:02X} ; 0x{word:012X}");
     }
+    // "a push may not be combined with a pop" (Type 20a's description).
+    if sub & 0x54 != 0 && sub & 0x2A != 0 {
+        return format!("ILLEGAL 0x{word:012X}");
+    }
 
     // Double space before comma for LOOP operations
     let mut result = String::new();
@@ -1880,8 +1929,10 @@ fn decode_type14d(word: u64) -> String {
     // (Programming Reference, Figure 16-2 and its encode table); w with
     // ex clear, or with x, is in no table, and the board traps ILOPI on
     // each (2026-12-07, 0x1a2020000100 and 0x1ab020000100).
+    // A store (d) has no SE (bit 36): the BH tables are the stores'.
     let width = match (bit(word, 39), bit(word, 37), bit(word, 38), bit(word, 36)) {
         (_, true, _, true) | (false, true, _, _) => return format!("ILLEGAL 0x{word:012X}"),
+        (_, _, _, true) if d => return format!("ILLEGAL 0x{word:012X}"),
         (true, true, false, false) => "(EX)",
         (true, true, true, false) => "(LW,EX)",
         (true, false, sw, se) => ex_suffix(sw, se),
@@ -2517,5 +2568,62 @@ mod tests {
         assert_eq!(decode_instruction(0x1001_0000_0100), "R1=DM (0x100)");
         assert_eq!(decode_instruction(0x1081_0000_0100), "R1=DM (0x100) (LW)");
         assert_eq!(decode_instruction(0x1180_002c_21f0), "DM (0x2C21F0)=R0 (LW)");
+    }
+
+    /// Words with modifiers or widths the Programming Reference does not
+    /// have read as ILLEGAL, not as an instruction selas would refuse
+    /// (xtest/coverage.py --roundtrip): a CALL with (LA) or (CI), a JUMP
+    /// with both, RTI (LR), a store with SE, a push with a pop, and Type
+    /// 6b's bit 31 (it made FDEP lengths past 63).
+    #[test]
+    fn words_no_instruction_reads_illegal() {
+        let call_la = 0x06u64 << 40 | 1 << 39 | 31 << 33 | 1 << 38;
+        let jump_la_ci = 0x06u64 << 40 | 31 << 33 | 1 << 38 | 1 << 24;
+        for w in [
+            call_la,
+            jump_la_ci,
+            call_la | 1 << 40,             // Type 8b
+            0x08bf_3900_0000,              // Type 9a CALL (M15,I12) (CI)
+            0x07ff_fdfd_ffff,              // Type 8b CALL (DB, LA, CI)
+            0x09u64 << 40 | 31 << 33 | 1 << 38 | 1 << 24, // Type 9b JUMP (LA, CI)
+            0x0b3e_2300_0000,              // RTI (LR)
+            0x175c_009e_7431,              // POP LOOP, POP STS, PUSH PCSTK, POP PCSTK
+            0x503e_8031_0000,              // DM (I0,M0) = R0 (BWSE)
+            0x40be_80b1_0000,              // DM (M2,I0) = R1 (BWSE)
+            0x5a3e_c135_0000,              // DM (I5,M0) = R2 (SWSE,EX)
+            0x64fe_0035_0000,              // Type 4: DM (I2,0) = R0 (SWSE)
+            0x1b1f_433d_949f,              // Type 14d: DM (addr) = R15 (BWSE)
+            0x1b9d_45e2_663c,              // Type 14d: (BWSE,EX)
+            0x0231_e811_9ef7,              // Type 6b with bit 31: FDEP BY 0x1E:0x76
+            0x0230_0000_8012,              // IF NOT SZ, Type 6b shift count 0x80, dataex 0
+            0x8000_0000_8012 | 5 << 33,    // IF MV, Type 6a likewise
+        ] {
+            assert!(decode_instruction(w).starts_with("ILLEGAL"), "{w:012x}: {}", decode_instruction(w));
+        }
+        // Their legal neighbours still read.
+        assert_eq!(decode_instruction(0x06u64 << 40 | 31 << 33 | 1 << 38), "JUMP 0x000000 (LA)");
+        assert_eq!(decode_instruction(0x0a3e_2300_0000), "RTS (LR)");
+        assert_eq!(decode_instruction(0x503e_0031_0000), "R0=DM (I0,M0) (BWSE)");
+        let visa = |b: &[u8]| crate::visa::disassemble_visa(b, 0, decode_instruction)[0].text.clone();
+        for b in [
+            &[0x57u8, 0x3e, 0x85, 0xbd][..], // Type 3b: dm (i3,m4)=r11 (bwse)
+            &[0x6e, 0xff, 0x56, 0x3d],       // Type 4b: dm (i7,-0x16)=r12 (swse)
+            &[0x08, 0xbf, 0x0d, 0xbb],       // Type 9b: call (m9,i12) (db) (ci)
+            &[0x0b, 0x81],                   // Type 11c: if eq rti (lr)
+        ] {
+            assert!(visa(b).starts_with("???"), "{b:02x?}: {}", visa(b));
+        }
+        // Type 9b's modifiers are one list, as selas reads them.
+        assert_eq!(visa(&[0x08, 0x7f, 0x04, 0x3f]), "jump (m8,i12) (db,la)");
+        // Type 9b's pmi[2] is the first parcel's bit 0 (Figure 15-3): I8
+        // to I11 too; with rel (bit 8) the target is (PC, pmi:pmm).
+        assert_eq!(visa(&[0x08, 0x3e, 0x28, 0x3f]), "jump (m13,i8)");
+        assert_eq!(visa(&[0x09, 0x3e, 0x10, 0x3f]), "jump (pc,0x2)");
+        assert_eq!(visa(&[0x09, 0xbf, 0xf8, 0x3f]), "call (pc,-0x1)");
+        // Type 7b's fixed bits (Figure 14-20): NW, SW, 0111111.
+        assert_eq!(visa(&[0x04, 0x3e, 0xd8, 0x3f]), "i3=modify (i3,m3)");
+        for b in [[0x04u8, 0xbe, 0xd8, 0x3f], [0x04, 0x3e, 0xd8, 0xbf], [0x04, 0x3e, 0xd8, 0x38]] {
+            assert!(visa(&b).starts_with("???"), "{b:02x?}: {}", visa(&b));
+        }
     }
 }

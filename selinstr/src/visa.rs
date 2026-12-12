@@ -74,6 +74,7 @@ pub fn disassemble_visa(
 
         if is_16bit(p1) {
             let text = decode_16(p1);
+            crate::cover(16, p1 as u64);
             result.push(VisaLine {
                 addr,
                 raw: data[offset..offset + 2].to_vec(),
@@ -109,6 +110,7 @@ pub fn disassemble_visa(
             }
             InstrWidth::W32 => {
                 let word32 = (p1 as u32) << 16 | (p2 as u32);
+                crate::cover(32, word32 as u64);
                 let text = decode_32(word32);
                 result.push(VisaLine {
                     addr,
@@ -699,6 +701,12 @@ fn decode_32_shift(opcode: u8, rn: u32, rx: u32, ry: u32) -> String {
 ///   - `p1[6]`              = g (0=DAG1, 1=DAG2)
 ///   - `p1[5:1]`            = cond (31=TRUE)
 fn decode_32_type7b(p1: u16, p2: u16) -> String {
+    // Figure 14-20 fixes bit 23 (p1 bit 7, Type 7a's NW) and bits 22:16
+    // (p2 bits 6:0, 0111111) and bit 7 of p2 (Type 7a's SW): a word with
+    // them otherwise read as a plain MODIFY.
+    if p1 & 0x80 != 0 || p2 & 0xFF != 0x3F {
+        return format!("??? 0x{p1:04x} 0x{p2:04x}");
+    }
     let cond = (p1 >> 1) & 0x1F;
     let g = (p1 >> 6) & 1;
     let i_src = ((p1 & 1) << 2) | ((p2 >> 14) & 3);
@@ -740,9 +748,24 @@ fn decode_32_type9b(p1: u16, p2: u16) -> String {
     let db = (p2 >> 10) & 1;
     let ci = (p2 >> 8) & 1;
 
+    // A CALL takes only (DB), a JUMP never (LA) with (CI) (Type 9b's
+    // syntax summary).
+    if (j == 1 && (la == 1 || ci == 1)) || (la == 1 && ci == 1) {
+        return format!("??? type9b 0x{p1:04x} 0x{p2:04x}");
+    }
     let op = if j == 1 { "call" } else { "jump" };
-    let m_reg = format!("m{}", 8 + pmm);
-    let i_reg = format!("i{}", 12 + pmi_off);
+    // Figure 15-3: pmi[2] is bit 16 (p1 bit 0), so the index register is
+    // any of I8-I15 (this read I12-I15 alone); with rel (bit 24, p1 bit
+    // 8) the target is PC-relative, its six bits pmi:pmm as in Type 9a's
+    // bits 32:27 (this printed it as an (M,I) jump).
+    let rel = (p1 >> 8) & 1 == 1;
+    let pmi = ((p1 & 1) << 2) | pmi_off;
+    let target = if rel {
+        let raw = (((pmi << 3) | pmm) as i32) << 26 >> 26;
+        if raw < 0 { format!("(pc,-0x{:x})", -raw) } else { format!("(pc,0x{raw:x})") }
+    } else {
+        format!("(m{},i{})", 8 + pmm, 8 + pmi)
+    };
 
     let mut out = String::new();
     if cond != 31 {
@@ -751,15 +774,13 @@ fn decode_32_type9b(p1: u16, p2: u16) -> String {
         out.push(' ');
     }
     out.push_str(op);
-    out.push_str(&format!(" ({m_reg},{i_reg})"));
-    if db == 1 {
-        out.push_str(" (db)");
-    }
-    if la == 1 {
-        out.push_str(" (la)");
-    }
-    if ci == 1 {
-        out.push_str(" (ci)");
+    out.push(' ');
+    out.push_str(&target);
+    // The modifiers are one list, as selas reads them: `(db) (la)` was
+    // no instruction to it.
+    let mods: Vec<&str> = [(db, "db"), (la, "la"), (ci, "ci")].iter().filter(|m| m.0 == 1).map(|m| m.1).collect();
+    if !mods.is_empty() {
+        out.push_str(&format!(" ({})", mods.join(",")));
     }
     out
 }
@@ -838,6 +859,11 @@ fn decode_32_type3b(p1: u16, p2: u16) -> String {
         (1, true) => " (swse)",
         _ => return format!("??? type3b 0x{p1:04x} 0x{p2:04x}"),
     };
+    // A store's width is from the BH table, which has no SE (Figure
+    // 14-7's encode tables).
+    if write && p2 & 3 == 1 {
+        return format!("??? type3b 0x{p1:04x} 0x{p2:04x}");
+    }
     let mem = if pm { "pm" } else { "dm" };
     let addr = if post { format!("{mem} (i{i},m{m})") } else { format!("{mem} (m{m},i{i})") };
     let mut out = String::new();
@@ -933,6 +959,9 @@ fn decode_32_type4b(p1: u16, p2: u16) -> String {
         5 => " (swse)",
         _ => return format!("??? type4b 0x{p1:04x} 0x{p2:04x}"),
     };
+    if write && p2 & 1 == 1 && p2 & 7 != 7 {
+        return format!("??? type4b 0x{p1:04x} 0x{p2:04x}");
+    }
     let off = if offset < 0 { format!("-0x{:x}", -offset) } else { format!("0x{offset:x}") };
     let mem = if pm { "pm" } else { "dm" };
     let addr = if post { format!("{mem} (i{i},{off})") } else { format!("{mem} ({off},i{i})") };
@@ -1043,6 +1072,10 @@ fn ureg_name_lower(code: u32) -> String {
 fn decode_type11c(parcel: u16) -> String {
     let cond = (parcel >> 1) & 31;
     let (rti, db, lr) = (parcel & 0x100 != 0, parcel & 0x40 != 0, parcel & 1 != 0);
+    // RTI takes only (DB) (Type 11a's syntax summary).
+    if rti && lr {
+        return format!("??? 0x{parcel:04x}");
+    }
     let mut out = String::new();
     if cond != 31 {
         out.push_str(&format!("if {} ", cond_name_lower(cond)));
