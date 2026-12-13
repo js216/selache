@@ -5417,9 +5417,14 @@ impl<'p> Machine<'p> {
         // CI` with R8's AC set adds the AC before the write (the board,
         // 2026-12-07; with `IF EQ` for the middle condition, or with the
         // add unconditional, the AC written).
-        let ci = match (self.ci_from_cond.get()[usize::from(self.pey)], self.ac_other[usize::from(self.pey)]) {
-            (Some((at, ac)), _) if at + 1 == self.instret && self.cond_tested.get() == self.instret => ac,
-            (_, Some((at, ac, ..))) if at + 1 == self.instret && self.cond_tested.get() == self.instret => ac,
+        // Not the AC that condition saw: the compute's own if it ran, and
+        // if it did not, as above, else ASTAT's (the board, 2026-12-12: A
+        // 0 with ASTAT's AC clear, `BIT SET ASTATX 0x8` or `ASTATX = R1`,
+        // `IF NOT AC R13 = -R8` run or `IF AC R2 = R9 + R10` not, then `IF
+        // GE R3 = R12 + R15 + CI` adds 1; with `BIT CLR` and `IF AC R13 =
+        // -R8`, neither way, 0; insn_fuzz seed 777858).
+        let ci = match self.ac_other[usize::from(self.pey)] {
+            Some((at, ac, ..)) if at + 1 == self.instret && self.cond_tested.get() == self.instret => ac,
             _ => self.astat.ac,
         } as u32;
         let (lx, ly) = match *op {
@@ -18825,5 +18830,26 @@ mod tests {
                              "I3 = MODIFY (I3, 62)"]);
         assert_eq!(fixed, 0x100 + 62);
         assert_ne!(i, 0x100 + 62);
+    }
+
+    /// The carry in of a conditional add right after a conditional ALU
+    /// compute tested on an ASTAT written just before: the compute's AC
+    /// if it ran; if not, the AC it would have left where the ASTAT
+    /// written decides it the other way, else ASTAT's (the board,
+    /// 2026-12-12; insn_fuzz seed 777858).
+    #[test]
+    fn a_carry_in_after_a_stale_condition_takes_the_compute_s_ac() {
+        let r3 = |a0: u32, w: &str, mid: &str| {
+            let m = run(&[&format!("R1 = 0x{:X}", if a0 == 0 { 8 } else { 0 }), &format!("R2 = 0x{a0:X}"), "ASTATX = R2", "NOP", "NOP", "R8 = 0",
+                          "R9 = 5", "R10 = 0xFFFFFFFE", "R12 = 0x10", "R15 = 0x20", w, mid, "IF GE R3 = R12 + R15 + CI"]);
+            m.rf(3)
+        };
+        for w in ["BIT SET ASTATX 0x8", "ASTATX = R1"] {
+            assert_eq!(r3(0, w, "IF NOT AC R13 = -R8"), 0x31, "{w}");
+            assert_eq!(r3(0, w, "IF AC R2 = R9 + R10"), 0x31, "{w}");
+        }
+        assert_eq!(r3(0, "BIT CLR ASTATX 0x8", "IF NOT AC R2 = R9 + R10"), 0x31);
+        assert_eq!(r3(0, "BIT CLR ASTATX 0x8", "IF AC R13 = -R8"), 0x30);
+        assert_eq!(r3(8, "BIT CLR ASTATX 0x8", "IF AC R13 = R8"), 0x30);
     }
 }
