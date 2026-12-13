@@ -1571,6 +1571,10 @@ pub struct Machine<'p> {
     flags_before: [u64; 5],
     /// R0-R15 and S0-S15 before a SIMD instruction's PEx half (simd_y).
     rs_pre: ([u64; 16], [u64; 16]),
+    /// The registers of the file other than its own (S0-S15 in PEx's
+    /// half, R0-R15 as PEy) a transfer or load wrote in the running
+    /// instruction's half (set_ureg; simd_y).
+    cross_written: u16,
     /// The running instruction's encoded Ry field (`load::ry_field`).
     ry: Option<u32>,
     /// Its Rx field (bits 7:4 of the compute field), for BITEXT, which
@@ -2163,6 +2167,7 @@ impl<'p> Machine<'p> {
             flags_cycle: [0; 5],
             flags_before: [0; 5],
             rs_pre: ([0; 16], [0; 16]),
+            cross_written: 0,
             ry: None,
             rx_field: None,
             bit_op: false,
@@ -3624,7 +3629,10 @@ impl<'p> Machine<'p> {
                 self.i[n] = v;
                 self.dag_written(n, self.dag_write_stall());
             }
-            5 => self.s[n] = (v as u64) << 8,
+            5 => {
+                self.s[n] = (v as u64) << 8;
+                self.cross_written |= 1 << n;
+            }
             6 => match n {
                 0x8 => self.lcntr = v,
                 // 32 bits written to PX land in both halves (the board,
@@ -8288,6 +8296,7 @@ impl<'p> Machine<'p> {
         if simd {
             self.rs_pre = (self.r, self.s);
         }
+        self.cross_written = 0;
         self.peyen_lag = self.mode1 & MODE1_PEYEN != 0;
         self.data_blocks = 0;
         self.dual_pm_l2 = false;
@@ -9679,38 +9688,33 @@ impl<'p> Machine<'p> {
         // wrote, as the branch does (the board, 2026-12-07: `ASTATX = R15;
         // IF AV JUMP (PC, 2), ELSE F12 = F10 + F0` by S15's AV).
         self.cond_as_branch = is_branch;
-        // The two halves of a move read their sources before either
-        // writes: in SIMD `IF NOT AC S11 = R11` (PEy: R11 = S11) swaps
-        // the two on the board (2026-12-12, insn_fuzz seed 5252, the
-        // 32-bit Type 5b word 70a7adbf), where PEy read the R11 PEx had
-        // just written.  PEy's source, a data register, is set back to
-        // what it held for its half.
-        let pre_src = match *instr {
-            URegMove { src, dest } | UregTransfer { src_ureg: src, dst_ureg: dest, compute: None, .. }
-                if src < 0x10 || (0x50..0x60).contains(&src) =>
-            {
-                Some((src, dest))
-            }
-            _ => None,
-        };
+        // The two elements read their registers before either writes, and
+        // where both write one register the transfer or load wins over the
+        // compute (the board, 2026-12-12, xtest/insn_fuzz.py seed 5252 and
+        // item 57's probes: in SIMD `IF NOT AC S11 = R11` (PEy: R11 = S11)
+        // swaps the two; `R2 = R2 + 1, S11 = R11` too; `R7 = R2 + R3, S7 =
+        // R8` leaves R7 with S8 and S7 with R8, for a multiply, a shift, a
+        // dual add and subtract and a load into S7 alike; `R3 = R2 + R4,
+        // R5 = S3` moves the R3 from before into S5, and `R4 = R7 + R1, S7
+        // = R8` adds the S7 from before into S4).  PEy runs on the files
+        // as they were; then its own results (S) go under the S registers
+        // PEx's half moved or loaded, and its moves and loads into R over
+        // PEx's results.
+        let (rx, sx) = (self.r, self.s);
+        let x_cross = self.cross_written;
+        (self.r, self.s) = self.rs_pre;
         let (rp, sp) = self.rs_pre;
         let res = self.as_pey(|m| {
-            let Some((src, dest)) = pre_src else {
-                return m.exec(instr, pc, next, false);
-            };
-            // As PEy, m.r is PEx's S file and m.s its R file.
-            let k = (src & 15) as usize;
-            let keep = if src < 0x10 { std::mem::replace(&mut m.r[k], sp[k]) } else { std::mem::replace(&mut m.s[k], rp[k]) };
-            let res = m.exec(instr, pc, next, false);
-            if dest != src {
-                if src < 0x10 {
-                    m.r[k] = keep;
-                } else {
-                    m.s[k] = keep;
-                }
-            }
-            res
+            m.cross_written = 0;
+            m.exec(instr, pc, next, false)
         });
+        let y_cross = self.cross_written;
+        let (ry, sy) = (self.r, self.s);
+        for k in 0..16 {
+            let bit = 1u16 << k;
+            self.r[k] = if y_cross & bit != 0 || rx[k] == rp[k] { ry[k] } else { rx[k] };
+            self.s[k] = if x_cross & bit != 0 || sy[k] == sp[k] { sx[k] } else { sy[k] };
+        }
         self.cond_as_branch = false;
         // A DAG register the access post-modifies, or MODIFY, steps when
         // either element's condition holds (the board, 2026-12-07: `IF EQ
@@ -14570,6 +14574,47 @@ mod tests {
         // is a move in each element.
         let m = run(&[&pre[..], &["S2 = R11"], &post[..]].concat());
         assert_eq!((m.rf(2), m.rf(6)), (0x22, 0x11));
+    }
+
+    /// In SIMD each element reads its registers before either writes, and
+    /// where both write one register the transfer or load wins over the
+    /// compute (the board, 2026-12-12, item 57's probes; insn_fuzz seeds
+    /// 6303 and 6326).
+    #[test]
+    fn simd_halves_read_before_either_writes() {
+        let at = |cond: &[&str], i: &str| {
+            let pre = [
+                "R1 = 0x100", "R2 = 0x200", "R3 = 0x300", "R4 = 0x400", "R7 = 0x700", "R8 = 0x800", "R11 = 0xB00",
+                "S1 = 0x10", "S2 = 0x20", "S3 = 0x30", "S4 = 0x40", "S7 = 0x70", "S8 = 0x80", "S11 = 0xB0",
+                "I0 = 0xB0800", "M0 = 1", "R9 = 0x900", "DM(0, I0) = R9", "R9 = 0x901", "DM(1, I0) = R9",
+            ];
+            let on = ["BIT SET MODE1 0x200000", "NOP", "NOP"];
+            let post = ["BIT CLR MODE1 0x200000", "NOP", "NOP", "R12 = S7", "R13 = S4", "R14 = S5", "R15 = S11"];
+            run(&[&pre[..], cond, &on[..], &[i], &post[..]].concat())
+        };
+        // Both elements write R7 and S7: the moves win.
+        for i in ["R7 = R2 + R3, S7 = R8", "R7 = R2 * R3 (SSI), S7 = R8", "R7 = LSHIFT R2 BY R3, S7 = R8", "R7 = R2 + R3, R5 = R2 - R3, S7 = R8"] {
+            let m = at(&[], i);
+            assert_eq!((m.rf(7), m.rf(12)), (0x80, 0x800), "{i}");
+        }
+        // A load into S7 likewise (PEx's word into S7, PEy's into R7).
+        let m = at(&[], "R7 = R2 + R3, S7 = DM(I0, M0)");
+        assert_eq!((m.rf(7), m.rf(12)), (0x901, 0x900));
+        // PEy's move reads the R3 from before PEx's compute.
+        let m = at(&[], "R3 = R2 + R4, R5 = S3");
+        assert_eq!((m.rf(3), m.rf(5), m.rf(14)), (0x600, 0x30, 0x300));
+        // PEy's compute reads the S7 from before PEx's move.
+        let m = at(&[], "R4 = R7 + R1, S7 = R8");
+        assert_eq!((m.rf(4), m.rf(13), m.rf(12), m.rf(7)), (0x800, 0x80, 0x800, 0x80));
+        // A move to the complement beside a compute swaps.
+        let m = at(&[], "R2 = R2 + 1, S11 = R11");
+        assert_eq!((m.rf(11), m.rf(15), m.rf(2)), (0xB0, 0xB00, 0x201));
+        // Under a condition true in PEy alone, PEy's compute and move.
+        let m = at(&["R0 = 0", "ASTATX = R0", "R0 = 1", "ASTATY = R0"], "IF EQ R7 = R2 + R3, S7 = R8");
+        assert_eq!((m.rf(7), m.rf(12)), (0x80, 0x50));
+        // In PEx alone, PEx's.
+        let m = at(&["R0 = 1", "ASTATX = R0", "R0 = 0", "ASTATY = R0"], "IF EQ R7 = R2 + R3, S7 = R8");
+        assert_eq!((m.rf(7), m.rf(12)), (0x500, 0x800));
     }
 
     /// Sixteen words 0xA0 + k from word 0xB0800 (byte 0x2C2000), then
