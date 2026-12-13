@@ -1071,10 +1071,8 @@ struct Glitch {
     new: u32,
     value: Option<u32>,
     reads: u64,
-    /// Not undone, the value aside (`glitch_unmodelled`).
+    /// Armed by the instruction after the transfer and not undone.
     live: bool,
-    /// A PM-bus data access since the transfer.
-    pm: bool,
     /// From a fixed-point dual add/subtract.
     fixed: bool,
 }
@@ -4476,15 +4474,18 @@ impl<'p> Machine<'p> {
         let now = self.instret;
         if let Some(g) = self.glitch.as_mut() {
             let k = now - g.at;
-            if k >= 1 && Self::uses_pm_bus(instr) {
-                g.pm = true;
-            }
             if k == 1 {
-                // A status read here brings the bad use nearer too (the
-                // board, 2026-12-08: `BIT TST MODE1` right after the
-                // transfer, the bad use five on; seed 318484596).
-                g.reads += u64::from(Self::reads_status(instr));
-                g.value = if g.fixed() { None } else { match *instr {
+                // A status read here arms it as a read of the result
+                // does, for the bad use six on, with the adder's output, or
+                // a fixed-point dual add/subtract's difference as moved;
+                // with neither the register is used as moved (the board,
+                // 2026-12-13: `F3 = F14 + F2, I3 = R3` or `R3 = R14 + R2,
+                // R5 = R14 - R2, I3 = R3`, then `BIT TST MODE1 0x0`, and
+                // `MODIFY (I3, M3)` six on, not five; with a NOP or `R9 =
+                // R10 + 1` there, a PM access after it or not, as moved;
+                // insn_fuzz seed 413009026).
+                let status = Self::reads_status(instr);
+                let read = if g.fixed() { None } else { match *instr {
                     // An immediate shift reads Rx and, with OR, Rn.
                     ImmShift { rn, rx, sub_op, .. } | ImmShiftMem { rn, rx, sub_op, .. } => g
                         .dests
@@ -4499,6 +4500,8 @@ impl<'p> Machine<'p> {
                         })
                     }),
                 } };
+                g.value = if status { Some(if g.fixed() { g.new } else { g.latch }) } else { read };
+                g.live = g.value.is_some();
             } else if k >= 2 && (g.value.is_some() || g.live) {
                 // Each status read brings the bad use an instruction
                 // nearer; a BIT SET or CLR of MODE1 or a DAG use of the
@@ -4519,20 +4522,23 @@ impl<'p> Machine<'p> {
                 // R0 as it was; `IF EQ JUMP` five on, waiting for nothing,
                 // from the adder's output; insn_fuzz seed 656507356).
                 let waited = self.flag_held > 0 && Self::instr_cond(instr).is_some_and(|c| c != 31) && Self::is_branch_instr(instr);
-                // So does a PM-bus data access two to four before the bad
-                // use, a dual move's to one before, where the instruction
-                // after the transfer read its result (the board,
-                // 2026-12-12: `F9 = SCALB F5 BY R15, I3 = R9` or a float
-                // add, subtract, ABS, PASS, FLOAT, FIX, RECIPS, COPYSIGN,
-                // MAX, LOGB or negate there, `R5 = PASS R9` or `R11 = R0 -
-                // R9 + CI - 1` after, then `PM(I8, M9) = PX`, `PX1 =
-                // PM(I8, M8)`, `R2 = PM(I8, M8)` or `PM(I8, M8) = R2`, with
-                // a compute or not, and `I3 = MODIFY (I3, 46)` six on adds
-                // to R9; a DM access not; insn_fuzz seed 413007909).
+                // A PM-bus data access three or four before the bad use
+                // brings it an instruction nearer, two before undoes it, as
+                // a dual move's one before does (the board, 2026-12-12 and
+                // 13: `F9 = SCALB F5 BY R15, I3 = R9` or a float add,
+                // subtract, ABS, PASS, FLOAT, FIX, RECIPS, COPYSIGN, MAX,
+                // LOGB or negate there, `R5 = PASS R9` or `BIT TST MODE1
+                // 0x0` after, then `PM(I8, M9) = PX`, `PX1 = PM(I8, M8)`,
+                // `R2 = PM(I8, M8)` or `PM(I8, M8) = R2`, with a compute or
+                // not, two or three on: `MODIFY (I3, M3)` five on adds to
+                // the adder's output, six on to R9; four on: neither; a DM
+                // access not; insn_fuzz seeds 413007909 and 318484596).
                 let to_use = (6 - g.reads).saturating_sub(k);
-                let pm = Self::uses_pm_bus(instr)
-                    && g.value.is_some()
-                    && (2..=4).contains(&to_use) | (matches!(*instr, DualMove { .. }) && to_use == 1);
+                let pm_bus = Self::uses_pm_bus(instr) && g.value.is_some();
+                let pm = pm_bus && (to_use == 2 || (matches!(*instr, DualMove { .. }) && to_use == 1));
+                if pm_bus && (3..=4).contains(&to_use) {
+                    g.reads += 1;
+                }
                 if matches!(*instr, BitOp { op: 0 | 1, sreg: 2, .. }) || moved || (read && early) || flushed || waited || pm {
                     g.value = None;
                     g.live = false;
@@ -4562,31 +4568,10 @@ impl<'p> Machine<'p> {
                     value: Some(0),
                     reads: 0,
                     live: true,
-                    pm: false,
                     fixed: matches!(c, ComputeOp::Multi(MultiOp::DualAddSub { fp: false, .. })),
                 });
             }
         }
-    }
-
-    /// The board's wrong DAG base where selsim has no value for it: a
-    /// transfer as `glitch_track` arms one, from a float compute or a
-    /// dual add/subtract, fixed or float, then a PM-bus data access, and
-    /// an address formed from the register when the bad use falls due
-    /// (the board, 2026-12-08: `F12 = F11 + F5, F4 = F11 - F5, I3 = R4`,
-    /// `F4 = F11 - F5, I3 = R4` or `R12 = R11 + R5, R4 = R11 - R5, I3 =
-    /// R4`, then `BIT TST MODE1 0x1C000`, any instruction, `PX1 = PM(-3,
-    /// I8)`, any instruction and `MODIFY (I3, M3)` or `R10 = DM(I3, M3)`
-    /// leaves I3 a value of no register's, with a NOP for the PM read I3
-    /// as moved; `R12 = R11 + R5, I3 = R4` neither; insn_fuzz seed
-    /// 318484596).
-    fn glitch_unmodelled(&self, instr: &Instruction) -> Option<String> {
-        let g = self.glitch.as_ref()?;
-        if g.at + 6 - g.reads != self.instret || g.value.is_some() || !g.live || !g.pm || !matches!(g.reg >> 4, 1 | 4) {
-            return None;
-        }
-        (i_regs_addressed(instr) & 1 << (g.reg & 15) != 0)
-            .then(|| format!("an address from I{} after a transfer into it beside a dual add/subtract or float compute and a PM access is not modelled", g.reg & 15))
     }
 
     /// An instruction reading a status register that arms the board's
@@ -4741,11 +4726,10 @@ impl<'p> Machine<'p> {
                 if self.start_cycle != x.cyc + 7 || !uses || x.mul || restart {
                     return Ok(None);
                 }
+                // After a float compute the fixed-point adder's output
+                // (`glitch_track`, armed by the status read).
                 if x.float {
-                    let name = ["", "I", "M", "L", "B"][group as usize];
-                    return Err(format!(
-                        "a DAG use of {name}{n} seven cycles after a transfer into it beside a float compute writing its source and a status read is not modelled"
-                    ));
+                    return Ok(None);
                 }
                 let Some(v) = x.new else { return Ok(None) };
                 let (real, real_b) = match group {
@@ -8573,9 +8557,6 @@ impl<'p> Machine<'p> {
         let flushes_before = self.flushes;
         let ex_start = self.cycles;
         let sat_before = self.mode1 & MODE1_ALUSAT;
-        if let Some(e) = self.glitch_unmodelled(&instr) {
-            return Err(Self::stop(e));
-        }
         let glitch_m = self.glitch_apply();
         // A read of the I register as such right after the compute that
         // arms the wrong base reads that base too (the board, 2026-12-12:
@@ -15125,26 +15106,43 @@ mod tests {
         assert_eq!(run_late("IF LE R4 = R4 + 1, DM(I0, M0) = R1", "R10 = R4 + 1"), run_late("IF LE R4 = R4 + 1, DM(I0, M0) = R1", "R10 = R2 + 1") + 1);
     }
 
-    /// A PM-bus data access between the read and the bad use undoes the
-    /// wrong DAG base: two to four before the use, a dual move's one
-    /// before too (the board, 2026-12-12; insn_fuzz seed 413007909).
+    /// A PM-bus data access three or four before the bad use brings it
+    /// an instruction nearer, two before undoes it, a dual move's one
+    /// before too; a status read right after the transfer arms it as a
+    /// read of the result does, nothing else there does (the board,
+    /// 2026-12-12 and 13; insn_fuzz seeds 413007909 and 413009026).
     #[test]
-    fn a_pm_access_before_the_bad_use_undoes_it() {
+    fn a_pm_access_moves_or_undoes_the_bad_use() {
         let pre = ["R2 = 0x300", "R3 = 0x20", "R15 = 0x40000000", "R0 = 0x3F800000", "R10 = 0x1000", "I8 = 0x2C0010", "M8 = 0",
                    "I0 = 0xB0800", "M0 = 0", "R13 = R2 + R3"];
-        let with = |rest: &[&str]| run(&[&pre[..], &["F10 = F15 + F0, I3 = R10", "R5 = PASS R10"], rest].concat()).i[3];
+        let after = |t: &str, k1: &str, rest: &[&str]| run(&[&pre[..], &[t, k1], rest].concat()).i[3];
+        let with = |rest: &[&str]| after("F10 = F15 + F0, I3 = R10", "R5 = PASS R10", rest);
         assert_eq!(with(&["NOP", "NOP", "NOP", "NOP", "MODIFY (I3, 1)"]), 0x321);
-        for at in 0..3 {
-            for pm in ["PM(I8, M8) = R2", "R4 = PM(I8, M8)", "R4 = DM(I0, M0), R6 = PM(I8, M8)"] {
+        for pm in ["PM(I8, M8) = R2", "R4 = PM(I8, M8)", "R4 = DM(I0, M0), R10 = PM(I8, M8)"] {
+            for at in 0..2 {
                 let mut rest = vec!["NOP"; 4];
                 rest[at] = pm;
                 rest.push("MODIFY (I3, 1)");
                 assert_eq!(with(&rest), 0x1001, "{pm} at {at}");
+                let mut five = vec!["NOP"; 3];
+                five[at] = pm;
+                five.push("MODIFY (I3, 1)");
+                assert_eq!(with(&five), 0x321, "{pm} at {at}, five on");
             }
+            assert_eq!(with(&["NOP", "NOP", pm, "NOP", "MODIFY (I3, 1)"]), 0x1001, "{pm}");
         }
         assert_eq!(with(&["NOP", "NOP", "NOP", "PM(I8, M8) = R2", "MODIFY (I3, 1)"]), 0x321);
-        assert_eq!(with(&["NOP", "NOP", "NOP", "R4 = DM(I0, M0), R6 = PM(I8, M8)", "MODIFY (I3, 1)"]), 0x1001);
+        assert_eq!(with(&["NOP", "NOP", "NOP", "R4 = DM(I0, M0), R10 = PM(I8, M8)", "MODIFY (I3, 1)"]), 0x1001);
         assert_eq!(with(&["NOP", "R4 = DM(I0, M0)", "NOP", "NOP", "MODIFY (I3, 1)"]), 0x321);
+        // A status read right after arms it; a NOP or another compute
+        // leaves the register as moved, PM access or not.
+        let tst = |t: &str, rest: &[&str]| after(t, "BIT TST MODE1 0x0", rest);
+        assert_eq!(tst("F10 = F15 + F0, I3 = R10", &["NOP", "NOP", "NOP", "NOP", "MODIFY (I3, 1)"]), 0x321);
+        assert_eq!(tst("F10 = F15 + F0, I3 = R10", &["NOP", "NOP", "NOP", "MODIFY (I3, 1)"]), 0x1001);
+        assert_eq!(tst("F10 = F15 + F0, I3 = R10", &["PM(I8, M8) = R2", "NOP", "NOP", "MODIFY (I3, 1)"]), 0x321);
+        for k1 in ["NOP", "R9 = R2 + 1", "PM(I8, M8) = R2"] {
+            assert_eq!(after("F10 = F15 + F0, I3 = R10", k1, &["NOP", "PM(I8, M8) = R2", "NOP", "NOP", "MODIFY (I3, 1)"]), 0x1001, "{k1}");
+        }
     }
 
     /// A system-register access on a counter loop's first pass costs the
@@ -18714,22 +18712,27 @@ mod tests {
         assert_eq!(f.i[3], f.rf(7).wrapping_sub(2));
     }
 
-    /// The board's wrong DAG base with a PM access between, for which
-    /// selsim has no value, stops the run (the board, 2026-12-08,
-    /// insn_fuzz seed 318484596).
+    /// The board's wrong DAG base with a status read right after the
+    /// transfer and a PM access between has a value: the adder's output
+    /// or the difference moved, one instruction nearer (the board,
+    /// 2026-12-13, rerun of insn_fuzz seed 318484596's case; selsim
+    /// stopped there before).
     #[test]
-    fn a_dag_glitch_with_a_pm_access_is_not_modelled() {
-        let stop = |t: &str, pm: &str| {
-            let p = Box::leak(Box::new(program(&["I8 = 0x2C0010", "R4 = 0x2C2AF8", "M3 = 1", "NOP", "NOP", "NOP", "NOP", "NOP", "NOP", t,
-                                                 "BIT TST MODE1 0x1C000", "R1 = R1 + 1", pm, "R12 = PASS R9", "MODIFY (I3, M3)"])));
+    fn a_dag_glitch_with_a_pm_access_is_modelled() {
+        let at = |t: &str, pm: &str| {
+            let p = Box::leak(Box::new(program(&["I8 = 0x2C0010", "R4 = 0x2C2AF8", "M3 = 1", "R11 = 0x40400000", "R5 = 0x3F800000",
+                                                 "NOP", "NOP", "NOP", "NOP", "NOP", "NOP", t, "BIT TST MODE1 0x1C000", "R1 = R1 + 1", pm,
+                                                 "R12 = PASS R9", "MODIFY (I3, M3)"])));
             let mut m = zeroed(p);
-            m.run(1000)
+            assert_eq!(m.run(1000), Stop::Halted, "{t} {pm}");
+            m.i[3]
         };
         for t in ["F12 = F11 + F5, F4 = F11 - F5, I3 = R4", "F4 = F11 - F5, I3 = R4", "R12 = R11 + R5, R4 = R11 - R5, I3 = R4"] {
-            assert!(matches!(stop(t, "PX1 = PM(-3, I8)"), Stop::Fault(f) if f.contains("not modelled")), "{t}");
-            assert_eq!(stop(t, "NOP"), Stop::Halted, "{t}");
+            assert_eq!(at(t, "NOP"), 0x2C2AF9, "{t}");
+            assert_ne!(at(t, "PX1 = PM(-3, I8)"), 0x2C2AF9, "{t}");
         }
-        assert_eq!(stop("R12 = R11 + R5, I3 = R4", "PX1 = PM(-3, I8)"), Stop::Halted);
+        assert_eq!(at("R12 = R11 + R5, R4 = R11 - R5, I3 = R4", "PX1 = PM(-3, I8)"), 0xC0_0001);
+        assert_eq!(at("R12 = R11 + R5, I3 = R4", "PX1 = PM(-3, I8)"), 0x2C2AF9);
     }
 
     /// After `POP STS` brings ALUSAT back, a branch's LT takes the ALUSAT
