@@ -4519,7 +4519,21 @@ impl<'p> Machine<'p> {
                 // R0 as it was; `IF EQ JUMP` five on, waiting for nothing,
                 // from the adder's output; insn_fuzz seed 656507356).
                 let waited = self.flag_held > 0 && Self::instr_cond(instr).is_some_and(|c| c != 31) && Self::is_branch_instr(instr);
-                if matches!(*instr, BitOp { op: 0 | 1, sreg: 2, .. }) || moved || (read && early) || flushed || waited {
+                // So does a PM-bus data access two to four before the bad
+                // use, a dual move's to one before, where the instruction
+                // after the transfer read its result (the board,
+                // 2026-12-12: `F9 = SCALB F5 BY R15, I3 = R9` or a float
+                // add, subtract, ABS, PASS, FLOAT, FIX, RECIPS, COPYSIGN,
+                // MAX, LOGB or negate there, `R5 = PASS R9` or `R11 = R0 -
+                // R9 + CI - 1` after, then `PM(I8, M9) = PX`, `PX1 =
+                // PM(I8, M8)`, `R2 = PM(I8, M8)` or `PM(I8, M8) = R2`, with
+                // a compute or not, and `I3 = MODIFY (I3, 46)` six on adds
+                // to R9; a DM access not; insn_fuzz seed 413007909).
+                let to_use = (6 - g.reads).saturating_sub(k);
+                let pm = Self::uses_pm_bus(instr)
+                    && g.value.is_some()
+                    && (2..=4).contains(&to_use) | (matches!(*instr, DualMove { .. }) && to_use == 1);
+                if matches!(*instr, BitOp { op: 0 | 1, sreg: 2, .. }) || moved || (read && early) || flushed || waited || pm {
                     g.value = None;
                     g.live = false;
                 }
@@ -15109,6 +15123,28 @@ mod tests {
         }
         let run_late = |acc: &str, u: &str| clk(&pre, &["R9 = R2 - R2", acc, u]);
         assert_eq!(run_late("IF LE R4 = R4 + 1, DM(I0, M0) = R1", "R10 = R4 + 1"), run_late("IF LE R4 = R4 + 1, DM(I0, M0) = R1", "R10 = R2 + 1") + 1);
+    }
+
+    /// A PM-bus data access between the read and the bad use undoes the
+    /// wrong DAG base: two to four before the use, a dual move's one
+    /// before too (the board, 2026-12-12; insn_fuzz seed 413007909).
+    #[test]
+    fn a_pm_access_before_the_bad_use_undoes_it() {
+        let pre = ["R2 = 0x300", "R3 = 0x20", "R15 = 0x40000000", "R0 = 0x3F800000", "R10 = 0x1000", "I8 = 0x2C0010", "M8 = 0",
+                   "I0 = 0xB0800", "M0 = 0", "R13 = R2 + R3"];
+        let with = |rest: &[&str]| run(&[&pre[..], &["F10 = F15 + F0, I3 = R10", "R5 = PASS R10"], rest].concat()).i[3];
+        assert_eq!(with(&["NOP", "NOP", "NOP", "NOP", "MODIFY (I3, 1)"]), 0x321);
+        for at in 0..3 {
+            for pm in ["PM(I8, M8) = R2", "R4 = PM(I8, M8)", "R4 = DM(I0, M0), R6 = PM(I8, M8)"] {
+                let mut rest = vec!["NOP"; 4];
+                rest[at] = pm;
+                rest.push("MODIFY (I3, 1)");
+                assert_eq!(with(&rest), 0x1001, "{pm} at {at}");
+            }
+        }
+        assert_eq!(with(&["NOP", "NOP", "NOP", "PM(I8, M8) = R2", "MODIFY (I3, 1)"]), 0x321);
+        assert_eq!(with(&["NOP", "NOP", "NOP", "R4 = DM(I0, M0), R6 = PM(I8, M8)", "MODIFY (I3, 1)"]), 0x1001);
+        assert_eq!(with(&["NOP", "R4 = DM(I0, M0)", "NOP", "NOP", "MODIFY (I3, 1)"]), 0x321);
     }
 
     /// A system-register access on a counter loop's first pass costs the
