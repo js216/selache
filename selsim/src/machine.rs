@@ -8587,7 +8587,15 @@ impl<'p> Machine<'p> {
                 sh.trace = false;
                 sh.fwd_force = Some((self.instret, false));
                 sh.cond_other.set([None, None]);
-                self.ac_other[0] = sh.exec(&instr, pc, next, in_delay).ok().map(|_| (self.instret, sh.astat.ac, sh.astat.av, float_alu));
+                // The would-be AV only from a float compute into R0 (F0);
+                // into another register the next EXP (EX) takes ASTAT's
+                // (the board, 2026-12-12: `BIT SET ASTATX 0x80` keeping AV,
+                // then `IF MV F1 = RECIPS F10`, `F4 = -F6`, `F4 = ABS F6`,
+                // `F4 = F6 + F6` or `F4 = PASS F6` not run, then `R2 = EXP
+                // R7 (EX)` takes AV set; the same into F0 AV clear;
+                // insn_fuzz seeds 2113190113 and 2113197248).
+                let float_r0 = float_alu && Self::instr_compute(&instr).is_some_and(|c| Self::compute_writes(&c).iter().any(|r| r & 15 == 0));
+                self.ac_other[0] = sh.exec(&instr, pc, next, in_delay).ok().map(|_| (self.instret, sh.astat.ac, sh.astat.av, float_r0));
             }
         }
         self.in_branch = false;
@@ -8728,7 +8736,10 @@ impl<'p> Machine<'p> {
                     sh.fwd_force = Some((self.instret, true));
                     sh.cond_other.set([None, None]);
                     self.ac_other[1] =
-                        sh.simd_y(&instr, before, pc, next).ok().map(|_| (self.instret, sh.astat_y.ac, sh.astat_y.av, float_alu));
+                        sh.simd_y(&instr, before, pc, next).ok().map(|_| {
+                            let float_r0 = float_alu && Self::instr_compute(&instr).is_some_and(|c| Self::compute_writes(&c).iter().any(|r| r & 15 == 0));
+                            (self.instret, sh.astat_y.ac, sh.astat_y.av, float_r0)
+                        });
                 }
             }
         }
@@ -18888,6 +18899,23 @@ mod tests {
             assert_eq!(m.rf(6), 0x33, "{w}");
             let m = run(&["R0 = 0x1000", "R6 = 0x66", "R1 = 0x33", "S3 = R1", w, "IF SZ R5 = R5 + 1, R6 <-> S3"]);
             assert_eq!(m.rf(6), 0x66, "{w}");
+        }
+    }
+
+    /// After a float compute a stale condition skipped, an EXP (EX)
+    /// takes the AV it would have left only where it writes F0; into
+    /// another register ASTAT's (the board, 2026-12-12; insn_fuzz seeds
+    /// 2113190113 and 2113197248).
+    #[test]
+    fn exp_ex_after_a_skipped_float_compute_by_its_register() {
+        let r2 = |mid: &str| {
+            run(&["R1 = 2", "ASTATX = R1", "NOP", "NOP", "R10 = -1", "R6 = 0x6B5A03C6", "R7 = 0x28575772", "BIT SET ASTATX 0x80", mid,
+                  "R2 = EXP R7 (EX)"])
+                .rf(2)
+        };
+        for (mid, av) in [("IF MV F0 = ABS F6", false), ("IF MV F0 = F6 + F6", false), ("IF MV F4 = ABS F6", true), ("IF MV F1 = RECIPS F10", true),
+                          ("IF MV F4 = PASS F6", true)] {
+            assert_eq!(r2(mid), if av { 1 } else { u32::MAX }, "{mid}");
         }
     }
 }
