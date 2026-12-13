@@ -117,6 +117,10 @@ ISA_SHARE = 0.15
 ISA_WORDS = 0x800
 
 
+# The IF table's codes (asm_fuzz.COND, Table 4-20), for raw words.
+from asm_fuzz import COND as COND_CODE  # noqa: E402
+
+
 def rint(r):
     """A 32-bit value, biased to the edges."""
     k = r.random()
@@ -232,7 +236,7 @@ class Gen:
         fl = [f"F{a} = F{xa} + F{ya}", f"F{a} = F{xa} - F{ya}", f"F{a} = FLOAT R{xa} BY R{ya}",
               f"R{a} = FIX F{xa} BY R{ya}", f"F{a} = (F{xa} + F{ya})/2", f"F{a} = ABS F{xa}",
               f"F{a} = MAX(F{xa}, F{ya})", f"F{a} = MIN(F{xa}, F{ya})"]
-        k = r.randrange(6)
+        k = r.randrange(7)
         if k == 0:
             return f"{r.choice(fx)}, {r.choice(fa)}"
         if k == 1:
@@ -468,8 +472,48 @@ class Gen:
             if not any(twice(x) for x in (t if isinstance(t, list) else [t])):
                 return t
 
+    def raw(self):
+        """A VISA word selas never writes, choosing a longer one with the
+        same text (coverage.py --roundtrip), as `%RAW hex`: Type 2c's
+        multiply and FLOAT (Figure 18-2), Type 5b's conditional register
+        move (Figure 14-15), Type 4b's PM(n, I8) (Figure 14-11), Type 16b's
+        16-bit store (Figure 16-6) and Type 9b's indirect branch (Figure
+        15-3), with an I register or PC-relative, each field as selinstr
+        reads it.  The board decides."""
+        r = self.r
+        cond = COND_CODE[self.cond()]
+        k = r.randrange(7)
+        if k == 0:
+            n, y = self.reg(), self.reg()
+            return r.choice([f"%RAW {0xC700 | n << 4 | y:04x}", f"%RAW {0xCA00 | n << 4 | y:04x}"])
+        if k == 1:
+            regs = [i for i in range(16)] + [0x50 + i for i in range(16)] + [0x71]  # R, S, USTAT2
+            src, dst = r.choice(regs), r.choice(regs)
+            sg, si = src >> 4, src & 15
+            p1 = 0x6000 | (0x10 | sg) << 8 | (si >> 3 & 1) << 7 | (si >> 2 & 1) << 6 | cond << 1 | (si >> 1 & 1)
+            return f"%RAW {p1:04x}{(si & 1) << 15 | dst << 7 | 0x3F:04x}"
+        if k == 2:
+            o, d = r.randrange(-3, 4) & 0x3F, r.randrange(2)
+            p1 = 0x6000 | 1 << 8 | d << 7 | 31 << 1 | o >> 5
+            return f"%RAW {p1:04x}{(o & 0x1F) << 11 | self.reg() << 7 | 0x3F:04x}"
+        if k == 3:
+            m, g = r.randrange(2), r.randrange(2)
+            return f"%RAW {0x9004 | m << 6 | g << 5:04x}{r.getrandbits(16):04x}"
+        if r.random() < 0.5:
+            cond = 31
+        x = [self.comp() for _ in range(2)]
+        if k == 6:  # JUMP (PC, 3) over a 16-bit add (rel, offset pmi:pmm)
+            n, y = self.reg(), self.reg()
+            return [f"%RAW {0x0900 | cond << 1:04x}{3 << 11 | 0x3F:04x}", f"%RAW {0xC000 | n << 4 | y:04x}", x[0]]
+        if k == 4:  # JUMP (M13, I13): I13 is pmi 101, M13 pmm 101
+            return ["I13 = %L1", f"%RAW {0x0801 | cond << 1:04x}{1 << 14 | 5 << 11 | 0x3F:04x}", x[0], "%L1:", x[1]]
+        return ["I13 = %L1", f"%RAW {0x0881 | cond << 1:04x}{1 << 14 | 5 << 11 | 0x3F:04x}", "JUMP %L2", "%L1:", x[0],
+                "RTS", "%L2:"]
+
     def one_any(self):
         r = self.r
+        if not self.isa and r.random() < 0.04:
+            return self.raw()
         if self.isa and r.random() < 0.15:
             return self.jump_else()
         if r.random() < 0.08:
@@ -491,8 +535,16 @@ class Gen:
             t = self.mem()
         elif k < 0.96:
             t = self.bit()
-        else:
+        elif k < 0.98:
             t = f"{self.R()} = {self.R()}"
+        else:
+            # A move between the elements' files, which in SIMD each
+            # element makes from its own (a swap between complements),
+            # with a compute beside it now and then (Type 5a).
+            rs = lambda: r.choice("RS") + str(self.reg())
+            t = f"{rs()} = {rs()}"
+            if r.random() < 0.4:
+                t = f"{self.comp()}, {t}"
         if r.random() < 0.2 and not t.startswith(("BIT", "MR", "DM", "ASTATX")) and "= ASTATX" not in t and "," not in t:
             t = f"IF {self.cond()} {t}"
         return t
@@ -646,8 +698,13 @@ def block_asm(blocks):
     L = []
     for k, (st, body) in blocks:
         L += [f".GLOBAL ifz{k}.;", f"ifz{k}.:"]
-        for t in body:
+        for j, t in enumerate(body):
             t = re.sub(r"%L(\d+)", rf"ifz{k}_\1.", t).replace("%B", "ifz_buf.")
+            if t.startswith("%RAW "):
+                # A NOP for each parcel; patch() writes the word over them.
+                h = t.split()[1]
+                L += [f".GLOBAL ifzraw{k}_{j}_{h}.;", f"ifzraw{k}_{j}_{h}.:"] + ["NOP;"] * (len(h) // 4)
+                continue
             L.append(t if t.endswith(":") else t + ";")
         L.append("JUMP ifz_leave.;")
     return L
@@ -728,7 +785,7 @@ def screen(lines, d, isa=False):
     sec = ".SECTION/PM/NW seg_isa_code;" if isa else ".SECTION/SW seg_l1_block0_swco;"
     keep = []
     for t in lines:
-        if t.endswith(":"):  # a label
+        if t.endswith(":") or t.startswith("%RAW "):  # a label, a raw word
             keep.append(t)
             continue
         f = d / "one.s"
@@ -766,6 +823,7 @@ def image(blocks, bufinit, d, full=()):
           and tool([REL / "selas", "-proc", PROC, "-o", d / "ifz_c.doj", d / "ifz_c.s"], log)
           and tool([REL / "selas", "-proc", PROC, "-o", d / "ifz.doj", d / "ifz.s"], log)
           and tool([REL / "seld", "-proc", PROC, "-T", d / "ifz.ldf", "-o", d / "ifz.dxe", d / "ifz_c.doj", d / "ifz.doj", ARCHIVE], log)
+          and patch(d / "ifz.dxe", log)
           and tool([REL / "selload", "-proc", PROC, "-b", "UARTHOST", "-f", "ascii", "-Width", "8",
                     "-o", d / "ifz.0x0.ldr", d / "ifz.dxe"], log))
     if ok:
@@ -774,6 +832,36 @@ def image(blocks, bufinit, d, full=()):
             ok = False
             log.append(why)
     return ok, "".join(log)
+
+
+def patch(dxe, log):
+    """Write each raw word (`%RAW`, block_asm's ifzraw labels) over its
+    NOPs in the linked image; a VISA address counts 16-bit parcels."""
+    import struct
+    syms = subprocess.run([str(REL / "selsyms"), str(dxe)], capture_output=True, text=True).stdout
+    raws = [(int(a, 16), h) for h, a in re.findall(r"^ifzraw\d+_\d+_([0-9a-f]+)\. = 0x([0-9A-Fa-f]+);", syms, re.M)]
+    if len(raws) != len(re.findall(r"^ifzraw\S+:", (dxe.parent / "ifz.s").read_text(), re.M)):
+        log.append("patch: a raw word's label is not in the image\n")
+        return False
+    b = bytearray(dxe.read_bytes())
+    shoff, = struct.unpack_from("<I", b, 0x20)
+    shentsize, shnum = struct.unpack_from("<HH", b, 0x2E)
+    secs = [struct.unpack_from("<IIIIII", b, shoff + i * shentsize) for i in range(shnum)]
+    for addr, h in raws:
+        for _, typ, flags, saddr, off, size in secs:
+            if typ == 1 and flags & 4 and saddr <= addr < saddr + size // 2:
+                at = off + 2 * (addr - saddr)
+                want = bytes.fromhex(h)
+                if b[at:at + len(want)] != bytes.fromhex("0001" * (len(want) // 2)):
+                    log.append(f"patch: no NOPs at 0x{addr:x} for {h}\n")
+                    return False
+                b[at:at + len(want)] = want
+                break
+        else:
+            log.append(f"patch: no code section holds 0x{addr:x}\n")
+            return False
+    dxe.write_bytes(bytes(b))
+    return True
 
 
 def px_room(d):
