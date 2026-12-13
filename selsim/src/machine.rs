@@ -3956,8 +3956,13 @@ impl<'p> Machine<'p> {
                 // wrapping, then `IF LT JUMP (PC, L)` five NOPs on jumps,
                 // six on not; an ASTATx read, a multiply's result waited
                 // for or any other cycle of wait counts as a NOP; insn_fuzz
-                // seeds 318484372 and 1282744158's grids).
-                (CondOf::Branch, _) if self.bsat_cyc.is_some_and(|c| self.cycles > c + 6) => self.mode1 & MODE1_ALUSAT != 0,
+                // seeds 318484372 and 1282744158's grids).  By the board's
+                // clock, a PM access's conflict-cache miss counted where it
+                // falls (`board_cycles`; the board, 2026-12-12: `BIT CLR
+                // MODE1 0x2000` or `BIT SET`, an add or a multifunction
+                // overflowing right after, `PX1 = PM(I8, M9)`, then `IF GE
+                // JUMP` tests by MODE1's ALUSAT; insn_fuzz seed 2113197189).
+                (CondOf::Branch, _) if self.bsat_cyc.is_some_and(|c| self.board_cycles() > c + 6) => self.mode1 & MODE1_ALUSAT != 0,
                 (CondOf::Branch, _) => self.bsat,
                 // As the instruction found it: PEy's too, though PEx's
                 // half has run (the board, 2026-12-09: in SIMD after
@@ -5381,7 +5386,7 @@ impl<'p> Machine<'p> {
         let tag = (self.instret, m & MODE1_ALUSAT != 0);
         self.alu_sat_at[usize::from(self.pey)] = tag;
         self.bsat = tag.1;
-        self.bsat_cyc = Some(self.cycles);
+        self.bsat_cyc = Some(self.board_cycles());
         self.bsat_at = u64::MAX - 1;
         self.set_rf(rn, v);
         self.astat.az = v == 0;
@@ -18851,5 +18856,19 @@ mod tests {
         assert_eq!(r3(0, "BIT CLR ASTATX 0x8", "IF NOT AC R2 = R9 + R10"), 0x31);
         assert_eq!(r3(0, "BIT CLR ASTATX 0x8", "IF AC R13 = -R8"), 0x30);
         assert_eq!(r3(8, "BIT CLR ASTATX 0x8", "IF AC R13 = R8"), 0x30);
+    }
+
+    /// The ALUSAT a branch's LT takes from the flags' compute lasts six
+    /// cycles by the board's clock, a PM access's miss counted (the board,
+    /// 2026-12-12; insn_fuzz seed 2113197189).
+    #[test]
+    fn a_branch_s_alusat_window_counts_a_pm_access_s_miss() {
+        let jumped = |mid: &str| {
+            let m = run(&["R3 = 0x2C2000", "I8 = R3", "M9 = 0", "R10 = 0x9858EC7B", "R15 = 0x35822C94", "R5 = 0", "BIT SET MODE1 0x2000", "NOP",
+                          "NOP", "NOP", "BIT CLR MODE1 0x2000", "R4 = R10 - R15", mid, "IF GE JUMP (PC, 2)", "R5 = 1", "NOP"]);
+            m.rf(5) == 0
+        };
+        assert!(!jumped("NOP"));
+        assert!(jumped("PX1 = PM(I8, M9)"));
     }
 }
