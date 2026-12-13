@@ -1,17 +1,3 @@
-54. [correctness] A DAG register loaded from a data register that a
-   compute in the same instruction writes: the board's later MODIFY or
-   BITREV sees the compute's new value, selsim the old one.  `R9 = ABS
-   R11, I3 = R9`, `BIT CLR ASTATX 0x0`, `DM(I1, M2) = R3 (BW)`, `IF NOT
-   SF R13 = MR1B`, `F2 = F2 + F3, F3 = F2 - F3`, `I3 = MODIFY (I3,
-   62)`: board I3 = ABS R11 + 62, selsim old R9 + 62 (insn_fuzz
-   2113189405 b6).  Also a multifunction writing F2 beside `I3 = R2`
-   with `BITREV (I3, 3)` later (1295143356 b31) and one writing F0
-   beside `I3 = R0` with `MODIFY (I3, M3)` later (656507356 b137).
-   Fix the class: every I, M, L and B register of both DAGs written
-   from a register the same instruction's compute writes, read by a
-   MODIFY, BITREV, access or transfer one to several instructions on,
-   from board probes.
-
 55. [correctness] A BIT SET, CLR or TGL of ASTATx and the condition or
    flag input of the next instructions (insn_fuzz, board):
    - `BIT SET ASTATX 0x2FFF`, `IF NOT AC R13 = -R8`, `IF GE R3 = R12 +
