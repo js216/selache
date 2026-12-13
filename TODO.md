@@ -13,13 +13,6 @@
    and flag inputs (CI, EXP's EX, ...) one and two instructions on,
    with the instruction between run or not, from board probes.
 
-56. [correctness] `BIT CLR MODE1 0x101E000` (MODE1 0x6000 before),
-   `R12 = R2 * R7 (SSFR), R4 = R10 + R15, R2 = R10 - R15`, `PX1 =
-   PM(I8, M9)`, `IF GE JUMP (PC, %L71), R9 = FPACK F14`, `MRF = MRF +
-   R9 * R0 (USFR)`, `%L71:`: the board takes the jump (MRF unchanged),
-   selsim does not (insn_fuzz 2113197189 b127).  Find which flag or
-   MODE1 timing decides GE there and fix the class.
-
 42. [tooling] Coverage of the instruction set: count which encoding-table
    entries and syntax forms the tests, item 40 and item 41 exercise, and
    report those none does.  Unexercised means unchecked.
