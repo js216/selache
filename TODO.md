@@ -1,3 +1,61 @@
+53. [correctness] selsim reads SF wrong after the bit FIFO moves.
+   insn_fuzz on the board, each reduced to one block alone and
+   repeatable (seeds below are images, `insn_fuzz.py -k 12 -b 150 -s
+   SEED`, block N; the 5643/6565 ones came from the generator before
+   the Type 1b moves, so use the blocks given here):
+   - `BITDEP R12 BY R10` (R10 0x75, BFFWRP 0xb), `IF NOT SF R6 = ROT
+     R8 BY -17`: the board skips the ROT, selsim runs it (564337058
+     b51; F3 = F6 * F6 after shows it).
+   - `IF NOT AV BFFWRP = 52`, `R2 = BITEXT (27)`, then in ISA code
+     `IF NOT SF JUMP (M9, I13), ELSE DM(I0, M1) = R8`: I0 differs
+     (564337971 b66).
+   - `IF LE R15 = BITEXT R0`, `IF NOT SF R8 = R10` (BFFWRP 0x40):
+     R5, R15 and ASTATX differ (656507618 b56).
+   - `BITDEP R11 BY R13` before a Type 10a `IF NOT SF JUMP (PC, ..),
+     ELSE ..` (564337231 b32); `BITDEP R0 BY R10` ... `IF NOT SF JUMP
+     (PC, ..), F2 = F1 * F1` (2113192639 b130); `IF NOT AV BFFWRP =
+     43` ... `IF SF CALL`, `IF SF RTS, COMP(F8, F3)` (2113194770 b85).
+   Fix the class: SF as a condition and in ASTATx after BITDEP, BITEXT
+   and a BFFWRP write, conditional or not, at each distance, counts
+   past 32 and 64, under every type that tests it (compute, Types 8,
+   9, 10a, 11, CALL and RTS), from board probes.
+
+54. [correctness] A DAG register loaded from a data register that a
+   compute in the same instruction writes: the board's later MODIFY or
+   BITREV sees the compute's new value, selsim the old one.  `R9 = ABS
+   R11, I3 = R9`, `BIT CLR ASTATX 0x0`, `DM(I1, M2) = R3 (BW)`, `IF NOT
+   SF R13 = MR1B`, `F2 = F2 + F3, F3 = F2 - F3`, `I3 = MODIFY (I3,
+   62)`: board I3 = ABS R11 + 62, selsim old R9 + 62 (insn_fuzz
+   2113189405 b6).  Also a multifunction writing F2 beside `I3 = R2`
+   with `BITREV (I3, 3)` later (1295143356 b31) and one writing F0
+   beside `I3 = R0` with `MODIFY (I3, M3)` later (656507356 b137).
+   Fix the class: every I, M, L and B register of both DAGs written
+   from a register the same instruction's compute writes, read by a
+   MODIFY, BITREV, access or transfer one to several instructions on,
+   from board probes.
+
+55. [correctness] A BIT SET, CLR or TGL of ASTATx and the condition or
+   flag input of the next instructions (insn_fuzz, board):
+   - `BIT SET ASTATX 0x2FFF`, `IF NOT AC R13 = -R8`, `IF GE R3 = R12 +
+     R15 + CI`: the board adds the carry, selsim not (777858 b22).
+   - `IF AC R11 = TRUNC F12 BY R8`, `BIT SET ASTATX 0x3F5D`, `IF NOT
+     AC R14 = R9 - R3 + CI - 1, R11 <-> S12`: the board runs it,
+     selsim not (2113193812 b14).
+   - `BIT TGL ASTATX 0x2EDD`, `IF MV F1 = RECIPS F10`, `R2 = EXP R7
+     (EX)`: board 1, selsim -1 (2113190113 b28); likewise `BIT SET
+     ASTATX 0x2AC2`, `IF LE F4 = -F6`, `R6 = EXP R2 (EX)` (2113197248
+     b110).
+   Fix the class: each ASTATx/y bit written by BIT, then conditions
+   and flag inputs (CI, EXP's EX, ...) one and two instructions on,
+   with the instruction between run or not, from board probes.
+
+56. [correctness] `BIT CLR MODE1 0x101E000` (MODE1 0x6000 before),
+   `R12 = R2 * R7 (SSFR), R4 = R10 + R15, R2 = R10 - R15`, `PX1 =
+   PM(I8, M9)`, `IF GE JUMP (PC, %L71), R9 = FPACK F14`, `MRF = MRF +
+   R9 * R0 (USFR)`, `%L71:`: the board takes the jump (MRF unchanged),
+   selsim does not (insn_fuzz 2113197189 b127).  Find which flag or
+   MODE1 timing decides GE there and fix the class.
+
 42. [tooling] Coverage of the instruction set: count which encoding-table
    entries and syntax forms the tests, item 40 and item 41 exercise, and
    report those none does.  Unexercised means unchecked.
