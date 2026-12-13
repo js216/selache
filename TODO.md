@@ -1,3 +1,13 @@
+57. [correctness] insn_fuzz board diffs left from item 42's batch 3:
+   seeds 6303 b39, 6357 b39, 6359 b17, 6363 b8, 6375 b28 still differ
+   after items 53-56; 6326, 6354, 6377 and 6357 b10 pass with item 42's
+   unverified extension of the SIMD complement-move swap (paired
+   registers beside a compute), which needs board proof before it lands.
+   Timing found during 53-56, to fix here too: a status BIT op or read
+   as a counter loop's last instruction (+1..4 cycles on the board), a
+   conditional load not run after a just-set condition (+1), a
+   conditional store not run followed by a load (+1).
+
 42. [tooling] Coverage of the instruction set: count which encoding-table
    entries and syntax forms the tests, item 40 and item 41 exercise, and
    report those none does.  Unexercised means unchecked.
