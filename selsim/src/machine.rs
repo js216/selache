@@ -1140,8 +1140,18 @@ struct Glitch {
     reads: u64,
     /// Armed by the instruction after the transfer and not undone.
     live: bool,
+    /// The transfer is the first instruction after a taken branch, not
+    /// an unconditional delayed one, and what it moved (`glitch_track`).
+    after_branch: bool,
+    moved: u32,
+    moved_dag: u32,
+    /// That branch, delayed, came right at another taken branch's
+    /// target (`glitch_track`).
+    double: bool,
     /// From a fixed-point dual add/subtract.
     fixed: bool,
+    /// The transferred data register.
+    src: u32,
 }
 
 impl Glitch {
@@ -1482,6 +1492,12 @@ pub struct Machine<'p> {
     /// When the last taken unconditional jump, not delayed and no call,
     /// ran (`flag_wait`).
     plain_jump_at: Option<u64>,
+    /// The last taken branch: when, whether delayed, whether
+    /// unconditional (`glitch_track`).
+    last_branch: Option<(u64, bool, bool)>,
+    any_branch_at: Option<u64>,
+    /// The address three instructions after that branch (`glitch_track`).
+    last_branch_window: u32,
     /// What the instruction before did over the fabric for exclusive
     /// timing: an exclusive load, an exclusive store, a plain store.
     ex_prev: ExPrev,
@@ -1665,6 +1681,8 @@ pub struct Machine<'p> {
     alu_sat_at: [(u64, bool); 2],
     /// The fixed-point adder's last two outputs (alu, dag_glitch).
     alu_latch: (u32, u32),
+    /// When the adder last made an output (`glitch_track`).
+    alu_latch_at: u64,
     /// A float ALU result moved into a DAG register in the same
     /// instruction, being tracked for the board's wrong base
     /// (glitch_track); and the I register's wrong value while an
@@ -2297,6 +2315,9 @@ impl<'p> Machine<'p> {
             branch_at: 0,
             compute_branch_at: None,
             plain_jump_at: None,
+            last_branch: None,
+            any_branch_at: None,
+            last_branch_window: 0,
             ex_prev: ExPrev::Other,
             conflict_misses: 0,
             flushes: 0,
@@ -2308,6 +2329,7 @@ impl<'p> Machine<'p> {
             flags_instret: [0; 5],
             alu_sat_at: [(u64::MAX - 1, false); 2],
             alu_latch: (0, 0),
+            alu_latch_at: 0,
             glitch: None,
             glitch_i: None,
             glitch_watch: None,
@@ -4549,6 +4571,7 @@ impl<'p> Machine<'p> {
     fn glitch_track(&mut self, instr: &Instruction, latch: (u32, u32), flushed: bool) {
         use Instruction::*;
         let now = self.instret;
+        let (regs, rx_field, ry_field) = (self.r, self.rx_field, self.ry);
         if let Some(g) = self.glitch.as_mut() {
             let k = now - g.at;
             if k == 1 {
@@ -4578,6 +4601,40 @@ impl<'p> Machine<'p> {
                     }),
                 } };
                 g.value = if status { Some(if g.fixed() { g.new } else { g.latch }) } else { read };
+                // Right after a taken branch, a fixed-point ALU operation
+                // there leaves its Rx less its Ry, the moved register read
+                // as moved for Rx and as the DAG reads it for Ry
+                // (the board, 2026-12-13: after `JUMP (PC, L)`, a
+                // conditional or delayed conditional jump, `F14 = F11 +
+                // F13, I3 = R14` then `R5 = R14 + R10`, `R5 = R10 - R14`,
+                // PASS, NEG, AND, MIN, COMP or an add with carry; insn_fuzz
+                // seed 667016993's grid g59b).
+                if let (true, Some(_), Some(c @ ComputeOp::Alu(_))) = (g.after_branch, g.value, Self::instr_compute(instr)) {
+                    // Its operands as read (a one-operand operation reads
+                    // Rx for both; a 16-bit form has no Ry field).
+                    let reads = Self::compute_reads(&c);
+                    let (rx_field, ry_field) = match (reads.first(), reads.get(1)) {
+                        (Some(&x), Some(&y)) => (Some(x), Some(y)),
+                        (Some(&x), None) => (Some(x), Some(x)),
+                        _ => (rx_field, ry_field),
+                    };
+                    let src = g.src;
+                    let val = |r: u32, dag: bool| if r & 15 == src { if dag { g.moved_dag } else { g.moved } } else { (regs[(r & 15) as usize] >> 8) as u32 };
+                    if let (Some(rx), Some(ry)) = (rx_field, ry_field) {
+                        use AluOp::*;
+                        // A delayed jump right at another branch's target:
+                        // additions keep the adder's output, PASS, INC,
+                        // DEC, NOT and COMP the difference, the rest R0 less
+                        // R1 (the board, 2026-12-13, grid g59c: every
+                        // fixed-point ALU operation).
+                        g.value = Some(match c {
+                            ComputeOp::Alu(Add { .. } | Sub { .. } | AddCi { .. } | SubCi { .. } | Avg { .. } | CompU { .. }) if g.double => g.latch,
+                            ComputeOp::Alu(Pass { .. } | Inc { .. } | Dec { .. } | Not { .. } | Comp { .. }) => val(rx, false).wrapping_sub(val(ry, true)),
+                            _ if g.double => ((regs[0] >> 8) as u32).wrapping_sub((regs[1] >> 8) as u32),
+                            _ => val(rx, false).wrapping_sub(val(ry, true)),
+                        });
+                    }
+                }
                 g.live = g.value.is_some();
             } else if k >= 2 && (g.value.is_some() || g.live) {
                 // Each status read brings the bad use an instruction
@@ -4645,7 +4702,28 @@ impl<'p> Machine<'p> {
                     value: Some(0),
                     reads: 0,
                     live: true,
+                    // Not when a delayed branch's slots used the adder
+                    // (the board, 2026-12-13, grid g59a: an add in either
+                    // slot, then the transfer at the target: its output).
+                    after_branch: match self.last_branch {
+                        // Not delayed, the transfer at one of the three
+                        // places after the branch in memory, those jumped
+                        // over counting (the board, grid g58h: `JUMP (PC,
+                        // L)` to the next, one or two NOPs at L before the
+                        // transfer; one NOP over and one at L; not further).
+                        Some((at, false, _)) => now <= at + 3 && self.cur_pc <= self.last_branch_window,
+                        Some((at, true, _)) => at + 3 == now && !(self.alu_latch_at > at && self.alu_latch_at < now),
+                        _ => false,
+                    },
+                    double: self.last_branch.is_some_and(|b| b.1 && b.2),
+                    moved: match dst_ureg >> 4 {
+                        1 => self.i[(dst_ureg & 15) as usize],
+                        2 => self.m[(dst_ureg & 15) as usize],
+                        _ => self.b[(dst_ureg & 15) as usize],
+                    },
+                    moved_dag: self.ureg(dst_ureg).unwrap_or(0),
                     fixed: matches!(c, ComputeOp::Multi(MultiOp::DualAddSub { fp: false, .. })),
+                    src: src_ureg & 15,
                 });
             }
         }
@@ -5761,6 +5839,7 @@ impl<'p> Machine<'p> {
             _ => lx.wrapping_sub(ly),
         };
         self.alu_latch = (first, second);
+        self.alu_latch_at = self.instret;
         if self.astat.av {
             self.stky |= STKY_AOS;
         }
@@ -7081,7 +7160,12 @@ impl<'p> Machine<'p> {
             self.cycles += 1;
             self.compute_held += 1;
         }
-        if cond != 31 && late {
+        // Not under TF, whatever shift came just before, BTST too (the
+        // board, 2026-12-13, by EMUCLK: `BFFWRP = R11`, BITDEP, BITEXT,
+        // `R7 = BFFWRP`, BTST or LSHIFT, then `IF TF R11 = ROT R2 BY R5`
+        // or `IF NOT TF`, then `R10 = BFFWRP` or a shift, no wait; under SZ
+        // or SV the wait; insn_fuzz seed 1159243076).
+        if cond != 31 && cond & 15 != 13 && late {
             self.late_cond_shift = (self.instret, writes.iter().map(|r| r & 15).collect());
         }
     }
@@ -8791,6 +8875,30 @@ impl<'p> Machine<'p> {
         // = R0 * R0 (SSI)` two, after `R0 = R0 + R4` too; insn_fuzz seed
         // 413009594).
         let taken_branch = self.flushes != flushes_before && self.pending.is_none();
+        if self.flushes != flushes_before {
+            let (delayed, cond) = match instr {
+                Instruction::Branch { delayed, cond, .. } | Instruction::BranchCompute { delayed, cond, .. } => (delayed, cond),
+                _ => (false, 0),
+            };
+            let _ = cond;
+            // A delayed one only to the instruction after its slots
+            // (the board, 2026-12-13, grid g59b: with a NOP jumped over,
+            // the adder's output stays).
+            let direct = match instr {
+                Instruction::Branch { target, .. } => {
+                    !delayed || matches!(target, BranchTarget::PcRelative(_)) && Self::resolve(pc, target) == self.ahead_of(pc, 3)
+                }
+                Instruction::BranchCompute { offset, .. } => {
+                    !delayed || Self::resolve(pc, BranchTarget::PcRelative(offset.into())) == self.ahead_of(pc, 3)
+                }
+                _ => false,
+            };
+            // A branch right at another taken branch's target (`double`).
+            let double = self.any_branch_at.is_some_and(|at| at + 1 == now);
+            self.last_branch = direct.then_some((now, delayed, double));
+            self.last_branch_window = self.ahead_of(pc, 3);
+            self.any_branch_at = Some(now);
+        }
         if let (true, Instruction::Branch { call: false, cond: 31, delayed: false, target, .. }) = (taken_branch, instr) {
             if matches!(target, BranchTarget::PcRelative(_)) && Self::resolve(pc, target) == next {
                 self.plain_jump_at = Some(now);
@@ -15424,6 +15532,26 @@ mod tests {
         // Two in a body of 3.
         assert_eq!(more(&["BIT SET ASTATX 0x1", "R4 = ASTATX", "NOP"]), 2);
         assert_eq!(more(&["BIT SET MODE1 0x2000", "BIT SET ASTATX 0x1", "NOP"]), 2);
+    }
+
+    /// Right after a taken branch the glitch's value is a fixed-point ALU
+    /// reader's Rx less its Ry (the board, 2026-12-13, grids g59a to g59c;
+    /// insn_fuzz seed 667016993); and a shift under TF right after
+    /// another shift waits nothing (seed 1159243076).
+    #[test]
+    fn a_glitch_after_a_branch_and_a_shift_under_tf() {
+        let pre = ["R2 = 0x300", "R3 = 0x20", "R15 = 0x40000000", "R0 = 0x3F800000", "R10 = 0x1000", "R4 = 0x40", "R13 = R2 + R3"];
+        let i3 = |j: &[&str], rd: &str| {
+            run(&[&pre[..], j, &["F10 = F15 + F0, I3 = R10", rd, "NOP", "NOP", "NOP", "NOP", "MODIFY (I3, 1)"]].concat()).i[3]
+        };
+        assert_eq!(i3(&[], "R5 = R10 + R4"), 0x321);
+        assert_eq!(i3(&["JUMP (PC, 1)"], "R5 = R10 + R4"), 0x1000 - 0x40 + 1);
+        assert_eq!(i3(&["JUMP (PC, 1)"], "R5 = R4 - R10"), 0x40u32.wrapping_sub(0x1000) + 1);
+        assert_eq!(i3(&["JUMP (PC, 1)"], "R5 = PASS R10"), 1);
+        assert_eq!(i3(&["JUMP (PC, 1)"], "R10 = BTGL R10 BY 1"), 0x321);
+        let pre = ["R2 = 5", "R5 = 3", "R12 = 4", "R11 = 7"];
+        let t = |c: &str| clk(&pre, &["R7 = LSHIFT R2 BY R12", &format!("{c} R11 = ROT R2 BY R5"), "R10 = LSHIFT R2 BY R5", "NOP"]);
+        assert_eq!(t("IF TF"), t("IF SZ") - 1);
     }
 
     /// A system-register access on a counter loop's first pass costs the
