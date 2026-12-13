@@ -7404,12 +7404,26 @@ impl<'p> Machine<'p> {
 
     fn not_run_writes_beside(&mut self, c: &ComputeOp, cond: u8, taken: bool) {
         let late = !taken && self.cond_set_just_before(cond);
+        // A multifunction's results as its units make them: a float one's
+        // all float, a fixed multiply's product a multiplier result (the
+        // board, 2026-12-13: `IF EQ F0 = F0 * F4, R12 = FIX F9 BY R12`
+        // not run, or Type 10a's `ELSE F0 = F0 * F4` beside the jump
+        // taken, then `MR2B = R14`, which waits for R0 by its unused
+        // field, a cycle more; insn_fuzz seed 413009594).
+        let multi_mul = match c {
+            ComputeOp::Multi(MultiOp::MulAlu { fp: false, mul_sel: 0 | 2 | 4, rm, .. } | MultiOp::MulDualAddSub { fp: false, rm, .. }) => Some(rm & 15),
+            _ => None,
+        };
         let (fp, mul) = match c {
             ComputeOp::Falu(_) | ComputeOp::Mul(MulOp::FMul { .. }) => (true, false),
+            ComputeOp::Multi(MultiOp::MulAlu { fp: true, .. } | MultiOp::MulDualAddSub { fp: true, .. } | MultiOp::DualAddSub { fp: true, .. }) => {
+                (true, false)
+            }
             ComputeOp::Mul(_) => (false, true),
             _ => (false, false),
         };
         for r in Self::compute_writes(c) {
+            let mul = mul || multi_mul == Some(r & 15);
             self.producers[(r & 15) as usize] = Producer {
                 at: self.instret,
                 cond: late,
@@ -8669,13 +8683,48 @@ impl<'p> Machine<'p> {
         // R13` or `R11 = R13 * R2 (SSI)` after it a cycle more, at L the
         // cycle any read of a branch's compute's result costs there, both
         // a cycle each; with a NOP before the branch none of this).
-        let branch_late = if !branch_late.is_empty() && self.flushes != flushes_before && self.pending.is_none() {
+        // And whatever the condition, that instruction waits for its
+        // operands as if after the branch's compute, run or not: a cycle
+        // for a float or multiplier result, an unused Ry field included
+        // (`reads_unused_ry`), two for a multiply of any compute's result
+        // (the board, 2026-12-13, by EMUCLK: `IF NE JUMP (PC, L), F0 = F0
+        // * F4`, `F0 = F0 + F4`, `R0 = R0 * R4 (SSI)` or a multifunction,
+        // or as Type 10a's ELSE not run, taken, then `MR2B = R14`, `R5 =
+        // PASS R0`, `R5 = EXP R11` or `MRF = SAT MRF (SI)` a cycle more, `R5
+        // = R0 * R0 (SSI)` two, after `R0 = R0 + R4` too; insn_fuzz seed
+        // 413009594).
+        let taken_branch = self.flushes != flushes_before && self.pending.is_none();
+        let with_compute = matches!(
+            instr,
+            Instruction::BranchCompute { .. } | Instruction::IndirectBranch { compute: Some(_), .. } | Instruction::JumpElseMove { compute: Some(_), .. }
+        );
+        let next_wait = if taken_branch && with_compute {
+            let entry = self.prog.code.get(&next);
+            let after = entry.and_then(|d| d.instr.as_ref().ok()).and_then(Self::instr_compute);
+            after.map_or(0, |c| {
+                let mut reads = Self::compute_reads(&c);
+                if Self::one_operand_alu(&c) || Self::reads_unused_ry(&c) {
+                    reads.extend(entry.and_then(|d| d.ry));
+                }
+                let made = |r: u32| self.producers[(r & 15) as usize];
+                let mut w = u64::from(reads.iter().any(|&r| made(r).at == now && made(r).late_for_compute()));
+                if let Some((x, y)) = Self::mul_operands(&c) {
+                    if [x, y].iter().any(|&r| made(r).at == now && made(r).compute) {
+                        w = 2;
+                    }
+                }
+                w
+            })
+        } else {
+            0
+        };
+        let branch_late = if !branch_late.is_empty() && taken_branch {
             let after = self.prog.code.get(&next).and_then(|d| d.instr.as_ref().ok()).and_then(Self::instr_compute);
-            if after.is_some_and(|c| Self::compute_reads(&c).iter().any(|r| branch_late.contains(&(r & 15)))) {
-                self.cycles += 1;
-            }
+            let late = u64::from(after.is_some_and(|c| Self::compute_reads(&c).iter().any(|r| branch_late.contains(&(r & 15)))));
+            self.cycles += late.max(next_wait);
             Vec::new()
         } else {
+            self.cycles += next_wait;
             branch_late
         };
         // A conditional load under a condition the instruction before set
@@ -15143,6 +15192,31 @@ mod tests {
         for k1 in ["NOP", "R9 = R2 + 1", "PM(I8, M8) = R2"] {
             assert_eq!(after("F10 = F15 + F0, I3 = R10", k1, &["NOP", "PM(I8, M8) = R2", "NOP", "NOP", "MODIFY (I3, 1)"]), 0x1001, "{k1}");
         }
+    }
+
+    /// A multifunction not run leaves its results as late as if made, and
+    /// a taken branch's compute, run or not, holds the instruction after
+    /// the branch in memory for its operands (the board, 2026-12-13;
+    /// insn_fuzz seed 413009594).
+    #[test]
+    fn a_skipped_multifunction_and_a_taken_branch_s_compute_are_waited_for() {
+        let pre = ["R0 = 0x3F800000", "R4 = 0x40000000", "R9 = 0x3F800000", "R12 = 2", "R14 = 7", "R5 = 3", "R2 = 0", "R2 = PASS R2"];
+        let t = |body: &[&str]| clk(&pre, body);
+        // NE true, EQ false.
+        let more = |x: &str, y: &str| t(&["R1 = PASS R14", x, y, "NOP"]) as i64 - t(&["R1 = PASS R14", "NOP", y, "NOP"]) as i64;
+        assert_eq!(more("IF EQ F0 = F0 * F4, R12 = FIX F9 BY R12", "MR2B = R14"), 1);
+        assert_eq!(more("IF EQ F0 = F0 * F4, R12 = FIX F9 BY R12", "R5 = PASS R14"), 0);
+        let taken = |x: &str, y: &str| {
+            t(&["R1 = PASS R14", "NOP", x, y, "NOP", "NOP"]) as i64 - t(&["R1 = PASS R14", "NOP", "IF NE JUMP (PC, 2)", y, "NOP", "NOP"]) as i64
+        };
+        for x in ["IF NE JUMP (PC, 2), F0 = F0 * F4", "IF NE JUMP (PC, 2), ELSE F0 = F0 * F4", "IF NE JUMP (PC, 2), ELSE F0 = F0 + F4"] {
+            assert_eq!(taken(x, "MR2B = R14"), 1, "{x}");
+            assert_eq!(taken(x, "R5 = PASS R0"), 1, "{x}");
+            assert_eq!(taken(x, "R5 = R0 * R0 (SSI)"), 2, "{x}");
+            assert_eq!(taken(x, "R5 = PASS R14"), 0, "{x}");
+        }
+        assert_eq!(taken("IF NE JUMP (PC, 2), ELSE R0 = R0 + R4", "R5 = R0 * R0 (SSI)"), 2);
+        assert_eq!(taken("IF NE JUMP (PC, 2), ELSE R0 = R0 + R4", "R5 = PASS R0"), 0);
     }
 
     /// A system-register access on a counter loop's first pass costs the
