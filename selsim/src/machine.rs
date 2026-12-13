@@ -8881,22 +8881,38 @@ impl<'p> Machine<'p> {
                 _ => (false, 0),
             };
             let _ = cond;
-            // A delayed one only to the instruction after its slots
-            // (the board, 2026-12-13, grid g59b: with a NOP jumped over,
-            // the adder's output stays).
-            let direct = match instr {
-                Instruction::Branch { target, .. } => {
-                    !delayed || matches!(target, BranchTarget::PcRelative(_)) && Self::resolve(pc, target) == self.ahead_of(pc, 3)
-                }
-                Instruction::BranchCompute { offset, .. } => {
-                    !delayed || Self::resolve(pc, BranchTarget::PcRelative(offset.into())) == self.ahead_of(pc, 3)
-                }
-                _ => false,
+            let target = match instr {
+                Instruction::Branch { target: t @ (BranchTarget::PcRelative(_) | BranchTarget::Absolute(_)), .. } => Some(Self::resolve(pc, t)),
+                Instruction::BranchCompute { offset, .. } => Some(Self::resolve(pc, BranchTarget::PcRelative(offset.into()))),
+                _ => None,
             };
+            let direct = matches!(instr, Instruction::Branch { .. } | Instruction::BranchCompute { .. });
+            let first = self.ahead_of(pc, if delayed { 3 } else { 1 });
+            let sequential = target == Some(first);
             // A branch right at another taken branch's target (`double`).
             let double = self.any_branch_at.is_some_and(|at| at + 1 == now);
-            self.last_branch = direct.then_some((now, delayed, double));
+            // A delayed one jumping over instructions after its slots,
+            // right at another branch's target, keeps the adder's output
+            // (the board, 2026-12-13, grid g59b).
+            let counts = !(delayed && !sequential && double);
+            self.last_branch = (direct && counts).then_some((now, delayed, double));
             self.last_branch_window = self.ahead_of(pc, 3);
+            // A fixed-point ALU operation jumped over leaves the adder its
+            // Rx plus its Ry, after a delayed branch its Rx less its Ry
+            // (the board, 2026-12-13, grid g59g: `R8 = R1 XOR R10` or `R8 =
+            // R6 + R7` right after the slots or the jump, the target past
+            // it; a NOP, a float multiply, a load or a shift there leave
+            // the output; insn_fuzz seed 667016993).
+            if let Some(t) = target.filter(|&t| t > first && !double) {
+                let x = self.prog.code.get(&first).and_then(|d| d.instr.as_ref().ok()).and_then(Self::instr_compute);
+                if let (true, Some(c @ ComputeOp::Alu(_))) = (first < t, x) {
+                    let reads = Self::compute_reads(&c);
+                    if let (Some(&rx), Some(&ry)) = (reads.first(), reads.get(1).or(reads.first())) {
+                        let (vx, vy) = (self.rf(rx), self.rf(ry));
+                        self.alu_latch.0 = if delayed { vx.wrapping_sub(vy) } else { vx.wrapping_add(vy) };
+                    }
+                }
+            }
             self.any_branch_at = Some(now);
         }
         if let (true, Instruction::Branch { call: false, cond: 31, delayed: false, target, .. }) = (taken_branch, instr) {
@@ -15549,6 +15565,15 @@ mod tests {
         assert_eq!(i3(&["JUMP (PC, 1)"], "R5 = R4 - R10"), 0x40u32.wrapping_sub(0x1000) + 1);
         assert_eq!(i3(&["JUMP (PC, 1)"], "R5 = PASS R10"), 1);
         assert_eq!(i3(&["JUMP (PC, 1)"], "R10 = BTGL R10 BY 1"), 0x321);
+        // An ALU operation jumped over leaves the adder its Rx plus its Ry,
+        // after a delayed jump its Rx less its Ry (grid g59g).
+        let pre2 = ["R2 = 0x300", "R3 = 0x20", "R15 = 0x40000000", "R0 = 0x3F800000", "R10 = 0x1000", "R6 = 0x66", "R7 = 0x700", "R13 = R2 + R3"];
+        let over = |j: &[&str]| {
+            run(&[&pre2[..], &["NOP", "NOP"], j, &["F10 = F15 + F0, I3 = R10", "R10 = BTGL R10 BY 1", "NOP", "NOP", "NOP", "NOP", "MODIFY (I3, 1)"]].concat()).i[3]
+        };
+        assert_eq!(over(&["JUMP (PC, 2)", "R8 = R6 + R7"]), 0x766 + 1);
+        assert_eq!(over(&["JUMP (PC, 4) (DB)", "NOP", "NOP", "R8 = R6 XOR R7"]), 0x66u32.wrapping_sub(0x700) + 1);
+        assert_eq!(over(&["JUMP (PC, 2)", "R8 = LSHIFT R6 BY R7"]), 0x321);
         let pre = ["R2 = 5", "R5 = 3", "R12 = 4", "R11 = 7"];
         let t = |c: &str| clk(&pre, &["R7 = LSHIFT R2 BY R12", &format!("{c} R11 = ROT R2 BY R5"), "R10 = LSHIFT R2 BY R5", "NOP"]);
         assert_eq!(t("IF TF"), t("IF SZ") - 1);
