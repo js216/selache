@@ -949,6 +949,11 @@ struct XferFwd {
     last: u64,
     /// A status read in place of the branch (`xfer_fwd_apply`).
     status: bool,
+    /// The cycle the transfer began (`start_cycle`).
+    cyc: u64,
+    /// The compute writing the source is a multiply, or a float one.
+    mul: bool,
+    float: bool,
 }
 
 /// A DAG register swapped for an instruction (Machine::xfer_fwd_apply):
@@ -4360,7 +4365,7 @@ impl<'p> Machine<'p> {
     /// ASTATy, STKYx, STKYy, IRPTL, IMASKP, MODE1STK, as a register, a
     /// store or a BIT operation; not PC, EMUCLK, PX, TPERIOD, USTAT1 to
     /// 4, MMASK, MODE2, IMASK.
-    fn glitch_track(&mut self, instr: &Instruction, latch: (u32, u32)) {
+    fn glitch_track(&mut self, instr: &Instruction, latch: (u32, u32), flushed: bool) {
         use Instruction::*;
         let now = self.instret;
         if let Some(g) = self.glitch.as_mut() {
@@ -4399,7 +4404,16 @@ impl<'p> Machine<'p> {
                 // with the bad use five on not; MODIFY four on does).
                 let (read, moved) = self.glitch_used.get();
                 let early = k + 2 + g.reads <= 6;
-                if matches!(*instr, BitOp { op: 0 | 1, sreg: 2, .. }) || moved || (read && early) {
+                // So does a taken branch, and one that waits for its
+                // flags, taken or not (the board, 2026-12-12: `JUMP (PC, L)`
+                // or `IF NE JUMP (PC, L)` taken two to five on; `F6 = F3 + F13, F0 = F3 - F13, I3
+                // = R0`, `R0 = R0 OR FDEP R14 BY R2`, then `IF SZ JUMP (PC,
+                // L)` or `IF EQ JUMP (PC, L)` not taken two to four on, `IF
+                // SZ JUMP` five on, and `MODIFY (I3, M3)` six on moves I3 from
+                // R0 as it was; `IF EQ JUMP` five on, waiting for nothing,
+                // from the adder's output; insn_fuzz seed 656507356).
+                let waited = self.flag_held > 0 && Self::instr_cond(instr).is_some_and(|c| c != 31) && Self::is_branch_instr(instr);
+                if matches!(*instr, BitOp { op: 0 | 1, sreg: 2, .. }) || moved || (read && early) || flushed || waited {
                     g.value = None;
                     g.live = false;
                 }
@@ -4409,10 +4423,16 @@ impl<'p> Machine<'p> {
             }
         }
         if let UregTransfer { src_ureg, dst_ureg, compute: Some(c), .. } = *instr {
-            let float = matches!(c, ComputeOp::Falu(_) | ComputeOp::Multi(MultiOp::DualAddSub { .. }));
+            // A float multiply with a dual add/subtract alike (the board,
+            // 2026-12-12: `F13 = F0 * F6, F9 = F11 + F13, F12 = F11 - F13,
+            // I3 = R9`, then `R5 = R9 + 1` or a multifunction, then `I3 =
+            // MODIFY (I3, 62)` six on adds to the adder's output; insn_fuzz
+            // seed 1295143356).
+            let float = matches!(c, ComputeOp::Falu(_) | ComputeOp::Multi(MultiOp::DualAddSub { .. }))
+                || matches!(c, ComputeOp::Multi(MultiOp::MulDualAddSub { fp: true, ra, rs, .. }) if ra & 15 == src_ureg & 15 || rs & 15 == src_ureg & 15);
             let dests = Self::compute_writes(&c);
             if float && src_ureg >> 4 == 0 && matches!(dst_ureg >> 4, 1 | 2 | 4) && dests.contains(&(src_ureg & 15)) {
-                let second = matches!(c, ComputeOp::Multi(MultiOp::DualAddSub { rs, ra, .. }) if rs & 15 == src_ureg & 15 && ra != rs);
+                let second = matches!(c, ComputeOp::Multi(MultiOp::DualAddSub { rs, ra, .. } | MultiOp::MulDualAddSub { rs, ra, .. }) if rs & 15 == src_ureg & 15 && ra != rs);
                 self.glitch = Some(Glitch {
                     at: now,
                     reg: dst_ureg,
@@ -4536,7 +4556,9 @@ impl<'p> Machine<'p> {
             ComputeOp::Multi(MultiOp::MulAlu { .. } | MultiOp::MulDualAddSub { .. }) => (Some(new), None),
             _ => (None, None),
         };
-        self.xfer_fwd = Some(XferFwd { at: self.instret, reg: dst & 0xFF, new, first, reads: 0, last: 6, status: false });
+        let mul = matches!(c, ComputeOp::Mul(_));
+        let float = matches!(c, ComputeOp::Falu(_) | ComputeOp::Multi(_));
+        self.xfer_fwd = Some(XferFwd { at: self.instret, reg: dst & 0xFF, new, first, reads: 0, last: 6, status: false, cyc: self.start_cycle, mul, float });
     }
 
     /// Before an instruction: the branch after the transfer keeps the
@@ -4578,11 +4600,46 @@ impl<'p> Machine<'p> {
             return Ok(None);
         }
         if x.status {
-            self.xfer_fwd = None;
+            // And a DAG use that begins seven cycles after the transfer
+            // began (the sixth instruction on, the status read taking a
+            // cycle) sees the compute's result, an ALU operation's or a
+            // shift's; after a multiply the transferred value (the
+            // board, 2026-12-12: `R9 = ABS R11, I3 = R9`, then `BIT CLR
+            // ASTATX 0x0`, `R6 = ASTATX`, `R6 = STKYX`, `R6 = MODE1`,
+            // `R6 = ASTATY`, `BIT TST ASTATX 0x1` or `BIT SET STKYX 0x0`,
+            // then NOPs, and `I3 = MODIFY (I3, 62)` or `BITREV (I3, 3)` at
+            // the sixth instruction, the fifth after a cycle of wait
+            // between, adds to ABS R11; M3 and B3 alike, `R4 = I3` reads
+            // R9 as it was; after a float add a value of no register's;
+            // `R6 = USTAT1`, `ASTATX = R6` or `BIT SET MODE1 0x0` there
+            // none of this; insn_fuzz seed 2113189405).
             let (group, n) = (x.reg >> 4 & 0xF, (x.reg & 15) as usize);
+            if k >= 2 && self.start_cycle >= x.cyc + 7 {
+                self.xfer_fwd = None;
+                let addressed = i_regs_addressed(instr);
+                let uses = if group == 2 { addressed != 0 } else { addressed & 1 << n != 0 };
+                if self.start_cycle != x.cyc + 7 || !uses || x.mul || restart {
+                    return Ok(None);
+                }
+                if x.float {
+                    let name = ["", "I", "M", "L", "B"][group as usize];
+                    return Err(format!(
+                        "a DAG use of {name}{n} seven cycles after a transfer into it beside a float compute writing its source and a status read is not modelled"
+                    ));
+                }
+                let Some(v) = x.new else { return Ok(None) };
+                let (real, real_b) = match group {
+                    1 => (std::mem::replace(&mut self.i[n], v), 0),
+                    2 => (std::mem::replace(&mut self.m[n], v), 0),
+                    3 => (std::mem::replace(&mut self.l[n], v), 0),
+                    _ => (std::mem::replace(&mut self.i[n], v), std::mem::replace(&mut self.b[n], v)),
+                };
+                return Ok(Some(XferSwap { group, n, v, real, real_b }));
+            }
             let Some(v) = x.first.filter(|_| k == 2 && Self::ureg_read_by(instr) == Some(x.reg)) else {
                 return Ok(None);
             };
+            self.xfer_fwd = None;
             let (real, real_b) = match group {
                 1 => (std::mem::replace(&mut self.i[n], v), 0),
                 2 => (std::mem::replace(&mut self.m[n], v), 0),
@@ -4676,7 +4733,7 @@ impl<'p> Machine<'p> {
         }
         let hit = |g: u32| set == Some(g << 4 | n);
         done |= hit(group) || (group == 1 && hit(4)) || (group == 4 && hit(1)) || (matches!(group, 1 | 4) && moved);
-        if done || matches!(*instr, Instruction::BitOp { op: 0 | 1, sreg: 2, .. }) || k + x.reads >= x.last {
+        if done || matches!(*instr, Instruction::BitOp { op: 0 | 1, sreg: 2, .. }) || !x.status && k + x.reads >= x.last {
             self.xfer_fwd = None;
         }
     }
@@ -7956,6 +8013,12 @@ impl<'p> Machine<'p> {
     }
 
     /// The condition an instruction runs under, if it has the field.
+    /// A jump, call or return, with or without a compute or ELSE.
+    fn is_branch_instr(instr: &Instruction) -> bool {
+        use Instruction::*;
+        matches!(instr, Branch { .. } | BranchCompute { .. } | IndirectBranch { .. } | JumpElseMove { .. } | Return { .. })
+    }
+
     fn instr_cond(instr: &Instruction) -> Option<u8> {
         use Instruction::*;
         match *instr {
@@ -8355,6 +8418,17 @@ impl<'p> Machine<'p> {
             return Err(Self::stop(e));
         }
         let glitch_m = self.glitch_apply();
+        // A read of the I register as such right after the compute that
+        // arms the wrong base reads that base too (the board, 2026-12-12:
+        // `F9 = F2 + F3, I3 = R9` or a float multifunction, then `R5 = R9
+        // + 1`, `R9 = R9 OR FDEP R1 BY R2` or a multifunction reading R9,
+        // then `R4 = I3` reads the fixed-point adder's output).
+        let glitch_read = self
+            .glitch
+            .as_ref()
+            .filter(|g| g.at + 2 == self.instret && g.reg >> 4 == 1 && Self::ureg_read_by(&instr) == Some(g.reg & 0xFF))
+            .and_then(|g| g.value.map(|v| ((g.reg & 15) as usize, v)))
+            .map(|(n, v)| (n, std::mem::replace(&mut self.i[n], v)));
         let xfer = match self.xfer_fwd_apply(&instr, restart) {
             Ok(x) => x,
             Err(e) => return Err(Self::stop(e)),
@@ -8552,11 +8626,14 @@ impl<'p> Machine<'p> {
             self.bsat_at = u64::MAX - 1;
         }
         self.glitch_i = None;
+        if let Some((k, real)) = glitch_read {
+            self.i[k] = real;
+        }
         if let Some((k, real)) = glitch_m {
             self.m[k] = real;
         }
         let halted = halted.map_err(|e| Self::stop(format!("{e} at 0x{pc:x} ({}): {}", self.prog.locate(pc), dec.text)))?;
-        self.glitch_track(&instr, latch);
+        self.glitch_track(&instr, latch, self.flushes != flushes_before);
         // A change of ALUSAT reaches a branch's LT an instruction late.
         // So does a BIT SET, CLR or TGL of MODE1 that waits (`BitOp`),
         // whatever it changes, the branch right after taking ALUSAT as
@@ -10156,9 +10233,15 @@ impl<'p> Machine<'p> {
                     // B3 = 0x1000 and I3 = 0x1004, BITREV (I3, 0xC) is
                     // 0x08080000, the reversed 0x1010, with CBUFEN or
                     // without (2026-12-07, xtest/insn_fuzz.py).
+                    // Ib as the DAG reads it, the board's wrong base
+                    // included (`glitch_track`; the board, 2026-12-12:
+                    // `BITREV (I3, 3)` six on from a transfer into I3 beside
+                    // a float multiply with a dual add/subtract reverses
+                    // the adder's output; insn_fuzz seed 1295143356).
                     let n = (i_reg & 15) as usize;
                     self.dag_wait(n);
-                    self.i[(dst & 15) as usize] = self.i[n].wrapping_add(value as u32).reverse_bits();
+                    let base = self.dag_i(n, true);
+                    self.i[(dst & 15) as usize] = base.wrapping_add(value as u32).reverse_bits();
                 } else {
                     self.modify((i_reg & 15) as usize, (dst & 15) as usize, value, width)?;
                 }
@@ -18677,5 +18760,70 @@ mod tests {
                 assert_eq!(t(first, second), plain + 1, "{first}; {second}");
             }
         }
+    }
+
+    /// A transfer into a DAG register from a data register the compute
+    /// beside it writes, then a status read: the DAG use that begins
+    /// seven cycles after the transfer sees the compute's result, an ALU
+    /// operation's or a shift's, not a multiply's (the board, 2026-12-12;
+    /// insn_fuzz seed 2113189405).
+    #[test]
+    fn a_dag_use_seven_cycles_after_a_transfer_and_a_status_read_sees_the_compute() {
+        let i3 = |xfer: &str, k1: &str, nops: usize, use_: &str| {
+            let mut v = vec!["R9 = 0x100", "R11 = 0x2000", "R1 = 0x10", "I3 = 0x40", "NOP", "NOP", "NOP", "NOP", "NOP", "NOP", xfer, k1];
+            v.extend(std::iter::repeat_n("NOP", nops));
+            v.push(use_);
+            run(&v).i[3]
+        };
+        let m = "I3 = MODIFY (I3, 62)";
+        for k1 in ["R6 = ASTATX", "BIT CLR ASTATX 0x0", "BIT TST ASTATX 0x1", "R6 = STKYX", "R6 = MODE1"] {
+            assert_eq!(i3("R9 = ABS R11, I3 = R9", k1, 4, m), 0x203E, "{k1}");
+            assert_eq!(i3("R9 = ABS R11, I3 = R9", k1, 3, m), 0x13E, "{k1}");
+            assert_eq!(i3("R9 = ABS R11, I3 = R9", k1, 5, m), 0x13E, "{k1}");
+            assert_eq!(i3("R9 = LSHIFT R11 BY R1, I3 = R9", k1, 4, m), 0x2000_003E, "{k1}");
+            assert_eq!(i3("R9 = R11 * R1 (SSI), I3 = R9", k1, 4, m), 0x13E, "{k1}");
+        }
+        for k1 in ["NOP", "R6 = USTAT1", "ASTATX = R6", "BIT SET MODE1 0x0"] {
+            assert_eq!(i3("R9 = ABS R11, I3 = R9", k1, 4, m), 0x13E, "{k1}");
+        }
+        assert_eq!(i3("R9 = ABS R11, I3 = R9", "R6 = ASTATX", 4, "R4 = I3"), 0x100);
+    }
+
+    /// The board's wrong DAG base after a transfer beside a float compute
+    /// (`glitch_track`): a float multiply with a dual add/subtract arms
+    /// it too, BITREV takes it, a read of the register right after the
+    /// arming compute reads it, and a branch that waits for its flags in
+    /// between undoes it (the board, 2026-12-12; insn_fuzz seeds
+    /// 1295143356 and 656507356).
+    #[test]
+    fn the_wrong_dag_base_after_a_float_transfer_in_more_forms() {
+        let pre = ["R3 = 0x3F800000", "R13 = 0x40000000", "R0 = 0x21", "R14 = 0x55", "R2 = 3", "I3 = 0x40", "M3 = -2", "R10 = 0x1234",
+                   "R11 = 0x4321", "R12 = R10 + R11", "NOP", "NOP", "NOP", "NOP", "NOP", "NOP"];
+        let run_i3 = |body: &[&str]| {
+            let mut v = pre.to_vec();
+            v.extend_from_slice(body);
+            run(&v).i[3]
+        };
+        let x = "F6 = F3 + F13, F0 = F3 - F13, I3 = R0";
+        let k1 = "R0 = R0 OR FDEP R14 BY R2";
+        let plain = 0x21u32.wrapping_sub(2);
+        let bad = run_i3(&[x, k1, "NOP", "NOP", "NOP", "NOP", "MODIFY (I3, M3)"]);
+        assert_ne!(bad, plain);
+        // R0's FDEP leaves SZ clear: `IF SZ JUMP` falls through, waiting.
+        assert_eq!(run_i3(&[x, k1, "NOP", "IF SZ JUMP (PC, 2)", "NOP", "NOP", "MODIFY (I3, M3)"]), plain);
+        assert_eq!(run_i3(&[x, k1, "NOP", "NOP", "NOP", "IF SZ JUMP (PC, 2)", "MODIFY (I3, M3)"]), plain);
+        let m = {
+            let mut v = pre.to_vec();
+            v.extend_from_slice(&[x, k1, "R4 = I3"]);
+            run(&v)
+        };
+        assert_eq!(m.rf(4), bad.wrapping_add(2));
+        assert_eq!(run_i3(&[x, k1, "NOP", "NOP", "NOP", "NOP", "BITREV (I3, 3)"]), bad.wrapping_add(5).reverse_bits());
+        let mul = "F13 = F0 * F6, F9 = F11 + F13, F12 = F11 - F13, I3 = R9";
+        let i = run_i3(&["R9 = 0x100", "R11 = 0x3F800000", mul, "R5 = R9 + 1", "NOP", "NOP", "NOP", "NOP", "I3 = MODIFY (I3, 62)"]);
+        let fixed = run_i3(&["R9 = 0x100", "R11 = 0x3F800000", "R9 = R11 + R13, I3 = R9", "R5 = R9 + 1", "NOP", "NOP", "NOP", "NOP",
+                             "I3 = MODIFY (I3, 62)"]);
+        assert_eq!(fixed, 0x100 + 62);
+        assert_ne!(i, 0x100 + 62);
     }
 }
