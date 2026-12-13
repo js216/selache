@@ -573,6 +573,40 @@ fn uses_dreg(instr: &Instruction) -> Option<bool> {
     }
 }
 
+/// The system-register access of an instruction that costs a counter
+/// loop's first pass (`SysAccess`), if any.  BIT TST and XOR of MODE2,
+/// USTAT or IMASK, and reads of MODE2, USTAT and IMASK cost nothing
+/// there (the board, item 57's grids).
+fn sys_access(instr: &Instruction) -> Option<SysAccess> {
+    use Instruction::*;
+    let stat = |u: u32| (0x76..=0x79).contains(&(u & 0xFF));
+    let read = |u: u32| stat(u) || matches!(u & 0xFF, 0x72 | 0x67 | 0x68);
+    let write = |u: u32| {
+        if stat(u) {
+            Some(SysAccess::StatMove)
+        } else if matches!(u & 0xFF, 0x72 | 0x74) {
+            Some(SysAccess::ModeWrite)
+        } else {
+            None
+        }
+    };
+    match *instr {
+        BitOp { op: 0 | 1 | 4, sreg, .. } => Some(match sreg & 0xF {
+            6..=9 => SysAccess::StatBit,
+            2 => SysAccess::Mode1Bit,
+            4 => SysAccess::ModeWrite,
+            _ => SysAccess::OtherBit,
+        }),
+        BitOp { op: 2 | 3, sreg, .. } if matches!(sreg & 0xF, 2 | 6..=9) => Some(SysAccess::Read),
+        URegMove { dest, src } | UregTransfer { dst_ureg: dest, src_ureg: src, .. } => {
+            write(dest).or(read(src).then_some(SysAccess::Read))
+        }
+        LoadImm { ureg, .. } => write(ureg),
+        StackOp { ops } if ops & 0x18 != 0 => Some(SysAccess::ModeWrite),
+        _ => None,
+    }
+}
+
 /// The I registers (0 to 15) an instruction loads through.
 fn load_i_regs(instr: &Instruction) -> Vec<u32> {
     let g = |pm: bool| if pm { 8 } else { 0 };
@@ -707,6 +741,65 @@ struct LoopExit {
     /// and whether a second has been met.
     dp_first: Option<(u32, i64)>,
     dp_second: bool,
+    /// What the system-register accesses of a counter loop's first pass
+    /// cost at its end (`sys_access`), how many there were, the time of
+    /// a MODE write among them, and the first one's kind and place.
+    sys: i64,
+    sys_n: u8,
+    sys_mode_t: Option<u64>,
+    sys_first: Option<(SysAccess, u32)>,
+}
+
+/// A system-register access whose place in a counter loop's first pass
+/// costs the loop cycles on the board (`sys_access`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SysAccess {
+    /// BIT SET, CLR or TGL of ASTATx, ASTATy, STKYx or STKYy.
+    StatBit,
+    /// A read of one of them, of MODE1, LCNTR or CURLCNTR, or BIT TST
+    /// or XOR of one of them or MODE1.
+    Read,
+    /// A move into ASTATx, ASTATy, STKYx or STKYy.
+    StatMove,
+    /// BIT SET, CLR or TGL of MODE1.
+    Mode1Bit,
+    /// A move into MODE1 or MODE2, a BIT operation writing MODE2, PUSH
+    /// or POP STS.
+    ModeWrite,
+    /// BIT SET, CLR or TGL of another system register (USTAT1, IMASK).
+    OtherBit,
+}
+
+impl SysAccess {
+    /// What one access at time `t` (places from the body's top plus the
+    /// waits before it) of the first pass costs the loop, in a body of
+    /// five or more (the board, 2026-12-12, by EMUCLK, item 57's grids:
+    /// one access at each place of bodies of 1 to 12, 1 to 4 passes, the
+    /// cost once a loop whatever the passes).
+    fn window(self, t: u64) -> i64 {
+        let w: &[i64] = match self {
+            SysAccess::StatBit => &[0, 0, 0, 1, 2, 2],
+            SysAccess::Read | SysAccess::StatMove => &[0, 0, 0, 0, 1, 1],
+            SysAccess::Mode1Bit => &[3, 4, 5, 5, 6, 1],
+            SysAccess::ModeWrite => &[2, 3, 4, 5, 5],
+            SysAccess::OtherBit => &[],
+        };
+        w.get(t as usize).copied().unwrap_or(0)
+    }
+
+    /// The same for the one access of a body of 1 to 4 (5 for a move into
+    /// a status register), at place `q` from 0, measured whole.
+    fn short(self, len: u32, q: u32) -> Option<i64> {
+        let t: &[&[i64]] = match self {
+            SysAccess::StatBit => &[&[4], &[1, 2], &[2, 2, 0], &[2, 0, 0, 1]],
+            SysAccess::Read => &[&[2], &[0, 1], &[1, 1, 0], &[1, 0, 0, 0]],
+            SysAccess::StatMove => &[&[0], &[0, 0], &[0, 1, 1], &[1, 1, 0, 0], &[1, 0, 0, 0, 1]],
+            SysAccess::Mode1Bit => &[&[1], &[4, -3], &[3, 4, -4], &[3, 4, 5, -4]],
+            SysAccess::ModeWrite => &[&[1], &[2, -4], &[2, 3, -4], &[2, 3, 4, -4]],
+            SysAccess::OtherBit => &[&[2], &[0, 0], &[0, 0, 0], &[0, 0, 0, 0]],
+        };
+        t.get(len.checked_sub(1)? as usize).and_then(|r| r.get(q as usize)).copied()
+    }
 }
 
 impl LoopExit {
@@ -5346,13 +5439,15 @@ impl<'p> Machine<'p> {
     /// MODE1STK stalls a cycle, as does any access of TPERIOD or TCOUNT and
     /// a read of IMASK, USTAT1-4, MMASK or MODE2 the instruction after one
     /// wrote it (on the board too for ASTAT and MODE1: xtest/simcal_mb.py
-    /// set 3, c0_j_astat_read and c0_j_mode1_read).
+    /// set 3, c0_j_astat_read and c0_j_mode1_read).  A read of CURLCNTR
+    /// stalls a cycle too (the board, 2026-12-12, by EMUCLK: in straight
+    /// code, after a loop and on every pass in one; item 57).
     fn sysreg_read_wait(&mut self, u: u32) {
         let u = u & 0xFF;
         if (0x76..=0x79).contains(&u) {
             self.stat_read_at = self.instret;
         }
-        let always = matches!(u, 0x60 | 0x61 | 0x64 | 0x65 | 0x68 | 0x6E | 0x6F | 0x72 | 0x75..=0x7A | 0x7C | 0x7D);
+        let always = matches!(u, 0x60 | 0x61 | 0x64 | 0x65 | 0x67 | 0x68 | 0x6E | 0x6F | 0x72 | 0x75..=0x7A | 0x7C | 0x7D);
         let written = matches!(u, 0x70 | 0x71 | 0x73 | 0x74 | 0x7B | 0x7E | 0x7F)
             && self.sysreg_written == Some((u, self.instret.wrapping_sub(1)));
         // Not right after a status push or pop, whose own wait covers it
@@ -9190,7 +9285,52 @@ impl<'p> Machine<'p> {
                     lp.exit.one_slow_dm = conflict
                         || self.data_blocks & (DATA_WRITTEN | DATA_IN_L2) == DATA_WRITTEN | DATA_IN_L2;
                 }
+                // A system-register access of a counter loop's first pass
+                // (`SysAccess`): its cost at the end by its time, the
+                // accesses after it later by the cycle it holds (the
+                // board, item 57's grids: two at every pair of places in
+                // bodies of 2 to 8, and one before a multiply's wait).
+                // Within two places after a MODE write, or two in a body
+                // of 4 or less, is not modelled.
+                if let (15, Some(c)) = (lp.term, sys_access(&instr)) {
+                    let mode = matches!(c, SysAccess::Mode1Bit | SysAccess::ModeWrite);
+                    let e = &mut lp.exit;
+                    e.sys_n = e.sys_n.saturating_add(1);
+                    let cost = match e.sys_mode_t {
+                        Some(tm) if at >= tm + 3 => 0,
+                        Some(_) => {
+                            return Err(Self::stop(format!(
+                                "a system-register access within two places of a MODE write in a counter loop's first pass (0x{pc:x}) is not modelled"
+                            )));
+                        }
+                        None if mode && pc == lp.end => -4,
+                        None => c.window(at),
+                    };
+                    if e.sys_mode_t.is_none() {
+                        if mode {
+                            e.sys_mode_t = Some(at);
+                        } else if c != SysAccess::OtherBit {
+                            fp.late += if c == SysAccess::StatBit { 1 } else { (1 - cost) as u64 };
+                        }
+                    }
+                    e.sys += cost;
+                    e.sys_first = e.sys_first.or(Some((c, fp.place)));
+                }
                 fp.place += 1;
+                if pc == lp.end && lp.exit.sys_n > 0 {
+                    if let Some((c, q)) = lp.exit.sys_first {
+                        match c.short(fp.place, q) {
+                            Some(v) if lp.exit.sys_n == 1 => lp.exit.sys = v,
+                            _ if fp.place <= 4 && lp.exit.sys_n > 1 => {
+                                return Err(Self::stop(format!(
+                                    "two system-register accesses in a counter loop of {} (0x{:x}) are not modelled",
+                                    fp.place, lp.start
+                                )));
+                            }
+                            _ => {}
+                        }
+                    }
+                }
                 if pc == lp.end {
                     lp.exit.len = fp.place;
                     lp.exit.last_dag_wait = self.dag_held > 0 && !before;
@@ -9412,6 +9552,11 @@ impl<'p> Machine<'p> {
                     // after 3 to 5 passes, all a cycle under selsim's).
                     if lp.term != 15 && lp.term != 31 {
                         self.cycles = self.cycles.wrapping_add_signed(lp.stat_exit().map_err(Self::stop)?);
+                    }
+                    // A counter loop's system-register accesses on its
+                    // first pass (`SysAccess`).
+                    if lp.term == 15 && !lp.f1 {
+                        self.cycles = self.cycles.wrapping_add_signed(lp.exit.sys);
                     }
                     if !lp.f1 {
                         self.cycles += if lp.term == 15 { 11 } else { 10 };
@@ -14875,6 +15020,45 @@ mod tests {
         assert_eq!(with(d, &["NOP", "NOP", "NOP", "NOP", "R7 = I3"]).rf(7), 0x1000);
         assert_eq!(with("F10 = F15 + F0, F1 = F15 - F0, I3 = R1", &["NOP", "NOP", "NOP", "NOP", "MODIFY (I3, 0)"]).i[3], 0x2E0);
         assert_eq!(with("R10 = R15 + R0, I3 = R10", &["NOP", "NOP", "NOP", "NOP", "MODIFY (I3, 1)"]).i[3], 0x1001);
+    }
+
+    /// A system-register access on a counter loop's first pass costs the
+    /// loop by its place, once whatever the passes (the board,
+    /// 2026-12-12, item 57's grids; SysAccess).  A read of CURLCNTR
+    /// stalls a cycle anywhere.
+    #[test]
+    fn system_register_accesses_on_a_loop_s_first_pass() {
+        let looped = |n: u32, body: &[&str]| {
+            let mut v = vec![format!("LCNTR = {n}, DO (PC, {}) UNTIL LCE", body.len())];
+            v.extend(body.iter().map(|s| s.to_string()));
+            v.push("NOP".into());
+            let v: Vec<&str> = v.iter().map(String::as_str).collect();
+            clk(&["R2 = 1", "R3 = MODE1"], &v)
+        };
+        let more = |n: u32, op: &str, l: usize, qs: &[usize]| {
+            let mut b = vec!["NOP"; l];
+            for &q in qs {
+                b[q - 1] = op;
+            }
+            // Beyond what the accesses cost in straight code.
+            let own = clk(&["R2 = 1", "R3 = MODE1"], &[op, "NOP"]) as i64 - clk(&["R2 = 1", "R3 = MODE1"], &["NOP", "NOP"]) as i64;
+            looped(n, &b) as i64 - looped(n, &vec!["NOP"; l]) as i64 - own * qs.len() as i64 * i64::from(n)
+        };
+        for n in [1, 2, 4] {
+            assert_eq!(more(n, "BIT SET ASTATX 0x1", 8, &[5]), 2);
+            assert_eq!(more(n, "BIT SET ASTATX 0x1", 8, &[1]), 0);
+            assert_eq!(more(n, "BIT SET ASTATX 0x1", 1, &[1]), 4);
+            assert_eq!(more(n, "R4 = ASTATX", 8, &[5]), 1);
+            assert_eq!(more(n, "BIT SET MODE1 0x2000", 8, &[1]), 3);
+            assert_eq!(more(n, "BIT SET MODE1 0x2000", 8, &[8]), -4);
+            assert_eq!(more(n, "MODE1 = R3", 8, &[3]), 4);
+            assert_eq!(more(n, "ASTATX = R2", 3, &[2]), 1);
+            assert_eq!(more(n, "BIT SET USTAT1 0x1", 8, &[5]), 0);
+            // Two: the first holds the second's place a cycle on.
+            assert_eq!(more(n, "BIT SET ASTATX 0x1", 8, &[1, 5]), 2);
+            assert_eq!(more(n, "BIT SET ASTATX 0x1", 8, &[2, 4]), 2);
+        }
+        assert_eq!(clk(&[], &["R3 = CURLCNTR", "NOP"]), clk(&[], &["NOP", "NOP"]) + 1);
     }
 
     /// A conditional instruction two after the compute that made its LT,
