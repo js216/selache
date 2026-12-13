@@ -4932,6 +4932,19 @@ impl<'p> Machine<'p> {
         }
     }
 
+    /// A conditional data access: its condition, whether it stores, and
+    /// its data register (a load's into another register is None's).
+    fn cond_access(instr: &Instruction) -> Option<(u8, bool, u32)> {
+        use Instruction::*;
+        let (cond, write, reg) = match *instr {
+            UregDagMove { cond, write, ureg, .. } | SubWordMove { cond, write, ureg, .. } => (cond, write, ureg),
+            ComputeLoadStore { cond, access, dreg, .. } => (cond, access.write, dreg),
+            ImmShiftMem { cond, write, dreg, .. } => (cond, write, dreg),
+            _ => return None,
+        };
+        (cond != 31 && (write || (reg >> 4) & 0xF == 0)).then_some((cond, write, reg))
+    }
+
     fn data_access(instr: &Instruction) -> Option<bool> {
         use Instruction::*;
         match *instr {
@@ -8434,9 +8447,21 @@ impl<'p> Machine<'p> {
         // than `DM(I0, M0) = R5` before them; with a NOP between none;
         // insn_fuzz seed 1362951955's probes).  A wait of the read's own
         // DAG register covers it.
-        if self.else_store_at != 0 && self.else_store_at + 1 == self.instret && Self::reads_memory(&instr) {
+        let store_read = self.else_store_at != 0 && self.else_store_at + 1 == self.instret && Self::reads_memory(&instr);
+        if store_read {
             self.cycles += 1;
         }
+        // So after any conditional store, run or not: Types 3, 4 and 6
+        // with or without a compute, DM or PM, a register, PX or a DAG
+        // register, a long word or a byte (the board, 2026-12-12, item
+        // 57's grid: then a load through another I register, DM or PM,
+        // or one beside a compute, a cycle more than after a plain store;
+        // a store, a compute or a NOP after it not).
+        let cond_access = Self::cond_access(&instr);
+        if let Some((_, true, _)) = cond_access {
+            self.else_store_at = self.instret;
+        }
+        let cond_access_late = cond_access.is_some_and(|(c, ..)| self.cond_set_just_before(c));
         let prev = std::mem::replace(&mut self.ex_prev, ExPrev::Other);
         if prev == ExPrev::ExLoad && exclusive.is_none() {
             if Self::data_access(&instr).is_some() {
@@ -8658,6 +8683,39 @@ impl<'p> Machine<'p> {
         } else {
             branch_late
         };
+        // A conditional load under a condition the instruction before set
+        // is late for the next compute reading its register, run or not
+        // (the board, 2026-12-12, item 57's grid: `IF LE R4 = DM(I1, M0)`,
+        // `= DM(I1, 1)`, `= DM(2, I1)`, `= PM(I8, M8)`, a byte load, or one
+        // beside an add or a multiply, right after the add that set LE,
+        // then an add, a multiply, a shift, a float add or a PASS beside a
+        // load reading R4 a cycle more; with the flags set long before
+        // not; a store of R4 not).
+        // The compute beside a conditional access run so is late for the
+        // next compute too (the same grid: `IF LE R4 = R4 + 1, DM(I0, M0)
+        // = R1` or `, R6 = DM(I0, M0)` run, then `R6 = R4 + 1` a cycle
+        // more).
+        if let (true, Some((_, write, d))) = (cond_access_late, cond_access) {
+            for p in self.producers.iter_mut().filter(|p| p.at == now) {
+                p.cond = true;
+            }
+            let ps = &mut self.producers[(d & 15) as usize];
+            if !write && ps.at != now {
+                *ps = Producer { at: now, cond: true, ..Producer::default() };
+            }
+            // Beside a late conditional shift, a shift next reading the
+            // load waits the one cycle (`shift_after_late_shift`).
+            if !write && self.late_cond_shift.0 == now {
+                self.late_cond_shift.1.push(d & 15);
+            }
+        }
+        // A read after a conditional store waits its cycle within a wait
+        // of the compute beside it (the same grid: `IF LE R4 = R4 + 1,
+        // DM(I0, M0) = R1` not run right after LE was set, then `R5 = R4 +
+        // 1, R6 = DM(I1, M1)` a cycle more, not two).
+        if store_read && self.compute_held > 0 {
+            self.cycles -= 1;
+        }
         for r in branch_late.into_iter().filter(|&r| r < 16).map(|r| r as usize) {
             for ps in [&mut self.producers, &mut self.producers_y] {
                 if ps[r].at == now {
@@ -15020,6 +15078,37 @@ mod tests {
         assert_eq!(with(d, &["NOP", "NOP", "NOP", "NOP", "R7 = I3"]).rf(7), 0x1000);
         assert_eq!(with("F10 = F15 + F0, F1 = F15 - F0, I3 = R1", &["NOP", "NOP", "NOP", "NOP", "MODIFY (I3, 0)"]).i[3], 0x2E0);
         assert_eq!(with("R10 = R15 + R0, I3 = R10", &["NOP", "NOP", "NOP", "NOP", "MODIFY (I3, 1)"]).i[3], 0x1001);
+    }
+
+    /// A read of memory right after a conditional store waits a cycle,
+    /// the store run or not; a conditional load under a condition set
+    /// just before is late for the next compute reading it, run or not,
+    /// as is the compute beside such an access (the board, 2026-12-12,
+    /// item 57's grids).
+    #[test]
+    fn conditional_accesses_after_fresh_flags() {
+        let pre = ["R1 = 5", "R2 = 7", "R4 = 1", "I0 = 0xB0800", "M0 = 1", "I1 = 0xB0810", "M1 = 1", "I8 = 0x2C0010", "M8 = 0"];
+        let t = |body: &[&str]| clk(&pre, body);
+        // LE false (R9 > 0), then true (R9 = 0).
+        for set in ["R9 = R2 + R2", "R9 = R2 - R2"] {
+            for st in ["IF LE DM(I0, M0) = R1", "IF LE R4 = R4 + 1, DM(I0, M0) = R1", "IF LE PM(I8, M8) = R1", "IF LE DM(I0, 1) = R1"] {
+                for rd in ["R10 = DM(I1, M1)", "R10 = PM(I8, M8)", "R5 = R10 + 1, R10 = DM(I1, M1)"] {
+                    if st.contains("PM") && rd.contains("PM") {
+                        continue;
+                    }
+                    assert_eq!(t(&["NOP", st, rd]), t(&["NOP", &st[6..], rd]) + 1, "{st} | {rd}");
+                }
+                assert_eq!(t(&["NOP", st, "DM(I1, M1) = R10"]), t(&["NOP", &st[6..], "DM(I1, M1) = R10"]), "{st}");
+            }
+            for ld in ["IF LE R4 = DM(I1, M0)", "IF LE R4 = PM(I8, M8)", "IF LE R5 = R5 + 1, R4 = DM(I1, M1)"] {
+                for u in ["R5 = R4 + 1", "R5 = R4 * R4 (SSI)", "F5 = F4 + F4"] {
+                    assert_eq!(t(&[set, ld, u]), t(&[set, ld, "R5 = R10 + 1"]) + 1, "{set} | {ld} | {u}");
+                    assert_eq!(t(&[set, "NOP", ld, u]), t(&[set, "NOP", ld, "R5 = R10 + 1"]), "{set} | {ld} | {u}");
+                }
+            }
+        }
+        let run_late = |acc: &str, u: &str| clk(&pre, &["R9 = R2 - R2", acc, u]);
+        assert_eq!(run_late("IF LE R4 = R4 + 1, DM(I0, M0) = R1", "R10 = R4 + 1"), run_late("IF LE R4 = R4 + 1, DM(I0, M0) = R1", "R10 = R2 + 1") + 1);
     }
 
     /// A system-register access on a counter loop's first pass costs the
