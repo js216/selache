@@ -1,18 +1,3 @@
-55. [correctness] A BIT SET, CLR or TGL of ASTATx and the condition or
-   flag input of the next instructions (insn_fuzz, board):
-   - `BIT SET ASTATX 0x2FFF`, `IF NOT AC R13 = -R8`, `IF GE R3 = R12 +
-     R15 + CI`: the board adds the carry, selsim not (777858 b22).
-   - `IF AC R11 = TRUNC F12 BY R8`, `BIT SET ASTATX 0x3F5D`, `IF NOT
-     AC R14 = R9 - R3 + CI - 1, R11 <-> S12`: the board runs it,
-     selsim not (2113193812 b14).
-   - `BIT TGL ASTATX 0x2EDD`, `IF MV F1 = RECIPS F10`, `R2 = EXP R7
-     (EX)`: board 1, selsim -1 (2113190113 b28); likewise `BIT SET
-     ASTATX 0x2AC2`, `IF LE F4 = -F6`, `R6 = EXP R2 (EX)` (2113197248
-     b110).
-   Fix the class: each ASTATx/y bit written by BIT, then conditions
-   and flag inputs (CI, EXP's EX, ...) one and two instructions on,
-   with the instruction between run or not, from board probes.
-
 42. [tooling] Coverage of the instruction set: count which encoding-table
    entries and syntax forms the tests, item 40 and item 41 exercise, and
    report those none does.  Unexercised means unchecked.
