@@ -1561,6 +1561,8 @@ pub struct Machine<'p> {
     /// instruction.
     flags_cycle: [u64; 5],
     flags_before: [u64; 5],
+    /// R0-R15 and S0-S15 before a SIMD instruction's PEx half (simd_y).
+    rs_pre: ([u64; 16], [u64; 16]),
     /// The running instruction's encoded Ry field (`load::ry_field`).
     ry: Option<u32>,
     /// Its Rx field (bits 7:4 of the compute field), for BITEXT, which
@@ -2152,6 +2154,7 @@ impl<'p> Machine<'p> {
             fwd_force: None,
             flags_cycle: [0; 5],
             flags_before: [0; 5],
+            rs_pre: ([0; 16], [0; 16]),
             ry: None,
             rx_field: None,
             bit_op: false,
@@ -8137,6 +8140,9 @@ impl<'p> Machine<'p> {
         let mut before = self.i;
         let simd = self.peyen_lag;
         self.simd = simd;
+        if simd {
+            self.rs_pre = (self.r, self.s);
+        }
         self.peyen_lag = self.mode1 & MODE1_PEYEN != 0;
         self.data_blocks = 0;
         self.dual_pm_l2 = false;
@@ -9462,7 +9468,38 @@ impl<'p> Machine<'p> {
         // wrote, as the branch does (the board, 2026-12-07: `ASTATX = R15;
         // IF AV JUMP (PC, 2), ELSE F12 = F10 + F0` by S15's AV).
         self.cond_as_branch = is_branch;
-        let res = self.as_pey(|m| m.exec(instr, pc, next, false));
+        // The two halves of a move read their sources before either
+        // writes: in SIMD `IF NOT AC S11 = R11` (PEy: R11 = S11) swaps
+        // the two on the board (2026-12-12, insn_fuzz seed 5252, the
+        // 32-bit Type 5b word 70a7adbf), where PEy read the R11 PEx had
+        // just written.  PEy's source, a data register, is set back to
+        // what it held for its half.
+        let pre_src = match *instr {
+            URegMove { src, dest } | UregTransfer { src_ureg: src, dst_ureg: dest, compute: None, .. }
+                if src < 0x10 || (0x50..0x60).contains(&src) =>
+            {
+                Some((src, dest))
+            }
+            _ => None,
+        };
+        let (rp, sp) = self.rs_pre;
+        let res = self.as_pey(|m| {
+            let Some((src, dest)) = pre_src else {
+                return m.exec(instr, pc, next, false);
+            };
+            // As PEy, m.r is PEx's S file and m.s its R file.
+            let k = (src & 15) as usize;
+            let keep = if src < 0x10 { std::mem::replace(&mut m.r[k], sp[k]) } else { std::mem::replace(&mut m.s[k], rp[k]) };
+            let res = m.exec(instr, pc, next, false);
+            if dest != src {
+                if src < 0x10 {
+                    m.r[k] = keep;
+                } else {
+                    m.s[k] = keep;
+                }
+            }
+            res
+        });
         self.cond_as_branch = false;
         // A DAG register the access post-modifies, or MODIFY, steps when
         // either element's condition holds (the board, 2026-12-07: `IF EQ
@@ -14283,6 +14320,24 @@ mod tests {
         assert_eq!((m.rf(3), m.rf(7)), (0x55, 0x99));
         let m = with("DM(I0, M5) = R5, R6 = PM(I8, M13)");
         assert_eq!(m.rf(6), 0x5555);
+    }
+
+    /// In SIMD a move between a register and its complement swaps them:
+    /// each half reads its source before either writes (the board,
+    /// 2026-12-12, `IF NOT AC S11 = R11`; R11 read S11's value).
+    #[test]
+    fn simd_move_to_the_complement_swaps() {
+        let pre = ["R11 = 0x11", "S11 = 0x22", "R2 = 0x33", "S2 = 0x44", "BIT SET MODE1 0x200000", "NOP", "NOP"];
+        let post = ["BIT CLR MODE1 0x200000", "NOP", "NOP", "R5 = S11", "R6 = S2"];
+        for i in ["S11 = R11", "IF EQ S11 = R11", "IF NE S11 = R11", "R11 = S11"] {
+            let m = run(&[&pre[..], &[i], &post[..]].concat());
+            let taken = i != "IF EQ S11 = R11";
+            assert_eq!((m.rf(11), m.rf(5)), if taken { (0x22, 0x11) } else { (0x11, 0x22) }, "{i}");
+        }
+        // A move between registers that are not each other's complement
+        // is a move in each element.
+        let m = run(&[&pre[..], &["S2 = R11"], &post[..]].concat());
+        assert_eq!((m.rf(2), m.rf(6)), (0x22, 0x11));
     }
 
     /// Sixteen words 0xA0 + k from word 0xB0800 (byte 0x2C2000), then
