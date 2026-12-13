@@ -1,25 +1,3 @@
-53. [correctness] selsim reads SF wrong after the bit FIFO moves.
-   insn_fuzz on the board, each reduced to one block alone and
-   repeatable (seeds below are images, `insn_fuzz.py -k 12 -b 150 -s
-   SEED`, block N; the 5643/6565 ones came from the generator before
-   the Type 1b moves, so use the blocks given here):
-   - `BITDEP R12 BY R10` (R10 0x75, BFFWRP 0xb), `IF NOT SF R6 = ROT
-     R8 BY -17`: the board skips the ROT, selsim runs it (564337058
-     b51; F3 = F6 * F6 after shows it).
-   - `IF NOT AV BFFWRP = 52`, `R2 = BITEXT (27)`, then in ISA code
-     `IF NOT SF JUMP (M9, I13), ELSE DM(I0, M1) = R8`: I0 differs
-     (564337971 b66).
-   - `IF LE R15 = BITEXT R0`, `IF NOT SF R8 = R10` (BFFWRP 0x40):
-     R5, R15 and ASTATX differ (656507618 b56).
-   - `BITDEP R11 BY R13` before a Type 10a `IF NOT SF JUMP (PC, ..),
-     ELSE ..` (564337231 b32); `BITDEP R0 BY R10` ... `IF NOT SF JUMP
-     (PC, ..), F2 = F1 * F1` (2113192639 b130); `IF NOT AV BFFWRP =
-     43` ... `IF SF CALL`, `IF SF RTS, COMP(F8, F3)` (2113194770 b85).
-   Fix the class: SF as a condition and in ASTATx after BITDEP, BITEXT
-   and a BFFWRP write, conditional or not, at each distance, counts
-   past 32 and 64, under every type that tests it (compute, Types 8,
-   9, 10a, 11, CALL and RTS), from board probes.
-
 54. [correctness] A DAG register loaded from a data register that a
    compute in the same instruction writes: the board's later MODIFY or
    BITREV sees the compute's new value, selsim the old one.  `R9 = ABS
