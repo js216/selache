@@ -6758,6 +6758,12 @@ impl<'p> Machine<'p> {
             | UregDagMove { compute, .. }
             | DagModify { compute, .. }
             | AddrSwitch { compute, .. }
+            // A swap's compute is one like any other: its condition sees
+            // an ASTAT write just before as its opcode has it (the board,
+            // 2026-12-12: `ASTATX = R0` or `BIT SET ASTATX 0x1000`, then
+            // `IF SZ F15 = RSQRTS F8, R6 <-> S3` runs and swaps; insn_fuzz
+            // seeds 2113193812 and 320073209).
+            | RegisterSwap { compute, .. }
             | UregTransfer { compute, .. } => compute,
             BranchCompute { compute, .. } => Some(compute.op),
             IndirectBranch { compute, .. } => compute.map(|c| c.op),
@@ -18870,5 +18876,18 @@ mod tests {
         };
         assert!(!jumped("NOP"));
         assert!(jumped("PX1 = PM(I8, M9)"));
+    }
+
+    /// A Type 5b swap's compute is the instruction's compute: RSQRTS
+    /// there sees an ASTAT written just before (the board, 2026-12-12;
+    /// insn_fuzz seed 320073209).
+    #[test]
+    fn a_swap_s_compute_sees_an_astat_write_as_its_opcode_has_it() {
+        for w in ["ASTATX = R0", "BIT SET ASTATX 0x1000"] {
+            let m = run(&["R0 = 0x1000", "R6 = 0x66", "R8 = 0x3F800000", "R1 = 0x33", "S3 = R1", w, "IF SZ F15 = RSQRTS F8, R6 <-> S3"]);
+            assert_eq!(m.rf(6), 0x33, "{w}");
+            let m = run(&["R0 = 0x1000", "R6 = 0x66", "R1 = 0x33", "S3 = R1", w, "IF SZ R5 = R5 + 1, R6 <-> S3"]);
+            assert_eq!(m.rf(6), 0x66, "{w}");
+        }
     }
 }
