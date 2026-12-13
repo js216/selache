@@ -747,7 +747,16 @@ struct LoopExit {
     sys: i64,
     sys_n: u8,
     sys_mode_t: Option<u64>,
+    /// The kind of that MODE write, and whether one ends the body.
+    sys_mode_kind: Option<SysAccess>,
+    sys_end: bool,
     sys_first: Option<(SysAccess, u32)>,
+    /// The first four accesses' kinds and places, for a body of 4 or
+    /// less (`SysAccess::short_many`).
+    sys_ops: [Option<(SysAccess, u8)>; 4],
+    /// The place of the last status BIT write or move that cost, which a
+    /// wait two or three places on takes a cycle of (`sys_access`).
+    sys_overlap: Option<u32>,
 }
 
 /// A system-register access whose place in a counter loop's first pass
@@ -785,6 +794,61 @@ impl SysAccess {
             SysAccess::OtherBit => &[],
         };
         w.get(t as usize).copied().unwrap_or(0)
+    }
+
+    fn code(self) -> &'static str {
+        match self {
+            SysAccess::StatBit => "W",
+            SysAccess::Read => "R",
+            SysAccess::StatMove => "M",
+            SysAccess::Mode1Bit => "MB",
+            SysAccess::ModeWrite => "MM",
+            SysAccess::OtherBit => "U",
+        }
+    }
+
+    /// The cost of two to four accesses in a body of 2 to 4, measured
+    /// whole for every kind at every set of places (the board, 2026-12-13,
+    /// item 57's grids; `sys_short.txt`: kinds, body length, places from
+    /// 1, cycles).
+    fn short_many(len: u32, ops: &[(SysAccess, u8)]) -> Option<i64> {
+        static TABLE: std::sync::OnceLock<std::collections::HashMap<String, i64>> = std::sync::OnceLock::new();
+        let table = TABLE.get_or_init(|| {
+            include_str!("sys_short.txt")
+                .lines()
+                .filter_map(|l| {
+                    let mut w = l.split_whitespace();
+                    let key = format!("{} {} {}", w.next()?, w.next()?, w.next()?);
+                    Some((key, w.next()?.parse().ok()?))
+                })
+                .collect()
+        });
+        let kinds: Vec<&str> = ops.iter().map(|o| o.0.code()).collect();
+        let places: Vec<String> = ops.iter().map(|o| (o.1 + 1).to_string()).collect();
+        table.get(&format!("{} {} {}", kinds.join("-"), len, places.join(","))).copied()
+    }
+
+    /// What an access `d` places after the MODE write `a` at place `q`
+    /// (from 1) of the first pass costs the loop (the board, 2026-12-13,
+    /// item 57's grid: each kind one to three places after either MODE
+    /// write at places 1 to 6 of a body of 8): nothing from three places
+    /// on; one and two places on by the kind, as below, more right after
+    /// a write early in the body (BIT on MODE1 at places 1 to 3, a move
+    /// to MODE1 at 1 to 4) than after a later one.
+    fn after_mode(a: SysAccess, q: u64, c: SysAccess, d: u64) -> i64 {
+        use SysAccess::*;
+        let early = if a == Mode1Bit { q <= 3 } else { q <= 4 };
+        match (d, c) {
+            (1, StatBit) => if q >= 6 { -2 } else { -1 },
+            (1, Read) => -2,
+            (1, StatMove) => i64::from(q < 6),
+            (1, Mode1Bit) if early => if a == Mode1Bit { 5 } else { 3 },
+            (1, ModeWrite) if early => 5,
+            (1, Mode1Bit) if a == ModeWrite => -2,
+            (2, StatBit) if early => 2,
+            (2, Read | StatMove | Mode1Bit) if early => 1,
+            _ => 0,
+        }
     }
 
     /// The same for the one access of a body of 1 to 4 (5 for a move into
@@ -1042,6 +1106,9 @@ struct XferFwd {
     last: u64,
     /// A status read in place of the branch (`xfer_fwd_apply`).
     status: bool,
+    /// The conflict misses counted when it was armed, which the board's
+    /// use time leaves out (`xfer_fwd_apply`).
+    misses: u64,
     /// The cycle the transfer began (`start_cycle`).
     cyc: u64,
     /// The compute writing the source is a multiply, or a float one.
@@ -1412,6 +1479,9 @@ pub struct Machine<'p> {
     /// The instruction count of the last taken branch that carried a
     /// compute, run or skipped (`flag_wait`).
     compute_branch_at: Option<u64>,
+    /// When the last taken unconditional jump, not delayed and no call,
+    /// ran (`flag_wait`).
+    plain_jump_at: Option<u64>,
     /// What the instruction before did over the fabric for exclusive
     /// timing: an exclusive load, an exclusive store, a plain store.
     ex_prev: ExPrev,
@@ -1523,6 +1593,10 @@ pub struct Machine<'p> {
     prev_addr: u64,
     /// The last instruction that stored over the PM bus.
     pm_store_at: u64,
+    /// The last instruction with a PM-bus data access, and when it
+    /// began (`xfer_fwd_apply`).
+    pm_bus_at: u64,
+    pm_bus_start: u64,
     /// The instruction that last put a FIFO pointer change on `bffwrp_hist`.
     wrp_pushed_at: u64,
     /// The instruction that changed the FIFO's pointer under a condition
@@ -2222,6 +2296,7 @@ impl<'p> Machine<'p> {
             seq_next: 0,
             branch_at: 0,
             compute_branch_at: None,
+            plain_jump_at: None,
             ex_prev: ExPrev::Other,
             conflict_misses: 0,
             flushes: 0,
@@ -2308,6 +2383,8 @@ impl<'p> Machine<'p> {
             dag_held: 0,
             prev_addr: 0,
             pm_store_at: 0,
+            pm_bus_at: 0,
+            pm_bus_start: 0,
             wrp_pushed_at: 0,
             wrp_late_at: u64::MAX - 1,
             else_store_at: 0,
@@ -4663,7 +4740,7 @@ impl<'p> Machine<'p> {
         };
         let mul = matches!(c, ComputeOp::Mul(_));
         let float = matches!(c, ComputeOp::Falu(_) | ComputeOp::Multi(_));
-        self.xfer_fwd = Some(XferFwd { at: self.instret, reg: dst & 0xFF, new, first, reads: 0, last: 6, status: false, cyc: self.start_cycle, mul, float });
+        self.xfer_fwd = Some(XferFwd { at: self.instret, reg: dst & 0xFF, new, first, reads: 0, last: 6, status: false, cyc: self.start_cycle, mul, float, misses: self.conflict_misses });
     }
 
     /// Before an instruction: the branch after the transfer keeps the
@@ -4719,11 +4796,19 @@ impl<'p> Machine<'p> {
             // `R6 = USTAT1`, `ASTATX = R6` or `BIT SET MODE1 0x0` there
             // none of this; insn_fuzz seed 2113189405).
             let (group, n) = (x.reg >> 4 & 0xF, (x.reg & 15) as usize);
-            if k >= 2 && self.start_cycle >= x.cyc + 7 {
+            // A PM access's conflict miss between, or the cycle a PM
+            // access right before takes, does not put the use off (the
+            // board, 2026-12-13: `R3 = R14 + R2, I3 = R3`, `BIT TST MODE1
+            // 0x0`, `PM(I8, M9) = R7` four on, then `MODIFY (I3, M3)` five
+            // on adds to the sum; two on it puts the use a cycle off;
+            // item 57's grid g57i).
+            let pm_before = if self.pm_bus_at + 1 == self.instret { (self.start_cycle - self.pm_bus_start).saturating_sub(1) } else { 0 };
+            let start = self.start_cycle - (self.conflict_misses - x.misses) - pm_before;
+            if k >= 2 && start >= x.cyc + 7 {
                 self.xfer_fwd = None;
                 let addressed = i_regs_addressed(instr);
                 let uses = if group == 2 { addressed != 0 } else { addressed & 1 << n != 0 };
-                if self.start_cycle != x.cyc + 7 || !uses || x.mul || restart {
+                if start != x.cyc + 7 || !uses || x.mul || restart {
                     return Ok(None);
                 }
                 // After a float compute the fixed-point adder's output
@@ -8086,6 +8171,18 @@ impl<'p> Machine<'p> {
         if self.compute_branch_at.is_some_and(|at| at + 1 == self.instret) {
             self.flag_held = self.flag_held.max(1);
         }
+        // Right after a jump to the next instruction whose instruction
+        // before set its flags, a cycle too (the board, 2026-12-13, by
+        // EMUCLK: `R1 = R1 + R2`, `COMP` or `F1 = F1 + F2`, `JUMP (PC,
+        // L)` with L next, then `IF LE JUMP`, with a compute or Type 10a's
+        // ELSE, `IF GT JUMP` or `IF LE CALL` a cycle more; with L a NOP
+        // further on, a NOP at L, a call or a delayed jump between, or a
+        // conditional compute at L not).
+        if self.plain_jump_at.is_some_and(|at| at + 1 == self.instret)
+            && Self::branch_flags(cond).iter().any(|&g| self.flags_instret[g] + 2 == self.instret)
+        {
+            self.flag_held = self.flag_held.max(1);
+        }
         self.cycles += self.flag_held;
         if self.flag_held > 0 {
             let set = Self::branch_flags(cond).iter().map(|&g| self.flags_instret[g]).max().unwrap_or(0);
@@ -8694,6 +8791,11 @@ impl<'p> Machine<'p> {
         // = R0 * R0 (SSI)` two, after `R0 = R0 + R4` too; insn_fuzz seed
         // 413009594).
         let taken_branch = self.flushes != flushes_before && self.pending.is_none();
+        if let (true, Instruction::Branch { call: false, cond: 31, delayed: false, target, .. }) = (taken_branch, instr) {
+            if matches!(target, BranchTarget::PcRelative(_)) && Self::resolve(pc, target) == next {
+                self.plain_jump_at = Some(now);
+            }
+        }
         let with_compute = matches!(
             instr,
             Instruction::BranchCompute { .. } | Instruction::IndirectBranch { compute: Some(_), .. } | Instruction::JumpElseMove { compute: Some(_), .. }
@@ -8888,6 +8990,10 @@ impl<'p> Machine<'p> {
             }
             _ if Self::data_access(&instr) == Some(true) => self.ex_prev = ExPrev::Store,
             _ => {}
+        }
+        if Self::uses_pm_bus(&instr) {
+            self.pm_bus_at = self.instret;
+            self.pm_bus_start = self.start_cycle;
         }
         if Self::stores_over_pm(&instr) {
             self.pm_store_at = self.instret;
@@ -9394,29 +9500,59 @@ impl<'p> Machine<'p> {
                 // bodies of 2 to 8, and one before a multiply's wait).
                 // Within two places after a MODE write, or two in a body
                 // of 4 or less, is not modelled.
+                // A wait two or three places after a status BIT write or
+                // move that cost takes a cycle of that cost (the same grid).
+                if let (15, true, Some(q)) = (lp.term, held > 0, lp.exit.sys_overlap) {
+                    if (2..=3).contains(&(fp.place - q)) {
+                        lp.exit.sys -= 1;
+                        lp.exit.sys_overlap = None;
+                    }
+                }
                 if let (15, Some(c)) = (lp.term, sys_access(&instr)) {
                     let mode = matches!(c, SysAccess::Mode1Bit | SysAccess::ModeWrite);
                     let e = &mut lp.exit;
                     e.sys_n = e.sys_n.saturating_add(1);
-                    let cost = match e.sys_mode_t {
-                        Some(tm) if at >= tm + 3 => 0,
-                        Some(_) => {
-                            return Err(Self::stop(format!(
-                                "a system-register access within two places of a MODE write in a counter loop's first pass (0x{pc:x}) is not modelled"
-                            )));
+                    let place = u64::from(fp.place);
+                    let end_mode = mode && pc == lp.end;
+                    let cost = match (e.sys_mode_t, e.sys_mode_kind) {
+                        // A MODE write as the body's last instruction makes
+                        // the loop's cost 4 less than nothing, whatever came
+                        // before it (`sys_end`).
+                        _ if end_mode => {
+                            e.sys_end = true;
+                            0
                         }
-                        None if mode && pc == lp.end => -4,
-                        None => c.window(at),
+                        (Some(tm), Some(a)) => SysAccess::after_mode(a, tm + 1, c, place - tm),
+                        _ => c.window(at),
                     };
+                    // A first access holds the later ones' places on: a BIT
+                    // write by one, a read by one less its cost, a MODE
+                    // write up to time 3 (a wait after it as from there),
+                    // a move not (the board, 2026-12-13, item 57's grid of
+                    // an access before a multiply's wait in bodies of 10).
                     if e.sys_mode_t.is_none() {
                         if mode {
-                            e.sys_mode_t = Some(at);
-                        } else if c != SysAccess::OtherBit {
-                            fp.late += if c == SysAccess::StatBit { 1 } else { (1 - cost) as u64 };
+                            e.sys_mode_t = Some(place);
+                            e.sys_mode_kind = Some(c);
+                            fp.late += match at {
+                                0..=2 => 3 - at,
+                                3 if c == SysAccess::Mode1Bit => 1,
+                                _ => 0,
+                            };
+                        } else if c == SysAccess::StatBit {
+                            fp.late += 1;
+                        } else if c == SysAccess::Read {
+                            fp.late += (1 - cost) as u64;
+                        }
+                        if matches!(c, SysAccess::StatBit | SysAccess::StatMove) && cost > 0 {
+                            e.sys_overlap = Some(fp.place);
                         }
                     }
                     e.sys += cost;
                     e.sys_first = e.sys_first.or(Some((c, fp.place)));
+                    if let Some(slot) = e.sys_ops.iter_mut().find(|o| o.is_none()) {
+                        *slot = Some((c, fp.place.min(255) as u8));
+                    }
                 }
                 fp.place += 1;
                 if pc == lp.end && lp.exit.sys_n > 0 {
@@ -9424,10 +9560,13 @@ impl<'p> Machine<'p> {
                         match c.short(fp.place, q) {
                             Some(v) if lp.exit.sys_n == 1 => lp.exit.sys = v,
                             _ if fp.place <= 4 && lp.exit.sys_n > 1 => {
-                                return Err(Self::stop(format!(
-                                    "two system-register accesses in a counter loop of {} (0x{:x}) are not modelled",
-                                    fp.place, lp.start
-                                )));
+                                let ops: Vec<(SysAccess, u8)> = lp.exit.sys_ops.iter().flatten().copied().collect();
+                                lp.exit.sys = SysAccess::short_many(fp.place, &ops).ok_or_else(|| {
+                                    Self::stop(format!(
+                                        "{} system-register accesses in a counter loop of {} (0x{:x}) are not measured",
+                                        lp.exit.sys_n, fp.place, lp.start
+                                    ))
+                                })?;
                             }
                             _ => {}
                         }
@@ -9658,7 +9797,8 @@ impl<'p> Machine<'p> {
                     // A counter loop's system-register accesses on its
                     // first pass (`SysAccess`).
                     if lp.term == 15 && !lp.f1 {
-                        self.cycles = self.cycles.wrapping_add_signed(lp.exit.sys);
+                        let sys = if lp.exit.sys_end && lp.exit.len > 4 { -4 } else { lp.exit.sys };
+                        self.cycles = self.cycles.wrapping_add_signed(sys);
                     }
                     if !lp.f1 {
                         self.cycles += if lp.term == 15 { 11 } else { 10 };
@@ -15189,6 +15329,9 @@ mod tests {
         assert_eq!(tst("F10 = F15 + F0, I3 = R10", &["NOP", "NOP", "NOP", "NOP", "MODIFY (I3, 1)"]), 0x321);
         assert_eq!(tst("F10 = F15 + F0, I3 = R10", &["NOP", "NOP", "NOP", "MODIFY (I3, 1)"]), 0x1001);
         assert_eq!(tst("F10 = F15 + F0, I3 = R10", &["PM(I8, M8) = R2", "NOP", "NOP", "MODIFY (I3, 1)"]), 0x321);
+        // After a fixed add the forwarded sum six on, a PM access right
+        // before it not putting the use off (xfer_fwd).
+        assert_eq!(tst("R10 = R15 + R0, I3 = R10", &["NOP", "NOP", "NOP", "PM(I8, M8) = R2", "MODIFY (I3, 1)"]), 0x7F80_0001);
         for k1 in ["NOP", "R9 = R2 + 1", "PM(I8, M8) = R2"] {
             assert_eq!(after("F10 = F15 + F0, I3 = R10", k1, &["NOP", "PM(I8, M8) = R2", "NOP", "NOP", "MODIFY (I3, 1)"]), 0x1001, "{k1}");
         }
@@ -15217,6 +15360,70 @@ mod tests {
         }
         assert_eq!(taken("IF NE JUMP (PC, 2), ELSE R0 = R0 + R4", "R5 = R0 * R0 (SSI)"), 2);
         assert_eq!(taken("IF NE JUMP (PC, 2), ELSE R0 = R0 + R4", "R5 = PASS R0"), 0);
+    }
+
+    /// Right after a jump to the next instruction whose instruction before
+    /// set the flags, a conditional branch waits a cycle more; with the
+    /// jump going further, not (the board, 2026-12-13; item 57's grids).
+    #[test]
+    fn a_branch_right_after_a_jump_to_it_waits_for_flags_set_before_the_jump() {
+        let pre = ["R1 = 5", "R2 = 7"];
+        let t = |set: &str, j: &str, b: &str| clk(&pre, &[set, j, "NOP", b, "NOP", "NOP"]);
+        for b in ["IF LE JUMP (PC, 2)", "IF GT JUMP (PC, 2)", "IF LE JUMP (PC, 2), ELSE R3 = DM(I0, M1)"] {
+            let next = |set: &str| clk(&pre, &[set, "JUMP (PC, 1)", b, "NOP", "NOP"]);
+            assert_eq!(next("R1 = R1 + R2"), next("NOP") + 1, "{b}");
+            assert_eq!(t("R1 = R1 + R2", "JUMP (PC, 2)", b), t("NOP", "JUMP (PC, 2)", b), "{b}");
+        }
+    }
+
+    /// Accesses on a counter loop's first pass and the waits beside them:
+    /// a wait two or three places after a status write that cost takes a
+    /// cycle of it; one after a MODE write as from time 3 at the earliest;
+    /// an access one or two places after a MODE write by its kind; a MODE
+    /// write last makes the loop 4 cycles cheaper whatever came before; in
+    /// bodies of 2 to 4 the measured tables (the board, 2026-12-13, item
+    /// 57's grids).
+    #[test]
+    fn system_accesses_beside_waits_and_mode_writes_in_a_loop() {
+        let looped = |body: &[&str]| {
+            let mut v = vec![format!("LCNTR = 2, DO (PC, {}) UNTIL LCE", body.len())];
+            v.extend(body.iter().map(|s| s.to_string()));
+            v.push("NOP".into());
+            let v: Vec<&str> = v.iter().map(String::as_str).collect();
+            clk(&["R2 = 1", "R3 = MODE1"], &v) as i64
+        };
+        let own = |op: &str| clk(&["R2 = 1", "R3 = MODE1"], &[op, "NOP"]) as i64 - clk(&["R2 = 1", "R3 = MODE1"], &["NOP", "NOP"]) as i64;
+        let more = |body: &[&str]| {
+            let nops: Vec<&str> = body.iter().map(|_| "NOP").collect();
+            let owns: i64 = body.iter().filter(|b| **b != "NOP" && !b.contains('*') && !b.contains("R6 = R5")).map(|b| 2 * own(b)).sum();
+            looped(body) - looped(&nops) - owns
+        };
+        let mul = |mut b: Vec<&'static str>, w: usize| {
+            b[w] = "R5 = R2 * R2 (SSI)";
+            b[w + 1] = "R6 = R5 + 1";
+            b
+        };
+        let n10 = || vec!["NOP"; 10];
+        let mut b = n10();
+        b[3] = "BIT SET ASTATX 0x1";
+        let with_wait = more(&mul(b.clone(), 4)) - more(&mul(n10(), 4));
+        // W's cost 1 at time 3, the wait's at 5 moved to 6 (none), one of
+        // W's taken by the wait.
+        assert_eq!(with_wait, 1 - 1 - 1);
+        let mut b = n10();
+        b[0] = "BIT SET MODE1 0x2000";
+        assert_eq!(more(&mul(b.clone(), 0 + 1)) - more(&mul(n10(), 1)), 3 + 1);
+        // A MODE write, then an access one place on.
+        let mut b = vec!["NOP"; 8];
+        b[0] = "BIT SET MODE1 0x2000";
+        b[1] = "R4 = ASTATX";
+        assert_eq!(more(&b), 3 - 2);
+        b[1] = "NOP";
+        b[7] = "MODE1 = R3";
+        assert_eq!(more(&b), -4);
+        // Two in a body of 3.
+        assert_eq!(more(&["BIT SET ASTATX 0x1", "R4 = ASTATX", "NOP"]), 2);
+        assert_eq!(more(&["BIT SET MODE1 0x2000", "BIT SET ASTATX 0x1", "NOP"]), 2);
     }
 
     /// A system-register access on a counter loop's first pass costs the
