@@ -4700,7 +4700,17 @@ impl<'p> Machine<'p> {
                 if pm_bus && (3..=4).contains(&to_use) {
                     g.reads += 1;
                 }
-                if matches!(*instr, BitOp { op: 0 | 1, sreg: 2, .. }) || moved || (read && early) || flushed || waited || pm {
+                // A compute waiting for a late result of the instruction
+                // just before, one to three before the bad use, undoes it
+                // (the board, 2026-12-13, grids g61c and g61d: a float ALU
+                // op, FIX, TRUNC or a product, float or fixed, then an
+                // ALU op, shift, multiply, float op or PASS reading it, at
+                // k2 and k3, k3 and k4 or k4 and k5; a store or a move of
+                // it, a fixed ALU or shift result, a load, or the two not
+                // next to each other, not; insn_fuzz seed 667016993, `R2 =
+                // FIX F9` then `F9 = F2 * F7, F1 = F9 + F14, ...`).
+                let stalled = (1..=3).contains(&to_use) && self.compute_held > 0;
+                if matches!(*instr, BitOp { op: 0 | 1, sreg: 2, .. }) || moved || (read && early) || flushed || waited || pm || stalled {
                     g.value = None;
                     g.live = false;
                 }
@@ -15905,6 +15915,29 @@ mod tests {
         // sees the change; without the load it does not.
         assert!(jumped("BITDEP R8 BY R10, R8 = DM(I0, M0)"));
         assert!(!jumped("BITDEP R8 BY R10"));
+    }
+
+    /// A compute waiting for a late result of the instruction just before,
+    /// one to three before the bad use, undoes the wrong DAG base (the
+    /// board, 2026-12-13, grids g61c and g61d; insn_fuzz seed 667016993).
+    #[test]
+    fn a_late_operand_wait_undoes_the_glitch() {
+        let pre = ["R2 = 0x300", "R3 = 0x20", "R15 = 0x40000000", "R0 = 0x3F800000", "R10 = 0x1000", "R13 = R2 + R3"];
+        let i3 = |a: &str, b: &str, at: usize| {
+            let mut body = vec!["F10 = F15 + F0, I3 = R10", "R5 = PASS R10", "NOP", "NOP", "NOP", "NOP", "MODIFY (I3, 1)"];
+            body[at] = a;
+            body[at + 1] = b;
+            run(&[&pre[..], &body[..]].concat()).i[3]
+        };
+        for at in 2..=4 {
+            // Glitched: the adder's output plus one.
+            assert_eq!(i3("R2 = FIX F15", "R4 = R3 + R6", at), 0x321, "{at}");
+            assert_eq!(i3("R2 = FIX F15", "R4 = R2 + R3", at), 0x1001, "{at}");
+            assert_eq!(i3("R1 = R3 * R3 (SSI)", "R4 = LSHIFT R1 BY 2", at), 0x1001, "{at}");
+            assert_eq!(i3("F1 = F0 + F0", "R4 = PASS R1", at), 0x1001, "{at}");
+            assert_eq!(i3("F1 = F0 + F0", "DM(I0, M0) = R1", at), 0x321, "{at}");
+            assert_eq!(i3("R1 = R2 + R3", "R4 = R1 + R3", at), 0x321, "{at}");
+        }
     }
 
     /// A compute, move or load under TF right after a shifter op is not
