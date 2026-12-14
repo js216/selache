@@ -7171,8 +7171,15 @@ impl<'p> Machine<'p> {
     /// register read whose condition the instruction before set leaves
     /// its result a cycle late for the next compute (on the board too:
     /// xtest/simcal_mb.py set 3, c0_j_ifadd_use against c0_j_comp_ifadd).
+    /// Not under TF or NOT TF, whatever shifter op came just before,
+    /// BTST too (the board, 2026-12-13, by EMUCLK, grids g60t and g60u:
+    /// BTST, BITDEP, LSHIFT or `R7 = BFFWRP`, then under TF a shift, an
+    /// add, a move, a DM or PM load, a compute beside a store or a jump,
+    /// run or not, then a compute or shift reading its register, no
+    /// wait; under SZ the wait; insn_fuzz seeds 1159243076 and
+    /// 1159244501).
     fn cond_set_just_before(&self, cond: u8) -> bool {
-        cond != 31 && Self::cond_flags(cond).iter().any(|&g| self.flags_instret[g] + 1 == self.instret)
+        cond != 31 && cond & 15 != 13 && Self::cond_flags(cond).iter().any(|&g| self.flags_instret[g] + 1 == self.instret)
     }
 
     /// A shift right after a conditional shift whose condition the
@@ -7187,12 +7194,12 @@ impl<'p> Machine<'p> {
             self.cycles += 1;
             self.compute_held += 1;
         }
-        // Not under TF, whatever shift came just before, BTST too (the
-        // board, 2026-12-13, by EMUCLK: `BFFWRP = R11`, BITDEP, BITEXT,
-        // `R7 = BFFWRP`, BTST or LSHIFT, then `IF TF R11 = ROT R2 BY R5`
-        // or `IF NOT TF`, then `R10 = BFFWRP` or a shift, no wait; under SZ
-        // or SV the wait; insn_fuzz seed 1159243076).
-        if cond != 31 && cond & 15 != 13 && late {
+        // Not under TF (`cond_set_just_before`; the board, 2026-12-13,
+        // by EMUCLK: `BFFWRP = R11`, BITDEP, BITEXT, `R7 = BFFWRP`, BTST
+        // or LSHIFT, then `IF TF R11 = ROT R2 BY R5` or `IF NOT TF`, then
+        // `R10 = BFFWRP` or a shift, no wait; under SZ or SV the wait;
+        // insn_fuzz seed 1159243076).
+        if cond != 31 && late {
             self.late_cond_shift = (self.instret, writes.iter().map(|r| r & 15).collect());
         }
     }
@@ -15898,6 +15905,23 @@ mod tests {
         // sees the change; without the load it does not.
         assert!(jumped("BITDEP R8 BY R10, R8 = DM(I0, M0)"));
         assert!(!jumped("BITDEP R8 BY R10"));
+    }
+
+    /// A compute, move or load under TF right after a shifter op is not
+    /// late for the next compute, as under SZ it is (the board,
+    /// 2026-12-13, grids g60t and g60u; insn_fuzz seed 1159244501, whose
+    /// `IF NOT SF CALL` five on saw the bit FIFO's pointer as it was).
+    #[test]
+    fn a_result_under_tf_is_not_late() {
+        let pre = ["R2 = 8", "R13 = 5", "R10 = 3", "R6 = 8", "I0 = 0x2C2AF8", "M0 = 0"];
+        for s in ["BTST R2 BY 3", "BITDEP R10 BY R6", "R6 = LSHIFT R6 BY 1"] {
+            for x in ["R1 = R13 + R2", "R1 = R1 OR ASHIFT R13 BY -11", "R1 = R13", "R1 = DM(I0, M0)"] {
+                for c in ["IF TF", "IF NOT TF"] {
+                    let t = |c: &str| clk(&pre, &[s, &format!("{c} {x}"), "R4 = R1 + R2", "NOP"]);
+                    assert_eq!(t(c), t("IF SZ") - 1, "{s}; {c} {x}");
+                }
+            }
+        }
     }
 
     /// Cycles from an EMUCLK read before `body` to one after it.
