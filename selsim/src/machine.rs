@@ -8333,9 +8333,9 @@ impl<'p> Machine<'p> {
             let dist = self.instret - set;
             self.flag_branch = Some((self.instret, dist));
             // Its miss is not counted ahead either (`step`).
-            if (3..=4).contains(&dist) {
-                let due = self.instret - (dist - 1) + 5;
-                self.due_early.retain(|&d| d != due);
+            for d in 2..=dist.saturating_sub(1).min(4) {
+                let due = self.instret - d + 5;
+                self.due_early.retain(|&x| x != due);
             }
         }
     }
@@ -8758,11 +8758,13 @@ impl<'p> Machine<'p> {
         // read then one 0 or 1 before a taken jump in straight code,
         // its entry in every set; insn_fuzz seed 1362951955's
         // probes).  A conditional branch that waits for flags set
-        // right before an access two or three instructions before it
+        // anywhere before an access two to four instructions before it
         // hides the access's miss, taken or not (the loops above with
-        // `R9 = R9 - 1` right before the access); with the access
-        // right before the branch, or the flags set elsewhere, it
-        // does not.  Such a lookup's cycle is lost as the fetch
+        // `R9 = R9 - 1` right before the access; the board, 2026-12-14,
+        // grids g64b and g65a, straight code with the setter up to three
+        // before the access, ISA and VISA; insn_fuzz seed 1179476145);
+        // with the access right before the branch, or the flags set
+        // after the access, it does not.  Such a lookup's cycle is lost as the fetch
         // restarts, before the target runs (the board, 2026-12-08, by
         // EMUCLK: `R6 = PM(I8, M8); I13 = L; JUMP (M8, I13)` a cycle
         // more than with a DM load there to an EMUCLK read at the
@@ -8785,9 +8787,9 @@ impl<'p> Machine<'p> {
         self.due_early.retain(|&d| d > now);
         let mut missed_in_line = 0;
         for (key, in_line, near_branch, access) in keys {
-            // The access two or three instructions before a conditional
-            // branch whose flags were set right before it.
-            let hidden = self.flag_branch.is_some_and(|(at, dist)| at.checked_sub(access).is_some_and(|d| (2..=3).contains(&d) && dist == d + 1));
+            // The access two to four instructions before a conditional
+            // branch that waited for flags set before the access.
+            let hidden = self.flag_branch.is_some_and(|(at, dist)| at.checked_sub(access).is_some_and(|d| (2..=4).contains(&d) && dist > d));
             let hit = if !in_line && near_branch {
                 let full = self.conflict_cache.set_full(key);
                 self.conflict_cache.fetch(key);
@@ -8803,6 +8805,15 @@ impl<'p> Machine<'p> {
             if (self.mode2 & MODE2_CADIS != 0 || !hit && !hidden) && !paid {
                 self.cycles += 1;
                 self.conflict_misses += 1;
+                // The whole pipeline waits the miss's cycle: flags set
+                // before it are as far from a branch after it as without
+                // it (grid g65a: a PM access, a compute setting the
+                // flags one or two on, a conditional branch six after
+                // the access waits a cycle more than with the miss
+                // counted as time).
+                for f in self.flags_cycle.iter_mut().chain(self.flags_before.iter_mut()) {
+                    *f += 1;
+                }
                 // Not one charged at the use itself, its wait the miss's
                 // cycle (grid g63g).
                 let uses = |n: usize| i_regs_addressed(&instr) & 1 << n != 0;
@@ -19074,6 +19085,50 @@ mod tests {
         assert_eq!(near, [8, 21, 34]);
         let far: Vec<u32> = (1..=2).map(|n| t("R11 = PM(I8, M8)", 5, n)).collect();
         assert_eq!(far, [11, 27]);
+    }
+
+    /// Cycles between EMUCLK reads around `body`, with I8 and I0 set
+    /// for a PM access and a DM one to data away from the code.
+    fn pm_timed(fill: usize, body: &[&str]) -> u32 {
+        let mut v = vec!["I8 = 0x2C0010", "M8 = 0", "I0 = 0x2C2AF8", "M1 = 0", "R9 = 5"];
+        v.extend(std::iter::repeat_n("R7 = PM(I8, M8)", fill));
+        v.extend(["NOP", "NOP", "NOP", "NOP", "NOP", "NOP", "R6 = EMUCLK"]);
+        v.extend_from_slice(body);
+        v.extend(["NOP", "R8 = EMUCLK", "R5 = R8 - R6"]);
+        run(&v).rf(5)
+    }
+
+    /// A branch waiting for flags set anywhere before a PM access two
+    /// to four instructions before it hides the access's miss; set after
+    /// the access, they do not (the board, 2026-12-14, grids g64b and
+    /// g65a; insn_fuzz seed 1179476145).
+    #[test]
+    fn a_flag_wait_hides_a_miss_with_its_setter_further_back() {
+        // The setter `gap` instructions before the access (or right after
+        // it), the access d before the branch.
+        let t = |acc: &str, gap: Option<usize>, d: usize| {
+            let mut v = match gap {
+                Some(g) => [vec!["R9 = R9 - 1"], vec!["NOP"; g], vec![acc]].concat(),
+                None => vec![acc, "R9 = R9 - 1"],
+            };
+            v.extend(std::iter::repeat_n("NOP", if gap.is_some() { d - 1 } else { d - 2 }));
+            v.extend(["IF NE JUMP (PC, 2)", "R11 = 1"]);
+            pm_timed(0, &v)
+        };
+        for (g, d) in [(1, 2), (1, 3), (2, 2), (0, 4)] {
+            assert_eq!(t("R7 = PM(I8, M8)", Some(g), d), t("R7 = DM(I0, M1)", Some(g), d), "gap {g} d {d}");
+        }
+        assert_eq!(t("R7 = PM(I8, M8)", None, 3), t("R7 = DM(I0, M1)", None, 3) + 1);
+    }
+
+    /// A miss's cycle between a compute and a branch on its flags does
+    /// not count toward the flags' wait: the whole pipeline waits it (the
+    /// board, 2026-12-14, grid g65a: a PM access, the compute, four NOPs,
+    /// `IF NE JUMP`, two cycles more than with a DM access).
+    #[test]
+    fn a_miss_before_a_flag_branch_does_not_shorten_its_wait() {
+        let t = |acc: &str| pm_timed(0, &[acc, "R9 = R9 - 1", "NOP", "NOP", "NOP", "NOP", "IF NE JUMP (PC, 2)", "R11 = 1"]);
+        assert_eq!(t("R7 = PM(I8, M8)"), t("R7 = DM(I0, M1)") + 1);
     }
 
     /// A BFFWRP write under a condition the instruction before set still
