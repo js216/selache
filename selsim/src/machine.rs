@@ -4815,7 +4815,8 @@ impl<'p> Machine<'p> {
     /// The board's forwarded DAG base: a transfer from a data register
     /// into an I, M, L or B register beside a compute that writes that
     /// data register, then a conditional branch on that compute's
-    /// flags (`branch_flags`: a jump, call, return or Type 10a, direct or
+    /// flags or on flags made right before it (`branch_flags`: a jump,
+    /// call, return or Type 10a, direct or
     /// indirect, delayed or not, with or without a compute or ELSE;
     /// not with (LA)) that does not jump.  A DAG operation that
     /// addresses through the register (post-modify, pre-modify,
@@ -4892,7 +4893,15 @@ impl<'p> Machine<'p> {
                 Return { cond, .. } | JumpElseMove { cond, .. } => (cond, false),
                 _ => (31, false),
             };
-            let late = cond != 31 && Self::branch_flags(cond).iter().any(|&g| self.flags_instret[g] + 1 == self.instret);
+            // Its flags made by the transfer's compute or by the
+            // instruction right before that (the board, 2026-12-14, grids
+            // g66a and g66b: a multiply beside `I3 = R4`, then `IF NE` or
+            // `IF AV JUMP` not taken, the ALU flags set by `F10 = -F5`,
+            // `R10 = R10 + 1` or `COMP` right before the multiply: the
+            // product less 2 from `MODIFY (I3, M3)` two on; with a NOP
+            // between the setter and the multiply, R4 as transferred;
+            // insn_fuzz seed 66864122).
+            let late = cond != 31 && Self::branch_flags(cond).iter().any(|&g| self.flags_instret[g] + 2 >= self.instret);
             // A status read there (`reads_status`) in place of the branch
             // keeps it for a read of the register as such right after,
             // which sees what a use right after the branch would, and
@@ -16153,6 +16162,23 @@ mod tests {
         // A float add: the fixed-point adder's last output; a product: R1.
         assert_eq!(r4("F1 = F5 + F11, I3 = R1", "BIT TST ASTATX 0x3FFF"), (8, 0x100));
         assert_eq!(r4("F1 = F5 * F11, I3 = R1", "BIT TST ASTATX 0x3FFF"), (0x100, 0x100));
+    }
+
+    /// A transfer beside a multiply writing its source, then a branch
+    /// not taken on ALU flags made right before the multiply: a MODIFY
+    /// two on adds to the product; a NOP between the flags and the
+    /// multiply leaves the transferred value (the board, 2026-12-14,
+    /// grids g66a and g66b; insn_fuzz seed 66864122).
+    #[test]
+    fn a_branch_on_flags_made_before_the_compute_forwards_its_transfer() {
+        let i3 = |gap: usize| {
+            let mut v = vec!["R1 = 3", "R3 = 5", "R4 = 0x100", "M3 = -2", "R10 = 0", "I0 = 0x2C2AF8", "M0 = 0", "R10 = R10 + 1"];
+            v.extend(std::iter::repeat_n("NOP", gap));
+            v.extend(["R4 = R1 * R3 (SSI), I3 = R4", "IF EQ JUMP (PC, 2)", "NOP", "DM(I0, M0) = R4", "MODIFY (I3, M3)"]);
+            run(&v).i[3]
+        };
+        assert_eq!(i3(0), 13);
+        assert_eq!(i3(1), 0xFE);
     }
 
     /// A multiply with a dual add/subtract whose compute field reads as
