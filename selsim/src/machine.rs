@@ -1456,6 +1456,9 @@ pub struct Machine<'p> {
     /// hardware loop).
     conflict_cache: ConflictCache,
     cache_due: Vec<(u64, Option<u32>, u64)>,
+    /// The last PM access to L1 in straight code: its instruction count,
+    /// its key and the taken branches counted then.
+    straight_pm: Option<(u64, u32, u64)>,
     /// The instruction counts before which a miss of a PM access to L2
     /// puts its bubble (`l2_pm_bubble`), and the counts its fetch falls
     /// due at, paid there instead.
@@ -2313,6 +2316,7 @@ impl<'p> Machine<'p> {
             fetch_dec: 0,
             conflict_cache: ConflictCache::default(),
             cache_due: Vec::new(),
+            straight_pm: None,
             l2_bubbles: Vec::new(),
             l2_bubble_from: u64::MAX - 1,
             l2_bubble_dual: false,
@@ -9449,6 +9453,41 @@ impl<'p> Machine<'p> {
                 // the next fetch's unit for the key).
                 None => Some(self.straight_unit(pc)),
             };
+            // Two PM accesses to L1 in straight VISA code, the second
+            // right after the first, put off one fetch, the second's
+            // miss the first's, unless the second ends at the end of a
+            // unit of the fetch's grid or is 48 bits long (grid g57y,
+            // and 60 corpus cases the board pays both in); with an
+            // instruction or more between, or in ISA code, where each fetch is one
+            // instruction, they put off two, each its own key (the board,
+            // 2026-12-14, grids g65b, g65c and g58p: loads and stores, 32-
+            // and 48-bit, 0 to 2 NOPs between, at every phase of 16-bit
+            // NOPs or 32-bit computes before; 21 of 600 cases still
+            // off, each an adjacent pair the board pays two for at
+            // another phase, near a block's start or after 32-bit code).
+            // So the second counts no miss of its own toward the clock
+            // (`board_cycles`).
+            let mut shared = false;
+            let key = match key {
+                Some(k) if !in_loop && l1 && self.mode2 & MODE2_CADIS == 0 => {
+                    let mut k = k;
+                    let isa = (0x0008_0000..0x0010_0000).contains(&pc);
+                    let len = self.prog.code.get(&pc).map_or(1, |d| d.len.max(1));
+                    let end = pc + len;
+                    let phase = (end + 3 - self.fetch_addr % 3) % 3;
+                    if let Some((at, prev, _)) = self.straight_pm.filter(|p| p.2 == self.flushes && self.instret - p.0 <= 5) {
+                        if at + 1 == self.instret && !isa && len < 3 && phase != 0 {
+                            k = prev;
+                            shared = true;
+                        } else if k == prev {
+                            k = prev + 3;
+                        }
+                    }
+                    self.straight_pm = Some((self.instret, k, self.flushes));
+                    Some(k)
+                }
+                k => k,
+            };
             // In a hardware loop the refetch from the top takes the miss
             // (set 106, nb_pm_st_*), as a taken branch's refill does.
             if !last {
@@ -9461,7 +9500,7 @@ impl<'p> Machine<'p> {
                 };
                 self.cache_due.push((self.instret + u64::from(due), key, if in_loop { u64::MAX } else { self.flushes }));
                 let k = key.or_else(|| self.loops.last().map(|lp| self.loop_ahead(lp.start, lp.end, pc, due)));
-                if k.is_some_and(|k| self.mode2 & MODE2_CADIS != 0 || !self.conflict_cache.holds(k)) {
+                if !shared && k.is_some_and(|k| self.mode2 & MODE2_CADIS != 0 || !self.conflict_cache.holds(k)) {
                     let pm_l2 = if dual { self.dual_pm_l2 } else { self.data_blocks & DATA_L2_READ != 0 };
                     // A PM access missing the cache right after a PM load
                     // from L2 that put a bubble is the second of a pair
@@ -9521,7 +9560,7 @@ impl<'p> Machine<'p> {
                         self.fetch_bubble();
                     }
                 }
-                if let (false, Some(k)) = (in_loop, key) {
+                if let (false, false, Some(k)) = (in_loop, shared, key) {
                     if self.mode2 & MODE2_CADIS != 0 || !self.conflict_cache.holds(k) {
                         self.due_early.push(self.instret + u64::from(due));
                     }
@@ -17151,7 +17190,7 @@ mod tests {
             m.cycles
         };
         let extra = run("R0 = PM (I8, M13)") - run("NOP");
-        assert!((40..=48).contains(&extra), "{extra}");
+        assert!((45..=51).contains(&extra), "{extra}");
     }
 
     /// In a delayed branch's slots a data access meets the fetch of the
@@ -19155,6 +19194,52 @@ mod tests {
     fn a_miss_before_a_flag_branch_does_not_shorten_its_wait() {
         let t = |acc: &str| pm_timed(0, &[acc, "R9 = R9 - 1", "NOP", "NOP", "NOP", "NOP", "IF NE JUMP (PC, 2)", "R11 = 1"]);
         assert_eq!(t("R7 = PM(I8, M8)"), t("R7 = DM(I0, M1)") + 1);
+    }
+
+    /// Two PM accesses in straight VISA code, the second right after the
+    /// first, share one miss unless the second starts at the second
+    /// short word of a unit of the fetch's grid or is 48 bits long; with
+    /// a NOP between, or in ISA code, they pay two (the board,
+    /// 2026-12-14, grids g65b, g65c and g57y).
+    #[test]
+    fn adjacent_pm_accesses_share_a_miss_by_fetch_phase() {
+        let t = |isa: bool, pad: usize, pair: &[&str]| {
+            let mut v = vec!["I8 = 0x2C0010", "M8 = 0", "M9 = 0", "I0 = 0x2C2AF8", "M0 = 0"];
+            v.extend(std::iter::repeat_n("NOP", pad));
+            v.extend_from_slice(pair);
+            v.extend(std::iter::repeat_n("NOP", 8));
+            let p = Box::leak(Box::new(if isa { program_at(0x9_0000, &v) } else { program_laid_out(0x12_0000, &v) }));
+            // The second access's place from the entry, the restart.
+            let at: u32 = v[..v.len() - 9].iter().map(|s| laid_out_len(s)).sum();
+            let mut m = zeroed(p);
+            assert!(matches!(m.run(1000), Stop::Halted));
+            (m.cycles, at)
+        };
+        let (ld, st, dm, nop) = ("R6 = PM(I8, M8)", "PM(I8, M9) = R1", "R6 = DM(I0, M0)", "NOP");
+        let mut phases = [false; 3];
+        for pad in 0..6 {
+            for pair in [[ld, ld], [ld, st], [st, ld]] {
+                let (two, at) = t(false, pad, &pair);
+                let (one, _) = t(false, pad, &[dm, pair[1]]);
+                assert_eq!(two, one + u64::from(at % 3 == 1), "pad {pad} {pair:?}");
+                phases[(at % 3) as usize] = true;
+                let (gap, _) = t(false, pad, &[pair[0], nop, pair[1]]);
+                let (one, _) = t(false, pad, &[dm, nop, pair[1]]);
+                assert_eq!(gap, one + 1, "pad {pad} {pair:?} gapped");
+            }
+        }
+        assert_eq!(phases, [true; 3]);
+        // A 48-bit second pays its own at every phase (grid g57y).
+        for pad in 0..6 {
+            let (two, _) = t(false, pad, &[st, "R6 = PM(1, I8)"]);
+            let (one, _) = t(false, pad, &[dm, "R6 = PM(1, I8)"]);
+            assert_eq!(two, one + 1, "pad {pad} 48-bit second");
+        }
+        for pad in 0..3 {
+            let (two, _) = t(true, pad, &[ld, ld]);
+            let (one, _) = t(true, pad, &[dm, ld]);
+            assert_eq!(two, one + 1, "ISA pad {pad}");
+        }
     }
 
     /// A BFFWRP write under a condition the instruction before set still
