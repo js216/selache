@@ -1,3 +1,18 @@
+58. [correctness] A downstream DSP firmware's FFT mode breaks when built
+   with 1549cce06 and works with 66d528c5e (same sources, only the
+   compiler differs), seen on hardware 2026-12-14: DSP load pinned at
+   99.4-99.7 %, no time report, the analyzer's setup fails; its lock-in
+   mode runs fine on the same image.  So FFT-mode code, built from C
+   plus hand assembly, miscompiles or breaks a convention.  Leads: the
+   calling-convention changes in the range (c5820e083 R3/R5-R7
+   preserved, R8/R12 not; 7a8589caa no scratch DAG register for
+   callers; 640dbcae4), hand assembly that follows the old convention,
+   seld placement (691792a8a, 81d146c7a, 66d528c5e's own successors),
+   L2 use up from 90 % to 98 % (about 88 KB more code).  Find the
+   cause, fix it in selache (or, if the firmware's assembly breaks the
+   documented convention, say exactly where), and add a regression
+   case that fails before the fix.  Correctness first: before item 57.
+
 57. [correctness] insn_fuzz board diffs left from item 42's batch 3:
    seeds 6303 b39, 6357 b39, 6359 b17, 6363 b8, 6375 b28 still differ
    after items 53-56; 6326, 6354, 6377 and 6357 b10 pass with item 42's
