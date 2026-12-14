@@ -843,6 +843,49 @@ PROCESSOR core0 {
 }
 
 #[test]
+fn dotted_script_constants_resolve() {
+    let work = make_workdir("dotted_consts");
+    write_main_doj(&work, &[0u8; 24]);
+    let ldf = r#"ARCHITECTURE(ADSP-21569)
+lib.base. = 0x12340;
+MEMORY {
+    mem_code { TYPE(PM RAM) START(0x00090000) END(0x0009FFFF) WIDTH(48) }
+}
+PROCESSOR core0 {
+    OUTPUT($COMMAND_LINE_OUTPUT_FILE)
+    ENTRY(_main)
+    SECTIONS {
+        callee. = lib.base.;
+        following. = callee. + 6;
+        dxe_code PM {
+            section_start. = .;
+            INPUT_SECTIONS( $COMMAND_LINE_OBJECTS(seg_pmco) )
+            section_size. = . - section_start.;
+        } > mem_code
+    }
+}
+"#;
+    write_text(&work, "test.ldf", ldf);
+    let (rc, _, err) = run_seld(
+        &["-T", "test.ldf", "-o", "out.dxe", "-Map", "out.map", "main.doj"],
+        &work,
+    );
+    assert_eq!(rc, 0, "rc={rc}\nstderr: {err}");
+    let content = std::fs::read_to_string(work.join("out.map")).expect("out.map missing");
+    for (name, value) in [
+        ("lib.base.", 0x12340u32),
+        ("callee.", 0x12340),
+        ("following.", 0x12346),
+        ("section_start.", 0x90000),
+        // 24 bytes of 48-bit code, in address units.
+        ("section_size.", 4),
+    ] {
+        let needle = format!("{name:<32} 0x{value:08x}");
+        assert!(content.contains(&needle), "map missing `{needle}`:\n{content}");
+    }
+}
+
+#[test]
 fn top_level_constants_resolve() {
     // End-to-end test of constants assigned at SECTIONS top level:
     // the expression evaluator captures each assignment from the

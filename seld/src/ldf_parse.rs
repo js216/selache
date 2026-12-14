@@ -1144,31 +1144,49 @@ impl Parser {
     // ---- expression / assignment parsing -------------------------
 
     /// Peek ahead to decide whether the next statement is an
-    /// `ident = expr ;` assignment. Returns true only for `Ident` (or
-    /// `Ident::Ident` paths, though those are not used in practice)
-    /// immediately followed by `=` (and not `==`). Parenthesised calls
-    /// and bare output-section heads are filtered out.
+    /// `ident = expr ;` assignment, including dotted names and the
+    /// trailing dot of a compiler ABI symbol. Parenthesised calls and
+    /// bare output-section heads are filtered out.
     fn looks_like_assignment(&self) -> bool {
         if !matches!(self.peek(), Token::Ident(_)) {
             return false;
         }
-        let next = self.tokens.get(self.pos + 1).map(|s| &s.tok);
-        matches!(next, Some(Token::Equals))
+        let mut end = self.pos + 1;
+        while matches!(self.tokens.get(end).map(|s| &s.tok), Some(Token::Dot)) {
+            end += 1;
+            if matches!(self.tokens.get(end).map(|s| &s.tok), Some(Token::Ident(_))) {
+                end += 1;
+            } else {
+                break;
+            }
+        }
+        matches!(self.tokens.get(end).map(|s| &s.tok), Some(Token::Equals))
+    }
+
+    /// A script symbol may contain dots and end in one. A lone `.` is
+    /// still the location counter, handled separately by parse_primary.
+    fn parse_script_ident(&mut self) -> Result<String> {
+        let mut name = self.expect_ident()?;
+        while matches!(self.peek(), Token::Dot) {
+            self.advance();
+            name.push('.');
+            if let Token::Ident(part) = self.peek().clone() {
+                self.advance();
+                name.push_str(&part);
+            } else {
+                break;
+            }
+        }
+        Ok(name)
     }
 
     /// Parse `ident = expr ;` into a ScriptAssignment.
     fn try_parse_assignment(&mut self) -> Result<Option<ScriptAssignment>> {
-        let line = self.tokens.get(self.pos).map(|s| s.loc.line).unwrap_or(0);
-        let name = match self.peek().clone() {
-            Token::Ident(s) => {
-                self.advance();
-                s
-            }
-            _ => return Ok(None),
-        };
-        if !matches!(self.peek(), Token::Equals) {
+        if !self.looks_like_assignment() {
             return Ok(None);
         }
+        let line = self.tokens.get(self.pos).map(|s| s.loc.line).unwrap_or(0);
+        let name = self.parse_script_ident()?;
         self.advance(); // =
         let expr = self.parse_expr()?;
         // Swallow the terminating `;` if present. Missing semicolons are
@@ -1304,8 +1322,8 @@ impl Parser {
                 }
                 Ok(inner)
             }
-            Token::Ident(name) => {
-                self.advance();
+            Token::Ident(_) => {
+                let name = self.parse_script_ident()?;
                 if matches!(self.peek(), Token::LParen) {
                     self.advance();
                     let mut args = Vec::new();
