@@ -1,15 +1,3 @@
-61. [github] PR #13 by Leomayoral (branch pr/libsel-word-copy, opened
-   2026-12-15): libsel's memcpy and memset copy one byte per pass; the
-   PR moves 32-bit words when addresses and size are all word aligned
-   and keeps the byte loop otherwise, with a 960-check test against a
-   byte loop.  Claims memcpy in a selcc-built program fell from 33,328
-   to 3,073 instructions in selsim.  Check it on main first; review
-   that no call touches a byte outside its range (char is 8 bits on
-   the byte-addressed space), run it on the board, and keep the
-   corpus/A-B in mind (libsel timing changes cycle counts).  Credit as
-   in items 9/10: Fixes #13; Leomayoral as commit author if his code is
-   used, else Co-authored-by.
-
 57. [correctness] insn_fuzz board diffs left from item 42's batch 3:
    seeds 6303 b39, 6357 b39, 6359 b17, 6363 b8, 6375 b28 still differ
    after items 53-56; 6326, 6354, 6377 and 6357 b10 pass with item 42's
