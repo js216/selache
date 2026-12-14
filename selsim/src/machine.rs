@@ -1630,6 +1630,10 @@ pub struct Machine<'p> {
     /// Per I register, the instruction that loaded it from memory with a
     /// PM store among the two before it.
     pm_store_load: [u64; 16],
+    /// The I register a not-taken Type 10a's late step holds back
+    /// (`i_late`) and the conflict misses then still to be charged: one
+    /// charged before the register is used holds it a cycle more.
+    i_late_dues: Option<(usize, Vec<u64>)>,
     /// When the address registers the instruction running now uses were
     /// ready.
     addr_ready: u64,
@@ -1638,9 +1642,10 @@ pub struct Machine<'p> {
     /// The cycles a branch's compute waits for its operands, which the
     /// branch's SF test comes after (`branch_bffwrp`).
     branch_lead: u64,
-    /// The cycles a Type 10a's DM access waits for its I or M register,
-    /// which its jump's test of SF looks after (branch_bffwrp).
-    else_dag_lead: u64,
+    /// The cycle a Type 10a's DM access's wait for its I or M register
+    /// ended, or 0 with no wait: its jump's test of SF looks after it
+    /// (branch_bffwrp).
+    else_dag_end: u64,
     /// The cycles the instruction's compute waits for its operands, by
     /// which its condition's LT no longer takes the ALUSAT the flags
     /// were made under (`alu_lt`).
@@ -2421,10 +2426,11 @@ impl<'p> Machine<'p> {
             wrp_late_at: u64::MAX - 1,
             else_store_at: 0,
             pm_store_load: [0; 16],
+            i_late_dues: None,
             addr_ready: 0,
             compute_held: 0,
             branch_lead: 0,
-            else_dag_lead: 0,
+            else_dag_end: 0,
             cond_wait: 0,
             flag_held: 0,
             flag_branch: None,
@@ -4383,7 +4389,17 @@ impl<'p> Machine<'p> {
         // board, 2026-12-08: `BFFWRP = 82`, three instructions, then
         // Type 10a's `IF NOT SF JUMP (PC, 4), ELSE BFFWRP = R1, ...`
         // waiting a cycle for a product into R0 sees the change).
-        let now = self.start_cycle + self.branch_lead + self.stat_held + self.else_dag_lead;
+        // A Type 10a's wait for its access's DAG registers ends at a
+        // cycle of its own, whatever came before it in the instruction:
+        // the test comes after that cycle, and after the compute's wait,
+        // the two overlapping (the board, 2026-12-13, grids g63a and
+        // g63c: a 10a's ELSE store under flags set just before, then
+        // right after it or one NOP on `IF SF JUMP (PC, L), ELSE R11 =
+        // DM(I0, M1)`, waiting for I0 alike, sees the ELSE's BITDEP;
+        // `R9 = R9 + R14` beside a two-cycle wait for I0, its operand a
+        // cycle late, a change of BFFWRP three cycles before not;
+        // insn_fuzz seed 1035713719).
+        let now = (self.start_cycle + self.branch_lead + self.stat_held).max(self.else_dag_end);
         let hist = if self.bffwrp_hist_raw.0.wrapping_add(1) == self.instret { &self.bffwrp_hist_raw.1 } else { &self.bffwrp_hist };
         let mut w = self.bffwrp;
         for &(from, before) in hist.iter().rev() {
@@ -8787,6 +8803,17 @@ impl<'p> Machine<'p> {
             if (self.mode2 & MODE2_CADIS != 0 || !hit && !hidden) && !paid {
                 self.cycles += 1;
                 self.conflict_misses += 1;
+                // Not one charged at the use itself, its wait the miss's
+                // cycle (grid g63g).
+                let uses = |n: usize| i_regs_addressed(&instr) & 1 << n != 0;
+                if let Some((n, dues)) = self.i_late_dues.as_mut() {
+                    if let Some(i) = dues.iter().position(|&d| d == access + 5) {
+                        dues.swap_remove(i);
+                        if self.dag_ready[*n] >= self.cycles && !uses(*n) {
+                            self.dag_ready[*n] += 1;
+                        }
+                    }
+                }
                 missed_in_line += u64::from(in_line);
             }
         }
@@ -10951,7 +10978,7 @@ impl<'p> Machine<'p> {
                 let waited = self.cycles;
                 self.dag_wait(16 + (dm.m_reg & 7) as usize);
                 self.dag_wait((dm.i_reg & 7) as usize);
-                self.else_dag_lead = self.cycles - waited;
+                self.else_dag_end = if self.cycles > waited { self.cycles } else { 0 };
                 // PEy's half takes PEx's: the branch is tested once.
                 let jump = if self.pey {
                     self.jump_x
@@ -10959,7 +10986,7 @@ impl<'p> Machine<'p> {
                     self.branch_cond(cond)? && (!self.simd || self.cond_on(cond, &self.astat_y, CondOf::Branch)?)
                 };
                 self.jump_x = jump;
-                self.else_dag_lead = 0;
+                self.else_dag_end = 0;
                 if !jump && dm.write {
                     self.else_store_at = self.instret;
                 }
@@ -11137,6 +11164,19 @@ impl<'p> Machine<'p> {
                             }
                         } else {
                             self.dag_ready[n] = self.dag_ready[n].max(ready);
+                            // The step comes on the board's clock, which
+                            // a PM access's conflict miss still to be
+                            // charged has already passed: when that miss
+                            // is charged before the register's use, the
+                            // use waits it too (the board, 2026-12-13,
+                            // grid g63g: a PM load or store one to five
+                            // instructions before the flags' setter costs
+                            // the access through I0 after the jump a cycle,
+                            // wherever selsim charges the miss; insn_fuzz
+                            // seed 1035712522).
+                            let now = self.instret;
+                            let dues: Vec<u64> = self.due_early.iter().copied().filter(|&d| d > now).collect();
+                            self.i_late_dues = (!dues.is_empty()).then_some((n, dues));
                         }
                     }
                     // Taken, a store here costs the read after the jump in
@@ -15915,6 +15955,61 @@ mod tests {
         // sees the change; without the load it does not.
         assert!(jumped("BITDEP R8 BY R10, R8 = DM(I0, M0)"));
         assert!(!jumped("BITDEP R8 BY R10"));
+    }
+
+    /// Type 10a's test of SF comes after the cycle its access's wait for
+    /// I0 ends, which a not-taken 10a's late step of I0 fixes: right after
+    /// that 10a, or a NOP on, it sees a change of the FIFO's pointer the
+    /// 10a's ELSE made (the board, 2026-12-13, grid g63c).
+    #[test]
+    fn type_10a_sf_test_follows_its_dag_wait_end() {
+        let jumped = |pad: &[&str], i: &str| {
+            let j = format!("IF SF JUMP (PC, 2), ELSE R11 = DM({i}, M1)");
+            let mut body = vec!["R3 = 2", "R4 = 3", "R10 = 10", "R5 = 0", "I0 = 0x2C2AF8", "I1 = 0x2C2B10", "M0 = 1", "M1 = 1", "BFFWRP = 26",
+                                "NOP", "NOP", "NOP", "NOP", "NOP", "NOP", "R8 = R3 * R4 (SSFR)",
+                                "IF MS JUMP (PC, 2), ELSE BITDEP R8 BY R10, DM(I0, M0) = R5"];
+            body.extend_from_slice(pad);
+            body.extend_from_slice(&[&j, "R6 = 7", "NOP"]);
+            run(&body).rf(6) != 7
+        };
+        assert!(jumped(&[], "I0"));
+        assert!(jumped(&["NOP"], "I0"));
+        assert!(!jumped(&[], "I1"));
+    }
+
+    /// The compute's wait for its operands and the access's wait for its
+    /// DAG register overlap for the jump's test of SF (the board,
+    /// 2026-12-13, insn_fuzz seed 1035713719: a two-cycle wait for I0
+    /// beside `R9 = R9 + R14` a cycle late for R9, and a change of BFFWRP
+    /// three cycles before the jump is not seen).
+    #[test]
+    fn a_10a_compute_wait_overlaps_its_dag_wait_for_sf() {
+        let m = run(&["R3 = 2", "R4 = 3", "R12 = 40", "R5 = 0", "R15 = 0x3F800000", "I0 = 0x2C2AF8", "M0 = 1", "M1 = 1", "BFFWRP = 26",
+                      "NOP", "NOP", "NOP", "NOP", "NOP", "NOP", "R8 = R3 * R4 (SSFR)",
+                      "IF MS JUMP (PC, 2), ELSE MRF = MRF + R9 * R10 (USF), DM(I0, M0) = R5", "BFFWRP = R12",
+                      "R9 = R8 + R13, R8 = R8 - R13", "F9 = RECIPS F15",
+                      "IF SF JUMP (PC, 2), ELSE R14 = R2 * R7 (SSFR), R9 = R9 + R14, R4 = R9 - R14, R11 = DM(I0, M1)", "R6 = 7", "NOP"]);
+        assert_eq!(m.rf(6), 7);
+    }
+
+    /// A PM access's conflict miss charged between a not-taken 10a's late
+    /// step of I0 and the access through I0 that waits for it holds the
+    /// access a cycle more: on the board's clock the miss came before the
+    /// step (the board, 2026-12-13, grid g63g).
+    #[test]
+    fn a_conflict_miss_holds_a_late_i_step() {
+        let t = |pm: bool, k: usize, i: &str| {
+            let j = format!("IF NOT SF JUMP (PC, 2), ELSE R5 = R5 + 1, DM({i}, M1) = R5");
+            let mut body = vec!["R4 = 5", "R3 = 2", "R14 = 0xBF800000", "I0 = 0x2C2AF8", "I1 = 0x2C2B10", "I8 = 0x2C2B40", "M8 = 1", "M0 = 1",
+                                "M1 = 1", "BFFWRP = 14", "NOP", "NOP", "NOP", "NOP", "NOP", "NOP", if pm { "PM(I8, M8) = R5" } else { "NOP" }, "NOP",
+                                "F12 = -F14", "IF LT JUMP (PC, 2), ELSE R9 = R9 + R10, DM(I0, M1) = R8", "R9 = R1 + R3"];
+            body.extend(std::iter::repeat_n("NOP", k));
+            body.extend_from_slice(&[&j, "R11 = 1", "NOP"]);
+            cycles(&body)
+        };
+        for k in 0..4 {
+            assert_eq!(t(true, k, "I0") - t(true, k, "I1"), t(false, k, "I0") - t(false, k, "I1"), "{k} NOPs");
+        }
     }
 
     /// A compute waiting for a late result of the instruction just before,
