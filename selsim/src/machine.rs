@@ -8439,7 +8439,9 @@ impl<'p> Machine<'p> {
     fn resolve(pc: u32, t: BranchTarget) -> u32 {
         match t {
             BranchTarget::Absolute(a) => a,
-            BranchTarget::PcRelative(o) => (pc as i64 + o as i64) as u32,
+            // The program counter is 24 bits wide: a relative target wraps past 0xFFFFFF and
+            // below 0, as library code built by the vendor's tools relies on.
+            BranchTarget::PcRelative(o) => ((pc as i64 + o as i64) as u32) & 0x00ff_ffff,
         }
     }
 
@@ -10585,7 +10587,7 @@ impl<'p> Machine<'p> {
                 if taken {
                     self.compute_branch_at = Some(self.instret);
                     self.flush(delayed);
-                    let t = (pc as i64 + offset as i64) as u32;
+                    let t = ((pc as i64 + offset as i64) as u32) & 0x00ff_ffff;
                     if call {
                         let ra = self.return_address(next, delayed);
                         self.pcstk.push(ra);
@@ -11218,7 +11220,7 @@ impl<'p> Machine<'p> {
                                 self.dag_wait(24 + (pm_m & 7) as usize);
                                 self.i[8 + (pm_i & 7) as usize].wrapping_add(self.m[8 + (pm_m & 7) as usize])
                             }
-                            JumpVia::PcRelative(off) => (pc as i64 + off as i64) as u32,
+                            JumpVia::PcRelative(off) => ((pc as i64 + off as i64) as u32) & 0x00ff_ffff,
                         };
                         self.flush(false);
                         self.pc = t;
@@ -12304,6 +12306,28 @@ fn round_to_float_bits(m: f64) -> f64 {
 mod tests {
     use super::*;
     use crate::load::Decoded;
+
+    /// A relative branch wraps at 24 bits, the program counter's width:
+    /// forward past 0xFFFFFF to the bottom of memory and back below 0,
+    /// for Type 8a's JUMP, Type 9's with a compute beside it and Type
+    /// 10a's with an ELSE memory access.
+    #[test]
+    fn a_relative_branch_wraps_at_24_bits() {
+        let run = |from: u32, insn: &str, to: u32| {
+            let mut p = program_at(from, &["R0 = 0", "R0 = PASS R0", insn]);
+            p.code.extend(program_at(to, &["R1 = 2"]).code);
+            let p = Box::leak(Box::new(p));
+            let mut m = zeroed(p);
+            assert!(matches!(m.run(1000), Stop::Halted), "{insn}");
+            assert_eq!(m.rf(1), 2, "{insn}");
+        };
+        run(0xFF_FFF0, "JUMP (PC, 0x12)", 0x4);
+        run(0x10, "JUMP (PC, -0x20)", 0xFF_FFF2);
+        run(0xFF_FFF0, "IF EQ JUMP (PC, 0x12), ELSE R6 = R6 + R7", 0x4);
+        run(0x10, "IF EQ JUMP (PC, -0x20), ELSE R6 = R6 + R7", 0xFF_FFF2);
+        run(0xFF_FFF0, "IF EQ JUMP (PC, 0x12), ELSE R6 = R6 + R7, R5 = DM(I1,M1)", 0x4);
+        run(0x10, "IF EQ JUMP (PC, -0x20), ELSE R6 = R6 + R7, R5 = DM(I1,M1)", 0xFF_FFF2);
+    }
 
     /// STKY reads its stack-empty flags, PCEM, SSEM and LSEM, from the
     /// stacks, in both STKYx and STKYy, and a write leaves them; on the
