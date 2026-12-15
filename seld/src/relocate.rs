@@ -106,16 +106,24 @@ fn compute_reloc_value(
             rela.r_offset
         )))
     };
-    let delta = || target.wrapping_sub(pc_addr) as i32 as i64;
+    // A PC-relative field's target is a sequencer address, 24 bits, and
+    // the sum wraps there (the board: a relative JUMP from L1 code back
+    // past 0 reaches L2 code at 0xb8xxxx), so the offset is the
+    // difference taken in 24 bits.
+    let delta24 = || {
+        fits(0, 0xFF_FFFF, target as i64, "PC-relative target")?;
+        fits(0, 0xFF_FFFF, pc_addr as i64, "PC-relative branch's address")?;
+        Ok::<i64, Error>(((target.wrapping_sub(pc_addr) << 8) as i32 >> 8) as i64)
+    };
     match rela_type {
         R_SHARC_ADDR32 | R_SHARC_ADDR_VAR | R_SHARC_PM32 | R_SHARC_DATA32 | R_SHARC_DM_ADDR32 => {
             fits(-(1 << 31), u32::MAX as i64, wide, "address")?
         }
         R_SHARC_PM24 => fits(-0x80_0000, 0xFF_FFFF, wide, "address")?,
-        R_SHARC_PM_PCREL24 if do_loop => fits(-0x40_0000, 0x3F_FFFF, delta(), "loop end offset")?,
-        R_SHARC_PM_PCREL24 => fits(-0x80_0000, 0x7F_FFFF, delta(), "PC-relative offset")?,
-        R_SHARC_PM_LOOP16 => fits(-0x8000, 0x7FFF, delta(), "loop end offset")?,
-        R_SHARC_PM_PCREL6 => fits(-0x20, 0x1F, delta(), "PC-relative offset")?,
+        R_SHARC_PM_PCREL24 if do_loop => fits(-0x40_0000, 0x3F_FFFF, delta24()?, "loop end offset")?,
+        R_SHARC_PM_PCREL24 => fits(-0x80_0000, 0x7F_FFFF, delta24()?, "PC-relative offset")?,
+        R_SHARC_PM_LOOP16 => fits(-0x8000, 0x7FFF, delta24()?, "loop end offset")?,
+        R_SHARC_PM_PCREL6 => fits(-0x20, 0x1F, delta24()?, "PC-relative offset")?,
         R_SHARC_DATA6 => fits(-0x20, 0x3F, wide, "value")?,
         R_SHARC_DATA7 => fits(-0x40, 0x7F, wide, "value")?,
         R_SHARC_DATA16 => fits(-0x8000, 0xFFFF, wide, "value")?,
@@ -805,7 +813,8 @@ mod tests {
 
     /// A value its field cannot hold is a link error, where seld cut it
     /// to the field's bits: imm24 -0x800000 to 0xffffff, imm24pc and
-    /// imm6pc signed, a DO loop's imm23pc (chapter 26).
+    /// imm6pc signed, a DO loop's imm23pc (chapter 26), the PC-relative
+    /// ones taken modulo 2^24.
     #[test]
     fn a_value_past_its_field_is_a_link_error() {
         let r = |t: u32, a: i32| Elf32Rela { r_offset: 0, r_info: t, r_addend: a };
@@ -817,10 +826,17 @@ mod tests {
         assert!(!ok(R_SHARC_PM24, 0, 0x2000_0000, 0, false));
         assert!(ok(R_SHARC_PM24, -0x80_0000, 0, 0, false));
         assert!(!ok(R_SHARC_PM24, -0x80_0001, 0, 0, false));
+        // imm24pc reaches every 24-bit address, the sum wrapping there;
+        // a target or branch past 24 bits is no sequencer address.
         assert!(ok(R_SHARC_PM_PCREL24, 0, 0x7f_ffff, 0, false));
-        assert!(!ok(R_SHARC_PM_PCREL24, 0, 0x80_0000, 0, false));
-        assert!(ok(R_SHARC_PM_PCREL24, 0, 0, 0x80_0000, false));
-        assert!(!ok(R_SHARC_PM_PCREL24, 0, 0, 0x80_0001, false));
+        assert!(ok(R_SHARC_PM_PCREL24, 0, 0x80_0000, 0, false));
+        assert!(ok(R_SHARC_PM_PCREL24, 0, 0, 0x80_0001, false));
+        assert!(ok(R_SHARC_PM_PCREL24, 0, 0x12_1c4a, 0xb8_0002, false));
+        assert!(!ok(R_SHARC_PM_PCREL24, 0, 0x100_0000, 0, false));
+        assert!(!ok(R_SHARC_PM_PCREL24, 0, 0, 0x2000_0000, false));
+        // A DO loop's imm23pc, wrapping the same way.
+        assert!(ok(R_SHARC_PM_PCREL24, 0, 0xff_fff0, 0x10, true));
+        assert!(ok(R_SHARC_PM_PCREL6, 0, 0x0a, 0xff_fff0, false));
         assert!(ok(R_SHARC_PM_PCREL24, 0, 0x3f_ffff, 0, true));
         assert!(!ok(R_SHARC_PM_PCREL24, 0, 0x40_0000, 0, true));
         assert!(ok(R_SHARC_PM_PCREL24, 0, 0, 0x40_0000, true));

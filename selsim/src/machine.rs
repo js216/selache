@@ -1994,6 +1994,15 @@ fn byte_to_word(a: u32) -> Option<u32> {
 /// the mode `(F)` in bit 23 above it (Figures 15-7 to 15-9).  Type 13a's
 /// used to be read as 24 bits, so `DO lab UNTIL EQ (F)` ended 0x800000
 /// words short of lab.
+/// A PC-relative target: the sequencer's addresses are 24 bits wide
+/// (Programming Reference, Program Sequencer), so the sum wraps
+/// past 0xFFFFFF to 0 and below 0 to the top; on the board a relative
+/// JUMP, CALL or IF JUMP from L1 code back past 0 reaches L2 code at
+/// 0xb8xxxx and one from there forward past 0xFFFFFF reaches L1.
+fn pc_relative(pc: u32, offset: i32) -> u32 {
+    pc.wrapping_add(offset as u32) & 0x00ff_ffff
+}
+
 fn do_offset(field: u32) -> i32 {
     ((field << 9) as i32) >> 9
 }
@@ -8468,7 +8477,7 @@ impl<'p> Machine<'p> {
     fn resolve(pc: u32, t: BranchTarget) -> u32 {
         match t {
             BranchTarget::Absolute(a) => a,
-            BranchTarget::PcRelative(o) => (pc as i64 + o as i64) as u32,
+            BranchTarget::PcRelative(o) => pc_relative(pc, o),
         }
     }
 
@@ -10666,7 +10675,7 @@ impl<'p> Machine<'p> {
                 if taken {
                     self.compute_branch_at = Some(self.instret);
                     self.flush(delayed);
-                    let t = (pc as i64 + offset as i64) as u32;
+                    let t = pc_relative(pc, offset.into());
                     if call {
                         let ra = self.return_address(next, delayed);
                         self.pcstk.push(ra);
@@ -10723,7 +10732,7 @@ impl<'p> Machine<'p> {
                     LoopCounter::Immediate(c) => c as u32,
                     LoopCounter::Ureg(u) => self.ureg(u)?,
                 };
-                let end = (pc as i64 + do_offset(end_pc) as i64) as u32;
+                let end = pc_relative(pc, do_offset(end_pc));
                 // Bit 23 asks for an F1-active loop (PRM "Loop
                 // Categorization"): the same iterations, the counter
                 // tested as the last instruction is fetched, so leaving
@@ -10750,7 +10759,7 @@ impl<'p> Machine<'p> {
                 }
             }
             DoUntil { addr, term } => {
-                let end = (pc as i64 + do_offset(addr) as i64) as u32;
+                let end = pc_relative(pc, do_offset(addr));
                 self.push_loop(next, end, term, None)?;
             }
             DualMove { compute, dm, pm } => {
@@ -11299,7 +11308,7 @@ impl<'p> Machine<'p> {
                                 self.dag_wait(24 + (pm_m & 7) as usize);
                                 self.i[8 + (pm_i & 7) as usize].wrapping_add(self.m[8 + (pm_m & 7) as usize])
                             }
-                            JumpVia::PcRelative(off) => (pc as i64 + off as i64) as u32,
+                            JumpVia::PcRelative(off) => pc_relative(pc, off.into()),
                         };
                         self.flush(false);
                         self.pc = t;
@@ -12385,6 +12394,28 @@ fn round_to_float_bits(m: f64) -> f64 {
 mod tests {
     use super::*;
     use crate::load::Decoded;
+
+    /// A relative branch wraps at 24 bits, the program counter's width:
+    /// forward past 0xFFFFFF to the bottom of memory and back below 0,
+    /// for Type 8a's JUMP, Type 9's with a compute beside it and Type
+    /// 10a's with an ELSE memory access.
+    #[test]
+    fn a_relative_branch_wraps_at_24_bits() {
+        let run = |from: u32, insn: &str, to: u32| {
+            let mut p = program_at(from, &["R0 = 0", "R0 = PASS R0", insn]);
+            p.code.extend(program_at(to, &["R1 = 2"]).code);
+            let p = Box::leak(Box::new(p));
+            let mut m = zeroed(p);
+            assert!(matches!(m.run(1000), Stop::Halted), "{insn}");
+            assert_eq!(m.rf(1), 2, "{insn}");
+        };
+        run(0xFF_FFF0, "JUMP (PC, 0x12)", 0x4);
+        run(0x10, "JUMP (PC, -0x20)", 0xFF_FFF2);
+        run(0xFF_FFF0, "IF EQ JUMP (PC, 0x12), ELSE R6 = R6 + R7", 0x4);
+        run(0x10, "IF EQ JUMP (PC, -0x20), ELSE R6 = R6 + R7", 0xFF_FFF2);
+        run(0xFF_FFF0, "IF EQ JUMP (PC, 0x12), ELSE R6 = R6 + R7, R5 = DM(I1,M1)", 0x4);
+        run(0x10, "IF EQ JUMP (PC, -0x20), ELSE R6 = R6 + R7, R5 = DM(I1,M1)", 0xFF_FFF2);
+    }
 
     /// STKY reads its stack-empty flags, PCEM, SSEM and LSEM, from the
     /// stacks, in both STKYx and STKYy, and a write leaves them; on the

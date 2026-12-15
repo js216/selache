@@ -1,15 +1,3 @@
-60. [github] PR #12 by Leomayoral (branch pr/selsim-pc-wrap, opened
-   2026-12-15): selsim computes PC-relative branch targets in 32 bits,
-   so a relative branch past 0xFFFFFF or below 0 goes nowhere; the PR
-   keeps the low 24 bits for Type 8a, Type 9 and Type 10a targets, with
-   a test.  Not board-probed: its evidence is a vendor-simulator
-   comparison.  Check it on main first, and confirm the wrap on the
-   board (or from the Programming Reference's PC width) before landing.
-   Sweep the class: every PC-relative target in selsim (CALL, DO
-   UNTIL, Type 10b, ...), and the same in selas/seld if they compute
-   relative targets.  Credit as in items 9/10: Fixes #12; Leomayoral
-   as commit author if his code is used, else Co-authored-by.
-
 61. [github] PR #13 by Leomayoral (branch pr/libsel-word-copy, opened
    2026-12-15): libsel's memcpy and memset copy one byte per pass; the
    PR moves 32-bit words when addresses and size are all word aligned
