@@ -1,3 +1,40 @@
+59. [github] PR #11 by Leomayoral (branch pr/selinstr-type15b-pm,
+   opened 2026-12-15): the disassembler ignores the G bit of Type 15b
+   (ureg load/store with a 7-bit offset), so a PM access through
+   I8-I15 is shown as DM through I0-I7.  The PR changes only
+   selinstr/src/visa.rs (decode of loads and stores) and adds a test;
+   it says selas never emits the PM form in 32 bits.  Check it on main
+   first.  The expected decoding must come from the Programming
+   Reference's Type 15b encoding or the board, never from the vendor
+   tools' output quoted in the PR.  Sweep the class: every instruction
+   type with a G bit (15a/b, 16a/b, ...) in selinstr, selas and selsim.
+   Credit as in items 9/10: Fixes #11; Leomayoral as commit author if
+   his code is used, else a Co-authored-by trailer.
+
+60. [github] PR #12 by Leomayoral (branch pr/selsim-pc-wrap, opened
+   2026-12-15): selsim computes PC-relative branch targets in 32 bits,
+   so a relative branch past 0xFFFFFF or below 0 goes nowhere; the PR
+   keeps the low 24 bits for Type 8a, Type 9 and Type 10a targets, with
+   a test.  Not board-probed: its evidence is a vendor-simulator
+   comparison.  Check it on main first, and confirm the wrap on the
+   board (or from the Programming Reference's PC width) before landing.
+   Sweep the class: every PC-relative target in selsim (CALL, DO
+   UNTIL, Type 10b, ...), and the same in selas/seld if they compute
+   relative targets.  Credit as in items 9/10: Fixes #12; Leomayoral
+   as commit author if his code is used, else Co-authored-by.
+
+61. [github] PR #13 by Leomayoral (branch pr/libsel-word-copy, opened
+   2026-12-15): libsel's memcpy and memset copy one byte per pass; the
+   PR moves 32-bit words when addresses and size are all word aligned
+   and keeps the byte loop otherwise, with a 960-check test against a
+   byte loop.  Claims memcpy in a selcc-built program fell from 33,328
+   to 3,073 instructions in selsim.  Check it on main first; review
+   that no call touches a byte outside its range (char is 8 bits on
+   the byte-addressed space), run it on the board, and keep the
+   corpus/A-B in mind (libsel timing changes cycle counts).  Credit as
+   in items 9/10: Fixes #13; Leomayoral as commit author if his code is
+   used, else Co-authored-by.
+
 57. [correctness] insn_fuzz board diffs left from item 42's batch 3:
    seeds 6303 b39, 6357 b39, 6359 b17, 6363 b8, 6375 b28 still differ
    after items 53-56; 6326, 6354, 6377 and 6357 b10 pass with item 42's
