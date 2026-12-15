@@ -7160,6 +7160,9 @@ fn shift_writes_reg(op: &selinstr::encode::ShiftOp, reg: u32) -> bool {
 fn multi_writes_reg(op: &selinstr::encode::MultiOp, reg: u32) -> bool {
     use selinstr::encode::MultiOp::*;
     match *op {
+        // The fixed-point multiply selectors 1 and 3, `MRF = MRF +/- Rxm
+        // * Rym (SSF)`, accumulate in MRF and write no Rm.
+        MulAlu { fp: false, mul_sel: 1 | 3, ra, .. } => ra == reg,
         MulAlu { rm, ra, .. } => rm == reg || ra == reg,
         MulDualAddSub { rm, ra, rs, .. } => rm == reg || ra == reg || rs == reg,
         DualAddSub { ra, rs, .. } => ra == reg || rs == reg,
@@ -12593,6 +12596,22 @@ fn resolve_branches(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_mrf_multifunction_writes_no_rm() {
+        use selinstr::encode::MultiOp;
+        let op = |fp, mul_sel| MultiOp::MulAlu { fp, mul_sel, alu_sel: 0, rm: 2, ra: 9, rxm: 0, rym: 0, rxa: 0, rya: 0 };
+        for sel in [1, 3] {
+            assert!(!multi_writes_reg(&op(false, sel), 2), "mul_sel {sel}");
+            assert!(multi_writes_reg(&op(false, sel), 9), "mul_sel {sel}");
+        }
+        for sel in [0, 2, 4] {
+            assert!(multi_writes_reg(&op(false, sel), 2), "mul_sel {sel}");
+            assert!(multi_writes_reg(&op(false, sel), 9), "mul_sel {sel}");
+        }
+        assert!(multi_writes_reg(&op(true, 0), 2));
+        assert!(multi_writes_reg(&op(true, 0), 9));
+    }
 
     fn plain_mi(instr: Instruction) -> MachInstr {
         MachInstr { instr, reloc: None }
