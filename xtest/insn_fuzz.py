@@ -310,7 +310,13 @@ class Gen:
             o = self.boff()
             return r.choice([f"{d} = DM(%B + {o})", f"DM(%B + {o}) = {d}", f"USTAT2 = DM(%B + {o})"])
         if k == 7:
-            return f"{d} = DM({r.randrange(-20, 21)}, I0)"  # in the buffer
+            # In the buffer even after the block's post-modifies have
+            # moved I0 (it starts at words 24..39; DM(I0, M1) steps it
+            # down two words a time): an offset of -20 from word 18 read
+            # the harness's word before the buffer, which differs from run
+            # to run.  The draw is kept and scaled to -8..8, so every seed
+            # draws the same numbers as before.
+            return f"{d} = DM({r.randrange(-20, 21) * 8 // 20}, I0)"
         if k == 8:
             v = rint(r)
             return r.choice([f"DM(I0, M{r.randrange(2)}) = 0x{v:X}", f"PM(I8, M8) = 0x{v:X}"])
