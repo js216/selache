@@ -7191,6 +7191,9 @@ impl<'p> Machine<'p> {
                     | Funpack { rn, .. } => vec![rn],
                 }
             }
+            // The fixed-point selectors 1 and 3 accumulate in MRF and
+            // write no Rm.
+            ComputeOp::Multi(MultiOp::MulAlu { fp: false, mul_sel: 1 | 3, ra, .. }) => vec![ra],
             ComputeOp::Multi(MultiOp::MulAlu { rm, ra, .. }) => vec![rm, ra],
             ComputeOp::Multi(MultiOp::MulDualAddSub { rm, ra, rs, .. }) => vec![rm, ra, rs],
             ComputeOp::Multi(MultiOp::DualAddSub { ra, rs, .. }) => vec![ra, rs],
@@ -19338,6 +19341,19 @@ mod tests {
         };
         assert_eq!(r("R9 = R9 + 1"), (0xF178_2C2B, 0x126));
         assert_eq!(r("NOP"), (0xF178_2C2B, 0x126));
+    }
+
+    /// A multifunction `MRF = MRF +/- Rx * Ry` after a compute under SF
+    /// right after a FIFO change writes no Rm, so it leaves the SF
+    /// compute's result in place (insn_fuzz seed 526938551, block 122:
+    /// R0 reverted to its old value).
+    #[test]
+    fn an_mrf_multifunction_after_an_sf_compute_keeps_its_result() {
+        for mac in ["MRF = MRF + R3 * R5 (SSF), R15 = R8 + R15", "MRF = MRF - R3 * R5 (SSF), R15 = R8 + R15"] {
+            let m = run(&["BFFWRP = 40", "NOP", "NOP", "NOP", "NOP", "NOP", "NOP", "NOP", "NOP", "R0 = 1", "R13 = 5", "R3 = 2", "R5 = 3",
+                          "BFFWRP = 6", "IF NOT SF R0 = R0 + R13", mac, "NOP", "NOP"]);
+            assert_eq!(m.rf(0), 6, "{mac}");
+        }
     }
 
     /// After a FIFO change and a compute under SF, a compute that waits,
