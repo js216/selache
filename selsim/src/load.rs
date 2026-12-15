@@ -285,6 +285,19 @@ mod tests {
         }
     }
 
+    /// Type 15b with G set is a PM access through I8-I15 (Programming
+    /// Reference, Figure 16-4); it ran as DM through I0-I7.
+    #[test]
+    fn type15b_pm_loads_as_pm() {
+        for (w, text) in [(0x9828_0601u32, "R12 = PM(1,I12)"),
+                          (0x9d28_017d, "PM(-3,I14) = R2"),
+                          (0x9d08_017d, "DM(-3,I6) = R2")] {
+            let l = selinstr::visa::disassemble_visa(&w.to_be_bytes(), 0, selinstr::disasm::decode_instruction);
+            assert_eq!(l[0].raw.len(), 4);
+            assert_eq!(decode_text(&l[0].text), decode_text(text), "{w:08x}");
+        }
+    }
+
     /// Code in L2 past the last name there is not named after a function in
     /// L1, nor L1 code after one in L2.
     #[test]

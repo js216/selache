@@ -999,7 +999,9 @@ fn decode_32_group4(p1: u16, p2: u16) -> String {
         return format!("{mem} (i{},m{})=0x{v:x}", i_field + base, m_field + base);
     }
 
-    // Standard: ureg <-> dm(offset, Ii)
+    // Standard (Type 15b): ureg <-> dm|pm(offset, Ii).  Bit 5 is G, as in Type 16b: set, the
+    // access is PM's, through DAG2's I8-I15.
+    let (mem, i_field) = if p1 & 0x20 != 0 { ("pm", i_field + 8) } else { ("dm", i_field) };
     let ureg_code = ((p2 >> 7) & 0x7F) as u32;
     let raw_off = (p2 & 0x7F) as i32;
     let offset = if raw_off >= 64 {
@@ -1016,30 +1018,30 @@ fn decode_32_group4(p1: u16, p2: u16) -> String {
         // Write: dm(offset, Ii)=ureg
         if offset < 0 {
             if suffix.is_empty() {
-                format!("dm (-0x{:x},i{i_field})={ur}", -offset)
+                format!("{mem} (-0x{:x},i{i_field})={ur}", -offset)
             } else {
-                format!("dm (-0x{:x},i{i_field})={ur} {suffix}", -offset)
+                format!("{mem} (-0x{:x},i{i_field})={ur} {suffix}", -offset)
             }
         } else {
             if suffix.is_empty() {
-                format!("dm (0x{offset:x},i{i_field})={ur}")
+                format!("{mem} (0x{offset:x},i{i_field})={ur}")
             } else {
-                format!("dm (0x{offset:x},i{i_field})={ur} {suffix}")
+                format!("{mem} (0x{offset:x},i{i_field})={ur} {suffix}")
             }
         }
     } else {
         // Read: ureg=dm(offset, Ii)
         if offset < 0 {
             if suffix.is_empty() {
-                format!("{ur}=dm (-0x{:x},i{i_field})", -offset)
+                format!("{ur}={mem} (-0x{:x},i{i_field})", -offset)
             } else {
-                format!("{ur}=dm (-0x{:x},i{i_field}){suffix}", -offset)
+                format!("{ur}={mem} (-0x{:x},i{i_field}){suffix}", -offset)
             }
         } else {
             if suffix.is_empty() {
-                format!("{ur}=dm (0x{offset:x},i{i_field})")
+                format!("{ur}={mem} (0x{offset:x},i{i_field})")
             } else {
-                format!("{ur}=dm (0x{offset:x},i{i_field}){suffix}")
+                format!("{ur}={mem} (0x{offset:x},i{i_field}){suffix}")
             }
         }
     }
@@ -1276,5 +1278,32 @@ mod tests {
         assert_eq!(text([0x9f, 0xc4, 0xff, 0xff]), "dm (i7,m7)=0xffffffff");
         assert_eq!(text([0x9f, 0xc4, 0x12, 0x34]), "dm (i7,m7)=0x1234");
         assert_eq!(text([0x99, 0xa4, 0x80, 0x00]), "pm (i12,m14)=0xffff8000");
+    }
+
+    /// Type 15b's G bit, bit 21 of the word (bit 5 of the first parcel),
+    /// picks PM and DAG2's I8-I15 (Programming Reference, Figure 16-4 and
+    /// its g/d/l table), as in Type 16b.  Read without G the first three
+    /// were `r12=dm (0x1,i4)` and the like.  With G clear the access stays
+    /// DM.
+    #[test]
+    fn type15b_g_bit_is_pm() {
+        assert_eq!(decode_32(0x9828_0601), "r12=pm (0x1,i12)");
+        assert_eq!(decode_32(0x9828_0e01), "i12=pm (0x1,i12)");
+        assert_eq!(decode_32(0x9828_3200), "pcstk=pm (0x0,i12)");
+        assert_eq!(decode_32(0x9d28_017d), "pm (-0x3,i14)=r2");
+        assert_eq!(decode_32(0x9d08_017d), "dm (-0x3,i6)=r2");
+        assert_eq!(decode_32(0x9c08_09fd), "i3=dm (-0x3,i6)");
+    }
+
+    /// The rest of Type 15b's PM forms: LW loads and stores, the 7-bit
+    /// offset's ends, I15.  The I8 words ran on the board as the PM
+    /// accesses they read as here.
+    #[test]
+    fn type15b_pm_lw_and_offset_ends() {
+        assert_eq!(decode_32(0x90a8_0208), "r4=pm (0x8,i8)(lw)");
+        assert_eq!(decode_32(0x91a8_0170), "pm (-0x10,i8)=r2 (lw)");
+        assert_eq!(decode_32(0x9128_013c), "pm (0x3c,i8)=r2");
+        assert_eq!(decode_32(0x9f28_01c0), "pm (-0x40,i15)=r3");
+        assert_eq!(decode_32(0x9028_3840), "ustat1=pm (-0x40,i8)");
     }
 }

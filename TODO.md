@@ -1,16 +1,3 @@
-59. [github] PR #11 by Leomayoral (branch pr/selinstr-type15b-pm,
-   opened 2026-12-15): the disassembler ignores the G bit of Type 15b
-   (ureg load/store with a 7-bit offset), so a PM access through
-   I8-I15 is shown as DM through I0-I7.  The PR changes only
-   selinstr/src/visa.rs (decode of loads and stores) and adds a test;
-   it says selas never emits the PM form in 32 bits.  Check it on main
-   first.  The expected decoding must come from the Programming
-   Reference's Type 15b encoding or the board, never from the vendor
-   tools' output quoted in the PR.  Sweep the class: every instruction
-   type with a G bit (15a/b, 16a/b, ...) in selinstr, selas and selsim.
-   Credit as in items 9/10: Fixes #11; Leomayoral as commit author if
-   his code is used, else a Co-authored-by trailer.
-
 60. [github] PR #12 by Leomayoral (branch pr/selsim-pc-wrap, opened
    2026-12-15): selsim computes PC-relative branch targets in 32 bits,
    so a relative branch past 0xFFFFFF or below 0 goes nowhere; the PR
