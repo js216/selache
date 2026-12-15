@@ -1648,6 +1648,9 @@ pub struct Machine<'p> {
     /// The cycles a branch's compute waits for its operands, which the
     /// branch's SF test comes after (`branch_bffwrp`).
     branch_lead: u64,
+    /// `branch_lead` as the branch's SF test sees it: none when the wait
+    /// hid a PM miss (`wait_hides_miss`).
+    branch_lead_sf: u64,
     /// The cycle a Type 10a's DM access's wait for its I or M register
     /// ended, or 0 with no wait: its jump's test of SF looks after it
     /// (branch_bffwrp).
@@ -2447,6 +2450,7 @@ impl<'p> Machine<'p> {
             addr_ready: 0,
             compute_held: 0,
             branch_lead: 0,
+            branch_lead_sf: 0,
             else_dag_end: 0,
             cond_wait: 0,
             flag_held: 0,
@@ -4416,7 +4420,7 @@ impl<'p> Machine<'p> {
         // `R9 = R9 + R14` beside a two-cycle wait for I0, its operand a
         // cycle late, a change of BFFWRP three cycles before not;
         // insn_fuzz seed 1035713719).
-        let now = (self.start_cycle + self.branch_lead + self.stat_held).max(self.else_dag_end);
+        let now = (self.start_cycle + self.branch_lead_sf + self.stat_held).max(self.else_dag_end);
         let hist = if self.bffwrp_hist_raw.0.wrapping_add(1) == self.instret { &self.bffwrp_hist_raw.1 } else { &self.bffwrp_hist };
         let mut w = self.bffwrp;
         for &(from, before) in hist.iter().rev() {
@@ -7439,6 +7443,41 @@ impl<'p> Machine<'p> {
         res
     }
 
+    /// Whether one of `regs` is a conditional result made by the
+    /// instruction before, a cycle late (`mark_cond_late`).
+    fn reads_cond_late(&self, regs: &[u32]) -> bool {
+        regs.iter().any(|&r| {
+            let p = self.producers[(r & 15) as usize];
+            p.cond && p.at + 1 == self.instret
+        })
+    }
+
+    /// Whether a PM access's miss falls due three instructions on.
+    fn miss_due_in_3(&self) -> bool {
+        let due = self.instret + 3;
+        self.cache_due.iter().any(|d| d.0 == due && d.2 != u64::MAX)
+    }
+
+    /// A one-cycle operand wait hides the miss due three on.
+    fn hide_miss_in_3(&mut self) {
+        let due = self.instret + 3;
+        if !self.wait_hid.contains(&due) {
+            self.wait_hid.push(due);
+        }
+        if let Some(i) = self.due_early.iter().position(|&d| d == due) {
+            self.due_early.remove(i);
+        }
+    }
+
+    /// Whether a compute's one-cycle operand wait `stall` hides the miss
+    /// of the PM access due three on (`compute_op`): a multiply's, or a
+    /// wait for a conditional result made just before.
+    fn wait_hides_miss(&self, op: &ComputeOp, stall: u64) -> bool {
+        stall == 1
+            && (Self::mul_operands(op).is_some() || self.reads_cond_late(&Self::compute_reads(op)))
+            && self.miss_due_in_3()
+    }
+
     fn compute_op(&mut self, op: &ComputeOp) -> Result<(), String> {
         if Self::is_dp(op) {
             return self.dp_compute(op);
@@ -7472,14 +7511,13 @@ impl<'p> Machine<'p> {
         // cycles there, one waiting three after the access, or an ALU
         // operation waiting a cycle for a product there pays the miss;
         // insn_fuzz seed 1780510233).
-        if stall == 1 && Self::mul_operands(op).is_some() {
-            let due = self.instret + 3;
-            if self.cache_due.iter().any(|d| d.0 == due && d.2 != u64::MAX) {
-                self.wait_hid.push(due);
-                if let Some(i) = self.due_early.iter().position(|&d| d == due) {
-                    self.due_early.remove(i);
-                }
-            }
+        // So does a wait for a conditional result made just after flags
+        // were set (grids g70g and g71a: `F7 = -F10, R8 = PM(5, I8)`,
+        // `IF NOT AC R4 = R3`, then any reader of R4 costs what it does
+        // with no access; an immediate shift too, in `imm_shift`'s
+        // waits).
+        if self.wait_hides_miss(op, stall) {
+            self.hide_miss_in_3();
         }
         self.cycles += stall;
         self.compute_held += stall;
@@ -8948,6 +8986,19 @@ impl<'p> Machine<'p> {
             }
             _ => 0,
         };
+        // A branch's compute whose wait hides a PM miss (`compute_op`)
+        // hides it run or not, and its SF test comes as if it had not
+        // waited (grids g70f and g71a: `IF NOT SF JUMP (PC, L), ELSE
+        // R14 = R14 XOR R4` after the access and `IF NOT AC R4 = R3`
+        // sees BFFWRP's change four instructions before as not made;
+        // taken or not it costs what it does with no access).
+        self.branch_lead_sf = self.branch_lead;
+        if let Some(c) = Self::instr_compute(&instr).filter(|_| self.branch_lead > 0) {
+            if self.wait_hides_miss(&c, self.branch_lead.saturating_sub(self.flag_held)) {
+                self.hide_miss_in_3();
+                self.branch_lead_sf = 0;
+            }
+        }
         // Only where `cond` can test a stale ASTAT: cloning is costly.
         let float_alu = matches!(
             Self::instr_compute(&instr),
@@ -11808,6 +11859,9 @@ impl<'p> Machine<'p> {
                 if self.cond(cond)? {
                     let p = self.producers[(rx & 15) as usize];
                     if p.late_for_compute() && self.late_pending(rx) {
+                        if self.reads_cond_late(&[rx]) && self.miss_due_in_3() {
+                            self.hide_miss_in_3();
+                        }
                         self.cycles += 1;
                         self.compute_held += 1;
                     }
@@ -11862,6 +11916,9 @@ impl<'p> Machine<'p> {
                     self.cond_dag_update(cond, n);
                     let p = self.producers[(rx & 15) as usize];
                     if p.late_for_compute() && self.late_pending(rx) {
+                        if self.reads_cond_late(&[rx]) && self.miss_due_in_3() {
+                            self.hide_miss_in_3();
+                        }
                         self.cycles += 1;
                         self.compute_held += 1;
                     }
@@ -19302,6 +19359,31 @@ mod tests {
         assert_eq!(t(pm, &["R14 = R12 + 1"]), t(dm, &["R14 = R12 + 1"]) + 1);
         // Two between: no wait, the miss paid.
         assert_eq!(t(pm, &["R4 = R2 - R1", "R5 = R2 - R1", "R14 = R12 * R12 (SSI)"]), t(dm, &["R4 = R2 - R1", "R5 = R2 - R1", "R14 = R12 * R12 (SSI)"]) + 1);
+    }
+
+    /// A wait for a conditional result made right after the flags were
+    /// set hides a PM miss in the flag setter as a multiply's wait does,
+    /// for every reader, a branch's ELSE compute too, whose SF test then
+    /// comes as if it had not waited (the board, 2026-12-15, grids g70f,
+    /// g70g and g71a; insn_fuzz seed 141827521).
+    #[test]
+    fn a_wait_for_a_conditional_result_hides_a_pm_miss() {
+        let pm = "F7 = -F10, R8 = PM(I8, M8)";
+        let dm = "F7 = -F10, R8 = DM(I0, M1)";
+        for rd in ["R14 = R14 XOR R4", "R14 = LSHIFT R4 BY 2", "R14 = R4 * R9 (SSI)", "F14 = F4 + F9"] {
+            let t = |acc: &str| pm_timed(0, &[acc, "IF NOT AC R4 = R9", rd]);
+            assert_eq!(t(pm), t(dm), "{rd}");
+        }
+        // No wait (an unconditional move): the miss paid.
+        let t = |acc: &str| pm_timed(0, &[acc, "R4 = R9", "R14 = R14 XOR R4"]);
+        assert_eq!(t(pm), t(dm) + 1);
+        // The ELSE's branch tests SF before BFFWRP's change four on.
+        let sf = |acc: &str| {
+            let v = ["I8 = 0x2C0010", "M8 = 0", "I0 = 0x2C2AF8", "M1 = 0", "R9 = 5", "R5 = 0", "BFFWRP = 63", "NOP", "NOP", "NOP", "NOP", "NOP",
+                "BFFWRP = R5", "NOP", acc, "IF NOT AC R4 = R9", "IF NOT SF JUMP (PC, 3), ELSE R14 = R14 XOR R4", "R15 = 1", "NOP", "NOP"];
+            run(&v).rf(15)
+        };
+        assert_eq!(sf(pm), 1);
     }
 
     /// A miss's cycle between a compute and a branch on its flags does
