@@ -1471,6 +1471,9 @@ pub struct Machine<'p> {
     /// Fetch units a waited first pass leaves out of the conflict cache.
     l2_no_fill: Vec<u32>,
     paid_at_bubble: Vec<u64>,
+    /// Misses (by the instruction they fall due at) that a multiply's
+    /// one-cycle operand wait two instructions after the access hid.
+    wait_hid: Vec<u64>,
     /// The PM half of the running dual move read L2.
     dual_pm_l2: bool,
     /// The instruction counts at which the misses outside a hardware loop
@@ -2323,6 +2326,7 @@ impl<'p> Machine<'p> {
             l2_bubble_key: None,
             l2_no_fill: Vec::new(),
             paid_at_bubble: Vec::new(),
+            wait_hid: Vec::new(),
             dual_pm_l2: false,
             due_early: Vec::new(),
             slot_lead: (0, 0, 0),
@@ -7447,6 +7451,24 @@ impl<'p> Machine<'p> {
         // (cctest_const_array: a product read beside a load through I1
         // set three instructions before, one cycle a pass on the board).
         let stall = self.operand_wait(op).saturating_sub(self.dag_held + self.flag_held);
+        // A multiply's one-cycle wait for its operands two instructions
+        // after a PM access hides the access's miss, as a flag wait
+        // does (the board, 2026-12-14, grids g68c to g68e: `R13 =
+        // BITEXT 31` or a product beside a PM load or store, one
+        // instruction, then a multiply of the result waiting a cycle
+        // costs what it does beside a DM store; a multiply waiting two
+        // cycles there, one waiting three after the access, or an ALU
+        // operation waiting a cycle for a product there pays the miss;
+        // insn_fuzz seed 1780510233).
+        if stall == 1 && Self::mul_operands(op).is_some() {
+            let due = self.instret + 3;
+            if self.cache_due.iter().any(|d| d.0 == due && d.2 != u64::MAX) {
+                self.wait_hid.push(due);
+                if let Some(i) = self.due_early.iter().position(|&d| d == due) {
+                    self.due_early.remove(i);
+                }
+            }
+        }
         self.cycles += stall;
         self.compute_held += stall;
         self.set_flags(Self::op_flags(op));
@@ -8829,6 +8851,7 @@ impl<'p> Machine<'p> {
                 self.l2_no_fill.swap_remove(i);
                 self.conflict_cache.forget(key);
             }
+            let hidden = hidden || in_line && self.wait_hid.contains(&now);
             let paid = self.paid_at_bubble.contains(&now);
             if (self.mode2 & MODE2_CADIS != 0 || !hit && !hidden) && !paid {
                 self.cycles += 1;
@@ -8857,6 +8880,7 @@ impl<'p> Machine<'p> {
             }
         }
         self.paid_at_bubble.retain(|&d| d > now);
+        self.wait_hid.retain(|&d| d > now);
         let bubbles: Vec<u64> = self.l2_bubbles.iter().filter(|b| b.0 == now).map(|b| b.1).collect();
         self.l2_bubbles.retain(|b| b.0 > now);
         for due in bubbles {
@@ -19221,6 +19245,29 @@ mod tests {
             assert_eq!(t("R7 = PM(I8, M8)", Some(g), d), t("R7 = DM(I0, M1)", Some(g), d), "gap {g} d {d}");
         }
         assert_eq!(t("R7 = PM(I8, M8)", None, 3), t("R7 = DM(I0, M1)", None, 3) + 1);
+    }
+
+    /// A multiply's one-cycle wait for its operands two instructions
+    /// after a PM access hides the access's miss; a two-cycle wait there,
+    /// one three after the access, or an ALU operation's wait for a
+    /// product there does not (the board, 2026-12-14, grids g68c to g68e;
+    /// insn_fuzz seed 1780510233).
+    #[test]
+    fn a_multiply_s_operand_wait_hides_a_pm_miss() {
+        let t = |acc: &str, mid: &[&str]| {
+            let mut v = vec!["R13 = BITEXT 31"];
+            v.push(acc);
+            v.extend_from_slice(mid);
+            pm_timed(0, &v)
+        };
+        let pm = "R12 = R9 * R9 (SSI), PM(I8, M8) = R1";
+        let dm = "R12 = R9 * R9 (SSI), DM(I0, M1) = R1";
+        // One between: the multiply waits a cycle, the miss hidden.
+        assert_eq!(t(pm, &["R4 = R2 - R1", "R14 = R12 * R12 (SSI)"]), t(dm, &["R4 = R2 - R1", "R14 = R12 * R12 (SSI)"]));
+        // Right after: it waits for the product a cycle, the miss paid.
+        assert_eq!(t(pm, &["R14 = R12 + 1"]), t(dm, &["R14 = R12 + 1"]) + 1);
+        // Two between: no wait, the miss paid.
+        assert_eq!(t(pm, &["R4 = R2 - R1", "R5 = R2 - R1", "R14 = R12 * R12 (SSI)"]), t(dm, &["R4 = R2 - R1", "R5 = R2 - R1", "R14 = R12 * R12 (SSI)"]) + 1);
     }
 
     /// A miss's cycle between a compute and a branch on its flags does
