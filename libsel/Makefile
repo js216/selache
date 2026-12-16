@@ -18,6 +18,7 @@ $(BUILD)/%.o: src/%.c | $(BUILD)
 
 # A test links its area's objects and those of the areas named here.
 USES_fft = math
+USES_stdlib = string
 
 $(BUILD)/test_%: test/test_%.c $(OBJS) | $(BUILD)
 	$(CC) $(CFLAGS) -o $@ $< $(filter-out $(BUILD)/support/bss.o,$(sort $(foreach a,$* $(USES_$*),$(wildcard $(BUILD)/$(a)/*.o)) $(BUILD)/support/errno.o)) -lm

@@ -4,8 +4,8 @@
 // Adapted for the cctest harness 2026 by Jakob Kastelic (GCC 15.3.0)
 
 /* @expect 0x0 */
-/* @exp_ticks 0x53 */
-/* @sim_err 14 */
+/* @exp_ticks 0x2e */
+/* @sim_err 8 */
 
 /* Test for hex floating point constants: in C99 only.  Preprocessor test.  */
 /* Origin: Joseph Myers <jsm28@cam.ac.uk> */

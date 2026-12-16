@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x55 */
-/* @exp_ticks 0xa13 */
-/* @sim_err 413 */
+/* @exp_ticks 0x9e4 */
+/* @sim_err 406 */
 /* C99 7.19.6.1 p6: for o, # raises the precision only as far as it takes
  * to make the first digit a zero -- judged after the precision has been
  * applied.  vsnprintf judged it on the unpadded digits, so "%#.3o" of 8

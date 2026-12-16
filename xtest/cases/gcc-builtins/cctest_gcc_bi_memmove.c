@@ -4,8 +4,8 @@
 // Adapted for the cctest harness 2026 by Jakob Kastelic (GCC 15.3.0)
 
 /* @expect 0x0 */
-/* @exp_ticks 0x883 */
-/* @sim_err 349 */
+/* @exp_ticks 0x3b1 */
+/* @sim_err 152 */
 /* @sources gcc_builtins_lib_memmove.c */
 
 #include <stddef.h>

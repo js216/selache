@@ -222,6 +222,11 @@ static int cmp_int(const void *a, const void *b)
     return *(const int *)a - *(const int *)b;
 }
 
+static int cmp_byte(const void *a, const void *b)
+{
+    return *(const unsigned char *)a - *(const unsigned char *)b;
+}
+
 static int cmp_str(const void *a, const void *b)
 {
     return strcmp(*(const char *const *)a, *(const char *const *)b);
@@ -243,6 +248,24 @@ TEST(test_qsort)
     ASSERT(strcmp(strs[0], "apple") == 0);
     ASSERT(strcmp(strs[1], "banana") == 0);
     ASSERT(strcmp(strs[2], "cherry") == 0);
+
+    /* elements of three bytes, swapped a byte at a time, and of eight
+       swapped by words */
+    {
+        unsigned char b3[5][3] = { {9, 1, 1}, {3, 2, 2}, {7, 3, 3}, {1, 4, 4}, {5, 5, 5} };
+        int w8[4][2] = { {4, 40}, {2, 20}, {3, 30}, {1, 10} };
+        int k;
+
+        qsort(b3, 5, 3, cmp_byte);
+        for (k = 0; k < 5; k++) {
+            ASSERT(b3[k][0] == 2 * k + 1);
+            ASSERT(b3[k][1] == b3[k][2]);
+        }
+        qsort(w8, 4, sizeof w8[0], cmp_int);
+        for (k = 0; k < 4; k++) {
+            ASSERT(w8[k][0] == k + 1 && w8[k][1] == 10 * (k + 1));
+        }
+    }
 
     /* empty array */
     qsort(arr, 0, sizeof(int), cmp_int);

@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x0 */
-/* @exp_ticks 0x168c */
-/* @sim_err 910 */
+/* @exp_ticks 0x1244 */
+/* @sim_err 749 */
 
 /* Each operation three ways: on constants, which the compiler may fold;
    on a local set twice, which constant propagation may fold; and on

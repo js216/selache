@@ -4,8 +4,8 @@
 // Adapted for the cctest harness 2026 by Jakob Kastelic (GCC 15.3.0)
 
 /* @expect 0x0 */
-/* @exp_ticks 0x146 */
-/* @sim_err 53 */
+/* @exp_ticks 0x80 */
+/* @sim_err 21 */
 
 /* PR rtl-optimization/44404
    foo() used to be miscompiled on ARM due to a bug in auto-inc-dec.c,

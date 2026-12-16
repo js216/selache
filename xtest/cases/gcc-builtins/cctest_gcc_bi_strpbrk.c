@@ -4,8 +4,8 @@
 // Adapted for the cctest harness 2026 by Jakob Kastelic (GCC 15.3.0)
 
 /* @expect 0x0 */
-/* @exp_ticks 0x1e0 */
-/* @sim_err 77 */
+/* @exp_ticks 0x1ec */
+/* @sim_err 79 */
 /* @sources gcc_builtins_lib_strpbrk.c */
 
 /* Copyright (C) 2000  Free Software Foundation.

@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x1f */
-/* @exp_ticks 0x38 */
-/* @sim_err 9 */
+/* @exp_ticks 0x30 */
+/* @sim_err 8 */
 
 /* A local initialized by a constant and never written is replaced by
    the constant at each use, and its initializer then dropped.  Uses

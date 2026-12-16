@@ -3,13 +3,11 @@
 /* Copyright (c) 2026 Jakob Kastelic */
 
 #include "string.h"
+#include "str_internal.h"
 
+/* By words where they fit (str_put). */
 char *strcpy(char *dest, const char *src)
 {
-    char *ret = dest;
-
-    while ((*dest++ = *src++) != '\0') {
-    }
-
-    return ret;
+    str_put((unsigned char *)dest, (const unsigned char *)src);
+    return dest;
 }

@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x0 */
-/* @exp_ticks 0x6f5 */
-/* @sim_err 285 */
+/* @exp_ticks 0x520 */
+/* @sim_err 210 */
 
 // Run-time float division at the edges IEEE 754 defines: an infinite
 // operand, a zero divisor, a quotient past FLT_MAX, a divisor past 2^126,

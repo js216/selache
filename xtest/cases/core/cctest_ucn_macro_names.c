@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x1ff */
-/* @exp_ticks 0x11 */
+/* @exp_ticks 0x10 */
 /* @sim_err 8 */
 
 /* An identifier may hold UCNs (C99 6.4.2.1), a macro's name too

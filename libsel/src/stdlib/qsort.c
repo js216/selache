@@ -3,13 +3,28 @@
 /* Copyright (c) 2026 Jakob Kastelic */
 
 #include "stddef.h"
+#include "stdint.h"
 
+/* Whole words where both elements and the size allow, bytes elsewhere. */
 static void swap_bytes(unsigned char *a, unsigned char *b, size_t size)
 {
     size_t i;
-    unsigned char tmp;
+
+    if ((((uintptr_t)a | (uintptr_t)b | size) & 3u) == 0u) {
+        uint32_t *wa = (uint32_t *)a;
+        uint32_t *wb = (uint32_t *)b;
+        uint32_t w;
+
+        for (i = size >> 2; i != 0u; --i) {
+            w = *wa;
+            *wa++ = *wb;
+            *wb++ = w;
+        }
+        return;
+    }
     for (i = 0; i < size; i++) {
-        tmp = a[i];
+        unsigned char tmp = a[i];
+
         a[i] = b[i];
         b[i] = tmp;
     }

@@ -3,26 +3,10 @@
 /* Copyright (c) 2026 Jakob Kastelic */
 
 #include "string.h"
+#include "str_internal.h"
 
+/* By words for a set of one byte (span.c). */
 size_t strspn(const char *s, const char *accept)
 {
-    const char *p = s;
-    const char *a;
-    int found;
-
-    while (*p != '\0') {
-        found = 0;
-        for (a = accept; *a != '\0'; a++) {
-            if (*p == *a) {
-                found = 1;
-                break;
-            }
-        }
-        if (!found) {
-            break;
-        }
-        p++;
-    }
-
-    return (size_t)(p - s);
+    return str_span((const unsigned char *)s, (const unsigned char *)accept, 0);
 }

@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x0 */
-/* @exp_ticks 0x60 */
-/* @sim_err 16 */
+/* @exp_ticks 0x51 */
+/* @sim_err 13 */
 
 // Every relational and equality operator with a NaN operand, in each
 // form the compiler lowers on its own path: a value, a branch, the

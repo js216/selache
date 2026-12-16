@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x41200000 */
-/* @exp_ticks 0x37 */
-/* @sim_err 8 */
+/* @exp_ticks 0x34 */
+/* @sim_err 9 */
 
 /* cctest_perf_put_ab's loop with data where |a| holds the peak, 10.0f.
    The pipeliner puts the window's multiply between the compare of |a|

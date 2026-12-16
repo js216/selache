@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x0 */
-/* @exp_ticks 0x278 */
-/* @sim_err 102 */
+/* @exp_ticks 0x1b4 */
+/* @sim_err 70 */
 
 /* The part rounds a result below 2^-126 as IEEE 754 does, to the subnormal
  * grid, and flushes it to a zero of its sign only if it lands there: a

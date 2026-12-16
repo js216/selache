@@ -5,8 +5,8 @@
 // Copyright 2011-2018 The Regents of the University of California)
 
 /* @expect 0x0 */
-/* @exp_ticks 0x3bc8a */
-/* @sim_err 39061 */
+/* @exp_ticks 0x2a2db */
+/* @sim_err 27643 */
 
 #include <stdint.h>
 #include <stdio.h>

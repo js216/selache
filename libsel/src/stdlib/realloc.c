@@ -3,6 +3,7 @@
 /* Copyright (c) 2026 Jakob Kastelic */
 
 #include "heap_internal.h"
+#include "string.h"
 
 void *malloc(size_t size);
 void free(void *ptr);
@@ -13,9 +14,6 @@ void *realloc(void *ptr, size_t size)
     void *newp;
     size_t old_size;
     size_t copy_size;
-    unsigned char *src;
-    unsigned char *dst;
-    size_t i;
 
     if (!ptr)
         return malloc(size);
@@ -36,10 +34,7 @@ void *realloc(void *ptr, size_t size)
         return NULL;
 
     copy_size = old_size < size ? old_size : size;
-    src = (unsigned char *)ptr;
-    dst = (unsigned char *)newp;
-    for (i = 0; i < copy_size; i++)
-        dst[i] = src[i];
+    memcpy(newp, ptr, copy_size);
 
     free(ptr);
     return newp;

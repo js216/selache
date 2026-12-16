@@ -6,52 +6,29 @@
 
 static char *saved;
 
+/* The delimiters skipped by strspn, the token's end found by strcspn,
+ * both by words for one delimiter. */
 char *strtok(char *str, const char *delim)
 {
     char *token;
-    const char *d;
-    int is_delim;
 
     if (str != NULL) {
         saved = str;
     }
-
     if (saved == NULL) {
         return NULL;
     }
-
-    /* skip leading delimiters */
-    for (;;) {
-        if (*saved == '\0') {
-            saved = NULL;
-            return NULL;
-        }
-        is_delim = 0;
-        for (d = delim; *d != '\0'; d++) {
-            if (*saved == *d) {
-                is_delim = 1;
-                break;
-            }
-        }
-        if (!is_delim) {
-            break;
-        }
-        saved++;
+    saved += strspn(saved, delim);
+    if (*saved == '\0') {
+        saved = NULL;
+        return NULL;
     }
-
     token = saved;
-
-    /* find end of token */
-    while (*saved != '\0') {
-        for (d = delim; *d != '\0'; d++) {
-            if (*saved == *d) {
-                *saved++ = '\0';
-                return token;
-            }
-        }
-        saved++;
+    saved += strcspn(saved, delim);
+    if (*saved != '\0') {
+        *saved++ = '\0';
+    } else {
+        saved = NULL;
     }
-
-    saved = NULL;
     return token;
 }

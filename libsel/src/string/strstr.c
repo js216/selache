@@ -4,30 +4,26 @@
 
 #include "string.h"
 
+/* Each place strchr finds the needle's first byte at, by words, is
+ * compared with the rest of it. */
 char *strstr(const char *haystack, const char *needle)
 {
-    const char *h;
-    const char *n;
+    char c = needle[0];
+    size_t i;
 
-    if (*needle == '\0') {
+    if (c == '\0') {
         return (char *)haystack;
     }
-
-    while (*haystack != '\0') {
-        h = haystack;
-        n = needle;
-
-        while (*h == *n && *n != '\0') {
-            h++;
-            n++;
+    for (;;) {
+        haystack = strchr(haystack, c);
+        if (haystack == NULL) {
+            return NULL;
         }
-
-        if (*n == '\0') {
+        for (i = 1u; needle[i] != '\0' && haystack[i] == needle[i]; i++) {
+        }
+        if (needle[i] == '\0') {
             return (char *)haystack;
         }
-
         haystack++;
     }
-
-    return NULL;
 }

@@ -4,8 +4,8 @@
 // Adapted for the cctest harness 2026 by Jakob Kastelic (GCC 15.3.0)
 
 /* @expect 0x0 */
-/* @exp_ticks 0x1ec */
-/* @sim_err 78 */
+/* @exp_ticks 0xac */
+/* @sim_err 28 */
 
 #include <stdlib.h>
 #include <string.h>

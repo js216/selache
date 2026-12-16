@@ -57,50 +57,58 @@ const OFFSETS: &[u32] = &[0, 1];
 
 /// The cycles each call took in selsim when measured (2026-12-16): a
 /// line for each routine of CALLS at each offset of OFFSETS, the sizes
-/// of SIZES across.  `MEASURE=1` prints the counts of a run.  Most of
-/// the string routines go a byte at a time, as memmove does even where
-/// memcpy moves words: a faster version lowers its line here.
+/// of SIZES across.  `MEASURE=1` prints the counts of a run.  Each
+/// routine goes a word at a time past its first few bytes, where the
+/// alignment allows (shifting words together where it does not): a
+/// faster version lowers its line here.
 const MEASURED: &[u64] = &[
-    69, 92, 116, 89, 164, 97, 118, 214, 598, // memcpy, offset 0
-    73, 92, 116, 128, 164, 272, 848, 3152, 12368, // memcpy, offset 1
-    59, 85, 109, 121, 157, 265, 841, 3145, 12361, // memmove, offset 0
-    59, 85, 109, 121, 157, 265, 841, 3145, 12361, // memmove, offset 1
-    68, 83, 95, 86, 119, 89, 101, 149, 341, // memset, offset 0
-    70, 83, 95, 101, 119, 173, 461, 1613, 6221, // memset, offset 1
-    50, 63, 151, 195, 327, 723, 2835, 11283, 45075, // memcmp, offset 0
-    50, 63, 151, 195, 327, 723, 2835, 11283, 45075, // memcmp, offset 1
-    48, 85, 159, 196, 307, 640, 2416, 9520, 37936, // memchr, offset 0
-    48, 85, 159, 196, 307, 640, 2416, 9520, 37936, // memchr, offset 1
-    51, 73, 117, 139, 205, 403, 1459, 5683, 22579, // strlen, offset 0
-    51, 73, 117, 139, 205, 403, 1459, 5683, 22579, // strlen, offset 1
-    63, 90, 144, 171, 252, 495, 1791, 6975, 27711, // strcpy, offset 0
-    63, 90, 144, 171, 252, 495, 1791, 6975, 27711, // strcpy, offset 1
-    68, 105, 179, 216, 327, 660, 2436, 9540, 37956, // strncpy, offset 0
-    68, 105, 179, 216, 327, 660, 2436, 9540, 37956, // strncpy, offset 1
-    55, 68, 140, 176, 284, 608, 2336, 9248, 36896, // strcmp, offset 0
-    55, 68, 140, 176, 284, 608, 2336, 9248, 36896, // strcmp, offset 1
-    53, 66, 180, 237, 408, 921, 3657, 14601, 58377, // strncmp, offset 0
-    53, 66, 180, 237, 408, 921, 3657, 14601, 58377, // strncmp, offset 1
-    70, 105, 175, 210, 315, 630, 2310, 9030, 35910, // strchr, offset 0
-    70, 105, 175, 210, 315, 630, 2310, 9030, 35910, // strchr, offset 1
-    68, 92, 140, 164, 236, 452, 1604, 6212, 24644, // strrchr, offset 0
-    68, 92, 140, 164, 236, 452, 1604, 6212, 24644, // strrchr, offset 1
-    82, 109, 163, 190, 271, 514, 1810, 6994, 27730, // strcat, offset 0
-    82, 109, 163, 190, 271, 514, 1810, 6994, 27730, // strcat, offset 1
-    81, 122, 204, 245, 368, 737, 2705, 10577, 42065, // strncat, offset 0
-    81, 122, 204, 245, 368, 737, 2705, 10577, 42065, // strncat, offset 1
-    59, 117, 233, 291, 465, 987, 3771, 14907, 59451, // strspn, offset 0
-    59, 117, 233, 291, 465, 987, 3771, 14907, 59451, // strspn, offset 1
-    59, 146, 320, 407, 668, 1451, 5627, 22331, 89147, // strcspn, offset 0
-    59, 146, 320, 407, 668, 1451, 5627, 22331, 89147, // strcspn, offset 1
-    55, 141, 313, 399, 657, 1431, 5559, 22071, 88119, // strpbrk, offset 0
-    55, 141, 313, 399, 657, 1431, 5559, 22071, 88119, // strpbrk, offset 1
+    67, 101, 125, 80, 173, 88, 109, 205, 589, // memcpy, offset 0
+    82, 101, 125, 137, 173, 288, 310, 405, 789, // memcpy, offset 1
+    66, 85, 109, 121, 157, 209, 233, 329, 713, // memmove, offset 0
+    66, 85, 109, 121, 157, 269, 293, 389, 773, // memmove, offset 1
+    69, 94, 106, 80, 130, 83, 95, 143, 335, // memset, offset 0
+    81, 94, 106, 112, 130, 178, 190, 235, 427, // memset, offset 1
+    55, 68, 134, 167, 266, 329, 899, 1177, 2304, // memcmp, offset 0
+    55, 68, 134, 167, 266, 456, 948, 1230, 2358, // memcmp, offset 1
+    57, 92, 162, 197, 302, 297, 274, 613, 1969, // memchr, offset 0
+    57, 92, 162, 197, 302, 407, 815, 1154, 2510, // memchr, offset 1
+    86, 86, 86, 106, 106, 154, 373, 1249, 4753, // strlen, offset 0
+    86, 86, 106, 106, 122, 154, 373, 1249, 4753, // strlen, offset 1
+    127, 135, 151, 157, 181, 247, 607, 2047, 7807, // strcpy, offset 0
+    95, 128, 253, 260, 283, 350, 710, 2150, 7910, // strcpy, offset 1
+    126, 167, 249, 164, 287, 278, 734, 2558, 9854, // strncpy, offset 0
+    122, 163, 245, 286, 409, 547, 1003, 2827, 10123, // strncpy, offset 1
+    70, 69, 150, 149, 181, 245, 629, 2165, 8309, // strcmp, offset 0
+    70, 69, 149, 181, 181, 277, 661, 2197, 8341, // strcmp, offset 1
+    57, 88, 202, 201, 240, 318, 786, 2658, 10146, // strncmp, offset 0
+    57, 88, 201, 240, 240, 357, 825, 2697, 10185, // strncmp, offset 1
+    112, 112, 112, 136, 136, 220, 544, 1840, 7024, // strchr, offset 0
+    112, 112, 136, 136, 166, 220, 544, 1840, 7024, // strchr, offset 1
+    143, 143, 143, 174, 174, 267, 639, 2127, 8079, // strrchr, offset 0
+    143, 143, 174, 174, 205, 267, 639, 2127, 8079, // strrchr, offset 1
+    174, 182, 198, 204, 228, 294, 654, 2094, 7854, // strcat, offset 0
+    142, 175, 300, 307, 330, 397, 757, 2197, 7957, // strcat, offset 1
+    147, 188, 270, 185, 308, 299, 755, 2579, 9875, // strncat, offset 0
+    143, 184, 266, 307, 430, 568, 1024, 2848, 10144, // strncat, offset 1
+    119, 119, 119, 140, 140, 203, 455, 1463, 5495, // strspn, offset 0
+    119, 119, 140, 140, 161, 203, 455, 1463, 5495, // strspn, offset 1
+    125, 125, 125, 155, 155, 245, 605, 2045, 7805, // strcspn, offset 0
+    125, 125, 155, 155, 185, 245, 605, 2045, 7805, // strcspn, offset 1
+    146, 146, 146, 176, 176, 266, 626, 2066, 7826, // strpbrk, offset 0
+    146, 146, 176, 176, 206, 266, 626, 2066, 7826, // strpbrk, offset 1
 ];
 
 /// The margin over a measured count a call may take.
 fn budget(measured: u64) -> u64 {
     measured + measured / 20 + 8
 }
+
+/// The most cycles a byte any routine may take on SIZES' largest size,
+/// whatever MEASURED says: a byte at a time takes 12 or more (memcpy's
+/// and memmove's 12 before PR #13, memcmp's 44, strcspn's 87), a word
+/// at a time 10 or fewer.  A routine added to CALLS the naive way fails
+/// here even with its own counts in MEASURED.
+const MAX_PER_BYTE: u64 = 11;
 
 fn program() -> String {
     let mut c = String::from(
@@ -237,4 +245,12 @@ fn libsel_string_routines_keep_their_budgets() {
         .map(|(k, (c, m))| format!("{}: {c} cycles, budget {}", label(k), budget(*m)))
         .collect();
     assert!(over.is_empty(), "over budget:\n{}", over.join("\n"));
+    let big = *SIZES.last().unwrap();
+    let slow: Vec<String> = counts
+        .iter()
+        .enumerate()
+        .filter(|(k, c)| SIZES[k % SIZES.len()] == big && **c > MAX_PER_BYTE * big as u64)
+        .map(|(k, c)| format!("{}: {c} cycles", label(k)))
+        .collect();
+    assert!(slow.is_empty(), "over {MAX_PER_BYTE} cycles a byte:\n{}", slow.join("\n"));
 }

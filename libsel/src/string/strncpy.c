@@ -1,21 +1,24 @@
 /* SPDX-License-Identifier: MIT */
-/* strncpy.c --- Copy up to n characters, padding with NUL */
+/* strncpy.c --- Copy at most n characters of a string, padding with zeros */
 /* Copyright (c) 2026 Jakob Kastelic */
 
 #include "string.h"
+#include "str_internal.h"
 
+/* The string by words where they fit (str_putn), the rest of the n
+ * bytes zeros: memset for 16 or more. */
 char *strncpy(char *dest, const char *src, size_t n)
 {
-    char *ret = dest;
-    size_t i;
+    unsigned char *e = str_putn((unsigned char *)dest, (const unsigned char *)src, n);
 
-    for (i = 0; i < n && src[i] != '\0'; i++) {
-        dest[i] = src[i];
+    n -= (size_t)(e - (unsigned char *)dest);
+    if (n >= 16u) {
+        memset(e, 0, n);
+    } else {
+        while (n != 0u) {
+            *e++ = 0u;
+            n--;
+        }
     }
-
-    for (; i < n; i++) {
-        dest[i] = '\0';
-    }
-
-    return ret;
+    return dest;
 }
