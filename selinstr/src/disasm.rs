@@ -2828,11 +2828,13 @@ pub(crate) mod tests {
         for b in [
             &[0x57u8, 0x3e, 0x85, 0xbd][..], // Type 3b: dm (i3,m4)=r11 (bwse)
             &[0x6e, 0xff, 0x56, 0x3d],       // Type 4b: dm (i7,-0x16)=r12 (swse)
-            &[0x08, 0xbf, 0x0d, 0xbb],       // Type 9b: call (m9,i12) (db) (ci)
             &[0x0b, 0x81],                   // Type 11c: if eq rti (lr)
         ] {
             assert!(visa(b).starts_with("???"), "{b:02x?}: {}", visa(b));
         }
+        // Type 9b: call (m9,i12) (db) (ci), which the board traps on
+        // (visa::tests::visa_32_words_the_board_refuses_are_illegal).
+        assert!(visa(&[0x08, 0xbf, 0x0d, 0xbf]).starts_with("illegal"));
         // Type 9b's modifiers are one list, as selas reads them.
         assert_eq!(visa(&[0x08, 0x7f, 0x04, 0x3f]), "jump (m8,i12) (db,la)");
         // Type 9b's pmi[2] is the first parcel's bit 0 (Figure 15-3): I8

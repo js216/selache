@@ -743,8 +743,10 @@ fn decode_32_type9b(p1: u16, p2: u16) -> String {
     // Figure 15-3 shows bits 9 and 7:0 (p2) fixed.  Its figure has 0 in
     // all of 7:0, but the form selas writes and the board runs ends in
     // 0111111, the 32-bit forms' mark (visa_width): bit 9 0, 7:0 0x3F.
+    // Any other word traps ILOPI on the board (2026-12-16: bit 9, bit 7
+    // and each of 0x38-0x3E in 6:0).
     if p2 & 0x02FF != 0x003F {
-        return format!("??? type9b 0x{p1:04x} 0x{p2:04x}");
+        return format!("illegal type9b 0x{p1:04x} 0x{p2:04x}");
     }
     let j = (p1 >> 7) & 1;
     let la = (p1 >> 6) & 1;
@@ -755,9 +757,10 @@ fn decode_32_type9b(p1: u16, p2: u16) -> String {
     let ci = (p2 >> 8) & 1;
 
     // A CALL takes only (DB), a JUMP never (LA) with (CI) (Type 9b's
-    // syntax summary).
+    // syntax summary); the board traps ILOPI on CALL (LA), CALL (CI)
+    // and JUMP (LA,CI) (2026-12-16).
     if (j == 1 && (la == 1 || ci == 1)) || (la == 1 && ci == 1) {
-        return format!("??? type9b 0x{p1:04x} 0x{p2:04x}");
+        return format!("illegal type9b 0x{p1:04x} 0x{p2:04x}");
     }
     let op = if j == 1 { "call" } else { "jump" };
     // Figure 15-3: pmi[2] is bit 16 (p1 bit 0), so the index register is
@@ -921,9 +924,11 @@ fn decode_32_ureg_move(p1: u16, p2: u16) -> String {
     // Figure 14-15 shows bits 30 and 22:16 of the 48-bit numbering (p2
     // bits 14 and 6:0) fixed.  Its figure has 0 in all of them, but the
     // form selas writes and the board runs ends in 0111111, the 32-bit
-    // forms' mark (visa_width): bit 14 0, 6:0 0x3F.
+    // forms' mark (visa_width): bit 14 0, 6:0 0x3F.  Any other word
+    // traps ILOPI on the board (2026-12-16: bit 14, and each of
+    // 0x38-0x3E in 6:0).
     if p2 & 0x407F != 0x003F {
-        return format!("??? 0x{p1:04x} 0x{p2:04x}");
+        return format!("illegal ureg move 0x{p1:04x} 0x{p2:04x}");
     }
     let sub5 = (p1 >> 8) & 0x1F;
     let cond = (p1 >> 1) & 0x1F;
@@ -1013,9 +1018,11 @@ fn decode_32_group4(p1: u16, p2: u16) -> String {
     }
 
     // Type 15b (Figure 16-4) is 1001 in bits 31:28, bit 22 0, 01000 in
-    // bits 20:16 and 00 in bits 15:14; any other word here is neither.
+    // bits 20:16 and 00 in bits 15:14; any other word here is neither,
+    // and the 32-bit ones trap ILOPI on the board (2026-12-16: bit 22,
+    // 01001, 01010 and 01100 in 20:16, and each of bits 15:14).
     if p1 >> 12 != 0x9 || p1 & 0x5F != 0x08 || p2 & 0xC000 != 0 {
-        return format!("??? 0x{p1:04x} 0x{p2:04x}");
+        return format!("illegal type15b 0x{p1:04x} 0x{p2:04x}");
     }
     // Standard (Type 15b): ureg <-> dm|pm(offset, Ii).  Bit 5 is G, as in Type 16b: set, the
     // access is PM's, through DAG2's I8-I15.
@@ -1333,6 +1340,29 @@ mod tests {
                 assert!(text32(top | low).starts_with("illegal"), "{:08x}", top | low);
             }
             assert!(!text32(top | 0x3F).starts_with("illegal"));
+        }
+    }
+
+    /// The 32-bit ureg move, Type 9b and Type 15b with a fixed bit
+    /// otherwise, and Type 9b with a modifier its op does not take, trap
+    /// ILOPI on the board (2026-12-16); each reads `illegal`, which
+    /// selsim traps on, and the forms selas writes read as written.
+    #[test]
+    fn visa_32_words_the_board_refuses_are_illegal() {
+        let mut bad = vec![0x707f_c1bf, 0x707f_c1b8, 0x083f_423f, 0x083f_40bf, 0x083f_42bf,
+                           0x08ff_403f, 0x08bf_413f, 0x087f_413f, 0x9248_0184, 0x9209_0184,
+                           0x920a_0184, 0x920c_0184, 0x9208_4184, 0x9208_8184, 0x9208_c184];
+        for low in 0x38..0x3F {
+            bad.push(0x707f_81b8 & !7 | low);
+            bad.push(0x083f_4038 | low & 7);
+        }
+        for w in bad {
+            assert!(text32(w).starts_with("illegal"), "{w:08x}: {}", text32(w));
+        }
+        for (w, t) in [(0x707f_81bf, "r3=r7"), (0x083f_403f, "jump (m8,i13)"),
+                       (0x087f_403f, "jump (m8,i13) (la)"), (0x083f_413f, "jump (m8,i13) (ci)"),
+                       (0x9208_0184, "r3=dm (0x4,i1)")] {
+            assert_eq!(text32(w), t, "{w:08x}");
         }
     }
 
