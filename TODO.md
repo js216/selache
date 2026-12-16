@@ -1,21 +1,3 @@
-63. [github] Class guards for PRs #11-#13 (user, 2026-12-15: for each
-   PR, make sure the whole class of problems it is one instance of can
-   never happen again; the fixes landed as b516499e9, aa81e69df,
-   1c60e0b05, but only swept today's sites):
-   - #11, a decoder ignoring an encoding bit: an exhaustive check that
-     selinstr's decoder reads every bit of every instruction type the
-     Programming Reference defines (flip each field bit of a valid
-     word: the decoded instruction must change, or the word must be
-     refused), and encode/decode round trips over all field values.
-   - #12, PC arithmetic done in 32 bits: one 24-bit program-address
-     type (or the single pc_relative() path) that every sequencer
-     address in selsim, seld and selas must go through, so no new site
-     can compute a target in plain 32-bit arithmetic; a test that
-     branches across both wraps for every branch type.
-   - #13, a libsel routine far slower than it needs to be: per-routine
-     cycle budgets for libsel's string/memory functions over aligned
-     and unaligned sizes, so a naive version fails a test.
-
 57. [correctness] insn_fuzz board diffs left from item 42's batch 3:
    seeds 6303 b39, 6357 b39, 6359 b17, 6363 b8, 6375 b28 still differ
    after items 53-56; 6326, 6354, 6377 and 6357 b10 pass with item 42's
