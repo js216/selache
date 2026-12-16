@@ -82,6 +82,7 @@ impl Preproc {
         let mut line_no: usize = 0;
         for raw_line in joined.split_inclusive('\n') {
             line_no += 1;
+            let at = |msg: &str| Error::Parse(format!("{display_name}:{line_no}: {msg}"));
             // Preserve line numbering in output (only when emitting).
             let line = strip_trailing_newline(raw_line);
             let trimmed = line.trim_start();
@@ -115,34 +116,34 @@ impl Preproc {
                     }
                     "define" => {
                         if emitting {
-                            parse_define(arg, &mut self.defines);
+                            parse_define(arg, &mut self.defines).map_err(|e| at(&e))?;
                         }
                         out.push('\n');
                     }
                     "undef" => {
                         if emitting {
-                            let name = arg.split_whitespace().next().unwrap_or("");
-                            self.defines.remove(name);
+                            let name = directive_name(arg).map_err(|e| at(&e))?;
+                            self.defines.remove(&name);
                         }
                         out.push('\n');
                     }
                     "ifdef" => {
-                        let name = arg.split_whitespace().next().unwrap_or("");
+                        let name = directive_name(arg).map_err(|e| at(&e))?;
                         let parent = emitting;
-                        let cond_val = parent && self.defines.contains_key(name);
+                        let cond_val = parent && self.defines.contains_key(&name);
                         cond.push((cond_val, cond_val, false));
                         out.push('\n');
                     }
                     "ifndef" => {
-                        let name = arg.split_whitespace().next().unwrap_or("");
+                        let name = directive_name(arg).map_err(|e| at(&e))?;
                         let parent = emitting;
-                        let cond_val = parent && !self.defines.contains_key(name);
+                        let cond_val = parent && !self.defines.contains_key(&name);
                         cond.push((cond_val, cond_val, false));
                         out.push('\n');
                     }
                     "if" => {
                         let parent = emitting;
-                        let cond_val = parent && self.eval_if(arg);
+                        let cond_val = parent && self.eval_if(arg).map_err(|e| at(&e))?;
                         cond.push((cond_val, cond_val, false));
                         out.push('\n');
                     }
@@ -162,7 +163,7 @@ impl Preproc {
                         if top.1 {
                             top.0 = false;
                         } else {
-                            let v = parent_active && self.eval_if(arg);
+                            let v = parent_active && self.eval_if(arg).map_err(|e| at(&e))?;
                             top.0 = v;
                             top.1 = v;
                         }
@@ -197,16 +198,27 @@ impl Preproc {
                         }
                         out.push('\n');
                     }
-                    "warning" | "error" | "pragma" | "line" => {
-                        // Silently drop. A real preprocessor would print warnings
-                        // or stop on errors, but they are not in active branches
-                        // when this LDF is used with the default selache
-                        // predefine set.
+                    "warning" => {
+                        if emitting {
+                            eprintln!("{display_name}:{line_no}: warning: {arg}");
+                        }
+                        out.push('\n');
+                    }
+                    "error" if emitting => {
+                        return Err(at(&format!("#error {arg}")));
+                    }
+                    // In a group not taken only the conditionals count, as
+                    // in C; anywhere else a directive this preprocessor does
+                    // not implement (#pragma, #line, ...) is an error, never
+                    // dropped.
+                    "" if arg.is_empty() => {
+                        out.push('\n');
+                    }
+                    _ if !emitting => {
                         out.push('\n');
                     }
                     _ => {
-                        // Unknown directive; drop the line.
-                        out.push('\n');
+                        return Err(at(&format!("#{directive} is not supported")));
                     }
                 }
                 continue;
@@ -219,7 +231,7 @@ impl Preproc {
             }
 
             // Regular line: perform macro expansion and emit.
-            let expanded = expand_macros(line, &self.defines);
+            let expanded = expand_macros(line, &self.defines).map_err(|e| at(&e))?;
             out.push_str(&expanded);
             out.push('\n');
         }
@@ -252,10 +264,8 @@ impl Preproc {
         )))
     }
 
-    fn eval_if(&self, expr: &str) -> bool {
-        let mut ev = ExprEval::new(expr, &self.defines);
-        let v = ev.parse_or();
-        v != 0
+    fn eval_if(&self, expr: &str) -> std::result::Result<bool, String> {
+        Ok(eval_expr(&strip_line_comments(expr), &self.defines, 0)? != 0)
     }
 }
 
@@ -338,7 +348,7 @@ fn parse_include_arg(arg: &str) -> Option<String> {
 }
 
 /// Parse a `#define` body into the macro table.
-fn parse_define(arg: &str, defines: &mut HashMap<String, Macro>) {
+fn parse_define(arg: &str, defines: &mut HashMap<String, Macro>) -> std::result::Result<(), String> {
     let arg = strip_line_comments(arg);
     let bytes = arg.as_bytes();
     // Read identifier.
@@ -351,7 +361,7 @@ fn parse_define(arg: &str, defines: &mut HashMap<String, Macro>) {
         i += 1;
     }
     if i == name_start {
-        return;
+        return Err(format!("#define needs a name, got `{}`", arg.trim()));
     }
     let name = arg[name_start..i].to_string();
     // Optional function-like parameter list: `(` immediately follows.
@@ -387,30 +397,61 @@ fn parse_define(arg: &str, defines: &mut HashMap<String, Macro>) {
             }
             i += 1;
         }
+        if depth > 0 {
+            return Err(format!("#define {name}: unterminated parameter list"));
+        }
         Some(params)
     } else {
         None
     };
     let body = arg[i..].trim().to_string();
     defines.insert(name, Macro { params, body });
+    Ok(())
 }
+
+/// The one name `#ifdef`, `#ifndef` and `#undef` take; anything else on
+/// the line but a comment is an error.
+fn directive_name(arg: &str) -> std::result::Result<String, String> {
+    let arg = strip_line_comments(arg);
+    let arg = arg.trim();
+    let ok = !arg.is_empty()
+        && arg.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && arg.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    if ok {
+        Ok(arg.to_string())
+    } else {
+        Err(format!("expected one macro name, got `{arg}`"))
+    }
+}
+
+/// Evaluate an `#if` expression: C's integer operators down to `||`, `defined`,
+/// numbers and macro names (0 if not defined). Anything left unread, an
+/// operand missing, a `)` missing, or a division by zero is an error.
+fn eval_expr(expr: &str, defines: &HashMap<String, Macro>, depth: usize) -> std::result::Result<i64, String> {
+    if depth > 32 {
+        return Err(format!("macro nesting too deep in `#if {expr}`"));
+    }
+    let mut ev = ExprEval { chars: expr.chars().collect(), pos: 0, defines, depth };
+    let v = ev.parse_or()?;
+    ev.skip_ws();
+    if ev.pos < ev.chars.len() {
+        let rest: String = ev.chars[ev.pos..].iter().collect();
+        return Err(format!("`{rest}` left unread in `#if {}`", expr.trim()));
+    }
+    Ok(v)
+}
+
+type Ev = std::result::Result<i64, String>;
 
 /// Simple expression evaluator for `#if` conditions.
 struct ExprEval<'a> {
     chars: Vec<char>,
     pos: usize,
     defines: &'a HashMap<String, Macro>,
+    depth: usize,
 }
 
 impl<'a> ExprEval<'a> {
-    fn new(expr: &str, defines: &'a HashMap<String, Macro>) -> Self {
-        Self {
-            chars: expr.chars().collect(),
-            pos: 0,
-            defines,
-        }
-    }
-
     fn peek(&self) -> Option<char> {
         self.chars.get(self.pos).copied()
     }
@@ -440,119 +481,104 @@ impl<'a> ExprEval<'a> {
         true
     }
 
-    fn parse_or(&mut self) -> i64 {
-        let mut v = self.parse_and();
-        loop {
-            self.skip_ws();
-            if self.match_str("||") {
-                let r = self.parse_and();
-                v = if v != 0 || r != 0 { 1 } else { 0 };
-            } else {
-                break;
-            }
-        }
-        v
-    }
-
-    fn parse_and(&mut self) -> i64 {
-        let mut v = self.parse_eq();
-        loop {
-            self.skip_ws();
-            if self.match_str("&&") {
-                let r = self.parse_eq();
-                v = if v != 0 && r != 0 { 1 } else { 0 };
-            } else {
-                break;
-            }
-        }
-        v
-    }
-
-    fn parse_eq(&mut self) -> i64 {
-        let mut v = self.parse_rel();
-        loop {
-            self.skip_ws();
-            if self.match_str("==") {
-                let r = self.parse_rel();
-                v = (v == r) as i64;
-            } else if self.match_str("!=") {
-                let r = self.parse_rel();
-                v = (v != r) as i64;
-            } else {
-                break;
-            }
-        }
-        v
-    }
-
-    fn parse_rel(&mut self) -> i64 {
-        let mut v = self.parse_add();
-        loop {
-            self.skip_ws();
-            if self.match_str("<=") {
-                let r = self.parse_add();
-                v = (v <= r) as i64;
-            } else if self.match_str(">=") {
-                let r = self.parse_add();
-                v = (v >= r) as i64;
-            } else if self.match_str("<") {
-                let r = self.parse_add();
-                v = (v < r) as i64;
-            } else if self.match_str(">") {
-                let r = self.parse_add();
-                v = (v > r) as i64;
-            } else {
-                break;
-            }
-        }
-        v
-    }
-
-    fn parse_add(&mut self) -> i64 {
-        let mut v = self.parse_mul();
-        loop {
-            self.skip_ws();
-            if self.match_str("+") {
-                v += self.parse_mul();
-            } else if self.match_str("-") {
-                v -= self.parse_mul();
-            } else {
-                break;
-            }
-        }
-        v
-    }
-
-    fn parse_mul(&mut self) -> i64 {
-        let mut v = self.parse_unary();
-        loop {
-            self.skip_ws();
-            if self.match_str("*") {
-                v *= self.parse_unary();
-            } else if self.match_str("/") {
-                let r = self.parse_unary();
-                v = if r == 0 { 0 } else { v / r };
-            } else if self.match_str("%") {
-                let r = self.parse_unary();
-                v = if r == 0 { 0 } else { v % r };
-            } else {
-                break;
-            }
-        }
-        v
-    }
-
-    fn parse_unary(&mut self) -> i64 {
+    /// `op` but not the start of `longer` (`<` and `<<`, `&` and `&&`).
+    fn match_op(&mut self, op: &str, longer: &[&str]) -> bool {
         self.skip_ws();
-        if self.match_str("!") {
-            let v = self.parse_unary();
-            if v == 0 {
-                1
+        let rest: String = self.chars[self.pos..].iter().collect();
+        if longer.iter().any(|l| rest.starts_with(l)) {
+            return false;
+        }
+        self.match_str(op)
+    }
+
+    fn parse_or(&mut self) -> Ev {
+        let mut v = self.parse_and()?;
+        while self.match_str("||") {
+            let r = self.parse_and()?;
+            v = (v != 0 || r != 0) as i64;
+        }
+        Ok(v)
+    }
+
+    fn parse_and(&mut self) -> Ev {
+        let mut v = self.parse_eq()?;
+        while self.match_str("&&") {
+            let r = self.parse_eq()?;
+            v = (v != 0 && r != 0) as i64;
+        }
+        Ok(v)
+    }
+
+    fn parse_eq(&mut self) -> Ev {
+        let mut v = self.parse_rel()?;
+        loop {
+            if self.match_str("==") {
+                v = (v == self.parse_rel()?) as i64;
+            } else if self.match_str("!=") {
+                v = (v != self.parse_rel()?) as i64;
             } else {
-                0
+                return Ok(v);
             }
+        }
+    }
+
+    fn parse_rel(&mut self) -> Ev {
+        let mut v = self.parse_add()?;
+        loop {
+            if self.match_str("<=") {
+                v = (v <= self.parse_add()?) as i64;
+            } else if self.match_str(">=") {
+                v = (v >= self.parse_add()?) as i64;
+            } else if self.match_op("<", &["<<"]) {
+                v = (v < self.parse_add()?) as i64;
+            } else if self.match_op(">", &[">>"]) {
+                v = (v > self.parse_add()?) as i64;
+            } else {
+                return Ok(v);
+            }
+        }
+    }
+
+    fn parse_add(&mut self) -> Ev {
+        let mut v = self.parse_mul()?;
+        loop {
+            if self.match_str("+") {
+                v = v.wrapping_add(self.parse_mul()?);
+            } else if self.match_str("-") {
+                v = v.wrapping_sub(self.parse_mul()?);
+            } else {
+                return Ok(v);
+            }
+        }
+    }
+
+    fn parse_mul(&mut self) -> Ev {
+        let mut v = self.parse_unary()?;
+        loop {
+            let op = if self.match_str("*") {
+                '*'
+            } else if self.match_str("/") {
+                '/'
+            } else if self.match_str("%") {
+                '%'
+            } else {
+                return Ok(v);
+            };
+            let r = self.parse_unary()?;
+            v = match op {
+                '*' => v.wrapping_mul(r),
+                _ if r == 0 => return Err("division by zero in #if".into()),
+                '/' => v.wrapping_div(r),
+                _ => v.wrapping_rem(r),
+            };
+        }
+    }
+
+    fn parse_unary(&mut self) -> Ev {
+        if self.match_op("!", &["!="]) {
+            Ok((self.parse_unary()? == 0) as i64)
         } else if self.match_str("-") {
-            -self.parse_unary()
+            Ok(self.parse_unary()?.wrapping_neg())
         } else if self.match_str("+") {
             self.parse_unary()
         } else {
@@ -560,56 +586,45 @@ impl<'a> ExprEval<'a> {
         }
     }
 
-    fn parse_primary(&mut self) -> i64 {
+    fn parse_primary(&mut self) -> Ev {
         self.skip_ws();
         if self.match_str("(") {
-            let v = self.parse_or();
-            self.skip_ws();
-            let _ = self.match_str(")");
-            return v;
+            let v = self.parse_or()?;
+            if !self.match_str(")") {
+                return Err("`)` missing in #if".into());
+            }
+            return Ok(v);
         }
         // defined(NAME) or defined NAME
         if self.match_keyword("defined") {
-            self.skip_ws();
             let had_paren = self.match_str("(");
             self.skip_ws();
             let name = self.read_ident();
-            self.skip_ws();
-            if had_paren {
-                let _ = self.match_str(")");
+            if name.is_empty() {
+                return Err("`defined` needs a macro name".into());
             }
-            return if self.defines.contains_key(&name) {
-                1
-            } else {
-                0
-            };
+            if had_paren && !self.match_str(")") {
+                return Err("`)` missing after `defined(`".into());
+            }
+            return Ok(self.defines.contains_key(&name) as i64);
         }
-        // Numeric literal.
-        if let Some(c) = self.peek() {
-            if c.is_ascii_digit() {
-                return self.read_number();
-            }
-            if c.is_ascii_alphabetic() || c == '_' {
+        match self.peek() {
+            Some(c) if c.is_ascii_digit() => self.read_number(),
+            Some(c) if c.is_ascii_alphabetic() || c == '_' => {
                 let name = self.read_ident();
-                if let Some(m) = self.defines.get(&name) {
-                    // Try to parse the macro body as an integer literal.
-                    let body = m.body.trim();
-                    if let Some(n) = parse_int_literal(body) {
-                        return n;
-                    }
-                    // Fall back to recursively evaluating the body text.
-                    let mut sub = ExprEval::new(body, self.defines);
-                    return sub.parse_or();
+                match self.defines.get(&name) {
+                    Some(m) if m.params.is_some() => Err(format!("function-like macro {name} in #if")),
+                    Some(m) => eval_expr(&m.body, self.defines, self.depth + 1),
+                    // An identifier no macro names is 0, as in C.
+                    None => Ok(0),
                 }
-                return 0;
             }
+            _ => Err("expected a value in #if".into()),
         }
-        0
     }
 
     fn match_keyword(&mut self, kw: &str) -> bool {
         self.skip_ws();
-        let start = self.pos;
         let chars: Vec<char> = kw.chars().collect();
         if self.pos + chars.len() > self.chars.len() {
             return false;
@@ -626,7 +641,6 @@ impl<'a> ExprEval<'a> {
             }
         }
         self.pos += chars.len();
-        let _ = start;
         true
     }
 
@@ -643,57 +657,18 @@ impl<'a> ExprEval<'a> {
         s
     }
 
-    fn read_number(&mut self) -> i64 {
-        let start = self.pos;
-        // Possible hex prefix.
-        if self.pos + 1 < self.chars.len()
-            && self.chars[self.pos] == '0'
-            && (self.chars[self.pos + 1] == 'x' || self.chars[self.pos + 1] == 'X')
-        {
-            self.pos += 2;
-            while let Some(c) = self.peek() {
-                if c.is_ascii_hexdigit() {
-                    self.pos += 1;
-                } else {
-                    break;
-                }
-            }
-            let s: String = self.chars[start + 2..self.pos].iter().collect();
-            return i64::from_str_radix(&s, 16).unwrap_or(0);
-        }
-        while let Some(c) = self.peek() {
-            if c.is_ascii_digit() {
-                self.pos += 1;
-            } else {
-                break;
-            }
-        }
-        // Skip common integer suffixes (L, LL, U, UL).
-        while let Some(c) = self.peek() {
-            if matches!(c, 'L' | 'l' | 'U' | 'u') {
-                self.pos += 1;
-            } else {
-                break;
-            }
-        }
-        let s: String = self.chars[start..self.pos].iter().collect();
-        // Strip suffix before parsing.
-        let digits: String = s.chars().take_while(|c| c.is_ascii_digit()).collect();
-        digits.parse::<i64>().unwrap_or(0)
+    /// A decimal or hex literal with an optional U/L suffix; letters or
+    /// digits after it that do not make a number are an error.
+    fn read_number(&mut self) -> Ev {
+        let word = self.read_ident();
+        let body = word.trim_end_matches(['u', 'U', 'l', 'L']);
+        let v = if let Some(hex) = body.strip_prefix("0x").or_else(|| body.strip_prefix("0X")) {
+            i64::from_str_radix(hex, 16).ok()
+        } else {
+            body.parse::<i64>().ok()
+        };
+        v.ok_or_else(|| format!("bad number `{word}` in #if"))
     }
-}
-
-fn parse_int_literal(s: &str) -> Option<i64> {
-    let s = s.trim();
-    if let Some(hex) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
-        let hex: String = hex.chars().take_while(|c| c.is_ascii_hexdigit()).collect();
-        return i64::from_str_radix(&hex, 16).ok();
-    }
-    let digits: String = s.chars().take_while(|c| c.is_ascii_digit()).collect();
-    if digits.is_empty() {
-        return None;
-    }
-    digits.parse::<i64>().ok()
 }
 
 /// Join physical lines that end with a backslash into a single logical line.
@@ -736,13 +711,16 @@ fn join_continuation_lines(src: &str) -> String {
 /// identifier that is a defined macro, replaces it with its body. For
 /// function-like macros, the argument list is parsed and parameters are
 /// substituted, then the result is re-expanded.
-fn expand_macros(line: &str, defines: &HashMap<String, Macro>) -> String {
+fn expand_macros(line: &str, defines: &HashMap<String, Macro>) -> std::result::Result<String, String> {
     expand_str(line, defines, 0)
 }
 
-fn expand_str(line: &str, defines: &HashMap<String, Macro>, depth: usize) -> String {
+/// `line` with its macros expanded. A call of a function-like macro with
+/// the wrong number of arguments or no `)`, and nesting past 32 levels,
+/// are errors.
+fn expand_str(line: &str, defines: &HashMap<String, Macro>, depth: usize) -> std::result::Result<String, String> {
     if depth > 32 {
-        return line.to_string();
+        return Err(format!("macro nesting too deep expanding `{}`", line.trim()));
     }
     let chars: Vec<char> = line.chars().collect();
     let mut out = String::with_capacity(line.len());
@@ -818,10 +796,24 @@ fn expand_str(line: &str, defines: &HashMap<String, Macro>, depth: usize) -> Str
                                 _ => j += 1,
                             }
                         }
+                        if depth_paren > 0 {
+                            return Err(format!("`)` missing in the call of macro {name}"));
+                        }
+                        // `M()` is no argument for a macro of none.
+                        if params.is_empty() && args.len() == 1 && args[0].is_empty() {
+                            args.clear();
+                        }
+                        if args.len() != params.len() {
+                            return Err(format!(
+                                "macro {name} takes {} arguments, given {}",
+                                params.len(),
+                                args.len()
+                            ));
+                        }
                         // Substitute.
                         let substituted = substitute_params(&m.body, params, &args);
                         // Recursively expand the substituted text.
-                        let expanded = expand_str(&substituted, defines, depth + 1);
+                        let expanded = expand_str(&substituted, defines, depth + 1)?;
                         out.push_str(&expanded);
                         i = j;
                         continue;
@@ -831,7 +823,7 @@ fn expand_str(line: &str, defines: &HashMap<String, Macro>, depth: usize) -> Str
                     continue;
                 } else {
                     // Object-like macro.
-                    let expanded = expand_str(&m.body, defines, depth + 1);
+                    let expanded = expand_str(&m.body, defines, depth + 1)?;
                     out.push_str(&expanded);
                     continue;
                 }
@@ -842,7 +834,7 @@ fn expand_str(line: &str, defines: &HashMap<String, Macro>, depth: usize) -> Str
         out.push(c);
         i += 1;
     }
-    out
+    Ok(out)
 }
 
 /// Substitute parameter names in a macro body with the corresponding
@@ -971,9 +963,45 @@ mod tests {
         assert!(!out.contains("AB"));
     }
 
+    /// What the preprocessor cannot carry out is an error with its line,
+    /// never dropped: each source is valid but for its line 2.
     #[test]
-    fn unknown_directive_dropped() {
-        let out = pp("#pragma once\nALIVE\n");
+    fn what_it_cannot_do_is_an_error() {
+        let cases = [
+            "A\n#pragma once\n",
+            "A\n#line 7\n",
+            "A\n#frobnicate\n",
+            "A\n#error stop here\n",
+            "#if 1\n#if 1 +\n#endif\n#endif\n",
+            "A\n#if (1\n#endif\n",
+            "A\n#if 1 2\n#endif\n",
+            "A\n#if 1 | 2\n#endif\n",
+            "A\n#if 1 / 0\n#endif\n",
+            "A\n#if 08x\n#endif\n",
+            "A\n#if defined()\n#endif\n",
+            "#define F(a, b) a b\nF(1)\n",
+            "#define F(a) a\nF(1, 2)\n",
+            "#define F(a) a\nF(1\n",
+            "A\n#ifdef\n#endif\n",
+            "A\n#ifdef X Y\n#endif\n",
+            "A\n#undef\n",
+            "A\n#define\n",
+            "A\n#define F(a\n",
+            "#define A A\nA\n",
+        ];
+        for src in cases {
+            let e = Preproc::new().preprocess(src, Path::new("."), "t").unwrap_err().to_string();
+            assert!(e.contains("t:2:"), "{src:?}: {e}");
+        }
+    }
+
+    /// In a group not taken, only the conditionals count, as in C.
+    #[test]
+    fn a_group_not_taken_holds_any_directive() {
+        let out = pp("#if 0\n#pragma once\n#error no\n#frob\n#endif\nALIVE\n#\n");
         assert!(out.contains("ALIVE"));
+        let out = pp_with("#if X + 1 == 3 && (X * 2) == 4\nYES\n#endif\n#warning fine\n", &[("X", "2")]);
+        assert!(out.contains("YES"));
+        assert!(pp("#define F() f\nF()\n").contains('f'));
     }
 }

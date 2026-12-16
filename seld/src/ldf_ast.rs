@@ -59,7 +59,6 @@ pub struct Processor {
     pub entry: Option<String>,
     pub keeps: Vec<String>,
     pub sections: Vec<OutputSection>,
-    pub link_against: Vec<String>,
 }
 
 /// An output section inside SECTIONS.

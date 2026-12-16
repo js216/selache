@@ -119,9 +119,6 @@ struct Lexer<'a> {
     line: usize,
     col: usize,
     defines: HashMap<String, String>,
-    /// Stack of conditional inclusion states.
-    /// Each entry: (active, seen_true_branch).
-    cond_stack: Vec<(bool, bool)>,
 }
 
 impl<'a> Lexer<'a> {
@@ -132,12 +129,7 @@ impl<'a> Lexer<'a> {
             line: 1,
             col: 1,
             defines: defines.clone(),
-            cond_stack: Vec::new(),
         }
-    }
-
-    fn active(&self) -> bool {
-        self.cond_stack.iter().all(|(active, _)| *active)
     }
 
     fn peek(&self) -> Option<u8> {
@@ -200,22 +192,6 @@ impl<'a> Lexer<'a> {
         }
     }
 
-    fn skip_to_eol(&mut self) {
-        while let Some(ch) = self.peek() {
-            if ch == b'\n' {
-                break;
-            }
-            self.advance();
-        }
-    }
-
-    fn read_rest_of_line(&mut self) -> String {
-        let start = self.pos;
-        self.skip_to_eol();
-        let s = std::str::from_utf8(&self.src[start..self.pos]).unwrap_or("");
-        s.trim().to_string()
-    }
-
     fn read_ident_from(&mut self, start: usize) -> String {
         while let Some(ch) = self.peek() {
             if ch.is_ascii_alphanumeric() || ch == b'_' || ch == b'-' {
@@ -227,143 +203,6 @@ impl<'a> Lexer<'a> {
         std::str::from_utf8(&self.src[start..self.pos])
             .unwrap_or("")
             .to_string()
-    }
-
-    fn handle_preprocessor(&mut self) -> Result<(), String> {
-        // Skip `#`
-        self.advance();
-        // Skip whitespace after #
-        while let Some(ch) = self.peek() {
-            if ch == b' ' || ch == b'\t' {
-                self.advance();
-            } else {
-                break;
-            }
-        }
-        let start = self.pos;
-        let directive = self.read_ident_from(start);
-
-        match directive.as_str() {
-            "define" => {
-                // Skip whitespace
-                while let Some(ch) = self.peek() {
-                    if ch == b' ' || ch == b'\t' {
-                        self.advance();
-                    } else {
-                        break;
-                    }
-                }
-                let name_start = self.pos;
-                let name = self.read_ident_from(name_start);
-                // Skip whitespace
-                while let Some(ch) = self.peek() {
-                    if ch == b' ' || ch == b'\t' {
-                        self.advance();
-                    } else {
-                        break;
-                    }
-                }
-                let value = self.read_rest_of_line();
-                if self.active() {
-                    self.defines.insert(name, value);
-                }
-            }
-            "undef" => {
-                while let Some(ch) = self.peek() {
-                    if ch == b' ' || ch == b'\t' {
-                        self.advance();
-                    } else {
-                        break;
-                    }
-                }
-                let name_start = self.pos;
-                let name = self.read_ident_from(name_start);
-                if self.active() {
-                    self.defines.remove(&name);
-                }
-                self.skip_to_eol();
-            }
-            "ifdef" => {
-                while let Some(ch) = self.peek() {
-                    if ch == b' ' || ch == b'\t' {
-                        self.advance();
-                    } else {
-                        break;
-                    }
-                }
-                let name_start = self.pos;
-                let name = self.read_ident_from(name_start);
-                let defined = self.defines.contains_key(&name);
-                self.cond_stack.push((self.active() && defined, defined));
-                self.skip_to_eol();
-            }
-            "ifndef" => {
-                while let Some(ch) = self.peek() {
-                    if ch == b' ' || ch == b'\t' {
-                        self.advance();
-                    } else {
-                        break;
-                    }
-                }
-                let name_start = self.pos;
-                let name = self.read_ident_from(name_start);
-                let not_defined = !self.defines.contains_key(&name);
-                self.cond_stack
-                    .push((self.active() && not_defined, not_defined));
-                self.skip_to_eol();
-            }
-            "if" => {
-                // Simple: handle `defined(NAME)` only
-                let rest = self.read_rest_of_line();
-                let cond = self.eval_if_condition(&rest);
-                self.cond_stack.push((self.active() && cond, cond));
-            }
-            "else" => {
-                self.skip_to_eol();
-                let stack_len = self.cond_stack.len();
-                if stack_len == 0 {
-                    return Err("unexpected #else without #if".into());
-                }
-                let parent_active = if stack_len < 2 {
-                    true
-                } else {
-                    self.cond_stack[..stack_len - 1].iter().all(|(a, _)| *a)
-                };
-                let entry = self.cond_stack.last_mut().unwrap();
-                entry.0 = parent_active && !entry.1;
-            }
-            "endif" => {
-                self.skip_to_eol();
-                if self.cond_stack.pop().is_none() {
-                    return Err("unexpected #endif without #if".into());
-                }
-            }
-            "include" => {
-                self.skip_to_eol();
-                return Err("unsupported: #include (use -sp to skip preprocessing)".into());
-            }
-            _ => {
-                if !directive.is_empty() {
-                    eprintln!("warning: unsupported preprocessor directive: #{directive}");
-                }
-                self.skip_to_eol();
-            }
-        }
-        Ok(())
-    }
-
-    fn eval_if_condition(&self, expr: &str) -> bool {
-        let trimmed = expr.trim();
-        if let Some(inner) = trimmed.strip_prefix("defined(") {
-            if let Some(name) = inner.strip_suffix(')') {
-                return self.defines.contains_key(name.trim());
-            }
-        }
-        if let Some(inner) = trimmed.strip_prefix("defined ") {
-            return self.defines.contains_key(inner.trim());
-        }
-        // Fallback: treat as false
-        false
     }
 
     /// Consume a trailing size suffix (K/M) and return the scaled value.
@@ -427,25 +266,12 @@ impl<'a> Lexer<'a> {
                 }
             }
 
-            // Handle preprocessor
-            if ch == b'#' && loc.col == 1 {
-                self.handle_preprocessor()?;
-                continue;
-            }
-            // Also handle # not at col 1 if it starts a line
+            // Directives are ldf_preproc's, which runs before the lexer.
             if ch == b'#' {
-                self.handle_preprocessor()?;
-                continue;
-            }
-
-            if !self.active() {
-                // Skip content in inactive conditional blocks
-                if ch == b'\n' {
-                    self.advance();
-                    continue;
-                }
-                self.advance();
-                continue;
+                return Err(format!(
+                    "line {}:{}: a `#` directive left after preprocessing",
+                    loc.line, loc.col
+                ));
             }
 
             // Multi-character and single-character tokens. Order matters:
@@ -892,71 +718,6 @@ mod tests {
     }
 
     #[test]
-    fn ifdef_true() {
-        let mut defs = HashMap::new();
-        defs.insert("FOO".into(), "1".into());
-        let result: Vec<Token> = tokenize("#ifdef FOO\nMEMORY\n#endif\n", &defs)
-            .unwrap()
-            .into_iter()
-            .map(|s| s.tok)
-            .collect();
-        assert_eq!(result, vec![Token::Ident("MEMORY".into()), Token::Eof]);
-    }
-
-    #[test]
-    fn ifdef_false() {
-        let defs = HashMap::new();
-        let result: Vec<Token> = tokenize("#ifdef FOO\nMEMORY\n#endif\n", &defs)
-            .unwrap()
-            .into_iter()
-            .map(|s| s.tok)
-            .collect();
-        assert_eq!(result, vec![Token::Eof]);
-    }
-
-    #[test]
-    fn ifdef_else() {
-        let defs = HashMap::new();
-        let result: Vec<Token> = tokenize("#ifdef FOO\nMEMORY\n#else\nSECTIONS\n#endif\n", &defs)
-            .unwrap()
-            .into_iter()
-            .map(|s| s.tok)
-            .collect();
-        assert_eq!(result, vec![Token::Ident("SECTIONS".into()), Token::Eof]);
-    }
-
-    #[test]
-    fn define_substitution() {
-        let defs = HashMap::new();
-        let result: Vec<Token> = tokenize("#define MY_ADDR 0x1000\nSTART(MY_ADDR)\n", &defs)
-            .unwrap()
-            .into_iter()
-            .map(|s| s.tok)
-            .collect();
-        assert_eq!(
-            result,
-            vec![
-                Token::Ident("START".into()),
-                Token::LParen,
-                Token::Number(0x1000),
-                Token::RParen,
-                Token::Eof,
-            ]
-        );
-    }
-
-    #[test]
-    fn ifndef() {
-        let defs = HashMap::new();
-        let result: Vec<Token> = tokenize("#ifndef FOO\nMEMORY\n#endif\n", &defs)
-            .unwrap()
-            .into_iter()
-            .map(|s| s.tok)
-            .collect();
-        assert_eq!(result, vec![Token::Ident("MEMORY".into()), Token::Eof]);
-    }
-
-    #[test]
     fn hex_numbers() {
         let result = toks("0x00090000 0x000900a7");
         assert_eq!(
@@ -1004,24 +765,13 @@ mod tests {
         assert_eq!(result, vec![Token::Bang, Token::Eof]);
     }
 
+    /// Directives are the preprocessor's (ldf_preproc), which runs
+    /// first: one left for the lexer is an error, never skipped.
     #[test]
-    fn include_directive_is_error() {
-        let defs = HashMap::new();
-        let result = tokenize("#include \"foo.h\"\n", &defs);
-        assert!(result.is_err());
-        let msg = result.unwrap_err();
-        assert!(
-            msg.contains("#include"),
-            "error should mention #include: {msg}"
-        );
-    }
-
-    #[test]
-    fn unknown_directive_continues() {
-        let defs = HashMap::new();
-        let result = tokenize("#pragma once\nMEMORY\n", &defs);
-        assert!(result.is_ok());
-        let toks: Vec<Token> = result.unwrap().into_iter().map(|s| s.tok).collect();
-        assert_eq!(toks, vec![Token::Ident("MEMORY".into()), Token::Eof]);
+    fn a_directive_is_an_error() {
+        for src in ["#include \"foo.h\"\n", "#pragma once\nMEMORY\n", "MEMORY\n#ifdef FOO\n", "MEMORY # x"] {
+            let msg = tokenize(src, &HashMap::new()).unwrap_err();
+            assert!(msg.contains('#'), "{src}: {msg}");
+        }
     }
 }

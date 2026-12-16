@@ -441,7 +441,6 @@ mod tests {
             entry: None,
             keeps: Vec::new(),
             sections: Vec::new(),
-            link_against: Vec::new(),
         };
         for (out_name, section_names) in rules {
             proc.sections.push(OutputSection {

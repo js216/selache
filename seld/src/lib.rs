@@ -81,9 +81,7 @@ pub fn link(opts: &cli::Options) -> error::Result<LinkOutput> {
         }
     }
 
-    // The lexer's own `#`-directive handling is no longer needed in the
-    // common case; pass an empty define table so any leftover `#` is
-    // treated as an unknown directive and skipped gracefully.
+    // The macros are expanded already; a `#` left is a lexer error.
     let defines = HashMap::new();
 
     let ldf = ldf_parse::parse(&expanded_src, &defines)?;

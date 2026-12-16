@@ -12,7 +12,57 @@ use crate::ldf_lex::{self, Spanned, Token};
 pub fn parse(src: &str, defines: &HashMap<String, String>) -> Result<Ldf> {
     let tokens = ldf_lex::tokenize(src, defines).map_err(Error::Parse)?;
     let mut p = Parser { tokens, pos: 0 };
-    p.parse_ldf()
+    let ldf = p.parse_ldf()?;
+    check(&ldf)?;
+    Ok(ldf)
+}
+
+/// What parses but seld would not carry out is an error too: a second
+/// PROCESSOR (seld links one), an OUTPUT other than the command line's
+/// (seld writes `-o`), and a `$VARIABLE` used but never given a value,
+/// or defined through itself.
+fn check(ldf: &Ldf) -> Result<()> {
+    if ldf.processors.len() > 1 {
+        return Err(Error::Parse(format!("PROCESSOR {}: seld links one processor", ldf.processors[1].name)));
+    }
+    for p in &ldf.processors {
+        if let Some(out) = p.output.as_deref().filter(|o| *o != "$COMMAND_LINE_OUTPUT_FILE") {
+            return Err(Error::Parse(format!("OUTPUT({out}): seld writes the file -o names, give OUTPUT($COMMAND_LINE_OUTPUT_FILE)")));
+        }
+    }
+    let vars: HashMap<&str, &Vec<String>> = ldf.variables.iter().map(|v| (v.name.as_str(), &v.values)).collect();
+    if let Some(v) = ldf.variables.iter().find(|v| ldf.variables.iter().filter(|w| w.name == v.name).count() > 1) {
+        return Err(Error::Parse(format!("{} is given a value twice", v.name)));
+    }
+    fn walk(name: &str, vars: &HashMap<&str, &Vec<String>>, path: &mut Vec<String>) -> Result<()> {
+        if name == "$COMMAND_LINE_OBJECTS" || name == "$COMMAND_LINE_OUTPUT_FILE" {
+            return Ok(());
+        }
+        if path.iter().any(|p| p == name) {
+            return Err(Error::Parse(format!("{name} is defined through itself")));
+        }
+        let Some(values) = vars.get(name) else {
+            return Err(Error::Parse(format!("{name} is used but never given a value")));
+        };
+        path.push(name.to_string());
+        for v in values.iter().filter(|v| v.starts_with('$')) {
+            walk(v, vars, path)?;
+        }
+        path.pop();
+        Ok(())
+    }
+    let used = ldf.variables.iter().map(|v| v.name.as_str()).chain(
+        ldf.processors
+            .iter()
+            .flat_map(|p| &p.sections)
+            .flat_map(|s| &s.input_sections)
+            .map(|i| i.objects.as_str())
+            .filter(|o| o.starts_with('$')),
+    );
+    for name in used {
+        walk(name, &vars, &mut Vec::new())?;
+    }
+    Ok(())
 }
 
 struct Parser {
@@ -26,6 +76,11 @@ impl Parser {
             .get(self.pos)
             .map(|s| &s.tok)
             .unwrap_or(&Token::Eof)
+    }
+
+    /// The token `n` places ahead.
+    fn peek_at(&self, n: usize) -> &Token {
+        self.tokens.get(self.pos + n).map(|s| &s.tok).unwrap_or(&Token::Eof)
     }
 
     fn at_eof(&self) -> bool {
@@ -77,6 +132,31 @@ impl Parser {
         }
     }
 
+    /// The error for a token no rule at `level` takes. Every statement
+    /// loop ends in this: the parser has no way to skip input it does not
+    /// understand, so nothing in a script can be silently left out.
+    fn unexpected(&self, level: &str) -> Error {
+        self.err(format!("{} is not something seld understands {level}", tok_name(self.peek())))
+    }
+
+    /// `KEYWORD (` with the keyword under the cursor.
+    fn open_call(&mut self) -> Result<()> {
+        self.advance();
+        self.expect(&Token::LParen)
+    }
+
+    /// `KEYWORD ( number )`.
+    fn number_call(&mut self) -> Result<u32> {
+        self.open_call()?;
+        let n = match self.peek().clone() {
+            Token::Number(n) => n,
+            other => return Err(self.err(format!("expected a number, got {}", tok_name(&other)))),
+        };
+        self.advance();
+        self.expect(&Token::RParen)?;
+        Ok(n)
+    }
+
     fn parse_ldf(&mut self) -> Result<Ldf> {
         let mut ldf = Ldf {
             architecture: None,
@@ -86,16 +166,12 @@ impl Parser {
             script_assignments: Vec::new(),
         };
 
-        let mut last_pos = usize::MAX;
         while !self.at_eof() {
-            // Safety: detect accidental non-progress to avoid infinite loops.
-            if self.pos == last_pos {
-                self.advance();
-                continue;
-            }
-            last_pos = self.pos;
             match self.peek().clone() {
                 Token::Ident(ref s) if s == "ARCHITECTURE" => {
+                    if ldf.architecture.is_some() {
+                        return Err(self.err("a second ARCHITECTURE".into()));
+                    }
                     ldf.architecture = Some(self.parse_architecture()?);
                 }
                 Token::Ident(ref s) if s == "MEMORY" => {
@@ -106,156 +182,28 @@ impl Parser {
                     ldf.processors.push(proc);
                     ldf.script_assignments.append(&mut assigns);
                 }
-                Token::Ident(ref s) if s == "SEARCH_DIR" => {
-                    self.parse_search_dir()?;
-                }
                 Token::Variable(_) => {
                     ldf.variables.push(self.parse_var_decl()?);
                 }
                 Token::Semi => {
                     self.advance();
                 }
-                Token::Ident(_) => {
-                    // A bare `ident = expr ;` at the LDF top level is a
-                    // script constant assignment. Anything else (unknown
-                    // keyword without `=`) falls through to the permissive
-                    // statement skip below.
-                    if self.looks_like_assignment() {
-                        if let Some(a) = self.try_parse_assignment()? {
-                            ldf.script_assignments.push(a);
-                            continue;
-                        }
-                    }
-                    self.skip_one_statement();
+                Token::Ident(_) if self.looks_like_assignment() => {
+                    let a = self.parse_assignment()?;
+                    ldf.script_assignments.push(a);
                 }
-                _ => {
-                    // Unknown top-level construct. In permissive mode, skip
-                    // one statement-worth of tokens so stray LDF features we
-                    // do not care about (PLIT, MAP, etc.) do not abort the
-                    // parse.
-                    self.skip_one_statement();
-                }
+                _ => return Err(self.unexpected("at the top level")),
             }
         }
 
         Ok(ldf)
     }
 
-    /// Skip tokens until the end of a top-level statement. Balances
-    /// `{`/`(`/`[` so multi-line forms are handled correctly.
-    fn skip_one_statement(&mut self) {
-        let mut depth = 0i32;
-        loop {
-            match self.peek() {
-                Token::Eof => return,
-                Token::Semi if depth == 0 => {
-                    self.advance();
-                    return;
-                }
-                Token::LBrace | Token::LParen | Token::LBracket => {
-                    depth += 1;
-                    self.advance();
-                }
-                Token::RBrace | Token::RParen | Token::RBracket => {
-                    if depth == 0 {
-                        // Stop before we consume the enclosing brace.
-                        return;
-                    }
-                    depth -= 1;
-                    self.advance();
-                    if depth == 0 {
-                        return;
-                    }
-                }
-                _ => {
-                    self.advance();
-                }
-            }
-        }
-    }
-
-    /// Skip a balanced `{ ... }` block, starting with the `{` that the
-    /// parser is currently pointing at. No-op if not at `{`.
-    fn skip_balanced_braces(&mut self) {
-        if !matches!(self.peek(), Token::LBrace) {
-            return;
-        }
-        let mut depth = 0i32;
-        loop {
-            match self.peek() {
-                Token::Eof => return,
-                Token::LBrace => {
-                    depth += 1;
-                    self.advance();
-                }
-                Token::RBrace => {
-                    depth -= 1;
-                    self.advance();
-                    if depth == 0 {
-                        return;
-                    }
-                }
-                _ => {
-                    self.advance();
-                }
-            }
-        }
-    }
-
-    /// Skip a balanced `( ... )` group, starting with the `(` that the
-    /// parser is currently pointing at. No-op if not at `(`.
-    fn skip_balanced_parens(&mut self) {
-        if !matches!(self.peek(), Token::LParen) {
-            return;
-        }
-        let mut depth = 0i32;
-        loop {
-            match self.peek() {
-                Token::Eof => return,
-                Token::LParen => {
-                    depth += 1;
-                    self.advance();
-                }
-                Token::RParen => {
-                    depth -= 1;
-                    self.advance();
-                    if depth == 0 {
-                        return;
-                    }
-                }
-                _ => {
-                    self.advance();
-                }
-            }
-        }
-    }
-
     fn parse_architecture(&mut self) -> Result<String> {
-        self.expect_ident()?; // ARCHITECTURE
-        self.expect(&Token::LParen)?;
+        self.open_call()?;
         let name = self.expect_ident()?;
         self.expect(&Token::RParen)?;
         Ok(name)
-    }
-
-    fn parse_search_dir(&mut self) -> Result<()> {
-        self.expect_ident()?; // SEARCH_DIR
-        self.expect(&Token::LParen)?;
-        // Skip contents until closing paren
-        let mut depth = 1u32;
-        while depth > 0 {
-            match self.advance() {
-                Token::LParen => depth += 1,
-                Token::RParen => depth -= 1,
-                Token::Eof => return Err(self.err("unterminated SEARCH_DIR".into())),
-                _ => {}
-            }
-        }
-        // Optional semicolon
-        if matches!(self.peek(), Token::Semi) {
-            self.advance();
-        }
-        Ok(())
     }
 
     /// Read a processor name that may start with a number (e.g.,
@@ -331,25 +279,20 @@ impl Parser {
         }
         // Consume .ident sequences (e.g., liba.dlb)
         while matches!(self.peek(), Token::Dot) {
-            if self
-                .tokens
-                .get(self.pos + 1)
-                .map(|s| matches!(&s.tok, Token::Ident(_)))
-                .unwrap_or(false)
-            {
-                self.advance(); // consume dot
-                if let Token::Ident(ext) = self.peek().clone() {
+            self.advance();
+            match self.peek().clone() {
+                Token::Ident(ext) => {
                     self.advance();
                     result.push('.');
                     result.push_str(&ext);
                 }
-            } else {
-                break;
+                other => return Err(self.err(format!("expected a name after `.`, got {}", tok_name(&other)))),
             }
         }
         Ok(result)
     }
 
+    /// `$NAME = item, item, ... ;`, the list possibly empty.
     fn parse_var_decl(&mut self) -> Result<VarDecl> {
         let name = match self.peek().clone() {
             Token::Variable(s) => {
@@ -358,60 +301,39 @@ impl Parser {
             }
             other => return Err(self.err(format!("expected variable, got {}", tok_name(&other)))),
         };
-        // Optional predicate: `$VAR{predicate(...)}` filters the expanded
-        // object list by `prefersMem`, section attributes, etc. We preserve
-        // the base name but skip the predicate body entirely.
         if matches!(self.peek(), Token::LBrace) {
-            self.skip_balanced_braces();
+            return Err(self.err(format!("a predicate on {name} is not supported")));
         }
-        if !matches!(self.peek(), Token::Equals) {
-            // Not actually an assignment; swallow to the next semicolon.
-            self.skip_one_statement();
-            return Ok(VarDecl {
-                name,
-                values: Vec::new(),
-            });
-        }
-        self.advance(); // `=`
+        self.expect(&Token::Equals)?;
 
         let mut values = Vec::new();
-        let mut last_pos = usize::MAX;
+        if matches!(self.peek(), Token::Semi) {
+            self.advance();
+            return Ok(VarDecl { name, values });
+        }
         loop {
-            if self.pos == last_pos {
-                self.advance();
-                continue;
-            }
-            last_pos = self.pos;
             match self.peek().clone() {
+                Token::Ident(_) | Token::Number(_) | Token::StringLit(_) => {
+                    values.push(self.read_dotted_name()?);
+                }
+                Token::Variable(s) => {
+                    self.advance();
+                    if matches!(self.peek(), Token::LBrace) {
+                        return Err(self.err(format!("a predicate on {s} is not supported")));
+                    }
+                    values.push(s);
+                }
+                _ => return Err(self.unexpected(&format!("in the list of {name}"))),
+            }
+            match self.peek() {
+                Token::Comma => {
+                    self.advance();
+                }
                 Token::Semi => {
                     self.advance();
                     break;
                 }
-                Token::Comma => {
-                    self.advance();
-                }
-                Token::Ident(_) | Token::Number(_) => {
-                    values.push(self.read_dotted_name()?);
-                }
-                Token::StringLit(s) => {
-                    self.advance();
-                    values.push(s);
-                }
-                Token::Variable(s) => {
-                    self.advance();
-                    values.push(s);
-                    // Skip an optional predicate attached to the variable.
-                    if matches!(self.peek(), Token::LBrace) {
-                        self.skip_balanced_braces();
-                    }
-                }
-                Token::Eof => break,
-                Token::RBrace => break,
-                _ => {
-                    // Permissively skip unknown tokens so we do not abort on
-                    // macro fragments we do not fully model.
-                    self.advance();
-                }
+                _ => return Err(self.unexpected(&format!("after an item of {name}: expected `,` or `;`"))),
             }
         }
 
@@ -423,178 +345,84 @@ impl Parser {
         self.expect(&Token::LBrace)?;
 
         let mut segments = Vec::new();
-        let mut last_pos = usize::MAX;
-        while !matches!(self.peek(), Token::RBrace | Token::Eof) {
-            if self.pos == last_pos {
-                self.advance();
-                continue;
-            }
-            last_pos = self.pos;
-            // Top-level items inside MEMORY are memory-segment definitions of
-            // the form `NAME { ... }`. Anything else (stray assignments from
-            // macro expansion, leftover numeric junk) is skipped.
-            if !matches!(self.peek(), Token::Ident(_)) {
-                self.advance();
-                continue;
-            }
-            // If the segment is malformed the helper already advanced past
-            // the bad tokens and returned None.
-            if let Some(seg) = self.try_parse_mem_segment()? {
-                segments.push(seg);
+        loop {
+            match self.peek() {
+                Token::RBrace => break,
+                Token::Ident(_) if matches!(self.peek_at(1), Token::LBrace) => {
+                    segments.push(self.parse_mem_segment()?)
+                }
+                _ => return Err(self.unexpected("in MEMORY")),
             }
         }
         self.expect(&Token::RBrace)?;
         Ok(segments)
     }
 
-    /// Try to parse one memory segment. Returns `Ok(None)` if the segment
-    /// body is malformed but recoverable: the tokens up to the next matching
-    /// `}` are skipped and parsing continues.
-    fn try_parse_mem_segment(&mut self) -> Result<Option<MemorySegment>> {
-        let name = match self.peek().clone() {
-            Token::Ident(s) => {
-                self.advance();
-                s
-            }
-            _ => {
-                self.advance();
-                return Ok(None);
-            }
-        };
-        if !matches!(self.peek(), Token::LBrace) {
-            // Not a segment definition; probably a stray assignment.
-            self.skip_one_statement();
-            return Ok(None);
-        }
-        self.advance(); // `{`
+    /// `name { TYPE(type kind) START(n) END(n) WIDTH(n) }`, each property
+    /// once and all four of them.
+    fn parse_mem_segment(&mut self) -> Result<MemorySegment> {
+        let name = self.expect_ident()?;
+        self.expect(&Token::LBrace)?;
 
-        let mut seg_type = None;
-        let mut mem_kind = None;
+        let mut kind_of = None;
         let mut start = None;
         let mut end = None;
         let mut width = None;
 
-        while !matches!(self.peek(), Token::RBrace | Token::Eof) {
+        loop {
             let kw = match self.peek().clone() {
-                Token::Ident(s) => {
-                    self.advance();
-                    s
-                }
-                _ => {
-                    self.advance();
-                    continue;
-                }
+                Token::RBrace => break,
+                Token::Ident(s) => s,
+                _ => return Err(self.unexpected(&format!("in memory segment {name}"))),
             };
+            let twice = |p: &Self| p.err(format!("{kw} given twice in memory segment {name}"));
             match kw.as_str() {
                 "TYPE" => {
-                    if !matches!(self.peek(), Token::LParen) {
-                        continue;
+                    if kind_of.is_some() {
+                        return Err(twice(self));
                     }
-                    self.advance();
-                    if let Token::Ident(t) = self.peek().clone() {
-                        self.advance();
-                        seg_type = parse_seg_type(&t).ok();
-                    }
-                    if let Token::Ident(k) = self.peek().clone() {
-                        self.advance();
-                        mem_kind = parse_mem_kind(&k).ok();
-                    }
-                    // Swallow anything left up to `)`.
-                    while !matches!(self.peek(), Token::RParen | Token::Eof) {
-                        self.advance();
-                    }
-                    if matches!(self.peek(), Token::RParen) {
-                        self.advance();
-                    }
+                    self.open_call()?;
+                    let t = self.expect_ident()?;
+                    let t = parse_seg_type(&t).map_err(|e| self.err(e.to_string()))?;
+                    let k = self.expect_ident()?;
+                    let k = parse_mem_kind(&k).map_err(|e| self.err(e.to_string()))?;
+                    self.expect(&Token::RParen)?;
+                    kind_of = Some((t, k));
                 }
-                "START" => {
-                    if !matches!(self.peek(), Token::LParen) {
-                        continue;
+                "START" | "END" | "WIDTH" => {
+                    let slot = match kw.as_str() {
+                        "START" => &mut start,
+                        "END" => &mut end,
+                        _ => &mut width,
+                    };
+                    if slot.is_some() {
+                        return Err(twice(self));
                     }
-                    self.advance();
-                    if let Token::Number(n) = self.peek().clone() {
-                        self.advance();
-                        start = Some(n);
-                    }
-                    while !matches!(self.peek(), Token::RParen | Token::Eof) {
-                        self.advance();
-                    }
-                    if matches!(self.peek(), Token::RParen) {
-                        self.advance();
-                    }
+                    *slot = Some(self.number_call()?);
                 }
-                "END" => {
-                    if !matches!(self.peek(), Token::LParen) {
-                        continue;
-                    }
-                    self.advance();
-                    if let Token::Number(n) = self.peek().clone() {
-                        self.advance();
-                        end = Some(n);
-                    }
-                    while !matches!(self.peek(), Token::RParen | Token::Eof) {
-                        self.advance();
-                    }
-                    if matches!(self.peek(), Token::RParen) {
-                        self.advance();
-                    }
-                }
-                "WIDTH" => {
-                    if !matches!(self.peek(), Token::LParen) {
-                        continue;
-                    }
-                    self.advance();
-                    if let Token::Number(n) = self.peek().clone() {
-                        self.advance();
-                        width = Some(n);
-                    }
-                    while !matches!(self.peek(), Token::RParen | Token::Eof) {
-                        self.advance();
-                    }
-                    if matches!(self.peek(), Token::RParen) {
-                        self.advance();
-                    }
-                }
-                _ => {
-                    // Swallow unknown segment property, consuming a
-                    // parenthesised argument if present.
-                    if matches!(self.peek(), Token::LParen) {
-                        self.skip_balanced_parens();
-                    }
-                }
+                _ => return Err(self.unexpected(&format!("in memory segment {name}"))),
             }
         }
-        if matches!(self.peek(), Token::RBrace) {
-            self.advance();
-        }
-
-        // If any required field is missing, skip this segment rather than
-        // failing. The acceptance criterion only requires that LDF parsing
-        // completes; absent segments show up later as layout warnings.
-        let (Some(seg_type), Some(mem_kind), Some(start), Some(end), Some(width)) =
-            (seg_type, mem_kind, start, end, width)
-        else {
-            return Ok(None);
-        };
-        Ok(Some(MemorySegment {
-            name,
+        let missing = |what: &str| self.err(format!("memory segment {name} has no {what}"));
+        let (seg_type, mem_kind) = kind_of.ok_or_else(|| missing("TYPE"))?;
+        let seg = MemorySegment {
             seg_type,
             mem_kind,
-            start,
-            end,
-            width,
-        }))
+            start: start.ok_or_else(|| missing("START"))?,
+            end: end.ok_or_else(|| missing("END"))?,
+            width: width.ok_or_else(|| missing("WIDTH"))?,
+            name,
+        };
+        self.expect(&Token::RBrace)?;
+        Ok(seg)
     }
 
     fn parse_processor(&mut self) -> Result<(Processor, Vec<ScriptAssignment>)> {
         self.expect_ident()?; // PROCESSOR
-                              // Processor names can start with digits (e.g., 21569_p0) so we
-                              // need to concatenate number and ident tokens.
+        // Processor names can start with digits (e.g., 21569_p0) so we
+        // need to concatenate number and ident tokens.
         let name = self.read_processor_name()?;
-        if !matches!(self.peek(), Token::LBrace) {
-            return Err(self.err("expected `{` after PROCESSOR name".into()));
-        }
-        self.advance();
+        self.expect(&Token::LBrace)?;
 
         let mut proc = Processor {
             name,
@@ -602,45 +430,44 @@ impl Parser {
             entry: None,
             keeps: Vec::new(),
             sections: Vec::new(),
-            link_against: Vec::new(),
         };
         let mut assigns: Vec<ScriptAssignment> = Vec::new();
+        let mut saw_sections = false;
 
-        let mut last_pos = usize::MAX;
-        while !matches!(self.peek(), Token::RBrace | Token::Eof) {
-            if self.pos == last_pos {
-                self.advance();
-                continue;
-            }
-            last_pos = self.pos;
+        loop {
             match self.peek().clone() {
-                Token::Ident(ref s) if s == "OUTPUT" => {
-                    proc.output = self.parse_paren_value().ok();
-                }
-                Token::Ident(ref s) if s == "ENTRY" => {
-                    proc.entry = self.parse_paren_value().ok();
+                Token::RBrace => break,
+                Token::Ident(ref s) if s == "OUTPUT" || s == "ENTRY" => {
+                    let output = s == "OUTPUT";
+                    if (if output { &proc.output } else { &proc.entry }).is_some() {
+                        return Err(self.err(format!("{s} given twice in PROCESSOR {}", proc.name)));
+                    }
+                    self.open_call()?;
+                    let v = if output {
+                        self.read_dotted_name()?
+                    } else {
+                        self.parse_script_ident()?
+                    };
+                    self.expect(&Token::RParen)?;
+                    *(if output { &mut proc.output } else { &mut proc.entry }) = Some(v);
                 }
                 Token::Ident(ref s) if s == "KEEP" => {
-                    self.advance();
-                    if matches!(self.peek(), Token::LParen) {
-                        self.advance();
-                        if let Token::Ident(sym) = self.peek().clone() {
+                    self.open_call()?;
+                    loop {
+                        proc.keeps.push(self.parse_script_ident()?);
+                        if matches!(self.peek(), Token::Comma) {
                             self.advance();
-                            proc.keeps.push(sym);
-                        }
-                        // Swallow remaining args up to `)`.
-                        while !matches!(self.peek(), Token::RParen | Token::Eof) {
-                            self.advance();
-                        }
-                        if matches!(self.peek(), Token::RParen) {
-                            self.advance();
+                        } else {
+                            break;
                         }
                     }
-                }
-                Token::Ident(ref s) if s == "LINK_AGAINST" => {
-                    proc.link_against = self.parse_link_against().unwrap_or_default();
+                    self.expect(&Token::RParen)?;
                 }
                 Token::Ident(ref s) if s == "SECTIONS" => {
+                    if saw_sections {
+                        return Err(self.err(format!("a second SECTIONS in PROCESSOR {}", proc.name)));
+                    }
+                    saw_sections = true;
                     let (secs, mut inner) = self.parse_sections()?;
                     proc.sections = secs;
                     assigns.append(&mut inner);
@@ -648,163 +475,90 @@ impl Parser {
                 Token::Semi => {
                     self.advance();
                 }
-                Token::Ident(_) => {
-                    // A bare `ident = expr ;` at processor level is a script
-                    // constant assignment. Non-assignment constructs (MAP,
-                    // RESOLVE, etc.) fall through to the skip.
-                    if self.looks_like_assignment() {
-                        if let Some(a) = self.try_parse_assignment()? {
-                            assigns.push(a);
-                            continue;
-                        }
-                    }
-                    self.skip_one_statement();
+                Token::Ident(_) if self.looks_like_assignment() => {
+                    assigns.push(self.parse_assignment()?);
                 }
-                _ => {
-                    // Unknown construct (PLIT, MAP, RESOLVE, etc.). Skip
-                    // one statement.
-                    self.skip_one_statement();
-                }
+                _ => return Err(self.unexpected(&format!("in PROCESSOR {}", proc.name))),
             }
         }
-        if matches!(self.peek(), Token::RBrace) {
-            self.advance();
-        }
+        self.expect(&Token::RBrace)?;
         Ok((proc, assigns))
-    }
-
-    fn parse_paren_value(&mut self) -> Result<String> {
-        self.advance(); // keyword
-        self.expect(&Token::LParen)?;
-        let val = match self.peek().clone() {
-            Token::Ident(_) | Token::Number(_) => self.read_dotted_name()?,
-            Token::StringLit(s) | Token::Variable(s) => {
-                self.advance();
-                s
-            }
-            other => {
-                return Err(self.err(format!("expected value, got {}", tok_name(&other))));
-            }
-        };
-        // Tolerate extra args by skipping to the matching `)`.
-        while !matches!(self.peek(), Token::RParen | Token::Eof) {
-            self.advance();
-        }
-        if matches!(self.peek(), Token::RParen) {
-            self.advance();
-        }
-        Ok(val)
-    }
-
-    fn parse_link_against(&mut self) -> Result<Vec<String>> {
-        self.advance(); // LINK_AGAINST
-        self.expect(&Token::LParen)?;
-        let mut items = Vec::new();
-        while !matches!(self.peek(), Token::RParen | Token::Eof) {
-            match self.peek().clone() {
-                Token::Ident(_) => {
-                    items.push(self.read_dotted_name()?);
-                }
-                Token::StringLit(s) => {
-                    self.advance();
-                    items.push(s);
-                }
-                Token::Comma => {
-                    self.advance();
-                }
-                _ => break,
-            }
-        }
-        self.expect(&Token::RParen)?;
-        Ok(items)
     }
 
     fn parse_sections(&mut self) -> Result<(Vec<OutputSection>, Vec<ScriptAssignment>)> {
         self.expect_ident()?; // SECTIONS
-        if !matches!(self.peek(), Token::LBrace) {
-            return Ok((Vec::new(), Vec::new()));
-        }
-        self.advance();
+        self.expect(&Token::LBrace)?;
 
         let mut sections = Vec::new();
         let mut assigns: Vec<ScriptAssignment> = Vec::new();
-        let mut last_pos = usize::MAX;
-        while !matches!(self.peek(), Token::RBrace | Token::Eof) {
-            if self.pos == last_pos {
-                self.advance();
-                continue;
-            }
-            last_pos = self.pos;
-            // An `ident = expr ;` at SECTIONS top level is a script
-            // assignment (e.g. `ldf_x = 0;`). Must be checked
-            // before `try_parse_output_section`, which treats a bare ident
-            // as the start of an output section definition.
-            if matches!(self.peek(), Token::Ident(_)) && self.looks_like_assignment() {
-                if let Some(a) = self.try_parse_assignment()? {
-                    assigns.push(a);
-                    continue;
+        loop {
+            match self.peek() {
+                Token::RBrace => break,
+                Token::Semi => {
+                    self.advance();
                 }
-            }
-            if let Some((sec, mut inner)) = self.try_parse_output_section()? {
-                sections.push(sec);
-                assigns.append(&mut inner);
+                // An `ident = expr ;` at SECTIONS level is a script
+                // assignment (e.g. `ldf_x = 0;`), checked before an output
+                // section, which also starts with an identifier.
+                Token::Ident(_) if self.looks_like_assignment() => {
+                    assigns.push(self.parse_assignment()?);
+                }
+                // An output section: its name, then a qualifier or `{`.
+                Token::Ident(_)
+                    if match self.peek_at(1) {
+                        Token::LBrace => true,
+                        Token::Ident(q) => parse_section_qualifier(q).is_ok(),
+                        _ => false,
+                    } =>
+                {
+                    let (sec, mut inner) = self.parse_output_section()?;
+                    sections.push(sec);
+                    assigns.append(&mut inner);
+                }
+                _ => return Err(self.unexpected("in SECTIONS")),
             }
         }
-        if matches!(self.peek(), Token::RBrace) {
-            self.advance();
-        }
+        self.expect(&Token::RBrace)?;
         Ok((sections, assigns))
     }
 
-    /// Try to parse one output section. Returns `Ok(None)` on recoverable
-    /// errors so the `SECTIONS` loop can continue. On success, also
-    /// returns any script-constant assignments collected from inside the
-    /// output section's body (e.g. `ldf_stack_space = ...;`).
-    fn try_parse_output_section(
-        &mut self,
-    ) -> Result<Option<(OutputSection, Vec<ScriptAssignment>)>> {
-        let name = match self.peek().clone() {
-            Token::Ident(s) => {
-                self.advance();
-                s
+    /// `name [NO_INIT|ZERO_INIT] [PM|DM|SW|BW|DATA64] { body } > memory`.
+    /// Also returns the script-constant assignments of the section's body
+    /// (e.g. `ldf_stack_space = ...;`).
+    fn parse_output_section(&mut self) -> Result<(OutputSection, Vec<ScriptAssignment>)> {
+        let name = self.expect_ident()?;
+
+        // At most one initialisation qualifier and one kind, in either
+        // order. The AST holds one qualifier: the kind, or the
+        // initialisation for a data section. A code section that is not
+        // loaded would lose its being code, so it is refused.
+        let mut init: Option<SectionQualifier> = None;
+        let mut kind: Option<SectionQualifier> = None;
+        while let Token::Ident(s) = self.peek().clone() {
+            let Ok(q) = parse_section_qualifier(&s) else { break };
+            let slot = if matches!(q, SectionQualifier::NoInit | SectionQualifier::ZeroInit) {
+                &mut init
+            } else {
+                &mut kind
+            };
+            if slot.is_some() {
+                return Err(self.err(format!("output section {name} has two {} qualifiers",
+                    if matches!(q, SectionQualifier::NoInit | SectionQualifier::ZeroInit) { "initialisation" } else { "kind" })));
             }
-            Token::Semi => {
-                self.advance();
-                return Ok(None);
+            *slot = Some(q);
+            self.advance();
+        }
+        let qualifier = match (init, kind) {
+            (Some(_), Some(SectionQualifier::Pm | SectionQualifier::Sw)) => {
+                return Err(self.err(format!("output section {name}: a code section cannot be NO_INIT or ZERO_INIT")));
             }
-            _ => {
-                self.advance();
-                return Ok(None);
-            }
+            (Some(i), _) => i,
+            (None, Some(k)) => k,
+            (None, None) => SectionQualifier::None,
         };
 
-        // Optional qualifier(s); e.g. "ZERO_INIT DM", "PM 32", or just "PM".
-        // A trailing number after a qualifier indicates the bus width for
-        // the output section and is stored only implicitly by the qualifier.
-        let mut qualifier = SectionQualifier::None;
-        loop {
-            match self.peek().clone() {
-                Token::Ident(s) => {
-                    if let Ok(q) = parse_section_qualifier(&s) {
-                        self.advance();
-                        if qualifier == SectionQualifier::None {
-                            qualifier = q;
-                        }
-                    } else {
-                        break;
-                    }
-                }
-                Token::Number(_) => {
-                    self.advance();
-                }
-                _ => break,
-            }
-        }
-
         if !matches!(self.peek(), Token::LBrace) {
-            // Not actually an output section; skip.
-            self.skip_one_statement();
-            return Ok(None);
+            return Err(self.unexpected(&format!("after output section {name}: expected a qualifier or `{{`")));
         }
         self.advance();
 
@@ -821,108 +575,58 @@ impl Parser {
         // Each `.` assignment's input-section count before it, and line.
         let mut dots: Vec<(usize, usize)> = Vec::new();
 
-        // Parse body until `}`, tolerating unknown forms.
-        let mut last_pos = usize::MAX;
-        while !matches!(self.peek(), Token::RBrace | Token::Eof) {
-            if self.pos == last_pos {
-                self.advance();
-                continue;
-            }
-            last_pos = self.pos;
+        loop {
             match self.peek().clone() {
+                Token::RBrace => break,
+                Token::Semi => {
+                    self.advance();
+                }
                 Token::Ident(ref s) if s == "INPUT_SECTIONS" => {
-                    if let Ok(spec) = self.parse_input_sections() {
-                        out.input_sections.push(spec);
-                    }
+                    let spec = self.parse_input_sections()?;
+                    out.input_sections.push(spec);
                 }
-                Token::Ident(ref s) if s == "INPUT_SECTION_ALIGN" => {
-                    self.advance();
-                    if matches!(self.peek(), Token::LParen) {
-                        self.advance();
-                        if let Token::Number(n) = self.peek().clone() {
-                            self.advance();
-                            out.alignment = Some(n);
-                        }
-                        while !matches!(self.peek(), Token::RParen | Token::Eof) {
-                            self.advance();
-                        }
-                        if matches!(self.peek(), Token::RParen) {
-                            self.advance();
-                        }
+                Token::Ident(ref s) if s == "INPUT_SECTION_ALIGN" || s == "FILL" => {
+                    let slot = if s == "FILL" { &out.fill } else { &out.alignment };
+                    if slot.is_some() {
+                        return Err(self.err(format!("{s} given twice in output section {}", out.name)));
                     }
-                }
-                Token::Ident(ref s) if s == "FILL" => {
-                    self.advance();
-                    if matches!(self.peek(), Token::LParen) {
-                        self.advance();
-                        if let Token::Number(n) = self.peek().clone() {
-                            self.advance();
-                            out.fill = Some(n);
-                        }
-                        while !matches!(self.peek(), Token::RParen | Token::Eof) {
-                            self.advance();
-                        }
-                        if matches!(self.peek(), Token::RParen) {
-                            self.advance();
-                        }
-                    }
+                    let n = self.number_call()?;
+                    *(if s == "FILL" { &mut out.fill } else { &mut out.alignment }) = Some(n);
                 }
                 Token::Ident(ref s) if s == "RESERVE" || s == "RESERVE_EXPAND" => {
-                    if let Some(r) = self.parse_reserve_directive(s)? {
-                        // Emit synthetic script assignments for the
-                        // reserve's base symbol and its length, using
-                        // special `__RESERVE_*` function calls that the
-                        // evaluator resolves from the layout's reserve
-                        // map. The length may be non-zero even for
-                        // RESERVE_EXPAND because the expand uses the
-                        // initial length as a minimum.
-                        if !r.name.is_empty() {
-                            assigns.push(ScriptAssignment {
-                                name: r.name.clone(),
-                                expr: Expr::Call(
-                                    "__RESERVE_START".to_string(),
-                                    vec![Expr::Ident(r.name.clone())],
-                                ),
-                                line: 0,
-                            });
-                        }
-                        if !r.length_name.is_empty() && !r.name.is_empty() {
-                            assigns.push(ScriptAssignment {
-                                name: r.length_name.clone(),
-                                expr: Expr::Call(
-                                    "__RESERVE_LENGTH".to_string(),
-                                    vec![Expr::Ident(r.name.clone())],
-                                ),
-                                line: 0,
-                            });
-                        }
-                        if out.reserve.is_none() {
-                            out.reserve = Some(r);
-                        }
+                    if out.reserve.is_some() {
+                        return Err(self.err(format!("a second reserve in output section {}", out.name)));
                     }
+                    let r = self.parse_reserve_directive(s)?;
+                    // Synthetic script assignments for the reserve's base
+                    // symbol and its length, through `__RESERVE_*` calls
+                    // that the evaluator resolves from the layout's
+                    // reserve map. The length may be non-zero even for
+                    // RESERVE_EXPAND, which takes it as a minimum.
+                    assigns.push(ScriptAssignment {
+                        name: r.name.clone(),
+                        expr: Expr::Call("__RESERVE_START".to_string(), vec![Expr::Ident(r.name.clone())]),
+                        line: 0,
+                    });
+                    assigns.push(ScriptAssignment {
+                        name: r.length_name.clone(),
+                        expr: Expr::Call("__RESERVE_LENGTH".to_string(), vec![Expr::Ident(r.name.clone())]),
+                        line: 0,
+                    });
+                    out.reserve = Some(r);
                 }
-                Token::Ident(_) => {
-                    // Could be a script-constant assignment like
-                    // `ldf_heap_space = ldf_stack_end + 4;`. Check for a
-                    // following `=` before committing.
-                    if self.looks_like_assignment() {
-                        if let Some(mut a) = self.try_parse_assignment()? {
-                            let before = out.input_sections.len();
-                            if mentions_dot(&a.expr) {
-                                dots.push((before, a.line));
-                            }
-                            a.expr = dot_at(a.expr, &out.name, before > 0);
-                            assigns.push(a);
-                            continue;
-                        }
+                // A script-constant assignment like
+                // `ldf_heap_space = ldf_stack_end + 4;`.
+                Token::Ident(_) if self.looks_like_assignment() => {
+                    let mut a = self.parse_assignment()?;
+                    let before = out.input_sections.len();
+                    if mentions_dot(&a.expr) {
+                        dots.push((before, a.line));
                     }
-                    self.skip_one_statement();
+                    a.expr = dot_at(a.expr, &out.name, before > 0);
+                    assigns.push(a);
                 }
-                _ => {
-                    // Unknown body construct: FORCE_CONTIGUITY, comments,
-                    // etc. Swallow one statement.
-                    self.skip_one_statement();
-                }
+                _ => return Err(self.unexpected(&format!("in output section {}", out.name))),
             }
         }
 
@@ -933,212 +637,140 @@ impl Parser {
         if let Some(&(_, line)) = dots.iter().find(|&&(before, _)| before > 0 && before < total) {
             return Err(self.err(format!("line {line}: `.` between the input sections of {} is not supported", out.name)));
         }
-        if matches!(self.peek(), Token::RBrace) {
-            self.advance();
+        if !matches!(self.peek_at(1), Token::Gt) {
+            return Err(self.err(format!("output section {} has no `> memory` after its `}}`", out.name)));
         }
-        // Expect `> memory_name` but do not fail if it is missing.
-        if matches!(self.peek(), Token::Gt) {
-            self.advance();
-            if let Ok(target) = self.read_dotted_name() {
-                out.target_memory = target;
-            }
-        }
+        self.expect(&Token::RBrace)?;
+        self.advance(); // >
+        out.target_memory = self.expect_ident()?;
 
-        Ok(Some((out, assigns)))
+        Ok((out, assigns))
     }
 
+    /// `INPUT_SECTIONS( objects(name name ...) )`: one object list and its
+    /// section names, which may contain dots, end in `*`, or start with
+    /// `.` or a digit; commas between names are allowed.
     fn parse_input_sections(&mut self) -> Result<InputSectionSpec> {
-        self.advance(); // INPUT_SECTIONS
-        self.expect(&Token::LParen)?;
+        self.open_call()?;
 
-        // There may be multiple object-reference groups inside a single
-        // `INPUT_SECTIONS(...)` call, e.g.
-        //   INPUT_SECTIONS( $OBJS_LIBS(a b) $OBJS_LIBS(c d) )
-        // We concatenate their section lists into one InputSectionSpec and
-        // keep the first object reference as the representative; later ones
-        // are still captured but the AST only stores one string.
-        let mut objects = String::new();
+        let objects = match self.peek().clone() {
+            Token::Variable(s) => {
+                self.advance();
+                if matches!(self.peek(), Token::LBrace) {
+                    return Err(self.err(format!("a predicate on {s} is not supported")));
+                }
+                s
+            }
+            Token::Ident(_) | Token::Number(_) | Token::StringLit(_) => self.read_dotted_name()?,
+            _ => return Err(self.unexpected("in INPUT_SECTIONS: expected an object list")),
+        };
+        if !matches!(self.peek(), Token::LParen) {
+            return Err(self.unexpected(&format!("in INPUT_SECTIONS after {objects}: expected `(`")));
+        }
+        self.advance();
         let mut sections = Vec::new();
-
-        let mut saw_any = false;
-        let mut guard = 0u32;
-        while !matches!(self.peek(), Token::RParen | Token::Eof) {
-            guard += 1;
-            if guard > 100_000 {
-                return Err(self.err("runaway INPUT_SECTIONS parse".into()));
-            }
-            // Expect an object reference, then a parenthesised section list.
-            let obj = match self.peek().clone() {
-                Token::Variable(s) => {
+        loop {
+            match self.peek().clone() {
+                Token::RParen => break,
+                Token::Ident(s) => {
                     self.advance();
-                    // Skip any `{predicate}` filter on the variable.
-                    if matches!(self.peek(), Token::LBrace) {
-                        self.skip_balanced_braces();
-                    }
-                    s
-                }
-                Token::Ident(_) | Token::Number(_) => self.read_dotted_name()?,
-                Token::StringLit(s) => {
-                    self.advance();
-                    s
-                }
-                _ => {
-                    // Unknown token: advance and try again.
-                    self.advance();
-                    continue;
-                }
-            };
-            if !saw_any {
-                objects = obj;
-                saw_any = true;
-            }
-
-            if !matches!(self.peek(), Token::LParen) {
-                // Bare reference without a section list.
-                continue;
-            }
-            self.advance();
-            while !matches!(self.peek(), Token::RParen | Token::Eof) {
-                match self.peek().clone() {
-                    Token::Ident(s) => {
-                        self.advance();
-                        // `seg_auto_swco.*`: a name continues through
-                        // dots and a closing `*`, which lex apart.
-                        let mut name = s;
-                        loop {
-                            match self.peek().clone() {
-                                Token::Dot => {
-                                    self.advance();
-                                    name.push('.');
-                                    if let Token::Ident(more) = self.peek().clone() {
-                                        self.advance();
-                                        name.push_str(&more);
-                                    }
-                                }
-                                Token::Star => {
-                                    self.advance();
-                                    name.push('*');
-                                    break;
-                                }
-                                _ => break,
-                            }
-                        }
-                        sections.push(name);
-                    }
-                    Token::Number(n) => {
-                        self.advance();
-                        // Glue trailing _ident pieces.
-                        let mut name = n.to_string();
-                        while let Token::Ident(s) = self.peek().clone() {
-                            if s.starts_with('_') {
+                    // `seg_auto_swco.*`: a name continues through
+                    // dots and a closing `*`, which lex apart.
+                    let mut name = s;
+                    loop {
+                        match self.peek().clone() {
+                            Token::Dot => {
                                 self.advance();
-                                name.push_str(&s);
-                            } else {
+                                name.push('.');
+                                if let Token::Ident(more) = self.peek().clone() {
+                                    self.advance();
+                                    name.push_str(&more);
+                                }
+                            }
+                            Token::Star => {
+                                self.advance();
+                                name.push('*');
                                 break;
                             }
-                        }
-                        sections.push(name);
-                    }
-                    Token::Dot => {
-                        self.advance();
-                        if let Token::Ident(name) = self.peek().clone() {
-                            self.advance();
-                            sections.push(format!(".{name}"));
+                            _ => break,
                         }
                     }
-                    Token::Comma => {
-                        self.advance();
-                    }
-                    _ => {
-                        // Unknown: skip.
-                        self.advance();
-                    }
+                    sections.push(name);
                 }
-            }
-            if matches!(self.peek(), Token::RParen) {
-                self.advance();
-            }
-        }
-        if matches!(self.peek(), Token::RParen) {
-            self.advance();
-        }
-
-        Ok(InputSectionSpec { objects, sections })
-    }
-
-    /// Parse a `RESERVE(...)` or `RESERVE_EXPAND(...)` directive. Both
-    /// forms share the same positional argument layout:
-    /// `KEYWORD(base_name, length_name [= default_length], initial, align)`.
-    /// RESERVE_EXPAND additionally asks the allocator to grow the reserve
-    /// until the containing segment is full, but that behavior is handled
-    /// at evaluation time and does not change the parse.
-    fn parse_reserve_directive(&mut self, keyword: &str) -> Result<Option<Reserve>> {
-        let expand = keyword == "RESERVE_EXPAND";
-        self.advance(); // RESERVE / RESERVE_EXPAND
-        if !matches!(self.peek(), Token::LParen) {
-            return Ok(None);
-        }
-        self.advance(); // (
-        let name = match self.peek().clone() {
-            Token::Ident(s) => {
-                self.advance();
-                s
-            }
-            _ => String::new(),
-        };
-        if matches!(self.peek(), Token::Comma) {
-            self.advance();
-        }
-        let length_name = match self.peek().clone() {
-            Token::Ident(s) => {
-                self.advance();
-                s
-            }
-            _ => String::new(),
-        };
-        // Optional `= <expr>` assigning the length name its default value
-        // (e.g. `stack_length = 16K`).
-        if matches!(self.peek(), Token::Equals) {
-            self.advance();
-        }
-        // The length may be an expression like `HEAP_SIZE` that expanded
-        // to a macro body such as `8K`. We only extract the first number
-        // we see, or default to zero.
-        let mut length = 0u32;
-        let mut align = 1u32;
-        let mut saw_length = false;
-        while !matches!(self.peek(), Token::RParen | Token::Eof) {
-            match self.peek().clone() {
                 Token::Number(n) => {
                     self.advance();
-                    if !saw_length {
-                        length = n;
-                        saw_length = true;
-                    } else {
-                        align = n;
+                    // Glue trailing _ident pieces.
+                    let mut name = n.to_string();
+                    while let Token::Ident(s) = self.peek().clone() {
+                        if s.starts_with('_') {
+                            self.advance();
+                            name.push_str(&s);
+                        } else {
+                            break;
+                        }
                     }
+                    sections.push(name);
                 }
-                Token::Ident(_) => {
+                Token::Dot => {
                     self.advance();
+                    let name = self.expect_ident()?;
+                    sections.push(format!(".{name}"));
                 }
                 Token::Comma => {
                     self.advance();
                 }
-                _ => {
-                    self.advance();
-                }
+                _ => return Err(self.unexpected(&format!("in the section list of {objects}"))),
             }
         }
-        if matches!(self.peek(), Token::RParen) {
-            self.advance();
+        self.expect(&Token::RParen)?;
+        if !matches!(self.peek(), Token::RParen) {
+            return Err(self.unexpected("in INPUT_SECTIONS: one object list each, expected `)`"));
         }
-        Ok(Some(Reserve {
+        self.advance();
+
+        Ok(InputSectionSpec { objects, sections })
+    }
+
+    /// `RESERVE(name, length_name [= length] [, length] [, align])` and
+    /// the same for RESERVE_EXPAND, which asks the allocator to grow the
+    /// reserve until its segment is full (handled at evaluation time).
+    /// The numbers are the length, then the alignment: at most two.
+    fn parse_reserve_directive(&mut self, keyword: &str) -> Result<Reserve> {
+        let expand = keyword == "RESERVE_EXPAND";
+        self.open_call()?;
+        let name = self.expect_ident()?;
+        self.expect(&Token::Comma)?;
+        let length_name = self.expect_ident()?;
+        let mut numbers = Vec::new();
+        if matches!(self.peek(), Token::Equals) {
+            self.advance();
+            numbers.push(self.reserve_number(keyword)?);
+        }
+        while matches!(self.peek(), Token::Comma) {
+            self.advance();
+            numbers.push(self.reserve_number(keyword)?);
+        }
+        if numbers.len() > 2 {
+            return Err(self.err(format!("{keyword} takes a length and an alignment, got {} numbers", numbers.len())));
+        }
+        self.expect(&Token::RParen)?;
+        Ok(Reserve {
             name,
             length_name,
-            length,
-            align,
+            length: numbers.first().copied().unwrap_or(0),
+            align: numbers.get(1).copied().unwrap_or(1),
             expand,
-        }))
+        })
+    }
+
+    fn reserve_number(&mut self, keyword: &str) -> Result<u32> {
+        match self.peek().clone() {
+            Token::Number(n) => {
+                self.advance();
+                Ok(n)
+            }
+            _ => Err(self.unexpected(&format!("in {keyword}: expected a number"))),
+        }
     }
 
     // ---- expression / assignment parsing -------------------------
@@ -1180,21 +812,18 @@ impl Parser {
         Ok(name)
     }
 
-    /// Parse `ident = expr ;` into a ScriptAssignment.
-    fn try_parse_assignment(&mut self) -> Result<Option<ScriptAssignment>> {
-        if !self.looks_like_assignment() {
-            return Ok(None);
-        }
+    /// Parse `name = expr ;` into a ScriptAssignment; the `;` is
+    /// required, so nothing after the expression goes unread.
+    fn parse_assignment(&mut self) -> Result<ScriptAssignment> {
         let line = self.tokens.get(self.pos).map(|s| s.loc.line).unwrap_or(0);
         let name = self.parse_script_ident()?;
-        self.advance(); // =
+        self.expect(&Token::Equals)?;
         let expr = self.parse_expr()?;
-        // Swallow the terminating `;` if present. Missing semicolons are
-        // tolerated because some LDF fragments elide them.
-        if matches!(self.peek(), Token::Semi) {
-            self.advance();
+        if !matches!(self.peek(), Token::Semi) {
+            return Err(self.unexpected(&format!("after the expression assigned to {name}: expected `;`")));
         }
-        Ok(Some(ScriptAssignment { name, expr, line }))
+        self.advance();
+        Ok(ScriptAssignment { name, expr, line })
     }
 
     /// Top-level expression parser. Implements C-style precedence down to
@@ -1317,9 +946,7 @@ impl Parser {
             Token::LParen => {
                 self.advance();
                 let inner = self.parse_expr()?;
-                if matches!(self.peek(), Token::RParen) {
-                    self.advance();
-                }
+                self.expect(&Token::RParen)?;
                 Ok(inner)
             }
             Token::Ident(_) => {
@@ -1327,15 +954,16 @@ impl Parser {
                 if matches!(self.peek(), Token::LParen) {
                     self.advance();
                     let mut args = Vec::new();
-                    while !matches!(self.peek(), Token::RParen | Token::Eof) {
-                        args.push(self.parse_expr()?);
-                        if matches!(self.peek(), Token::Comma) {
+                    if !matches!(self.peek(), Token::RParen) {
+                        loop {
+                            args.push(self.parse_expr()?);
+                            if !matches!(self.peek(), Token::Comma) {
+                                break;
+                            }
                             self.advance();
                         }
                     }
-                    if matches!(self.peek(), Token::RParen) {
-                        self.advance();
-                    }
+                    self.expect(&Token::RParen)?;
                     Ok(Expr::Call(name, args))
                 } else {
                     Ok(Expr::Ident(name))
@@ -1455,8 +1083,17 @@ fn dot_at(e: Expr, section: &str, at_end: bool) -> Expr {
 mod tests {
     use super::*;
 
+    /// `src` parsed, with the object-list variables it uses but does not
+    /// define given the command line's objects.
     fn parse_str(src: &str) -> Ldf {
-        parse(src, &HashMap::new()).unwrap()
+        let mut full = String::new();
+        for v in ["$OBJECTS", "$OBJS", "$LIBS", "$OBJS_LIBS"] {
+            if src.contains(&format!("{v}(")) && !src.contains(&format!("{v} =")) {
+                full += &format!("{v} = $COMMAND_LINE_OBJECTS;\n");
+            }
+        }
+        full += src;
+        parse(&full, &HashMap::new()).unwrap()
     }
 
     /// A section name with dots and a closing `*` is one name, as the
@@ -1651,19 +1288,6 @@ mod tests {
     }
 
     #[test]
-    fn parse_link_against() {
-        let src = r#"
-            PROCESSOR p {
-                LINK_AGAINST(other.dxe)
-                SECTIONS {
-                }
-            }
-        "#;
-        let ldf = parse_str(src);
-        assert_eq!(ldf.processors[0].link_against, vec!["other.dxe"]);
-    }
-
-    #[test]
     fn parse_multiple_input_sections() {
         let src = r#"
             PROCESSOR p {
@@ -1679,11 +1303,149 @@ mod tests {
         assert_eq!(ldf.processors[0].sections[0].input_sections.len(), 2);
     }
 
+    /// The line of a parse error, from its `line L:C:` prefix.
+    fn error_line(src: &str) -> Option<usize> {
+        let e = parse(src, &HashMap::new()).err()?.to_string();
+        let at = e.find("line ")?;
+        e[at + 5..].split(':').next()?.parse().ok()
+    }
+
+    /// A statement or token the parser has no rule for is an error with
+    /// its line at every level, never skipped: each script below is valid
+    /// but for its line 3.
     #[test]
-    fn parse_search_dir_ignored() {
-        let src = "SEARCH_DIR($SELACHE_ROOT/SHARC/lib)";
-        let ldf = parse_str(src);
-        assert!(ldf.memory.is_empty());
+    fn junk_is_an_error_at_every_level() {
+        let cases = [
+            "ARCHITECTURE(a)\n\nword",
+            "ARCHITECTURE(a)\n\nPLIT { x }",
+            "ARCHITECTURE(a)\n\nSEARCH_DIR(lib)",
+            "MEMORY {\n m { TYPE(PM RAM) START(0) END(1) WIDTH(48) }\n junk\n}",
+            "MEMORY {\n m { TYPE(PM RAM) START(0) END(1)\n LENGTH(4) WIDTH(48) }\n}",
+            "MEMORY {\n m { TYPE(PM RAM) START(0) END(1)\n }\n}",
+            "MEMORY {\n m { TYPE(PM RAM) START(0) END(1) WIDTH(48)\n WIDTH(8) }\n}",
+            "MEMORY {\n m { TYPE(PM RAM) START(0) END(1)\n WIDTH(48 8) }\n}",
+            "MEMORY {\n m { TYPE(PM RAM) START(0) END(1) WIDTH(48) }\n 7\n}",
+            "$A = a.o,\nb.o,\nc.o d.o;",
+            "$A = a.o;\n$B = $A;\n$C{x} = $A;",
+            "$A = a.o;\n$B = $A\n$C = $A;",
+            "PROCESSOR p {\n OUTPUT(x)\n MAP(m)\n}",
+            "PROCESSOR p {\n OUTPUT(x)\n LINK_AGAINST(other.dxe)\n}",
+            "PROCESSOR p {\n OUTPUT(x)\n ENTRY(a b)\n}",
+            "PROCESSOR p {\n OUTPUT(x)\n ENTRY(a) ENTRY(b)\n}",
+            "PROCESSOR p {\n OUTPUT(x)\n KEEP(a b)\n}",
+            "PROCESSOR p {\n SECTIONS {\n s PM { } > m junk\n } }",
+            "PROCESSOR p {\n SECTIONS {\n PLIT { x }\n } }",
+            "PROCESSOR p {\n SECTIONS {\n s PM 32 { } > m\n } }",
+            "PROCESSOR p {\n SECTIONS {\n s NO_INIT SW { } > m\n } }",
+            "PROCESSOR p {\n SECTIONS {\n s PM DM { } > m\n } }",
+            "PROCESSOR p {\n SECTIONS {\n s PM { }\n } }",
+            "PROCESSOR p { SECTIONS {\n s PM { } > m } }\nx",
+            "PROCESSOR p { SECTIONS { s PM {\n INPUT_SECTIONS( $O(a) )\n FORCE_CONTIGUITY\n } > m } }",
+            "PROCESSOR p { SECTIONS { s PM {\n INPUT_SECTIONS( $O(a) )\n INPUT_SECTIONS( $O(a) $L(b) )\n } > m } }",
+            "PROCESSOR p { SECTIONS { s PM {\n INPUT_SECTIONS( $O(a) )\n INPUT_SECTIONS( $O )\n } > m } }",
+            "PROCESSOR p { SECTIONS { s PM {\n INPUT_SECTIONS( $O(a) )\n INPUT_SECTIONS( $O{x}(a) )\n } > m } }",
+            "PROCESSOR p { SECTIONS { s PM {\n INPUT_SECTIONS( $O(a\n b ; c) )\n } > m } }",
+            "PROCESSOR p { SECTIONS { s PM {\n FILL(1)\n FILL(2)\n } > m } }",
+            "PROCESSOR p { SECTIONS { s PM {\n FILL(1)\n INPUT_SECTION_ALIGN(x)\n } > m } }",
+            "PROCESSOR p { SECTIONS { s BW {\n RESERVE(a, b = 4, 8)\n RESERVE(c, d = 4, 8)\n } > m } }",
+            "PROCESSOR p { SECTIONS { s BW {\n FILL(1)\n RESERVE(a, b = 4, 8, 2)\n } > m } }",
+            "PROCESSOR p { SECTIONS { s BW {\n FILL(1)\n RESERVE(a, b = c)\n } > m } }",
+            "PROCESSOR p { SECTIONS { s BW {\n FILL(1)\n x = 1 junk;\n } > m } }",
+            "PROCESSOR p { SECTIONS { s BW {\n FILL(1)\n x = (1 + 2;\n } > m } }",
+            "PROCESSOR p { SECTIONS { s BW {\n FILL(1)\n x = F(1 2);\n } > m } }",
+            "x = 1;\ny = 2\nz = 3;",
+            "x = 1;\ny = 2;\nz = 3 ? 4 : 5;",
+            "x = 1;\ny = 2;\nz == 3;",
+        ];
+        for src in cases {
+            assert_eq!(error_line(src), Some(3), "{src}");
+        }
+    }
+
+    /// What parses but seld would not carry out is refused.
+    #[test]
+    fn what_seld_would_not_carry_out_is_an_error() {
+        for src in [
+            "PROCESSOR a { }\nPROCESSOR b { }",
+            "PROCESSOR a { OUTPUT(out.dxe) }",
+            "$A = $B;",
+            "$A = $A;",
+            "$A = $B;\n$B = $A;",
+            "$A = x.o;\n$A = y.o;",
+            "PROCESSOR p { SECTIONS { s PM { INPUT_SECTIONS( $NONE(a) ) } > m } }",
+        ] {
+            assert!(parse(src, &HashMap::new()).is_err(), "{src}");
+        }
+        parse("$A = $COMMAND_LINE_OBJECTS;\nPROCESSOR p { OUTPUT($COMMAND_LINE_OUTPUT_FILE) SECTIONS { s PM { INPUT_SECTIONS( $A(a) ) } > m } }", &HashMap::new()).unwrap();
+    }
+
+    /// Every construct the parser takes, for the insertion test below.
+    const EVERY_CONSTRUCT: &str = r#"ARCHITECTURE(ADSP-21569)
+$OBJECTS = "startup.o", $COMMAND_LINE_OBJECTS, liba.a, 2_crt0.o;
+$NONE = ;
+top. = 4;
+MEMORY {
+    m_pm { TYPE(PM RAM) START(0x00090000) END(0x000900a7) WIDTH(48) }
+    m_bw { WIDTH(8) END(0x0026ffff) START(0x002403f0) TYPE(BW ROM) }
+}
+PROCESSOR 21569_p0 {
+    OUTPUT($COMMAND_LINE_OUTPUT_FILE)
+    ENTRY(start.)
+    KEEP(a, b.c.)
+    proc_level = top. + 1;
+    SECTIONS {
+        level. = -(1 << 2) | ~3 ^ 4 & 5 >> 1;
+        code SW {
+            INPUT_SECTION_ALIGN(2)
+            FILL(0x1)
+            begin = .;
+            INPUT_SECTIONS( $OBJECTS(seg_a seg_auto_swco.* .bss, 7_x) )
+            INPUT_SECTIONS( lib.a(seg_b) )
+            len = . - begin + SECTION_START(code) * 2 / 2 % 3;
+        } > m_pm
+        stack NO_INIT BW {
+            RESERVE(ldf_stack_space, ldf_stack_length = 8K, 8)
+        } > m_bw
+        heap BW ZERO_INIT {
+            RESERVE_EXPAND(heap_base, heap_length, 0, 8)
+            ;
+        } > m_bw
+        ;
+    }
+    ;
+}
+;
+"#;
+
+    /// `junk` put before each token of `src` in turn (and at its end):
+    /// the parse fails, on that token's line. `src` itself parses.
+    fn junk_everywhere_fails(src: &str, junk: &str) {
+        parse(src, &HashMap::new()).unwrap();
+        let toks = ldf_lex::tokenize(src, &HashMap::new()).unwrap();
+        let starts: Vec<usize> = std::iter::once(0)
+            .chain(src.match_indices('\n').map(|(i, _)| i + 1))
+            .collect();
+        for t in &toks {
+            let at = starts[t.loc.line - 1] + t.loc.col - 1;
+            let mutated = format!("{}{junk}{}", &src[..at], &src[at..]);
+            assert_eq!(error_line(&mutated), Some(t.loc.line), "`{junk}` before {:?} at line {}:{}:\n{mutated}", t.tok, t.loc.line, t.loc.col);
+        }
+    }
+
+    /// No place in a script takes a stray statement: for every token of
+    /// libsel's link.ldf (preprocessed as seld does) and of a script with
+    /// every construct, junk put just before it is an error on its line.
+    #[test]
+    fn junk_anywhere_is_an_error() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../libsel/link.ldf");
+        let text = std::fs::read_to_string(&path).unwrap();
+        let mut pp = crate::ldf_preproc::Preproc::new();
+        let link = pp.preprocess(&text, path.parent().unwrap(), "link.ldf").unwrap();
+        for src in [link.as_str(), EVERY_CONSTRUCT] {
+            for junk in [" zzjunk zzjunk ; ", " 7 7 ; ", " ) "] {
+                junk_everywhere_fails(src, junk);
+            }
+        }
     }
 
     /// `.` in an output section's body is the section's start before its
