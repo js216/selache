@@ -653,6 +653,7 @@ fn assemble_source_inner(raw_src: &str, visa: bool, proc: Option<&str>) -> Resul
     // globals initialised with an address.
     let mut var_relocs: Vec<PendingReloc> = Vec::new();
     let mut addr32: Vec<(usize, String, String)> = Vec::new();
+    let mut types: Vec<(String, bool)> = Vec::new();
 
     // Pass 1: encode instructions, build label map, track unresolved refs
     for line in &lines {
@@ -665,6 +666,7 @@ fn assemble_source_inner(raw_src: &str, visa: bool, proc: Option<&str>) -> Resul
             current_section_idx: &mut current_section_idx,
             var_relocs: &mut var_relocs,
             addr32: &mut addr32,
+            types: &mut types,
             visa,
         };
         process_directives(line, &mut state)?;
@@ -1075,6 +1077,7 @@ fn assemble_source_inner(raw_src: &str, visa: bool, proc: Option<&str>) -> Resul
     }
     relocs.extend(var_relocs);
 
+    check_symbols(&sections, &globals, &weaks, &types)?;
     Ok(emit_elf_bytes(
         &sections,
         &globals,
@@ -1083,6 +1086,37 @@ fn assemble_source_inner(raw_src: &str, visa: bool, proc: Option<&str>) -> Resul
         &local_refs,
         &relocs,
     ))
+}
+
+/// What the directives say of symbols holds: a `.GLOBAL` or `.WEAK`
+/// name is a label of this file, and a `.TYPE` name one in code for
+/// STT_FUNC or in data for STT_OBJECT, as the symbol table will have it.
+fn check_symbols(
+    sections: &[(String, SectionData)],
+    globals: &[String],
+    weaks: &[String],
+    types: &[(String, bool)],
+) -> Result<()> {
+    let home = |name: &str| sections.iter().find(|(_, sd)| sd.symbols.iter().any(|(n, _)| n == name));
+    for g in globals.iter().chain(weaks) {
+        if home(g).is_none() {
+            return Err(crate::error::Error::Assemble(format!("{g} is declared global but never defined")));
+        }
+    }
+    for (name, func) in types {
+        match home(name) {
+            None => return Err(crate::error::Error::Assemble(format!(".TYPE {name}: no such label in this file"))),
+            Some((sec, sd)) if sd.is_pm != *func => {
+                return Err(crate::error::Error::Assemble(format!(
+                    ".TYPE {name}, {}: but it is in {} section {sec}",
+                    if *func { "STT_FUNC" } else { "STT_OBJECT" },
+                    if sd.is_pm { "code" } else { "data" }
+                )))
+            }
+            Some(_) => {}
+        }
+    }
+    Ok(())
 }
 
 /// Mutable state threaded through directive processing. Bundling the
@@ -1106,6 +1140,9 @@ struct DirectiveState<'a> {
     /// section has been laid down, so these wait for pass 2 the way
     /// `.SET` aliases do.
     addr32: &'a mut Vec<(usize, String, String)>,
+    /// `.TYPE` claims, as (name, function), checked once every symbol
+    /// has its section.
+    types: &'a mut Vec<(String, bool)>,
     visa: bool,
 }
 
@@ -1291,7 +1328,10 @@ fn process_directives(line: &ParsedLine, state: &mut DirectiveState<'_>) -> Resu
             }
         }
         Directive::Align(boundary) => {
-            if let Some(idx) = *state.current_section_idx {
+            let Some(idx) = *state.current_section_idx else {
+                return Err(crate::error::Error::Assemble(".ALIGN outside any section".into()));
+            };
+            {
                 let sec = &mut state.sections[idx].1;
                 let b = *boundary as usize;
                 if sec.is_visa {
@@ -1346,6 +1386,8 @@ fn process_directives(line: &ParsedLine, state: &mut DirectiveState<'_>) -> Resu
             };
             state.aliases.insert(name.clone(), value);
         }
+        Directive::Type { name, func } => state.types.push((name.clone(), *func)),
+        Directive::Listing => {}
         Directive::NoCompress | Directive::Compress => {
             // The `.NOCOMPRESS;` / `.COMPRESS;` toggles do not change
             // section state, label tables, or symbol kind: they only
@@ -1588,25 +1630,6 @@ fn emit_elf_bytes(
         }
     }
 
-    // Globals declared but not found as labels: attach to first section.
-    let first_elf_idx = elf_indices.first().copied().unwrap_or(0);
-    for g in globals {
-        let found = sections
-            .iter()
-            .any(|(_, sd)| sd.symbols.iter().any(|(n, _)| n == g));
-        if !found {
-            writer.add_function(g, first_elf_idx, 0, 0);
-        }
-    }
-    for g in weaks {
-        let found = sections
-            .iter()
-            .any(|(_, sd)| sd.symbols.iter().any(|(n, _)| n == g));
-        if !found {
-            writer.add_weak_function(g, first_elf_idx, 0, 0);
-        }
-    }
-
     // Emit deferred relocations against undefined symbols.
     for r in relocs {
         let elf_idx = elf_indices[r.section_idx];
@@ -1651,6 +1674,67 @@ fn find_section_by_name(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A directive selas has no rule for, or whose operands it cannot
+    /// read, or which says something of a symbol that does not hold, is
+    /// an error: none is skipped. Each source is valid but for one line.
+    #[test]
+    fn a_directive_it_cannot_carry_out_is_an_error() {
+        let ok = ".SECTION/PM seg_pmco;\n.GLOBAL f;\n.TYPE f, STT_FUNC;\nf: NOP;\n\
+                  .SECTION/DM seg_dmda;\n.GLOBAL v;\n.TYPE v, STT_OBJECT;\n.VAR v = 1;\n.ENDSEG;\n.LIST;\n";
+        assert_source_ok(ok);
+        for bad in [
+            ".GLOBALS g;",
+            ".PREVIOUS;",
+            ".STRUCT s;",
+            ".INC/BINARY x[4] = \"f.bin\";",
+            ".ROUND_NEAREST;",
+            ".PRECISION = 32;",
+            ".IMPORT \"h.h\";",
+            ".RETAIN_NAME f;",
+            ".NOCOMPRESS now;",
+            ".ENDSEG x;",
+            ".GLOBAL f,, v;",
+            ".GLOBAL;",
+            ".EXTERN 9x;",
+            ".GLOBAL never_defined;",
+            ".WEAK never_defined;",
+            ".TYPE v, STT_FUNC;",
+            ".TYPE f, STT_OBJECT;",
+            ".TYPE f, STT_TLS;",
+            ".TYPE nowhere, STT_FUNC;",
+            ".SET 1x, 2;",
+            ".SECTION;",
+            ".ZZJUNK;",
+        ] {
+            let src = format!("{ok}{bad}\n");
+            assert!(assemble_source(&src, false).is_err(), "{bad} was taken");
+        }
+        assert!(assemble_source(".ALIGN 4;\n.SECTION/PM seg_pmco;\nNOP;\n", false).is_err());
+    }
+
+    /// Text after a whole instruction is an error, never dropped: each
+    /// form assembles, and with a word after it does not.
+    #[test]
+    fn text_after_an_instruction_is_an_error() {
+        for ins in [
+            "R0 = R1 + R2", "NOP", "JUMP (PC, 2)", "R0 = DM(I0, M0)", "R0 = 5", "RTS", "I0 = I1",
+            "R0 = R1 + R2, R3 = DM(I0,M0)", "IF EQ R0 = R1 + R2", "LCNTR = 4, DO lbl UNTIL LCE",
+            "BIT SET MODE1 0x1", "R0 = LSHIFT R1 BY 2", "F0 = F1 * F2", "DM(I0, M0) = R0", "CALL (PC, 2)",
+        ] {
+            let src = |tail: &str| format!(".SECTION/PM seg_pmco;\nlbl: {ins}{tail};\nNOP;\n");
+            assert_source_ok(&src(""));
+            for tail in [" zz", ", zz", " 1"] {
+                assert!(assemble_source(&src(tail), false).is_err(), "{ins}{tail} was taken");
+            }
+        }
+    }
+
+    fn assert_source_ok(src: &str) {
+        if let Err(e) = assemble_source(src, false) {
+            panic!("{src}: {e}");
+        }
+    }
 
     /// Name of symbol-table entry `idx`, for tests that need to know
     /// which symbol a relocation refers to.

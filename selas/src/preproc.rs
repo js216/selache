@@ -95,6 +95,9 @@ impl Preprocessor {
         let mut output = String::with_capacity(input.len());
         output.push_str(&format!("#line 1 \"{filename}\"\n"));
         self.process_inner(input, filename, &mut output)?;
+        if !self.if_stack.is_empty() {
+            return Err(Error::Parse { line: 0, msg: format!("{filename}: #if without #endif") });
+        }
         Ok(output)
     }
 
@@ -178,6 +181,20 @@ impl Preprocessor {
         // Parse directive keyword (case-insensitive)
         let (keyword, rest) = split_keyword(body);
         let kw = keyword.to_uppercase();
+        let fail = |msg: String| Error::Parse { line: line_num as u32, msg: format!("{filename}: {msg}") };
+        // A name for #ifdef, #ifndef and #undef: one identifier, nothing
+        // after it.
+        let one_name = |rest: &str| -> Result<String> {
+            let sym = strip_line_comment(rest).trim();
+            let ok = sym.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+                && sym.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+            if ok {
+                Ok(sym.to_string())
+            } else {
+                Err(fail(format!("#{keyword} takes one macro name, got `{}`", rest.trim())))
+            }
+        };
+        let unopened = |kw: &str| fail(format!("#{kw} without #if"));
 
         match kw.as_str() {
             "IF" => {
@@ -197,8 +214,8 @@ impl Preprocessor {
             }
             "IFDEF" => {
                 let parent_active = self.is_active();
-                let sym = rest.trim();
-                let cond = parent_active && self.defines.contains_key(sym);
+                let sym = one_name(rest)?;
+                let cond = parent_active && self.defines.contains_key(&sym);
                 self.if_stack.push(IfState {
                     active: cond,
                     seen_true: cond,
@@ -208,8 +225,8 @@ impl Preprocessor {
             }
             "IFNDEF" => {
                 let parent_active = self.is_active();
-                let sym = rest.trim();
-                let cond = parent_active && !self.defines.contains_key(sym);
+                let sym = one_name(rest)?;
+                let cond = parent_active && !self.defines.contains_key(&sym);
                 self.if_stack.push(IfState {
                     active: cond,
                     seen_true: cond,
@@ -218,6 +235,9 @@ impl Preprocessor {
                 output.push('\n');
             }
             "ELIF" => {
+                if self.if_stack.is_empty() {
+                    return Err(unopened(keyword));
+                }
                 // Extract parent_active before mutable borrow
                 let parent_active = self.if_stack.last().is_none_or(|s| s.parent_active);
                 let already_true = self.if_stack.last().is_some_and(|s| s.seen_true);
@@ -236,6 +256,9 @@ impl Preprocessor {
                 output.push('\n');
             }
             "ELSE" => {
+                if self.if_stack.is_empty() {
+                    return Err(unopened(keyword));
+                }
                 if let Some(state) = self.if_stack.last_mut() {
                     if state.seen_true || !state.parent_active {
                         state.active = false;
@@ -247,7 +270,9 @@ impl Preprocessor {
                 output.push('\n');
             }
             "ENDIF" => {
-                self.if_stack.pop();
+                if self.if_stack.pop().is_none() {
+                    return Err(unopened(keyword));
+                }
                 output.push('\n');
             }
             "DEFINE" if self.is_active() => {
@@ -255,16 +280,12 @@ impl Preprocessor {
                 output.push('\n');
             }
             "UNDEF" if self.is_active() => {
-                let sym = rest.trim();
-                self.defines.remove(sym);
+                let sym = one_name(rest)?;
+                self.defines.remove(&sym);
                 output.push('\n');
             }
             "INCLUDE" if self.is_active() => {
                 self.handle_include(rest, filename, line_num, output)?;
-            }
-            "PRAGMA" => {
-                // Silently consume pragma lines
-                output.push('\n');
             }
             "ERROR" if self.is_active() => {
                 return Err(Error::Parse {
@@ -276,10 +297,17 @@ impl Preprocessor {
                 eprintln!("warning: {}", rest.trim());
                 output.push('\n');
             }
-            _ => {
-                // Unknown directive or directive in inactive branch: blank line
+            // In a group not taken only the conditionals count (C99
+            // 6.10.1p6); a directive this preprocessor does not carry out
+            // (#pragma, #line, ...) anywhere else is an error, never
+            // dropped.
+            _ if !self.is_active() => {
                 output.push('\n');
             }
+            "" if rest.trim().is_empty() => {
+                output.push('\n');
+            }
+            _ => return Err(fail(format!("#{keyword} is not supported"))),
         }
 
         Ok(())
@@ -991,6 +1019,30 @@ fn handle_token_concat(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A directive the preprocessor does not carry out is an error, not
+    /// dropped; in a group not taken only the conditionals count.
+    #[test]
+    fn test_what_it_cannot_do_is_an_error() {
+        for bad in [
+            "#pragma once\n",
+            "#line 7\n",
+            "#frobnicate\n",
+            "#endif\n",
+            "#else\n",
+            "#elif 1\n",
+            "#if 1\n",
+            "#ifdef\n#endif\n",
+            "#ifdef A B\n#endif\n",
+            "#undef A B\n",
+        ] {
+            let mut pp = Preprocessor::new(None, &[], &[]);
+            assert!(pp.process(bad, "t.s").is_err(), "{bad:?} was taken");
+        }
+        let mut pp = Preprocessor::new(None, &[], &[]);
+        let out = pp.process("#if 0\n#pragma once\n#frob\n#endif\nNOP;\n#\n", "t.s").unwrap();
+        assert!(out.contains("NOP;"));
+    }
 
     #[test]
     fn test_strip_block_comments() {

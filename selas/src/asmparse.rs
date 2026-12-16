@@ -74,6 +74,11 @@ pub enum Directive {
     /// `.COMPRESS;` — re-enable VISA compression after a
     /// `.NOCOMPRESS;` block.
     Compress,
+    /// `.TYPE name, STT_FUNC|STT_OBJECT;`, checked against the symbol
+    /// table's own type for `name`.
+    Type { name: String, func: bool },
+    /// A listing or bookkeeping directive with no effect on the object.
+    Listing,
 }
 
 // ---------------------------------------------------------------------------
@@ -178,107 +183,115 @@ impl<'a> AsmParser<'a> {
         })
     }
 
+    /// One directive. The keyword is matched whole (`.GLOBALS` is not
+    /// `.GLOBAL`), and a directive selas has no rule for, or one whose
+    /// operands it cannot read, is an error: none is skipped.
     fn parse_directive(&self, text: &str) -> Result<Directive> {
-        let upper = text.to_uppercase();
-        // Use the original text for symbol names (case-sensitive), only
-        // use `upper` for matching the directive keyword.
-        if upper.starts_with(".SECTION") || upper.starts_with(".SEGMENT") {
-            let keyword_len = 8; // Both .SECTION and .SEGMENT are 8 chars
-            let rest = &text[keyword_len..];
-            // Preserve the /PM or /DM qualifier for parse_section_name
-            let name = rest.trim().trim_start_matches('/').trim().to_string();
-            return Ok(Directive::Section(name));
-        }
-        if upper.starts_with(".GLOBAL") {
-            let rest = &text[7..];
-            let names = parse_symbol_list(rest);
-            return Ok(Directive::Global(names));
-        }
-        if upper.starts_with(".WEAK") {
-            let rest = &text[5..];
-            let names = parse_symbol_list(rest);
-            return Ok(Directive::Weak(names));
-        }
-        if upper.starts_with(".EXTERN") {
-            let rest = &text[7..];
-            let names = parse_symbol_list(rest);
-            return Ok(Directive::Extern(names));
-        }
-        if upper.starts_with(".VAR") {
-            let rest = &text[4..];
-            let name = rest.trim().trim_end_matches(';').trim().to_string();
-            // `.VAR name[N];` reserves N zero words; an array with an
-            // initializer is not laid down, so it is refused rather than
-            // assembled to nothing (a zero-size object that the next one
-            // overlapped).
-            if let Some(open) = name.find('[') {
-                let ok = !name.contains('=')
-                    && name.ends_with(']')
-                    && parse_number(name[open + 1..name.len() - 1].trim()).is_some_and(|n| n > 0);
-                if !ok {
-                    return Err(Error::Parse {
-                        line: self.line,
-                        msg: format!("unsupported .VAR array: {text} (only `.VAR name[N];`, N zero words)"),
-                    });
-                }
-            }
-            return Ok(Directive::Var(name));
-        }
-        if let Some(rest) = upper.strip_prefix(".ALIGN") {
-            let val_str = rest.trim().trim_end_matches(';').trim();
-            let val = parse_number(val_str).ok_or_else(|| Error::Parse {
-                line: self.line,
-                msg: format!("invalid .ALIGN value: {val_str}"),
-            })?;
-            return Ok(Directive::Align(val));
-        }
-        if upper.starts_with(".ADDR32") {
-            let rest = text[7..].trim().trim_end_matches(';').trim();
-            let (place, target) = rest.split_once(',').ok_or_else(|| Error::Parse {
-                line: self.line,
-                msg: format!("invalid .ADDR32 syntax: {text}"),
-            })?;
-            return Ok(Directive::Addr32 {
-                place: place.trim().to_string(),
-                target: target.trim().to_string(),
-            });
-        }
-        if upper.starts_with(".BYTE") {
-            // `.BYTE 1, 2, 3;` used to lay down nothing at all.
-            return Err(Error::Parse {
-                line: self.line,
-                msg: format!(".BYTE is not supported (its data used to vanish): {text}"),
-            });
-        }
-        if upper.starts_with(".NOCOMPRESS") {
-            return Ok(Directive::NoCompress);
-        }
-        if upper.starts_with(".COMPRESS") {
-            return Ok(Directive::Compress);
-        }
-        if upper.starts_with(".SET") {
-            let rest = &text[4..];
-            let rest = rest.trim().trim_end_matches(';').trim();
-            let (name, value) = if let Some((l, r)) = rest.split_once('=') {
-                (l.trim().to_string(), r.trim().to_string())
-            } else if let Some((l, r)) = rest.split_once(',') {
-                (l.trim().to_string(), r.trim().to_string())
+        let text = text.trim().trim_end_matches(';').trim_end();
+        let end = text[1..]
+            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .map_or(text.len(), |i| i + 1);
+        let upper = text[..end].to_uppercase();
+        // Use the original text for symbol names (case-sensitive).
+        let rest = &text[end..];
+        let fail = |msg: String| Error::Parse { line: self.line, msg };
+        let no_operands = |d: Directive| {
+            if rest.trim().is_empty() {
+                Ok(d)
             } else {
-                return Err(Error::Parse {
-                    line: self.line,
-                    msg: format!("invalid .SET syntax: {text}"),
-                });
-            };
-            return Ok(Directive::Set(name, value));
+                Err(fail(format!("{} takes no operands: {text}", &text[..end])))
+            }
+        };
+        match upper.as_str() {
+            ".SECTION" | ".SEGMENT" => {
+                // Preserve the /PM or /DM qualifier for parse_section_name
+                let name = rest.trim().trim_start_matches('/').trim().to_string();
+                if name.is_empty() {
+                    return Err(fail(format!("{text}: no section name")));
+                }
+                Ok(Directive::Section(name))
+            }
+            ".GLOBAL" => Ok(Directive::Global(self.symbol_list(text, rest)?)),
+            ".WEAK" => Ok(Directive::Weak(self.symbol_list(text, rest)?)),
+            ".EXTERN" => Ok(Directive::Extern(self.symbol_list(text, rest)?)),
+            ".VAR" => {
+                let name = rest.trim().to_string();
+                // `.VAR name[N];` reserves N zero words; an array with an
+                // initializer is not laid down, so it is refused rather than
+                // assembled to nothing (a zero-size object that the next one
+                // overlapped).
+                if let Some(open) = name.find('[') {
+                    let ok = !name.contains('=')
+                        && name.ends_with(']')
+                        && parse_number(name[open + 1..name.len() - 1].trim()).is_some_and(|n| n > 0);
+                    if !ok {
+                        return Err(fail(format!("unsupported .VAR array: {text} (only `.VAR name[N];`, N zero words)")));
+                    }
+                }
+                Ok(Directive::Var(name))
+            }
+            ".ALIGN" => {
+                let val_str = rest.trim();
+                let val = parse_number(val_str).ok_or_else(|| fail(format!("invalid .ALIGN value: {val_str}")))?;
+                Ok(Directive::Align(val))
+            }
+            ".ADDR32" => {
+                let (place, target) = rest.trim().split_once(',').ok_or_else(|| fail(format!("invalid .ADDR32 syntax: {text}")))?;
+                Ok(Directive::Addr32 { place: place.trim().to_string(), target: target.trim().to_string() })
+            }
+            // `.BYTE 1, 2, 3;` used to lay down nothing at all.
+            ".BYTE" => Err(fail(format!(".BYTE is not supported (its data used to vanish): {text}"))),
+            ".NOCOMPRESS" => no_operands(Directive::NoCompress),
+            ".COMPRESS" => no_operands(Directive::Compress),
+            ".SET" => {
+                let rest = rest.trim();
+                let (name, value) = if let Some((l, r)) = rest.split_once('=') {
+                    (l.trim().to_string(), r.trim().to_string())
+                } else if let Some((l, r)) = rest.split_once(',') {
+                    (l.trim().to_string(), r.trim().to_string())
+                } else {
+                    return Err(fail(format!("invalid .SET syntax: {text}")));
+                };
+                if !is_symbol_name(&name) {
+                    return Err(fail(format!("invalid .SET name `{name}`: {text}")));
+                }
+                Ok(Directive::Set(name, value))
+            }
+            // `.TYPE name, STT_FUNC;` states what the symbol table says of
+            // `name` anyway (a function in code, an object in data):
+            // assemble checks that it agrees.
+            ".TYPE" => {
+                let (name, kind) = rest.trim().split_once(',').ok_or_else(|| fail(format!("invalid .TYPE syntax: {text}")))?;
+                let (name, kind) = (name.trim(), kind.trim());
+                if !is_symbol_name(name) {
+                    return Err(fail(format!("invalid .TYPE name `{name}`: {text}")));
+                }
+                let func = match kind {
+                    "STT_FUNC" => true,
+                    "STT_OBJECT" => false,
+                    _ => return Err(fail(format!(".TYPE takes STT_FUNC or STT_OBJECT, got `{kind}`"))),
+                };
+                Ok(Directive::Type { name: name.to_string(), func })
+            }
+            // Listing and source-file bookkeeping: nothing of the object
+            // depends on them. `.ENDSEG` closes what the next `.SECTION`
+            // replaces.
+            ".ENDSEG" => no_operands(Directive::Listing),
+            ".LEFTMARGIN" | ".NEWPAGE" | ".INDENT" | ".LIST" | ".NOLIST" | ".FILE" | ".FILE_ATTR" => {
+                Ok(Directive::Listing)
+            }
+            _ => Err(fail(format!("unknown or unsupported directive: {text}"))),
         }
-        // Silently ignore known toolchain directives that don't affect code generation
-        if is_ignored_directive(&upper) {
-            return Ok(Directive::Align(0));
+    }
+
+    /// The names of `.GLOBAL a, b;` and its kin: at least one, each a
+    /// symbol name, no empty entry.
+    fn symbol_list(&self, text: &str, rest: &str) -> Result<Vec<String>> {
+        let names: Vec<String> = rest.split(',').map(|n| n.trim().to_string()).collect();
+        match names.iter().find(|n| !is_symbol_name(n)) {
+            Some(bad) => Err(Error::Parse { line: self.line, msg: format!("invalid symbol name `{bad}` in {text}") }),
+            None => Ok(names),
         }
-        Err(Error::Parse {
-            line: self.line,
-            msg: format!("unknown directive: {text}"),
-        })
     }
 }
 
@@ -6193,47 +6206,9 @@ fn split_statements(src: &str) -> Result<Vec<(u32, String)>> {
     Ok(out)
 }
 
-fn is_ignored_directive(upper: &str) -> bool {
-    upper.starts_with(".ENDSEG")
-        || upper.starts_with(".PRECISION")
-        || upper.starts_with(".FILE_ATTR")
-        || upper.starts_with(".PREVIOUS")
-        || upper.starts_with(".TYPE")
-        || upper.starts_with(".LEFTMARGIN")
-        || upper.starts_with(".NEWPAGE")
-        || upper.starts_with(".INDENT")
-        || upper.starts_with(".IMPORT")
-        || upper.starts_with(".RETAIN_NAME")
-        || upper.starts_with(".SEGMENT_SPACE")
-        || upper.starts_with(".FILE")
-        || upper.starts_with(".LIST")
-        || upper.starts_with(".NOLIST")
-        || upper.starts_with(".ENTRY")
-        || upper.starts_with(".PRIORITY")
-        || upper.starts_with(".ROUND_")
-        || upper.starts_with(".INC/")
-        || upper.starts_with(".MESSAGE")
-        || upper.starts_with(".STRUCT")
-}
-
 /// A label is a symbol name, the same names a reference may use.
 fn is_valid_label(s: &str) -> bool {
     is_symbol_name(s)
-}
-
-/// Split a `.GLOBAL` / `.WEAK` / `.EXTERN` operand list into individual
-/// symbol names.  The SHARC+ assembly syntax allows one directive to
-/// list several names separated by commas, e.g.
-/// `.EXTERN ldf_stack_space, ldf_stack_length;`.  Empty entries (e.g.
-/// from a trailing comma) are dropped.
-fn parse_symbol_list(rest: &str) -> Vec<String> {
-    rest.trim()
-        .trim_end_matches(';')
-        .split(',')
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        .collect()
 }
 
 /// True when `name` is the right-hand side of an assignment in `text`,
