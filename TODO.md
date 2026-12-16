@@ -1,18 +1,3 @@
-62. [github] PR #14 by Leomayoral (branch pr/seld-dotted-symbols,
-   opened 2026-12-15): seld's LDF parser takes an assignment only for a
-   single identifier then `=`, so dotted script symbols (`foo.`,
-   `lib.base.`) are silently dropped at top level, SECTIONS level and
-   inside output sections; the link succeeds without the symbol.  The
-   PR accepts dotted names (ending in a dot too) where assigned and
-   read, with a test.  Check it on main first.  Class guard (user,
-   2026-12-15: the whole class must never happen again): the LDF parser
-   must never skip a statement it does not understand; anything it
-   cannot parse is a hard error with the line, at every level, with a
-   test feeding it junk at each level.  Sweep the other parsers that
-   may skip silently (selas directives, seld's other inputs).  Credit
-   as in items 9/10: Fixes #14; Leomayoral as commit author if his code
-   is used, else Co-authored-by.
-
 63. [github] Class guards for PRs #11-#13 (user, 2026-12-15: for each
    PR, make sure the whole class of problems it is one instance of can
    never happen again; the fixes landed as b516499e9, aa81e69df,

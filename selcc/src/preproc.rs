@@ -506,7 +506,7 @@ impl Preprocessor {
                     });
                 }
                 if let Some(rest) = strip_directive(directive, "pragma") {
-                    output.push_str(&self.pragma(rest, &mut pending_section));
+                    output.push_str(&self.pragma(rest, &mut pending_section, &current_filename, current_line)?);
                     output.push('\n');
                     continue;
                 }
@@ -588,13 +588,15 @@ impl Preprocessor {
             if pending_section.is_some() && !line.trim().is_empty() {
                 let bare = without_attributes(&line);
 
-                if let Some(name) =
-                    scan_object_decl_ident(&bare).or_else(|| scan_function_decl_ident(&bare))
-                {
-                    let section = pending_section.take().unwrap();
-
-                    self.sections.insert(name.replace(UCN, ""), section);
-                }
+                let Some(name) = scan_object_decl_ident(&bare).or_else(|| scan_function_decl_ident(&bare)) else {
+                    return Err(Error::Preprocess {
+                        file: current_filename.clone(),
+                        line: current_line,
+                        msg: "#pragma section: this line declares no object or function for it".to_string(),
+                    });
+                };
+                let section = pending_section.take().unwrap();
+                self.sections.insert(name.replace(UCN, ""), section);
             }
 
             // Regular line: expand macros and emit (use comment-stripped version).
@@ -610,7 +612,7 @@ impl Preprocessor {
                             .filter_map(|n| u8::from_str_radix(&hex[2 * n..2 * n + 2], 16).ok())
                             .collect();
                         let rest = String::from_utf8_lossy(&rest);
-                        output.push_str(&self.pragma(&rest, &mut pending_section));
+                        output.push_str(&self.pragma(&rest, &mut pending_section, &current_filename, current_line)?);
                         output.push(' ');
                     }
                     output.push_str(&self.apply_pending(text, &mut pending_section));
@@ -625,6 +627,13 @@ impl Preprocessor {
             }
         }
 
+        if pending_section.is_some() {
+            return Err(Error::Preprocess {
+                file: current_filename.clone(),
+                line: line_num.saturating_sub(1),
+                msg: "#pragma section with no declaration after it".to_string(),
+            });
+        }
         if in_block_comment {
             return Err(Error::Preprocess {
                 file: current_filename.clone(),
@@ -654,65 +663,77 @@ impl Preprocessor {
     /// The effect of `#pragma REST` (or `_Pragma("REST")`, C99 6.10.9): the
     /// text it leaves in the output, if any.
     ///
-    /// `section("name" [, ...])` puts the next object or function definition
-    /// in that section; extra words after the name, NO_INIT among
-    /// them, are accepted and ignored, since whether an object needs
-    /// initialising is known from whether it has an initialiser.
-    /// `pack(...)` leaves a marker statement that the
-    /// parser's translation-unit loop consumes.  Every other pragma is
-    /// ignored.
+    /// `section("name" [, NO_INIT])` puts the next object or function
+    /// definition in that section (NO_INIT changes nothing: whether an
+    /// object needs initialising is known from whether it has an
+    /// initialiser).  `pack()`, `pack(N)`, `pack(push)`, `pack(push, N)`
+    /// and `pack(pop)` leave a marker statement that the parser's
+    /// translation-unit loop consumes.  Any other form of these two is an
+    /// error, not dropped.  A pragma selcc does not know is ignored, as C99
+    /// 6.10.6p1 has it, with a warning.
     fn pragma(
         &self,
         rest: &str,
         pending_section: &mut Option<String>,
-    ) -> String {
+        file: &str,
+        line: u32,
+    ) -> Result<String> {
         let rest = rest.trim();
-        if let Some(args) = rest
-            .strip_prefix("section")
-            .map(str::trim_start)
-            .and_then(|r| r.strip_prefix('('))
-        {
-            let name = args
-                .split(',')
-                .next()
-                .unwrap_or("")
-                .trim()
-                .trim_end_matches(')')
-                .trim()
-                .trim_matches('"')
-                .to_string();
-            if !name.is_empty() {
-                *pending_section = Some(name);
-            }
-            return String::new();
-        }
-        let Some(after) = rest.strip_prefix("pack") else {
-            return String::new();
+        let bad = |what: &str| Error::Preprocess {
+            file: file.to_string(),
+            line,
+            msg: format!("#pragma {rest}: {what}"),
         };
-        // `pack(N)`, `pack()`, `pack(push)`, `pack(push, N)`, `pack(pop)`;
-        // an unrecognised variant leaves the pack state unchanged.
-        let body = after.trim();
-        let inner = body
-            .strip_prefix('(')
-            .and_then(|s| s.strip_suffix(')'))
-            .unwrap_or(body)
-            .trim();
-        if inner.is_empty() {
-            // `pack()` resets to natural alignment.
-            "__selcc_pragma_pack_set_0;".to_string()
-        } else if inner == "push" {
-            "__selcc_pragma_pack_push;".to_string()
-        } else if let Some(arg) = inner.strip_prefix("push") {
-            match arg.trim_start_matches(',').trim().parse::<u8>() {
-                Ok(n) => format!("__selcc_pragma_pack_push;__selcc_pragma_pack_set_{n};"),
-                Err(_) => "__selcc_pragma_pack_push;".to_string(),
+        let word_end = rest.find(|c: char| !ident_char(c)).unwrap_or(rest.len());
+        let (word, after) = (&rest[..word_end], rest[word_end..].trim());
+        match word {
+            "section" => {
+                let args = after
+                    .strip_prefix('(')
+                    .and_then(|a| a.strip_suffix(')'))
+                    .ok_or_else(|| bad("expected section(\"name\" [, NO_INIT])"))?;
+                let mut parts = args.split(',').map(str::trim);
+                let name = parts
+                    .next()
+                    .and_then(|n| n.strip_prefix('"'))
+                    .and_then(|n| n.strip_suffix('"'))
+                    .filter(|n| !n.is_empty() && !n.contains('"'))
+                    .ok_or_else(|| bad("the section's name is a non-empty string"))?;
+                if let Some(w) = parts.find(|w| *w != "NO_INIT") {
+                    return Err(bad(&format!("`{w}` is not supported")));
+                }
+                if pending_section.is_some() {
+                    return Err(bad("a second #pragma section before the declaration of the first"));
+                }
+                *pending_section = Some(name.to_string());
+                Ok(String::new())
             }
-        } else if inner == "pop" {
-            "__selcc_pragma_pack_pop;".to_string()
-        } else if let Ok(n) = inner.parse::<u8>() {
-            format!("__selcc_pragma_pack_set_{n};")
-        } else {
-            String::new()
+            "pack" => {
+                let inner = after
+                    .strip_prefix('(')
+                    .and_then(|a| a.strip_suffix(')'))
+                    .ok_or_else(|| bad("expected pack(...)"))?
+                    .trim();
+                let n = |t: &str| t.trim().parse::<u8>().ok().filter(|n| n.is_power_of_two() && *n <= 16);
+                if inner.is_empty() {
+                    // `pack()` resets to natural alignment.
+                    Ok("__selcc_pragma_pack_set_0;".to_string())
+                } else if inner == "push" {
+                    Ok("__selcc_pragma_pack_push;".to_string())
+                } else if inner == "pop" {
+                    Ok("__selcc_pragma_pack_pop;".to_string())
+                } else if let Some(k) = inner.strip_prefix("push").and_then(|a| a.trim_start().strip_prefix(',')).and_then(n) {
+                    Ok(format!("__selcc_pragma_pack_push;__selcc_pragma_pack_set_{k};"))
+                } else if let Some(k) = n(inner) {
+                    Ok(format!("__selcc_pragma_pack_set_{k};"))
+                } else {
+                    Err(bad("expected pack(), pack(N), pack(push), pack(push, N) or pack(pop), N 1, 2, 4, 8 or 16"))
+                }
+            }
+            _ => {
+                eprintln!("{file}:{line}: warning: #pragma {rest} ignored");
+                Ok(String::new())
+            }
         }
     }
 
@@ -4389,6 +4410,34 @@ mod tests {
         let mut pp = Preprocessor::new();
         let result = pp.process("__SIZE_TYPE__ __PTRDIFF_TYPE__ __WCHAR_TYPE__\n", "t.c").unwrap();
         assert!(result.contains("__SIZE_TYPE__ __PTRDIFF_TYPE__ __WCHAR_TYPE__"), "got: {result}");
+    }
+
+    /// A form of the pragmas selcc carries out (section, pack) that it
+    /// cannot read is an error, never dropped, and so is a section with
+    /// nothing to apply to.
+    #[test]
+    fn a_pragma_selcc_cannot_carry_out_is_an_error() {
+        for src in [
+            "#pragma section\nint a;\n",
+            "#pragma section(seg_x)\nint a;\n",
+            "#pragma section(\"\")\nint a;\n",
+            "#pragma section(\"seg_x\", ZERO_INIT)\nint a;\n",
+            "#pragma section(\"seg_x\")\n+ 1;\nint a;\n",
+            "#pragma section(\"seg_x\")\n",
+            "#pragma section(\"a\")\n#pragma section(\"b\")\nint a;\n",
+            "#pragma pack(3)\n",
+            "#pragma pack(push, x)\n",
+            "#pragma pack(pusher)\n",
+            "#pragma pack 4\n",
+        ] {
+            assert!(Preprocessor::new().process(src, "t.c").is_err(), "{src}");
+        }
+        for src in [
+            "#pragma section(\"seg_x\", NO_INIT)\nint a;\n",
+            "#pragma pack(push, 2)\n#pragma pack(pop)\n#pragma pack()\n#pragma pack(16)\n",
+        ] {
+            Preprocessor::new().process(src, "t.c").unwrap();
+        }
     }
 
     #[test]
