@@ -110,7 +110,7 @@ fn is_visa(sec: &Elf32Shdr) -> bool {
 /// The byte address a VISA code address names: L2's executable alias at
 /// 0x00b80000 is L2 at 0x20000000, and L1 code is at twice its address
 /// (seld layout.rs, sw_pm_address).
-fn visa_byte_address(addr: u32) -> u32 {
+pub(crate) fn visa_byte_address(addr: u32) -> u32 {
     if (0x00b8_0000..0x00c0_0000).contains(&addr) {
         0x2000_0000 + (addr - 0x00b8_0000) * 2
     } else {

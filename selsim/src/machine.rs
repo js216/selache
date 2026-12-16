@@ -8520,6 +8520,26 @@ impl<'p> Machine<'p> {
 
     /// Address after this instruction and, for a delayed branch, its two
     /// delay slots.
+    /// The target of a JUMP or CALL (Md, Ic): I + M's low 24 bits, and
+    /// where the 32-bit sum does not fit in 24 bits, 48 bits on from
+    /// there, three parcels in VISA code and one word in 48-bit code.
+    /// On the board (2026-12-16) every such jump, CALL, delayed or not,
+    /// beside a compute or an ELSE access (Types 9a, 9b and 10a), with
+    /// I + M 0x1000000, 0x2000000, 0x10000000 or 0x80000000 past the
+    /// label or 0x1000000 below it, ran from there: the 48 bits after
+    /// the label not run, even where they end inside an instruction.
+    /// I and M whose sum fits ran from the label itself.
+    fn dag_target(&self, pm_i: u8, pm_m: u8) -> SeqAddr {
+        let sum = self.i[8 + (pm_i & 7) as usize].wrapping_add(self.m[8 + (pm_m & 7) as usize]);
+        let t = SeqAddr::new(sum);
+        if sum >> 24 == 0 {
+            return t;
+        }
+        let b = crate::load::visa_byte_address(t.get());
+        let visa = self.prog.code_bytes.iter().any(|&(s, e)| s <= b && b < e);
+        t.after(if visa { 3 } else { 1 })
+    }
+
     fn return_address(&self, next: SeqAddr, delayed: bool) -> SeqAddr {
         if !delayed {
             return next;
@@ -11090,7 +11110,7 @@ impl<'p> Machine<'p> {
                         self.compute_branch_at = Some(self.instret);
                     }
                     self.flush(delayed);
-                    let t = SeqAddr::new(self.i[8 + (pm_i & 7) as usize].wrapping_add(self.m[8 + (pm_m & 7) as usize]));
+                    let t = self.dag_target(pm_i, pm_m);
                     if call {
                         let ra = self.return_address(SeqAddr::new(next), delayed);
                         self.pcstk.push(ra);
@@ -11356,7 +11376,7 @@ impl<'p> Machine<'p> {
                             JumpVia::Dag { pm_i, pm_m } => {
                                 self.dag_wait(8 + (pm_i & 7) as usize);
                                 self.dag_wait(24 + (pm_m & 7) as usize);
-                                SeqAddr::new(self.i[8 + (pm_i & 7) as usize].wrapping_add(self.m[8 + (pm_m & 7) as usize]))
+                                self.dag_target(pm_i, pm_m)
                             }
                             JumpVia::PcRelative(off) => pc_relative(pc, off.into()),
                         };
@@ -12478,7 +12498,8 @@ mod tests {
     /// bottom, and from just above 0 back below it to the top.  Relative
     /// JUMPs and CALLs plain and delayed (Type 8a), beside a compute and
     /// an ELSE access (Types 9 and 10a), CJUMP (Type 25a), an indirect
-    /// JUMP whose I + M passes 0xFFFFFF (Type 9), the return of a CALL
+    /// JUMP whose I + M passes 0xFFFFFF (Type 9, which also goes on 48
+    /// bits later: dag_target), the return of a CALL
     /// that is the top address's instruction, and the step from 0xFFFFFF
     /// to 0.  (A DO loop's end goes through SeqAddr too, but no loop body
     /// can run across the wrap: no code memory is at both ends.)
@@ -12512,12 +12533,44 @@ mod tests {
             let back = insn.replace("{}", "-0x20");
             run(&[(0x10, &["R0 = 0", "R0 = PASS R0", &back, "NOP", "NOP"]), (0xFF_FFF2, land)], &back);
         }
-        // I8 + M8 is 0x1000004: the target is 0x4.
-        run(&[(0xFF_FFF0, &["R0 = 0", "JUMP (M8, I8)"]), (0x4, land)], "JUMP (M8, I8)");
+        // I8 + M8 is 0x1000004: the target is 0x4, and as the sum is
+        // past 24 bits the jump goes on 48 bits later, at 0x5
+        // (dag_target).
+        run(&[(0xFF_FFF0, &["R0 = 0", "R2 = 2", "JUMP (M8, I8)"]), (0x4, &["R1 = 1", "R1 = R2", "R1 = R1 + R2", "R1 = R1 - R2"])], "JUMP (M8, I8)");
         // A CALL at 0xFFFFFF returns to 0.
         run(&[(0xFF_FFFE, &["R0 = 0", "CALL (PC, -0x10)"]), (0xFF_FFEF, &["RTS"]), (0x0, land)], "RTS");
         // The step from 0xFFFFFF goes on at 0.
         run(&[(0xFF_FFFE, &["R0 = 0", "R0 = R0 + 1"]), (0x0, land)], "the step past 0xFFFFFF");
+    }
+
+    /// A JUMP or CALL (M, I) in VISA code whose I + M is past 24 bits
+    /// goes on three parcels after I + M's low 24 bits, as on the board
+    /// (dag_target); one whose sum fits, whatever I and M are, at the
+    /// label itself.
+    #[test]
+    fn a_wide_indirect_target_goes_on_48_bits_later_in_visa_code() {
+        for (insn, i8v, m8v, skipped) in [
+            ("JUMP (M8, I8)", 0x0112_0010u32, 0u32, true),
+            ("CALL (M8, I8)", 0x0012_0010, 0xFF00_0000, true),
+            ("JUMP (M8, I8) (DB)", 0x0012_0010, 0x8000_0000, true),
+            ("JUMP (M8, I8)", 0x0112_0010, 0xFF00_0000, false),
+            ("JUMP (M8, I8)", 0x0012_0010, 0, false),
+        ] {
+            let mut p = Program { entry: 0x12_0000, code_bytes: vec![(0x24_0000, 0x24_0040)], ..Program::default() };
+            for (a, text, len) in [(0x12_0000, insn, 2), (0x12_0002, "NOP", 1), (0x12_0003, "NOP", 1),
+                                   (0x12_0010, "R1 = 7", 2), (0x12_0012, "R5 = R5 + R6", 1),
+                                   (0x12_0013, "R4 = 2", 2), (0x12_0015, "IDLE", 1)] {
+                let instr = selas::asmparse::parse_standalone(text).map_err(|_| text.to_string());
+                p.code.insert(a, Decoded { instr, len, ry: None, compute: None, text: text.into() });
+            }
+            let p = Box::leak(Box::new(p));
+            let mut m = zeroed(p);
+            m.i[8] = i8v;
+            m.m[8] = m8v;
+            m.set_rf(6, 1);
+            assert!(matches!(m.run(1000), Stop::Halted), "{insn}");
+            assert_eq!((m.rf(1), m.rf(5), m.rf(4)), if skipped { (0, 0, 2) } else { (7, 1, 2) }, "{insn} {i8v:x} {m8v:x}");
+        }
     }
 
     /// STKY reads its stack-empty flags, PCEM, SSEM and LSEM, from the
