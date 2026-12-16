@@ -9927,4 +9927,107 @@ mod tests {
             assert!(!takes(t), "{t}");
         }
     }
+
+    /// Every 48-bit word the disassembler reads as an instruction comes
+    /// back from its text, so the simulator, which runs that text, runs
+    /// the word: the text parses, encodes, and the encoded word reads the
+    /// same.  Random words of every value of bits 47:40, fixed seed.
+    #[test]
+    fn every_word_read_runs_as_itself() {
+        const REFUSED_BY_CHOICE: &[&str] = &["written twice", "read-only", "cannot be moved through"];
+        let mut x = 0x9E37_79B9_7F4A_7C15u64;
+        let mut bad = Vec::new();
+        for top in 0u64..256 {
+            for _ in 0..300 {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                let w = top << 40 | (x & 0xFF_FFFF_FFFF);
+                let text = disasm::decode_instruction(w);
+                // Not read as an instruction (disasm's NOT_READ).
+                let not_read = ["ILLEGAL", "???", "(?)", "opcode 0x", "SHIFT(0x", "COMPUTE(0x", "STACK OP", "UREG(0x", "TRANSFER(0x"];
+                if not_read.iter().any(|r| text.contains(r)) {
+                    continue;
+                }
+                let back = parse_standalone(&text)
+                    .map_err(|e| format!("{e}"))
+                    .and_then(|i| encode::encode_word(&i).map_err(|e| format!("{e:?}")));
+                match back {
+                    Ok(v) if disasm::decode_instruction(v) == text => {}
+                    // Forms the assembler refuses because the Programming
+                    // Reference forbids or warns against them: a register
+                    // written twice (one write lost), a read-only register
+                    // written, a DAG register moved through its own DAG's
+                    // access.  The simulator stops on such a word rather
+                    // than run it.
+                    Err(e) if REFUSED_BY_CHOICE.iter().any(|r| e.contains(r)) => {}
+                    Ok(v) => bad.push(format!("{w:012x} -> {v:012x}: {text} -> {}", disasm::decode_instruction(v))),
+                    Err(e) => bad.push(format!("{w:012x}: {text}: {e}")),
+                }
+            }
+        }
+        assert!(bad.is_empty(), "{} words, e.g.:\n{}", bad.len(), bad[..bad.len().min(300)].join("\n"));
+    }
+
+    /// A VISA instruction's text, from its parcels padded out to 48 bits;
+    /// None where it is not read as an instruction (disasm's marks, and
+    /// the VISA decoder's own for an opcode it has no form for).
+    fn visa_reading(bytes: &[u8]) -> Option<String> {
+        let line = selinstr::visa::disassemble_visa(bytes, 0, disasm::decode_instruction).remove(0);
+        let up = line.text.to_ascii_uppercase();
+        let not_read = [
+            "ILLEGAL", "???", "(?)", "OPCODE 0X", "SHIFT(0X", "COMPUTE(0X", "STACK OP", "UREG(0X", "TRANSFER(0X",
+            "SHORTCOMPUTE OP", "SHIFT 0X", "ALU 0X", "MUL 0X",
+        ];
+        (!not_read.iter().any(|r| up.contains(r))).then_some(line.text)
+    }
+
+    /// Every 16-bit VISA instruction, all 65536 parcels, and random
+    /// 32-bit ones come back from their text: parsed, encoded and
+    /// compressed, each reads the same (the spacing aside: a form may
+    /// come back in another width, whose text the decoder spaces
+    /// otherwise).  selinstr's every_visa_bit_is_read holds the decoder
+    /// to reading every bit of them.
+    #[test]
+    fn every_visa_word_read_runs_as_itself() {
+        const REFUSED_BY_CHOICE: &[&str] = &["written twice", "read-only", "cannot be moved through"];
+        let mut words: Vec<(usize, u64)> = (0..=0xFFFFu64).map(|p| (2, p << 32)).collect();
+        let mut x = 0x2545_F491_4F6C_DD1Du64;
+        for _ in 0..200_000 {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            words.push((4, x & 0xFFFF_FFFF_0000));
+        }
+        let plain = |t: &str| t.chars().filter(|c| !c.is_whitespace()).collect::<String>().to_ascii_uppercase();
+        let mut bad = Vec::new();
+        for (len, w) in words {
+            let bytes = &w.to_be_bytes()[2..];
+            if selinstr::visa::instruction_len(bytes, 0) != len {
+                continue;
+            }
+            let Some(text) = visa_reading(bytes) else { continue };
+            // RFRAME has no 48-bit form to encode through.
+            if text == "rframe" {
+                continue;
+            }
+            let back = parse_standalone(&text).map_err(|e| format!("{e}")).and_then(|i| {
+                let isa = encode::encode(&i).map_err(|e| format!("{e:?}"))?;
+                Ok(selinstr::visa_encode::visa_encode(&i, &isa).to_bytes().to_vec())
+            });
+            let word = w >> (48 - len * 8);
+            match back {
+                Ok(mut v) => {
+                    v.resize(6, 0);
+                    let again = visa_reading(&v);
+                    if again.as_deref().map(plain) != Some(plain(&text)) {
+                        bad.push(format!("{word:x}: {text} -> {again:?}"));
+                    }
+                }
+                Err(e) if REFUSED_BY_CHOICE.iter().any(|r| e.contains(r)) => {}
+                Err(e) => bad.push(format!("{word:x}: {text}: {e}")),
+            }
+        }
+        assert!(bad.is_empty(), "{} words, e.g.:\n{}", bad.len(), bad[..bad.len().min(300)].join("\n"));
+    }
 }
