@@ -1,3 +1,20 @@
+64. [correctness] selsim refuses JUMP (CI) (Type 9b, VISA) as "not
+   modelled", but the board runs it (found 2026-12-16 while checking
+   the illegal-word guard, ec5125352).  Measure on the board what it
+   does (CI's effect on the loop/status stacks and the target) and
+   model it in selsim, with tests; sweep every other form selsim
+   refuses as "not modelled" against the board the same way, so that
+   no form the board runs is ever refused again.
+
+65. [perf] libsel's stdio formatting (printf family) still moves one
+   character at a time through callbacks: the same class as PR #13
+   (a libsel routine far slower than it needs to be), outside the
+   string/memory routines that 9d362863f made word-wise.  Make the
+   formatting path pass runs of characters at once where it can, and
+   extend selcc/tests/libsel_speed.rs with per-call budgets for the
+   printf family so a naive path fails a test.  Board-check the
+   affected corpus cases (answers right, selsim within 2 %).
+
 57. [correctness] insn_fuzz board diffs left from item 42's batch 3:
    seeds 6303 b39, 6357 b39, 6359 b17, 6363 b8, 6375 b28 still differ
    after items 53-56; 6326, 6354, 6377 and 6357 b10 pass with item 42's
