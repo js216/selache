@@ -740,6 +740,12 @@ fn decode_32_type7b(p1: u16, p2: u16) -> String {
 ///   - `p2[15:14]` = pmi offset (I register = I(12+offset))
 ///   - `p2[10]`    = DB (delayed branch) flag
 fn decode_32_type9b(p1: u16, p2: u16) -> String {
+    // Figure 15-3 shows bits 9 and 7:0 (p2) fixed.  Its figure has 0 in
+    // all of 7:0, but the form selas writes and the board runs ends in
+    // 0111111, the 32-bit forms' mark (visa_width): bit 9 0, 7:0 0x3F.
+    if p2 & 0x02FF != 0x003F {
+        return format!("??? type9b 0x{p1:04x} 0x{p2:04x}");
+    }
     let j = (p1 >> 7) & 1;
     let la = (p1 >> 6) & 1;
     let cond = (p1 >> 1) & 0x1F;
@@ -912,6 +918,13 @@ fn decode_32_group3(p1: u16, p2: u16) -> String {
 ///
 /// Destination is a 7-bit ureg code at `p2[13:7]`.
 fn decode_32_ureg_move(p1: u16, p2: u16) -> String {
+    // Figure 14-15 shows bits 30 and 22:16 of the 48-bit numbering (p2
+    // bits 14 and 6:0) fixed.  Its figure has 0 in all of them, but the
+    // form selas writes and the board runs ends in 0111111, the 32-bit
+    // forms' mark (visa_width): bit 14 0, 6:0 0x3F.
+    if p2 & 0x407F != 0x003F {
+        return format!("??? 0x{p1:04x} 0x{p2:04x}");
+    }
     let sub5 = (p1 >> 8) & 0x1F;
     let cond = (p1 >> 1) & 0x1F;
     let src_group = sub5 & 7;
@@ -990,7 +1003,7 @@ fn decode_32_group4(p1: u16, p2: u16) -> String {
 
     // Type 16b, `DM|PM(Ii,Mm) = data16`: i[11:9], m[8:6], g[5], bits 4-0
     // 00100 (Programming Reference, Figure 16-6).
-    if p1 & 0x1F == 0x04 {
+    if p1 >> 12 == 0x9 && p1 & 0x1F == 0x04 {
         let m_field = (p1 >> 6) & 7;
         let (mem, base) = if p1 & 0x20 != 0 { ("pm", 8) } else { ("dm", 0) };
         // The 16 bits are sign-extended to the word stored: on the board
@@ -999,6 +1012,11 @@ fn decode_32_group4(p1: u16, p2: u16) -> String {
         return format!("{mem} (i{},m{})=0x{v:x}", i_field + base, m_field + base);
     }
 
+    // Type 15b (Figure 16-4) is 1001 in bits 31:28, bit 22 0, 01000 in
+    // bits 20:16 and 00 in bits 15:14; any other word here is neither.
+    if p1 >> 12 != 0x9 || p1 & 0x5F != 0x08 || p2 & 0xC000 != 0 {
+        return format!("??? 0x{p1:04x} 0x{p2:04x}");
+    }
     // Standard (Type 15b): ureg <-> dm|pm(offset, Ii).  Bit 5 is G, as in Type 16b: set, the
     // access is PM's, through DAG2's I8-I15.
     let (mem, i_field) = if p1 & 0x20 != 0 { ("pm", i_field + 8) } else { ("dm", i_field) };
@@ -1103,6 +1121,54 @@ fn cond_name_lower(code: u16) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A VISA instruction's length and text, from its parcels padded out
+    /// to 48 bits; None where the decoder does not read it as an
+    /// instruction (disasm's NOT_READ, in either case, or an unknown
+    /// short compute).
+    pub(crate) fn visa_reading(bytes: &[u8]) -> Option<(usize, String)> {
+        let line = disassemble_visa(bytes, 0, crate::disasm::decode_instruction).remove(0);
+        let up = line.text.to_ascii_uppercase();
+        let refused = crate::disasm::tests::NOT_READ.iter().any(|r| up.contains(&r.to_ascii_uppercase()))
+            || up.contains("SHORTCOMPUTE OP");
+        (!refused).then_some((line.raw.len(), line.text))
+    }
+
+    /// Every bit of every 16-bit VISA instruction, all 65536 parcels, and
+    /// of random 32-bit ones is read: a flip changes the instruction or
+    /// its length, or makes it one the decoder refuses.  The one
+    /// exception is a Type 2b compute's register field whose register
+    /// the operation does not name, as for a 48-bit compute.
+    #[test]
+    fn every_visa_bit_is_read() {
+        let mut rng = crate::disasm::tests::Rng(0x2545_F491_4F6C_DD1D);
+        let mut words: Vec<(usize, u64)> = (0..=0xFFFFu64).map(|p| (2, p << 32)).collect();
+        for _ in 0..200_000 {
+            words.push((4, rng.next() & 0xFFFF_FFFF_0000));
+        }
+        let mut bad = Vec::new();
+        for (len, w) in words {
+            let Some(t) = visa_reading(&w.to_be_bytes()[2..]) else { continue };
+            if t.0 != len {
+                continue;
+            }
+            let w32 = (w >> 16) as u32;
+            for b in 0..len as u32 * 8 {
+                let v = w ^ 1 << (48 - len as u32 * 8 + b);
+                if visa_reading(&v.to_be_bytes()[2..]).as_ref() != Some(&t) {
+                    continue;
+                }
+                // Type 2b: 00000001 and bit 23 set, the compute in 22:0.
+                if len == 4 && w32 >> 23 == 0x03 && b < 23
+                    && crate::disasm::tests::unnamed_register_bit(w32 & 0x7F_FFFF, b, &t.1)
+                {
+                    continue;
+                }
+                bad.push(format!("{:0n$x} bit {b}: {}", w >> (48 - len * 8), t.1, n = len * 2));
+            }
+        }
+        assert!(bad.is_empty(), "{} bits not read, e.g.:\n{}", bad.len(), bad[..bad.len().min(300)].join("\n"));
+    }
 
     /// Type 11c, the 16-bit return: every condition and modifier, and the
     /// plain `rts` a function ends with (0x0ABE), are one parcel and
