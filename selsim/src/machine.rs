@@ -15,6 +15,7 @@ use selinstr::encode::{
     ExWidth, SubAddr, ShiftOp,
 };
 
+use selinstr::seq::SeqAddr;
 use crate::dp;
 use crate::fir::{self, Fir};
 use crate::mdma::Mdma;
@@ -1381,14 +1382,16 @@ pub struct Machine<'p> {
     lcntr: u32,
     curlcntr: Vec<u32>,
     loops: Vec<HwLoop>,
-    pcstk: Vec<u32>,
+    pcstk: Vec<SeqAddr>,
     sts: Vec<(u32, u32, u32)>,
-    pub pc: u32,
+    /// The next instruction's address: a SeqAddr, so every target the
+    /// sequencer takes wraps at 24 bits (PR #12).
+    pub pc: SeqAddr,
     /// The address of the instruction running now.
     cur_pc: u32,
     /// A taken delayed branch: its target and how many delay-slot
     /// instructions are still to run.
-    pending: Option<(u32, u8)>,
+    pending: Option<(SeqAddr, u8)>,
     pages: HashMap<u32, Box<[u8; 4096]>>,
     mmr: HashMap<u32, u32>,
     /// When the HADC came out of reset and power-down, if it has.
@@ -1997,13 +2000,9 @@ fn byte_to_word(a: u32) -> Option<u32> {
 /// the mode `(F)` in bit 23 above it (Figures 15-7 to 15-9).  Type 13a's
 /// used to be read as 24 bits, so `DO lab UNTIL EQ (F)` ended 0x800000
 /// words short of lab.
-/// A PC-relative target: the sequencer's addresses are 24 bits wide
-/// (Programming Reference, Program Sequencer), so the sum wraps
-/// past 0xFFFFFF to 0 and below 0 to the top; on the board a relative
-/// JUMP, CALL or IF JUMP from L1 code back past 0 reaches L2 code at
-/// 0xb8xxxx and one from there forward past 0xFFFFFF reaches L1.
-fn pc_relative(pc: u32, offset: i32) -> u32 {
-    pc.wrapping_add(offset as u32) & 0x00ff_ffff
+/// A PC-relative target, wrapping at 24 bits (SeqAddr).
+fn pc_relative(pc: u32, offset: i32) -> SeqAddr {
+    SeqAddr::new(pc).offset(offset)
 }
 
 fn do_offset(field: u32) -> i32 {
@@ -2294,7 +2293,7 @@ impl<'p> Machine<'p> {
             loops: Vec::new(),
             pcstk: Vec::new(),
             sts: Vec::new(),
-            pc: prog.entry,
+            pc: SeqAddr::new(prog.entry),
             pending: None,
             pages: HashMap::new(),
             mmr: HashMap::new(),
@@ -3727,8 +3726,8 @@ impl<'p> Machine<'p> {
             5 => (self.s[n] >> 8) as u32,
             6 => match n {
                 0x0 => self.fetch_peek(1),
-                0x3 => self.pc,
-                0x4 => *self.pcstk.last().unwrap_or(&0),
+                0x3 => self.pc.get(),
+                0x4 => self.pcstk.last().map_or(0, |a| a.get()),
                 0x5 => self.pcstk.len() as u32,
                 0x6 => match self.loop_seen(8) {
                     Some(k) => {
@@ -8329,7 +8328,7 @@ impl<'p> Machine<'p> {
     /// A branch out of a hardware loop's body without `(LA)` is a branch
     /// like any other: the loop stays on the stacks and what runs outside
     /// its body is part of the loop (Programming Reference, Loop Abort).
-    fn branch_to(&mut self, target: u32, delayed: bool) -> Result<(), String> {
+    fn branch_to(&mut self, target: SeqAddr, delayed: bool) -> Result<(), String> {
         if delayed {
             self.pending = Some((target, 2));
         } else {
@@ -8512,22 +8511,22 @@ impl<'p> Machine<'p> {
         }
     }
 
-    fn resolve(pc: u32, t: BranchTarget) -> u32 {
+    fn resolve(pc: u32, t: BranchTarget) -> SeqAddr {
         match t {
-            BranchTarget::Absolute(a) => a,
+            BranchTarget::Absolute(a) => SeqAddr::new(a),
             BranchTarget::PcRelative(o) => pc_relative(pc, o),
         }
     }
 
     /// Address after this instruction and, for a delayed branch, its two
     /// delay slots.
-    fn return_address(&self, next: u32, delayed: bool) -> u32 {
+    fn return_address(&self, next: SeqAddr, delayed: bool) -> SeqAddr {
         if !delayed {
             return next;
         }
         let mut a = next;
         for _ in 0..2 {
-            a += self.prog.code.get(&a).map_or(1, |d| d.len);
+            a = a.after(self.prog.code.get(&a.get()).map_or(1, |d| d.len));
         }
         a
     }
@@ -8575,7 +8574,7 @@ impl<'p> Machine<'p> {
 
     /// Execute one instruction.  `Ok(false)` once the program halts.
     pub fn step(&mut self) -> Result<bool, Stop> {
-        let pc = self.pc;
+        let pc = self.pc.get();
         let Some(dec) = self.prog.code.get(&pc) else {
             return Err(Self::stop(format!("no instruction at 0x{pc:x}")));
         };
@@ -8622,12 +8621,12 @@ impl<'p> Machine<'p> {
                 regs.join(",")
             ));
         }
-        let next = pc + dec.len;
+        let next = SeqAddr::new(pc).after(dec.len).get();
         self.fetch_seq = next;
         let in_delay = self.pending.is_some();
         // In a delayed branch's slots the fetch has gone to the target.
-        let fetching = self.pending.map_or(pc, |(target, _)| target);
-        self.pc = next;
+        let fetching = self.pending.map_or(pc, |(target, _)| target.get());
+        self.pc = SeqAddr::new(next);
         self.cur_pc = pc;
         self.instret += 1;
         self.sync_banks();
@@ -9085,8 +9084,8 @@ impl<'p> Machine<'p> {
             };
             let _ = cond;
             let target = match instr {
-                Instruction::Branch { target: t @ (BranchTarget::PcRelative(_) | BranchTarget::Absolute(_)), .. } => Some(Self::resolve(pc, t)),
-                Instruction::BranchCompute { offset, .. } => Some(Self::resolve(pc, BranchTarget::PcRelative(offset.into()))),
+                Instruction::Branch { target: t @ (BranchTarget::PcRelative(_) | BranchTarget::Absolute(_)), .. } => Some(Self::resolve(pc, t).get()),
+                Instruction::BranchCompute { offset, .. } => Some(Self::resolve(pc, BranchTarget::PcRelative(offset.into())).get()),
                 _ => None,
             };
             let direct = matches!(instr, Instruction::Branch { .. } | Instruction::BranchCompute { .. });
@@ -9122,7 +9121,7 @@ impl<'p> Machine<'p> {
             self.any_branch_at = Some(now);
         }
         if let (true, Instruction::Branch { call: false, cond: 31, delayed: false, target, .. }) = (taken_branch, instr) {
-            if matches!(target, BranchTarget::PcRelative(_)) && Self::resolve(pc, target) == next {
+            if matches!(target, BranchTarget::PcRelative(_)) && Self::resolve(pc, target).get() == next {
                 self.plain_jump_at = Some(now);
             }
         }
@@ -9683,7 +9682,7 @@ impl<'p> Machine<'p> {
         // The conflict of the last instruction of a counter loop's last
         // pass is settled with the loop's exit (LoopExit::cost).
         let last_of_loop = self.loops.last().is_some_and(|lp| {
-            pc == lp.end && !lp.f1 && lp.term == 15 && self.pending.is_none() && self.pc == next
+            pc == lp.end && !lp.f1 && lp.term == 15 && self.pending.is_none() && self.pc.get() == next
                 && self.curlcntr.last() == Some(&1)
         });
         // Two loads from one block take a cycle the way a conflict with the
@@ -10051,7 +10050,7 @@ impl<'p> Machine<'p> {
 
         // Loop back at the end of a hardware loop.
         if let Some(lp) = self.loops.last().cloned() {
-            if pc == lp.end && self.pending.is_none() && self.pc == next {
+            if pc == lp.end && self.pending.is_none() && self.pc.get() == next {
                 let done = if lp.term == 15 {
                     let c = self.curlcntr.last_mut().expect("counter for LCE loop");
                     if *c == 1 {
@@ -10226,7 +10225,7 @@ impl<'p> Machine<'p> {
                         }
                     }
                 } else {
-                    self.pc = lp.start;
+                    self.pc = SeqAddr::new(lp.start);
                     // The sequencer fetches the top again after the end
                     // with no break: the fetch goes on a body back.
                     self.fetch_seq = lp.start;
@@ -10660,12 +10659,12 @@ impl<'p> Machine<'p> {
                     // Only an unconditional jump to itself with no delay
                     // slots runs nothing else again: a conditional or
                     // delayed one is a loop of its own.
-                    if t == pc && !call && cond == 31 && !delayed {
+                    if t.get() == pc && !call && cond == 31 && !delayed {
                         return Ok(true);
                     }
                     self.flush(delayed);
                     if call {
-                        let ra = self.return_address(next, delayed);
+                        let ra = self.return_address(SeqAddr::new(next), delayed);
                         self.pcstk.push(ra);
                         if delayed {
                             self.pending = Some((t, 2));
@@ -10728,7 +10727,7 @@ impl<'p> Machine<'p> {
                     self.flush(delayed);
                     let t = pc_relative(pc, offset.into());
                     if call {
-                        let ra = self.return_address(next, delayed);
+                        let ra = self.return_address(SeqAddr::new(next), delayed);
                         self.pcstk.push(ra);
                         if delayed {
                             self.pending = Some((t, 2));
@@ -10783,7 +10782,7 @@ impl<'p> Machine<'p> {
                     LoopCounter::Immediate(c) => c as u32,
                     LoopCounter::Ureg(u) => self.ureg(u)?,
                 };
-                let end = pc_relative(pc, do_offset(end_pc));
+                let end = pc_relative(pc, do_offset(end_pc)).get();
                 // Bit 23 asks for an F1-active loop (PRM "Loop
                 // Categorization"): the same iterations, the counter
                 // tested as the last instruction is fetched, so leaving
@@ -10810,7 +10809,7 @@ impl<'p> Machine<'p> {
                 }
             }
             DoUntil { addr, term } => {
-                let end = pc_relative(pc, do_offset(addr));
+                let end = pc_relative(pc, do_offset(addr)).get();
                 self.push_loop(next, end, term, None)?;
             }
             DualMove { compute, dm, pm } => {
@@ -11091,9 +11090,9 @@ impl<'p> Machine<'p> {
                         self.compute_branch_at = Some(self.instret);
                     }
                     self.flush(delayed);
-                    let t = self.i[8 + (pm_i & 7) as usize].wrapping_add(self.m[8 + (pm_m & 7) as usize]);
+                    let t = SeqAddr::new(self.i[8 + (pm_i & 7) as usize].wrapping_add(self.m[8 + (pm_m & 7) as usize]));
                     if call {
-                        let ra = self.return_address(next, delayed);
+                        let ra = self.return_address(SeqAddr::new(next), delayed);
                         self.pcstk.push(ra);
                     }
                     if delayed {
@@ -11357,7 +11356,7 @@ impl<'p> Machine<'p> {
                             JumpVia::Dag { pm_i, pm_m } => {
                                 self.dag_wait(8 + (pm_i & 7) as usize);
                                 self.dag_wait(24 + (pm_m & 7) as usize);
-                                self.i[8 + (pm_i & 7) as usize].wrapping_add(self.m[8 + (pm_m & 7) as usize])
+                                SeqAddr::new(self.i[8 + (pm_i & 7) as usize].wrapping_add(self.m[8 + (pm_m & 7) as usize]))
                             }
                             JumpVia::PcRelative(off) => pc_relative(pc, off.into()),
                         };
@@ -11516,7 +11515,7 @@ impl<'p> Machine<'p> {
                 // Type 25a's two forms (Figures 17-9, 17-10) do the same
                 // but for how the target is given.
                 let (addr, delayed) = match *instr {
-                    CJump { addr, delayed } => (addr, delayed),
+                    CJump { addr, delayed } => (SeqAddr::new(addr), delayed),
                     CJumpPc { offset } => (Self::resolve(pc, BranchTarget::PcRelative(offset)), true),
                     _ => unreachable!(),
                 };
@@ -11532,7 +11531,7 @@ impl<'p> Machine<'p> {
                     return Err("CJUMP without (DB)".into());
                 }
                 self.flush(true);
-                if is_l2_code(self.cur_pc) && !is_l2_code(addr) {
+                if is_l2_code(self.cur_pc) && !is_l2_code(addr.get()) {
                     self.cjumped_out_of_l2 = true;
                 }
                 self.pending = Some((addr, 2));
@@ -12195,7 +12194,7 @@ impl<'p> Machine<'p> {
             self.lcntr = c;
         }
         self.curlcntr.push(self.lcntr);
-        self.pcstk.push(start);
+        self.pcstk.push(SeqAddr::new(start));
         self.loops.push(HwLoop {
             start,
             end,
@@ -12472,6 +12471,53 @@ mod tests {
         run(0x10, "IF EQ JUMP (PC, -0x20), ELSE R6 = R6 + R7", 0xFF_FFF2);
         run(0xFF_FFF0, "IF EQ JUMP (PC, 0x12), ELSE R6 = R6 + R7, R5 = DM(I1,M1)", 0x4);
         run(0x10, "IF EQ JUMP (PC, -0x20), ELSE R6 = R6 + R7, R5 = DM(I1,M1)", 0xFF_FFF2);
+    }
+
+    /// Every kind of branch wraps at 24 bits, the sequencer's width
+    /// (SeqAddr): each from just below 0x1000000 forward past it to the
+    /// bottom, and from just above 0 back below it to the top.  Relative
+    /// JUMPs and CALLs plain and delayed (Type 8a), beside a compute and
+    /// an ELSE access (Types 9 and 10a), CJUMP (Type 25a), an indirect
+    /// JUMP whose I + M passes 0xFFFFFF (Type 9), the return of a CALL
+    /// that is the top address's instruction, and the step from 0xFFFFFF
+    /// to 0.  (A DO loop's end goes through SeqAddr too, but no loop body
+    /// can run across the wrap: no code memory is at both ends.)
+    #[test]
+    fn every_branch_wraps_at_24_bits() {
+        let run = |at: &[(u32, &[&str])], what: &str| {
+            let mut p = Program { entry: at[0].0, ..Program::default() };
+            for (base, lines) in at {
+                p.code.extend(program_at(*base, lines).code);
+            }
+            let p = Box::leak(Box::new(p));
+            let mut m = zeroed(p);
+            m.i[8] = 0xFF_FFF0;
+            m.m[8] = 0x14;
+            assert!(matches!(m.run(1000), Stop::Halted), "{what}");
+            assert_eq!(m.rf(1), 2, "{what}");
+        };
+        let land: &[&str] = &["R1 = 2"];
+        for insn in [
+            "JUMP (PC, {})",
+            "JUMP (PC, {}) (DB)",
+            "CALL (PC, {})",
+            "CALL (PC, {}) (DB)",
+            "IF EQ JUMP (PC, {}), ELSE R6 = R6 + R7",
+            "IF EQ CALL (PC, {}), ELSE R6 = R6 + R7",
+            "IF EQ JUMP (PC, {}), ELSE R6 = R6 + R7, R5 = DM(I1,M1)",
+            "CJUMP (PC, {}) (DB)",
+        ] {
+            let fwd = insn.replace("{}", "0x12");
+            run(&[(0xFF_FFF0, &["R0 = 0", "R0 = PASS R0", &fwd, "NOP", "NOP"]), (0x4, land)], &fwd);
+            let back = insn.replace("{}", "-0x20");
+            run(&[(0x10, &["R0 = 0", "R0 = PASS R0", &back, "NOP", "NOP"]), (0xFF_FFF2, land)], &back);
+        }
+        // I8 + M8 is 0x1000004: the target is 0x4.
+        run(&[(0xFF_FFF0, &["R0 = 0", "JUMP (M8, I8)"]), (0x4, land)], "JUMP (M8, I8)");
+        // A CALL at 0xFFFFFF returns to 0.
+        run(&[(0xFF_FFFE, &["R0 = 0", "CALL (PC, -0x10)"]), (0xFF_FFEF, &["RTS"]), (0x0, land)], "RTS");
+        // The step from 0xFFFFFF goes on at 0.
+        run(&[(0xFF_FFFE, &["R0 = 0", "R0 = R0 + 1"]), (0x0, land)], "the step past 0xFFFFFF");
     }
 
     /// STKY reads its stack-empty flags, PCEM, SSEM and LSEM, from the
@@ -12772,7 +12818,7 @@ mod tests {
             let ry = raw.as_ref().and_then(|b| crate::load::ry_field(b));
             let compute = raw.as_ref().and_then(|b| crate::load::compute_field(b));
             p.code.insert(
-                base + k as u32,
+                SeqAddr::new(base).after(k as u32).get(),
                 Decoded {
                     instr,
                     len: 1,

@@ -9,6 +9,8 @@ use selelf::elf::{
     R_SHARC_PM_LOOP16, R_SHARC_PM_PCREL24, R_SHARC_PM_PCREL6, SHN_UNDEF, SHT_RELA,
 };
 
+use selinstr::seq::SeqAddr;
+
 use crate::error::{Error, Result};
 use crate::layout::PlacedSection;
 use crate::ldf_ast::SectionQualifier;
@@ -108,12 +110,13 @@ fn compute_reloc_value(
     };
     // A PC-relative field's target is a sequencer address, 24 bits, and
     // the sum wraps there (the board: a relative JUMP from L1 code back
-    // past 0 reaches L2 code at 0xb8xxxx), so the offset is the
-    // difference taken in 24 bits.
+    // past 0 reaches L2 code at 0xb8xxxx), so the offset is SeqAddr's,
+    // the difference taken in 24 bits.  Every PC-relative field below
+    // writes this one offset.
     let delta24 = || {
         fits(0, 0xFF_FFFF, target as i64, "PC-relative target")?;
         fits(0, 0xFF_FFFF, pc_addr as i64, "PC-relative branch's address")?;
-        Ok::<i64, Error>(((target.wrapping_sub(pc_addr) << 8) as i32 >> 8) as i64)
+        Ok::<i64, Error>(SeqAddr::new(pc_addr).offset_to(SeqAddr::new(target)) as i64)
     };
     match rela_type {
         R_SHARC_ADDR32 | R_SHARC_ADDR_VAR | R_SHARC_PM32 | R_SHARC_DATA32 | R_SHARC_DM_ADDR32 => {
@@ -153,11 +156,11 @@ fn compute_reloc_value(
         // A DO loop's (Types 12 and 13) is 23 bits, the mode in bit 23
         // (`patch_pm_pcrel24` keeps it).
         R_SHARC_PM_PCREL24 if do_loop => {
-            let delta = target.wrapping_sub(pc_addr);
+            let delta = delta24()? as u32;
             Ok((delta & 0x007f_ffff, RelocEffect::Write))
         }
         R_SHARC_PM_PCREL24 => {
-            let delta = target.wrapping_sub(pc_addr);
+            let delta = delta24()? as u32;
             Ok((delta & 0x00ff_ffff, RelocEffect::Write))
         }
         // PC-relative 16-bit PM loop-end offset: same formula as
@@ -166,7 +169,7 @@ fn compute_reloc_value(
         // signed range is enough for every SHARC loop whose body
         // fits in one instruction block.
         R_SHARC_PM_LOOP16 => {
-            let delta = target.wrapping_sub(pc_addr);
+            let delta = delta24()? as u32;
             Ok((delta & 0xffff, RelocEffect::Write))
         }
         // PC-relative 6-bit PM branch offset used by the compute-
@@ -174,7 +177,7 @@ fn compute_reloc_value(
         // mask to six bits; the patcher splits the result across
         // two non-adjacent byte positions in the instruction.
         R_SHARC_PM_PCREL6 => {
-            let delta = target.wrapping_sub(pc_addr);
+            let delta = delta24()? as u32;
             Ok((delta & 0x3f, RelocEffect::Write))
         }
         R_SHARC_DATA6 => Ok((target & 0x3f, RelocEffect::Write)),

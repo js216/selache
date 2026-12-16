@@ -7,6 +7,8 @@
 
 use std::collections::HashMap;
 
+use selinstr::seq::SeqAddr;
+
 use crate::asmparse::{AsmParser, Directive, ParsedLine};
 use crate::error::Result;
 
@@ -439,7 +441,8 @@ fn resolve_labels(
     {
         return None;
     }
-    let offset = (label_word_offset as i32) - (instr_word_offset as i32);
+    // A sequencer offset, taken in 24 bits like every other (SeqAddr).
+    let offset = SeqAddr::new(instr_word_offset).offset_to(SeqAddr::new(label_word_offset));
     let resolved = match *instr {
         Instruction::Branch {
             call,

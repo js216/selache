@@ -33,6 +33,7 @@ name = "seld"
 version = "0.1.0"
 dependencies = [
  "selelf",
+ "selinstr",
 ]
 
 [[package]]

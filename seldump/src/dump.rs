@@ -954,7 +954,8 @@ fn resolve_pc_relative(text: &str, line_addr: u32, sym_map: &HashMap<u32, String
                 continue;
             }
         };
-        let target = line_addr.wrapping_add(offset);
+        // A sequencer target, wrapping at 24 bits (SeqAddr).
+        let target = selinstr::seq::SeqAddr::new(line_addr).offset(offset as i32).get();
         if let Some(sym_name) = sym_map.get(&target) {
             let replacement = format_symbol(sym_name);
             let replace_start = after_pc; // start of "-0x..." or "0x..."

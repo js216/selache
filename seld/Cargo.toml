@@ -6,3 +6,4 @@ description = "LDF-driven linker for the Selache toolchain"
 
 [dependencies]
 selelf = { path = "../selelf" }
+selinstr = { path = "../selinstr" }
