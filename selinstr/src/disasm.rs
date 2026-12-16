@@ -690,7 +690,36 @@ pub fn decode_instruction(word: u64) -> String {
     decode_unrecorded(word)
 }
 
+/// Bits an instruction type's figure in the Programming Reference shows
+/// fixed at 0 (shaded, with a value) and no field of the type reads:
+/// (bits 47:40 under the mask, their value, the fixed bits, where).  A
+/// word with one of them set is not that instruction; it reads `???`,
+/// which the simulator stops on, rather than as the instruction it
+/// would be with the bit clear.  `every_instruction_bit_is_read` holds
+/// every other bit to being read.
+const FIXED_ZERO: &[(u64, u64, u64, &str)] = &[
+    (0xFF, 0x01, 0x00C1_FF80_0000, "Type 2a, Figure 14-3"),
+    (0xFF, 0x02, 0x00C1_0000_0000, "Type 6a without access, Figure 14-18"),
+    (0xFE, 0x06, 0x0001_FA00_0000, "Type 8a, Figure 15-1"),
+    (0xFE, 0x08, 0x0000_0080_0000, "Type 9a, Figure 15-2"),
+    (0xFE, 0x0A, 0x00C1_F880_0000, "Type 11a, Figure 15-5"),
+    (0xFF, 0x0D, 0x0000_FF00_0000, "Type 12a with a ureg, Figure 15-8"),
+    (0xFF, 0x0E, 0x00C1_FF00_0000, "Type 13a, Figure 15-9"),
+    (0xFF, 0x17, 0x0001_0000_0000, "Type 20a, Figure 17-4"),
+    (0xF8, 0x78, 0x0401_F800_0000, "Type 5a register swap, Figure 14-14"),
+    (0xF0, 0x90, 0x001C_0000_0000, "Type 16a, Figure 16-5"),
+];
+
 fn decode_unrecorded(word: u64) -> String {
+    let text = decode_fields(word);
+    let top = word >> 40;
+    if !text.starts_with("ILLEGAL") && FIXED_ZERO.iter().any(|&(m, v, fixed, _)| top & m == v && word & fixed != 0) {
+        return format!("??? 0x{word:012X}");
+    }
+    text
+}
+
+fn decode_fields(word: u64) -> String {
     let top3 = bits(word, 47, 45);
     match top3 {
         0b001 => decode_type1(word),
@@ -1970,8 +1999,199 @@ fn sub_word_suffix(sw: bool, se: bool) -> &'static str {
 // ---------------------------------------------------------------------------
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// What the decoder makes of a word, or None where it does not read
+    /// it as an instruction: an ILLEGAL word, one with a field it marks
+    /// unknown (`???`, `(?)`), or one it names by its raw field for want
+    /// of a form (`ALU opcode 0x..`, `SHIFT(0x..)`, `COMPUTE(0x..)`,
+    /// `STACK OP`), which the simulator stops on.
+    pub(crate) fn reading(text: String) -> Option<String> {
+        (!NOT_READ.iter().any(|r| text.contains(r))).then_some(text)
+    }
+
+    /// The marks of a word the decoder does not read as an instruction.
+    pub(crate) const NOT_READ: &[&str] =
+        &["ILLEGAL", "???", "(?)", "opcode 0x", "SHIFT(0x", "COMPUTE(0x", "STACK OP", "UREG(0x", "TRANSFER(0x"];
+
+    /// A small fixed-seed generator, so a failure names a word that stays.
+    pub(crate) struct Rng(pub u64);
+    impl Rng {
+        pub(crate) fn next(&mut self) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0
+        }
+    }
+
+    /// The bits an instruction type's figure in the Programming Reference
+    /// marks as no part of the instruction (yellow): the only bits of a
+    /// word the decoder need not read.  (bits 47:40 under the mask, their
+    /// value, the bits, where.)  Shaded bits are fixed, not free: a word
+    /// with one otherwise is refused (FIXED_ZERO).
+    const DONT_CARE: &[(u64, u64, u64, &str)] = &[
+        (0xFF, 0x17, 0x0000_07FF_FFFF, "Type 20a, Figure 17-4"),
+    ];
+
+    /// Whether the word's bits 22:0 are a compute field: Types 1, 3, 4,
+    /// 5, 10 by their top three bits, and 2, 7, 9, 11 by bits 47:40.
+    fn has_compute(w: u64) -> bool {
+        matches!(w >> 45, 0b001 | 0b010 | 0b011 | 0b110 | 0b111)
+            || matches!(w >> 40, 0x01 | 0x04 | 0x08 | 0x09 | 0x0A | 0x0B)
+    }
+
+    /// Every bit of every 48-bit instruction the decoder takes is read
+    /// (PR #11, a G bit read as nothing, was one of these): for valid
+    /// words of every value of bits 47:40, flipping any one bit changes
+    /// the decoded instruction or makes the word one it refuses.  The only
+    /// exceptions are the bits of DONT_CARE, and a flip inside a
+    /// compute field that leaves the compute's own text alone, which
+    /// `every_compute_field_bit_is_read` holds to the same rule.
+    #[test]
+    fn every_instruction_bit_is_read() {
+        let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
+        let mut bad = Vec::new();
+        for top in 0u64..256 {
+            let reserved: u64 = DONT_CARE.iter().filter(|r| top & r.0 == r.1).map(|r| r.2).sum();
+            for _ in 0..300 {
+                let w = top << 40 | (rng.next() & 0xFF_FFFF_FFFF);
+                let Some(t) = reading(decode_unrecorded(w)) else { continue };
+                for b in 0..48 {
+                    let v = w ^ 1 << b;
+                    if reserved >> b & 1 != 0 || reading(decode_unrecorded(v)).as_ref() != Some(&t) {
+                        continue;
+                    }
+                    // An immediate shift's register fields, 7:4 and 3:0,
+                    // where the shift names no such register (BTST has
+                    // no Rn).
+                    let shift = top == 0x02 || top >> 4 == 0x8;
+                    let shift_text = t.split(" , ").next().unwrap_or("");
+                    if shift && b < 8 && !names(shift_text, (w >> (b / 4 * 4) & 0xF) as u32) {
+                        continue;
+                    }
+                    if b < 23 && has_compute(w) && decode_compute(w as u32 & 0x7F_FFFF) == decode_compute(v as u32 & 0x7F_FFFF) {
+                        continue;
+                    }
+                    bad.push(format!("{w:012x} bit {b}: {t}"));
+                }
+            }
+        }
+        assert!(bad.is_empty(), "{} bits not read, e.g.:\n{}", bad.len(), bad[..bad.len().min(300)].join("\n"));
+    }
+
+    /// Whether bit `b` of compute field `f`, read as `t`, lies in a
+    /// register field whose register the operation does not name (its
+    /// syntax in the Programming Reference has no such operand), the one
+    /// place a flip may leave a compute's text alone.
+    pub(crate) fn unnamed_register_bit(f: u32, b: u32, t: &str) -> bool {
+        let reg = |lo: u32| f >> lo & 0xF;
+        match (f >> 22, b) {
+            // A single function: Rn (11:8) a result, Rx (7:4) and Ry
+            // (3:0) operands.  Where Rx and Ry are one register the
+            // text cannot tell which field it came from.
+            (0, 8..=11) => !names(&results(t), reg(8)),
+            (0, 0..=7) => {
+                let (this, other) = if b >= 4 { (reg(4), reg(0)) } else { (reg(0), reg(4)) };
+                this == other || !names(&operands(t), this)
+            }
+            // A multifunction: Rm (15:12) and Ra (11:8) results, and
+            // 2-bit operand fields 7:6 (R0-R3), 5:4 (R4-R7), 3:2
+            // (R8-R11) and 1:0 (R12-R15).
+            // A multiply into MRF or MRB has no Rm.
+            (1, 12..=15) if t.to_ascii_uppercase().starts_with("MR") => true,
+            (1, 8..=15) => {
+                let (this, other) = if b >= 12 { (reg(12), reg(8)) } else { (reg(8), reg(12)) };
+                this == other || !names(&results(t), this)
+            }
+            (1, 0..=7) => !names(&operands(t), (f >> (b / 2 * 2) & 3) + (3 - b / 2) * 4),
+            _ => false,
+        }
+    }
+
+    /// The results `text` names: the word before each `=`.
+    pub(crate) fn results(text: &str) -> String {
+        let text = text.to_ascii_uppercase();
+        let parts: Vec<&str> = text.split('=').collect();
+        let words: Vec<&str> = parts[..parts.len() - 1]
+            .iter()
+            .map(|p| {
+                let p = p.trim_end();
+                let k = p.trim_end_matches(|c: char| c.is_ascii_alphanumeric() || c == ':').len();
+                &p[k..]
+            })
+            .collect();
+        words.join(" ")
+    }
+
+    /// `text` without its results: the word before each `=`.
+    pub(crate) fn operands(text: &str) -> String {
+        let text = text.to_ascii_uppercase();
+        let parts: Vec<&str> = text.split('=').collect();
+        let last = parts.len() - 1;
+        let kept: Vec<&str> = parts
+            .iter()
+            .enumerate()
+            .map(|(i, p)| {
+                if i == last {
+                    return *p;
+                }
+                let p = p.trim_end();
+                p.trim_end_matches(|c: char| c.is_ascii_alphanumeric() || c == ':')
+            })
+            .collect();
+        kept.join(" ")
+    }
+
+    /// Whether `text` names register `n` of the file the letters give
+    /// (`R5`, not `R50`).
+    pub(crate) fn names(text: &str, n: u32) -> bool {
+        ["R", "F", "S"].iter().any(|f| {
+            let r = format!("{f}{n}");
+            text.match_indices(&r).any(|(i, _)| {
+                let before = text[..i].chars().last().is_none_or(|c| !c.is_ascii_alphanumeric());
+                let after = text[i + r.len()..].chars().next().is_none_or(|c| !c.is_ascii_digit());
+                before && after
+            })
+        })
+    }
+
+    /// Every bit of a compute field is read: each opcode of each unit,
+    /// with distinct registers, and the multifunction ones with random
+    /// registers.  A flip may leave the text alone only in a register
+    /// field whose register the operation does not name (its syntax in
+    /// the Programming Reference has no such operand).
+    #[test]
+    fn every_compute_field_bit_is_read() {
+        let mut rng = Rng(0x2545_F491_4F6C_DD1D);
+        let mut bad = Vec::new();
+        let mut fields: Vec<u32> = Vec::new();
+        for op in 0u32..0x400 {
+            // No register is another's pair partner (`F9:8`).
+            for regs in [0x48C, 0x26A, 0xE04] {
+                fields.push(op << 12 | regs);
+            }
+        }
+        for top in 0u32..0x40 {
+            for _ in 0..200 {
+                fields.push(1 << 22 | top << 16 | (rng.next() as u32 & 0xFFFF));
+            }
+        }
+        for f in fields {
+            let Some(t) = reading(decode_compute(f)) else { continue };
+            for b in 0..23 {
+                if reading(decode_compute(f ^ 1 << b)).as_ref() != Some(&t) {
+                    continue;
+                }
+                if !unnamed_register_bit(f, b, &t) {
+                    bad.push(format!("{f:06x} bit {b}: {t}"));
+                }
+            }
+        }
+        assert!(bad.is_empty(), "{} bits not read, e.g.:\n{}", bad.len(), bad[..bad.len().min(300)].join("\n"));
+    }
+
 
     fn make_word(word: u64) -> [u8; 6] {
         [
@@ -2602,7 +2822,7 @@ mod tests {
         }
         // Their legal neighbours still read.
         assert_eq!(decode_instruction(0x06u64 << 40 | 31 << 33 | 1 << 38), "JUMP 0x000000 (LA)");
-        assert_eq!(decode_instruction(0x0a3e_2300_0000), "RTS (LR)");
+        assert_eq!(decode_instruction(0x0a3e_0300_0000), "RTS (LR)");
         assert_eq!(decode_instruction(0x503e_0031_0000), "R0=DM (I0,M0) (BWSE)");
         let visa = |b: &[u8]| crate::visa::disassemble_visa(b, 0, decode_instruction)[0].text.clone();
         for b in [
