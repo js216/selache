@@ -1,11 +1,3 @@
-64. [correctness] selsim refuses JUMP (CI) (Type 9b, VISA) as "not
-   modelled", but the board runs it (found 2026-12-16 while checking
-   the illegal-word guard, ec5125352).  Measure on the board what it
-   does (CI's effect on the loop/status stacks and the target) and
-   model it in selsim, with tests; sweep every other form selsim
-   refuses as "not modelled" against the board the same way, so that
-   no form the board runs is ever refused again.
-
 65. [perf] libsel's stdio formatting (printf family) still moves one
    character at a time through callbacks: the same class as PR #13
    (a libsel routine far slower than it needs to be), outside the

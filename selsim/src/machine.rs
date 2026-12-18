@@ -27,6 +27,8 @@ use crate::uartdma;
 const MASK40: u64 = 0xFF_FFFF_FFFF;
 
 // MODE1 bits.
+const MODE1_NESTM: u32 = 1 << 11;
+const MODE1_IRPTEN: u32 = 1 << 12;
 const MODE1_ALUSAT: u32 = 1 << 13;
 const MODE1_TRUNCATE: u32 = 1 << 15;
 const MODE1_RND32: u32 = 1 << 16;
@@ -73,6 +75,8 @@ const L2_NEXT_PASS_GAP: u64 = 2;
 const HELD_D: u64 = 3;
 const MMR_L2_GAP: u64 = 20;
 const MODE1_CBUFEN: u32 = 1 << 24;
+/// MODE1's parity error enables, SPERREN, DPERREN and IPERREN.
+const MODE1_PARITY: u32 = 0x3800_0000;
 const MODE1_BR0: u32 = 1 << 1;
 /// MODE1's alternate register selects (Programming Reference, Table
 /// 29-18): SRCU (2), SRD1H (3), SRD1L (4), SRD2H (5), SRD2L (6), SRRFH
@@ -129,6 +133,11 @@ const MMASK_BITS: u32 = 0xF9F7_FCFF;
 /// others hold what is written (on the board, 0 written reads
 /// 0x42000000, all ones 0x423801F9).
 const MODE2_FIXED: u32 = 0x4200_0000;
+const MODE2_TIMEN: u32 = 1 << 5;
+/// IRPTL's two core timer bits: a count reaching 0 latches both
+/// (Programming Reference, Core Timer).
+const TMZHI: u32 = 1 << 11;
+const TMZLI: u32 = 1 << 22;
 const MODE2_BITS: u32 = 0x0038_01F9;
 
 // Memory-mapped registers the harness uses.
@@ -478,6 +487,10 @@ struct HwLoop {
     /// What the first pass's waits cost beyond themselves, charged when
     /// the loop ends (on the board it shows at the exit).
     exit: LoopExit,
+    /// LADDR as written, for an entry PUSH LOOP made or a write changed;
+    /// `recreated` if no DO made it as it now is (`loop_back`).
+    laddr: Option<u32>,
+    recreated: bool,
 }
 
 impl HwLoop {
@@ -1262,6 +1275,16 @@ impl Clone for Watch<'_> {
     }
 }
 
+/// A bit FIFO's state (`Machine::bff` and the fields after it).
+#[derive(Clone)]
+struct FifoState {
+    bff: u64,
+    bffwrp: u32,
+    hist: Vec<(u64, u32)>,
+    changed: (u64, u32),
+    hist_raw: (u64, Vec<(u64, u32)>),
+}
+
 #[derive(Clone)]
 pub struct Machine<'p> {
     prog: &'p Program,
@@ -1359,6 +1382,12 @@ pub struct Machine<'p> {
     /// The instruction that last changed the pointer, and the pointer
     /// before it, for the next instruction's forwarding (cond).
     bffwrp_changed: (u64, u32),
+    /// PEy's own bit FIFO, all of the above: in SIMD each element runs
+    /// the FIFO's instructions on its own (the board, 2026-12-18:
+    /// `BITDEP R2 BY 8` deposits S2's bits in PEy's, `R5 = BFFWRP` reads
+    /// PEy's pointer into S5, `BFFWRP = R3` sets it from S3, an
+    /// immediate both, and PEy's SF is its own; PEy's starts empty).
+    fifo_y: Box<FifoState>,
     /// The cycle the instruction being run began at, as the board's
     /// clock has it (`board_cycles`).
     start_cycle: u64,
@@ -1373,16 +1402,58 @@ pub struct Machine<'p> {
     /// MODE1STK with the status stack empty: it holds what is written
     /// (on the board 0 at the start, 5 after `MODE1STK = 5`).
     mode1stk: u32,
-    /// IMASK and IRPTL, of which only ILADI's bit is acted on: unmasked
-    /// an ILADI stops the run where the board traps, masked it is latched.
+    /// IMASK and IRPTL: an interrupt they let through stops the run
+    /// where the board traps (`irq_check`); a masked ILADI is latched.
     imask: u32,
     irptl: u32,
+    /// IMASKP, the value before its last write as a register, the
+    /// instruction and cycle of that write, and of IRPTL's last write
+    /// (`imaskp_seen`, `irptl_settle`).
+    imaskp: u32,
+    imaskp_prev: u32,
+    imaskp_at: u64,
+    imaskp_cyc: u64,
+    irptl_at: u64,
+    /// A (DB, CI) or RTI (DB) that pops the status stack as its delay
+    /// slots end.
+    pending_pop: bool,
+    /// The core timer: TPERIOD, and TCOUNT as it was at cycle
+    /// `timer_at`, counting from then if MODE2.TIMEN has it run;
+    /// `timer_due`, the cycle it next reaches 0 (`timer_sync`).
+    tperiod: u32,
+    tcount: u32,
+    timer_at: u64,
+    timer_on: bool,
+    timer_due: u64,
+    /// The loop counter stack's depth and top as the last instruction
+    /// left them, and the instruction count when they last changed, for
+    /// NOT LCE (`cond_on`).
+    lce_seen: (usize, Option<u32>),
+    lce_changed_at: u64,
+    /// PEx's address of the sub-word access running (`read_sub_word`).
+    sub_x: u32,
+    /// The last two reads of FADDR or DADDR: instruction count and
+    /// register (`daddr`).
+    fetch_reads: [(u64, u32); 2],
     ustat: [u32; 4],
     px: u64,
     lcntr: u32,
     curlcntr: Vec<u32>,
     loops: Vec<HwLoop>,
     pcstk: Vec<SeqAddr>,
+    /// The PC stack's 30 places as they hold their entries, popped ones
+    /// kept (PCSTKP written past the top shows them), each with its
+    /// marks: bit 31 for a DO's (`PCSTK_LOOP`).  PCSTKP's value before
+    /// its last write, and that write's instruction (`pcstkp_written`).
+    pcstk_mem: [u32; 30],
+    pcstk_deepest: usize,
+    pcstkp_written: Option<(u64, u32)>,
+    /// Real loops POP LOOP took off, by their LADDR, for a PUSH LOOP and
+    /// LADDR write that put one back (`set_laddr`); and the instruction
+    /// of the last change to the loop or PC stack other than by DO, a
+    /// branch or a loop's end (`loop_back`).
+    popped_loops: Vec<(u32, HwLoop)>,
+    loop_stack_at: Option<u64>,
     sts: Vec<(u32, u32, u32)>,
     /// The next instruction's address: a SeqAddr, so every target the
     /// sequencer takes wraps at 24 bits (PR #12).
@@ -1606,6 +1677,11 @@ pub struct Machine<'p> {
     /// answered (its interval past its cost), and that read's data and
     /// instruction count.
     void_serial: bool,
+    /// The last read through L1's system alias: instruction count and
+    /// long word (`read32`).
+    alias_read: (u64, u32),
+    /// A long word's second word is being read (`load_ureg`).
+    l2_pair: bool,
     void_data: u64,
     void_read_instret: u64,
     /// The `void_time` region of the last void read.
@@ -1791,8 +1867,6 @@ pub struct Machine<'p> {
     bit_op: bool,
     /// A byte or short-word access raised ILADI (`sub_word_address`).
     sub_word_void: bool,
-    /// MODE1 was written 0 as a register (`set_ureg`).
-    mode1_zeroed: bool,
     /// The instruction count of the last 64-bit compute that ran, and
     /// the stall the running instruction's 64-bit compute imposes.
     dp_ran: u64,
@@ -1833,8 +1907,27 @@ const VOID: u32 = 0xFFFF_FF10;
 /// The same in DMC0's window, whose loads take longer.
 const VOID_DMC: u32 = 0xFFFF_FF20;
 
+/// PCSTK's bit 31, set in a DO's entry (the board, 2026-12-18: PCSTK
+/// read in a counter loop's body is 0x80000000 with the start's address;
+/// a CALL's entry and PUSH PCSTK's are the address alone).
+const PCSTK_LOOP: u32 = 1 << 31;
+/// PCSTK with the PC stack empty (Programming Reference, PC Stack
+/// Manipulation; the board, 2026-12-18).
+const PCSTK_EMPTY: u32 = 0x7FFF_FFFF;
+/// Instructions from a change to the loop or PC stack to a loop's end
+/// that selsim does not model, from 2 to this (`loop_back_check`).
+const LOOP_STACK_SETTLE: u64 = 10;
+
 /// ILADI's bit in IMASK and IRPTL.
 const ILADI: u32 = 1 << 8;
+/// IRPTL's bits a write sets (the board, 2026-12-18: all ones written,
+/// with IRPTEN off, read back 0xFFF099F8).  IMASK and IMASKP keep all 32.
+const IRPTL_WRITABLE: u32 = 0xFFF0_99F8;
+/// The cycles from a write of IMASKP to a (CI) or RTI whose status pop
+/// sees it (the board, 2026-12-18: 0x30000000 written, then N NOPs and
+/// `JUMP L (CI)` or `RTI` pops at N >= 5, not at N = 4; a one-cycle
+/// stall among them counts).
+const IMASKP_POP_SEES: u64 = 6;
 
 /// Where the normal-word space maps into the byte space: each range
 /// of normal-word addresses and the byte address its start lands on, a
@@ -1925,7 +2018,9 @@ const MMR_HANG_PAGE: u32 = 0x3107_2000;
 /// such loads 3 to 8 NOPs apart at 0x24000000 or 0x40000000 come out up
 /// to 7 cycles a pass off (3 %): there the board's steps go by 8 cycles,
 /// a clock selsim does not model.
-const VOID_TIMES: [(u32, u32, u64, u64); 32] = [
+const VOID_TIMES: [(u32, u32, u64, u64); 33] = [
+    // L1 through its system alias (is_l1_alias).
+    (0x2824_0000, 0x2840_0000, 27, 28),
     (0x2400_0000, 0x2400_0500, 110, 51),
     (0x2400_0500, 0x2400_2000, 43, 25),
     (0x2800_0000, 0x2840_0000, 27, 28),
@@ -1967,6 +2062,19 @@ const VOID_INTERVAL: u64 = 4;
 /// The cost and interval of a load from the void at byte address `b`,
 /// and the start of its entry, which tells the regions apart (0
 /// elsewhere).
+/// L1 by its system address, 0x28000000 on from the core's (data sheet
+/// table 4), as the DMA sees it.  The core reaches it too, over the
+/// fabric: a load the memory's word some 28 cycles later, one at a time,
+/// a store as to L1 (the board, 2026-12-18: by EMUCLK a load 30 cycles,
+/// two 58, four 114, against 2, 3 and 5 by the core's address and 22, 24
+/// and 28 from L2; a store 2, four 6; in SIMD and as a long word alike;
+/// a load of the word a store just wrote waits for it, 53, another
+/// word's not).  Its reads and writes go by the alias's address
+/// (`l2_read`, `l2_write`), its data are L1's.
+fn is_l1_alias(b: u32) -> bool {
+    (0x2824_0000..0x2840_0000).contains(&b)
+}
+
 fn void_time(b: u32) -> (u64, u64, u32) {
     VOID_TIMES
         .iter()
@@ -2040,6 +2148,18 @@ fn is_complemented(ureg: u32) -> bool {
 /// Byte-addressed space: L1 byte space, L2 and the system MMRs.  The
 /// DAGs scale offsets and modifiers only for addresses in it.  W2B leaves
 /// 0x00200000 up as it is (set 303).
+/// The long word an (LW) access at `a` moves: the one holding it, on an
+/// 8-byte boundary in byte space, an even word in word space (the board,
+/// 2026-12-18: at a byte address 1, 2, 4 or 5 past a long word's start
+/// it, in L1 and L2; PX (LW) by the odd normal word likewise).
+fn lw_base(a: u32) -> u32 {
+    if is_byte_space(a) {
+        a & !7
+    } else {
+        a & !1
+    }
+}
+
 fn is_byte_space(a: u32) -> bool {
     (0x0020_0000..0x0040_0000).contains(&a) || a >= 0x2000_0000
 }
@@ -2273,6 +2393,7 @@ impl<'p> Machine<'p> {
             bffwrp: 0,
             bffwrp_hist: Vec::new(),
             bffwrp_changed: (u64::MAX - 1, 0),
+            fifo_y: Box::new(FifoState { bff: 0, bffwrp: 0, hist: Vec::new(), changed: (u64::MAX - 1, 0), hist_raw: (u64::MAX - 2, Vec::new()) }),
             start_cycle: 0,
             astat: Astat::default(),
             stky: 0,
@@ -2284,6 +2405,24 @@ impl<'p> Machine<'p> {
             // As the boot ROM leaves it (libsel/src/support/startup.s).
             imask: 0x1FB,
             irptl: 0,
+            imaskp: 0,
+            imaskp_prev: 0,
+            imaskp_at: 0,
+            imaskp_cyc: 0,
+            irptl_at: 0,
+            pending_pop: false,
+            // As the board reads them before any write (2026-12-18, two
+            // boots): neither is set at reset (Programming Reference,
+            // Core Timer).
+            tperiod: 0x4_4000,
+            tcount: 0x0B01_8204,
+            timer_at: 0,
+            timer_on: false,
+            timer_due: u64::MAX,
+            lce_seen: (0, None),
+            lce_changed_at: u64::MAX - 100,
+            fetch_reads: [(u64::MAX, 0); 2],
+            sub_x: 0,
             ustat: [0; 4],
             px: 0,
             // As the boot ROM leaves it: the board, 2026-12-08, reads 4
@@ -2292,6 +2431,11 @@ impl<'p> Machine<'p> {
             curlcntr: Vec::new(),
             loops: Vec::new(),
             pcstk: Vec::new(),
+            pcstk_mem: [0; 30],
+            pcstk_deepest: 0,
+            pcstkp_written: None,
+            popped_loops: Vec::new(),
+            loop_stack_at: None,
             sts: Vec::new(),
             pc: SeqAddr::new(prog.entry),
             pending: None,
@@ -2394,7 +2538,6 @@ impl<'p> Machine<'p> {
             rx_field: None,
             bit_op: false,
             sub_word_void: false,
-            mode1_zeroed: false,
             dp_ran: 0,
             dp_imposed: 0,
             y_hist: [0; 3],
@@ -2428,6 +2571,8 @@ impl<'p> Machine<'p> {
             l2_void_read: None,
             void_interval: VOID_INTERVAL,
             void_serial: false,
+            alias_read: (u64::MAX, 0),
+            l2_pair: false,
             void_data: 0,
             void_read_instret: 0,
             void_region: u32::MAX,
@@ -2535,9 +2680,16 @@ impl<'p> Machine<'p> {
         } else if (0x0003_0000..0x0004_0000).contains(&a) {
             return Ok(None);
         } else if (0x0004_8000..0x0008_0000).contains(&a) {
-            // Long-word and extended-precision addresses read as normal
-            // words are not measured.
-            return Err(format!("normal-word access to the long-word address 0x{a:08x} is not modelled"));
+            // A normal-word access by a long-word address is the long
+            // word's first word here; the register's partner goes with
+            // the second (`load_ureg`, `store_ureg`).
+            // In SIMD PEx's access goes so and PEy's does nothing
+            // (`load_ureg`, `write_word`); PEy's other accesses there were
+            // not measured.
+            if self.pey {
+                return Err(format!("PEy's normal-word access to the long-word address 0x{a:08x} is not modelled"));
+            }
+            a << 3
         } else {
             match word_to_byte(a) {
                 Some(b) => b,
@@ -2551,10 +2703,11 @@ impl<'p> Machine<'p> {
             }
             return Ok(if MMR_PAGES.iter().any(|&(lo, hi)| (lo..hi).contains(&page)) { None } else { Some(VOID) });
         }
-        // L1 seen from the system side, where the DMA reaches it (fir.rs).
-        // A core access there is not measured, so it is not guessed at.
-        if (0x2824_0000..0x2840_0000).contains(&b) {
-            return Err(format!("core access to the L1 system alias 0x{b:08x} is not modelled"));
+        // L1 seen from the system side, where the DMA reaches it (fir.rs):
+        // the core reaches the same memory there, over the fabric
+        // (`l1_alias`).
+        if is_l1_alias(b) {
+            return Ok(Some(Self::memory(b - 0x2800_0000)));
         }
         if (0x6000_0000..0x8000_0000).contains(&b) {
             return Err(format!("load or store at 0x{a:08x}, in SPI2/OSPI0's memory window: the board hangs"));
@@ -2649,7 +2802,16 @@ impl<'p> Machine<'p> {
         }
         match self.phys(a)? {
             Some(p) => {
-                self.note_block(p);
+                if is_l1_alias(a) {
+                    // Paced as a read from the void (void_read); a long
+                    // word's second word comes with its first.
+                    if self.alias_read != (self.instret, a >> 3) {
+                        self.void_read(a, a, 4);
+                    }
+                    self.alias_read = (self.instret, a >> 3);
+                } else {
+                    self.note_block(p);
+                }
                 if is_l2(p) {
                     self.l2_read(p, 4, true, Self::L2_READ_LATENCY);
                 } else if p >= VOID {
@@ -2663,6 +2825,13 @@ impl<'p> Machine<'p> {
                 ]))
             }
             None => {
+                // Any system MMR read waits for the writes before it, as
+                // TIMER0's and UART0_STAT's do below (the board,
+                // 2026-12-18: TMU0_GAIN read right after a write to it 132
+                // cycles by EMUCLK, alone 68).
+                if (0x3000_0000..0x4000_0000).contains(&a) && !(fir::BASE..fir::END).contains(&a) {
+                    self.cycles = self.cycles.max(self.smmr_write_done);
+                }
                 if (fir::BASE..fir::END).contains(&a) {
                     let mut f = std::mem::take(&mut self.fir);
                     self.cycles = self.cycles.max(self.fir_written + Self::FIR_WRITE_TO_READ);
@@ -2913,7 +3082,13 @@ impl<'p> Machine<'p> {
         // (item 45 probes: two SIMD dual loads from L2 and two NOPs take
         // 26.2 cycles a pass, where PEy's words read on their own made
         // 28.2).
-        if self.pey && self.l2_read_at == self.instret && p >> 3 == self.l2_read_word.0 >> 1 {
+        // A long word's second word likewise; either, unless a write to
+        // it is still on its way: then it waits as a read of its own (the
+        // board, 2026-12-18: a long word 22 cycles settled, 36 six
+        // instructions after stores to it, as two reads; a SIMD load 28
+        // where a word's takes 22).
+        let held = self.l2_writes.iter().any(|w| w.0 == p >> 2 && w.1 > self.l2_read_word.1);
+        if (self.pey || self.l2_pair) && !held && self.l2_read_at == self.instret && p >> 3 == self.l2_read_word.0 >> 1 {
             return;
         }
         // Where PEx's word is the odd one of its 64-bit word, PEy's is in
@@ -2923,7 +3098,7 @@ impl<'p> Machine<'p> {
         // to 6 instructions a cycle a pass more at 2 or 3, two at 4 to 6,
         // and 6.5 cycles a pass where an aligned one takes 6; a dual load
         // one cycle more for each half so placed).
-        if self.pey && self.l2_read_at == self.instret && p >> 3 == (self.l2_read_word.0 >> 1) + 1 {
+        if self.pey && !held && self.l2_read_at == self.instret && p >> 3 == (self.l2_read_word.0 >> 1) + 1 {
             let data = self.l2_read_data + Self::L2_NEXT_WORD_WAIT;
             // The PM half's place at the port is held till then; the DM
             // half's frees as an aligned read's would (a loop of one dual
@@ -3032,7 +3207,7 @@ impl<'p> Machine<'p> {
         // two loads from byte 0x20200000 with 0 to 2 NOPs between cost 43
         // SCLK ticks for 16 passes, one 35; DMC0's void keeps the port's
         // pace, d2_k*).
-        if (VOID..VOID_DMC).contains(&p) {
+        if (VOID..VOID_DMC).contains(&p) || is_l1_alias(p) {
             if let Some(t) = self.l2_void_read {
                 request = request.max(t + self.void_interval);
                 // Where the second waits the first out, one not right
@@ -3070,7 +3245,7 @@ impl<'p> Machine<'p> {
         self.l2_read_word = (word, request);
         self.l2_read_at = self.instret;
         let mut data = sysclk_edge(request + latency).max(self.mmr_done + MMR_L2_GAP);
-        if (VOID..VOID_DMC).contains(&p) {
+        if (VOID..VOID_DMC).contains(&p) || is_l1_alias(p) {
             self.void_data = data;
         }
         // A PM load of the word its instruction's DM half read has it two
@@ -3431,10 +3606,19 @@ impl<'p> Machine<'p> {
                 self.data_blocks |= DATA_WRITTEN;
                 if is_l2(p) {
                     self.l2_write(p, 4);
+                } else if is_l1_alias(a) {
+                    // Through the port as to L2, landing two cycles
+                    // sooner (the board, 2026-12-18: a load of the word
+                    // right behind the store 53 cycles, `is_l1_alias`).
+                    self.l2_write(a, 4);
+                    if let Some(w) = self.l2_writes.iter_mut().rev().find(|w| w.0 == a >> 2) {
+                        w.1 = w.1.saturating_sub(2);
+                    }
                 }
                 for (k, b) in v.to_le_bytes().iter().enumerate() {
                     self.poke8(p + k as u32, *b);
                 }
+
             }
             None => {
                 if (fir::BASE..fir::END).contains(&a) {
@@ -3550,6 +3734,9 @@ impl<'p> Machine<'p> {
                 if !Self::mmr_store_modelled(a) {
                     return Err(format!("write of 0x{v:08x} to unmodelled MMR 0x{a:08x}"));
                 }
+                // TMU0_GAIN keeps no bits 10 to 15 (the board, 2026-12-18:
+                // 0xFFFFFFFF reads back 0xFFFF03FF).
+                let v = if a == TMU0_GAIN { v & 0xFFFF_03FF } else { v };
                 self.mmr.insert(a, v);
             }
         }
@@ -3705,12 +3892,11 @@ impl<'p> Machine<'p> {
 
     /// ASTATx's SF, bit 14: the bit FIFO's write pointer at 32 or more.
     /// It is the pointer's, not a flag of its own: a write of ASTAT does
-    /// not change it, and ASTATy's reads 0 (the board, 2026-12-07), PEy's
-    /// read of ASTATx in SIMD too (`R1 = ASTATX` leaves S1 without it).
+    /// not change it.  ASTATy's is PEy's FIFO's (`fifo_y`; the board,
+    /// 2026-12-18: 0x4000 in ASTATY after `BFFWRP = 50` in SIMD, or
+    /// `R5 = BITEXT 8` there with PEy's FIFO empty, PEx's then below 32),
+    /// so PEy's read of ASTATx, its own, too.
     fn sf(&self) -> u32 {
-        if self.pey {
-            return 0;
-        }
         u32::from(self.bffwrp >= 32) << 14
     }
 
@@ -3725,28 +3911,25 @@ impl<'p> Machine<'p> {
             4 => self.b[n],
             5 => (self.s[n] >> 8) as u32,
             6 => match n {
-                0x0 => self.fetch_peek(1),
-                0x3 => self.pc.get(),
-                0x4 => self.pcstk.last().map_or(0, |a| a.get()),
+                0x0 => self.faddr()?,
+                // The reading instruction's own address (the board,
+                // 2026-12-18: `R3 = PC; R4 = PC; NOP; R5 = PC` in VISA code
+                // reads 0x46, 0x48 and 0x4B on from the block's start).
+                0x3 => self.cur_pc,
+                0x4 => self.pcstk_read(),
+                // A write takes a cycle to show (Programming Reference,
+                // PC Stack Manipulation; the board, 2026-12-18).
+                0x5 if self.pcstkp_written.is_some_and(|(at, _)| at + 1 == self.instret) => self.pcstkp_written.map_or(0, |(_, n)| n),
                 0x5 => self.pcstk.len() as u32,
-                0x6 => match self.loop_seen(8) {
-                    Some(k) => {
-                        let lp = &self.loops[k];
-                        let ty = if lp.term == 15 {
-                            loop_type(self.loop_body(lp.start, lp.end).map_or(0, |b| b.len()))
-                        } else {
-                            0
-                        };
-                        lp.end & 0xFF_FFFF | u32::from(lp.term) << 24 | ty << 29
-                    }
-                    None => 0xFFFF_FFFF,
-                },
+                0x6 => self.loop_seen(8).map_or(0xFFFF_FFFF, |k| self.laddr_of(&self.loops[k])),
                 // With no loop open CURLCNTR reads all ones (board, item
                 // 40, 2026-12-07: before a loop and after one left by (LA)).
                 0x7 => self.loop_seen(9).map_or(0xFFFF_FFFF, |k| self.curlcntr[k]),
                 0x8 => self.lcntr,
                 0x9 => self.board_cycles() as u32,
                 0xA => (self.board_cycles() >> 32) as u32,
+                0xE => self.tperiod,
+                0xF => self.tcount_at(self.cycles),
                 // PX is 64 bits, PX2 the upper half and PX1 the lower
                 // (Programming Reference, Bus Exchange Registers); PX
                 // read as 32 bits is PX1 (the board, 2026-12-08: `I2 =
@@ -3760,6 +3943,7 @@ impl<'p> Machine<'p> {
                 0xB => self.px as u32,
                 0xC | 0xD if self.pey == (n == 0xC) => (self.px >> 32) as u32,
                 0xC | 0xD => self.px as u32,
+                0x1 => self.daddr()?,
                 _ => return Err(format!("read of system register 0x{u:02x}")),
             },
             7 => match n {
@@ -3775,12 +3959,14 @@ impl<'p> Machine<'p> {
                 // leaves S5 with bit 14 as BFFWRP 32 or more gives it, where
                 // `R1 = ASTATX` leaves S1 without; insn_fuzz seeds 318484372
                 // and 1495366444's probes).
-                0x7 if self.pey => self.astat_y.to_u32() | u32::from(self.bffwrp >= 32) << 14,
-                0x7 => self.astat_y.to_u32(),
+                // PEx's FIFO is fifo_y while PEy's half runs (swap_pe).
+                0x7 if self.pey => self.astat_y.to_u32() | u32::from(self.fifo_y.bffwrp >= 32) << 14,
+                0x7 => self.astat_y.to_u32() | u32::from(self.fifo_y.bffwrp >= 32) << 14,
                 0x8 => self.stky | self.stack_flags(),
                 0x9 => self.stky_y | self.stack_flags(),
-                0xA => self.irptl,
+                0xA => self.irptl & !self.irptl_held(),
                 0xB => self.imask,
+                0xC => self.imaskp_seen(),
                 0xD => self.sts.last().map_or(self.mode1stk, |s| s.0),
                 0xE => self.ustat[2],
                 0xF => self.ustat[3],
@@ -3792,9 +3978,6 @@ impl<'p> Machine<'p> {
 
     /// MODE1 or MODE2 written as a register (`set_ureg`).
     fn mode_write_wait(&mut self) -> Result<(), String> {
-        if self.mode1_zeroed {
-            return Err("a write of MODE1 or MODE2 as a register after MODE1 was written 0 is not modelled".into());
-        }
         self.cycles += Self::MODE_WRITE_WAIT;
         Ok(())
     }
@@ -3861,6 +4044,31 @@ impl<'p> Machine<'p> {
             }
             6 => match n {
                 0x8 => self.lcntr = v,
+                // EMUCLK and EMUCLK2 count on, the write lost (the board,
+                // 2026-12-18).
+                0x9 | 0xA => {}
+                0x4 => self.set_pcstk(v),
+                0x5 => self.set_pcstkp(v)?,
+                0x6 => self.set_laddr(v),
+                // The counter the loop's next end tests (the board,
+                // 2026-12-18: in a loop of 5, 2 written on the first pass
+                // runs two passes, the write anywhere in the body); with
+                // no loop it is lost.
+                0x7 => {
+                    if let Some(c) = self.curlcntr.last_mut() {
+                        *c = v;
+                    }
+                }
+                0xE => {
+                    self.timer_sync()?;
+                    self.tperiod = v;
+                    self.timer_plan();
+                }
+                0xF => {
+                    self.timer_sync()?;
+                    self.tcount = v;
+                    self.timer_plan();
+                }
                 // 32 bits written to PX land in both halves (the board,
                 // 2026-12-08: `PX = 0x55667788` and `PX = I1` read back
                 // so from PX1 and PX2).
@@ -3879,29 +4087,34 @@ impl<'p> Machine<'p> {
                     // between the reads where a NOP takes 2, two such
                     // writes in a row or a NOP apart 13 and 14; IRPTEN,
                     // NESTM or the parity enables clear alike; MMASK 2).
-                    // Written 0 it leaves the board in a state in which
-                    // later such writes cost nothing (MODE1 or MODE2
-                    // written as before, in later blocks of that image, 2
-                    // cycles), and a status push has faulted (trap 3) or
-                    // the run stopped giving output: those are not
-                    // modelled after it.
+                    // A write that clears the parity error enables leaves
+                    // the board in a state not modelled: the run gives no
+                    // more output after the block (the board, 2026-12-18:
+                    // MODE1 written 0 or 0x1000, against 0x38001800; in
+                    // the block itself pushes, pops and MODE1 writes
+                    // went as ever).
+                    if self.mode1 & !v & MODE1_PARITY != 0 {
+                        return Err("a MODE1 write clearing the parity error enables is not modelled (the board stops giving output)".into());
+                    }
                     if !self.bit_op {
                         self.mode_write_wait()?;
-                        if v == 0 {
-                            self.mode1_zeroed = true;
-                        }
                     }
                     if !matches!(self.mode1_written, Some((at, _)) if at == self.instret) {
                         self.mode1_written = Some((self.instret, self.mode1));
                     }
-                    self.mode1 = v
+                    self.mode1 = v;
+                    self.irq_check()?;
                 }
                 0x3 => self.mmask = v & MMASK_BITS,
                 0x4 => {
                     if !self.bit_op {
                         self.mode_write_wait()?;
                     }
-                    self.mode2 = MODE2_FIXED | v & MODE2_BITS
+                    let was = self.mode2;
+                    self.mode2 = MODE2_FIXED | v & MODE2_BITS;
+                    if (was ^ self.mode2) & MODE2_TIMEN != 0 {
+                        self.timer_switch(self.mode2 & MODE2_TIMEN != 0)?;
+                    }
                 }
                 0x5 => self.flags = v & 0xAAAA_AAFF,
                 0x6 | 0x7 => {
@@ -3946,8 +4159,24 @@ impl<'p> Machine<'p> {
                         self.stky_y = v & mask;
                     }
                 }
-                0xA => self.irptl = v,
-                0xB => self.imask = v,
+                0xA => {
+                    self.irptl_settle();
+                    self.irptl = v & IRPTL_WRITABLE;
+                    self.irptl_at = self.instret;
+                    self.irq_check()?;
+                }
+                0xB => {
+                    self.imask = v;
+                    self.irq_check()?;
+                }
+                0xC => {
+                    self.irptl_settle();
+                    self.imaskp_prev = self.imaskp_seen();
+                    self.imaskp = v;
+                    self.imaskp_at = self.instret;
+                    self.imaskp_cyc = self.cycles;
+                    self.irq_check()?;
+                }
                 0xD => {
                     match self.sts.last_mut() {
                         Some(top) => top.0 = v,
@@ -4488,7 +4717,28 @@ impl<'p> Machine<'p> {
             })
         };
         Ok(match c {
-            15 => self.curlcntr.last().is_none_or(|&c| c != 1),
+            15 => {
+                // In a counter loop's last eleven instructions NOT LCE is
+                // not deterministic (Programming Reference, Loop Counter
+                // Expired in Counter-Based Loops), nor in the instructions
+                // after a change of the count: a branch sees the count
+                // later than a compute does (the board, 2026-12-18, three
+                // passes: `IF NOT LCE JUMP ..., ELSE R5 = R5 + R3` jumps on
+                // the last pass too, at the start of a body of 4, 7 or 16,
+                // or fourth in it, the ELSE part run there third or
+                // fourth in it, not first; `IF NOT LCE R5 = R5 + R3` first
+                // in a body of 16 runs on all three passes, fourth on two).
+                // Where the board's answer is not known selsim stops.
+                if self.instret.wrapping_sub(self.lce_changed_at) <= 11 {
+                    return Err("IF NOT LCE within eleven instructions of a change of the loop count is not deterministic".into());
+                }
+                if let Some(lp) = self.loops.last() {
+                    if lp.term == 15 && (lp.start..=lp.end).contains(&self.cur_pc) && self.loop_body(lp.start, lp.end)?.iter().rev().take(11).any(|&a| a == self.cur_pc) {
+                        return Err("IF NOT LCE in a counter loop's last eleven instructions is not deterministic (Programming Reference)".into());
+                    }
+                }
+                self.curlcntr.last().is_none_or(|&c| c != 1)
+            }
             31 => true,
             0..=14 => base(c)?,
             16..=30 => !base(c - 16)?,
@@ -4502,9 +4752,12 @@ impl<'p> Machine<'p> {
         if !self.simd || !self.branch_cond(c)? {
             return self.branch_cond(c);
         }
-        std::mem::swap(&mut self.astat, &mut self.astat_y);
+        // PEy's flags and bit FIFO, its SF (the board, 2026-12-18: in
+        // SIMD `IF SF JUMP` with PEx's pointer at 36 and PEy's at 16 does
+        // not jump).
+        self.swap_pe();
         let y = self.branch_cond(c);
-        std::mem::swap(&mut self.astat, &mut self.astat_y);
+        self.swap_pe();
         y
     }
 
@@ -5212,13 +5465,16 @@ impl<'p> Machine<'p> {
     ///   twice after one load, or 6000 cycles on.  There is no
     ///   reservation to lose, so none is modelled (nor an interrupt
     ///   between, which was not measured); L1 through its system alias
-    ///   at 0x28000000 behaves so too, but selsim models no core access
-    ///   there;
+    ///   at 0x28000000 behaves so too;
     /// - its condition false, nothing happens.
+    ///
     /// AZ clear is success (Programming Reference, Semaphores: "indicated
     /// by a zero AZ flag"; its spin-lock example and Table 4-20 read it
-    /// the other way).  SIMD, other memory, a word-space address and an
-    /// unaligned address were not measured and stop the run.
+    /// the other way).  In SIMD, by a word-space address and unaligned
+    /// it is the plain access too (the board, 2026-12-18, in L1: SIMD
+    /// moves PEy's word a word on as a plain access does), and through I0
+    /// or I8 under bit reversal.  Other memory (external, the system
+    /// MMRs) was not measured and stops the run.
     fn exclusive(&self, instr: &Instruction) -> Result<(Instruction, Option<(bool, bool)>), String> {
         let Instruction::ExclusiveMove {
             width,
@@ -5230,14 +5486,7 @@ impl<'p> Machine<'p> {
         else {
             unreachable!()
         };
-        if self.mode1 & MODE1_PEYEN != 0 || self.peyen_lag {
-            return Err("an exclusive access in SIMD mode is not modelled (not measured on the board)".into());
-        }
-        let (bytes, lw) = match width {
-            ExWidth::Nw => (4, false),
-            ExWidth::Lw => (8, true),
-            ExWidth::Sub(w) => (w.bytes(), false),
-        };
+        let lw = matches!(width, ExWidth::Lw);
         let plain = match (width, addr) {
             (ExWidth::Sub(w), _) => Instruction::SubWordMove {
                 width: w,
@@ -5272,28 +5521,38 @@ impl<'p> Machine<'p> {
         let a = match addr {
             SubAddr::Dag { pm, i_reg, m_reg, post_modify } => {
                 let base = if pm { 8 } else { 0 };
-                if self.bit_reversed(((i_reg & 7) + base) as usize) {
-                    return Err("an exclusive access through I0 or I8 under BR0 or BR8 is not modelled".into());
-                }
                 let i = self.i[((i_reg & 7) + base) as usize];
                 let m = self.m[((m_reg & 7) + base) as usize] as i32 as i64;
-                let scale = if matches!(width, ExWidth::Sub(_)) { bytes as i64 } else { self.scale_for(i) };
-                if post_modify { i } else { (i as i64 + m * scale) as u32 }
+                // Through I0 or I8 under BR0 or BR8 by the address the
+                // plain access puts out (the board, 2026-12-18: I0 the
+                // reverse of byte 0x2C8000, a load and a store there as
+                // without (EX), I0 stepped the same).  This runs before
+                // the instruction counts as started: MODE1 as it will see
+                // it (`mode1c`).
+                let mode1 = match self.mode1_written {
+                    Some((at, old)) if at == self.instret => old,
+                    _ => self.mode1,
+                };
+                let n = (i_reg & 7) + base;
+                if (n == 0 && mode1 & MODE1_BR0 != 0) || (n == 8 && mode1 & MODE1_BR8 != 0) {
+                    if post_modify {
+                        i.reverse_bits()
+                    } else {
+                        let byte = is_byte_space(i.reverse_bits());
+                        ((i as i64 + Self::scaled_mod(true, byte, m as i32, 2)) as u32).reverse_bits()
+                    }
+                } else {
+                    let scale = if let ExWidth::Sub(w) = width { w.bytes() as i64 } else { self.scale_for(i) };
+                    if post_modify { i } else { (i as i64 + m * scale) as u32 }
+                }
             }
             SubAddr::Abs { addr } => addr,
             SubAddr::Imm { .. } => unreachable!(),
         };
-        let what = || format!("an exclusive access to 0x{a:08x}");
-        if !is_byte_space(a) {
-            return Err(format!("{} by its word address is not modelled (not measured on the board)", what()));
-        }
-        if a % bytes != 0 {
-            return Err(format!("{}, unaligned, is not modelled (not measured on the board)", what()));
-        }
         let fabric = match self.phys(a)? {
             Some(p) if (0x0024_0000..0x0040_0000).contains(&p) => false,
-            Some(p) if (0x2000_0000..0x2010_0000).contains(&p) => true,
-            _ => return Err(format!("{} is not modelled (measured only in L1 and L2 RAM)", what())),
+            Some(p) if (0x2000_0000..0x2010_0000).contains(&p) || (0x2824_0000..0x2840_0000).contains(&p) => true,
+            _ => return Err(format!("an exclusive access to 0x{a:08x} is not modelled (measured only in L1 and L2 RAM)")),
         };
         Ok((plain, Some((fabric, write))))
     }
@@ -5339,10 +5598,24 @@ impl<'p> Machine<'p> {
     }
 
     fn read_sub_word(&mut self, a: u32, k: u32) -> Result<u32, String> {
-        let p = self
-            .phys(a)?
-            .ok_or_else(|| format!("byte or short-word read of the register at 0x{a:08x} is not modelled"))?;
-        self.note_block(p);
+        // A register's bytes are its word's, read whole (the board,
+        // 2026-12-18: bytes and shorts of TMU0_GAIN, the time a word's).
+        let Some(p) = self.phys(a)? else {
+            // In SIMD PEy, given the address `k` on, reads PEx's bytes
+            // (the board, 2026-12-18: byte 1 and short 0 of TMU0_GAIN
+            // into R4 and S4 alike).
+            let a = if self.pey { self.sub_x } else { a };
+            let pey = std::mem::replace(&mut self.pey, false);
+            let w = self.read32(a & !3);
+            self.pey = pey;
+            let w = w?;
+            return Ok((w >> (8 * (a & 3))) & (u32::MAX >> (32 - 8 * k)));
+        };
+        if is_l1_alias(a) {
+            self.void_read(a, a, k);
+        } else {
+            self.note_block(p);
+        }
         if is_l2(p) {
             self.l2_read(p, k, false, Self::L2_READ_LATENCY);
         } else if p >= VOID {
@@ -5374,9 +5647,22 @@ impl<'p> Machine<'p> {
                 self.note(format_args!("store 0x{v:08x} ({k} bytes) to 0x{a:08x} by instruction {n}"));
             }
         }
-        let p = self
-            .phys_store(a)?
-            .ok_or_else(|| format!("byte or short-word write of the register at 0x{a:08x} is not modelled"))?;
+        // A register's bytes go into its word, the others kept, its own
+        // mask applied (the board, 2026-12-18: 0x55 to byte 1 of
+        // TMU0_GAIN 0x11220344 makes 0x11220144, 0x6677 to its upper
+        // short 0x66770344; the time a word's store takes).
+        let Some(p) = self.phys_store(a)? else {
+            // In SIMD PEy's store does nothing (the board, 2026-12-18:
+            // R6 0x55 and S6 0x66 to byte 1 of TMU0_GAIN leave 0x55).
+            if self.pey {
+                return Ok(());
+            }
+            let w = a & !3;
+            let sh = 8 * (a & 3);
+            let mask = (u32::MAX >> (32 - 8 * k)) << sh;
+            let old = self.mmr.get(&w).copied().unwrap_or(0);
+            return self.write32(w, old & !mask | (v << sh) & mask);
+        };
         self.check_code_store(p, k)?;
         self.note_block(p);
         if is_l2(p) {
@@ -5386,6 +5672,343 @@ impl<'p> Machine<'p> {
             self.poke8(p + j, (v >> (8 * j)) as u8);
         }
         Ok(())
+    }
+
+    /// IMASKP as an instruction sees it: the instruction right after a
+    /// write still sees it as it was (the board, 2026-12-18: `IMASKP =
+    /// R5; R6 = IMASKP` reads the old value, as does a (CI) or RTI right
+    /// after the write, which then clears nothing).
+    fn imaskp_seen(&self) -> u32 {
+        if self.instret == self.imaskp_at + 1 { self.imaskp_prev } else { self.imaskp }
+    }
+
+    /// IRPTL's bit of the interrupt being serviced, IMASKP's lowest set
+    /// bit, which the sequencer keeps clear (Programming Reference,
+    /// "Interrupt (Pseudo) Self-Nesting").  It is so from two
+    /// instructions after a write of IRPTL or IMASKP, the later of them
+    /// (the board, 2026-12-18: IRPTL bit 28 written, then IMASKP bit 28,
+    /// then IRPTL read at once reads the bit, two on 0; in the other order
+    /// alike; and cleared for good: gone after IMASKP is cleared).
+    fn irptl_held(&self) -> u32 {
+        if self.instret >= self.irptl_at.max(self.imaskp_at) + 2 {
+            self.imaskp.isolate_lowest_one()
+        } else {
+            0
+        }
+    }
+
+    /// Clears the held bit for good, before IRPTL or IMASKP changes.
+    fn irptl_settle(&mut self) {
+        self.irptl &= !self.irptl_held();
+    }
+
+    /// An interrupt IRPTL, IMASK, IMASKP and MODE1 let through: the run
+    /// stops, as the board traps to its vector (libsel's table reports
+    /// it and ends; the board, 2026-12-18: `IRPTL = 0x10` with IRPTEN
+    /// on traps 4, with IRPTEN off or ILOPI held by IMASKP it is
+    /// latched, and with IMASKP's lowest bit 3 under NESTM, or any bit
+    /// without NESTM, it waits; with IMASKP's lowest bit 5 under NESTM
+    /// it traps).
+    fn irq_check(&self) -> Result<(), String> {
+        if self.mode1 & MODE1_IRPTEN == 0 {
+            return Ok(());
+        }
+        let pend = self.irptl & !self.irptl_held() & self.imask;
+        if pend == 0 {
+            return Ok(());
+        }
+        let n = pend.trailing_zeros();
+        if self.imaskp != 0 && (self.mode1 & MODE1_NESTM == 0 || n >= self.imaskp.trailing_zeros()) {
+            return Ok(());
+        }
+        Err(format!("interrupt {n} let through by IRPTL, IMASK and IMASKP: trap {n}"))
+    }
+
+    /// What a taken (CI) or RTI does besides its branch: it clears
+    /// IMASKP's lowest set bit, and pops the status stack if IMASKP is
+    /// not 0, as late as IMASKP_POP_SEES lets it see a write (the
+    /// Programming Reference says both always pop; the board, 2026-12-18,
+    /// pops for neither with IMASKP 0, outside a service routine, and
+    /// clears no IRPTL bit but the held one).  Returns whether to pop.
+    fn interrupt_return(&mut self) -> bool {
+        let pop_sees = if self.cycles >= self.imaskp_cyc + IMASKP_POP_SEES { self.imaskp } else { self.imaskp_prev };
+        let seen = self.imaskp_seen();
+        self.irptl_settle();
+        self.imaskp &= !seen.isolate_lowest_one();
+        // The next bit is held from here on as after a write.
+        self.irptl_at = self.instret;
+        pop_sees != 0
+    }
+
+    /// A taken branch's (CI): `interrupt_return`, its pop at once or, in
+    /// a delayed branch, as the delay slots end (the board, 2026-12-18:
+    /// ASTATx read in the second slot is as before the pop); a delayed
+    /// one takes two cycles more, with IMASKP 0 too (by EMUCLK: `JUMP L
+    /// (DB, CI)` 10 cycles to L where `JUMP L (DB)` takes 8; without
+    /// (DB), and in Types 9 and 9b, as without (CI)).
+    fn clear_interrupt(&mut self, delayed: bool) -> Result<(), String> {
+        let pop = self.interrupt_return();
+        if delayed {
+            self.cycles += 2;
+            self.pending_pop = pop;
+            Ok(())
+        } else if pop {
+            self.interrupt_pop()
+        } else {
+            Ok(())
+        }
+    }
+
+    /// The status pop of a (CI) or RTI: with the stack empty the board
+    /// traps (the board, 2026-12-18: `JUMP (CI)` with IMASKP set long
+    /// before and nothing pushed stops with trap 3, RTI alike).
+    fn interrupt_pop(&mut self) -> Result<(), String> {
+        if self.sts.is_empty() {
+            return Err("a (CI) or RTI status pop with the status stack empty: trap 3".into());
+        }
+        self.status_pop()
+    }
+
+    /// A status stack pop, of POP STS, a (CI) or RTI, the stack not
+    /// empty.
+    fn status_pop(&mut self) -> Result<(), String> {
+        // ASTATy too (the board, 2026-12-07, SISD and SIMD).
+        let (m1, a, ay) = self.sts.pop().ok_or("a status pop with an empty stack")?;
+        // So from a status pop on (the board, 2026-12-08:
+        // `PUSH STS; BFFWRP = 105; POP STS; IF SF JUMP` jumps,
+        // BFFWRP 26 before).
+        self.bffwrp_hist.clear();
+        self.bsat_prev = self.bsat;
+        self.bsat = m1 & MODE1_ALUSAT != 0;
+        self.bsat_cyc = None;
+        self.bsat_at = self.instret;
+        self.astat_y = Astat::from_u32(ay);
+        // The instruction after it runs under MODE1 as it was
+        // before (the board, 2026-12-07: with ALUSAT on, which
+        // the PUSH cleared by MMASK, an add right after the POP
+        // wraps).
+        self.mode1_written = Some((self.instret, self.mode1));
+        self.mode1 = m1;
+        self.astat = Astat::from_u32(a);
+        // PEYEN from the status stack takes effect at once, where
+        // a MODE1 write takes an instruction (the board,
+        // 2026-12-07: the compute right after PUSH STS runs in PEx
+        // alone, the one right after POP STS in both).
+        self.peyen_lag = self.mode1 & MODE1_PEYEN != 0;
+        // IRPTEN back on lets a latched interrupt through.
+        self.irq_check()
+    }
+
+    /// TCOUNT at cycle `now`: from `tcount` at `timer_at` down a cycle
+    /// at a time while the timer runs, past 0 to TPERIOD (Programming
+    /// Reference, Core Timer: "the cycle after TCOUNT reaches zero, the
+    /// timer automatically reloads TCOUNT from TPERIOD").
+    fn tcount_at(&self, now: u64) -> u32 {
+        if !self.timer_on || now <= self.timer_at {
+            return self.tcount;
+        }
+        let gone = now - self.timer_at;
+        let c = u64::from(self.tcount);
+        if gone <= c {
+            (c - gone) as u32
+        } else {
+            let p = u64::from(self.tperiod) + 1;
+            (u64::from(self.tperiod) - (gone - c - 1) % p) as u32
+        }
+    }
+
+    /// Brings the timer to the current cycle: each time TCOUNT reached 0
+    /// latches TMZHI and TMZLI, which IMASK may let through.
+    fn timer_sync(&mut self) -> Result<(), String> {
+        let now = self.cycles;
+        if !self.timer_on || now <= self.timer_at {
+            return Ok(());
+        }
+        let reached = now - self.timer_at >= u64::from(self.tcount);
+        self.tcount = self.tcount_at(now);
+        self.timer_at = now;
+        if reached {
+            self.irptl_settle();
+            self.irptl |= TMZHI | TMZLI;
+            self.irq_check()?;
+        }
+        self.timer_plan();
+        Ok(())
+    }
+
+    /// The cycle the running timer next reaches 0.
+    fn timer_plan(&mut self) {
+        self.timer_due = if self.timer_on {
+            let at = self.timer_at.max(self.cycles);
+            at + u64::from(self.tcount_at(at)).max(1)
+        } else {
+            u64::MAX
+        };
+    }
+
+    /// MODE2.TIMEN set or cleared, by a BIT op or a write alike: the
+    /// count runs from two cycles before selsim's cycle of the write, to
+    /// two cycles before the one of the write that stops it (the board,
+    /// 2026-12-18: TCOUNT 1000, then `BIT SET MODE2 0x20` or `MODE2 =
+    /// R10`, reads 996 at once and two less at each read on; `BIT CLR
+    /// MODE2 0x20` right after a read leaves four less; the Programming
+    /// Reference's two cycles to start and one to stop are counted from
+    /// the write's own wait).
+    fn timer_switch(&mut self, on: bool) -> Result<(), String> {
+        if on {
+            self.timer_on = true;
+            self.timer_at = self.cycles.saturating_sub(2);
+        } else {
+            let stop = self.cycles.saturating_sub(2);
+            self.tcount = self.tcount_at(stop);
+            self.timer_on = false;
+        }
+        self.timer_plan();
+        Ok(())
+    }
+
+    /// Where a loop's end goes back to, the PC stack's top; or why that
+    /// is not modelled.  On the board (2026-12-18) a loop a program took
+    /// off its stacks and put back (PUSH LOOP, CURLCNTR, LADDR, PUSH
+    /// PCSTK, PCSTK, the Programming Reference's "Sequence for Pop and
+    /// Push of Two-deep Nested Loops") runs on as before only if the
+    /// change is right at the end or far enough from it: done in a
+    /// counter loop's body with 0 to 12 instructions between it and the
+    /// end, its passes went on as if never popped at 0, stopped after
+    /// the pass (the loop left on its stacks) at 1 to 6, the run crashed
+    /// at 8, and went on at 10 and 12.  A loop made by PUSH LOOP and LADDR other than as a DO
+    /// made it crashes with LADDR's type 0 or 2 and runs one pass with 5
+    /// or 7, its start written to PCSTK without bit 31.
+    fn loop_back_check(&self, lp: &HwLoop) -> Result<u32, String> {
+        let what = || format!("the end of the loop 0x{:x}..0x{:x}", lp.start, lp.end);
+        if lp.recreated {
+            return Err(format!("{}, put on the loop stack by PUSH LOOP and LADDR other than as its DO did, is not modelled", what()));
+        }
+        if self.loop_stack_at.is_some_and(|at| (2..=LOOP_STACK_SETTLE).contains(&(self.instret - at))) {
+            return Err(format!(
+                "{} 2 to {} instructions after a change to the loop or PC stack is not modelled",
+                what(),
+                LOOP_STACK_SETTLE
+            ));
+        }
+        let Some(top) = self.pcstk.last() else {
+            return Err(format!("{} with the PC stack empty is not modelled", what()));
+        };
+        if self.pcstk_mem[self.pcstk.len() - 1] & PCSTK_LOOP == 0 {
+            return Err(format!("{} with an entry on the PC stack that is not a DO's is not modelled", what()));
+        }
+        // Past one end the change has settled (the board: at 0 the later
+        // passes ran as before; the caller forgets it).
+        Ok(top.get())
+    }
+
+    /// LADDR of a loop entry: as written, or the end, termination and
+    /// type a DO gave it.
+    fn laddr_of(&self, lp: &HwLoop) -> u32 {
+        if let Some(v) = lp.laddr {
+            return v;
+        }
+        let ty = if lp.term == 15 { loop_type(self.loop_body(lp.start, lp.end).map_or(0, |b| b.len())) } else { 0 };
+        lp.end & 0xFF_FFFF | u32::from(lp.term) << 24 | ty << 29
+    }
+
+    /// PUSH LOOP's entry: LADDR 0, so no end is reached, until LADDR is
+    /// written (the board, 2026-12-18: LADDR reads 0 after it, whatever
+    /// an earlier loop left in that place, and CURLCNTR LCNTR).
+    fn pushed_loop(&self) -> HwLoop {
+        HwLoop {
+            start: 0,
+            end: 0,
+            term: 15,
+            seen: 0,
+            seen_n: 0,
+            seen_full: false,
+            len: 0,
+            stat_at: 0,
+            stat_writes: 0,
+            stat_other: false,
+            first_dreg: None,
+            f1: false,
+            frame: self.i[6],
+            first: None,
+            exit: LoopExit::default(),
+            laddr: Some(0),
+            recreated: true,
+        }
+    }
+
+    /// A push of the PC stack, its entry's marks kept for PCSTK.
+    fn pcstk_push(&mut self, a: SeqAddr, marks: u32) {
+        if let Some(m) = self.pcstk_mem.get_mut(self.pcstk.len()) {
+            *m = a.get() | marks;
+        }
+        self.pcstk.push(a);
+        self.pcstk_deepest = self.pcstk_deepest.max(self.pcstk.len());
+    }
+
+    fn pcstk_read(&self) -> u32 {
+        match self.pcstk.len() {
+            0 => PCSTK_EMPTY,
+            n => self.pcstk_mem.get(n - 1).copied().unwrap_or(self.pcstk[n - 1].get()),
+        }
+    }
+
+    /// PCSTK written: the top entry, marks and all; with the stack empty
+    /// nothing (the board, 2026-12-18; Programming Reference, PC Stack
+    /// Manipulation).
+    fn set_pcstk(&mut self, v: u32) {
+        let n = self.pcstk.len();
+        if n == 0 {
+            return;
+        }
+        self.loop_stack_at = Some(self.instret);
+        if let Some(m) = self.pcstk_mem.get_mut(n - 1) {
+            *m = v;
+        }
+        self.pcstk[n - 1] = SeqAddr::new(v & 0xFF_FFFF);
+    }
+
+    /// PCSTKP written: the stack cut to that many entries, or grown back
+    /// over the entries popped before (the board, 2026-12-18: 3 written
+    /// over one entry reads 3, PCSTK an old entry; 0 empties it).
+    /// Grown past the deepest entry the program pushed, it shows what ran
+    /// before the program left there (the board: 0x180A7E in the third
+    /// place), which selsim cannot know: the run stops.
+    fn set_pcstkp(&mut self, v: u32) -> Result<(), String> {
+        let n = (v & 0x1F) as usize;
+        self.pcstkp_written = Some((self.instret, self.pcstk.len() as u32));
+        self.loop_stack_at = Some(self.instret);
+        if n > 30 {
+            return Ok(());
+        }
+        if n > self.pcstk_deepest {
+            return Err(format!("PCSTKP written {n}, past the {} entries the program pushed: the board shows what ran before it", self.pcstk_deepest));
+        }
+        self.pcstk.truncate(n);
+        while self.pcstk.len() < n {
+            let m = self.pcstk_mem[self.pcstk.len()];
+            self.pcstk.push(SeqAddr::new(m & 0xFF_FFFF));
+        }
+        Ok(())
+    }
+
+    /// LADDR written: the top loop entry's end and termination; with no
+    /// loop nothing (the board, 2026-12-18).  The value of a loop POP
+    /// LOOP took off puts that loop back as it was, the counter as
+    /// CURLCNTR now holds it.
+    fn set_laddr(&mut self, v: u32) {
+        let Some(top) = self.loops.last_mut() else { return };
+        self.loop_stack_at = Some(self.instret);
+        if let Some(k) = self.popped_loops.iter().rposition(|(l, _)| *l == v) {
+            let (_, lp) = self.popped_loops.remove(k);
+            *top = lp;
+            return;
+        }
+        top.laddr = Some(v);
+        top.end = v & 0xFF_FFFF;
+        top.term = ((v >> 24) & 0x1F) as u8;
+        top.recreated = true;
+        top.first = None;
     }
 
     /// An illegal address space interrupt: the run stops where the board
@@ -5670,18 +6293,108 @@ impl<'p> Machine<'p> {
         if (ureg >> 4) & 0xF == 1 && self.pm_store_at + 2 >= self.instret && self.pm_store_at < self.instret {
             self.pm_store_load[(ureg & 15) as usize] = self.instret;
         }
+        // A normal-word load by a long-word address loads the long word:
+        // its first word into the register named, the second into the
+        // other of its pair (the board, 2026-12-18: `R7 = DM(I4, M4)`
+        // loads R7 and R6, `R8 = DM(1, I4)` R8 and R9, `I11 = DM(I4, M4)`
+        // I11 and I10); a user status register takes the first alone
+        // (`USTAT1 = DM(I4, M4)` leaves USTAT2).
+        if !lw && (0x0004_8000..0x0008_0000).contains(&addr) {
+            // In SIMD PEy loads nothing (the board, 2026-12-18: `R7 =
+            // DM(I4, M4)` loads R7 and R6 and leaves S7).
+            if self.pey {
+                return Ok(());
+            }
+            let Some(pair) = Self::lw_pairs(ureg) else {
+                return Err(format!("load of register 0x{ureg:02x} by the long-word address 0x{addr:08x} is not modelled"));
+            };
+            let w = self.read32(addr)?;
+            let w2 = self.read32((addr << 3) + 4)?;
+            self.set_ureg(ureg, w)?;
+            return if pair { self.set_ureg(ureg ^ 1, w2) } else { Ok(()) };
+        }
+        let addr = if lw { lw_base(addr) } else { addr };
         let w = self.read32(addr)?;
         if lw {
-            let w2 = self.read32(addr + if is_byte_space(addr) { 4 } else { 1 })?;
-            // A data register pair of either PE: R or, as the
-            // Programming Reference has `S0 = DM(I0, M0) (LW)`, S.
-            if (ureg >> 4) & 0xF != 0 && (ureg >> 4) & 0xF != 5 {
-                return Err("(LW) load into a non-data register".into());
-            }
-            self.set_ureg(ureg & !1, w)?;
-            return self.set_ureg(ureg | 1, w2);
+            // One 64-bit read from L2, as PEy's word of a SIMD load
+            // (`l2_read`; the board, 2026-12-18: `R6 = DM(I5, M5) (LW)`
+            // from L2 takes what a word's load does).
+            self.l2_pair = true;
+            let w2 = self.read32(addr + if is_byte_space(addr) { 4 } else { 1 });
+            self.l2_pair = false;
+            let w2 = w2?;
+            // The register named takes the first word, the other of its
+            // pair the second, a user status register the first alone
+            // (the board, 2026-12-18: `R7 = DM(I4, M4) (LW)` loads R7
+            // and R6, `I11 = ... (LW)` I11 and I10, `I10 = ...` I10 and
+            // I11, `USTAT1 = ... (LW)` USTAT1 alone).
+            self.set_ureg(ureg, w)?;
+            return match Self::lw_pairs(ureg) {
+                Some(true) => self.set_ureg(ureg ^ 1, w2),
+                Some(false) => Ok(()),
+                None => Err(format!("(LW) load into register 0x{ureg:02x} is not modelled")),
+            };
         }
         self.set_ureg(ureg, w)
+    }
+
+    /// A store of `ureg`, a long word of its pair with `lw`: on the board
+    /// (2026-12-18) a long word at an address not on its boundary is the
+    /// long word holding it, in L1 and L2, and a normal-word store by a
+    /// long-word address writes the long word, the register named first
+    /// and the other of its pair second (`DM(1, I4) = R7` writes R7, R6).
+    fn store_ureg(&mut self, ureg: u32, addr: u32, lw: bool) -> Result<(), String> {
+        if !lw {
+            let v = self.store_value(ureg)?;
+            let pair = self.lw_pair(ureg)?;
+            return self.write_word(ureg, addr, v, pair);
+        }
+        let addr = lw_base(addr);
+        let v = self.store_value(ureg)?;
+        let Some(v2) = self.lw_pair(ureg)? else {
+            return Err(format!("(LW) store of register 0x{ureg:02x} is not modelled"));
+        };
+        self.write32(addr, v)?;
+        self.write32(addr + if is_byte_space(addr) { 4 } else { 1 }, v2)
+    }
+
+    /// Whether a register loaded as a long word takes the other of its
+    /// pair too (`load_ureg`): data and DAG registers do (the board,
+    /// 2026-12-18: R, I, M, L and B), a user status register does not;
+    /// None for the rest, not measured.
+    fn lw_pairs(ureg: u32) -> Option<bool> {
+        match (ureg >> 4) & 0xF {
+            0..=5 => Some(true),
+            7 if matches!(ureg & 0xF, 0 | 1 | 0xE | 0xF) => Some(false),
+            _ => None,
+        }
+    }
+
+    /// The other register of a register's pair, for a long-word store
+    /// or one that turns out to be by a long-word address (`write_word`):
+    /// of a data or DAG register or a user status register,
+    /// stored second (the board, 2026-12-18: `DM(I4, M4) = M11` writes
+    /// M11, M10, `= USTAT2 (LW)` USTAT2, USTAT1, `= R7 (LW)` R7, R6).
+    fn lw_pair(&self, ureg: u32) -> Result<Option<u32>, String> {
+        Ok(if Self::lw_pairs(ureg).is_some() { Some(self.ureg(ureg ^ 1)?) } else { None })
+    }
+
+    /// A normal-word store of `v` from `ureg`: by a long-word address the
+    /// long word, `pair` its second word (`store_ureg`).
+    fn write_word(&mut self, ureg: u32, addr: u32, v: u32, pair: Option<u32>) -> Result<(), String> {
+        if !(0x0004_8000..0x0008_0000).contains(&addr) {
+            return self.write32(addr, v);
+        }
+        // In SIMD PEy stores nothing (the board, 2026-12-18: `DM(I4, M4)
+        // = R7` writes R7 and R6, not S7).
+        if self.pey {
+            return Ok(());
+        }
+        let Some(v2) = pair else {
+            return Err(format!("store of register 0x{ureg:02x} by the long-word address 0x{addr:08x} is not modelled"));
+        };
+        self.write32(addr, v)?;
+        self.write32((addr << 3) + 4, v2)
     }
 
     fn store_value(&mut self, ureg: u32) -> Result<u32, String> {
@@ -5712,6 +6425,62 @@ impl<'p> Machine<'p> {
         if (always || written) && self.sts_op_at.wrapping_add(1) != self.instret {
             self.cycles += 1;
         }
+        if matches!(u, 0x60 | 0x61) && self.fetch_reads[1].0 != self.instret {
+            self.fetch_reads = [self.fetch_reads[1], (self.instret, u)];
+        }
+    }
+
+    /// FADDR, the fetch engine's address.  In 48-bit code the
+    /// instruction nine on from the reader's, whatever it ran before
+    /// (the board, 2026-12-18: 0 to 12 NOPs or computes before, NOPs,
+    /// computes, loads or 48-bit immediates after).  In VISA code the
+    /// engine's model (`fetch_cycle`, fitted to it; a unit off where its
+    /// phase is).  A jump, taken, one or two instructions on has turned
+    /// the fetch already (ISA: its target one on, or the target itself),
+    /// one further on not yet (the board: delayed or not, its condition
+    /// true or false): a change of flow there other than an
+    /// unconditional direct jump in 48-bit code stops the run, as
+    /// whether and where it goes is not known yet.
+    fn faddr(&self) -> Result<u32, String> {
+        let isa = (0x0008_0000..0x0010_0000).contains(&self.cur_pc);
+        let mut a = self.ahead_of(self.cur_pc, 1);
+        for k in 1..=2 {
+            if self.changes_flow(a) {
+                let to = match self.prog.code.get(&a).and_then(|d| d.instr.as_ref().ok()) {
+                    Some(Instruction::Branch { cond: 31, call: false, target, la: false, ci: false, .. }) if isa => Self::resolve(a, *target).get(),
+                    _ => return Err(format!("read of FADDR with a change of flow at 0x{a:x} right after is not modelled")),
+                };
+                return Ok(to + 2 - k);
+            }
+            a = self.ahead_of(a, 1);
+        }
+        if isa {
+            return Ok(self.ahead_of(self.cur_pc, 9));
+        }
+        Ok(self.fetch_peek(1))
+    }
+
+    /// DADDR, the decoder's address: the instruction five on from the
+    /// reader's, four with a read of FADDR or DADDR one to three
+    /// instructions before, five again from four on (the board,
+    /// 2026-12-18, ISA and VISA, after a call, a jump, NOPs and reads of
+    /// ASTATX, LCNTR, MODE1, PCSTKP, IRPTL, CURLCNTR, STKYX, PC, IMASK or
+    /// USTAT1 alike, NOPs or computes between).  The count runs on in
+    /// order whatever the instructions: a jump, delayed or not, taken or
+    /// not, one to five instructions on changes nothing (the board, ISA).
+    fn daddr(&self) -> Result<u32, String> {
+        let mut k = 5;
+        if let Some(&(at, _)) = self.fetch_reads.iter().filter(|r| r.0 < self.instret).max() {
+            if self.instret - at <= 3 {
+                k = 4;
+            }
+        }
+        let mut a = self.cur_pc;
+        for _ in 0..k {
+            let d = self.prog.code.get(&a).ok_or_else(|| format!("read of DADDR at 0x{:x}: no instruction at 0x{a:x}", self.cur_pc))?;
+            a += d.len.max(1);
+        }
+        Ok(a)
     }
 
     // ------------------------------------------------------------------
@@ -8315,7 +9084,12 @@ impl<'p> Machine<'p> {
     /// `(LA)`: leave the innermost loop, popping its loop, counter and
     /// PC stack entries.
     fn loop_abort(&mut self) -> Result<(), String> {
-        let lp = self.loops.pop().ok_or("(LA) outside a hardware loop")?;
+        // With no loop open it pops nothing (the board, 2026-12-18: LADDR,
+        // CURLCNTR and PCSTKP as before) and stalls as ever.
+        let Some(lp) = self.loops.pop() else {
+            self.cycles += 4;
+            return Ok(());
+        };
         self.cycles += lp.exit.cost(false);
         self.curlcntr.pop();
         self.pcstk.pop();
@@ -9333,8 +10107,18 @@ impl<'p> Machine<'p> {
         }
         match exclusive {
             Some(Some((true, write))) => {
+                // In SIMD ASTATY's too (the board, 2026-12-18).
                 self.astat.az = false;
-                self.cycles = ex_start + Self::ex_cycles(write, prev) - 1;
+                if self.mode1 & MODE1_PEYEN != 0 {
+                    self.astat_y.az = false;
+                }
+                // On the fabric's clock, SYSCLK: a load ends on an edge, a
+                // store a cycle past one (the board, 2026-12-18: a load
+                // after 0, 2, 4 or 8 NOPs 24 cycles by EMUCLK, after 1
+                // NOP 23; a store 25, after 1 NOP 26; plain loads 22 at
+                // either).
+                let n = ex_start + Self::ex_cycles(write, prev);
+                self.cycles = if write { sysclk_edge(n - 3) + 1 } else { sysclk_edge(n - 1) };
                 self.ex_prev = if write { ExPrev::ExStore } else { ExPrev::ExLoad };
             }
             _ if Self::data_access(&instr) == Some(true) => self.ex_prev = ExPrev::Store,
@@ -10069,8 +10853,13 @@ impl<'p> Machine<'p> {
         }
 
         // Loop back at the end of a hardware loop.
-        if let Some(lp) = self.loops.last().cloned() {
+        if let Some(mut lp) = self.loops.last().cloned() {
             if pc == lp.end && self.pending.is_none() && self.pc.get() == next {
+                lp.start = self.loop_back_check(&lp).map_err(Self::stop)?;
+                self.loop_stack_at = None;
+                if let Some(top) = self.loops.last_mut() {
+                    top.start = lp.start;
+                }
                 let done = if lp.term == 15 {
                     let c = self.curlcntr.last_mut().expect("counter for LCE loop");
                     if *c == 1 {
@@ -10272,6 +11061,9 @@ impl<'p> Machine<'p> {
             if let Some((target, left)) = self.pending {
                 if left <= 1 {
                     self.pending = None;
+                    if std::mem::take(&mut self.pending_pop) {
+                        self.interrupt_pop().map_err(Self::stop)?;
+                    }
                     self.pc = target;
                     self.refill = true;
                     self.landed = true;
@@ -10291,6 +11083,14 @@ impl<'p> Machine<'p> {
         }
         if self.mdma.busy() || self.fir.busy() || self.l1_ports.iter().any(|p| !p.words.is_empty()) {
             self.contend(pc, entry).map_err(Self::stop)?;
+        }
+        if self.cycles >= self.timer_due {
+            self.timer_sync().map_err(Self::stop)?;
+        }
+        let lce = (self.curlcntr.len(), self.curlcntr.last().copied());
+        if lce != self.lce_seen {
+            self.lce_seen = lce;
+            self.lce_changed_at = self.instret;
         }
         Ok(true)
     }
@@ -10323,35 +11123,17 @@ impl<'p> Machine<'p> {
     /// the DAG registers as they were before PEx's half moved them.
     fn simd_y(&mut self, instr: &Instruction, before: [u32; 16], pc: u32, next: u32) -> Result<(), String> {
         use Instruction::*;
-        // The Programming Reference gives the bit FIFO meaning in SISD
-        // only, and it has not been measured in SIMD.
-        let fifo = match *instr {
-            ImmShift { shift_type: 1, sub_op, .. } | ImmShiftMem { shift_type: 1, sub_op, .. } => {
-                matches!(sub_op, 0x4 | 0x6 | 0xD | 0xF)
-            }
-            _ => matches!(
-                Self::instr_compute(instr),
-                Some(ComputeOp::Shift(
-                    ShiftOp::Bitdep { .. } | ShiftOp::Bitext { .. } | ShiftOp::BffwrpRead { .. } | ShiftOp::BffwrpWrite { .. }
-                ))
-            ),
-        };
-        if fifo {
-            return Err("the bit FIFO in SIMD mode is not modelled (not measured on the board)".into());
-        }
         // A transfer from a data register into one with no complement is
         // PEx's alone; PEy runs only the compute beside it (on the board
-        // `R1 = R15 + R2, M4 = R15` leaves M4 with R15, not S15).  Under a
-        // condition the transfer needs it true in both elements (Type 5a),
-        // which is not modelled.
+        // `R1 = R15 + R2, M4 = R15` leaves M4 with R15, not S15), under a
+        // condition by PEx's condition alone (the board, 2026-12-18: `IF
+        // EQ R5 = R2 + R3, M4 = R15` moves R15 to M4 when ASTATX.AZ is
+        // set, whatever ASTATY's).
         let compute_only;
         let instr = match *instr {
             UregTransfer { src_ureg, dst_ureg, cond, compute: Some(compute) }
                 if is_complemented(src_ureg) && !is_complemented(dst_ureg) =>
             {
-                if cond != 31 {
-                    return Err("SIMD conditional transfer into a register with no complement is not modelled".into());
-                }
                 compute_only = Compute { cond, compute };
                 &compute_only
             }
@@ -10369,7 +11151,12 @@ impl<'p> Machine<'p> {
                     (true, 31) => return Ok(()),
                     (true, 0..=14) => cond + 16,
                     (true, 16..=30) => cond - 16,
-                    (true, _) => return Err("SIMD ELSE compute under this condition is not modelled".into()),
+                    // NOT LCE is the sequencer's, the same in both
+                    // elements: the ELSE part runs in PEy when it is false
+                    // (the board, 2026-12-18: out of a loop neither runs).
+                    (true, 15) if self.cond(15)? => return Ok(()),
+                    (true, 15) => 31,
+                    (true, _) => return Err(format!("SIMD ELSE compute under condition {cond}")),
                 };
                 branch_compute = Compute { cond, compute: c.op };
                 &branch_compute
@@ -10380,7 +11167,12 @@ impl<'p> Machine<'p> {
                     (true, 31) => return Ok(()),
                     (true, 0..=14) => cond + 16,
                     (true, 16..=30) => cond - 16,
-                    (true, _) => return Err("SIMD ELSE compute under this condition is not modelled".into()),
+                    // NOT LCE is the sequencer's, the same in both
+                    // elements: the ELSE part runs in PEy when it is false
+                    // (the board, 2026-12-18: out of a loop neither runs).
+                    (true, 15) if self.cond(15)? => return Ok(()),
+                    (true, 15) => 31,
+                    (true, _) => return Err(format!("SIMD ELSE compute under condition {cond}")),
                 };
                 branch_compute = Compute { cond, compute: op };
                 &branch_compute
@@ -10399,6 +11191,13 @@ impl<'p> Machine<'p> {
         };
         let doubled = match *instr {
             Branch { .. } | IndirectBranch { compute: None, .. } | Return { compute: None, .. } => false,
+            // The same in SIMD (the board, 2026-12-18: SYNC, RFRAME and
+            // CJUMP do what they do in SISD; CJUMP's R2 is S2 too).
+            Sync | Rframe | Idle | EmuIdle => false,
+            CJump { .. } | CJumpPc { .. } => {
+                self.s[2] = self.r[2];
+                false
+            }
             // The status stack holds both elements' ASTAT: one push.
             StackOp { .. } | CacheOp { .. } => false,
             Compute { .. } => true,
@@ -10448,7 +11247,11 @@ impl<'p> Machine<'p> {
             UregDagMove { .. } | UregMemAccess { .. } | SubWordMove { .. } => false,
             // Its own PEy half: the ELSE part when PEy's condition is false.
             JumpElseMove { .. } => true,
-            _ => return Err("instruction not modelled in SIMD mode".into()),
+            // Made into a compute above, or run before (exclusive()).
+            // No arm for any other: a new form needs its SIMD rule here.
+            BranchCompute { .. } | IndirectBranch { compute: Some(_), .. } | Return { compute: Some(_), .. } | RegisterSwap { .. } | ExclusiveMove { .. } => {
+                return Err(format!("{instr:?} reached simd_y"))
+            }
         };
         if !doubled {
             return Ok(());
@@ -10497,8 +11300,14 @@ impl<'p> Machine<'p> {
         res.map(|_| ())
     }
 
-    /// Swap PEx's and PEy's register files, flags and stickies.
+    /// Swap PEx's and PEy's register files, flags, stickies and bit FIFOs.
     fn swap_pe(&mut self) {
+        let y = &mut *self.fifo_y;
+        std::mem::swap(&mut self.bff, &mut y.bff);
+        std::mem::swap(&mut self.bffwrp, &mut y.bffwrp);
+        std::mem::swap(&mut self.bffwrp_hist, &mut y.hist);
+        std::mem::swap(&mut self.bffwrp_changed, &mut y.changed);
+        std::mem::swap(&mut self.bffwrp_hist_raw, &mut y.hist_raw);
         std::mem::swap(&mut self.r, &mut self.s);
         std::mem::swap(&mut self.astat, &mut self.astat_y);
         std::mem::swap(&mut self.producers, &mut self.producers_y);
@@ -10585,6 +11394,7 @@ impl<'p> Machine<'p> {
                 r?
             }
             Return {
+                interrupt,
                 cond,
                 delayed,
                 els,
@@ -10619,6 +11429,16 @@ impl<'p> Machine<'p> {
                     self.sf_fwd_set(fwd_alt, &c);
                 }
                 if taken {
+                    // RTI as (CI) and RTS together (the board, 2026-12-18:
+                    // as many cycles as RTS).
+                    if interrupt {
+                        let pop = self.interrupt_return();
+                        if delayed {
+                            self.pending_pop = pop;
+                        } else if pop {
+                            self.interrupt_pop()?;
+                        }
+                    }
                     self.flush(delayed);
                     let t = self.pcstk.pop().ok_or("RTS with an empty PC stack")?;
                     self.branch_to(t, delayed)?;
@@ -10668,13 +11488,13 @@ impl<'p> Machine<'p> {
                 la,
                 ci,
             } => {
-                if ci {
-                    return Err("(CI) is not modelled".into());
-                }
                 if self.cond_both(cond)? {
                     let t = Self::resolve(pc, target);
                     if la {
                         self.loop_abort()?;
+                    }
+                    if ci {
+                        self.clear_interrupt(delayed)?;
                     }
                     // Only an unconditional jump to itself with no delay
                     // slots runs nothing else again: a conditional or
@@ -10685,7 +11505,7 @@ impl<'p> Machine<'p> {
                     self.flush(delayed);
                     if call {
                         let ra = self.return_address(SeqAddr::new(next), delayed);
-                        self.pcstk.push(ra);
+                        self.pcstk_push(ra, 0);
                         if delayed {
                             self.pending = Some((t, 2));
                         } else {
@@ -10705,9 +11525,6 @@ impl<'p> Machine<'p> {
                 ci,
                 compute,
             } => {
-                if ci {
-                    return Err("(CI) is not modelled".into());
-                }
                 // In SIMD the jump needs the condition in both elements,
                 // each element's compute only its own (the board,
                 // 2026-12-07: `IF EQ JUMP (PC, L), R0 = R1 + R2` with EQ in
@@ -10718,6 +11535,9 @@ impl<'p> Machine<'p> {
                 let taken = self.cond_both(cond)?;
                 if taken && la {
                     self.loop_abort()?;
+                }
+                if taken && ci {
+                    self.clear_interrupt(delayed)?;
                 }
                 // Type 9a: a compute runs if the condition holds, an ELSE
                 // compute if it does not ("(if PEx COND) compute", "ELSE (if
@@ -10748,7 +11568,7 @@ impl<'p> Machine<'p> {
                     let t = pc_relative(pc, offset.into());
                     if call {
                         let ra = self.return_address(SeqAddr::new(next), delayed);
-                        self.pcstk.push(ra);
+                        self.pcstk_push(ra, 0);
                         if delayed {
                             self.pending = Some((t, 2));
                         } else {
@@ -10778,11 +11598,12 @@ impl<'p> Machine<'p> {
                     };
                     if access.write {
                         let v = self.store_value(dreg)?;
+                        let pair = self.lw_pair(dreg)?;
                         if let Some(c) = compute {
                             self.compute(&c)?;
                         }
                         self.cond_store_wait(cond, addr);
-                        self.write32(addr, v)?;
+                        self.write_word(dreg, addr, v, pair)?;
                     } else {
                         if let Some(c) = compute {
                             self.compute(&c)?;
@@ -10862,22 +11683,32 @@ impl<'p> Machine<'p> {
                 // as normal-word dual loads, the halves in two blocks).
                 let lw_space = |a: u32| (0x0004_0000..0x0008_0000).contains(&a);
                 'normal: {
-                if !lw_space(dm_addr) && !lw_space(pm_addr) {
+                let (dm_lw, pm_lw) = (lw_space(dm_addr), lw_space(pm_addr));
+                if !dm_lw && !pm_lw {
                     break 'normal;
                 }
-                if !lw_space(dm_addr) || !lw_space(pm_addr) {
-                    return Err("a dual access with one half in long-word space is not modelled".into());
-                }
-                if !simd && dm.dreg & 14 == pm.dreg & 14 {
-                    return Err("SISD long-word dual access of one register pair is not modelled".into());
-                }
+                // With one half in long-word space and the other not, each
+                // goes by its own rule: the long word as above, the normal
+                // word as in any dual move, in SIMD PEx's and PEy's; DM's
+                // half first, so a PM store to a word DM's half stores
+                // leaves PM's, and DM's long-word load of the pair PM's
+                // loads keeps DM's words (the board, 2026-12-18: SISD and
+                // SIMD, every mix of loads and stores; `R6 = DM(I4, M4),
+                // R7 = PM(I12, M12)`, both long words, loads R6 and R7 from
+                // DM's, and the stores `DM(I4, M4) = R6, PM(I12, M12) = R7`
+                // write R6, R7 and R7, R6).
                 let pair = |m: &Self, n: u32| (m.rf(n), m.rf(n ^ 1));
-                let dm_val = dm.write.then(|| pair(self, dm.dreg));
-                let pm_val = match (pm.write, simd) {
+                let dm_x = dm.write.then(|| if dm_lw { pair(self, dm.dreg) } else { (self.rf(dm.dreg), 0) });
+                let pm_x = match (pm.write, simd && pm_lw) {
                     (false, _) => None,
-                    (true, false) => Some(pair(self, pm.dreg)),
                     (true, true) => Some(self.as_pey(|m| Ok(pair(m, pm.dreg)))?),
+                    (true, false) => Some(if pm_lw { pair(self, pm.dreg) } else { (self.rf(pm.dreg), 0) }),
                 };
+                let y_word = |m: &mut Self, w: bool, lw: bool, n: u32| -> Result<u32, String> {
+                    if w && simd && !lw { m.as_pey(|m| Ok(m.rf(n))) } else { Ok(0) }
+                };
+                let dm_y = y_word(self, dm.write, dm_lw, dm.dreg)?;
+                let pm_y = y_word(self, pm.write, pm_lw, pm.dreg)?;
                 self.dual_pm_l2 = false;
                 if let Some(c) = compute {
                     self.compute(&c)?;
@@ -10885,37 +11716,54 @@ impl<'p> Machine<'p> {
                         self.as_pey(|m| m.compute(&c))?;
                     }
                 }
-                let (dm_b, pm_b) = (dm_addr << 3, pm_addr << 3);
-                match dm_val {
-                    Some((a, b)) => {
-                        self.write32(dm_b, a)?;
-                        self.write32(dm_b + 4, b)?;
-                    }
-                    None => {
-                        let (a, b) = (self.read32(dm_b)?, self.read32(dm_b + 4)?);
-                        self.set_rf(dm.dreg, a);
-                        self.set_rf(dm.dreg ^ 1, b);
-                    }
-                }
-                let dm_blocks = self.data_blocks;
-                match pm_val {
-                    Some((a, b)) => {
-                        self.write32(pm_b, a)?;
-                        self.write32(pm_b + 4, b)?;
-                    }
-                    None => {
-                        let (a, b) = (self.read32(pm_b)?, self.read32(pm_b + 4)?);
-                        let set = |m: &mut Self| {
-                            m.set_rf(pm.dreg, a);
-                            m.set_rf(pm.dreg ^ 1, b);
-                            Ok(())
-                        };
-                        if simd {
-                            self.as_pey(set)?;
-                        } else {
-                            set(self)?;
+                let (dm_b, pm_b) = (if dm_lw { dm_addr << 3 } else { dm_addr }, if pm_lw { pm_addr << 3 } else { pm_addr });
+                // A long word's half: `pey` for PM's in SIMD.
+                let long = |m: &mut Self, b: u32, v: Option<(u32, u32)>, n: u32, pey: bool| -> Result<(), String> {
+                    match v {
+                        Some((x, y)) => {
+                            m.write32(b, x)?;
+                            m.write32(b + 4, y)
+                        }
+                        None => {
+                            let (x, y) = (m.read32(b)?, m.read32(b + 4)?);
+                            let set = |m: &mut Self| {
+                                m.set_rf(n, x);
+                                m.set_rf(n ^ 1, y);
+                                Ok(())
+                            };
+                            if pey { m.as_pey(set) } else { set(m) }
                         }
                     }
+                };
+                // A normal word's half, PEx's then in SIMD PEy's.
+                let word = |m: &mut Self, a: u32, i: usize, v: Option<(u32, u32)>, vy: u32, n: u32| -> Result<(), String> {
+                    match v {
+                        Some((x, _)) => m.write32(a, x)?,
+                        None => m.load_via(i, n, a, false)?,
+                    }
+                    if simd {
+                        m.as_pey(|m| match v {
+                            Some(_) => m.write32(a, vy),
+                            None => m.load_via(i, n, a, false),
+                        })?;
+                    }
+                    Ok(())
+                };
+                if dm_lw {
+                    long(self, dm_b, dm_x, dm.dreg, false)?;
+                } else {
+                    word(self, dm_addr, (dm.i_reg & 7) as usize, dm_x, dm_y, dm.dreg)?;
+                }
+                let dm_pair = pair(self, dm.dreg);
+                let dm_blocks = self.data_blocks;
+                if pm_lw {
+                    long(self, pm_b, pm_x, pm.dreg, simd)?;
+                } else {
+                    word(self, pm_addr, 8 + (pm.i_reg & 7) as usize, pm_x, pm_y, pm.dreg)?;
+                }
+                if dm_lw && !dm.write && !pm.write && !simd && dm.dreg & 14 == pm.dreg & 14 {
+                    self.set_rf(dm.dreg, dm_pair.0);
+                    self.set_rf(dm.dreg ^ 1, dm_pair.1);
                 }
                 self.data_blocks = dm_blocks | (self.data_blocks & (DATA_IN_L2 | DATA_WRITTEN));
                 // Both halves in one L1 block wait a cycle, loads as well
@@ -11058,9 +11906,6 @@ impl<'p> Machine<'p> {
                 ci,
                 compute,
             } => {
-                if ci {
-                    return Err("(CI) is not modelled".into());
-                }
                 // In SIMD the jump needs the condition in both elements,
                 // each element's compute only its own (the board,
                 // 2026-12-07: `IF EQ JUMP (PC, L), R0 = R1 + R2` with EQ in
@@ -11071,6 +11916,9 @@ impl<'p> Machine<'p> {
                 let taken = self.cond_both(cond)?;
                 if taken && la {
                     self.loop_abort()?;
+                }
+                if taken && ci {
+                    self.clear_interrupt(delayed)?;
                 }
                 if let Some(c) = compute {
                     // As Type 9a's PC-relative form (BranchCompute), the
@@ -11113,7 +11961,7 @@ impl<'p> Machine<'p> {
                     let t = self.dag_target(pm_i, pm_m);
                     if call {
                         let ra = self.return_address(SeqAddr::new(next), delayed);
-                        self.pcstk.push(ra);
+                        self.pcstk_push(ra, 0);
                     }
                     if delayed {
                         self.pending = Some((t, 2));
@@ -11459,22 +12307,48 @@ impl<'p> Machine<'p> {
                 // The loop address and counter stacks pop together; the
                 // counter entry is the one an LCE loop pushed, as (LA)
                 // pops it.
+                // With the stack empty a pop does nothing, at no cost (the
+                // board, 2026-12-18: POP LOOP and POP PCSTK so, POP STS as
+                // long as with an entry).
+                if ops & 0x60 != 0 || ops & 0x06 != 0 {
+                    self.loop_stack_at = Some(self.instret);
+                }
                 if ops & 0x20 != 0 {
-                    let lp = self.loops.pop().ok_or("POP LOOP with an empty loop stack")?;
-                    self.cycles += lp.exit.cost(false);
-                    self.curlcntr.pop();
+                    if let Some(lp) = self.loops.pop() {
+                        self.cycles += lp.exit.cost(false);
+                        self.curlcntr.pop();
+                        if !lp.recreated {
+                            let laddr = self.laddr_of(&lp);
+                            self.popped_loops.push((laddr, lp));
+                            if self.popped_loops.len() > 6 {
+                                self.popped_loops.remove(0);
+                            }
+                        }
+                    }
                 }
                 if ops & 0x02 != 0 {
-                    self.pcstk.pop().ok_or("POP PCSTK with an empty PC stack")?;
+                    self.pcstk.pop();
+                }
+                // A push moves the pointer: LADDR's new entry 0, CURLCNTR
+                // LCNTR, PCSTK the address after the PUSH (the board,
+                // 2026-12-18, VISA and not; in a delayed CALL's slot on top
+                // of the CALL's entry).
+                if ops & 0x40 != 0 {
+                    if self.loops.len() >= 6 {
+                        return Err("loop stack overflow".into());
+                    }
+                    let lp = self.pushed_loop();
+                    self.loops.push(lp);
+                    self.curlcntr.push(self.lcntr);
+                }
+                if ops & 0x04 != 0 {
+                    self.pcstk_push(SeqAddr::new(next), 0);
                 }
                 // A push or a pop of the status stack waits five cycles
                 // (the board, 2026-12-08, by EMUCLK: `PUSH STS` and `POP
                 // STS` each, whatever comes before or after, two in a row
                 // ten).
                 if ops & 0x18 != 0 {
-                    if self.mode1_zeroed {
-                        return Err("a status push or pop after MODE1 was written 0 as a register is not modelled".into());
-                    }
                     self.cycles += 5;
                     self.sts_op_at = self.instret;
                     // A pop ends the wait a status-register write just
@@ -11500,35 +12374,11 @@ impl<'p> Machine<'p> {
                     self.mode1_written = Some((self.instret, self.mode1));
                     self.mode1 &= !self.mmask;
                 }
-                if ops & 0x08 != 0 {
-                    // ASTATy too (the board, 2026-12-07, SISD and SIMD).
-                    let (m1, a, ay) = self.sts.pop().ok_or("POP STS with an empty stack")?;
-                    // So from a status pop on (the board, 2026-12-08:
-                    // `PUSH STS; BFFWRP = 105; POP STS; IF SF JUMP` jumps,
-                    // BFFWRP 26 before).
-                    self.bffwrp_hist.clear();
-                    self.bsat_prev = self.bsat;
-                    self.bsat = m1 & MODE1_ALUSAT != 0;
-                    self.bsat_cyc = None;
-                    self.bsat_at = self.instret;
-                    self.astat_y = Astat::from_u32(ay);
-                    // The instruction after it runs under MODE1 as it was
-                    // before (the board, 2026-12-07: with ALUSAT on, which
-                    // the PUSH cleared by MMASK, an add right after the POP
-                    // wraps).
-                    self.mode1_written = Some((self.instret, self.mode1));
-                    self.mode1 = m1;
-                    self.astat = Astat::from_u32(a);
+                if ops & 0x08 != 0 && !self.sts.is_empty() {
+                    self.status_pop()?;
                 }
-                // PEYEN from the status stack takes effect at once, where
-                // a MODE1 write takes an instruction (the board,
-                // 2026-12-07: the compute right after PUSH STS runs in PEx
-                // alone, the one right after POP STS in both).
-                if ops & 0x18 != 0 {
+                if ops & 0x10 != 0 {
                     self.peyen_lag = self.mode1 & MODE1_PEYEN != 0;
-                }
-                if ops & !0x3B != 0 {
-                    return Err(format!("stack op {ops:#x} is not modelled"));
                 }
             }
             CJump { .. } | CJumpPc { .. } => {
@@ -11585,7 +12435,12 @@ impl<'p> Machine<'p> {
                     self.dag_wait(m);
                     let mv = self.m[m - 16] as i32;
                     let store = if write { Some(self.store_value(ureg)?) } else { None };
-                    let store2 = if write && lw { Some(self.store_value(ureg | 1)?) } else { None };
+                    let store2 = if write && lw && ureg & 0xFF != UREG_PX {
+                        Some(self.lw_pair(ureg)?.ok_or_else(|| format!("(LW) store of register 0x{ureg:02x} is not modelled"))?)
+                    } else {
+                        None
+                    };
+                    let pair = if write && !lw { self.lw_pair(ureg)? } else { None };
                     let addr = if post_modify {
                         let a = self.post_modify(n, mv);
                         self.cond_dag_update(cond, n);
@@ -11605,9 +12460,12 @@ impl<'p> Machine<'p> {
                         None if ureg & 0xFF == UREG_PX => self.px_load(addr, lw)?,
                         Some(v) => {
                             self.cond_store_wait(cond, addr);
-                            self.write32(addr, v)?;
                             if let Some(v2) = store2 {
+                                let addr = lw_base(addr);
+                                self.write32(addr, v)?;
                                 self.write32(addr + if is_byte_space(addr) { 4 } else { 1 }, v2)?;
+                            } else {
+                                self.write_word(ureg, addr, v, pair)?;
                             }
                         }
                         None => {
@@ -11841,12 +12699,7 @@ impl<'p> Machine<'p> {
                         self.px_load(addr, lw)?;
                     }
                 } else if write {
-                    let v = self.store_value(ureg)?;
-                    self.write32(addr, v)?;
-                    if lw {
-                        let v2 = self.store_value(ureg | 1)?;
-                        self.write32(addr + if is_byte_space(addr) { 4 } else { 1 }, v2)?;
-                    }
+                    self.store_ureg(ureg, addr, lw)?;
                 } else {
                     self.load_via(n, ureg, addr, lw)?;
                 }
@@ -11966,7 +12819,17 @@ impl<'p> Machine<'p> {
                 self.dag_wait(16 + ((m_reg & 7) + if pm { 8 } else { 0 }) as usize);
                 let mv = self.m[((m_reg & 7) + if pm { 8 } else { 0 }) as usize] as i32;
                 let addr = self.post_modify(n, mv);
-                self.write32(addr, value)?;
+                // By a long-word address the long word, the value in both
+                // words, PEy's store in SIMD nothing (the board,
+                // 2026-12-18: `DM(I4, M4) = 0x55`).
+                if (0x0004_8000..0x0008_0000).contains(&addr) {
+                    if !self.pey {
+                        self.write32(addr, value)?;
+                        self.write32((addr << 3) + 4, value)?;
+                    }
+                } else {
+                    self.write32(addr, value)?;
+                }
             }
             SubWordMove {
                 width,
@@ -12009,6 +12872,9 @@ impl<'p> Machine<'p> {
                         return Err(format!("{} access to 0x{a:08x}, outside byte space", width.suffix()));
                     }
                     // PEy takes the bytes after PEx's.
+                    if !self.pey {
+                        self.sub_x = a;
+                    }
                     let a = if self.pey { a + k } else { a };
                     let void = std::mem::take(&mut self.sub_word_void);
                     match store {
@@ -12065,12 +12931,7 @@ impl<'p> Machine<'p> {
                         self.px_load(addr, lw)?;
                     }
                 } else if write {
-                    let v = self.store_value(ureg)?;
-                    self.write32(addr, v)?;
-                    if lw {
-                        let v2 = self.store_value(ureg | 1)?;
-                        self.write32(addr + if is_byte_space(addr) { 4 } else { 1 }, v2)?;
-                    }
+                    self.store_ureg(ureg, addr, lw)?;
                 } else {
                     self.load_ureg(ureg, addr, lw)?;
                 }
@@ -12087,17 +12948,46 @@ impl<'p> Machine<'p> {
     /// 2026-12-08: through `ifz_buf + 0x78` in block 1, 0x2C2AF8, six
     /// bytes at 0x2C4074, little-endian, the words of the buffer left as
     /// they were; `+ 0x7C` six bytes on).
-    fn px_bytes(a: u32) -> Result<u32, String> {
-        let base = match a {
+    ///
+    /// Blocks 2 and 3 go by the same rule, an unaligned address by its
+    /// word's (the board, 2026-12-18: at block 2's or 3's +0x10000 the six
+    /// bytes at +0x18000; +0x10001 to +0x10003 the same).  Past the
+    /// block's end it is not known where they go: the board loads back
+    /// what was stored, at none of the places guessed.  None for L2,
+    /// where PX moves a word (`px_store`).
+    fn px_bytes(&self, a: u32) -> Result<Option<u32>, String> {
+        // By a normal-word address as by its byte address (the board,
+        // 2026-12-18: at normal word 0xB2000 the six bytes at 0x2CC000,
+        // block 1's place of byte 0x2C8000).
+        let b = match word_to_byte(a) {
+            Some(b) if is_byte_space(a) || (0x0008_0000..0x0010_0000).contains(&a) => b,
+            _ => return Err(format!("a 48-bit PX transfer at 0x{a:08x}, by a word address, is not modelled")),
+        };
+        let base = match b {
             0x0024_0000..=0x0026_FFFF => 0x0024_0000,
             0x002C_0000..=0x002E_FFFF => 0x002C_0000,
-            _ => return Err(format!("a 48-bit PX transfer at 0x{a:08x}, outside L1 blocks 0 and 1 in byte space, is not modelled")),
+            0x0030_0000..=0x0032_FFFF => 0x0030_0000,
+            0x0038_0000..=0x003A_FFFF => 0x0038_0000,
+            _ if self.phys(b)?.is_some_and(is_l2) => return Ok(None),
+            _ => return Err(format!("a 48-bit PX transfer at 0x{a:08x}, outside L1 and L2, is not modelled")),
         };
-        let p = base + (a - base) / 4 * 6;
-        if a % 4 != 0 || p + 6 > base + 0x3_0000 {
-            return Err(format!("a 48-bit PX transfer at 0x{a:08x} is not modelled"));
+        let p = base + (b - base) / 4 * 6;
+        if p + 6 > base + 0x3_0000 {
+            return Err(format!("a 48-bit PX transfer at 0x{a:08x}, its six bytes past the block's end, is not modelled"));
         }
-        Ok(p)
+        Ok(Some(p))
+    }
+
+    /// The byte address of the long word a long-word PX transfer at `a`
+    /// moves: the one holding it, by a byte or a normal-word address
+    /// (the board, 2026-12-18: `DM(I4, M4) = PX (LW)` with I4 the normal
+    /// word of a long word's first or second word writes that long
+    /// word).
+    fn px_long(a: u32) -> Result<u32, String> {
+        match word_to_byte(a) {
+            Some(b) => Ok(b & !7),
+            None => Err(format!("a long-word PX transfer at 0x{a:08x} is not modelled")),
+        }
     }
 
     /// A store of PX: (LW) PX1 to the long word's first word, PX2 to its
@@ -12106,14 +12996,15 @@ impl<'p> Machine<'p> {
     /// writes that long word); else its 48 bits (`px_bytes`).
     fn px_store(&mut self, a: u32, lw: bool) -> Result<(), String> {
         if lw {
-            if !is_byte_space(a) {
-                return Err("a long-word PX transfer to normal-word space is not modelled".into());
-            }
-            let a = a & !7;
+            let a = Self::px_long(a)?;
             self.write32(a, self.px as u32)?;
             return self.write32(a + 4, (self.px >> 32) as u32);
         }
-        let p = Self::px_bytes(a)?;
+        // In L2 PX1 alone, a word (the board, 2026-12-18: at 0x200F0000
+        // PX1 there, the word after kept).
+        let Some(p) = self.px_bytes(a)? else {
+            return self.write32(a, self.px as u32);
+        };
         self.check_code_store(p, 6)?;
         self.note_block(p);
         self.data_blocks |= DATA_WRITTEN;
@@ -12126,16 +13017,17 @@ impl<'p> Machine<'p> {
     /// A load of PX, as `px_store` places it.
     fn px_load(&mut self, a: u32, lw: bool) -> Result<(), String> {
         if lw {
-            if !is_byte_space(a) {
-                return Err("a long-word PX transfer to normal-word space is not modelled".into());
-            }
-            let a = a & !7;
+            let a = Self::px_long(a)?;
             let lo = self.read32(a)?;
             let hi = self.read32(a + 4)?;
             self.px = u64::from(hi) << 32 | u64::from(lo);
             return Ok(());
         }
-        let p = Self::px_bytes(a)?;
+        // In L2 a word into PX1, PX2 cleared (the board, 2026-12-18).
+        let Some(p) = self.px_bytes(a)? else {
+            self.px = u64::from(self.read32(a)?);
+            return Ok(());
+        };
         self.note_block(p);
         let mut b = [0u8; 8];
         for k in 0..6 {
@@ -12181,6 +13073,9 @@ impl<'p> Machine<'p> {
         if self.loops.len() >= 6 {
             return Err("loop stack overflow".into());
         }
+        // A change to the stacks before the DO is not one to this loop
+        // (`loop_back_check`; the board measured changes in its body).
+        self.loop_stack_at = None;
         if let Some(outer) = self.loops.last() {
             if outer.end == end {
                 return Err(format!("nested loops share the end address 0x{end:x}"));
@@ -12214,7 +13109,7 @@ impl<'p> Machine<'p> {
             self.lcntr = c;
         }
         self.curlcntr.push(self.lcntr);
-        self.pcstk.push(SeqAddr::new(start));
+        self.pcstk_push(SeqAddr::new(start), PCSTK_LOOP);
         self.loops.push(HwLoop {
             start,
             end,
@@ -12235,6 +13130,8 @@ impl<'p> Machine<'p> {
                 ..FirstPass::default()
             }),
             exit: LoopExit::default(),
+            laddr: None,
+            recreated: false,
         });
         Ok(())
     }
@@ -12754,9 +13651,20 @@ mod tests {
         // Its condition false: no load, AZ kept.
         let m = ok(&["I0 = 0x20000100", "R2 = 5", "R12 = R12 - R12", "IF NE R2 = DM(I0,M0) (EX)", "R3 = ASTATX"]);
         assert_eq!((m.rf(2), m.rf(3) & 1), (5, 1));
+        // SIMD, unaligned and by a word address: the plain access, in
+        // SIMD to L2 ASTATY's AZ cleared too (the board, 2026-12-18).
+        let m = ok(&["R12 = 1", "ASTATX = R12", "ASTATY = R12", "I0 = 0x20000100", "R9 = 0x1234", "DM(I0,M0) = R9", "R9 = 0x5678",
+                     "DM(0x20000104) = R9", "BIT SET MODE1 0x200000", "NOP", "NOP", "R2 = DM(I0,M0) (EX)", "R3 = ASTATX", "R4 = ASTATY",
+                     "BIT CLR MODE1 0x200000", "NOP", "NOP", "R5 = S2"]);
+        assert_eq!((m.rf(2), m.rf(5), m.rf(3) & 1, m.rf(4) & 1), (0x1234, 0x5678, 0, 0));
+        let m = ok(&["I0 = 0x2C0200", "R9 = 0x44332211", "DM(I0,M0) = R9", "R9 = 0x88776655", "DM(0x2C0204) = R9",
+                     "I0 = 0x2C0201", "R2 = DM(I0,M0) (EX)", "I0 = 0xB0080", "R3 = DM(I0,M0) (EX)"]);
+        assert_eq!((m.rf(2), m.rf(3)), (0x55443322, 0x44332211));
+        // Through I0 under BR0: the plain access's reversed address.
+        let m = ok(&["I5 = 0x2C8000", "R9 = 0x111", "DM(0, I5) = R9", "I0 = 0x13400", "M0 = 4", "BIT SET MODE1 0x2", "NOP",
+                     "R7 = DM(I0, M0) (EX)", "BIT CLR MODE1 0x2", "NOP", "R12 = I0"]);
+        assert_eq!((m.rf(7), m.rf(12)), (0x111, 0x13401));
         for (lines, why) in [
-            (&["BIT SET MODE1 0x200000", "NOP", "I0 = 0x20000100", "R2 = DM(I0,M0) (EX)"][..], "SIMD"),
-            (&["I0 = 0x20000102", "R2 = DM(I0,M0) (EX)"][..], "unaligned"),
             (&["R2 = DM(0x30000000) (EX)"][..], "not modelled"),
         ] {
             let (stop, _) = run(lines);
@@ -12772,7 +13680,7 @@ mod tests {
     #[test]
     fn exclusive_accesses_time_as_on_the_board() {
         let cycles = |body: &[&str]| {
-            let mut src = vec!["I0 = 0x2000000C", "I1 = 0x20000010", "M0 = 0", "M1 = 0", "NOP"];
+            let mut src = vec!["I0 = 0x2000000C", "I1 = 0x20000010", "M0 = 0", "M1 = 0", "NOP", "NOP"];
             src.extend_from_slice(body);
             let p = Box::leak(Box::new(program(&src)));
             let mut m = zeroed(p);
@@ -12782,6 +13690,9 @@ mod tests {
         let base = cycles(&[]);
         let t = |body: &[&str]| cycles(body) - base + 1;
         let (lx, sx) = ("R2 = DM(I0,M0) (EX)", "DM(I0,M0) = R2 (EX)");
+        // A cycle earlier against SYSCLK a load takes 24, a store 25 (the
+        // board, 2026-12-18).
+        assert_eq!((t(&["NOP", lx]) - 1, t(&["NOP", sx]) - 1), (24, 25));
         assert_eq!(t(&[lx]), 23);
         assert_eq!(t(&[sx]), 26);
         assert_eq!(t(&[lx, lx]), 45);
@@ -13136,15 +14047,6 @@ mod tests {
         assert_eq!(m.i[6], 0x1234);
     }
 
-    /// The core reaching L1 through its system alias would bypass the L1
-    /// selsim models, so it faults instead of using separate memory.
-    #[test]
-    fn a_core_access_to_the_l1_alias_faults() {
-        let p = Box::leak(Box::new(program(&["R0 = DM (0x28240010)"])));
-        let mut m = zeroed(p);
-        assert!(matches!(m.run(100), Stop::Fault(f) if f.contains("L1 system alias")));
-    }
-
     /// A short-word MODIFY of an address outside byte space is illegal
     /// (Programming Reference, Table 6-12): on the board it raises ILADI.
     /// Inside byte space it steps two bytes a short word.
@@ -13448,7 +14350,9 @@ mod tests {
         };
         let m = send("R0 = 3", "R0 = 0x100221");
         let took = ((m.r[4] - m.r[1]) >> 8) as u64;
-        assert!((340 + 36..340 + 36 + 120).contains(&took), "{took}");
+        // The status poll's reads go some 65 cycles apart, the first after
+        // the SPORT's enable has landed (read32).
+        assert!((340 + 36..340 + 36 + 130).contains(&took), "{took}");
         assert_eq!([(m.r[6] >> 8) as u32, (m.r[7] >> 8) as u32], [0x20000100, 0x2000000C]);
         let m = send("R0 = 4", "R0 = 0x100225");
         let clock = 8 * CCLK_PER_SCLK0;
@@ -16926,6 +17830,309 @@ mod tests {
         assert!(m.due_early.iter().all(|&d| !(m.instret + 3..=m.instret + 5).contains(&d)));
     }
 
+    /// JUMP (CI) and RTI outside a service routine (the board,
+    /// 2026-12-18): each clears IMASKP's lowest set bit, written at least
+    /// an instruction before, and pops the status stack only if IMASKP,
+    /// written at least six cycles before, is not 0.
+    #[test]
+    fn jump_ci_and_rti_clear_imaskp_and_pop_only_with_it_set() {
+        let ci = |pre: &[&str]| {
+            let m = run(&[&["PUSH STS", "BIT SET ASTATX 0x4"][..], pre, &["JUMP (PC, 2) (CI)", "NOP", "R3 = ASTATX", "R4 = IMASKP", "R5 = STKYX"]].concat());
+            (m.rf(3), m.rf(4), m.rf(5) & STKY_SSEM != 0)
+        };
+        assert_eq!(ci(&[]), (4, 0, false));
+        let set = ["R5 = 0x30000000", "IMASKP = R5"];
+        assert_eq!(ci(&set), (4, 0x3000_0000, false));
+        assert_eq!(ci(&[&set[..], &["NOP"; 4]].concat()), (4, 0x2000_0000, false));
+        assert_eq!(ci(&[&set[..], &["NOP"; 5]].concat()), (0, 0x2000_0000, true));
+        // A stall among them counts.
+        assert_eq!(ci(&[&set[..], &["R5 = R2 * R2 (SSI)", "R6 = R5 + 1", "NOP", "NOP"]].concat()), (0, 0x2000_0000, true));
+        assert_eq!(ci(&[&set[..], &["R5 = R2 * R2 (SSI)", "R7 = R2", "NOP", "NOP"]].concat()), (4, 0x2000_0000, false));
+        // RTI alike, and a (CI) not taken does nothing.
+        let rti = |pre: &[&str]| {
+            let back = format!("JUMP (PC, {})", pre.len() + 2);
+            let m = run(&[&["PUSH STS", "BIT SET ASTATX 0x4", "CALL (PC, 2)", back.as_str()][..], pre, &["RTI", "R3 = ASTATX", "R4 = IMASKP"]].concat());
+            (m.rf(3), m.rf(4))
+        };
+        assert_eq!(rti(&[]), (4, 0));
+        assert_eq!(rti(&[&set[..], &["NOP"; 4]].concat()), (4, 0x2000_0000));
+        assert_eq!(rti(&[&set[..], &["NOP"; 5]].concat()), (0, 0x2000_0000));
+        let m = run(&[&set[..], &["NOP"; 5], &["IF EQ JUMP (PC, 2) (CI)", "NOP", "R4 = IMASKP"]].concat());
+        assert_eq!(m.rf(4), 0x3000_0000);
+        // In a delayed jump the slots see IMASKP cleared, the status
+        // stack not yet popped; two cycles more, IMASKP set or not.
+        let m = run(&[&["PUSH STS", "BIT SET ASTATX 0x4"][..], &set, &["NOP"; 5], &["JUMP (PC, 3) (DB, CI)", "R6 = IMASKP", "R7 = ASTATX", "R3 = ASTATX"]].concat());
+        assert_eq!((m.rf(6), m.rf(7), m.rf(3)), (0x2000_0000, 4, 0));
+        assert_eq!(cycles(&["JUMP (PC, 3) (DB, CI)", "NOP", "NOP"]), cycles(&["JUMP (PC, 3) (DB)", "NOP", "NOP"]) + 2);
+        assert_eq!(cycles(&["JUMP (PC, 2) (CI)", "NOP"]), cycles(&["JUMP (PC, 2)", "NOP"]));
+        // The pop with the status stack empty traps.
+        let p = Box::leak(Box::new(program(&[&set[..], &["NOP"; 5], &["JUMP (PC, 2) (CI)", "NOP"]].concat())));
+        let mut m = zeroed(p);
+        assert!(matches!(m.run(100), Stop::Fault(f) if f.contains("trap 3")));
+    }
+
+    /// IMASKP reads as it was in the instruction right after a write;
+    /// IRPTL keeps the bit of IMASKP's lowest clear from two instructions
+    /// after either is written; an interrupt IRPTL, IMASK and IMASKP let
+    /// through under IRPTEN traps (the board, 2026-12-18).
+    #[test]
+    fn irptl_imaskp_and_the_interrupts_they_let_through() {
+        let m = run(&["R5 = 0x10000000", "IMASKP = R5", "R6 = IMASKP", "R7 = IMASKP"]);
+        assert_eq!((m.rf(6), m.rf(7)), (0, 0x1000_0000));
+        let m = run(&["R5 = 0x10000000", "IRPTL = R5", "IMASKP = R5", "R6 = IRPTL", "R7 = IRPTL", "R5 = 0", "IMASKP = R5", "NOP", "NOP", "R8 = IRPTL"]);
+        assert_eq!((m.rf(6), m.rf(7), m.rf(8)), (0x1000_0000, 0, 0));
+        let m = run(&["PUSH STS", "R5 = 0x30000000", "IMASKP = R5", "R5 = 0x20000000", "IRPTL = R5", "NOP", "NOP", "R6 = IRPTL", "NOP", "NOP", "NOP", "NOP",
+                      "JUMP (PC, 2) (CI)", "NOP", "NOP", "NOP", "R7 = IRPTL"]);
+        assert_eq!((m.rf(6), m.rf(7)), (0x2000_0000, 0));
+        let m = run(&["R5 = 0xFFFFFFFF", "IRPTL = R5", "NOP", "NOP", "R6 = IRPTL"]);
+        assert_eq!(m.rf(6), IRPTL_WRITABLE);
+        let traps = |pre: &[&str]| {
+            let mode = format!("R3 = 0x{:X}", MODE1_CBUFEN | MODE1_RND32 | MODE1_IRPTEN | MODE1_NESTM | MODE1_PARITY);
+            let p = Box::leak(Box::new(program(&[&[mode.as_str(), "MODE1 = R3"][..], pre, &["R5 = 0x10", "IRPTL = R5", "NOP", "NOP"]].concat())));
+            let mut m = zeroed(p);
+            match m.run(100) {
+                Stop::Fault(f) => f.contains("trap 4"),
+                s => {
+                    assert_eq!(s, Stop::Halted);
+                    false
+                }
+            }
+        };
+        assert!(traps(&[]));
+        assert!(!traps(&["PUSH STS"]));
+        assert!(!traps(&["R5 = 0x8", "IMASKP = R5", "NOP", "NOP"]));
+        assert!(traps(&["R5 = 0x20", "IMASKP = R5", "NOP", "NOP"]));
+        assert!(!traps(&["R5 = 0x20", "IMASKP = R5", "BIT CLR MODE1 0x800", "NOP"]));
+        assert!(!traps(&["R5 = 0x10", "IMASKP = R5", "NOP", "NOP"]));
+    }
+
+    /// The loop and PC stacks pushed, popped, read and written as the
+    /// board does them (2026-12-18).
+    #[test]
+    fn loop_and_pc_stack_pushes_pops_and_registers() {
+        // PUSH PCSTK pushes the next instruction's address; PCSTK reads
+        // and writes the top, 0x7FFFFFFF and lost with the stack empty.
+        let m = run(&["R3 = PCSTK", "PUSH PCSTK", "R4 = PCSTK", "R5 = PCSTKP", "R6 = 0x1234", "PCSTK = R6", "R7 = PCSTK", "POP PCSTK",
+                      "R8 = PCSTKP", "PCSTK = R6", "R9 = PCSTK", "POP PCSTK", "POP LOOP", "R10 = PCSTKP", "R11 = STKYX"]);
+        assert_eq!((m.rf(3), m.rf(4), m.rf(5), m.rf(7), m.rf(8), m.rf(9), m.rf(10)), (PCSTK_EMPTY, 0x102, 1, 0x1234, 0, PCSTK_EMPTY, 0));
+        assert_eq!(m.rf(11) & 0x0540_0000, 0x0540_0000);
+        // PCSTKP cuts the stack a cycle after the write, and grows it back
+        // over what was pushed.
+        let m = run(&["PUSH PCSTK", "PUSH PCSTK", "R6 = 1", "PCSTKP = R6", "R3 = PCSTKP", "R4 = PCSTKP", "R5 = PCSTK", "R6 = 2", "PCSTKP = R6", "NOP", "R7 = PCSTK", "R6 = 0", "PCSTKP = R6"]);
+        assert_eq!((m.rf(3), m.rf(4), m.rf(5), m.rf(7)), (2, 1, 0x101, 0x102));
+        let p = Box::leak(Box::new(program(&["PUSH PCSTK", "R6 = 3", "PCSTKP = R6"])));
+        assert!(matches!(zeroed(p).run(100), Stop::Fault(f) if f.contains("PCSTKP")));
+        // PUSH LOOP: LADDR 0, CURLCNTR LCNTR; a POP of an empty stack and
+        // (LA) with no loop do nothing, (LA) still four cycles.
+        let m = run(&["LCNTR = 0x55", "PUSH LOOP", "R3 = LADDR", "R4 = CURLCNTR", "POP LOOP", "R5 = LADDR", "R6 = CURLCNTR", "POP STS"]);
+        assert_eq!((m.rf(3), m.rf(4), m.rf(5), m.rf(6)), (0, 0x55, 0xFFFF_FFFF, 0xFFFF_FFFF));
+        assert_eq!(cycles(&["JUMP (PC, 2) (LA)", "NOP"]), cycles(&["JUMP (PC, 2)", "NOP"]) + 4);
+        assert_eq!(cycles(&["POP LOOP", "POP PCSTK"]), cycles(&["NOP", "NOP"]));
+        assert_eq!(cycles(&["POP STS"]), cycles(&["NOP"]) + 5);
+        // A DO's PC stack entry has bit 31; CURLCNTR written in the body is
+        // what the next end tests: 1, the loop's last pass.
+        let m = run(&["R3 = 0", "R9 = 1", "LCNTR = 5, DO (PC, 4) UNTIL LCE", "R3 = R3 + 1", "R7 = PCSTK", "CURLCNTR = R9", "NOP"]);
+        assert_eq!((m.rf(3), m.rf(7)), (1, PCSTK_LOOP | 0x103));
+    }
+
+    /// A loop taken off its stacks and put back as the Programming
+    /// Reference's sequence does runs on when the change is right before
+    /// its end or ten instructions or more before it; between, or put back
+    /// other than as its DO made it, selsim stops (the board, 2026-12-18).
+    #[test]
+    fn a_loop_popped_and_pushed_back() {
+        let lp = |k: usize, laddr: &str| {
+            let body = [&["R3 = R3 + 1", "R9 = PASS R4", "IF NE JUMP (PC, 13)", "R4 = 1", "R5 = LADDR", "R6 = CURLCNTR", "R12 = PCSTK",
+                          "POP LOOP", "POP PCSTK", "NOP", "PUSH LOOP", "CURLCNTR = R6", laddr, "PUSH PCSTK", "PCSTK = R12"][..], &vec!["NOP"; k + 1]].concat();
+            let do_ = format!("LCNTR = 3, DO (PC, {}) UNTIL LCE", body.len());
+            // R11: the loop's end and LCE as LADDR has them, type 0.
+            let r11 = format!("R11 = 0x{:X}", 0x0F00_0000 + 0x103 + body.len() - 1);
+            let p = Box::leak(Box::new(program(&[&[r11.as_str(), "R3 = 0", "R4 = 0", do_.as_str()][..], &body, &["R10 = STKYX"]].concat())));
+            let mut m = zeroed(p);
+            match m.run(10_000) {
+                Stop::Halted => Ok(m.rf(3)),
+                Stop::Fault(f) => Err(f),
+                s => panic!("{s:?}"),
+            }
+        };
+        assert_eq!(lp(10, "LADDR = R5"), Ok(3));
+        assert_eq!(lp(0, "LADDR = R5"), Ok(3));
+        assert!(lp(4, "LADDR = R5").is_err_and(|f| f.contains("not modelled")));
+        assert!(lp(12, "LADDR = R11").is_err_and(|f| f.contains("not modelled")));
+    }
+
+    /// SIMD forms the board runs as SISD does, or in each element on its
+    /// own (2026-12-18).
+    #[test]
+    fn simd_bit_fifos_transfers_and_sequencer_forms() {
+        let simd = |pre: &[&str], body: &[&str]| {
+            let mut v = pre.to_vec();
+            v.extend(["BIT SET MODE1 0x200000", "NOP", "NOP"]);
+            v.extend_from_slice(body);
+            v.extend(["BIT CLR MODE1 0x200000", "NOP", "NOP"]);
+            run(&v)
+        };
+        // Each element has a bit FIFO of its own.
+        let m = simd(&["R2 = 0x10", "S2 = 0x20", "R3 = 3", "S3 = 5"], &["BITDEP R2 BY 8", "R5 = BFFWRP", "R6 = BITEXT 8", "BFFWRP = R3", "R7 = BFFWRP"]);
+        let sy = |n: usize| (m.s[n] >> 8) as u32;
+        assert_eq!((m.rf(5), sy(5), m.rf(6), sy(6), m.rf(7), sy(7)), (8, 8, 0x10, 0x20, 3, 5));
+        // A conditional transfer into a register with no complement goes
+        // by PEx's condition.
+        for (ax, ay, moved) in [(1, 0, true), (0, 1, false)] {
+            let x = format!("R12 = {ax}");
+            let y = format!("R13 = {ay}");
+            let m = simd(&["R15 = 0x77", "M4 = 0", "R2 = 1", "R3 = 2", "S2 = 1", "S3 = 2", "R5 = 0", "S5 = 0", &x, &y, "ASTATX = R12", "ASTATY = R13", "NOP"],
+                         &["IF EQ R5 = R2 + R3, M4 = R15", "R9 = M4"]);
+            assert_eq!((m.m[4], m.rf(5), (m.s[5] >> 8) as u32), (if moved { 0x77 } else { 0 }, 3 * ax, 3 * ay), "{ax} {ay}");
+        }
+        // SYNC and RFRAME as in SISD; an ELSE under NOT LCE out of a loop
+        // runs in neither element.
+        let m = simd(&["I0 = 0x2C0200", "R9 = 0x1234", "DM(I0, M0) = R9", "R5 = 1", "S5 = 2"],
+                     &["SYNC", "I6 = I0", "RFRAME", "NOP", "R7 = I6", "R8 = I7", "IF NOT LCE JUMP (PC, 2), ELSE R5 = R5 + 1", "NOP"]);
+        assert_eq!((m.rf(7), m.rf(8), m.rf(5), (m.s[5] >> 8) as u32), (0x1234, 0x2C0200, 1, 2));
+    }
+
+    /// FADDR in 48-bit code is the instruction nine on, a jump right
+    /// after's target one on (the board, 2026-12-18).
+    #[test]
+    fn faddr_in_48_bit_code_is_nine_on() {
+        let p = Box::leak(Box::new(program_at(0x9_0000, &[&["R6 = PC", "NOP", "NOP", "R9 = FADDR"][..], &["NOP"; 12],
+                                                                   &["R6 = PC", "R3 = FADDR", "JUMP (PC, 3)", "NOP", "NOP"], &["NOP"; 12]].concat())));
+        let mut m = zeroed(p);
+        assert!(matches!(m.run(200), Stop::Halted));
+        assert_eq!((m.rf(9), m.rf(3), m.rf(6)), (0x9_000C, 0x9_0016, 0x9_0010));
+    }
+
+    /// DADDR is the instruction five on, four after a read of FADDR or
+    /// DADDR one to three instructions before (the board, 2026-12-18).
+    #[test]
+    fn daddr_is_the_decoder_s_address() {
+        let m = run(&[&["R6 = PC", "R3 = DADDR", "R4 = DADDR", "NOP", "NOP", "R9 = DADDR"][..], &["NOP"; 13], &["R5 = DADDR"], &["NOP"; 8]].concat());
+        assert_eq!((m.rf(3), m.rf(4), m.rf(9), m.rf(5)), (0x106, 0x106, 0x109, 0x118));
+        let m = run(&[&["R6 = PC", "R3 = DADDR", "NOP", "NOP", "NOP", "R4 = DADDR"][..], &["NOP"; 8]].concat());
+        assert_eq!(m.rf(4), 0x10A);
+    }
+
+    /// A register's bytes and shorts are its word's, and a store of one
+    /// goes into the word; MODE1 losing its parity enables is refused
+    /// (the board, 2026-12-18).
+    #[test]
+    fn register_bytes_and_mode1_parity() {
+        let m = run(&["I4 = 0x31016824", "M4 = 0", "R5 = 0x11223344", "DM(I4, M4) = R5", "R3 = DM(I4, M4)", "I5 = 0x31016825", "M5 = 0",
+                      "R4 = DM(I5, M5) (BW)", "R6 = 0x55", "DM(I5, M5) = R6 (BW)", "R7 = DM(I4, M4)", "I5 = 0x31016826",
+                      "R6 = 0x6677", "DM(I5, M5) = R6 (SW)", "R8 = DM(I4, M4)"]);
+        assert_eq!((m.rf(3), m.rf(4), m.rf(7), m.rf(8)), (0x11220344, 0x03, 0x11220144, 0x66770144));
+        let m = run(&["I4 = 0x31016824", "M4 = 0", "R5 = 0x11223344", "DM(I4, M4) = R5", "I5 = 0x31016825", "M5 = 0", "R6 = 0x55",
+                      "S6 = 0x66", "BIT SET MODE1 0x200000", "NOP", "NOP", "R4 = DM(I5, M5) (BW)", "DM(I5, M5) = R6 (BW)",
+                      "BIT CLR MODE1 0x200000", "NOP", "NOP", "R3 = S4", "R7 = DM(I4, M4)"]);
+        assert_eq!((m.rf(4), m.rf(3), m.rf(7)), (3, 3, 0x11220144));
+        let p = Box::leak(Box::new(program(&["R3 = 0x1000", "MODE1 = R3"])));
+        let mut m = zeroed(p);
+        m.mode1 = BOOT_MODE1;
+        assert!(matches!(m.run(100), Stop::Fault(f) if f.contains("parity")));
+    }
+
+    /// IF NOT LCE near a change of the loop count, or in a counter loop's
+    /// last eleven instructions, is not deterministic on the board: selsim
+    /// stops; elsewhere it is CURLCNTR not 1 (2026-12-18).
+    #[test]
+    fn not_lce_where_the_board_is_not_deterministic() {
+        let p = Box::leak(Box::new(program(&["LCNTR = 3, DO (PC, 4) UNTIL LCE", "IF NOT LCE R5 = R5 + 1", "NOP", "NOP", "NOP"])));
+        assert!(matches!(zeroed(p).run(1000), Stop::Fault(f) if f.contains("NOT LCE")));
+        let m = run(&[&["R5 = 0"][..], &vec!["NOP"; 12], &["IF NOT LCE R5 = R5 + 1"]].concat());
+        assert_eq!(m.rf(5), 1);
+    }
+
+    /// L1 through its system alias: the same memory, a load some 28
+    /// cycles more, one at a time (the board, 2026-12-18).
+    #[test]
+    fn l1_through_its_system_alias() {
+        let m = run(&["I0 = 0x282C0200", "R9 = 0x1234", "DM(I0, M0) = R9", "R3 = DM(0x2C0200)", "R4 = DM(I0, M0)"]);
+        assert_eq!((m.rf(3), m.rf(4)), (0x1234, 0x1234));
+        let t = |a: &str, n: usize| {
+            let i = format!("I0 = {a}");
+            cycles(&[&[i.as_str(), "NOP", "NOP"][..], &vec!["R5 = DM(I0, M0)"; n]].concat())
+        };
+        assert_eq!(t("0x282C0200", 1) - t("0x2C0200", 1), 28);
+        assert_eq!(t("0x282C0200", 2) - t("0x282C0200", 1), 28);
+        // A load of the word just stored waits for the store.
+        let st = |m: &str| cycles(&["I0 = 0x282C0200", m, "NOP", "NOP", "DM(I0, M1) = R6", "R5 = DM(I0, M1)"]);
+        assert!(st("M1 = 0") >= st("M1 = 1") + 20);
+    }
+
+    /// PX to memory by 48 bits in blocks 2 and 3 and unaligned, by the
+    /// block's rule; in L2 a word (the board, 2026-12-18).
+    #[test]
+    fn px_transfers_in_every_block_and_l2() {
+        let m = run(&["R5 = 0", "DM(0x200F0004) = R5", "R5 = 0x11223344", "PX1 = R5", "R5 = 0x55667788", "PX2 = R5", "I4 = 0x310002", "DM(I4, M0) = PX",
+                      "R3 = DM(0x318000)", "R4 = DM(0x318004)", "I4 = 0x200F0000", "DM(I4, M0) = PX", "R6 = DM(0x200F0000)",
+                      "R7 = DM(0x200F0004)", "PX = DM(I4, M0)", "R8 = PX1", "R9 = PX2"]);
+        assert_eq!((m.rf(3), m.rf(4) & 0xFFFF, m.rf(6), m.rf(7), m.rf(8), m.rf(9)), (0x77881122, 0x5566, 0x11223344, 0, 0x11223344, 0));
+    }
+
+    /// A dual move with one half in long-word space and the other not:
+    /// each by its own rule, DM's half first (the board, 2026-12-18).
+    #[test]
+    fn a_dual_move_of_a_long_word_and_a_normal_word() {
+        let pre = ["I4 = 0x58040", "I12 = 0x58042", "I8 = 0x2C0208", "M4 = 0", "M12 = 0", "M8 = 0", "R9 = 1", "DM(0x2C0200) = R9",
+                   "R9 = 2", "DM(0x2C0204) = R9", "R9 = 3", "DM(0x2C0208) = R9", "R9 = 4", "DM(0x2C020C) = R9", "R9 = 5",
+                   "DM(0x2C0210) = R9", "R9 = 6", "DM(0x2C0214) = R9", "R6 = 0x66", "R7 = 0x77", "R8 = 0x88"];
+        let go = |x: &str| run(&[&pre[..], &[x, "R10 = DM(0x2C0200)", "R11 = DM(0x2C0204)", "R12 = DM(0x2C0208)", "R13 = DM(0x2C0210)",
+                                              "R14 = DM(0x2C0214)"]].concat());
+        let m = go("R6 = DM(I4, M4), R8 = PM(I8, M8)");
+        assert_eq!((m.rf(6), m.rf(7), m.rf(8)), (1, 2, 3));
+        let m = go("DM(I4, M4) = R6, PM(I8, M8) = R8");
+        assert_eq!((m.rf(10), m.rf(11), m.rf(12)), (0x66, 0x77, 0x88));
+        let m = go("R6 = DM(I4, M4), R7 = PM(I12, M12)");
+        assert_eq!((m.rf(6), m.rf(7)), (1, 2));
+        let m = go("DM(I4, M4) = R6, PM(I12, M12) = R7");
+        assert_eq!((m.rf(10), m.rf(11), m.rf(13), m.rf(14)), (0x66, 0x77, 0x77, 0x66));
+        // A normal-word access by a long-word address: the long word,
+        // the register named first, its pair's other second; an
+        // immediate in both words.
+        let m = go("R9 = DM(I4, M4)");
+        assert_eq!((m.rf(9), m.rf(8)), (1, 2));
+        let m = go("PM(I12, M12) = R6");
+        assert_eq!((m.rf(13), m.rf(14)), (0x66, 0x77));
+        let m = go("DM(I4, M4) = 0x55");
+        assert_eq!((m.rf(10), m.rf(11)), (0x55, 0x55));
+        // Index, modify and user status registers likewise, but a user
+        // status register loads alone.
+        // A long word into an odd register: it takes the first word.
+        let m = run(&[&pre[..], &["I5 = 0x2C0200", "M5 = 0", "R7 = DM(I5, M5) (LW)", "DM(I5, M5) = R8 (LW)", "R10 = DM(0x2C0200)",
+                                  "R11 = DM(0x2C0204)"]].concat());
+        assert_eq!((m.rf(7), m.rf(6), m.rf(10), m.rf(11)), (1, 2, 0x88, 6));
+        // In SIMD PEy's half does nothing.
+        let m = run(&[&pre[..], &["S9 = 0x99", "BIT SET MODE1 0x200000", "NOP", "NOP", "R9 = DM(I4, M4)", "DM(I4, M4) = R6",
+                                  "BIT CLR MODE1 0x200000", "NOP", "NOP", "R10 = DM(0x2C0200)", "R11 = DM(0x2C0204)", "R5 = S9"]].concat());
+        assert_eq!((m.rf(9), m.rf(8), m.rf(10), m.rf(11), m.rf(5)), (1, 2, 0x66, 0x77, 0x99));
+        let m = go("I11 = DM(I4, M4)");
+        assert_eq!((m.i[11], m.i[10]), (1, 2));
+        let m = run(&[&pre[..], &["M11 = 0x33", "M10 = 0x44", "DM(I4, M4) = M11", "R10 = DM(0x2C0200)", "R11 = DM(0x2C0204)"]].concat());
+        assert_eq!((m.rf(10), m.rf(11)), (0x33, 0x44));
+        let m = run(&[&pre[..], &["R5 = 0", "USTAT2 = R5", "USTAT1 = DM(I4, M4)", "R10 = USTAT1", "R11 = USTAT2"]].concat());
+        assert_eq!((m.rf(10), m.rf(11)), (1, 0));
+        // A long word off its boundary is the one holding it.
+        let m = run(&[&pre[..], &["I5 = 0x2C0205", "M5 = 0", "R6 = DM(I5, M5) (LW)", "I5 = 0x2C0212", "DM(I5, M5) = R8 (LW)",
+                                  "R13 = DM(0x2C0210)", "R14 = DM(0x2C0214)"]].concat());
+        assert_eq!((m.rf(6), m.rf(7), m.rf(13), m.rf(14)), (1, 2, 0x88, 6));
+    }
+
+    /// The core timer: TCOUNT counts down from two cycles before the
+    /// write of MODE2.TIMEN, reloads from TPERIOD after 0 and latches
+    /// TMZHI and TMZLI there (the board, 2026-12-18).
+    #[test]
+    fn the_core_timer_counts_and_latches() {
+        let m = run(&["R6 = 3", "TCOUNT = R6", "R6 = 5", "TPERIOD = R6", "BIT SET MODE2 0x20", "R3 = TCOUNT", "R4 = TCOUNT", "R5 = TCOUNT",
+                      "R7 = TCOUNT", "BIT CLR MODE2 0x20", "R8 = IRPTL", "R9 = TCOUNT", "NOP", "R10 = TCOUNT"]);
+        assert_eq!((m.rf(3), m.rf(4), m.rf(5), m.rf(7)), (5, 3, 1, 5));
+        assert_eq!(m.rf(8), TMZHI | TMZLI);
+        assert_eq!(m.rf(9), m.rf(10));
+        // A read of PC is the reading instruction's address.
+        let m = run(&["NOP", "R3 = PC"]);
+        assert_eq!(m.rf(3), 0x101);
+    }
+
     /// PUSH STS and POP STS wait five cycles each (the board, 2026-12-08,
     /// by EMUCLK).
     #[test]
@@ -17390,7 +18597,7 @@ mod tests {
     fn faddr_after_a_jump_is_eight_units_on() {
         let skip = laid_out_len("JUMP (PC, 6)") + 3 * laid_out_len("NOP");
         let jump = format!("JUMP (PC, {skip})");
-        let p = Box::leak(Box::new(program_laid_out(0x12_0000, &[jump.as_str(), "NOP", "NOP", "NOP", "DM (I0, M6) = FADDR", "R1 = 0x12345678", "R1 = 0x12345678", "R1 = 0x12345678", "R1 = 0x12345678"])));
+        let p = Box::leak(Box::new(program_laid_out(0x12_0000, &[&[jump.as_str(), "NOP", "NOP", "NOP", "DM (I0, M6) = FADDR"][..], &["R1 = 0x12345678"; 12]].concat())));
         let target = 0x12_0000 + skip;
         let mut m = zeroed(p);
         m.i[0] = 0x2c0000;

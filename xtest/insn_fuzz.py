@@ -17,8 +17,10 @@ that no access uses.  It runs LEN groups of instructions: a compute
 a data move of Types 1, 3-7 and 14-19 with or without a compute (PX,
 PX1 and PX2 among them, PX to memory 48 bits or a long word), a BIT
 operation or a write of ASTATx, STKYx, USTAT1 or MODE1, or a branch,
-call, return, loop or status push of Types 8, 9, 11, 12 and 20, with its
-slots and labels.  A block in ISA code (ISA_SHARE) has Type 10a besides.
+call, return, loop or status push of Types 8, 9, 11, 12 and 20 ((CI) and
+RTI, IMASKP set or not, and pushes of the loop and PC stacks among them),
+with its slots and labels.  A block in ISA code (ISA_SHARE) has Type 10a
+besides.
 Then it stores R0-R15, S0-S15, ASTATx/y, STKYx/y, USTAT1-2, PX, MRF,
 MRB, the index registers and the bit FIFO; the C driver hashes them with
 the buffer and the words PX's 48-bit accesses reach (PXM; buf[64] on in
@@ -141,8 +143,9 @@ class Gen:
         self.simd = simd
 
     def cond(self):
-        """A condition: the bit FIFO's SF too, out of SIMD."""
-        return self.r.choice(CONDS + ([] if self.simd else ["SF", "NOT SF"]))
+        """A condition, the bit FIFO's SF among them (in SIMD each
+        element's own FIFO's)."""
+        return self.r.choice(CONDS + ["SF", "NOT SF"])
 
     def reg(self, lo=0, hi=15):
         return self.r.randrange(lo, hi + 1)
@@ -201,7 +204,7 @@ class Gen:
                  f"{n} = FEXT {x} BY {y}{se}", f"{n} = FDEP {x} BY {y}{se}", f"{n} = {n} OR FDEP {x} BY {y}",
                  f"{n} = LEFTZ {x}", f"{n} = LEFTO {x}", f"{n} = EXP {x}", f"{n} = EXP {x} (EX)",
                  f"{n} = FPACK F{x[1:]}", f"F{n[1:]} = FUNPACK {x}"]
-        if not self.simd and r.random() < 0.25:  # the bit FIFO: SISD only
+        if r.random() < 0.25:  # the bit FIFO, in SIMD each element's own
             return self.bitfifo()
         return r.choice(forms)
 
@@ -364,10 +367,11 @@ class Gen:
                 return t
 
     def flow(self):
-        """A branch, call, return or loop of Types 8, 9, 11, 12, 13 or 20, a
+        """A branch, call, return or loop of Types 8, 9, 11, 12, 13 or 20
+        ((CI) and RTI among them), or a push of the loop or PC stack, a
         list of lines with labels %L1, %L2 of its own."""
         r, c = self.r, r"IF " + self.cond() + " "
-        k = r.randrange(10)
+        k = r.randrange(13)
         x = [self.comp() for _ in range(4)]
         if k == 0:
             return [f"{r.choice(['', c])}JUMP %L1", x[0], "%L1:"]
@@ -407,6 +411,36 @@ class Gen:
             f = " (F)" if r.random() < 0.3 else ""
             same = ["BIT CLR ASTATX 0x40000"] if self.simd else []
             return same + [f"DO %L1 UNTIL {r.choice(['TF', 'NOT TF'])}{f}"] + body[:-1] + ["%L1:", body[-1]]
+        if k == 10:
+            # (CI) and RTI with IMASKP 0, outside a service routine: a
+            # plain jump and an RTS (the board, 2026-12-18), (DB, CI) two
+            # cycles longer.
+            f = r.randrange(4)
+            if f == 0:
+                return [f"{r.choice(['', c])}JUMP %L1 (CI)", x[0], "%L1:"]
+            if f == 1:
+                return [f"{r.choice(['', c])}JUMP %L1 (DB, CI)", x[0], x[1], x[2], "%L1:"]
+            if f == 2:
+                return [f"{c}JUMP (PC, %L1) (CI), {x[0]}", x[1], "%L1:"]
+            return [f"{r.choice(['', c])}CALL %L1", "JUMP %L2", "%L1:", x[0], f"{c}RTI", x[1], "RTS", "%L2:"]
+        if k == 11:
+            # A software interrupt's IMASKP bit (IMASK masks it), a status
+            # push, then eight computes on (eight cycles or more) a (CI)
+            # or RTI, which clears the bit and pops the push.
+            m = f"IMASKP = 0x{1 << r.randrange(28, 32):X}"
+            mid = [self.comp() for _ in range(8)]
+            if r.random() < 0.5:
+                return [m, "PUSH STS"] + mid + [f"JUMP %L1 ({r.choice(['CI', 'DB, CI'])})", x[0], x[1], "%L1:"]
+            return ["CALL %L1", "JUMP %L2", "%L1:", m, "PUSH STS"] + mid + ["RTI", "%L2:"]
+        if k == 12:
+            # Explicit pushes of the loop and PC stacks, their registers
+            # read and written, and the pops.
+            d, e = self.R(), self.R()
+            if r.random() < 0.5:
+                w = [f"PCSTK = {e}"] if r.random() < 0.5 else []
+                return ["PUSH PCSTK", x[0], f"{d} = PCSTK"] + w + [x[1], "POP PCSTK"]
+            w = [f"CURLCNTR = {e}"] if r.random() < 0.5 else []
+            return ["PUSH LOOP", x[0], f"{d} = {r.choice(['LADDR', 'CURLCNTR'])}"] + w + [x[1], "POP LOOP"]
         return ["NOP", x[0]]
 
     def jump_else(self):
