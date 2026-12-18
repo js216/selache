@@ -166,10 +166,13 @@ const TIMER0_TMR0_WID: u32 = 0x3101_806C;
 const TIMER0_TMR0_DLY: u32 = 0x3101_8070;
 const TIMER0_CFG_MODELLED: u32 = 1 << 11 | 12;
 /// The registers as the boot ROM leaves them when it jumps to the
-/// program: the same on every boot and whatever ran before (on the
-/// board, 2026-10-26, a startup that stores each first thing), in the
-/// order R, I, M, L, B, S, 0 to 15 each.  A program that reads one it
-/// never wrote reads this here as it does there.
+/// program (on the board, 2026-10-26, a startup that stores each first
+/// thing), in the order R, I, M, L, B, S, 0 to 15 each.  I, M, L and B
+/// are the same on every boot and whatever ran before; R and S are not
+/// all (2026-12-18: R6 0x2C2150 on one boot and 0x2C2248 on the next, R9
+/// 1, S0-S15 as the program before left them), nor are MRF, MRB, PX,
+/// USTAT1-4 and ASTATx, so libsel's startup clears those first and a
+/// program reads 0 there as it does here.
 const BOOT_REGS: [u32; 96] = [
     0x3108c02c, 0x01000000, 0x200fff34, 0x00010000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
     0x04009001, 0x00000002, 0x00000000, 0x200ffff4, 0x04008001, 0x00000200, 0x00000000, 0x200ffcc4,
@@ -6324,6 +6327,9 @@ impl<'p> Machine<'p> {
             self.set_ureg(ureg, w)?;
             return if pair { self.set_ureg(ureg ^ 1, w2) } else { Ok(()) };
         }
+        if lw {
+            self.lw_space_check(addr)?;
+        }
         let addr = if lw { lw_base(addr) } else { addr };
         let w = self.read32(addr)?;
         if lw {
@@ -6349,6 +6355,19 @@ impl<'p> Machine<'p> {
         self.set_ureg(ureg, w)
     }
 
+    /// An (LW) access by a short-word address raises ILADI (the board,
+    /// 2026-12-18: `R1 = DM(M5, I4) (LW)` at 0x100000, 0x120000 and
+    /// 0x1FFFFC; a word's access there does not, nor (LW) at 0x48000,
+    /// 0x80000, 0x90000 or 0x200000 on).  Masked, what it does is not
+    /// modelled.
+    fn lw_space_check(&mut self, addr: u32) -> Result<(), String> {
+        if (0x0010_0000..0x0020_0000).contains(&addr) {
+            self.iladi(format!("an (LW) access by the short-word address 0x{addr:08x}"))?;
+            return Err(format!("an (LW) access by the short-word address 0x{addr:08x} with ILADI masked is not modelled"));
+        }
+        Ok(())
+    }
+
     /// A store of `ureg`, a long word of its pair with `lw`: on the board
     /// (2026-12-18) a long word at an address not on its boundary is the
     /// long word holding it, in L1 and L2, and a normal-word store by a
@@ -6360,6 +6379,7 @@ impl<'p> Machine<'p> {
             let pair = self.lw_pair(ureg)?;
             return self.write_word(ureg, addr, v, pair);
         }
+        self.lw_space_check(addr)?;
         let addr = lw_base(addr);
         let v = self.store_value(ureg)?;
         let Some(v2) = self.lw_pair(ureg)? else {
@@ -12534,6 +12554,7 @@ impl<'p> Machine<'p> {
                         Some(v) => {
                             self.cond_store_wait(cond, addr);
                             if let Some(v2) = store2 {
+                                self.lw_space_check(addr)?;
                                 let addr = lw_base(addr);
                                 self.write32(addr, v)?;
                                 self.write32(addr + if is_byte_space(addr) { 4 } else { 1 }, v2)?;
@@ -12941,8 +12962,26 @@ impl<'p> Machine<'p> {
                     if let SubAddr::Dag { pm, i_reg, post_modify: true, .. } | SubAddr::Imm { pm, i_reg, post_modify: true, .. } = addr {
                         self.cond_dag_update(cond, ((i_reg & 7) + if pm { 8 } else { 0 }) as usize);
                     }
-                    if !is_byte_space(a) {
-                        return Err(format!("{} access to 0x{a:08x}, outside byte space", width.suffix()));
+                    // An address outside byte space raises ILADI, the I
+                    // register as it may be (the board, 2026-12-18: `R1 =
+                    // DM(M5, I4) (BW)` or `(SW)`, `DM(M5, I4) = R1 (BW)`,
+                    // `R1 = DM(I4, M5) (BW)` and `R1 = PM(M13, I12) (BW)`
+                    // at 0x48000, 0x80000, 0x90000, 0x100000, 0x120000,
+                    // 0x1FFFFC, 0x400000, 0x480000, 0x26DBFDF, 0x2000000,
+                    // 0x8000000 or 0x10000000, I4 0x2C0000 and M5 taking
+                    // it to 0x90000 or 0x400000, I4 0x90000 or 0x500000
+                    // and M5 to 0x2C0000 with post-modify; not 0x200000,
+                    // 0x3FFFFC, 0x20000000 on, nor I4 0x90000 and M5 to
+                    // 0x2C0000; yarpgen case 2345111e, I4 0x26DBFDF).
+                    // Masked, a load gives 0 but in the normal-word view
+                    // of L2 (0xFFFF1587 at 0x8000000), and a store at
+                    // 0x400000 stops the board.
+                    if !is_byte_space(a) && !self.sub_word_void {
+                        self.iladi(format!("a {} access to 0x{a:08x}, outside byte space", width.suffix()))?;
+                        if write || (0x0800_0000..0x1000_0000).contains(&a) {
+                            return Err(format!("a {} access to 0x{a:08x}, outside byte space, with ILADI masked is not modelled", width.suffix()));
+                        }
+                        self.sub_word_void = true;
                     }
                     // PEy takes the bytes after PEx's.
                     if !self.pey {
@@ -21230,6 +21269,38 @@ mod tests {
             let stop = m.run(100);
             assert_eq!(matches!(&stop, Stop::Fault(f) if f.contains("ILADI")), bad, "{i:x}: {stop:?}");
         }
+    }
+
+    /// A byte or short-word access to an address outside byte space
+    /// raises ILADI, whatever the I register (the board, 2026-12-18);
+    /// masked, a load gives 0 and IRPTL's ILADI latches.
+    #[test]
+    fn a_sub_word_access_outside_byte_space_raises_iladi() {
+        for (i, m, bad, x) in [(0x9_0000u32, 0u32, true, "R1 = DM(M3, I3) (BW)"), (0x40_0000, 0, true, "R1 = DM(M3, I3) (SW)"),
+                               (0x26D_BFDF, 0, true, "DM(M3, I3) = R1 (BW)"), (0x2C_0000, 0xFFDD_0000, true, "R1 = DM(M3, I3) (BW)"),
+                               (0x9_0000, 0x23_0000, false, "R1 = DM(M3, I3) (BW)"), (0x9_0000, 0x23_0000, true, "R1 = DM(I3, M3) (BW)"),
+                               (0x3F_FFFC, 4, true, "R1 = DM(M3, I3) (BW)"), (0x3F_FFFC, 4, false, "R1 = DM(I3, M3) (BW)"),
+                               (0x1F_FFFC, 4, false, "R1 = DM(M3, I3) (BW)"), (0x1000_0000, 0, true, "R1 = PM(M11, I11) (BW)")] {
+            let (a, b) = if x.contains("I11") { (format!("I11 = 0x{i:X}"), format!("M11 = 0x{m:X}")) } else { (format!("I3 = 0x{i:X}"), format!("M3 = 0x{m:X}")) };
+            let p = Box::leak(Box::new(program(&[&a, &b, x])));
+            let mut mm = zeroed(p);
+            mm.imask = ILADI;
+            let stop = mm.run(100);
+            assert_eq!(matches!(&stop, Stop::Fault(f) if f.contains("ILADI")), bad, "{i:x} {m:x} {x}: {stop:?}");
+        }
+        // An (LW) access by a short-word address, not a word's.
+        for (x, bad) in [("R1 = DM(M3, I3) (LW)", true), ("DM(M3, I3) = R1 (LW)", true), ("R1 = DM(M3, I3)", false)] {
+            let p = Box::leak(Box::new(program(&["I3 = 0x120000", "M3 = 0", x])));
+            let mut mm = zeroed(p);
+            mm.imask = ILADI;
+            let stop = mm.run(100);
+            assert_eq!(matches!(&stop, Stop::Fault(f) if f.contains("ILADI")), bad, "{x}: {stop:?}");
+        }
+        let p = Box::leak(Box::new(program(&["I3 = 0x90000", "M3 = 0", "R1 = 0x77", "R1 = DM(M3, I3) (BW)"])));
+        let mut mm = zeroed(p);
+        mm.imask &= !ILADI;
+        assert_eq!(mm.run(100), Stop::Halted);
+        assert_eq!((mm.rf(1), mm.irptl & ILADI != 0), (0, true));
     }
 
     /// With ILADI masked such an access does not happen: a load gives 0,

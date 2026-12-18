@@ -18,6 +18,7 @@
 #define REG_SHBTB_CFG    0x00031400
 #define BITP_SHBTB_CFG_DIS 0
 #define BIT_MODE1_NESTM  0x00000800
+#define BIT_MODE1_PEYEN  0x00200000
 #define BIT_MODE1_RND32  0x00010000
 #define BIT_MODE1_CBUFEN 0x01000000
 #define BIT_MODE2_CADIS  0x00000010
@@ -127,6 +128,27 @@ start:
       R0 = DM(REG_SYSCTL); R0 = BSET R0 BY BITP_SYSCTL_IIVT; R0 = BSET R0 BY BITP_SYSCTL_IPORT_PF; DM(REG_SYSCTL) = R0;
       NOP; NOP; NOP; NOP; NOP;
       .COMPRESS;
+
+      // The registers the boot ROM leaves as the program before left
+      // them, so that a program that reads one before it writes it (code
+      // another compiler made does) reads 0, here and in selsim: R0-R15
+      // and S0-S15, MRF and MRB in both elements, PX, USTAT1-4, ASTATx
+      // and ASTATy (on the board, 2026-12-18: R6 0x2C2150 at `start` on
+      // one boot, 0x2C2248 on the next, 0x26EF4F in another program, and
+      // S0-S15, MR0B-MR2B, PX and ASTATx not 0).  In SIMD an immediate
+      // writes both elements' registers.
+      BIT SET MODE1 BIT_MODE1_PEYEN;
+      NOP; NOP;
+      R0 = 0; R1 = 0; R2 = 0; R3 = 0;
+      R4 = 0; R5 = 0; R6 = 0; R7 = 0;
+      R8 = 0; R9 = 0; R10 = 0; R11 = 0;
+      R12 = 0; R13 = 0; R14 = 0; R15 = 0;
+      MRF = 0; MRB = 0;
+      BIT CLR MODE1 BIT_MODE1_PEYEN;
+      NOP; NOP;
+      PX1 = 0; PX2 = 0;
+      USTAT1 = 0; USTAT2 = 0; USTAT3 = 0; USTAT4 = 0;
+      ASTATX = 0; ASTATY = 0;
 
       // M-register defaults the C calling convention expects. M14=+1 is load-bearing: it compensates the -1
       // baked into the return PC pushed by `cjump x. (db)`, so

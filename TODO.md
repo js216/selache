@@ -1,13 +1,3 @@
-67. [sim] selsim misses a trap the boards take: yarpgen case
-   2345111e (foreign-compiled objects linked by seld) stops with ILADI on
-   both boards, every time, at the instruction after a byte load
-   `R1 = DM(M5, I4) (BW)` (I4 set from R1 two instructions earlier,
-   M5 = 0); selsim runs it to the right result, with I4 always in
-   block 1 data there.  Probe the board to find what it does (which
-   I4/R1 it really has, or what else raises ILADI there), fix selsim
-   to match, and sweep the class (every ILADI condition the board
-   checks against selsim's).
-
 65. [perf] libsel's stdio formatting (printf family) still moves one
    character at a time through callbacks: the same class as PR #13
    (a libsel routine far slower than it needs to be), outside the
