@@ -671,37 +671,35 @@ impl<'a> ExprEval<'a> {
     }
 }
 
-/// Join physical lines that end with a backslash into a single logical line.
-/// Keeps the number of resulting newlines the same by replacing the
-/// `\\\n` pair with a single space but appending an extra newline at the end
-/// of the original run so that downstream line numbering remains stable.
+/// Join physical lines that end with a backslash into a single logical line,
+/// however many in a row.  Each `\\` and newline becomes a space, and the
+/// newlines taken out come back after the logical line ends, so that a
+/// line's number stays what it is in the file.
 fn join_continuation_lines(src: &str) -> String {
     let mut out = String::with_capacity(src.len());
-    let bytes = src.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'\\' && i + 1 < bytes.len() && bytes[i + 1] == b'\n' {
-            // Replace the continuation with a space and remember we need
-            // to emit an extra newline later so lines stay aligned.
-            out.push(' ');
-            i += 2;
-            // Collect the following physical line into the output, then add
-            // a newline at the end which accounts for the one we swallowed.
-            let start = i;
-            while i < bytes.len() && bytes[i] != b'\n' {
-                i += 1;
+    let mut owed = 0;
+    let mut rest = src;
+    while let Some(k) = rest.find('\n') {
+        let line = &rest[..k];
+        rest = &rest[k + 1..];
+        match line.strip_suffix('\\').or_else(|| line.strip_suffix("\\\r")) {
+            Some(head) => {
+                out.push_str(head);
+                out.push(' ');
+                owed += 1;
             }
-            out.push_str(std::str::from_utf8(&bytes[start..i]).unwrap_or(""));
-            if i < bytes.len() {
+            None => {
+                out.push_str(line);
                 out.push('\n');
-                i += 1;
+                for _ in 0..std::mem::take(&mut owed) {
+                    out.push('\n');
+                }
             }
-            // Emit the makeup newline to preserve line-count parity.
-            out.push('\n');
-            continue;
         }
-        out.push(bytes[i] as char);
-        i += 1;
+    }
+    out.push_str(rest);
+    for _ in 0..owed {
+        out.push('\n');
     }
     out
 }
@@ -894,6 +892,16 @@ mod tests {
             p.define_simple(k, v);
         }
         p.preprocess(src, Path::new("."), "<test>").unwrap()
+    }
+
+    /// A `#define` continued over several lines is one line, and the
+    /// lines after it keep their numbers.
+    #[test]
+    fn continuation_over_several_lines() {
+        let out = pp("#define L a \\\n  b \\\n  c\nx(L)\ny\n");
+        let lines: Vec<&str> = out.lines().collect();
+        assert_eq!(lines[3].split_whitespace().collect::<Vec<_>>(), ["x(a", "b", "c)"]);
+        assert_eq!(lines[4], "y");
     }
 
     #[test]

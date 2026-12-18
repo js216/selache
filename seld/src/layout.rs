@@ -596,7 +596,11 @@ fn named_later(later: &[OutputSection], path: &str, sec_name: &str, variables: &
 /// wildcard) will take in `memory`: each live input they match that no
 /// rule has claimed yet, with its worst-case alignment padding, keyed by
 /// (object, section), and whether a rule after that one names it too,
-/// so that it can spill.
+/// so that it can spill.  An input an earlier one of those rules names
+/// for another memory is held there, not here: it comes here only if
+/// it does not fit there (FIXED_CODE in libsel's link.ldf, held here
+/// for block 2's rule, would otherwise take its room from every rule
+/// before its fallbacks in blocks 0 and 1 and in L2).
 fn held_for_later(
     later: &[OutputSection],
     memory: &str,
@@ -622,6 +626,7 @@ fn held_for_later(
                         || !live_sections.is_live(oi, si)
                         || (sec.sh_type != SHT_PROGBITS && sec.sh_type != SHT_NOBITS)
                         || held.iter().any(|(k, _, _)| *k == (oi, si))
+                        || later_memories(&later[..i], &obj.path, name, variables).iter().any(|m| m != memory)
                     {
                         continue;
                     }

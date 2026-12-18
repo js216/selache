@@ -300,8 +300,8 @@ is translated: a comparison of pointers to distinct object types (6.5.8p2,
 not (char, signed char and unsigned char among them), assigned, passed,
 returned or given as an initializer (6.5.16.1p1).  The cases
 reject_ptr_char_from_signed_char, reject_ptr_signed_char_from_char,
-reject_string_to_signed_char_ptr and reject_compare_ptr_signed_char
-hold selcc to the warning (`@warns`).
+reject_string_to_signed_char_ptr, reject_compare_ptr_signed_char and
+reject_expr_void_pointer_relation hold selcc to the warning (`@warns`).
 
 Where gcc and clang differ, C99 decides: a call through no prototype
 with a structure argument and `(void)*vp` are taken (clang refuses

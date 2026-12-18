@@ -1010,3 +1010,52 @@ fn verbose_flag_produces_progress_output() {
         "stderr: {err}"
     );
 }
+
+/// Where `start`, at the head of a `bytes`-long input section `name`,
+/// lands with libsel's link.ldf (the output section), or seld's error.
+fn libsel_link_place(name: &str, bytes: usize, nobits: bool, code: bool, extra: &[&str]) -> Result<String, String> {
+    let work = make_workdir("libsel_ldf");
+    let data = vec![1u8; bytes];
+    let doj = make_doj(
+        &[DojSection { name, data: &data, sh_type: if nobits { 8 } else { 1 }, sh_flags: if code { 0x6 } else { 0x3 } }],
+        &[DojSymbol { name: "start", section_index_1based: 1, value: 0, bind: 1, stype: if code { 2 } else { 1 } }],
+    );
+    write_file(&work, "a.doj", &doj);
+    let ldf = Path::new(env!("CARGO_MANIFEST_DIR")).join("../libsel/link.ldf");
+    let mut args = vec!["-T", ldf.to_str().unwrap(), "-o", "out.dxe", "a.doj"];
+    args.extend(extra);
+    let (rc, _, err) = run_seld(&args, &work);
+    if rc != 0 {
+        return Err(err);
+    }
+    let dxe = std::fs::read(work.join("out.dxe")).unwrap();
+    let hdr = parse_elf_header(&dxe).unwrap();
+    let sections = parse_section_headers(&dxe, &hdr);
+    let names = get_section_names(&dxe, &hdr, &sections);
+    Ok(names
+        .iter()
+        .zip(&sections)
+        .find(|(n, s)| s.sh_size >= bytes as u32 && matches!(s.sh_type, 1 | 8) && !n.starts_with('.'))
+        .map(|(n, _)| n.clone())
+        .unwrap_or_default())
+}
+
+/// Every input section libsel's link.ldf names and that may go to more
+/// than one memory still links when it is too large for its first:
+/// another compiler's translation unit puts all its code in one
+/// seg_swco, larger than L1 block 2.  Fixed code spills as code placed
+/// by heat does: block 0 (here with a small stack), block 1, then L2.
+#[test]
+fn libsel_ldf_spills_each_kind_of_section() {
+    let small_stack = ["-MD", "STACK_BYTES=4096"];
+    for name in ["seg_swco", "seg_pmco", "seg_pmco_div32", "seg_swco_udivmod32"] {
+        let at = |bytes, extra: &[&str]| libsel_link_place(name, bytes, false, true, extra);
+        assert_eq!(at(100_000, &[]).as_deref(), Ok("block2_sw_code"), "{name}");
+        assert_eq!(at(150_000, &small_stack).as_deref(), Ok("block0_auto_code"), "{name}");
+        assert_eq!(at(150_000, &[]).as_deref(), Ok("block1_auto_code"), "{name}");
+        assert_eq!(at(300_000, &[]).as_deref(), Ok("l2_auto_code"), "{name}");
+    }
+    assert_eq!(libsel_link_place("seg_dmda", 150_000, false, false, &[]).as_deref(), Ok("block1_data"));
+    assert_eq!(libsel_link_place("seg_dmda", 300_000, false, false, &[]).as_deref(), Ok("l2_dmda_spill"));
+    assert_eq!(libsel_link_place("seg_dmda_bss", 300_000, true, false, &[]).as_deref(), Ok("l2_bss"));
+}
