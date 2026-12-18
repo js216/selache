@@ -1388,6 +1388,9 @@ pub struct Machine<'p> {
     /// PEy's pointer into S5, `BFFWRP = R3` sets it from S3, an
     /// immediate both, and PEy's SF is its own; PEy's starts empty).
     fifo_y: Box<FifoState>,
+    /// The instruction each element (PEx, PEy) last ran a bit FIFO
+    /// operation in (`fifo_shadow`).
+    fifo_ran: [u64; 2],
     /// The cycle the instruction being run began at, as the board's
     /// clock has it (`board_cycles`).
     start_cycle: u64,
@@ -2393,6 +2396,7 @@ impl<'p> Machine<'p> {
             bffwrp: 0,
             bffwrp_hist: Vec::new(),
             bffwrp_changed: (u64::MAX - 1, 0),
+            fifo_ran: [u64::MAX; 2],
             fifo_y: Box::new(FifoState { bff: 0, bffwrp: 0, hist: Vec::new(), changed: (u64::MAX - 1, 0), hist_raw: (u64::MAX - 2, Vec::new()) }),
             start_cycle: 0,
             astat: Astat::default(),
@@ -5766,7 +5770,14 @@ impl<'p> Machine<'p> {
         if self.sts.is_empty() {
             return Err("a (CI) or RTI status pop with the status stack empty: trap 3".into());
         }
-        self.status_pop()
+        self.status_pop()?;
+        // The branch's target runs under the MODE1 popped, where the
+        // instruction after POP STS runs under the one before (the
+        // board, 2026-12-18: ALUSAT pushed, cleared by MMASK, then
+        // `JUMP L (CI)` and `R0 = FIX F9 BY R14` at L saturates;
+        // insn_fuzz seed 1934974314).
+        self.mode1_written = None;
+        Ok(())
     }
 
     /// A status stack pop, of POP STS, a (CI) or RTI, the stack not
@@ -8157,7 +8168,41 @@ impl<'p> Machine<'p> {
 
     /// A compute, its operands as `fwd_stale` has them right after a
     /// conditional instruction.
+    /// BITDEP, BITEXT or a write of BFFWRP.
+    fn is_fifo_op(op: &ComputeOp) -> bool {
+        matches!(op, ComputeOp::Shift(ShiftOp::Bitdep { .. } | ShiftOp::Bitext { .. } | ShiftOp::BffwrpWrite { .. }))
+    }
+
+    /// In SIMD a bit FIFO operation one element ran under its condition
+    /// moves the other element's FIFO too, whose register and flags stay
+    /// as they are (the board, 2026-12-18: `IF EQ BITDEP R3 BY 8`, `IF EQ
+    /// R4 = BITEXT 8` and `IF EQ BFFWRP = R3` with EQ in PEx alone or in
+    /// PEy alone; `IF LT RTS (DB), R15 = BITEXT R6`, insn_fuzz seed
+    /// 1934974321).  `in_y`: the element that has not run it is PEy.
+    fn fifo_shadow(&mut self, instr: &Instruction, in_y: bool) -> Result<(), String> {
+        let run = |m: &mut Self| -> Result<(), String> {
+            let (astat, stky, r) = (m.astat, m.stky, m.r);
+            let res = match *instr {
+                Instruction::ImmShift { shift_type, sub_op, imm, rn, rx, data_hi, .. } => m.imm_shift(shift_type, sub_op, imm, rn, rx, data_hi),
+                _ => match Self::instr_compute(instr) {
+                    Some(op) if Self::is_fifo_op(&op) => m.compute(&op),
+                    _ => Ok(()),
+                },
+            };
+            (m.astat, m.stky, m.r) = (astat, stky, r);
+            res
+        };
+        if in_y {
+            self.as_pey(run)
+        } else {
+            run(self)
+        }
+    }
+
     fn compute(&mut self, op: &ComputeOp) -> Result<(), String> {
+        if Self::is_fifo_op(op) {
+            self.fifo_ran[usize::from(self.pey)] = self.instret;
+        }
         self.fwd_read(&Self::compute_writes(op), &Self::compute_reads(op), matches!(op, ComputeOp::Shift(_)), |m| m.compute_op(op))
     }
 
@@ -9006,6 +9051,9 @@ impl<'p> Machine<'p> {
         rx: u32,
         data_hi: u8,
     ) -> Result<(), String> {
+        if shift_type == 1 && matches!(sub_op, 0x4 | 0x6 | 0xD | 0xF) {
+            self.fifo_ran[usize::from(self.pey)] = self.instret;
+        }
         let x = self.rf(rx);
         match shift_type {
             0 | 2 => {
@@ -10169,6 +10217,11 @@ impl<'p> Machine<'p> {
             let shadow_y = had_shadow.then(|| self.clone());
             self.simd_y(&instr, before, pc, next)
                 .map_err(|e| Self::stop(format!("{e} at 0x{pc:x} ({}): {}", self.prog.locate(pc), dec.text)))?;
+            let ran = self.fifo_ran.map(|at| at == self.instret);
+            if ran[0] != ran[1] {
+                self.fifo_shadow(&instr, ran[0])
+                    .map_err(|e| Self::stop(format!("{e} at 0x{pc:x} ({}): {}", self.prog.locate(pc), dec.text)))?;
+            }
             let _ = self.as_pey(|m| {
                 m.dp_mul_skipped(&instr);
                 Ok(())
@@ -11537,7 +11590,15 @@ impl<'p> Machine<'p> {
                     self.loop_abort()?;
                 }
                 if taken && ci {
+                    // The compute beside it runs under MODE1 as before
+                    // the pop (the board, 2026-12-18: ALUSAT pushed,
+                    // cleared by MMASK, then `JUMP (PC, L) (CI), R5 = R2
+                    // + R2` wraps).
+                    let before = self.mode1c();
                     self.clear_interrupt(delayed)?;
+                    if self.mode1c() != before {
+                        self.mode1_written = Some((self.instret.wrapping_sub(1), before));
+                    }
                 }
                 // Type 9a: a compute runs if the condition holds, an ELSE
                 // compute if it does not ("(if PEx COND) compute", "ELSE (if
@@ -11918,7 +11979,15 @@ impl<'p> Machine<'p> {
                     self.loop_abort()?;
                 }
                 if taken && ci {
+                    // The compute beside it runs under MODE1 as before
+                    // the pop (the board, 2026-12-18: ALUSAT pushed,
+                    // cleared by MMASK, then `JUMP (PC, L) (CI), R5 = R2
+                    // + R2` wraps).
+                    let before = self.mode1c();
                     self.clear_interrupt(delayed)?;
+                    if self.mode1c() != before {
+                        self.mode1_written = Some((self.instret.wrapping_sub(1), before));
+                    }
                 }
                 if let Some(c) = compute {
                     // As Type 9a's PC-relative form (BranchCompute), the
@@ -12011,7 +12080,11 @@ impl<'p> Machine<'p> {
                 let jump = if self.pey {
                     self.jump_x
                 } else {
-                    self.branch_cond(cond)? && (!self.simd || self.cond_on(cond, &self.astat_y, CondOf::Branch)?)
+                    // PEy's by its own flags and bit FIFO (the board,
+                    // 2026-12-18: `IF SF JUMP (PC, L), ELSE DM(I0, M1) =
+                    // R6` with PEx's pointer at 47, PEy's at 5, does not
+                    // jump; insn_fuzz seed 1934974320).
+                    self.cond_both(cond)?
                 };
                 self.jump_x = jump;
                 self.else_dag_end = 0;
@@ -17869,6 +17942,51 @@ mod tests {
         let p = Box::leak(Box::new(program(&[&set[..], &["NOP"; 5], &["JUMP (PC, 2) (CI)", "NOP"]].concat())));
         let mut m = zeroed(p);
         assert!(matches!(m.run(100), Stop::Fault(f) if f.contains("trap 3")));
+    }
+
+    /// A (CI) or RTI pop's MODE1 holds for the branch's target at once,
+    /// not an instruction late as after POP STS; the compute beside a
+    /// (CI) jump runs under the MODE1 before it (the board, 2026-12-18).
+    #[test]
+    fn a_ci_pop_s_mode1_holds_at_the_target() {
+        let pre = ["R2 = 0x7FFFFFFF", "R3 = 1", "BIT SET MODE1 0x2000", "MMASK = 0x2000", "R5 = 0x80000000", "IMASKP = R5", "PUSH STS",
+                   "NOP", "NOP", "NOP", "NOP", "NOP", "NOP", "NOP", "NOP"];
+        let at = |tail: &[&str]| {
+            let m = run(&[&pre[..], tail].concat());
+            (m.rf(6), m.rf(7))
+        };
+        assert_eq!(at(&["JUMP (PC, 2) (CI), R6 = R2 + R3", "NOP", "R7 = R2 + R3"]), (0x8000_0000, 0x7FFF_FFFF));
+        assert_eq!(at(&["JUMP (PC, 3) (DB, CI)", "R6 = R2 + R3", "NOP", "R7 = R2 + R3"]), (0x8000_0000, 0x7FFF_FFFF));
+        assert_eq!(at(&["CALL (PC, 3)", "R7 = R2 + R3", "JUMP (PC, 2)", "RTI", "NOP"]), (0, 0x7FFF_FFFF));
+        assert_eq!(at(&["POP STS", "R6 = R2 + R3", "R7 = R2 + R3"]), (0x8000_0000, 0x7FFF_FFFF));
+    }
+
+    /// In SIMD a bit FIFO instruction under a condition moves both
+    /// elements' FIFOs when the condition holds in either, each element
+    /// writing its register and flags by its own; Type 10a's jump tests
+    /// PEy's SF on PEy's FIFO (the board, 2026-12-18).
+    #[test]
+    fn simd_fifo_instructions_and_sf_by_element() {
+        let pre = ["R3 = 5", "S3 = 40", "R5 = 20", "S5 = 20", "R7 = 7", "R8 = 7", "S7 = 7", "S8 = 9", "R4 = 0x111", "S4 = 0x222",
+                   "BIT SET MODE1 0x200000", "NOP", "NOP", "BFFWRP = R5", "R6 = R7 - R8", "NOP"];
+        let after = |op: &str| {
+            let m = run(&[&pre[..], &[op, "NOP", "R9 = BFFWRP", "BIT CLR MODE1 0x200000", "NOP", "NOP", "R12 = S9", "R13 = S4"]].concat());
+            (m.rf(4), m.rf(9), m.rf(12), m.rf(13))
+        };
+        // EQ in PEx alone.
+        assert_eq!(after("IF EQ BFFWRP = R3"), (0x111, 5, 40, 0x222));
+        assert_eq!(after("IF EQ BITDEP R3 BY 8"), (0x111, 28, 28, 0x222));
+        assert_eq!(after("IF EQ R4 = BITEXT 8"), (0, 12, 12, 0x222));
+        assert_eq!(after("IF EQ R4 = BFFWRP"), (20, 20, 20, 0x222));
+        let jump = |x: u32, y: u32| {
+            let (rx, sy) = (format!("R5 = {x}"), format!("S5 = {y}"));
+            let m = run(&["R6 = 0x66", "I0 = 0x1000", "M1 = 1", rx.as_str(), sy.as_str(), "BIT SET MODE1 0x200000", "NOP", "NOP", "BFFWRP = R5",
+                          "NOP", "NOP", "NOP", "NOP", "NOP", "NOP", "IF SF JUMP (PC, 2), ELSE DM(I0, M1) = R6", "R7 = 1", "BIT CLR MODE1 0x200000", "NOP", "NOP", "R8 = I0"]);
+            (m.rf(7), m.rf(8))
+        };
+        assert_eq!(jump(47, 5), (1, 0x1001));
+        assert_eq!(jump(5, 47), (1, 0x1001));
+        assert_eq!(jump(47, 47), (0, 0x1000));
     }
 
     /// IMASKP reads as it was in the instruction right after a write;

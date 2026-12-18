@@ -86,12 +86,16 @@ MS = ["MS0F", "MS1F", "MS2F", "MS0B", "MS1B", "MS2B"]
 # BFF0 and BFF1, the bit FIFO's upper and lower word, and BFFWRP, its
 # write pointer, are loaded by BITDEP and BFFWRP and read by BITEXT.
 BFF = ["BFFWRP", "BFF0", "BFF1"]
+# PEy's bit FIFO, its own (BFFY0, BFFY1, BFFWRPY): set and read in SIMD,
+# before PEx's is set and after it is read, so no state a block leaves
+# carries into the next.
+BFFY = ["BFFWRPY", "BFFY0", "BFFY1"]
 IN = (MS + ["MR0F", "MR1F", "MR2F", "MR0B", "MR1B", "MR2B", "MODE1", "I0", "I1", "I2", "I8", "B3", "L3", "I3",
-       "BFF0", "BFF1", "BFFWRP", "USTAT2", "PX1", "PX2", "ASTATY", "ASTATX"] + ["S%d" % i for i in range(16)] + ["R%d" % i for i in range(16)])
+       "BFFY0", "BFFY1", "BFFWRPY", "BFF0", "BFF1", "BFFWRP", "USTAT2", "PX1", "PX2", "ASTATY", "ASTATX"] + ["S%d" % i for i in range(16)] + ["R%d" % i for i in range(16)])
 # The state a block ends in, as the epilogue stores it (I0-I2 as offsets).
 OUT = (["R%d" % i for i in range(16)] + ["ASTATX", "STKYX", "USTAT1"]
        + ["MR0F", "MR1F", "MR2F", "MR0B", "MR1B", "MR2B", "I0", "I1", "I2", "I8", "I3", "USTAT2", "PX1", "PX2"]
-       + ["S%d" % i for i in range(16)] + ["ASTATY", "STKYY"] + MS + BFF)
+       + ["S%d" % i for i in range(16)] + ["ASTATY", "STKYY"] + MS + BFF + BFFY)
 # What ifz_run keeps for the C code around a block: the data registers
 # a function keeps (R3, R5-R7, R9-R11, R13-R15) and the rest.
 SAVE = (["R%d" % i for i in (3, 5, 6, 7, 9, 10, 11, 13, 14, 15)] + ["I0", "I1", "I2", "I3", "I5", "M0", "M1", "M2", "M3"]
@@ -517,6 +521,11 @@ def block(r, k, length):
     st["PX1"], st["PX2"] = rint(r), rint(r)
     st["BFF0"], st["BFF1"] = rint(r), rint(r)
     st["BFFWRP"] = r.choice([0, 32, 64, r.randrange(65), r.randrange(65), r.randrange(128)])
+    # PEy's from a generator of its own, so the draws after are as they
+    # were before PEy's FIFO was part of the state.
+    ry = random.Random(st["BFF0"] * 3 + st["BFF1"] * 5 + st["BFFWRP"])
+    st["BFFY0"], st["BFFY1"] = rint(ry), rint(ry)
+    st["BFFWRPY"] = ry.choice([0, 32, 64, ry.randrange(65), ry.randrange(65), ry.randrange(128)])
     st["ISA"] = isa  # not state: where the block's code goes
     # Groups of lines kept or dropped whole (a branch with its slots and
     # labels, a loop): flattened once screened (`generate`).
@@ -588,6 +597,11 @@ def asm(blocks):
             L += ["R0 = DM(I5,M6);", f"{x} = R0;"]
         elif x == "ASTATX":
             L += ["NOP;", "NOP;", "ASTATX = DM(I5,M6);"]
+        elif x in BFFY:  # PEy's: S0 in SIMD (PEx's is set after)
+            L += ["R0 = DM(I5,M6);", "S0 = R0;", f"BIT SET MODE1 0x{PEYEN:X};", "NOP;", "NOP;"]
+            L += {"BFFY0": ["BFFWRP = 0;", "BITDEP R0 BY 32;"], "BFFY1": ["BITDEP R0 BY 32;"],
+                  "BFFWRPY": ["BFFWRP = R0;"]}[x]
+            L += [f"BIT CLR MODE1 0x{PEYEN:X};", "NOP;", "NOP;"]
         elif x == "BFF0":  # the bit FIFO's two words, then its pointer
             L += ["BFFWRP = 0;", "R0 = DM(I5,M6);", "BITDEP R0 BY 32;"]
         elif x == "BFF1":
@@ -602,7 +616,7 @@ def asm(blocks):
     # Out of SIMD first: PEYEN takes effect an instruction late.
     L += [".GLOBAL ifz_leave.;", "ifz_leave.:", f"BIT CLR MODE1 0x{PEYEN:X};", "NOP;", "NOP;", "I5 = DM(ifz_outp.);"]
     for x in OUT:
-        if x in MS or x in BFF:
+        if x in MS or x in BFF or x in BFFY:
             continue
         if x.startswith("R"):
             L += [f"DM(I5,M6) = {x};"]
@@ -614,6 +628,10 @@ def asm(blocks):
     L += [f"BIT CLR MODE1 0x{PEYEN:X};", "NOP;", "NOP;"] + [f"DM(I5,M6) = S{i};" for i in range(6)]
     L += ["R0 = BFFWRP;", "DM(I5,M6) = R0;", "BFFWRP = 64;", "R0 = BITEXT 32;", "DM(I5,M6) = R0;",
           "R0 = BITEXT 32;", "DM(I5,M6) = R0;"]
+    # PEy's, by way of S0-S2 (stored above).
+    L += [f"BIT SET MODE1 0x{PEYEN:X};", "NOP;", "NOP;", "R0 = BFFWRP;", "BFFWRP = 64;", "R1 = BITEXT 32;",
+          "R2 = BITEXT 32;", f"BIT CLR MODE1 0x{PEYEN:X};", "NOP;", "NOP;"]
+    L += [x for i in range(3) for x in (f"R0 = S{i};", "DM(I5,M6) = R0;")]
     L += ["I4 = ifz_sav.;"]
     for x in SAVE:
         L += ["R0 = DM(I4,M6);", f"{x} = R0;"] if x[0] in "IMLB" else [f"{x} = DM(I4,M6);"]
