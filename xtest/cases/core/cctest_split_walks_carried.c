@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0xe41e27f7 */
-/* @exp_ticks 0xbf9 */
-/* @sim_err 491 */
+/* @exp_ticks 0xbf3 */
+/* @sim_err 490 */
 
 /* Each loop reads and writes one array through one pointer, its reads
    and writes then on I registers of their own: x[i + 1] and x[i + 2]

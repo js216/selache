@@ -4,8 +4,8 @@
 // Adapted for the cctest harness 2026 by Jakob Kastelic (lacc 3083984)
 
 /* @expect 0x0 */
-/* @exp_ticks 0x38a18 */
-/* @sim_err 37114 */
+/* @exp_ticks 0x38a14 */
+/* @sim_err 37113 */
 /* @expect_out */
 
 #define FOO PRINT

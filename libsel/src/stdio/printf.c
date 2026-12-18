@@ -7,10 +7,12 @@
 #include "format.h"
 
 #pragma section("seg_l1_block1_swco")
-static void to_putchar(void *ctx, char c)
+static void to_putchar(void *ctx, const char *p, long n)
 {
 	(void)ctx;
-	(void)putchar((unsigned char)c);
+	do
+		(void)putchar((unsigned char)*p++);
+	while (--n > 0);
 }
 
 #pragma section("seg_l1_block1_swco")

@@ -4,7 +4,7 @@
 // Adapted for the cctest harness 2026 by Jakob Kastelic (acwj 84855ea)
 
 /* @expect 0x0 */
-/* @exp_ticks 0x341bd7 */
+/* @exp_ticks 0x341bd6 */
 /* @sim_err 546400 */
 /* @expect_out */
 

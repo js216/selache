@@ -4,8 +4,8 @@
 // Adapted for the cctest harness 2026 by Jakob Kastelic (TSVC_2 911fc63)
 
 /* @expect 0x0 */
-/* @exp_ticks 0x15ec6f */
-/* @sim_err 229886 */
+/* @exp_ticks 0x129232 */
+/* @sim_err 194732 */
 /* @expect_out */
 /* @sources tsvc_common.c */
 

@@ -6,6 +6,7 @@
 #include "stdarg.h"
 #include "stdint.h"
 #include "format.h"
+#include "../string/str_internal.h"
 
 /* Every function in L1 block 1: at L1 speed, and apart from the stack in
    block 0, which measured 6% faster on the printf cases than block 0.
@@ -26,24 +27,38 @@ struct sink {
 };
 
 #pragma section("seg_l1_block1_swco")
+static void putn(struct sink *s, const char *p, long len)
+{
+	if (len > 0) {
+		s->put(s->ctx, p, len);
+		s->n += len;
+	}
+}
+
+#pragma section("seg_l1_block1_swco")
 static void put1(struct sink *s, char c)
 {
-	s->put(s->ctx, c);
+	s->put(s->ctx, &c, 1);
 	s->n++;
 }
 
-#pragma section("seg_l1_block1_swco")
-static void putn(struct sink *s, const char *p, long len)
-{
-	while (len-- > 0)
-		put1(s, *p++);
-}
+#define PAD 32
+static const char spaces[PAD + 1] = "                                ";
+static const char zeros[PAD + 1] = "00000000000000000000000000000000";
 
+/* `len` copies of c, a space or a zero, in runs of up to PAD. */
 #pragma section("seg_l1_block1_swco")
 static void fill(struct sink *s, char c, long len)
 {
-	while (len-- > 0)
-		put1(s, c);
+	const char *from = (c == '0') ? zeros : spaces;
+
+	while (len > 0) {
+		long k = (len < PAD) ? len : PAD;
+
+		s->put(s->ctx, from, k);
+		s->n += k;
+		len -= k;
+	}
 }
 
 /* A converted value as runs of bytes: each either `len` bytes from `p`
@@ -110,12 +125,32 @@ static int utoa(char *end, unsigned long long v, unsigned base, int upper)
 {
 	const char *dig = upper ? "0123456789ABCDEF" : "0123456789abcdef";
 	int n = 0;
+	unsigned long w;
 
-	do {
-		*--end = dig[v % base];
-		v /= base;
+	/* Octal and hex by shifts; decimal by 64-bit division only while
+	   the value needs it, then by 32-bit (left at least 2^32 / 10, so
+	   the loop below still has digits to write). */
+	if (base != 10) {
+		unsigned sh = (base == 16) ? 4U : 3U;
+
+		do {
+			*--end = dig[v & (base - 1)];
+			v >>= sh;
+			n++;
+		} while (v);
+		return n;
+	}
+	while (v >> 32) {
+		*--end = (char)('0' + (int)(v % 10U));
+		v /= 10U;
 		n++;
-	} while (v);
+	}
+	w = (unsigned long)v;
+	do {
+		*--end = (char)('0' + (int)(w % 10UL));
+		w /= 10UL;
+		n++;
+	} while (w);
 	return n;
 }
 
@@ -591,21 +626,62 @@ static void wide_out(struct sink *s, const wchar_t *ws, long len)
 
 /* ---- the directive loop --------------------------------------------- */
 
+/* The first byte `c` or terminator at or after p, a word at a time as
+   strchr goes (string/strchr.c); here, not strchr or strlen, so that a
+   program with printf links no more of the string routines than it
+   uses itself. */
+#pragma section("seg_l1_block1_swco")
+static const char *scan(const char *p, char c)
+{
+	uint32_t cc = (uint32_t)(unsigned char)c * STR_ONES;
+	unsigned off = (uintptr_t)p & 3u;
+	uint32_t below = STR_BELOW(off);
+	const uint32_t *w = (const uint32_t *)(p - off);
+	uint32_t x = *w;
+	uint32_t t = STR_ZBITS(x | below) | STR_ZBITS((x ^ cc) | below);
+
+	while (t == 0u) {
+		w++;
+		x = *w;
+		t = STR_ZBITS(x) | STR_ZBITS(x ^ cc);
+	}
+	return (const char *)w + str_first(t);
+}
+
 #pragma section("seg_l1_block1_swco")
 int __sel_format(sel_put put, void *ctx, const char *fmt, va_list ap)
 {
 	struct sink s = { put, ctx, 0 };
 	char c;
 
-	/* Each character of the format is read once, into c. */
-	while ((c = *fmt++) != '\0') {
+	/* Each character of the format is read once, into c; its text
+	   between directives goes out a run at a time. */
+	while ((c = *fmt) != '\0') {
 		int fl = 0, w = 0, p = -1, len = L_NONE;
 		char conv;
 
 		if (c != '%') {
-			put1(&s, c);
+			/* A short run ends in its first bytes, read one at a
+			   time; a longer one a word at a time. */
+			const char *q = fmt + 1;
+			char d = *q;
+
+			if (d != '\0' && d != '%') {
+				const char *e = fmt + 4;
+
+				do
+					d = *++q;
+				while (q < e && d != '\0' && d != '%');
+				if (q == e && d != '\0' && d != '%')
+					q = scan(q, '%');
+			}
+
+			s.put(s.ctx, fmt, q - fmt);
+			s.n += q - fmt;
+			fmt = q;
 			continue;
 		}
+		fmt++;
 
 		for (;;) {
 			c = *fmt++;
@@ -780,12 +856,18 @@ int __sel_format(sel_put put, void *ctx, const char *fmt, va_list ap)
 					fill(&s, ' ', w - n);
 			} else {
 				const char *str = va_arg(ap, const char *);
-				long n = 0;
+				long n;
 
 				if (str == NULL)
 					str = "(null)";
-				while (str[n] && (p < 0 || n < p))
-					n++;
+				/* With a precision no byte past it is read. */
+				if (p < 0) {
+					n = str[0] ? scan(str, '\0') - str : 0;
+				} else {
+					n = 0;
+					while (n < p && str[n])
+						n++;
+				}
 				padded(&s, str, n, w, fl);
 			}
 			break;

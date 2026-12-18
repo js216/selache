@@ -4,8 +4,8 @@
 // Adapted for the cctest harness 2026 by Jakob Kastelic (llvm-test-suite 28644d9)
 
 /* @expect 0x0 */
-/* @exp_ticks 0x2d89e9 */
-/* @sim_err 477508 */
+/* @exp_ticks 0x2d8a17 */
+/* @sim_err 477516 */
 /* @expect_out */
 
 /*

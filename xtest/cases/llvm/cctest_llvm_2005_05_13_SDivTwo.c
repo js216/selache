@@ -4,8 +4,8 @@
 // Adapted for the cctest harness 2026 by Jakob Kastelic (llvm-test-suite 49aac30)
 
 /* @expect 0x0 */
-/* @exp_ticks 0x79c6dc */
-/* @sim_err 1276922 */
+/* @exp_ticks 0x79c6db */
+/* @sim_err 1276923 */
 /* @expect_out */
 
 // Check that signed divide by a power of two works for small types

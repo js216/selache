@@ -1,12 +1,3 @@
-65. [perf] libsel's stdio formatting (printf family) still moves one
-   character at a time through callbacks: the same class as PR #13
-   (a libsel routine far slower than it needs to be), outside the
-   string/memory routines that 9d362863f made word-wise.  Make the
-   formatting path pass runs of characters at once where it can, and
-   extend selcc/tests/libsel_speed.rs with per-call budgets for the
-   printf family so a naive path fails a test.  Board-check the
-   affected corpus cases (answers right, selsim within 2 %).
-
 57. [sim] insn_fuzz board diffs left from item 42's batch 3:
    seeds 6303 b39, 6357 b39, 6359 b17, 6363 b8, 6375 b28 still differ
    after items 53-56; 6326, 6354, 6377 and 6357 b10 pass with item 42's

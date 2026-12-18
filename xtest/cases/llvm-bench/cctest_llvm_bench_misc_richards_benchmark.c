@@ -4,8 +4,8 @@
 // Adapted for the cctest harness 2026 by Jakob Kastelic (llvm-test-suite 28644d9)
 
 /* @expect 0x0 */
-/* @exp_ticks 0x532802 */
-/* @sim_err 871956 */
+/* @exp_ticks 0x5251ef */
+/* @sim_err 863189 */
 /* @expect_out */
 
 /*  C version of the systems programming language benchmark 

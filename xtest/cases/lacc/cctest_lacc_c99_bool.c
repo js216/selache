@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0xb7811 */
-/* @sim_err 120262 */
+/* @sim_err 120263 */
 /* @expect_out */
 
 #include <stdbool.h>

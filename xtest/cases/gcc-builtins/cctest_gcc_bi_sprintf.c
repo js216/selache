@@ -4,8 +4,8 @@
 // Adapted for the cctest harness 2026 by Jakob Kastelic (GCC 15.3.0)
 
 /* @expect 0x0 */
-/* @exp_ticks 0x317 */
-/* @sim_err 127 */
+/* @exp_ticks 0x2b0 */
+/* @sim_err 111 */
 /* @sources gcc_builtins_lib_sprintf.c */
 
 #include <stddef.h>

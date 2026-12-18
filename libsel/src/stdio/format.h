@@ -7,11 +7,14 @@
 
 #include "stdarg.h"
 
-/* Takes each output byte in turn, with the context it was given. */
-typedef void (*sel_put)(void *ctx, char c);
+/* Takes the next `n` output bytes, at `p`, with the context it was
+   given; `n` is at least 1. */
+typedef void (*sel_put)(void *ctx, const char *p, long n);
 
 /* Formats `fmt` with the arguments in `ap` as C99 7.19.6.1 describes and
-   hands every byte to `put`; returns the number of bytes, or -1 for a
+   hands the bytes to `put`, in runs as long as it can: a format's text
+   between directives in one, a converted string in one, padding in
+   runs of up to 32; returns the number of bytes, or -1 for a
    conversion the standard cannot represent (a wide character with no
    multibyte form). */
 int __sel_format(sel_put put, void *ctx, const char *fmt, va_list ap);

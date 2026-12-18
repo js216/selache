@@ -4,8 +4,8 @@
 // Adapted for the cctest harness 2026 by Jakob Kastelic (lacc 3083984)
 
 /* @expect 0x0 */
-/* @exp_ticks 0x4857 */
-/* @sim_err 2964 */
+/* @exp_ticks 0x4854 */
+/* @sim_err 2963 */
 /* @expect_out */
 
 /* From Listing 3 in "Test-Case Reduction for C Compiler Bugs" paper, available

@@ -154,17 +154,22 @@ fn assemble(asm: &str, what: &str) -> Vec<u8> {
         .unwrap_or_else(|e| panic!("selas {what}: {e}"))
 }
 
-/// The cycles of each call, in the driver's order.
-fn measure() -> Vec<u64> {
+/// The cycles of each call, in the driver's order: `program` linked
+/// with libsel's C sources under `dirs` and its support code, a call
+/// running from the first instruction of a routine of `routines` to
+/// the first of `mark`.
+fn measure_calls(program: String, routines: &[&str], dirs: &[&str]) -> Vec<u64> {
     let lib = root().join("libsel");
     let opts = selcc::cli::Options {
         processor: Some(PROC.into()),
         include_dirs: vec![lib.join("include").to_string_lossy().into_owned()],
         ..Default::default()
     };
-    let mut units: Vec<(String, String)> = vec![("speed.c".into(), program())];
+    let mut units: Vec<(String, String)> = vec![("speed.c".into(), program)];
     let mut c = Vec::new();
-    sources(&lib.join("src/string"), "c", &mut c);
+    for d in dirs {
+        sources(&lib.join("src").join(d), "c", &mut c);
+    }
     c.sort();
     for p in &c {
         units.push((p.to_string_lossy().into_owned(), std::fs::read_to_string(p).unwrap()));
@@ -200,7 +205,7 @@ fn measure() -> Vec<u64> {
     let _ = std::fs::remove_dir_all(&dir);
     let prog = selsim::load::load(&link.image).unwrap();
     // C names are the symbols with an underscore before them.
-    let names: Vec<String> = CALLS.iter().map(|c| format!("_{}", c.0)).collect();
+    let names: Vec<String> = routines.iter().map(|c| format!("_{c}")).collect();
     let counts = RefCell::new(Vec::new());
     let entered = RefCell::new(None::<u64>);
     {
@@ -219,6 +224,11 @@ fn measure() -> Vec<u64> {
         assert!(matches!(stop, Stop::Halted), "{stop:?}");
     }
     counts.into_inner()
+}
+
+fn measure() -> Vec<u64> {
+    let routines: Vec<&str> = CALLS.iter().map(|c| c.0).collect();
+    measure_calls(program(), &routines, &["string"])
 }
 
 #[test]
@@ -253,4 +263,153 @@ fn libsel_string_routines_keep_their_budgets() {
         .map(|(k, c)| format!("{}: {c} cycles", label(k)))
         .collect();
     assert!(slow.is_empty(), "over {MAX_PER_BYTE} cycles a byte:\n{}", slow.join("\n"));
+}
+
+/// The printf family's calls: `d` is `n` bytes of 'a' and a terminator
+/// (a format with no directive, or a string to convert), `b` the
+/// buffer written; printf goes through the driver's putchar, which
+/// stores each byte.  Each moved a byte at a time through a callback,
+/// and the literal text of a format one at a time too; they now move
+/// runs of bytes.
+const STDIO_CALLS: &[(&str, &str)] = &[
+    ("sprintf", "isink = sprintf(b, d);"),
+    ("sprintf", "isink = sprintf(b, \"%s\", d);"),
+    ("sprintf", "isink = sprintf(b, \"%*s|\", (int)n, \"\");"),
+    ("sprintf", "isink = sprintf(b, \"%-*d|\", (int)n, (int)n * 12345);"),
+    ("snprintf", "isink = snprintf(b, n / 2 + 1, \"%s\", d);"),
+    ("printf", "isink = printf(d);"),
+    ("printf", "isink = printf(\"%s\", d);"),
+];
+
+/// The cycles each call of STDIO_CALLS took in selsim when measured
+/// (2026-12-18), the sizes of SIZES across; `MEASURE=1` prints a run's.
+const STDIO_MEASURED: &[u64] = &[
+    208, // `isink = sprintf(b, d);` of 0 bytes
+    370, // `isink = sprintf(b, d);` of 1 bytes
+    535, // `isink = sprintf(b, d);` of 3 bytes
+    589, // `isink = sprintf(b, d);` of 4 bytes
+    686, // `isink = sprintf(b, d);` of 7 bytes
+    738, // `isink = sprintf(b, d);` of 16 bytes
+    1130, // `isink = sprintf(b, d);` of 64 bytes
+    2714, // `isink = sprintf(b, d);` of 256 bytes
+    9050, // `isink = sprintf(b, d);` of 1024 bytes
+    685, // `isink = sprintf(b, "%s", d);` of 0 bytes
+    834, // `isink = sprintf(b, "%s", d);` of 1 bytes
+    911, // `isink = sprintf(b, "%s", d);` of 3 bytes
+    951, // `isink = sprintf(b, "%s", d);` of 4 bytes
+    993, // `isink = sprintf(b, "%s", d);` of 7 bytes
+    1026, // `isink = sprintf(b, "%s", d);` of 16 bytes
+    1362, // `isink = sprintf(b, "%s", d);` of 64 bytes
+    2706, // `isink = sprintf(b, "%s", d);` of 256 bytes
+    8082, // `isink = sprintf(b, "%s", d);` of 1024 bytes
+    851, // `isink = sprintf(b, "%*s|", (int)n, "");` of 0 bytes
+    1164, // `isink = sprintf(b, "%*s|", (int)n, "");` of 1 bytes
+    1241, // `isink = sprintf(b, "%*s|", (int)n, "");` of 3 bytes
+    1255, // `isink = sprintf(b, "%*s|", (int)n, "");` of 4 bytes
+    1297, // `isink = sprintf(b, "%*s|", (int)n, "");` of 7 bytes
+    1252, // `isink = sprintf(b, "%*s|", (int)n, "");` of 16 bytes
+    1482, // `isink = sprintf(b, "%*s|", (int)n, "");` of 64 bytes
+    2814, // `isink = sprintf(b, "%*s|", (int)n, "");` of 256 bytes
+    8142, // `isink = sprintf(b, "%*s|", (int)n, "");` of 1024 bytes
+    1629, // `isink = sprintf(b, "%-*d|", (int)n, (int)n * 12345);` of 0 bytes
+    1875, // `isink = sprintf(b, "%-*d|", (int)n, (int)n * 12345);` of 1 bytes
+    1875, // `isink = sprintf(b, "%-*d|", (int)n, (int)n * 12345);` of 3 bytes
+    1875, // `isink = sprintf(b, "%-*d|", (int)n, (int)n * 12345);` of 4 bytes
+    2064, // `isink = sprintf(b, "%-*d|", (int)n, (int)n * 12345);` of 7 bytes
+    2264, // `isink = sprintf(b, "%-*d|", (int)n, (int)n * 12345);` of 16 bytes
+    2935, // `isink = sprintf(b, "%-*d|", (int)n, (int)n * 12345);` of 64 bytes
+    6037, // `isink = sprintf(b, "%-*d|", (int)n, (int)n * 12345);` of 256 bytes
+    9128, // `isink = sprintf(b, "%-*d|", (int)n, (int)n * 12345);` of 1024 bytes
+    659, // `isink = snprintf(b, n / 2 + 1, "%s", d);` of 0 bytes
+    793, // `isink = snprintf(b, n / 2 + 1, "%s", d);` of 1 bytes
+    857, // `isink = snprintf(b, n / 2 + 1, "%s", d);` of 3 bytes
+    897, // `isink = snprintf(b, n / 2 + 1, "%s", d);` of 4 bytes
+    911, // `isink = snprintf(b, n / 2 + 1, "%s", d);` of 7 bytes
+    1059, // `isink = snprintf(b, n / 2 + 1, "%s", d);` of 16 bytes
+    1320, // `isink = snprintf(b, n / 2 + 1, "%s", d);` of 64 bytes
+    2616, // `isink = snprintf(b, n / 2 + 1, "%s", d);` of 256 bytes
+    7800, // `isink = snprintf(b, n / 2 + 1, "%s", d);` of 1024 bytes
+    143, // `isink = printf(d);` of 0 bytes
+    304, // `isink = printf(d);` of 1 bytes
+    523, // `isink = printf(d);` of 3 bytes
+    628, // `isink = printf(d);` of 4 bytes
+    878, // `isink = printf(d);` of 7 bytes
+    1556, // `isink = printf(d);` of 16 bytes
+    5048, // `isink = printf(d);` of 64 bytes
+    19016, // `isink = printf(d);` of 256 bytes
+    74888, // `isink = printf(d);` of 1024 bytes
+    620, // `isink = printf("%s", d);` of 0 bytes
+    769, // `isink = printf("%s", d);` of 1 bytes
+    899, // `isink = printf("%s", d);` of 3 bytes
+    990, // `isink = printf("%s", d);` of 4 bytes
+    1185, // `isink = printf("%s", d);` of 7 bytes
+    1848, // `isink = printf("%s", d);` of 16 bytes
+    5280, // `isink = printf("%s", d);` of 64 bytes
+    19008, // `isink = printf("%s", d);` of 256 bytes
+    73920, // `isink = printf("%s", d);` of 1024 bytes
+];
+
+/// The most cycles a byte a sprintf or snprintf call may take on
+/// SIZES' largest size, whatever STDIO_MEASURED says: a byte at a time
+/// through the callback took over 100, runs take under 10.
+const STDIO_MAX_PER_BYTE: u64 = 12;
+
+/// printf's, through a putchar that stores each byte: the call of
+/// putchar is most of it (about 73 a byte; over 128 a byte at a time).
+const PRINTF_MAX_PER_BYTE: u64 = 90;
+
+fn stdio_program() -> String {
+    let mut c = String::from(
+        "#include <stdio.h>\n\
+         static char wd[1100], wb[1100];\n\
+         static unsigned outn;\n\
+         volatile int isink;\n\
+         int putchar(const int ch) { wb[outn++ & 1023] = (char)ch; return ch; }\n\
+         void mark(void) {}\n\
+         void (*volatile markp)(void) = mark;\n\
+         int main(void)\n{\n    char *d = wd, *b = wb;\n    unsigned n, k;\n",
+    );
+    for (_, call) in STDIO_CALLS {
+        for n in SIZES {
+            writeln!(c, "    n = {n};\n    for (k = 0; k < n; k++) d[k] = 'a';\n    d[n] = 0;\n    {call}\n    markp();").unwrap();
+        }
+    }
+    c.push_str("    return 0;\n}\n");
+    c
+}
+
+#[test]
+fn libsel_printf_family_keeps_its_budgets() {
+    let mut routines: Vec<&str> = STDIO_CALLS.iter().map(|c| c.0).collect();
+    routines.dedup();
+    let counts = measure_calls(stdio_program(), &routines, &["stdio", "string"]);
+    let n = STDIO_CALLS.len() * SIZES.len();
+    assert_eq!(counts.len(), n, "a routine was not entered once per call");
+    let label = |k: usize| format!("`{}` of {} bytes", STDIO_CALLS[k / SIZES.len()].1, SIZES[k % SIZES.len()]);
+    if std::env::var_os("MEASURE").is_some() || STDIO_MEASURED.len() != n {
+        let mut t = String::new();
+        for (k, c) in counts.iter().enumerate() {
+            writeln!(t, "    {c}, // {}", label(k)).unwrap();
+        }
+        panic!("STDIO_MEASURED is stale; the counts now:\n{t}");
+    }
+    let over: Vec<String> = counts
+        .iter()
+        .zip(STDIO_MEASURED)
+        .enumerate()
+        .filter(|(_, (c, m))| **c > budget(**m))
+        .map(|(k, (c, m))| format!("{}: {c} cycles, budget {}", label(k), budget(*m)))
+        .collect();
+    assert!(over.is_empty(), "over budget:\n{}", over.join("\n"));
+    let big = *SIZES.last().unwrap() as u64;
+    let slow: Vec<String> = counts
+        .iter()
+        .enumerate()
+        .filter(|(k, c)| {
+            let max = if STDIO_CALLS[k / SIZES.len()].0 == "printf" { PRINTF_MAX_PER_BYTE } else { STDIO_MAX_PER_BYTE };
+            SIZES[k % SIZES.len()] as u64 == big && **c > max * big
+        })
+        .map(|(k, c)| format!("{}: {c} cycles", label(k)))
+        .collect();
+    assert!(slow.is_empty(), "too many cycles a byte:\n{}", slow.join("\n"));
 }
