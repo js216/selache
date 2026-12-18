@@ -1,3 +1,24 @@
+66. [correctness] libsel's link.ldf maps the fixed code input sections
+   (seg_swco, seg_pmco) to L1 block 2 only, with no fallback rule, so
+   any object whose code section is larger than what is left there
+   fails to link ("layout overflow: section block2_sw_code requires N
+   units in segment mem_l1_block2 ...").  Found by the foreign-objects
+   fuzz driver: 15 generated cases since 2026-12-01 (code sections of
+   129-179 KB); seld itself is right.  Give seg_swco/seg_pmco the same
+   fallbacks as seg_auto_swco (block 0, 2, 1, L2), and sweep every
+   other fixed input section of link.ldf for the same missing fallback,
+   with a test that a too-large section of each kind still links.
+
+67. [correctness] selsim misses a trap the boards take: yarpgen case
+   2345111e (foreign-compiled objects linked by seld) stops with ILADI on
+   both boards, every time, at the instruction after a byte load
+   `R1 = DM(M5, I4) (BW)` (I4 set from R1 two instructions earlier,
+   M5 = 0); selsim runs it to the right result, with I4 always in
+   block 1 data there.  Probe the board to find what it does (which
+   I4/R1 it really has, or what else raises ILADI there), fix selsim
+   to match, and sweep the class (every ILADI condition the board
+   checks against selsim's).
+
 65. [perf] libsel's stdio formatting (printf family) still moves one
    character at a time through callbacks: the same class as PR #13
    (a libsel routine far slower than it needs to be), outside the
