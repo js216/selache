@@ -1,4 +1,4 @@
-67. [correctness] selsim misses a trap the boards take: yarpgen case
+67. [sim] selsim misses a trap the boards take: yarpgen case
    2345111e (foreign-compiled objects linked by seld) stops with ILADI on
    both boards, every time, at the instruction after a byte load
    `R1 = DM(M5, I4) (BW)` (I4 set from R1 two instructions earlier,
@@ -17,7 +17,7 @@
    printf family so a naive path fails a test.  Board-check the
    affected corpus cases (answers right, selsim within 2 %).
 
-57. [correctness] insn_fuzz board diffs left from item 42's batch 3:
+57. [sim] insn_fuzz board diffs left from item 42's batch 3:
    seeds 6303 b39, 6357 b39, 6359 b17, 6363 b8, 6375 b28 still differ
    after items 53-56; 6326, 6354, 6377 and 6357 b10 pass with item 42's
    unverified extension of the SIMD complement-move swap (paired
