@@ -21,6 +21,11 @@
      with another system access within two places, two system
      accesses in a loop body of 4 or fewer, and MANT beside a move
      into I3; F1-active (F) loops unmeasured.
+   - 2026-12-18, landed: DAG waits and PM misses (rules of grids g68h,
+     g69b-i, g70a-d, g74a-d).  Corpus: 38 cases toward the board, 5
+     away: csmith_5169a8ec, _55b5e140, _7d99a525, _bbf2d53a by one
+     timer tick, _d31ee96d by four (its site matches g74d on the
+     board; the cost is elsewhere).
 
 42. [tooling] Coverage of the instruction set: count which encoding-table
    entries and syntax forms the tests, item 40 and item 41 exercise, and

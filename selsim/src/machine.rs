@@ -1554,6 +1554,12 @@ pub struct Machine<'p> {
     /// Misses (by the instruction they fall due at) that a multiply's
     /// one-cycle operand wait two instructions after the access hid.
     wait_hid: Vec<u64>,
+    /// The miss falling on this instruction used up the last cycle of
+    /// its wait for a DAG register: it pays both, as with a wait left.
+    wait_absorbed: bool,
+    /// DAG registers that a hidden miss's cycle holds a cycle more, by
+    /// the hidden access's instret (`dag_wait`).
+    dag_hid_hold: [Option<u64>; 32],
     /// The PM half of the running dual move read L2.
     dual_pm_l2: bool,
     /// The instruction counts at which the misses outside a hardware loop
@@ -1707,6 +1713,9 @@ pub struct Machine<'p> {
     prev_addr: u64,
     /// The last instruction that stored over the PM bus.
     pm_store_at: u64,
+    /// The last PM-bus access whose DAG2 I register was loaded four or
+    /// fewer instructions before it (`dag_wait`).
+    pm_late_i_at: Option<u64>,
     /// The last instruction with a PM-bus data access, and when it
     /// began (`xfer_fwd_apply`).
     pm_bus_at: u64,
@@ -2489,6 +2498,8 @@ impl<'p> Machine<'p> {
             l2_no_fill: Vec::new(),
             paid_at_bubble: Vec::new(),
             wait_hid: Vec::new(),
+            wait_absorbed: false,
+            dag_hid_hold: [None; 32],
             dual_pm_l2: false,
             due_early: Vec::new(),
             slot_lead: (0, 0, 0),
@@ -2591,6 +2602,7 @@ impl<'p> Machine<'p> {
             dag_held: 0,
             prev_addr: 0,
             pm_store_at: 0,
+            pm_late_i_at: None,
             pm_bus_at: 0,
             pm_bus_start: 0,
             wrp_pushed_at: 0,
@@ -6151,6 +6163,7 @@ impl<'p> Machine<'p> {
     /// DAG register `k` (I0-I15, then M0-M15) was written by the
     /// instruction running now; a use `stall` cycles or fewer later waits.
     fn dag_written(&mut self, k: usize, stall: u64) {
+        self.dag_hid_hold[k] = None;
         self.dag_ready[k] = self.cycles + 1 + stall;
         self.dag_written_at[k] = self.instret;
     }
@@ -6162,9 +6175,51 @@ impl<'p> Machine<'p> {
     /// set 5, c0_cld_l2; for a write the same set, c0_cst_l2, is not
     /// explained either way).
     fn dag_wait(&mut self, k: usize) {
+        if let Some(a) = self.dag_hid_hold[k].take() {
+            if self.instret - a <= 4 {
+                self.dag_ready[k] = self.dag_ready[k].max(self.cycles) + 1;
+            }
+        }
         self.addr_ready = self.addr_ready.max(self.dag_ready[k]);
         if self.dag_ready[k] > self.cycles {
             let wait = self.dag_ready[k] - self.cycles;
+            // A wait two or three instructions after a PM access for a
+            // register written before the access hides the access's
+            // miss, as a flag wait does (the board, 2026-12-15, grids
+            // g69e and g69f: a transfer to I1 one to three before a PM
+            // store, a load through I1 two or three after it; one written
+            // after the access, or a wait one or four after it, does
+            // not).  A wait three after does not hide the miss of an
+            // access whose own I register was loaded four or fewer before
+            // it (grid g74b: a struct copy's `I12 = R0` four before the
+            // next `R0 = PM(1, I12)`, in cctest_gcc_pr82387 and
+            // cctest_csmith_3434b062; g74c: a wait two after, a transfer
+            // five or more before, or a MODIFY, still hides).
+            for d in [2, 3] {
+                let Some(access) = self.instret.checked_sub(d) else { continue };
+                let due = access + 5;
+                if !(d == 3 && self.pm_late_i_at == Some(access)) && self.dag_written_at[k] < access && self.cache_due.iter().any(|c| c.0 == due && c.2 != u64::MAX) {
+                    self.wait_hid.push(due);
+                    // The miss's cycle still holds a DAG register written
+                    // since the access and not ready yet: a use up to
+                    // four after the access waits a cycle more, however
+                    // it is timed (grids g69g and g70a to g70d: I9 or I12
+                    // written one after the access, used by a PM access
+                    // three or four after it pays one; five or six after,
+                    // or by the waiting access itself, not).  Only for a
+                    // miss: a key the cache holds costs nothing to hide
+                    // (cctest_llvm_bench_stanford_oscar's Fft).
+                    let misses = self.cache_due.iter().any(|c| c.0 == due && c.2 != u64::MAX && c.1.is_some_and(|key| !self.conflict_cache.holds(key)));
+                    for j in (0..32).filter(|&j| j != k && misses) {
+                        if self.dag_ready[j] > self.cycles && self.dag_written_at[j] > access {
+                            self.dag_hid_hold[j] = Some(access);
+                        }
+                    }
+                    if let Some(i) = self.due_early.iter().position(|&e| e == due) {
+                        self.due_early.remove(i);
+                    }
+                }
+            }
             self.cycles += wait;
             self.dag_held += wait;
             self.dag_waited_on = self.dag_waited_on.max(self.dag_written_at[k]);
@@ -8343,12 +8398,11 @@ impl<'p> Machine<'p> {
         // costs what it does beside a DM store; a multiply waiting two
         // cycles there, one waiting three after the access, or an ALU
         // operation waiting a cycle for a product there pays the miss;
-        // insn_fuzz seed 1780510233).
-        // So does a wait for a conditional result made just after flags
-        // were set (grids g70g and g71a: `F7 = -F10, R8 = PM(5, I8)`,
-        // `IF NOT AC R4 = R3`, then any reader of R4 costs what it does
-        // with no access; an immediate shift too, in `imm_shift`'s
-        // waits).
+        // insn_fuzz seed 1780510233).  So does a wait for a conditional
+        // result made just after flags were set (grids g70g and g71a:
+        // `F7 = -F10, R8 = PM(5, I8)`, `IF NOT AC R4 = R3`, then any
+        // reader of R4 costs what it does with no access; an immediate
+        // shift too, in `imm_shift`'s waits).
         if self.wait_hides_miss(op, stall) {
             self.hide_miss_in_3();
         }
@@ -9776,15 +9830,31 @@ impl<'p> Machine<'p> {
                 for f in self.flags_cycle.iter_mut().chain(self.flags_before.iter_mut()) {
                     *f += 1;
                 }
-                // Not one charged at the use itself, its wait the miss's
-                // cycle (grid g63g).
-                let uses = |n: usize| i_regs_addressed(&instr) & 1 << n != 0;
+                // So do DAG registers written and not ready yet: the
+                // wait for one is as long after the miss as without it
+                // (grid g63g; the board, 2026-12-14, grid g68h: an I or M
+                // register written three or four instructions after a PM
+                // access and used after the miss falls due waits as
+                // with a DM access there, the miss a cycle on top).  Not
+                // one charged at the use itself, its wait the miss's
+                // cycle (g63g).
+                let addressed = i_regs_addressed(&instr);
+                let uses = |k: usize| if k < 16 { addressed & 1 << k != 0 } else { addressed != 0 };
+                let mut late = None;
                 if let Some((n, dues)) = self.i_late_dues.as_mut() {
                     if let Some(i) = dues.iter().position(|&d| d == access + 5) {
                         dues.swap_remove(i);
-                        if self.dag_ready[*n] >= self.cycles && !uses(*n) {
-                            self.dag_ready[*n] += 1;
-                        }
+                        late = Some(*n);
+                    }
+                }
+                for k in 0..32 {
+                    if self.dag_ready[k] < self.cycles {
+                        continue;
+                    }
+                    if !uses(k) && (in_line || late == Some(k)) {
+                        self.dag_ready[k] += 1;
+                    } else if uses(k) && in_line && late != Some(k) && self.dag_ready[k] == self.cycles {
+                        self.wait_absorbed = true;
                     }
                 }
                 missed_in_line += u64::from(in_line);
@@ -10195,6 +10265,10 @@ impl<'p> Machine<'p> {
         if Self::uses_pm_bus(&instr) {
             self.pm_bus_at = self.instret;
             self.pm_bus_start = self.start_cycle;
+            let late = |k: usize| self.dag_written_at[k] < self.instret && self.instret - self.dag_written_at[k] <= 4;
+            if (8..16).any(|k| i_regs_addressed(&instr) & 1 << k != 0 && late(k)) {
+                self.pm_late_i_at = Some(self.instret);
+            }
         }
         if Self::stores_over_pm(&instr) {
             self.pm_store_at = self.instret;
@@ -10210,7 +10284,7 @@ impl<'p> Machine<'p> {
         // next instruction pay both at one placement (pw_jump_c1_g1 and
         // _g2) and not at another; which is not established.  In a
         // hardware loop the refetch takes it (set 106).
-        if self.dag_held > 0 {
+        if std::mem::take(&mut self.wait_absorbed) || self.dag_held > 0 {
             self.cycles += missed_in_line;
         }
         self.compute_waits += self.compute_held;
@@ -20799,6 +20873,42 @@ mod tests {
             assert_eq!(t("R7 = PM(I8, M8)", Some(g), d), t("R7 = DM(I0, M1)", Some(g), d), "gap {g} d {d}");
         }
         assert_eq!(t("R7 = PM(I8, M8)", None, 3), t("R7 = DM(I0, M1)", None, 3) + 1);
+    }
+
+    /// A DAG wait three after a PM access does not hide its miss when
+    /// the access's own I register was loaded four or fewer before it; a
+    /// MODIFY there, or a wait two after, still hides it (the board,
+    /// 2026-12-18, grids g74b and g74c).
+    #[test]
+    fn a_late_i_register_keeps_a_dag_wait_from_hiding_a_miss() {
+        let t = |w: &str, u: usize| {
+            let mut v = vec![w, "R5 = R6 + R9", "R5 = R6 + R9", "I4 = I0", "R7 = PM(I8, M8)"];
+            v.extend(std::iter::repeat_n("R5 = R6 + R9", u - 1));
+            v.push("R10 = DM(I4, M1)");
+            pm_timed(0, &v)
+        };
+        assert_eq!(t("I8 = 0x2C0010", 3), t("MODIFY(I8, 0)", 3) + 1);
+        assert_eq!(t("I8 = 0x2C0010", 2), t("MODIFY(I8, 0)", 2));
+    }
+
+    /// A miss falling due between a DAG register's write and its use
+    /// does not shorten the use's wait: the miss is a cycle on top (the
+    /// board, 2026-12-14, grid g68h).
+    #[test]
+    fn a_miss_between_a_dag_write_and_its_use_adds_to_the_wait() {
+        let t = |acc: &str, k: usize, g: usize, w: &str, u: &str| {
+            let mut v = vec![acc];
+            v.extend(std::iter::repeat_n("R4 = R2 - R1", k));
+            v.push(w);
+            v.extend(std::iter::repeat_n("R3 = R2 - R1", g));
+            v.push(u);
+            pm_timed(0, &v)
+        };
+        for (k, g) in [(2, 2), (3, 1), (3, 2), (2, 1), (4, 0)] {
+            for (w, u) in [("I1 = I0", "R10 = DM(I1, M1)"), ("M2 = 1", "R10 = DM(I0, M2)")] {
+                assert_eq!(t("R7 = PM(I8, M8)", k, g, w, u), t("R7 = DM(I0, M1)", k, g, w, u) + 1, "k {k} g {g} {w}");
+            }
+        }
     }
 
     /// A multiply's one-cycle wait for its operands two instructions
