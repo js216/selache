@@ -11799,6 +11799,7 @@ impl<'p> Machine<'p> {
                 } else {
                     false
                 };
+                self.visa_body_check(pc, next, end)?;
                 self.push_loop(next, end, 15, Some(count))?;
                 if let Some(lp) = self.loops.last_mut() {
                     lp.f1 = f1;
@@ -11806,6 +11807,7 @@ impl<'p> Machine<'p> {
             }
             DoUntil { addr, term } => {
                 let end = pc_relative(pc, do_offset(addr)).get();
+                self.visa_body_check(pc, next, end)?;
                 self.push_loop(next, end, term, None)?;
             }
             DualMove { compute, dm, pm } => {
@@ -13389,6 +13391,27 @@ impl<'p> Machine<'p> {
         }
     }
 
+    /// A hardware loop in VISA code steps its body 48 bits at a time, so
+    /// every body instruction must be 48 bits (selas writes them so): a
+    /// 16- or 32-bit one there is not modelled.  On the board
+    /// (2026-12-18) `LCNTR = 2, DO L UNTIL LCE` over a 32-bit `IF EQ
+    /// JUMP (M13, I13)` not taken and a 16-bit NOP ran its body five,
+    /// one, three, three or two times as one to five instructions
+    /// followed to L; the same branch in 48 bits ran it twice.
+    fn visa_body_check(&self, pc: u32, start: u32, end: u32) -> Result<(), String> {
+        let b = crate::load::visa_byte_address(pc);
+        if !self.prog.code_bytes.iter().any(|&(s, e)| s <= b && b < e) {
+            return Ok(());
+        }
+        let body = self.loop_body(start, end)?;
+        match body.iter().find(|&&a| self.prog.code.get(&a).is_some_and(|d| d.len < 3)) {
+            Some(a) => Err(format!(
+                "a VISA instruction shorter than 48 bits at 0x{a:x} in the body of the hardware loop 0x{start:x}..0x{end:x} is not modelled"
+            )),
+            None => Ok(()),
+        }
+    }
+
     fn loop_body(&self, start: u32, end: u32) -> Result<Vec<u32>, String> {
         let mut out = Vec::new();
         let mut a = start;
@@ -13624,6 +13647,32 @@ mod tests {
         run(&[(0xFF_FFFE, &["R0 = 0", "CALL (PC, -0x10)"]), (0xFF_FFEF, &["RTS"]), (0x0, land)], "RTS");
         // The step from 0xFFFFFF goes on at 0.
         run(&[(0xFF_FFFE, &["R0 = 0", "R0 = R0 + 1"]), (0x0, land)], "the step past 0xFFFFFF");
+    }
+
+    /// A VISA hardware loop's body is 48-bit instructions: one shorter
+    /// there is not modelled (visa_body_check); all 48 bits run.
+    #[test]
+    fn a_short_instruction_in_a_visa_loop_body_is_not_modelled() {
+        for (short, ok) in [(None, true), (Some(2), false), (Some(1), false)] {
+            let mut p = Program { entry: 0x12_0000, code_bytes: vec![(0x24_0000, 0x24_0040)], ..Program::default() };
+            let mut at = 0x12_0000;
+            let lines = [("R1 = 0", 3), ("LCNTR = 2, DO (PC, 0x9) UNTIL LCE", 3), ("R1 = R1 + 1", short.unwrap_or(3)),
+                         ("NOP", 3), ("NOP", 3), ("IDLE", 3)];
+            for (text, len) in lines {
+                let instr = selas::asmparse::parse_standalone(text).map_err(|_| text.to_string());
+                p.code.insert(at, Decoded { instr, len, ry: None, compute: None, text: text.into() });
+                at += len;
+            }
+            let p = Box::leak(Box::new(p));
+            let mut m = zeroed(p);
+            let stop = m.run(1000);
+            if ok {
+                assert!(matches!(stop, Stop::Halted), "{stop:?}");
+                assert_eq!(m.rf(1), 2);
+            } else {
+                assert!(matches!(&stop, Stop::Fault(f) if f.contains("shorter than 48 bits")), "{short:?} {stop:?}");
+            }
+        }
     }
 
     /// A JUMP or CALL (M, I) in VISA code whose I + M is past 24 bits
@@ -14413,6 +14462,29 @@ mod tests {
                 let stop = m.run(100);
                 assert_eq!(matches!(&stop, Stop::Fault(f) if f.contains("ILOPI")), !legal, "{word:012x} {text}");
             }
+        }
+    }
+
+    /// A 48-bit Type 9a/9b branch whose compute field is 0x3F0000 (the
+    /// 32-bit Type 9b word's low byte 0x3F made 48 bits) traps ILOPI on
+    /// the board (2026-12-18, insn_fuzz.py seeds 5300-5339); with compute
+    /// field 0 it is the branch alone and runs.
+    #[test]
+    fn a_48_bit_branch_with_compute_field_3f_traps_ilopi() {
+        for (word, legal) in [(0x093e113f0000u64, false), (0x083f683f0000, false), (0x093e11000000, true)] {
+            let line = &selinstr::disasm::disassemble(&word.to_be_bytes()[2..], 0x100, false)[0];
+            let mut p = program(&[]);
+            let instr = selas::asmparse::parse_standalone(&line.text).map_err(|_| line.text.clone());
+            assert_eq!(instr.is_ok(), legal, "{word:012x} reads `{}`", line.text);
+            p.code.insert(0x100, Decoded { instr, len: 1, ry: None, compute: None, text: line.text.clone() });
+            for a in 0x101..0x104 {
+                p.code.insert(a, Decoded { instr: selas::asmparse::parse_standalone("IDLE").map_err(|_| String::new()),
+                                           len: 1, ry: None, compute: None, text: "IDLE".into() });
+            }
+            let p = Box::leak(Box::new(p));
+            let mut m = zeroed(p);
+            let stop = m.run(100);
+            assert_eq!(matches!(&stop, Stop::Fault(f) if f.contains("ILOPI")), !legal, "{word:012x}");
         }
     }
 

@@ -476,13 +476,14 @@ class Gen:
         """A VISA word selas never writes, choosing a longer one with the
         same text (coverage.py --roundtrip), as `%RAW hex`: Type 2c's
         multiply and FLOAT (Figure 18-2), Type 5b's conditional register
-        move (Figure 14-15), Type 4b's PM(n, I8) (Figure 14-11), Type 16b's
+        move (Figure 14-15), Type 4b's PM(n, I8) (Figure 14-11), Type 3b's
+        unconditional word store DM(I0, M0 or M1) (Figure 14-7), Type 16b's
         16-bit store (Figure 16-6) and Type 9b's indirect branch (Figure
         15-3), with an I register or PC-relative, each field as selinstr
         reads it.  The board decides."""
         r = self.r
         cond = COND_CODE[self.cond()]
-        k = r.randrange(7)
+        k = r.randrange(8)
         if k == 0:
             n, y = self.reg(), self.reg()
             return r.choice([f"%RAW {0xC700 | n << 4 | y:04x}", f"%RAW {0xCA00 | n << 4 | y:04x}"])
@@ -499,9 +500,15 @@ class Gen:
         if k == 3:
             m, g = r.randrange(2), r.randrange(2)
             return f"%RAW {0x9004 | m << 6 | g << 5:04x}{r.getrandbits(16):04x}"
+        if k == 7:
+            if r.random() < 0.3:  # Type 3b: post-modify, I0, word (bits 5:0 0x3F)
+                return f"%RAW {0x503E | r.randrange(2) << 6:04x}{0x8000 | self.reg() << 7 | 0x3F:04x}"
+            return self.raw_ex()
         if r.random() < 0.5:
             cond = 31
         x = [self.comp() for _ in range(2)]
+        if r.random() < 0.6:
+            return self.raw_9b(cond)
         if k == 6:  # JUMP (PC, 3) over a 16-bit add (rel, offset pmi:pmm)
             n, y = self.reg(), self.reg()
             return [f"%RAW {0x0900 | cond << 1:04x}{3 << 11 | 0x3F:04x}", f"%RAW {0xC000 | n << 4 | y:04x}", x[0]]
@@ -510,10 +517,115 @@ class Gen:
         return ["I13 = %L1", f"%RAW {0x0881 | cond << 1:04x}{1 << 14 | 5 << 11 | 0x3F:04x}", "JUMP %L2", "%L1:", x[0],
                 "RTS", "%L2:"]
 
+    def add16(self):
+        """A 16-bit Type 2c add, a parcel long whatever its registers."""
+        return f"%RAW {0xC000 | self.reg() << 4 | self.reg():04x}"
+
+    def raw_9b(self, cond):
+        """Type 9b (Figure 15-3) with each row of its modifiers: in VISA
+        code the 32-bit word, in ISA code the 48-bit one with no compute
+        (field 0; bits 23:16 0x3F there, the 32-bit word's low byte, is
+        no instruction: the board takes ILOPI on it), to (M13,
+        I13) or PC-relative; (CI) outside a service routine is a plain
+        branch, (LA) leaves a counter loop on its first pass in ISA code
+        and is a plain branch with no loop open in VISA code."""
+        r, isa = self.r, self.isa
+        b = int(r.random() < 0.3)
+        rows = [[], ["DB"]] if b else [[], ["CI"], ["DB"], ["DB", "CI"], ["LA"], ["DB", "LA"]]
+        ms = r.choice(rows)
+        db, ci, la = ("DB" in ms), ("CI" in ms), ("LA" in ms)
+        rel = int(r.random() < 0.5)
+        # Delay slots of fixed length where a PC-relative offset counts
+        # them in VISA code, computes elsewhere.
+        fixed = rel and not isa
+        slots = [self.add16() if fixed else self.comp() for _ in range(2)] if db else []
+        x = [self.comp() for _ in range(4)]
+
+        def word(tgt):
+            if isa:
+                w = ((0b0000100 << 41) | (rel << 40) | (b << 39) | (la << 38) | (cond << 33) | (tgt << 27)
+                     | (db << 26) | (ci << 24))
+                return f"%RAW {w:012x}"
+            w = ((0b0000100 << 25) | (rel << 24) | (b << 23) | (la << 22) | (cond << 17) | (tgt << 11)
+                 | (db << 10) | (ci << 8) | 0x3F)
+            return f"%RAW {w:08x}"
+        # A VISA loop's body is 48-bit words (the loop hardware steps 48
+        # bits; a 32-bit word there runs the body a wrong number of times
+        # on the board): (LA) in VISA code goes with no loop open, where
+        # it pops nothing.
+        if la and isa:
+            # Words to %L1 over the slots, x[1..3] and the loop's NOP.
+            head = [] if rel else ["I13 = %L1"]
+            tgt = (1 + len(slots) + 4) if rel else 5 << 3 | 5
+            return (["LCNTR = 2, DO %L3 UNTIL LCE", x[0]] + head + [word(tgt & 0x3F)] + slots
+                    + [x[1], x[2], x[3], "%L3:", "NOP", "%L1:", self.comp()])
+        if b and rel:
+            # CALL (PC, n) over the slots and a jump past the subroutine
+            # (a word or a 32-bit (PC, 6)), to a compute and RTS: lengths
+            # fixed in VISA code (a parcel, 48-bit RTS).
+            if isa:
+                over, sub = "JUMP (PC, 3)", [x[0], "RTS"]
+                off = 1 + len(slots) + 1
+            else:
+                over = f"%RAW {(0b0000100 << 25) | (1 << 24) | (31 << 17) | (6 << 11) | 0x3F:08x}"
+                sub = [self.add16(), "%RAW 0a3e00000000"]
+                off = 2 + len(slots) + 2
+            return [word(off & 0x3F)] + slots + [over] + sub + [x[1]]
+        if rel:
+            # Over one instruction (and the delay slots): parcels in VISA
+            # code, words in ISA code.
+            off = (1 + len(slots) + 1) if isa else (2 + len(slots) + 1)
+            return [word(off & 0x3F)] + slots + [x[1] if isa else self.add16(), x[0]]
+        tgt = 5 << 3 | 5  # (M13, I13)
+        if b:
+            return ["I13 = %L1", word(tgt)] + slots + ["JUMP %L2", "%L1:", x[0], "RTS", "%L2:"]
+        return ["I13 = %L1", word(tgt)] + slots + [x[0], "%L1:", x[1]]
+
+    def raw_ex(self):
+        """Type 3d (Figure 14-9) exclusive, (EX) alone or after a width:
+        selas refuses (EX) for a processor with no exclusive access, where
+        it is a plain access (asm_fuzz.NO_EX); through the buffer's I
+        registers as mem() goes, R, S or a universal register, either
+        order of I and M.  A byte or short word through PM goes through I8
+        (a byte address, word aligned): by M8 or M9 before, or after as a
+        pair by M8 (+1) and M9 (-1), I8 as it was after them."""
+        r = self.r
+        wd = r.choice(["EX", "NW,EX", "LW,EX", "BW,EX", "BWSE,EX", "SW,EX", "SWSE,EX"])
+        d = 0 if "SE" in wd else r.randrange(2)
+        u = r.randrange(2)
+        sub = wd[:2] in ("BW", "SW")
+        g = r.randrange(2)
+        if sub and not g:
+            i, m = (1, 2) if wd.startswith("BW") else (2, 3)
+        else:
+            i, m = 0, r.randrange(2)
+        # R, S or a universal register the dumps hold (USTAT1, USTAT2, PX1,
+        # PX2; PX for a long word, as px() moves it; I0 and I8 start
+        # inside the buffer with a word after them, as for PX (LW)).
+        k = r.randrange(10)
+        n = r.randrange(16) | (0x50 if k < 3 else 0)
+        if k >= 8:
+            n = 0x6B if wd == "LW,EX" else r.choice([0x70, 0x71, 0x6C, 0x6D])
+        cond = COND_CODE[self.cond()] if r.random() < 0.5 else 31
+        ex = 1
+        word = wd in ("EX", "NW,EX", "LW,EX")
+        l = int(wd.startswith("SW") or wd.startswith("LW"))
+        x = int("SE" in wd)
+        def raw(m):
+            w = ((2 << 45) | (u << 44) | (i << 41) | (m << 38) | (cond << 33) | (g << 32) | (d << 31)
+                 | (l << 30) | (n << 23) | (0b0110 << 19) | (ex << 18) | (int(word) << 17) | (x << 16))
+            return f"%RAW {w:012x}"
+        if sub and g and u:
+            ms = [0, 1] if r.random() < 0.5 else [1, 0]
+            return [raw(ms[0]), raw(ms[1])]
+        return raw(m)
+
     def one_any(self):
         r = self.r
         if not self.isa and r.random() < 0.04:
             return self.raw()
+        if self.isa and r.random() < 0.03:
+            return self.raw_ex() if r.random() < 0.5 else self.raw_9b(COND_CODE[self.cond()] if r.random() < 0.5 else 31)
         if self.isa and r.random() < 0.15:
             return self.jump_else()
         if r.random() < 0.08:
@@ -690,20 +802,21 @@ def asm(blocks):
     L += ["I4 = DM(ifz_i4.);", "NOP;", "NOP;", "I12 = DM(M7,I6);", "JUMP (M14,I12) (DB);", "RFRAME;", "NOP;", ""]
     for isa in (False, True):
         L += [".SECTION/PM/NW seg_isa_code;"] if isa else []
-        L += block_asm([(k, b) for k, b in enumerate(blocks) if bool(b[0].get("ISA")) == isa])
+        L += block_asm([(k, b) for k, b in enumerate(blocks) if bool(b[0].get("ISA")) == isa], isa)
     return "\n".join(l if l.endswith(":") or l.startswith(".") or not l else "    " + l for l in L) + "\n"
 
 
-def block_asm(blocks):
+def block_asm(blocks, isa=False):
     L = []
     for k, (st, body) in blocks:
         L += [f".GLOBAL ifz{k}.;", f"ifz{k}.:"]
         for j, t in enumerate(body):
             t = re.sub(r"%L(\d+)", rf"ifz{k}_\1.", t).replace("%B", "ifz_buf.")
             if t.startswith("%RAW "):
-                # A NOP for each parcel; patch() writes the word over them.
+                # A NOP for each parcel (a word in ISA code); patch() writes
+                # the word over them.
                 h = t.split()[1]
-                L += [f".GLOBAL ifzraw{k}_{j}_{h}.;", f"ifzraw{k}_{j}_{h}.:"] + ["NOP;"] * (len(h) // 4)
+                L += [f".GLOBAL ifzraw{k}_{j}_{h}.;", f"ifzraw{k}_{j}_{h}.:"] + ["NOP;"] * (len(h) // (12 if isa else 4))
                 continue
             L.append(t if t.endswith(":") else t + ";")
         L.append("JUMP ifz_leave.;")
@@ -847,18 +960,26 @@ def patch(dxe, log):
     shoff, = struct.unpack_from("<I", b, 0x20)
     shentsize, shnum = struct.unpack_from("<HH", b, 0x2E)
     secs = [struct.unpack_from("<IIIIII", b, shoff + i * shentsize) for i in range(shnum)]
+    shstrndx, = struct.unpack_from("<H", b, 0x32)
+    stroff = secs[shstrndx][4]
+
+    def name(n):
+        return bytes(b[stroff + n:b.index(0, stroff + n)]).decode()
     for addr, h in raws:
-        for _, typ, flags, saddr, off, size in secs:
-            if typ == 1 and flags & 4 and saddr <= addr < saddr + size // 2:
-                at = off + 2 * (addr - saddr)
-                want = bytes.fromhex(h)
-                if b[at:at + len(want)] != bytes.fromhex("0001" * (len(want) // 2)):
-                    log.append(f"patch: no NOPs at 0x{addr:x} for {h}\n")
-                    return False
-                b[at:at + len(want)] = want
-                break
+        want = bytes.fromhex(h)
+        # 16-bit NOPs, or a 48-bit one (ISA code, a VISA loop's body).
+        nops = (bytes.fromhex("0001" * (len(want) // 2)), bytes(6) if len(want) == 6 else None)
+        held = False
+        for nm, typ, flags, saddr, off, size in secs:
+            unit = 6 if "isa" in name(nm) else 2  # bytes an address counts
+            if typ == 1 and flags & 4 and saddr <= addr < saddr + size // unit:
+                held = True
+                at = off + unit * (addr - saddr)
+                if b[at:at + len(want)] in nops:
+                    b[at:at + len(want)] = want
+                    break
         else:
-            log.append(f"patch: no code section holds 0x{addr:x}\n")
+            log.append(f"patch: no NOPs at 0x{addr:x} for {h}\n" if held else f"patch: no code section holds 0x{addr:x}\n")
             return False
     dxe.write_bytes(bytes(b))
     return True

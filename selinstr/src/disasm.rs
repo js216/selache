@@ -1358,6 +1358,14 @@ fn decode_type8b(word: u64) -> String {
 // Type 9a: Indirect Jump|Call, Compute (register)
 // ---------------------------------------------------------------------------
 
+/// Type 9b without a compute is 32 bits: Type 9a's bits 47:24 and a low
+/// byte 0x3F (VISA).  The same in 48 bits, compute field 0x3F0000 (unit
+/// 3, which no compute has), is no instruction: the board takes ILOPI
+/// on it (insn_fuzz.py raw words, 2026-12-18).
+fn illegal_9b_48(field: u32) -> bool {
+    field == 0x3F_0000
+}
+
 fn decode_type9a(word: u64) -> String {
     let j = bit(word, 39); // 0=JUMP, 1=CALL
     let cond = bits(word, 37, 33);
@@ -1366,7 +1374,7 @@ fn decode_type9a(word: u64) -> String {
     let pmm = bits(word, 29, 27);
     let compute = bits(word, 22, 0);
 
-    if bad_branch_mods(word, j) {
+    if bad_branch_mods(word, j) || illegal_9b_48(compute) {
         return format!("ILLEGAL 0x{word:012X}");
     }
     let op = if j { "CALL" } else { "JUMP" };
@@ -1403,7 +1411,7 @@ fn decode_type9b(word: u64) -> String {
     let else_flag = bit(word, 25);
     let compute = bits(word, 22, 0);
 
-    if bad_branch_mods(word, j) {
+    if bad_branch_mods(word, j) || illegal_9b_48(compute) {
         return format!("ILLEGAL 0x{word:012X}");
     }
     let op = if j { "CALL" } else { "JUMP" };
@@ -2795,6 +2803,15 @@ pub(crate) mod tests {
     /// (xtest/coverage.py --roundtrip): a CALL with (LA) or (CI), a JUMP
     /// with both, RTI (LR), a store with SE, a push with a pop, and Type
     /// 6b's bit 31 (it made FDEP lengths past 63).
+    /// Type 9a's top with bits 23:16 0x3F, Type 9b's 32-bit word made 48
+    /// bits, is no instruction: the board takes ILOPI on it.
+    #[test]
+    fn a_48_bit_type_9b_is_illegal() {
+        for w in [0x087f_6c3f_0000u64, 0x08a7_683f_0000, 0x093e_113f_0000, 0x083f_683f_0000] {
+            assert!(decode_instruction(w).starts_with("ILLEGAL"), "{w:012x}");
+        }
+    }
+
     #[test]
     fn words_no_instruction_reads_illegal() {
         let call_la = 0x06u64 << 40 | 1 << 39 | 31 << 33 | 1 << 38;
