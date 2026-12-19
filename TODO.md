@@ -1,7 +1,3 @@
-42. [tooling] Coverage of the instruction set: count which encoding-table
-   entries and syntax forms the tests, item 40 and item 41 exercise, and
-   report those none does.  Unexercised means unchecked.
-
 26. [perf] The inliner's greedy bottom-up order and what came with it.
    - 2026-12-06, the compiler part landed: copy_runs, m_wait_fill,
      number_constants, ccp_floats, tidy_globals, outer_counts and unread
@@ -77,3 +73,13 @@
    FT4222 and UART calls need one, so that a read that hangs ends as a
    TIMEOUT and lets the lock go.
 
+68. [sim] insn_fuzz seed 5753 (2026-12-18), block 97 (ISA code, BFFWRP
+   0): `R1 = BITEXT 3567`, then `IF NOT SF DM(I0, M1) = S7 (LW, EX)`
+   (or a plain (LW) store).  Whether the board runs the store depends on
+   where the block lies: the same block at 16 places in one image runs
+   it at 11 and not at 5, the same on every rerun; selsim never runs it
+   (it sees the new SF).  Grids of BITEXT then an SF-conditional store
+   (BFFWRP 0 to 40, 0 or 1 NOP, word, LW, EX, ISA and VISA) at the
+   probe harness's places agree with the board.  Find what the place
+   changes (fetch, or the time since the harness's BFFWRP write) and
+   model it.
