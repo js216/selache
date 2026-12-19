@@ -1,32 +1,3 @@
-57. [sim] insn_fuzz board diffs left from item 42's batch 3:
-   seeds 6303 b39, 6357 b39, 6359 b17, 6363 b8, 6375 b28 still differ
-   after items 53-56; 6326, 6354, 6377 and 6357 b10 pass with item 42's
-   unverified extension of the SIMD complement-move swap (paired
-   registers beside a compute), which needs board proof before it lands.
-   Timing found during 53-56, to fix here too: a status BIT op or read
-   as a counter loop's last instruction (+1..4 cycles on the board), a
-   conditional load not run after a just-set condition (+1), a
-   conditional store not run followed by a load (+1).
-   - 2026-12-13, landed (6fe1f050f..f7c8557af): SIMD halves read before
-     writes, system registers in counter loops, conditional access
-     timing, DAG glitch arming, skipped multifunction before a taken
-     branch; batch 3 and seeds 413007909, 413009026, 413009594 pass.
-     Left, found while fixing (board probes g57u, g57s, g57i, g53n):
-     a status/MODE access just before a multiply wait on a loop's
-     first pass (11 of 210 off by one); a conditional PM store then a
-     PM load through the same I register (2 of 416); a fixed add moved
-     into I3, a status read, a PM access five on (2 of 170, board
-     still glitches); a JUMP then a Type 10a on a just-set condition
-     (1 of 60).  selsim still stops "not modelled" for a MODE write
-     with another system access within two places, two system
-     accesses in a loop body of 4 or fewer, and MANT beside a move
-     into I3; F1-active (F) loops unmeasured.
-   - 2026-12-18, landed: DAG waits and PM misses (rules of grids g68h,
-     g69b-i, g70a-d, g74a-d).  Corpus: 38 cases toward the board, 5
-     away: csmith_5169a8ec, _55b5e140, _7d99a525, _bbf2d53a by one
-     timer tick, _d31ee96d by four (its site matches g74d on the
-     board; the cost is elsewhere).
-
 42. [tooling] Coverage of the instruction set: count which encoding-table
    entries and syntax forms the tests, item 40 and item 41 exercise, and
    report those none does.  Unexercised means unchecked.
