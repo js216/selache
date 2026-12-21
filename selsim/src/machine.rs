@@ -6519,13 +6519,16 @@ impl<'p> Machine<'p> {
     /// `BIT SET USTAT2 0x0`, then `R6 = USTAT1`, `BIT TST USTAT1 0x0` or
     /// a store of USTAT1; USTAT3 and USTAT4 alike; no other pair of
     /// USTAT1-4, IMASK, MMASK and MODE2), and a read of MODE2 after its
-    /// write not, the write's own wait covering it.
+    /// write not, the write's own wait covering it.  A read of LADDR
+    /// stalls a cycle too, with the loop and PC stacks empty or not
+    /// (the board, 2026-12-21, by EMUCLK: `R5 = LADDR` a cycle more than
+    /// a NOP, as `R5 = CURLCNTR`, `= PCSTK`, `= PCSTKP` or `= LCNTR`).
     fn sysreg_read_wait(&mut self, u: u32) {
         let u = u & 0xFF;
         if (0x76..=0x79).contains(&u) {
             self.stat_read_at = self.instret;
         }
-        let always = matches!(u, 0x60 | 0x61 | 0x64 | 0x65 | 0x67 | 0x68 | 0x6E | 0x6F | 0x72 | 0x75..=0x7A | 0x7C | 0x7D);
+        let always = matches!(u, 0x60 | 0x61 | 0x64..=0x68 | 0x6E | 0x6F | 0x72 | 0x75..=0x7A | 0x7C | 0x7D);
         let ustat = matches!(u, 0x70 | 0x71 | 0x7E | 0x7F);
         let written = match self.sysreg_written {
             Some((w, at)) if at == self.instret.wrapping_sub(1) => {
@@ -12546,6 +12549,15 @@ impl<'p> Machine<'p> {
                 // long as with an entry).
                 if ops & 0x60 != 0 || ops & 0x06 != 0 {
                     self.loop_stack_at = Some(self.instret);
+                    // A push or a pop of the loop or the PC stack brings a
+                    // branch's SF up to date as a status push does (the
+                    // board, 2026-12-21: BITDEP or a write of BFFWRP across
+                    // 32, then up to three NOPs, `PUSH LOOP`, `POP LOOP`,
+                    // `PUSH PCSTK` or `POP PCSTK`, then `IF SF JUMP` or `IF
+                    // NOT SF JUMP` sees the change; ISA and VISA; a pop
+                    // of an empty stack too; in SIMD PEy's change as well).
+                    self.bffwrp_hist.clear();
+                    self.fifo_y.hist.clear();
                 }
                 if ops & 0x20 != 0 {
                     if let Some(lp) = self.loops.pop() {
@@ -20801,6 +20813,21 @@ mod tests {
         let m = run(&["BFFWRP = 26", "NOP", "NOP", "NOP", "NOP", "NOP", "PUSH STS", "BFFWRP = 105", "POP STS",
                       "IF SF JUMP (PC, 2)", "R3 = 9", "R4 = 1"]);
         assert_eq!(m.rf(3), 0);
+    }
+
+    /// A push or a pop of the loop or the PC stack brings a branch's SF
+    /// up to date, as a status push does; a read of LADDR stalls a
+    /// cycle (the board, 2026-12-21).
+    #[test]
+    fn a_stack_op_brings_a_branch_s_sf_up_to_date() {
+        for (op, undo) in [("PUSH LOOP", "POP LOOP"), ("PUSH PCSTK", "POP PCSTK"), ("POP LOOP", "NOP"), ("POP PCSTK", "NOP")] {
+            let m = run(&["BFFWRP = 26", "NOP", "NOP", "NOP", "NOP", "NOP", "BFFWRP = 105", op, "IF SF JUMP (PC, 2)", "R3 = 9",
+                          undo]);
+            assert_eq!(m.rf(3), 0, "{op}");
+        }
+        let m = run(&["BFFWRP = 26", "NOP", "NOP", "NOP", "NOP", "NOP", "BFFWRP = 105", "NOP", "IF SF JUMP (PC, 2)", "R3 = 9"]);
+        assert_eq!(m.rf(3), 9);
+        assert_eq!(cycles(&["R5 = LADDR"]), cycles(&["NOP"]) + 1);
     }
 
     /// A PM-bus access out of a hardware loop that the conflict cache
