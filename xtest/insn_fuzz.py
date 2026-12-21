@@ -959,19 +959,17 @@ def patch(dxe, log):
     b = bytearray(dxe.read_bytes())
     shoff, = struct.unpack_from("<I", b, 0x20)
     shentsize, shnum = struct.unpack_from("<HH", b, 0x2E)
-    secs = [struct.unpack_from("<IIIIII", b, shoff + i * shentsize) for i in range(shnum)]
-    shstrndx, = struct.unpack_from("<H", b, 0x32)
-    stroff = secs[shstrndx][4]
-
-    def name(n):
-        return bytes(b[stroff + n:b.index(0, stroff + n)]).decode()
+    secs = [struct.unpack_from("<IIIIIIIIII", b, shoff + i * shentsize) for i in range(shnum)]
     for addr, h in raws:
         want = bytes.fromhex(h)
         # 16-bit NOPs, or a 48-bit one (ISA code, a VISA loop's body).
         nops = (bytes.fromhex("0001" * (len(want) // 2)), bytes(6) if len(want) == 6 else None)
         held = False
-        for nm, typ, flags, saddr, off, size in secs:
-            unit = 6 if "isa" in name(nm) else 2  # bytes an address counts
+        for _, typ, flags, saddr, off, size, _, _, align, entsize in secs:
+            # Bytes an address counts: VISA code as selsim's load.rs
+            # is_visa tells it (seld: entsize 1, align 4), 48-bit code
+            # (the vector table among it) six.
+            unit = 2 if align == 2 or (entsize == 1 and align != 1) else 6
             if typ == 1 and flags & 4 and saddr <= addr < saddr + size // unit:
                 held = True
                 at = off + unit * (addr - saddr)
