@@ -2148,7 +2148,14 @@ fn loop_type(len: usize) -> u32 {
     }
 }
 
-/// A data register or an S register: one with a SIMD complement.
+/// A data register, R (group 0) or S (group 5): a move between two of
+/// them, or between one and PX, carries 40 bits (the board, 2026-12-21:
+/// `R0 = S7`, `S3 = R7`, `S4 = S3`, `PX = S3` and `S5 = PX` keep a
+/// FLOAT result's eight low bits, `PX = S3` as `PX = R3` does).
+fn is_data40(ureg: u32) -> bool {
+    matches!((ureg >> 4) & 0xF, 0 | 5)
+}
+
 /// A register with a SIMD complement: R and S, USTAT1/USTAT2,
 /// USTAT3/USTAT4 (Programming Reference, Table 2-3), ASTATx/ASTATy and
 /// STKYx/STKYy (the board, 2026-12-07: in SIMD `USTAT2 = DM(I0, M0)`
@@ -3896,6 +3903,24 @@ impl<'p> Machine<'p> {
         self.r[(n & 15) as usize]
     }
 
+    /// A data register's 40 bits, R or S (`is_data40`).
+    fn d40(&self, u: u32) -> u64 {
+        if (u >> 4) & 0xF == 5 { self.s[(u & 15) as usize] } else { self.r40(u) }
+    }
+
+    /// Writes a data register's 40 bits, R or S; an R register is its
+    /// result from this instruction on.
+    fn set_d40(&mut self, u: u32, v: u64) {
+        let n = (u & 15) as usize;
+        if (u >> 4) & 0xF == 5 {
+            self.s[n] = v & MASK40;
+            self.cross_written |= 1 << n;
+        } else {
+            self.set_r40(u, v);
+            self.producers[n] = Producer { at: self.instret, ..Producer::default() };
+        }
+    }
+
     /// A float operand: under RND32 its eight low bits read as zeros
     /// (Programming Reference, Floating-Point Boundary Mode; the board,
     /// 2026-12-07: a 40-bit difference then added to a small number under
@@ -4219,13 +4244,12 @@ impl<'p> Machine<'p> {
         // reads 0xE0000000 from PX1, its upper 32 from PX2; `R1 = PX`
         // after `PX2 = 0x12345678; PX1 = 0x9A0000BC`, then `PX = R1`,
         // reads 0x9A000000 from PX1).
-        if src & 0xFF == 0x6B && (dst >> 4) & 0xF == 0 {
-            self.set_r40(dst, self.px >> 24);
-            self.producers[(dst & 15) as usize] = Producer { at: self.instret, ..Producer::default() };
+        if src & 0xFF == 0x6B && is_data40(dst) {
+            self.set_d40(dst, self.px >> 24);
             return Ok(());
         }
-        if dst & 0xFF == 0x6B && (src >> 4) & 0xF == 0 {
-            self.px = self.r40(src) << 24;
+        if dst & 0xFF == 0x6B && is_data40(src) {
+            self.px = self.d40(src) << 24;
             return Ok(());
         }
         if (dst >> 4) & 0xF == 0 && (src >> 4) & 0xF == 0 {
@@ -4237,6 +4261,11 @@ impl<'p> Machine<'p> {
         self.frame_read_wait(src);
         self.move_out_wait(src);
         self.sysreg_read_wait(src);
+        // An S register on either side: 40 bits too (`is_data40`).
+        if is_data40(src) && is_data40(dst) {
+            self.set_d40(dst, self.d40(src));
+            return Ok(());
+        }
         let v = self.ureg(src)?;
         // A register with a complement moves to PX with it, the complement
         // into PX2 (the board, 2026-12-08: `PX = USTAT1` leaves USTAT2 in
@@ -12881,7 +12910,9 @@ impl<'p> Machine<'p> {
                     // The transfer reads its source before the compute
                     // writes.
                     let data = (dst_ureg >> 4) & 0xF == 0 && (src_ureg >> 4) & 0xF == 0;
-                    let v40 = self.r40(src_ureg);
+                    // R or S: 40 bits (`is_data40`).
+                    let data40 = is_data40(dst_ureg) && is_data40(src_ureg);
+                    let v40 = self.d40(src_ureg);
                     self.frame_read_wait(src_ureg);
                     if !data {
                         self.move_out_wait(src_ureg);
@@ -12889,10 +12920,10 @@ impl<'p> Machine<'p> {
                     self.sysreg_read_wait(src_ureg);
                     let v = self.ureg(src_ureg)?;
                     // PX and a data register: 40 bits (`transfer`).
-                    let px_in = (src_ureg & 0xFF == 0x6B && (dst_ureg >> 4) & 0xF == 0).then_some(self.px >> 24);
+                    let px_in = (src_ureg & 0xFF == 0x6B && is_data40(dst_ureg)).then_some(self.px >> 24);
                     let px_out = if dst_ureg & 0xFF != UREG_PX {
                         None
-                    } else if (src_ureg >> 4) & 0xF == 0 {
+                    } else if is_data40(src_ureg) {
                         Some(v40 << 24)
                     } else if is_complemented(src_ureg) {
                         // A register with its complement (`transfer`).
@@ -12911,8 +12942,7 @@ impl<'p> Machine<'p> {
                         self.xfer_fwd_arm(&c, src_ureg, dst_ureg, latch);
                     }
                     if let Some(x) = px_in {
-                        self.set_r40(dst_ureg, x);
-                        self.producers[(dst_ureg & 15) as usize] = Producer { at: self.instret, ..Producer::default() };
+                        self.set_d40(dst_ureg, x);
                     } else if let Some(x) = px_out {
                         self.px = x;
                     } else if data {
@@ -12923,6 +12953,8 @@ impl<'p> Machine<'p> {
                             dp_late: src.compute && src.at + 1 == self.instret,
                             ..Producer::default()
                         };
+                    } else if data40 {
+                        self.set_d40(dst_ureg, v40);
                     } else {
                         self.set_ureg(dst_ureg, v)?;
                         if let Some(k) = Self::dag_index(dst_ureg) {
@@ -18018,6 +18050,21 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A move with an S register on either side, or between one and PX,
+    /// keeps all 40 bits, as one between R registers does (the board,
+    /// 2026-12-21).
+    #[test]
+    fn s_register_moves_keep_forty_bits() {
+        let m = run(&["R12 = 0x83079C35", "F8 = FLOAT R12", "S3 = R8", "S4 = S3", "R9 = S4", "PX = S4", "S5 = PX", "R10 = S5"]);
+        assert_eq!(m.r[8] & 0xFF, 0x96);
+        assert_eq!(m.s[3], m.r[8]);
+        assert_eq!(m.s[4], m.r[8]);
+        assert_eq!(m.r[9], m.r[8]);
+        assert_eq!(m.px, m.r[8] << 24);
+        assert_eq!(m.s[5], m.r[8]);
+        assert_eq!(m.r[10], m.r[8]);
     }
 
     /// A write of ASTATx or STKYx three cycles or more after a change of
