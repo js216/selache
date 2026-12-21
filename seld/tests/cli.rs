@@ -1059,3 +1059,31 @@ fn libsel_ldf_spills_each_kind_of_section() {
     assert_eq!(libsel_link_place("seg_dmda", 300_000, false, false, &[]).as_deref(), Ok("l2_dmda_spill"));
     assert_eq!(libsel_link_place("seg_dmda_bss", 300_000, true, false, &[]).as_deref(), Ok("l2_bss"));
 }
+
+/// A jump three parcels back to start has the same displacement when
+/// seg_swco spills to L2 as when it fits in L1.
+#[test]
+fn short_word_branch_in_spilled_code() {
+    let work = make_workdir("sw_branch");
+    let ldf = Path::new(env!("CARGO_MANIFEST_DIR")).join("../libsel/link.ldf");
+    for (bytes, output) in [(12, "block2_sw_code"), (300_000, "l2_auto_code")] {
+        let mut obj = selelf::elf_write::ElfWriter::new();
+        let mut code = vec![0u8; bytes];
+        code[6..9].copy_from_slice(&[0x07, 0x3e, 0x00]);
+        let section = obj.add_text_section_visa("seg_swco", &code);
+        obj.add_function("start", section, 0, 6);
+        obj.add_relocation(section, 3, "start", selelf::elf::R_SHARC_PM_PCREL24 as u8, 0);
+        write_file(&work, "branch.doj", &obj.finish());
+
+        let args = ["-T", ldf.to_str().unwrap(), "-o", "out.dxe", "branch.doj"];
+        let (rc, _, err) = run_seld(&args, &work);
+        assert_eq!(rc, 0, "{output}: {err}");
+        let dxe = std::fs::read(work.join("out.dxe")).unwrap();
+        let hdr = parse_elf_header(&dxe).unwrap();
+        let sections = parse_section_headers(&dxe, &hdr);
+        let names = get_section_names(&dxe, &hdr, &sections);
+        let i = names.iter().position(|n| n == output).unwrap();
+        let pc = sections[i].sh_offset as usize + 6;
+        assert_eq!(&dxe[pc..pc + 6], &[0x07, 0x3e, 0, 0xff, 0xff, 0xfd]);
+    }
+}
