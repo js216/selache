@@ -1,3 +1,17 @@
+69. [sim] insn_fuzz board diffs since 2026-12-19 that are real (the
+   full dumps differ, not only the hashes), 13 in 2.5 days, on main
+   2fd36f285 and 6216792a1.  Two kinds:
+   - R1's low 8 bits (the 40-bit extension) off by one, upper 32 equal:
+     seeds 1019268076 b117, 1019281042 b37, 321528006 b113,
+     321528027 b50.
+   - R0 or R2 wholly different: seeds 1019263759 b6, 1019265464 b136
+     (R2, both parts), 1019266514 b143 (board 7fffffff, selsim 0),
+     1019267241 b79, 1019268037 b143, 1019270029 b35, 1019271960 b111,
+     1019277032 b22 (board 0), 1019280052 b83.
+   Reproduce each block on the board, find the instruction selsim gets
+   wrong and fix the whole class; check against the board, not the
+   generator.
+
 26. [perf] The inliner's greedy bottom-up order and what came with it.
    - 2026-12-06, the compiler part landed: copy_runs, m_wait_fill,
      number_constants, ccp_floats, tidy_globals, outer_counts and unread
