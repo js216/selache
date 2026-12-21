@@ -279,6 +279,36 @@ pub fn name_aliases(name: &str) -> Vec<String> {
     out
 }
 
+/// Pick a single definition for each missing spelling. When several
+/// definitions supply it, use the same lookup order as a reference to
+/// that spelling. One-way aliases (such as stripped builtins) come
+/// last, in name order. Never use an alias to create further aliases.
+pub(crate) fn aliases(
+    definitions: &HashMap<String, ResolvedSymbol>,
+) -> Vec<(String, ResolvedSymbol)> {
+    let mut sources: HashMap<String, &String> = HashMap::new();
+    for name in definitions.keys() {
+        for alias in name_aliases(name) {
+            if definitions.contains_key(&alias) {
+                continue;
+            }
+            if let Some(other) = sources.get_mut(&alias) {
+                let order = name_aliases(&alias);
+                let rank = |n: &String| order.iter().position(|a| a == n).unwrap_or(usize::MAX);
+                if (rank(name), name) < (rank(other), *other) {
+                    *other = name;
+                }
+            } else {
+                sources.insert(alias, name);
+            }
+        }
+    }
+    sources
+        .into_iter()
+        .map(|(alias, name)| (alias, definitions[name].clone()))
+        .collect()
+}
+
 /// Resolve symbols across all input objects. Build a global symbol table.
 pub fn resolve(objects: &[InputObject]) -> Result<SymbolTable> {
     let mut global: HashMap<String, ResolvedSymbol> = HashMap::new();
@@ -328,21 +358,7 @@ pub fn resolve(objects: &[InputObject]) -> Result<SymbolTable> {
         }
     }
 
-    // Install name-variant aliases for every defined global symbol so
-    // that a reference in one dialect (assembler `_foo`) matches a
-    // definition in the other (compiler `foo.`). Collect first, then
-    // insert; iterating the map while mutating it is not allowed.
-    let alias_inserts: Vec<(String, ResolvedSymbol)> = global
-        .iter()
-        .flat_map(|(name, resolved)| {
-            name_aliases(name)
-                .into_iter()
-                .map(move |alias| (alias, resolved.clone()))
-        })
-        .collect();
-    for (alias, resolved) in alias_inserts {
-        global.entry(alias).or_insert(resolved);
-    }
+    global.extend(aliases(&global));
 
     // Check for unresolved symbols. A reference counts as resolved if
     // any of its aliases is defined.
@@ -401,6 +417,26 @@ mod tests {
         let names: Vec<&str> = syms.iter().map(|(_, n)| n.as_str()).collect();
         assert!(names.contains(&"_main"));
         assert!(names.contains(&"_helper"));
+    }
+
+    /// Both spellings define both aliases. Each alias has its own
+    /// lookup order, independent of input order and hash iteration.
+    #[test]
+    fn ambiguous_aliases_follow_reference_lookup_order() {
+        let object = |name: &str| {
+            let data = testutil::make_elf_object(0x85, ELFDATA2LSB, &[(name, true)]);
+            load_object(name, data).unwrap()
+        };
+        let mut objects = [object("_memcpy"), object("memcpy.")];
+        for _ in 0..2 {
+            let table = resolve(&objects).unwrap();
+            let source = |name: &str| objects[table.symbols[name].object_idx].path.as_str();
+            assert_eq!(source("memcpy"), "memcpy.");
+            assert_eq!(source("_memcpy."), "_memcpy");
+            assert_eq!(source("memcpy."), "memcpy.");
+            assert_eq!(source("_memcpy"), "_memcpy");
+            objects.reverse();
+        }
     }
 
     #[test]

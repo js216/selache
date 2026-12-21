@@ -766,6 +766,19 @@ fn map_file_is_written() {
 }
 
 #[test]
+fn ambiguous_script_aliases_follow_reference_lookup_order() {
+    let work = make_workdir("script_aliases");
+    write_main_doj(&work, &[0u8; 24]);
+    let ldf = LDF_SINGLE_CODE.replace("SECTIONS {", "SECTIONS { _foo = 1; foo. = 2;");
+    write_text(&work, "test.ldf", &ldf);
+    let (rc, _, err) = run_seld(&["-T", "test.ldf", "-o", "out.dxe", "main.doj"], &work);
+    assert_eq!(rc, 0, "{err}");
+    let dxe = std::fs::read(work.join("out.dxe")).unwrap();
+    assert_eq!(symbol_value(&dxe, "foo"), Some(2));
+    assert_eq!(symbol_value(&dxe, "_foo."), Some(1));
+}
+
+#[test]
 fn script_constant_symbols_appear_in_map() {
     // A miniature LDF: a MEMORY block with two regions, one output
     // section that reserves a trailing chunk of the data region for
