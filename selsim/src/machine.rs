@@ -5795,15 +5795,24 @@ impl<'p> Machine<'p> {
     /// (DB, CI)` 10 cycles to L where `JUMP L (DB)` takes 8; without
     /// (DB), and in Types 9 and 9b, as without (CI)).
     fn clear_interrupt(&mut self, delayed: bool) -> Result<(), String> {
+        if self.clear_interrupt_owed(delayed) { self.interrupt_pop() } else { Ok(()) }
+    }
+
+    /// `clear_interrupt` with the pop of a branch without (DB) left to
+    /// the caller: whether it owes one.  A branch with a compute beside
+    /// it pops after the compute, whose MODE1 is the one before and whose
+    /// flags the popped ones replace (the board, 2026-12-18: ALUSAT
+    /// pushed, cleared by MMASK, then `JUMP (PC, L) (CI), R5 = R2 + R2`
+    /// wraps; 2026-12-21: with AV pushed, `JUMP (PC, L) (CI), R1 = R2 +
+    /// R3` leaves ASTATx as popped).
+    fn clear_interrupt_owed(&mut self, delayed: bool) -> bool {
         let pop = self.interrupt_return();
         if delayed {
             self.cycles += 2;
             self.pending_pop = pop;
-            Ok(())
-        } else if pop {
-            self.interrupt_pop()
+            false
         } else {
-            Ok(())
+            pop
         }
     }
 
@@ -5815,6 +5824,13 @@ impl<'p> Machine<'p> {
             return Err("a (CI) or RTI status pop with the status stack empty: trap 3".into());
         }
         self.status_pop()?;
+        // The flags are the popped ones, not the last compute's, though a
+        // delayed branch pops in its last slot's instruction: a compute's
+        // condition right after tests them by MODE1's ALUSAT as it
+        // stands (the board, 2026-12-21: `JUMP L (DB, CI)` popping AV set
+        // and ALUSAT on, an add in the second slot, then `IF GT R15 =
+        // PASS R9` at L runs; insn_fuzz seed 1019266514).
+        self.alu_sat_at = [(u64::MAX - 1, false); 2];
         // The branch's target runs under the MODE1 popped, where the
         // instruction after POP STS runs under the one before (the
         // board, 2026-12-18: ALUSAT pushed, cleared by MMASK, then
@@ -11328,6 +11344,12 @@ impl<'p> Machine<'p> {
                     self.pending = None;
                     if std::mem::take(&mut self.pending_pop) {
                         self.interrupt_pop().map_err(Self::stop)?;
+                        // A branch right after the slots tests by the
+                        // ALUSAT popped, not an instruction late as after
+                        // POP STS (the board, 2026-12-21: `JUMP L (DB,
+                        // CI)` popping ALUSAT on, AV set, then `IF GT
+                        // JUMP` at L jumps; insn_fuzz seed 1019266514).
+                        self.bsat_at = u64::MAX - 1;
                     }
                     self.pc = target;
                     self.refill = true;
@@ -11819,17 +11841,8 @@ impl<'p> Machine<'p> {
                 if taken && la {
                     self.loop_abort()?;
                 }
-                if taken && ci {
-                    // The compute beside it runs under MODE1 as before
-                    // the pop (the board, 2026-12-18: ALUSAT pushed,
-                    // cleared by MMASK, then `JUMP (PC, L) (CI), R5 = R2
-                    // + R2` wraps).
-                    let before = self.mode1c();
-                    self.clear_interrupt(delayed)?;
-                    if self.mode1c() != before {
-                        self.mode1_written = Some((self.instret.wrapping_sub(1), before));
-                    }
-                }
+                // Its pop after the compute (clear_interrupt_owed).
+                let pop_owed = taken && ci && self.clear_interrupt_owed(delayed);
                 // Type 9a: a compute runs if the condition holds, an ELSE
                 // compute if it does not ("(if PEx COND) compute", "ELSE (if
                 // NOT PEx) compute"; board, item 40, 2026-12-07).
@@ -11853,6 +11866,9 @@ impl<'p> Machine<'p> {
                     self.not_run_writes_beside(&compute.op, cond, taken);
                 }
                 self.sf_fwd_set(fwd_alt, &compute.op);
+                if pop_owed {
+                    self.interrupt_pop()?;
+                }
                 if taken {
                     self.compute_branch_at = Some(self.instret);
                     self.flush(delayed);
@@ -12210,17 +12226,8 @@ impl<'p> Machine<'p> {
                 if taken && la {
                     self.loop_abort()?;
                 }
-                if taken && ci {
-                    // The compute beside it runs under MODE1 as before
-                    // the pop (the board, 2026-12-18: ALUSAT pushed,
-                    // cleared by MMASK, then `JUMP (PC, L) (CI), R5 = R2
-                    // + R2` wraps).
-                    let before = self.mode1c();
-                    self.clear_interrupt(delayed)?;
-                    if self.mode1c() != before {
-                        self.mode1_written = Some((self.instret.wrapping_sub(1), before));
-                    }
-                }
+                // Its pop after the compute (clear_interrupt_owed).
+                let pop_owed = taken && ci && self.clear_interrupt_owed(delayed);
                 if let Some(c) = compute {
                     // As Type 9a's PC-relative form (BranchCompute), the
                     // next compute's view under SF too (the board,
@@ -12238,6 +12245,9 @@ impl<'p> Machine<'p> {
                         self.not_run_writes_beside(&c.op, cond, taken);
                     }
                     self.sf_fwd_set(fwd_alt, &c.op);
+                }
+                if pop_owed {
+                    self.interrupt_pop()?;
                 }
                 if taken {
                     // Table 4-40: the load-to-use stall holds for an
@@ -18313,6 +18323,24 @@ mod tests {
         assert_eq!(at(&["JUMP (PC, 3) (DB, CI)", "R6 = R2 + R3", "NOP", "R7 = R2 + R3"]), (0x8000_0000, 0x7FFF_FFFF));
         assert_eq!(at(&["CALL (PC, 3)", "R7 = R2 + R3", "JUMP (PC, 2)", "RTI", "NOP"]), (0, 0x7FFF_FFFF));
         assert_eq!(at(&["POP STS", "R6 = R2 + R3", "R7 = R2 + R3"]), (0x8000_0000, 0x7FFF_FFFF));
+    }
+
+    /// A (CI) pop's flags replace those of the compute in its last slot
+    /// or beside it, and the next condition, a compute's or a branch's,
+    /// tests them by the ALUSAT popped (the board, 2026-12-21: AV pushed
+    /// with ALUSAT on, then `IF GT` true).
+    #[test]
+    fn a_ci_pop_s_flags_test_by_the_alusat_popped() {
+        let pre = ["R2 = 0x7FFFFFFF", "R3 = 0xFFFFFFFF", "R9 = 5", "BIT SET MODE1 0x2000", "MMASK = 0x2000", "R0 = R2 - R3",
+                   "R5 = 0x20000000", "IMASKP = R5", "PUSH STS", "NOP", "NOP", "NOP", "NOP", "NOP", "NOP", "NOP", "NOP"];
+        let at = |tail: &[&str]| {
+            let m = run(&[&pre[..], tail].concat());
+            (m.rf(15), m.ureg(0x76).unwrap() & 0xF)
+        };
+        // AV alone, popped: GT holds under ALUSAT.
+        assert_eq!(at(&["JUMP (PC, 3) (DB, CI)", "NOP", "R1 = R2 + R3", "IF GT R15 = PASS R9"]), (5, 0x0));
+        assert_eq!(at(&["JUMP (PC, 3) (DB, CI)", "NOP", "R1 = R2 + R3", "IF GT JUMP (PC, 2)", "R15 = 7", "NOP"]), (0, 0x2));
+        assert_eq!(at(&["JUMP (PC, 2) (CI), R1 = R2 + R3", "NOP", "R5 = R5"]), (0, 0x2));
     }
 
     /// In SIMD a bit FIFO instruction under a condition moves both
