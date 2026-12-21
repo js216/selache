@@ -83,3 +83,9 @@
    probe harness's places agree with the board.  Find what the place
    changes (fetch, or the time since the harness's BFFWRP write) and
    model it.
+
+70. [sim] insn_fuzz board diffs after item 69 (on d087295f8, the full
+   dumps differ): seed 786078163 block 52 (R0 board 1debbaa5, selsim
+   addbc7f3) and seed 786078294 block 96, ISA (R0 board 2f, selsim
+   f7e214fb).  Reproduce each on the board, find the instruction
+   selsim gets wrong and fix its whole class.
