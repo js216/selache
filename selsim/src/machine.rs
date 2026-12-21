@@ -6410,6 +6410,23 @@ impl<'p> Machine<'p> {
         self.set_ureg(ureg, w)
     }
 
+    /// PEy's half of a long-word load in SIMD: a user status register's
+    /// complement takes the long word's second word, the register named
+    /// having taken the first (PEx's, `load_ureg`); a data or DAG
+    /// register's pair is PEx's alone (the board, 2026-12-21: `USTAT1 =
+    /// DM(I0, M0) (LW)`, `= DM(4, I0) (LW)`, `= DM(addr) (LW)` and through
+    /// PM load USTAT2 with the second word, `USTAT2 = ... (LW)` USTAT1,
+    /// by an even or an odd word's address; out of SIMD USTAT1 alone; `R13
+    /// = DM(I0, M0) (LW)` leaves S12 and S13).
+    fn lw_complement(&mut self, ureg: u32, addr: u32) -> Result<(), String> {
+        if !self.simd || self.pey || Self::lw_pairs(ureg) != Some(false) || !is_complemented(ureg) {
+            return Ok(());
+        }
+        let a = lw_base(addr);
+        let w2 = self.read32(a + if is_byte_space(a) { 4 } else { 1 })?;
+        self.set_ureg(ureg ^ 1, w2)
+    }
+
     /// An (LW) access by a short-word address raises ILADI (the board,
     /// 2026-12-18: `R1 = DM(M5, I4) (LW)` at 0x100000, 0x120000 and
     /// 0x1FFFFC; a word's access there does not, nor (LW) at 0x48000,
@@ -6496,15 +6513,26 @@ impl<'p> Machine<'p> {
     /// wrote it (on the board too for ASTAT and MODE1: xtest/simcal_mb.py
     /// set 3, c0_j_astat_read and c0_j_mode1_read).  A read of CURLCNTR
     /// stalls a cycle too (the board, 2026-12-12, by EMUCLK: in straight
-    /// code, after a loop and on every pass in one; item 57).
+    /// code, after a loop and on every pass in one; item 57).  On the
+    /// board (2026-12-21, by EMUCLK) a user status register's read waits
+    /// so after a write of its SIMD complement too (`USTAT2 = R3` or
+    /// `BIT SET USTAT2 0x0`, then `R6 = USTAT1`, `BIT TST USTAT1 0x0` or
+    /// a store of USTAT1; USTAT3 and USTAT4 alike; no other pair of
+    /// USTAT1-4, IMASK, MMASK and MODE2), and a read of MODE2 after its
+    /// write not, the write's own wait covering it.
     fn sysreg_read_wait(&mut self, u: u32) {
         let u = u & 0xFF;
         if (0x76..=0x79).contains(&u) {
             self.stat_read_at = self.instret;
         }
         let always = matches!(u, 0x60 | 0x61 | 0x64 | 0x65 | 0x67 | 0x68 | 0x6E | 0x6F | 0x72 | 0x75..=0x7A | 0x7C | 0x7D);
-        let written = matches!(u, 0x70 | 0x71 | 0x73 | 0x74 | 0x7B | 0x7E | 0x7F)
-            && self.sysreg_written == Some((u, self.instret.wrapping_sub(1)));
+        let ustat = matches!(u, 0x70 | 0x71 | 0x7E | 0x7F);
+        let written = match self.sysreg_written {
+            Some((w, at)) if at == self.instret.wrapping_sub(1) => {
+                (matches!(u, 0x73 | 0x7B) && w == u) || (ustat && (w == u || w == u ^ 1))
+            }
+            _ => false,
+        };
         // Not right after a status push or pop, whose own wait covers it
         // (the board, 2026-12-08: `POP STS; R10 = ASTATX` and `PUSH STS;
         // R10 = STKYX` take what `POP STS; NOP` does).
@@ -8211,8 +8239,7 @@ impl<'p> Machine<'p> {
     /// they were if it runs, as it would leave them if not (Type 9's
     /// rule, `sf_fwd_set` completing it), or None.
     fn sf_fwd_alt(&self, cond: u8, els: bool, op: &ComputeOp, runs: bool) -> Option<[u64; 16]> {
-        if self.pey
-            || self.simd
+        if (self.simd && self.simd_old_sf_jump(cond))
             || !matches!(cond, 14 | 30)
             || self.bffwrp_changed.0.wrapping_add(1) != self.instret
             || (els != ((self.bffwrp_changed.1 >= 32) == (cond == 14))) == runs
@@ -8229,6 +8256,65 @@ impl<'p> Machine<'p> {
         sh.compute(op).ok().map(|_| sh.r)
     }
 
+    /// Type 10a's ELSE under SF right after a change of the FIFO's
+    /// pointer: what the next compute's operands see (`fwd_before`).
+    fn else_fwd_set(&mut self, fwd_before: Option<(u32, [u64; 16])>, compute: Option<ComputeOp>, dm: &selinstr::encode::DagAccess, own: bool) {
+        let Some((addr, before)) = fwd_before else { return };
+        let mut alt = self.r;
+        let mut hold = 0u16;
+        let mut shift = false;
+        if let Some(c) = compute {
+            shift = matches!(c, ComputeOp::Shift(_));
+            // A shift after a change under a condition the
+            // instruction before it set goes as made (`step`;
+            // the board, 2026-12-12: `R5 = R6 + 1`, `IF NE
+            // BFFWRP = 5` from 64, `IF NOT SF JUMP (PC, L),
+            // ELSE R8 = BTGL R10 BY R3, DM(I0, M0) = R1`, then
+            // `R11 = PASS R8` reads R8 as it is).
+            let late_shift = shift && self.wrp_late_at.wrapping_add(1) == self.instret;
+            if late_shift || matches!(c, ComputeOp::Mul(_) | ComputeOp::Falu(_) | ComputeOp::Dfalu(_)) {
+                hold = Self::compute_writes(&c).iter().filter(|&&r| r < 16).fold(0, |m, &r| m | 1 << r);
+            } else if own {
+                let mut sh = self.clone();
+                sh.trace = false;
+                if sh.compute(&c).is_ok() {
+                    alt = sh.r;
+                }
+            } else {
+                for r in Self::compute_writes(&c).into_iter().filter(|&r| r < 16) {
+                    alt[r as usize] = before[r as usize];
+                }
+            }
+        }
+        if let Some(c) = compute {
+            for k in Self::fwd_as_made(&c) {
+                alt[k] = self.r[k];
+                hold |= 1 << k;
+            }
+        }
+        if !dm.write {
+            let k = (dm.dreg & 15) as usize;
+            alt[k] = if own { u64::from(self.peek32(addr)) << 8 } else { before[k] };
+        }
+        let mask = (0..16).filter(|&k| alt[k] != self.r[k]).fold(0u16, |m, k| m | 1 << k);
+        self.fwd_stale[usize::from(self.pey)] = (mask != 0).then_some((self.instret + 1, alt, mask, shift, hold));
+    }
+
+    /// In SIMD, whether a branch under SF or NOT SF would jump by both
+    /// elements' pointers before the instruction just before changed
+    /// them.  PEx's registers see a branch's compute or ELSE as its old
+    /// pointer runs it as out of SIMD, unless so (the board, 2026-12-21:
+    /// BFFWRP 6 and BITDEP by 26, then `IF SF JUMP (PC, L), ELSE R6 = R12
+    /// + R1` or Type 10a's `..., ELSE R6 = FDEP R12 BY R1, R12 = DM(I0,
+    /// M1)`, then `R5 = R6 + 1` reads the ELSE as run, with PEy's pointer
+    /// 0 or 40; `IF NOT SF ...` as not run with PEy's 40, as made with
+    /// its 0; insn_fuzz seed 1019263759).
+    fn simd_old_sf_jump(&self, cond: u8) -> bool {
+        let old = |ch: (u64, u32), now: u32| if ch.0.wrapping_add(1) == self.instret { ch.1 } else { now };
+        let holds = |w: u32| (w >= 32) == (cond == 14);
+        holds(old(self.bffwrp_changed, self.bffwrp)) && holds(old(self.fifo_y.changed, self.fifo_y.bffwrp))
+    }
+
     /// After the compute: `sf_fwd_alt`'s registers to `fwd_stale`, those
     /// `fwd_as_made` names as made.
     fn sf_fwd_set(&mut self, alt: Option<[u64; 16]>, op: &ComputeOp) {
@@ -8238,7 +8324,7 @@ impl<'p> Machine<'p> {
         }
         let mask = (0..16).filter(|&k| alt[k] != self.r[k]).fold(0u16, |m, k| m | 1 << k);
         let shift = matches!(op, ComputeOp::Shift(_));
-        self.fwd_stale[0] = (mask != 0).then_some((self.instret + 1, alt, mask, shift, 0));
+        self.fwd_stale[usize::from(self.pey)] = (mask != 0).then_some((self.instret + 1, alt, mask, shift, 0));
     }
 
     /// A compute, its operands as `fwd_stale` has them right after a
@@ -11291,6 +11377,16 @@ impl<'p> Machine<'p> {
         // board, 2026-12-07).
         let branch_compute;
         let is_branch = matches!(*instr, BranchCompute { .. } | IndirectBranch { compute: Some(_), .. } | Return { compute: Some(_), .. });
+        // PEy's registers see its part under SF as its own old pointer
+        // runs it, as PEx's do (`sf_fwd_alt`; the board, 2026-12-21: PEy's
+        // pointer 6 and BITDEP by 26, then `IF SF JUMP (PC, L), ELSE R6 =
+        // R12 + R1`, its compute form, the indirect one and Type 10a's,
+        // then `R5 = R6 + 1` reads S6 + 1 as PEy's old SF has it).
+        let sf_part = match *instr {
+            BranchCompute { cond, compute: c, .. } | IndirectBranch { cond, compute: Some(c), .. } => Some((cond, c.els, c.op)),
+            Return { cond, compute: Some(op), els, .. } => Some((cond, els, op)),
+            _ => None,
+        };
         let instr = match *instr {
             BranchCompute { cond, compute: c, .. } | IndirectBranch { cond, compute: Some(c), .. } => {
                 let cond = match (c.els, cond) {
@@ -11427,7 +11523,15 @@ impl<'p> Machine<'p> {
         let (rp, sp) = self.rs_pre;
         let res = self.as_pey(|m| {
             m.cross_written = 0;
-            m.exec(instr, pc, next, false)
+            let fwd = match (sf_part, instr) {
+                (Some((cond, els, op)), Compute { cond: runs_if, .. }) => Some((m.sf_fwd_alt(cond, els, &op, m.cond(*runs_if)?), op)),
+                _ => None,
+            };
+            let res = m.exec(instr, pc, next, false);
+            if let Some((alt, op)) = fwd {
+                m.sf_fwd_set(alt, &op);
+            }
+            res
         });
         let y_cross = self.cross_written;
         let (ry, sy) = (self.r, self.s);
@@ -12210,8 +12314,7 @@ impl<'p> Machine<'p> {
                 // reads the word, `R7 = R13 + R5` neither; `ELSE R5 =
                 // ASHIFT R5 BY R1` and `R7 = LSHIFT R13 BY 0` reads R13 as
                 // it is; insn_fuzz seed 2018613679).
-                let fwd_before = (!self.pey
-                    && !self.simd
+                let fwd_before = (!(self.simd && self.simd_old_sf_jump(cond))
                     && !jump
                     && matches!(cond, 14 | 30)
                     && self.bffwrp_changed.0.wrapping_add(1) == self.instret
@@ -12240,6 +12343,7 @@ impl<'p> Machine<'p> {
                             None => self.load_via(n, dm.dreg, addr, false)?,
                         }
                     }
+                    self.else_fwd_set(fwd_before, compute, &dm, own);
                 } else {
                     if !own {
                         let n = (dm.i_reg & 7) as usize;
@@ -12284,46 +12388,7 @@ impl<'p> Machine<'p> {
                     if let (true, Some(c)) = (own, compute) {
                         self.not_run_writes_beside(&c, cond, jump);
                     }
-                    if let Some((addr, before)) = fwd_before {
-                        let mut alt = self.r;
-                        let mut hold = 0u16;
-                        let mut shift = false;
-                        if let Some(c) = compute {
-                            shift = matches!(c, ComputeOp::Shift(_));
-                            // A shift after a change under a condition the
-                            // instruction before it set goes as made (`step`;
-                            // the board, 2026-12-12: `R5 = R6 + 1`, `IF NE
-                            // BFFWRP = 5` from 64, `IF NOT SF JUMP (PC, L),
-                            // ELSE R8 = BTGL R10 BY R3, DM(I0, M0) = R1`, then
-                            // `R11 = PASS R8` reads R8 as it is).
-                            let late_shift = shift && self.wrp_late_at.wrapping_add(1) == self.instret;
-                            if late_shift || matches!(c, ComputeOp::Mul(_) | ComputeOp::Falu(_) | ComputeOp::Dfalu(_)) {
-                                hold = Self::compute_writes(&c).iter().filter(|&&r| r < 16).fold(0, |m, &r| m | 1 << r);
-                            } else if own {
-                                let mut sh = self.clone();
-                                sh.trace = false;
-                                if sh.compute(&c).is_ok() {
-                                    alt = sh.r;
-                                }
-                            } else {
-                                for r in Self::compute_writes(&c).into_iter().filter(|&r| r < 16) {
-                                    alt[r as usize] = before[r as usize];
-                                }
-                            }
-                        }
-                        if let Some(c) = compute {
-                            for k in Self::fwd_as_made(&c) {
-                                alt[k] = self.r[k];
-                                hold |= 1 << k;
-                            }
-                        }
-                        if !dm.write {
-                            let k = (dm.dreg & 15) as usize;
-                            alt[k] = if own { u64::from(self.peek32(addr)) << 8 } else { before[k] };
-                        }
-                        let mask = (0..16).filter(|&k| alt[k] != self.r[k]).fold(0u16, |m, k| m | 1 << k);
-                        self.fwd_stale[0] = (mask != 0).then_some((self.instret + 1, alt, mask, shift, hold));
-                    }
+                    self.else_fwd_set(fwd_before, compute, &dm, own);
                     // Under a condition the instruction before set (the
                     // flags `branch_flags` names), the I register the ELSE's
                     // access moves is ready for an address eleven cycles
@@ -12596,10 +12661,21 @@ impl<'p> Machine<'p> {
                 // EQ I13 = DM(I0, M0)`, `IF EQ PX = DM(I0, M0) (LW)` and the
                 // 48-bit load with EQ in PEy alone load and step I0; `IF EQ
                 // DM(I0, M0) = PX` steps I0 and stores nothing).
+                // A long word, PX's or a register pair's, steps I by
+                // either element's condition too, but only PEx's stores
+                // or loads it; PEy's holding loads a user status
+                // register's complement (`lw_complement`; the board,
+                // 2026-12-21: in SIMD with MV set in PEx alone, `IF NOT
+                // MV DM(I0, M0) = R13 (LW)`, `IF NOT MV R13 = DM(I0, M0)
+                // (LW)` or `= USTAT1 (LW)`, and the same through PM and
+                // I8, step I0 or I8 and store or load nothing else).
                 let px = ureg & 0xFF == UREG_PX;
                 let run_x = self.cond(cond)?;
-                let run = run_x
-                    || (self.simd && !self.pey && cond != 31 && (px || (!write && !is_complemented(ureg))) && self.as_pey(|m| m.cond(cond))?);
+                let run_y = self.simd
+                    && !self.pey
+                    && (px || lw || (!write && !is_complemented(ureg)))
+                    && (cond == 31 || self.as_pey(|m| m.cond(cond))?);
+                let run = run_x || run_y;
                 if run {
                     self.dag_wait(m);
                     let mv = self.m[m - 16] as i32;
@@ -12621,12 +12697,16 @@ impl<'p> Machine<'p> {
                         self.compute(&c)?;
                     }
                     match store {
-                        Some(_) if px && !run_x => {}
+                        Some(_) if (px || lw) && !run_x => {}
                         Some(_) if px => {
                             self.cond_store_wait(cond, addr);
                             self.px_store(addr, lw)?;
                         }
                         None if ureg & 0xFF == UREG_PX => self.px_load(addr, lw)?,
+                        None if lw && !run_x => {
+                            self.lw_space_check(addr)?;
+                            self.lw_complement(ureg, addr)?;
+                        }
                         Some(v) => {
                             self.cond_store_wait(cond, addr);
                             if let Some(v2) = store2 {
@@ -12640,6 +12720,9 @@ impl<'p> Machine<'p> {
                         }
                         None => {
                             self.load_via(n, ureg, addr, lw)?;
+                            if lw && run_y {
+                                self.lw_complement(ureg, addr)?;
+                            }
                             if late {
                                 self.mark_dp_late(ureg);
                             }
@@ -12872,6 +12955,9 @@ impl<'p> Machine<'p> {
                     self.store_ureg(ureg, addr, lw)?;
                 } else {
                     self.load_via(n, ureg, addr, lw)?;
+                    if lw {
+                        self.lw_complement(ureg, addr)?;
+                    }
                 }
             }
             ImmShift {
@@ -13122,6 +13208,9 @@ impl<'p> Machine<'p> {
                     self.store_ureg(ureg, addr, lw)?;
                 } else {
                     self.load_ureg(ureg, addr, lw)?;
+                    if lw {
+                        self.lw_complement(ureg, addr)?;
+                    }
                 }
             }
         }
@@ -17898,6 +17987,27 @@ mod tests {
         }
     }
 
+    /// A read of a user status register the instruction after a write
+    /// of it or of its SIMD complement waits a cycle; MODE2's after its
+    /// write no more than its write does (the board, 2026-12-21, by
+    /// EMUCLK).
+    #[test]
+    fn a_ustat_read_waits_after_its_complement_s_write() {
+        let g = ["USTAT1", "USTAT2", "USTAT3", "USTAT4", "IMASK", "MMASK", "MODE2"];
+        for w in g {
+            let wr = format!("{w} = R3");
+            let base = cycles(&[&format!("R3 = {w}"), &wr, "R6 = R3"]);
+            for r in g {
+                let pair = w.starts_with("USTAT") && r.starts_with("USTAT")
+                    && (w.as_bytes()[5] - b'1') / 2 == (r.as_bytes()[5] - b'1') / 2;
+                let wait = u64::from(pair || (w == r && w != "MODE2"));
+                for y in [format!("R6 = {r}"), format!("BIT TST {r} 0x0")] {
+                    assert_eq!(cycles(&[&format!("R3 = {w}"), &wr, &y]), base + wait, "{wr}; {y}");
+                }
+            }
+        }
+    }
+
     /// A write of ASTATx or STKYx three cycles or more after a change of
     /// BFFWRP shows it to a branch's SF two cycles on (the board,
     /// 2026-12-07).
@@ -19616,6 +19726,44 @@ mod tests {
         assert_eq!((m.rf(0), m.rf(1), m.rf(2), m.rf(3), m.rf(4), m.rf(5), m.rf(6)), (1, 2, 0, 0, 0, 3, 4));
         assert_eq!((m.rf(7), m.rf(8), m.rf(9), m.rf(10), m.rf(11)), (1, 2, 0, 0, 3));
         assert_eq!(m.rf(12), 1);
+    }
+
+    /// In SIMD a long word steps I by either element's condition, but
+    /// only PEx's holding moves it; a user status register's load gives
+    /// its complement the second word by PEy's (the board, 2026-12-21).
+    #[test]
+    fn simd_long_words_step_by_either_condition() {
+        let pre = ["I0 = 0x2C0000", "M0 = 1", "R1 = 0x11", "DM(I0, M0) = R1", "R1 = 0x22", "DM(I0, M0) = R1",
+                   "I0 = 0x2C0000", "R12 = 0x5", "R13 = 0x6", "S12 = 0x7", "S13 = 0x8", "R3 = 1", "R4 = 0",
+                   "USTAT1 = R4", "USTAT2 = R4"];
+        // A byte address: I0 steps by a word's four bytes.  EQ: PEx's AZ clear, PEy's set; NE the other way round.
+        let simd = |pex: bool, body: &[&'static str]| {
+            let mut p = pre.to_vec();
+            p.extend(if pex { ["ASTATX = R3", "ASTATY = R4"] } else { ["ASTATX = R4", "ASTATY = R3"] });
+            p.extend(["BIT SET MODE1 0x200000", "NOP", "NOP"]);
+            p.extend(body);
+            p.extend(["BIT CLR MODE1 0x200000", "NOP", "NOP", "R8 = USTAT1", "R9 = USTAT2", "R10 = DM(0x2C0000)",
+                      "R11 = DM(0x2C0004)"]);
+            run(&p)
+        };
+        // PEy's condition alone: I0 steps, nothing moves.
+        for body in ["IF EQ DM(I0, M0) = R12 (LW)", "IF EQ R12 = DM(I0, M0) (LW)", "IF EQ S12 = DM(I0, M0) (LW)"] {
+            let m = simd(false, &[body]);
+            assert_eq!(m.i[0], 0x2C0004, "{body}");
+            assert_eq!((m.rf(12), m.rf(13), m.rf(10), m.rf(11)), (5, 6, 0x11, 0x22), "{body}");
+        }
+        // A user status register: the complement takes the second word.
+        let m = simd(false, &["IF EQ USTAT1 = DM(I0, M0) (LW)"]);
+        assert_eq!((m.i[0], m.rf(8), m.rf(9)), (0x2C0004, 0, 0x22));
+        let m = simd(true, &["IF EQ USTAT1 = DM(I0, M0) (LW)"]);
+        assert_eq!((m.i[0], m.rf(8), m.rf(9)), (0x2C0004, 0x11, 0));
+        let m = simd(false, &["USTAT2 = DM(I0, M0) (LW)"]);
+        assert_eq!((m.rf(8), m.rf(9)), (0x22, 0x11));
+        let m = simd(false, &["USTAT1 = DM(1, I0) (LW)", "USTAT2 = DM(0x2C0000) (LW)"]);
+        assert_eq!((m.rf(8), m.rf(9)), (0x22, 0x11));
+        // Out of SIMD the register named alone.
+        let m = run(&[&pre[..], &["USTAT1 = DM(I0, M0) (LW)", "R8 = USTAT1", "R9 = USTAT2"]].concat());
+        assert_eq!((m.rf(8), m.rf(9)), (0x11, 0));
     }
 
     /// In long-word space a dual access moves a register pair a half,
