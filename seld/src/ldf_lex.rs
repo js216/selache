@@ -2,7 +2,7 @@
 // ldf_lex.rs --- Tokenizer for the LDF linker description language
 // Copyright (c) 2026 Jakob Kastelic
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 /// Token kinds produced by the lexer.
 #[derive(Debug, Clone, PartialEq)]
@@ -99,7 +99,7 @@ pub struct Spanned {
 }
 
 /// Tokenize an LDF source string, handling preprocessor directives.
-pub fn tokenize(src: &str, defines: &HashMap<String, String>) -> Result<Vec<Spanned>, String> {
+pub fn tokenize(src: &str, defines: &BTreeMap<String, String>) -> Result<Vec<Spanned>, String> {
     let mut lexer = Lexer::new(src, defines);
     let mut tokens = Vec::new();
     loop {
@@ -118,11 +118,11 @@ struct Lexer<'a> {
     pos: usize,
     line: usize,
     col: usize,
-    defines: HashMap<String, String>,
+    defines: BTreeMap<String, String>,
 }
 
 impl<'a> Lexer<'a> {
-    fn new(src: &'a str, defines: &HashMap<String, String>) -> Self {
+    fn new(src: &'a str, defines: &BTreeMap<String, String>) -> Self {
         Self {
             src: src.as_bytes(),
             pos: 0,
@@ -633,7 +633,7 @@ mod tests {
     use super::*;
 
     fn toks(src: &str) -> Vec<Token> {
-        let defs = HashMap::new();
+        let defs = BTreeMap::new();
         tokenize(src, &defs)
             .unwrap()
             .into_iter()
@@ -747,14 +747,14 @@ mod tests {
 
     #[test]
     fn unterminated_block_comment() {
-        let defs = HashMap::new();
+        let defs = BTreeMap::new();
         let result = tokenize("/* never closed", &defs);
         assert!(result.is_err());
     }
 
     #[test]
     fn unterminated_string() {
-        let defs = HashMap::new();
+        let defs = BTreeMap::new();
         let result = tokenize("\"never closed", &defs);
         assert!(result.is_err());
     }
@@ -770,7 +770,7 @@ mod tests {
     #[test]
     fn a_directive_is_an_error() {
         for src in ["#include \"foo.h\"\n", "#pragma once\nMEMORY\n", "MEMORY\n#ifdef FOO\n", "MEMORY # x"] {
-            let msg = tokenize(src, &HashMap::new()).unwrap_err();
+            let msg = tokenize(src, &BTreeMap::new()).unwrap_err();
             assert!(msg.contains('#'), "{src}: {msg}");
         }
     }

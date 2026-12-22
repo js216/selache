@@ -2,7 +2,7 @@
 // layout.rs --- Section placement into memory segments
 // Copyright (c) 2026 Jakob Kastelic
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 use selelf::attributes::MemKind as SecKind;
 use selelf::elf::{Elf32Shdr, SHF_EXECINSTR, SHT_NOBITS, SHT_PROGBITS};
@@ -196,7 +196,7 @@ pub struct Layout {
     /// MEMORY block; makes region endpoints available to the script
     /// expression evaluator for symbols like `mem_heap` and
     /// `MEMORY_START(...)`.
-    pub memory_regions: std::collections::HashMap<String, (u32, u32)>,
+    pub memory_regions: std::collections::BTreeMap<String, (u32, u32)>,
     /// Reserve name -> (start byte address, length in bytes). A
     /// `RESERVE` inside an output section carves out a fixed block at
     /// the current cursor position in the target segment. A
@@ -204,7 +204,7 @@ pub struct Layout {
     /// space is still free after normal placement completes. The
     /// evaluator consults this map when a reserve's name or its
     /// length name appears in a constant expression.
-    pub reserves: std::collections::HashMap<String, (u32, u32)>,
+    pub reserves: std::collections::BTreeMap<String, (u32, u32)>,
 }
 
 /// Tracks allocation position within a memory segment.
@@ -303,7 +303,7 @@ pub fn section_matches(pattern: &str, name: &str) -> bool {
 pub fn layout(
     ldf: &Ldf,
     objects: &[InputObject],
-    variables: &HashMap<String, Vec<String>>,
+    variables: &BTreeMap<String, Vec<String>>,
     entry_name: Option<&str>,
     live_sections: &LiveSections,
 ) -> Result<Layout> {
@@ -316,7 +316,7 @@ pub fn layout(
 pub fn layout_by_heat(
     ldf: &Ldf,
     objects: &[InputObject],
-    variables: &HashMap<String, Vec<String>>,
+    variables: &BTreeMap<String, Vec<String>>,
     entry_name: Option<&str>,
     live_sections: &LiveSections,
     density: &Density,
@@ -325,7 +325,7 @@ pub fn layout_by_heat(
     let mut placed = Vec::new();
 
     // Build segment cursors
-    let mut cursors: HashMap<String, SegmentCursor> = HashMap::new();
+    let mut cursors: BTreeMap<String, SegmentCursor> = BTreeMap::new();
     for seg in &ldf.memory {
         cursors.insert(seg.name.clone(), SegmentCursor::new(seg));
     }
@@ -337,7 +337,7 @@ pub fn layout_by_heat(
     // conversion keeps the start unchanged so addresses resolved by
     // relocation and addresses seen by host tools line up without
     // extra translation. End is inclusive.
-    let mut memory_regions: HashMap<String, (u32, u32)> = HashMap::new();
+    let mut memory_regions: BTreeMap<String, (u32, u32)> = BTreeMap::new();
     for seg in &ldf.memory {
         memory_regions.insert(seg.name.clone(), (seg.start, seg.end));
     }
@@ -350,13 +350,13 @@ pub fn layout_by_heat(
     // spec placed in several output sections would duplicate every
     // library member's `seg_pmco` into each of them, overflowing the
     // destination memory segments.
-    let mut claimed: std::collections::HashSet<(usize, usize)> = std::collections::HashSet::new();
+    let mut claimed: std::collections::BTreeSet<(usize, usize)> = std::collections::BTreeSet::new();
 
     // Reserve allocations. Keyed by reserve base name; the value is a
     // mutable (start, length) pair in byte units. Each entry is
     // initialized when the first `RESERVE(name, ...)` directive fires
     // and may be grown by a later `RESERVE_EXPAND(name, ...)`.
-    let mut reserves: HashMap<String, (u32, u32)> = HashMap::new();
+    let mut reserves: BTreeMap<String, (u32, u32)> = BTreeMap::new();
 
     // Process each processor's sections
     for proc in &ldf.processors {
@@ -487,8 +487,8 @@ pub fn layout_by_heat(
 fn allocate_reserve(
     r: &crate::ldf_ast::Reserve,
     target: &str,
-    cursors: &mut HashMap<String, SegmentCursor>,
-    reserves: &mut HashMap<String, (u32, u32)>,
+    cursors: &mut BTreeMap<String, SegmentCursor>,
+    reserves: &mut BTreeMap<String, (u32, u32)>,
 ) -> Result<()> {
     if r.name.is_empty() || target.is_empty() {
         return Ok(());
@@ -574,8 +574,8 @@ fn allocate_reserve(
 /// What a code section's function pays a run in each memory: its pinned
 /// accesses (`place::pinned`), the stack's in its block, the data's where
 /// an earlier rule put it.
-fn costs_by_memory(reads: &HashMap<crate::place::Target, f64>, placed: &[PlacedSection]) -> HashMap<String, f64> {
-    let mut cost: HashMap<String, f64> = HashMap::new();
+fn costs_by_memory(reads: &BTreeMap<crate::place::Target, f64>, placed: &[PlacedSection]) -> BTreeMap<String, f64> {
+    let mut cost: BTreeMap<String, f64> = BTreeMap::new();
     for (t, n) in reads {
         let mem = match t {
             crate::place::Target::Stack => Some(crate::place::STACK_MEMORY.to_string()),
@@ -592,7 +592,7 @@ fn costs_by_memory(reads: &HashMap<crate::place::Target, f64>, placed: &[PlacedS
 }
 
 /// The memories of the later rules that name an input.
-fn later_memories(later: &[OutputSection], path: &str, sec_name: &str, variables: &HashMap<String, Vec<String>>) -> Vec<String> {
+fn later_memories(later: &[OutputSection], path: &str, sec_name: &str, variables: &BTreeMap<String, Vec<String>>) -> Vec<String> {
     later
         .iter()
         .filter(|o| {
@@ -605,7 +605,7 @@ fn later_memories(later: &[OutputSection], path: &str, sec_name: &str, variables
         .collect()
 }
 
-fn named_later(later: &[OutputSection], path: &str, sec_name: &str, variables: &HashMap<String, Vec<String>>) -> bool {
+fn named_later(later: &[OutputSection], path: &str, sec_name: &str, variables: &BTreeMap<String, Vec<String>>) -> bool {
     later.iter().any(|o| {
         o.input_sections.iter().any(|spec| {
             spec.sections.iter().any(|s| section_matches(s, sec_name))
@@ -627,8 +627,8 @@ fn held_for_later(
     later: &[OutputSection],
     memory: &str,
     objects: &[InputObject],
-    variables: &HashMap<String, Vec<String>>,
-    claimed: &std::collections::HashSet<(usize, usize)>,
+    variables: &BTreeMap<String, Vec<String>>,
+    claimed: &std::collections::BTreeSet<(usize, usize)>,
     live_sections: &LiveSections,
     stride: u32,
 ) -> Vec<((usize, usize), u32, bool)> {
@@ -667,10 +667,10 @@ fn place_output_section(
     out_sec: &OutputSection,
     later: &[OutputSection],
     objects: &[InputObject],
-    variables: &HashMap<String, Vec<String>>,
-    cursors: &mut HashMap<String, SegmentCursor>,
+    variables: &BTreeMap<String, Vec<String>>,
+    cursors: &mut BTreeMap<String, SegmentCursor>,
     placed: &mut Vec<PlacedSection>,
-    claimed: &mut std::collections::HashSet<(usize, usize)>,
+    claimed: &mut std::collections::BTreeSet<(usize, usize)>,
     live_sections: &LiveSections,
     density: &Density,
     pinned: &Pinned,
@@ -678,7 +678,7 @@ fn place_output_section(
     // The bytes still free in each memory as this rule starts: a later
     // rule's memory takes code this one passes over only while it has
     // the room.
-    let free: HashMap<String, u64> = cursors
+    let free: BTreeMap<String, u64> = cursors
         .iter()
         .map(|(n, c)| (n.clone(), u64::from((c.end + 1).saturating_sub(c.current)) * u64::from(c.byte_stride.max(1))))
         .collect();
@@ -869,13 +869,13 @@ fn place_output_section(
 }
 
 /// Resolve a variable reference like `$OBJECTS` into a list of file paths/names.
-fn resolve_object_refs(var_name: &str, variables: &HashMap<String, Vec<String>>) -> Vec<String> {
+fn resolve_object_refs(var_name: &str, variables: &BTreeMap<String, Vec<String>>) -> Vec<String> {
     resolve_object_refs_inner(var_name, variables, 0)
 }
 
 fn resolve_object_refs_inner(
     var_name: &str,
-    variables: &HashMap<String, Vec<String>>,
+    variables: &BTreeMap<String, Vec<String>>,
     depth: usize,
 ) -> Vec<String> {
     if depth > 32 {
@@ -1023,7 +1023,7 @@ mod tests {
 
     #[test]
     fn resolve_var_refs() {
-        let mut vars = HashMap::new();
+        let mut vars = BTreeMap::new();
         vars.insert("$OBJS".to_string(), vec!["a.doj".into(), "b.doj".into()]);
         let refs = resolve_object_refs("$OBJS", &vars);
         assert_eq!(refs, vec!["a.doj", "b.doj"]);
@@ -1031,7 +1031,7 @@ mod tests {
 
     #[test]
     fn resolve_command_line_objects() {
-        let vars = HashMap::new();
+        let vars = BTreeMap::new();
         let refs = resolve_object_refs("$COMMAND_LINE_OBJECTS", &vars);
         assert_eq!(refs, vec!["*"]);
     }
@@ -1136,17 +1136,17 @@ mod tests {
         };
         let objects = vec![obj("a.doj"), obj("b.doj")];
         let live = LiveSections::all(&objects);
-        let mut vars = HashMap::new();
+        let mut vars = BTreeMap::new();
         vars.insert("$OBJECTS".to_string(), vec!["*".to_string()]);
         let spilled = crate::ldf_parse::parse(
             &ldf("second BW { INPUT_SECTIONS( $OBJECTS(seg_dmda) ) } > big"),
-            &HashMap::new(),
+            &BTreeMap::new(),
         )
         .unwrap();
         let l = layout(&spilled, &objects, &vars, None, &live).unwrap();
         let at: Vec<(String, u32)> = l.placed.iter().map(|p| (p.output_name.clone(), p.address)).collect();
         assert_eq!(at, [("first".to_string(), 0x1000), ("second".to_string(), 0x2000)]);
-        let alone = crate::ldf_parse::parse(&ldf(""), &HashMap::new()).unwrap();
+        let alone = crate::ldf_parse::parse(&ldf(""), &BTreeMap::new()).unwrap();
         assert!(matches!(
             layout(&alone, &objects, &vars, None, &live),
             Err(Error::LayoutOverflow { .. })
@@ -1192,12 +1192,12 @@ mod tests {
             kinds: Vec::new(),
         }];
         let live = LiveSections::all(&objects);
-        let mut vars = HashMap::new();
+        let mut vars = BTreeMap::new();
         vars.insert("$OBJECTS".to_string(), vec!["*".to_string()]);
         let mut pinned = Pinned::new();
-        pinned.insert((0, 1), HashMap::from([(crate::place::Target::Stack, 10.0)]));
+        pinned.insert((0, 1), BTreeMap::from([(crate::place::Target::Stack, 10.0)]));
         let place = |fill: u32| {
-            let l = crate::ldf_parse::parse(&ldf(fill), &HashMap::new()).unwrap();
+            let l = crate::ldf_parse::parse(&ldf(fill), &BTreeMap::new()).unwrap();
             let l = layout_by_heat(&l, &objects, &vars, None, &live, &Density::new(), &pinned).unwrap();
             l.placed.iter().map(|p| p.output_name.clone()).collect::<Vec<_>>()
         };
@@ -1241,9 +1241,9 @@ mod tests {
         };
         let objects = vec![obj("a.doj", &["seg_auto_data.x.", "seg_auto_data.y."]), obj("b.doj", &["seg_late"])];
         let live = LiveSections::all(&objects);
-        let mut vars = HashMap::new();
+        let mut vars = BTreeMap::new();
         vars.insert("$OBJECTS".to_string(), vec!["*".to_string()]);
-        let ldf = crate::ldf_parse::parse(text, &HashMap::new()).unwrap();
+        let ldf = crate::ldf_parse::parse(text, &BTreeMap::new()).unwrap();
         let l = layout(&ldf, &objects, &vars, None, &live).unwrap();
         let mut at: Vec<(String, u32)> = l.placed.iter().map(|p| (p.output_name.clone(), p.address)).collect();
         at.sort();
@@ -1287,9 +1287,9 @@ mod tests {
             kinds: Vec::new(),
         }];
         let live = LiveSections::all(&objects);
-        let mut vars = HashMap::new();
+        let mut vars = BTreeMap::new();
         vars.insert("$OBJECTS".to_string(), vec!["*".to_string()]);
-        let ldf = crate::ldf_parse::parse(text, &HashMap::new()).unwrap();
+        let ldf = crate::ldf_parse::parse(text, &BTreeMap::new()).unwrap();
         let l = layout(&ldf, &objects, &vars, None, &live).unwrap();
         let mut at: Vec<(String, u32)> = l.placed.iter().map(|p| (p.output_name.clone(), p.address)).collect();
         at.sort();
@@ -1330,7 +1330,7 @@ mod tests {
 
     #[test]
     fn recursive_var_resolution() {
-        let mut vars = HashMap::new();
+        let mut vars = BTreeMap::new();
         vars.insert("$A".to_string(), vec!["$B".into(), "c.doj".into()]);
         vars.insert("$B".to_string(), vec!["b.doj".into()]);
         let refs = resolve_object_refs("$A", &vars);
@@ -1339,7 +1339,7 @@ mod tests {
 
     #[test]
     fn circular_var_refs_do_not_overflow() {
-        let mut vars = HashMap::new();
+        let mut vars = BTreeMap::new();
         vars.insert("$A".to_string(), vec!["$B".into()]);
         vars.insert("$B".to_string(), vec!["$A".into()]);
         let refs = resolve_object_refs("$A", &vars);

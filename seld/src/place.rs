@@ -14,7 +14,7 @@
 //! in order of heat per byte.  These are estimates from the source, not a
 //! profile.
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 use selelf::elf::{parse_rela, SHN_UNDEF, SHT_RELA, STB_GLOBAL, STB_WEAK};
 
@@ -33,7 +33,7 @@ const RUNS_CAP: f64 = 1e15;
 const CALL_ROUNDS: usize = 64;
 
 /// Heat per byte of each auto section, keyed by (object, section index).
-pub type Density = HashMap<(usize, usize), f64>;
+pub type Density = BTreeMap<(usize, usize), f64>;
 
 struct Func {
     obj: usize,
@@ -50,7 +50,7 @@ pub fn densities(objects: &[InputObject]) -> Density {
     let mut funcs: Vec<Func> = Vec::new();
     for (obj_idx, obj) in objects.iter().enumerate() {
         let Some(text) = facts_text(obj) else { continue };
-        let mut at: HashMap<String, usize> = HashMap::new();
+        let mut at: BTreeMap<String, usize> = BTreeMap::new();
         for line in text.lines() {
             let f: Vec<&str> = line.split_whitespace().collect();
             match f.as_slice() {
@@ -83,8 +83,8 @@ pub fn densities(objects: &[InputObject]) -> Density {
 
     // A call names its callee as the caller's unit sees it: the unit's own
     // function of that name if it has one, else the external definition.
-    let mut local: HashMap<(usize, &str), usize> = HashMap::new();
-    let mut global: HashMap<&str, usize> = HashMap::new();
+    let mut local: BTreeMap<(usize, &str), usize> = BTreeMap::new();
+    let mut global: BTreeMap<&str, usize> = BTreeMap::new();
     for (i, f) in funcs.iter().enumerate() {
         local.insert((f.obj, f.sym.as_str()), i);
         if !f.is_static {
@@ -142,8 +142,8 @@ pub fn densities(objects: &[InputObject]) -> Density {
     // (a program's static `take`, pinned to block 1, heated the cold
     // `take` of libsel's FFT set-up into block 0).
     let defs = defined_symbols(objects);
-    let mut sections: HashMap<(usize, &str), usize> = HashMap::new();
-    let mut owner: HashMap<&str, usize> = HashMap::new();
+    let mut sections: BTreeMap<(usize, &str), usize> = BTreeMap::new();
+    let mut owner: BTreeMap<&str, usize> = BTreeMap::new();
     for (obj_idx, obj) in objects.iter().enumerate() {
         for (sec_idx, name) in obj.section_names.iter().enumerate() {
             if let Some(sym) = AUTO_PREFIXES.iter().find_map(|p| name.strip_prefix(p)) {
@@ -154,7 +154,7 @@ pub fn densities(objects: &[InputObject]) -> Density {
             }
         }
     }
-    let mut heat: HashMap<(usize, usize), f64> = HashMap::new();
+    let mut heat: BTreeMap<(usize, usize), f64> = BTreeMap::new();
     let mut credit = |obj: usize, name: &str, other: bool, v: f64| {
         let at = sections
             .get(&(obj, name))
@@ -191,11 +191,11 @@ pub fn densities(objects: &[InputObject]) -> Density {
 /// (`frame`).  Code in a block takes it from the fetch at every such
 /// access (the data's block conflict), so layout puts each function where
 /// it pays least among the rules that may take it.
-pub type Pinned = HashMap<(usize, usize), HashMap<Target, f64>>;
+pub type Pinned = BTreeMap<(usize, usize), BTreeMap<Target, f64>>;
 
 /// What a function's accesses go to: a data section, wherever layout put
 /// it, or the stack.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Target {
     Data(usize, usize),
     Stack,
@@ -244,7 +244,7 @@ pub fn pinned(objects: &[InputObject]) -> Pinned {
     };
     // Calls per caller run, to make a `pass` (per run of the caller) one
     // per run of the callee.
-    let mut calls: HashMap<(usize, String, String), f64> = HashMap::new();
+    let mut calls: BTreeMap<(usize, String, String), f64> = BTreeMap::new();
     for (obj_idx, obj) in objects.iter().enumerate() {
         let Some(text) = facts_text(obj) else { continue };
         for line in text.lines() {
@@ -257,7 +257,7 @@ pub fn pinned(objects: &[InputObject]) -> Pinned {
     // section of its own was inlined: its costs go to its callers, times
     // the calls (cctest_perf_state_mix: mix_* inlined into test_main, their
     // reads of `state` in block 1 its own).
-    let mut cost: HashMap<(usize, String), HashMap<Target, f64>> = HashMap::new();
+    let mut cost: BTreeMap<(usize, String), BTreeMap<Target, f64>> = BTreeMap::new();
     let mut add = |f: (usize, String), mem: Target, n: f64| {
         let e = cost.entry(f).or_default().entry(mem).or_insert(0.0);
         *e = (*e + n).min(RUNS_CAP);
@@ -285,7 +285,7 @@ pub fn pinned(objects: &[InputObject]) -> Pinned {
     }
     // Only a function the unit defines (a `fn` fact) can have been
     // inlined; a library one (memcpy) lives in a section of its own.
-    let mut defined: std::collections::HashSet<(usize, String)> = std::collections::HashSet::new();
+    let mut defined: std::collections::BTreeSet<(usize, String)> = std::collections::BTreeSet::new();
     for (obj_idx, obj) in objects.iter().enumerate() {
         let Some(text) = facts_text(obj) else { continue };
         for line in text.lines() {
@@ -354,9 +354,9 @@ pub fn pinned(objects: &[InputObject]) -> Pinned {
 /// the viewing unit where it sees the same TO, else go to the
 /// forwarding unit's.
 fn forward_costs(
-    cost: &mut HashMap<(usize, String), HashMap<Target, f64>>,
+    cost: &mut BTreeMap<(usize, String), BTreeMap<Target, f64>>,
     forwards: &[(usize, String, String)],
-    defs: &[HashMap<String, bool>],
+    defs: &[BTreeMap<String, bool>],
 ) {
     let has = |o: usize, n: &str| defs.get(o).and_then(|m| m.get(n)).copied();
     for _ in 0..8 {
@@ -391,11 +391,11 @@ fn forward_costs(
 
 /// The symbols each object defines, by name: true for a global (or
 /// weak) one, false for a unit's own static.
-fn defined_symbols(objects: &[InputObject]) -> Vec<HashMap<String, bool>> {
+fn defined_symbols(objects: &[InputObject]) -> Vec<BTreeMap<String, bool>> {
     objects
         .iter()
         .map(|o| {
-            let mut m: HashMap<String, bool> = HashMap::new();
+            let mut m: BTreeMap<String, bool> = BTreeMap::new();
             for (s, n) in crate::resolve::read_symbols(o) {
                 if s.st_shndx != SHN_UNDEF && (s.st_shndx as usize) < o.sections.len() {
                     let global = s.bind() == STB_GLOBAL || s.bind() == STB_WEAK;
@@ -412,9 +412,9 @@ fn defined_symbols(objects: &[InputObject]) -> Vec<HashMap<String, bool>> {
 /// ended by a zero byte.
 /// The (defining object, name) of each global symbol some other object's
 /// relocation names.
-fn foreign_references(objects: &[InputObject]) -> std::collections::HashSet<(usize, String)> {
+fn foreign_references(objects: &[InputObject]) -> std::collections::BTreeSet<(usize, String)> {
     let defs = defined_symbols(objects);
-    let mut out = std::collections::HashSet::new();
+    let mut out = std::collections::BTreeSet::new();
     for obj in objects {
         let syms = crate::resolve::read_symbols(obj);
         for sec in &obj.sections {
@@ -577,10 +577,10 @@ mod tests {
     /// it to, along a chain, and nothing else.
     #[test]
     fn forwarded_costs_reach_the_kernels() {
-        let mut cost: HashMap<(usize, String), HashMap<Target, f64>> = HashMap::new();
+        let mut cost: BTreeMap<(usize, String), BTreeMap<Target, f64>> = BTreeMap::new();
         cost.entry((0, "sel_fft.".into())).or_default().insert(Target::Stack, 7.0);
         let fw = [(0, "sel_fft.".to_string(), "k1.".to_string()), (0, "k1.".to_string(), "k2.".to_string())];
-        forward_costs(&mut cost, &fw, &[HashMap::new()]);
+        forward_costs(&mut cost, &fw, &[BTreeMap::new()]);
         assert_eq!(cost[&(0, "k1.".to_string())][&Target::Stack], 7.0);
         assert_eq!(cost[&(0, "k2.".to_string())][&Target::Stack], 7.0);
         assert_eq!(cost.len(), 3);
@@ -593,13 +593,13 @@ mod tests {
     fn forwards_follow_the_forwarding_unit() {
         let g = |n: &str, global: bool| (n.to_string(), global);
         let defs = vec![
-            HashMap::from([g("f.", true), g("k.", false)]),
-            HashMap::from([g("f.", false), g("k.", false)]),
-            HashMap::new(),
-            HashMap::new(),
-            HashMap::from([g("f.", true)]),
+            BTreeMap::from([g("f.", true), g("k.", false)]),
+            BTreeMap::from([g("f.", false), g("k.", false)]),
+            BTreeMap::new(),
+            BTreeMap::new(),
+            BTreeMap::from([g("f.", true)]),
         ];
-        let mut cost: HashMap<(usize, String), HashMap<Target, f64>> = HashMap::new();
+        let mut cost: BTreeMap<(usize, String), BTreeMap<Target, f64>> = BTreeMap::new();
         cost.entry((1, "f.".into())).or_default().insert(Target::Stack, 3.0);
         cost.entry((2, "f.".into())).or_default().insert(Target::Stack, 5.0);
         cost.entry((4, "f.".into())).or_default().insert(Target::Stack, 2.0);

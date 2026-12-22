@@ -318,7 +318,7 @@ mod tests {
     use crate::ldf_ast::{InputSectionSpec, Ldf, OutputSection, Processor, SectionQualifier};
     use crate::resolve::{ResolvedSymbol, SymbolTable};
     use selelf::elf::Elf32Shdr;
-    use std::collections::HashMap;
+    use std::collections::BTreeMap;
 
     /// Zero-initialized section header used as a template inside
     /// the test object builders. `Elf32Shdr` has no `Default` impl
@@ -411,7 +411,7 @@ mod tests {
     /// Build a `SymbolTable` whose entries point into the `objects`
     /// slice. Each entry maps a name to an `(object_idx, section_idx)`.
     fn make_symtab(entries: &[(&str, usize, u16)]) -> SymbolTable {
-        let mut symbols = HashMap::new();
+        let mut symbols = BTreeMap::new();
         for (name, obj_idx, sec_idx) in entries {
             symbols.insert(
                 name.to_string(),

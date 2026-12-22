@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 use crate::error::{Error, Result};
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 #[derive(Debug, Default)]
 pub struct Options {
@@ -22,7 +22,7 @@ pub struct Options {
     pub show_help: bool,
     pub show_version: bool,
     pub save_temps: bool,
-    pub defines: HashMap<String, String>,
+    pub defines: BTreeMap<String, String>,
     pub undefines: Vec<String>,
 }
 

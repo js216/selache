@@ -2,7 +2,7 @@
 // ldf_preproc.rs --- Text-level preprocessor for LDF files
 // Copyright (c) 2026 Jakob Kastelic
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use crate::error::{Error, Result};
@@ -16,7 +16,7 @@ pub struct Macro {
 
 /// Shared state across the preprocessing of one LDF translation unit.
 pub struct Preproc {
-    pub defines: HashMap<String, Macro>,
+    pub defines: BTreeMap<String, Macro>,
     pub include_paths: Vec<PathBuf>,
     pub max_depth: usize,
 }
@@ -24,7 +24,7 @@ pub struct Preproc {
 impl Default for Preproc {
     fn default() -> Self {
         Self {
-            defines: HashMap::new(),
+            defines: BTreeMap::new(),
             include_paths: Vec::new(),
             max_depth: 64,
         }
@@ -348,7 +348,7 @@ fn parse_include_arg(arg: &str) -> Option<String> {
 }
 
 /// Parse a `#define` body into the macro table.
-fn parse_define(arg: &str, defines: &mut HashMap<String, Macro>) -> std::result::Result<(), String> {
+fn parse_define(arg: &str, defines: &mut BTreeMap<String, Macro>) -> std::result::Result<(), String> {
     let arg = strip_line_comments(arg);
     let bytes = arg.as_bytes();
     // Read identifier.
@@ -427,7 +427,7 @@ fn directive_name(arg: &str) -> std::result::Result<String, String> {
 /// Evaluate an `#if` expression: C's integer operators down to `||`, `defined`,
 /// numbers and macro names (0 if not defined). Anything left unread, an
 /// operand missing, a `)` missing, or a division by zero is an error.
-fn eval_expr(expr: &str, defines: &HashMap<String, Macro>, depth: usize) -> std::result::Result<i64, String> {
+fn eval_expr(expr: &str, defines: &BTreeMap<String, Macro>, depth: usize) -> std::result::Result<i64, String> {
     if depth > 32 {
         return Err(format!("macro nesting too deep in `#if {expr}`"));
     }
@@ -447,7 +447,7 @@ type Ev = std::result::Result<i64, String>;
 struct ExprEval<'a> {
     chars: Vec<char>,
     pos: usize,
-    defines: &'a HashMap<String, Macro>,
+    defines: &'a BTreeMap<String, Macro>,
     depth: usize,
 }
 
@@ -709,14 +709,14 @@ fn join_continuation_lines(src: &str) -> String {
 /// identifier that is a defined macro, replaces it with its body. For
 /// function-like macros, the argument list is parsed and parameters are
 /// substituted, then the result is re-expanded.
-fn expand_macros(line: &str, defines: &HashMap<String, Macro>) -> std::result::Result<String, String> {
+fn expand_macros(line: &str, defines: &BTreeMap<String, Macro>) -> std::result::Result<String, String> {
     expand_str(line, defines, 0)
 }
 
 /// `line` with its macros expanded. A call of a function-like macro with
 /// the wrong number of arguments or no `)`, and nesting past 32 levels,
 /// are errors.
-fn expand_str(line: &str, defines: &HashMap<String, Macro>, depth: usize) -> std::result::Result<String, String> {
+fn expand_str(line: &str, defines: &BTreeMap<String, Macro>, depth: usize) -> std::result::Result<String, String> {
     if depth > 32 {
         return Err(format!("macro nesting too deep expanding `{}`", line.trim()));
     }

@@ -17,7 +17,7 @@ pub mod relocate;
 pub mod resolve;
 pub mod script_eval;
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 /// Result of a successful link: the output image bytes, and optionally
 /// the contents of a map file that the driver can write alongside it.
@@ -82,7 +82,7 @@ pub fn link(opts: &cli::Options) -> error::Result<LinkOutput> {
     }
 
     // The macros are expanded already; a `#` left is a lexer error.
-    let defines = HashMap::new();
+    let defines = BTreeMap::new();
 
     let ldf = ldf_parse::parse(&expanded_src, &defines)?;
 
@@ -165,7 +165,7 @@ pub fn link(opts: &cli::Options) -> error::Result<LinkOutput> {
     // there is no archive member that defines them and because
     // raising a hard error here would prevent the evaluator from
     // ever running.
-    let script_names: std::collections::HashSet<String> = ldf
+    let script_names: std::collections::BTreeSet<String> = ldf
         .script_assignments
         .iter()
         .map(|a| a.name.clone())
@@ -284,7 +284,7 @@ pub fn link(opts: &cli::Options) -> error::Result<LinkOutput> {
     // includes it, e.g. `$OBJS_LIBS`). Binding the variable to
     // literal CLI input paths would hide archive-pulled members
     // from the layout pass.
-    let mut variables: HashMap<String, Vec<String>> = HashMap::new();
+    let mut variables: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for var in &ldf.variables {
         if var.name == "$COMMAND_LINE_OBJECTS" {
             continue;
@@ -404,7 +404,7 @@ fn install_script_symbols(
     symtab: &mut resolve::SymbolTable,
 ) -> error::Result<()> {
     let values = script_eval::evaluate(&ldf.script_assignments, link_layout)?;
-    let mut script = HashMap::new();
+    let mut script = BTreeMap::new();
     for (name, value) in &values {
         // Encode the st_info byte for a global object-type symbol:
         // bind=GLOBAL, type=OBJECT. `object_idx = 0` is a benign

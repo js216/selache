@@ -2,7 +2,7 @@
 // resolve.rs --- Symbol resolution across input object files
 // Copyright (c) 2026 Jakob Kastelic
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 
 use selelf::elf::{
     self, Elf32Shdr, Elf32Sym, SHN_UNDEF, SHT_RELA, SHT_STRTAB, SHT_SYMTAB, STB_GLOBAL, STB_WEAK,
@@ -46,7 +46,7 @@ pub struct ResolvedSymbol {
 /// The global symbol table after resolution.
 #[derive(Debug)]
 pub struct SymbolTable {
-    pub symbols: HashMap<String, ResolvedSymbol>,
+    pub symbols: BTreeMap<String, ResolvedSymbol>,
     pub undefined: Vec<String>,
 }
 
@@ -183,8 +183,8 @@ pub fn read_symbols(obj: &InputObject) -> Vec<(Elf32Sym, String)> {
 /// declare externs as `UNDEF global` that no relocation refers to.
 /// Such unused externs are silently ignored: a symbol that no
 /// `.rela.*` entry points at is not load-bearing by definition.
-pub fn relocation_referenced_symbols(objects: &[InputObject]) -> HashSet<String> {
-    let mut referenced: HashSet<String> = HashSet::new();
+pub fn relocation_referenced_symbols(objects: &[InputObject]) -> BTreeSet<String> {
+    let mut referenced: BTreeSet<String> = BTreeSet::new();
     for obj in objects {
         // Build an index of this object's symbol table so the
         // `r_info >> 8` index inside a relocation entry can be
@@ -284,9 +284,9 @@ pub fn name_aliases(name: &str) -> Vec<String> {
 /// that spelling. One-way aliases (such as stripped builtins) come
 /// last, in name order. Never use an alias to create further aliases.
 pub(crate) fn aliases(
-    definitions: &HashMap<String, ResolvedSymbol>,
+    definitions: &BTreeMap<String, ResolvedSymbol>,
 ) -> Vec<(String, ResolvedSymbol)> {
-    let mut sources: HashMap<String, &String> = HashMap::new();
+    let mut sources: BTreeMap<String, &String> = BTreeMap::new();
     for name in definitions.keys() {
         for alias in name_aliases(name) {
             if definitions.contains_key(&alias) {
@@ -311,7 +311,7 @@ pub(crate) fn aliases(
 
 /// Resolve symbols across all input objects. Build a global symbol table.
 pub fn resolve(objects: &[InputObject]) -> Result<SymbolTable> {
-    let mut global: HashMap<String, ResolvedSymbol> = HashMap::new();
+    let mut global: BTreeMap<String, ResolvedSymbol> = BTreeMap::new();
     let mut all_undefined: Vec<(String, usize)> = Vec::new();
 
     for (obj_idx, obj) in objects.iter().enumerate() {

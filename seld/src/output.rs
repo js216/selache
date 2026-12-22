@@ -2,7 +2,7 @@
 // output.rs --- ELF executable (.dxe) generation
 // Copyright (c) 2026 Jakob Kastelic
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 use selelf::elf::{
     Endian, ELFDATA2LSB, ELF_MAGIC, ET_EXEC, PF_R, PF_W, PF_X, PT_LOAD, SHF_ALLOC, SHF_EXECINSTR,
@@ -431,7 +431,7 @@ impl MergedSection {
 
 fn collect_output_sections(placed: &[PlacedSection]) -> Vec<MergedSection> {
     let mut sections: Vec<MergedSection> = Vec::new();
-    let mut name_to_idx: HashMap<String, usize> = HashMap::new();
+    let mut name_to_idx: BTreeMap<String, usize> = BTreeMap::new();
 
     for ps in placed {
         let idx = if let Some(&idx) = name_to_idx.get(&ps.output_name) {

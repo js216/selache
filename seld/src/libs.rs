@@ -2,7 +2,7 @@
 // libs.rs --- LDF library/object resolution and archive-backed symbol pulling
 // Copyright (c) 2026 Jakob Kastelic
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use selelf::archive::Archive;
@@ -36,7 +36,7 @@ pub struct LoadedArchive {
 /// symbol pulls. `$COMMAND_LINE_OBJECTS` is skipped: those files reach
 /// the linker via the input-file argv directly.
 pub fn collect_library_refs(ldf: &Ldf) -> (Vec<String>, Vec<String>) {
-    let var_map: HashMap<&str, &Vec<String>> = ldf
+    let var_map: BTreeMap<&str, &Vec<String>> = ldf
         .variables
         .iter()
         .map(|v| (v.name.as_str(), &v.values))
@@ -46,7 +46,7 @@ pub fn collect_library_refs(ldf: &Ldf) -> (Vec<String>, Vec<String>) {
     // `$VAR` references. A reference to `$COMMAND_LINE_OBJECTS`
     // terminates a branch without contributing any names: those files
     // are already on the argv and must not be pulled a second time.
-    fn expand(name: &str, vars: &HashMap<&str, &Vec<String>>, depth: usize, out: &mut Vec<String>) {
+    fn expand(name: &str, vars: &BTreeMap<&str, &Vec<String>>, depth: usize, out: &mut Vec<String>) {
         if depth > 32 {
             return;
         }

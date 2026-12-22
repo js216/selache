@@ -2,14 +2,14 @@
 // ldf_parse.rs --- Recursive descent parser for the LDF language
 // Copyright (c) 2026 Jakob Kastelic
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 use crate::error::{Error, Result};
 use crate::ldf_ast::*;
 use crate::ldf_lex::{self, Spanned, Token};
 
 /// Parse an LDF source string into an AST.
-pub fn parse(src: &str, defines: &HashMap<String, String>) -> Result<Ldf> {
+pub fn parse(src: &str, defines: &BTreeMap<String, String>) -> Result<Ldf> {
     let tokens = ldf_lex::tokenize(src, defines).map_err(Error::Parse)?;
     let mut p = Parser { tokens, pos: 0 };
     let ldf = p.parse_ldf()?;
@@ -30,11 +30,11 @@ fn check(ldf: &Ldf) -> Result<()> {
             return Err(Error::Parse(format!("OUTPUT({out}): seld writes the file -o names, give OUTPUT($COMMAND_LINE_OUTPUT_FILE)")));
         }
     }
-    let vars: HashMap<&str, &Vec<String>> = ldf.variables.iter().map(|v| (v.name.as_str(), &v.values)).collect();
+    let vars: BTreeMap<&str, &Vec<String>> = ldf.variables.iter().map(|v| (v.name.as_str(), &v.values)).collect();
     if let Some(v) = ldf.variables.iter().find(|v| ldf.variables.iter().filter(|w| w.name == v.name).count() > 1) {
         return Err(Error::Parse(format!("{} is given a value twice", v.name)));
     }
-    fn walk(name: &str, vars: &HashMap<&str, &Vec<String>>, path: &mut Vec<String>) -> Result<()> {
+    fn walk(name: &str, vars: &BTreeMap<&str, &Vec<String>>, path: &mut Vec<String>) -> Result<()> {
         if name == "$COMMAND_LINE_OBJECTS" || name == "$COMMAND_LINE_OUTPUT_FILE" {
             return Ok(());
         }
@@ -1093,7 +1093,7 @@ mod tests {
             }
         }
         full += src;
-        parse(&full, &HashMap::new()).unwrap()
+        parse(&full, &BTreeMap::new()).unwrap()
     }
 
     /// A section name with dots and a closing `*` is one name, as the
@@ -1276,7 +1276,7 @@ mod tests {
 
     #[test]
     fn parse_error_missing_brace() {
-        let result = parse("MEMORY {", &HashMap::new());
+        let result = parse("MEMORY {", &BTreeMap::new());
         assert!(result.is_err());
     }
 
@@ -1305,7 +1305,7 @@ mod tests {
 
     /// The line of a parse error, from its `line L:C:` prefix.
     fn error_line(src: &str) -> Option<usize> {
-        let e = parse(src, &HashMap::new()).err()?.to_string();
+        let e = parse(src, &BTreeMap::new()).err()?.to_string();
         let at = e.find("line ")?;
         e[at + 5..].split(':').next()?.parse().ok()
     }
@@ -1374,9 +1374,9 @@ mod tests {
             "$A = x.o;\n$A = y.o;",
             "PROCESSOR p { SECTIONS { s PM { INPUT_SECTIONS( $NONE(a) ) } > m } }",
         ] {
-            assert!(parse(src, &HashMap::new()).is_err(), "{src}");
+            assert!(parse(src, &BTreeMap::new()).is_err(), "{src}");
         }
-        parse("$A = $COMMAND_LINE_OBJECTS;\nPROCESSOR p { OUTPUT($COMMAND_LINE_OUTPUT_FILE) SECTIONS { s PM { INPUT_SECTIONS( $A(a) ) } > m } }", &HashMap::new()).unwrap();
+        parse("$A = $COMMAND_LINE_OBJECTS;\nPROCESSOR p { OUTPUT($COMMAND_LINE_OUTPUT_FILE) SECTIONS { s PM { INPUT_SECTIONS( $A(a) ) } > m } }", &BTreeMap::new()).unwrap();
     }
 
     /// Every construct the parser takes, for the insertion test below.
@@ -1420,8 +1420,8 @@ PROCESSOR 21569_p0 {
     /// `junk` put before each token of `src` in turn (and at its end):
     /// the parse fails, on that token's line. `src` itself parses.
     fn junk_everywhere_fails(src: &str, junk: &str) {
-        parse(src, &HashMap::new()).unwrap();
-        let toks = ldf_lex::tokenize(src, &HashMap::new()).unwrap();
+        parse(src, &BTreeMap::new()).unwrap();
+        let toks = ldf_lex::tokenize(src, &BTreeMap::new()).unwrap();
         let starts: Vec<usize> = std::iter::once(0)
             .chain(src.match_indices('\n').map(|(i, _)| i + 1))
             .collect();
@@ -1483,7 +1483,7 @@ PROCESSOR 21569_p0 {
                 INPUT_SECTIONS( $OBJECTS(y) )
             } > m } }
         "#;
-        assert!(parse(between, &HashMap::new()).is_err());
+        assert!(parse(between, &BTreeMap::new()).is_err());
     }
 
     #[test]

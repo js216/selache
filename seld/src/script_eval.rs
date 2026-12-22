@@ -13,7 +13,7 @@
 //! error that names every remaining symbol and its unresolved
 //! dependencies; there is no silent fallback.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::error::{Error, Result};
 use crate::layout::Layout;
@@ -23,8 +23,8 @@ use crate::ldf_ast::{BinOp, Expr, ScriptAssignment, UnOp};
 /// completed memory layout. Returns a map from symbol name to 32-bit
 /// value. Ordering is not significant: every entry has been fully
 /// resolved before return.
-pub fn evaluate(assignments: &[ScriptAssignment], layout: &Layout) -> Result<HashMap<String, u32>> {
-    let mut resolved: HashMap<String, u32> = HashMap::new();
+pub fn evaluate(assignments: &[ScriptAssignment], layout: &Layout) -> Result<BTreeMap<String, u32>> {
+    let mut resolved: BTreeMap<String, u32> = BTreeMap::new();
     let mut pending: Vec<&ScriptAssignment> = assignments.iter().collect();
 
     loop {
@@ -96,7 +96,7 @@ enum EvalErr {
 
 fn eval_expr(
     expr: &Expr,
-    resolved: &HashMap<String, u32>,
+    resolved: &BTreeMap<String, u32>,
     layout: &Layout,
 ) -> std::result::Result<u32, EvalErr> {
     match expr {
@@ -135,7 +135,7 @@ fn eval_expr(
 
 fn lookup_ident(
     name: &str,
-    resolved: &HashMap<String, u32>,
+    resolved: &BTreeMap<String, u32>,
     layout: &Layout,
 ) -> std::result::Result<u32, EvalErr> {
     if let Some(v) = resolved.get(name) {
@@ -160,7 +160,7 @@ fn lookup_ident(
 fn eval_call(
     name: &str,
     args: &[Expr],
-    resolved: &HashMap<String, u32>,
+    resolved: &BTreeMap<String, u32>,
     layout: &Layout,
 ) -> std::result::Result<u32, EvalErr> {
     // Helper: pull the single-identifier argument from a call. The
@@ -276,18 +276,18 @@ fn eval_call(
 /// message when the fixed-point loop stalls.
 fn first_unresolved(
     expr: &Expr,
-    resolved: &HashMap<String, u32>,
+    resolved: &BTreeMap<String, u32>,
     layout: &Layout,
 ) -> Option<String> {
-    let mut seen = HashSet::new();
+    let mut seen = BTreeSet::new();
     walk(expr, resolved, layout, &mut seen)
 }
 
 fn walk(
     expr: &Expr,
-    resolved: &HashMap<String, u32>,
+    resolved: &BTreeMap<String, u32>,
     layout: &Layout,
-    seen: &mut HashSet<String>,
+    seen: &mut BTreeSet<String>,
 ) -> Option<String> {
     match expr {
         Expr::Number(_) => None,
@@ -338,8 +338,8 @@ mod tests {
         Layout {
             placed: Vec::new(),
             entry_address: None,
-            memory_regions: HashMap::new(),
-            reserves: HashMap::new(),
+            memory_regions: BTreeMap::new(),
+            reserves: BTreeMap::new(),
         }
     }
 
