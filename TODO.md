@@ -1,3 +1,34 @@
+71. [github] PR #15 by Leomayoral (branch pr/seld-l2-branch, opened
+   2026-12-21): since d61e8a2a5 (item 66) a large seg_swco can spill
+   to L2 with libsel's default link.ldf, and a PC-relative jump inside
+   that code then fails to link: seld takes the branch site from the
+   short-word byte address (0x20000000 + 3 parcels gives 0x10000003,
+   outside the 24-bit PC range) while the target already uses the L2
+   executable alias.  The PR uses PlacedSection::symbol_address for both
+   ends, with a CLI test linking a jump in a 12-byte and a 300,000-byte
+   section.  Check it on main first, and check it on the board (the PR
+   was checked in selsim only).  Fixes the whole class: every
+   relocation and range check must take both ends from the same address
+   space; add a structural guard so the two can never be mixed.  Credit
+   as in items 9/10: Fixes #15; Leomayoral as commit author if his code
+   is used, else Co-authored-by.
+
+72. [github] PR #16 by Leomayoral (branch pr/seld-alias-order, opened
+   2026-12-22): when two definitions supply the same alias spelling
+   (`_memcpy` and `memcpy.` both give `memcpy` and `_memcpy.`), seld
+   picked the winner by hash-table order, so linking the same inputs
+   twice could give different symbol values.  The PR gives each missing
+   spelling to the definition a reference to that spelling would find
+   first in name_aliases order, exact definitions first, one-way aliases
+   last by name; script constants follow the same rule.  Two tests; 24
+   saved programs that linked differently now link the same.  Check it
+   on main first.  Class guard: seld's output must be a function of its
+   inputs; sweep it for every other iteration over a hash map that
+   reaches the output, and add a test that links each corpus case twice
+   (inputs in both orders where order is not significant) and compares
+   the bytes.  Credit as in items 9/10: Fixes #16; Leomayoral as commit
+   author if his code is used, else Co-authored-by.
+
 26. [perf] The inliner's greedy bottom-up order and what came with it.
    - 2026-12-06, the compiler part landed: copy_runs, m_wait_fill,
      number_constants, ccp_floats, tidy_globals, outer_counts and unread
