@@ -404,6 +404,7 @@ fn install_script_symbols(
     symtab: &mut resolve::SymbolTable,
 ) -> error::Result<()> {
     let values = script_eval::evaluate(&ldf.script_assignments, link_layout)?;
+    let mut script = HashMap::new();
     for (name, value) in &values {
         // Encode the st_info byte for a global object-type symbol:
         // bind=GLOBAL, type=OBJECT. `object_idx = 0` is a benign
@@ -417,15 +418,14 @@ fn install_script_symbols(
             info: (selelf::elf::STB_GLOBAL << 4) | selelf::elf::STT_OBJECT,
             is_weak: false,
         };
-        symtab.symbols.insert(name.clone(), sym.clone());
-        // Install two-dialect aliases. The existing resolve pass
-        // already did this for symbols defined in input objects; we
-        // reapply the same rule so a script symbol named
-        // `___ldf_x` also satisfies a reference written
-        // as `__ldf_x`.
-        for alias in resolve::name_aliases(name) {
-            symtab.symbols.entry(alias).or_insert_with(|| sym.clone());
-        }
+        script.insert(name.clone(), sym);
+    }
+    // Script definitions override existing names, but their aliases
+    // only fill names that are still missing.
+    let aliases = resolve::aliases(&script);
+    symtab.symbols.extend(script);
+    for (name, sym) in aliases {
+        symtab.symbols.entry(name).or_insert(sym);
     }
     // Drop any remaining undefined-symbol entries that the newly
     // installed script symbols satisfy. The resolve pass built
