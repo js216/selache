@@ -90,5 +90,7 @@
    f7e214fb).  Also seed 1515775702 block 131 (R0 board dcbdd732,
    selsim dcbdd731, near F7 = FLOAT R11), seen during item 69 on a
    build before d087295f8: check first whether it still differs.
+   And seed 256360210 block 86, ISA, on a7a9e9411 (R1 board
+   39:9013c, selsim 37:9013c).
    Reproduce each on the board, find the instruction selsim gets
    wrong and fix its whole class.
