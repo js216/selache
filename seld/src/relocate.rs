@@ -12,7 +12,7 @@ use selelf::elf::{
 use selinstr::seq::SeqAddr;
 
 use crate::error::{Error, Result};
-use crate::layout::PlacedSection;
+use crate::layout::{PlacedSection, SymAddr};
 use crate::ldf_ast::SectionQualifier;
 use crate::resolve::{InputObject, SymbolTable};
 
@@ -36,7 +36,7 @@ const SYM_CONSTANT: &str = ".__constant";
 fn expr_step(
     stack: &mut Vec<u32>,
     rela: &Elf32Rela,
-    sym_addr: u32,
+    sym_addr: SymAddr,
     sym_name: &str,
     section_name: &str,
 ) -> Result<bool> {
@@ -48,7 +48,7 @@ fn expr_step(
         ))
     };
     match rela_type {
-        R_SHARC_EXPR_PUSH => stack.push((sym_addr as i64 + rela.r_addend as i64) as u32),
+        R_SHARC_EXPR_PUSH => stack.push((sym_addr.get() as i64 + rela.r_addend as i64) as u32),
         R_SHARC_EXPR_CONST => {
             if sym_name != SYM_CONSTANT {
                 return Err(bad(&format!("a constant against `{sym_name}`")));
@@ -82,13 +82,14 @@ fn expr_step(
 /// disagree with the symbol table.
 fn compute_reloc_value(
     rela: &Elf32Rela,
-    sym_addr: u32,
-    pc_addr: u32,
+    sym_addr: SymAddr,
+    pc_addr: SymAddr,
     do_loop: bool,
     section_name: &str,
     object_path: &str,
 ) -> Result<(u32, RelocEffect)> {
     let rela_type = rela.r_info & 0xff;
+    let (sym_addr, pc_addr) = (sym_addr.get(), pc_addr.get());
     let wide = sym_addr as i64 + rela.r_addend as i64;
     let target = wide as u32;
     // A value that does not fit its field is a link error: it used to be
@@ -380,7 +381,7 @@ pub fn apply_relocations(
                 // symbols stand for no address.
                 let in_expr = sym_name == SYM_OPERATOR || sym_name == SYM_CONSTANT;
                 let sym_final_addr = if in_expr {
-                    0
+                    SymAddr::absolute(0)
                 } else if sym.st_shndx == SHN_UNDEF {
                     // Look up in global symtab, then find placed
                     // section. Honour alias names so that a `_foo`
@@ -400,7 +401,7 @@ pub fn apply_relocations(
                         // etc. Looking those up in the placed-section
                         // table is a category error.
                         if resolved.section_idx == 0xfff1 {
-                            resolved.value
+                            SymAddr::absolute(resolved.value)
                         } else {
                             find_symbol_address(
                                 resolved.object_idx,
@@ -454,7 +455,7 @@ pub fn apply_relocations(
                 // A relocation of the field's own type against
                 // `.__operator` stores the expression's value.
                 let sym_final_addr = if sym_name == SYM_OPERATOR {
-                    stack.pop().ok_or_else(|| {
+                    stack.pop().map(SymAddr::absolute).ok_or_else(|| {
                         Error::Relocation(format!(
                             "relocation expression at offset 0x{:x} in `{section_name}` of {} stores no value",
                             rela.r_offset, obj.path
@@ -535,7 +536,7 @@ fn find_symbol_address(
     section_idx: usize,
     st_value: u32,
     placed: &[PlacedSection],
-) -> Option<u32> {
+) -> Option<SymAddr> {
     placed
         .iter()
         .find(|ps| ps.object_idx == object_idx && ps.input_section_idx == section_idx)
@@ -638,7 +639,7 @@ mod tests {
     use crate::ldf_ast::SectionQualifier;
 
     fn call(rela: &Elf32Rela, sym: u32, pc: u32) -> Result<u32> {
-        compute_reloc_value(rela, sym, pc, false, "sec", "obj").map(|(v, _)| v)
+        compute_reloc_value(rela, SymAddr::absolute(sym), SymAddr::absolute(pc), false, "sec", "obj").map(|(v, _)| v)
     }
 
     fn call_with_sym(
@@ -647,7 +648,7 @@ mod tests {
         pc: u32,
         _name: &str,
     ) -> Result<(u32, RelocEffect)> {
-        compute_reloc_value(rela, sym, pc, false, "sec", "obj")
+        compute_reloc_value(rela, SymAddr::absolute(sym), SymAddr::absolute(pc), false, "sec", "obj")
     }
 
     #[test]
@@ -742,7 +743,7 @@ mod tests {
             r_info: 0xFF,
             r_addend: 0,
         };
-        let err = compute_reloc_value(&rela, 0, 0, false, "code", "a.doj").unwrap_err();
+        let err = compute_reloc_value(&rela, SymAddr::absolute(0), SymAddr::absolute(0), false, "code", "a.doj").unwrap_err();
         match err {
             Error::UnsupportedRelocationType {
                 reloc_type,
@@ -815,7 +816,7 @@ mod tests {
     fn a_value_past_its_field_is_a_link_error() {
         let r = |t: u32, a: i32| Elf32Rela { r_offset: 0, r_info: t, r_addend: a };
         let ok = |t: u32, a: i32, sym: u32, pc: u32, do_loop: bool| {
-            compute_reloc_value(&r(t, a), sym, pc, do_loop, "sec", "obj").is_ok()
+            compute_reloc_value(&r(t, a), SymAddr::absolute(sym), SymAddr::absolute(pc), do_loop, "sec", "obj").is_ok()
         };
         assert!(ok(R_SHARC_PM24, 0, 0x00ff_ffff, 0, false));
         assert!(!ok(R_SHARC_PM24, 0, 0x0100_0000, 0, false));
@@ -853,7 +854,7 @@ mod tests {
     #[test]
     fn a_do_loop_keeps_its_mode_bit() {
         let rela = Elf32Rela { r_offset: 0, r_info: R_SHARC_PM_PCREL24, r_addend: 0 };
-        let (v, e) = compute_reloc_value(&rela, 0x1000 - 3, 0x1000, true, "sec", "obj").unwrap();
+        let (v, e) = compute_reloc_value(&rela, SymAddr::absolute(0x1000 - 3), SymAddr::absolute(0x1000), true, "sec", "obj").unwrap();
         assert_eq!(v, 0x7f_fffd);
         let mut data = [0x0e, 0x00, 0x00, 0x80, 0x00, 0x00];
         patch_reloc(&mut data, 0, R_SHARC_PM_PCREL24, v, e);
@@ -1135,7 +1136,7 @@ mod tests {
             r_info: ty,
             r_addend: addend,
         };
-        expr_step(stack, &rela, sym, name, "sec")
+        expr_step(stack, &rela, SymAddr::absolute(sym), name, "sec")
     }
 
     #[test]

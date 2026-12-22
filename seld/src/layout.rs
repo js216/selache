@@ -73,18 +73,40 @@ pub struct WordData {
     pub le: bool,
 }
 
+/// An address as code names it: what a symbol's value and a relocation's
+/// field hold, in the space code reaches the place through (the
+/// executable alias of L2 short-word code, a word address in
+/// word-addressed data).  `PlacedSection::address` is where the bytes
+/// lie, which is not always it; a relocation takes both its site and its
+/// target as a `SymAddr`, so the two can only come from the same rule
+/// (`symbol_address`) or be a value that is no place (`absolute`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SymAddr(u32);
+
+impl SymAddr {
+    /// A value that names no placed section: an absolute symbol, a
+    /// relocation expression's result.
+    pub fn absolute(v: u32) -> Self {
+        Self(v)
+    }
+
+    pub fn get(self) -> u32 {
+        self.0
+    }
+}
+
 impl PlacedSection {
     /// The address a symbol `st_value` into this section names: a
     /// short-word address in SW code (`sw_pm_address`), a word address
     /// in a word-addressed data section, else the memory's own address.
-    pub fn symbol_address(&self, st_value: u32) -> u32 {
+    pub fn symbol_address(&self, st_value: u32) -> SymAddr {
         if let Some(w) = self.word {
-            return w.base.wrapping_add(st_value);
+            return SymAddr(w.base.wrapping_add(st_value));
         }
-        match self.qualifier {
+        SymAddr(match self.qualifier {
             SectionQualifier::Sw => sw_pm_address(self.address) + st_value,
             _ => self.address + st_value,
-        }
+        })
     }
 }
 
@@ -965,7 +987,7 @@ fn find_entry_address(
                         // code is placed at its instruction address and
                         // st_value counts instructions, as for a
                         // relocation (relocate.rs, find_symbol_address).
-                        return Some(ps.symbol_address(sym.st_value));
+                        return Some(ps.symbol_address(sym.st_value).get());
                     }
                 }
             }

@@ -151,7 +151,7 @@ pub fn generate(
                         shndx = (i + 1) as u16;
                         // SW code, word-addressed data and the rest
                         // each name their own space (`symbol_address`).
-                        sym_value = ps.symbol_address(resolved.value);
+                        sym_value = ps.symbol_address(resolved.value).get();
                         break;
                     }
                 }
