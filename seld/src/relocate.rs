@@ -439,17 +439,10 @@ pub fn apply_relocations(
                     }
                 };
 
-                // The PC address is the relocation site in PM space.
-                // For SW sections: address is BW, r_offset is in
-                // 16-bit parcels; convert (addr + offset*2) / 2.
-                // For PM48 and other sections: address is already in
-                // the native unit and r_offset is in those units.
+                // A branch site and its target use the same address space.
+                // In particular, L2 short-word code uses its executable alias.
                 let site_word = placed[site_ps_idx].word;
-                let pc_addr = match (site_word, placed[site_ps_idx].qualifier) {
-                    (Some(w), _) => w.base + rela.r_offset,
-                    (None, SectionQualifier::Sw) => (placed[site_ps_idx].address + rela.r_offset * 2) / 2,
-                    (None, _) => placed[site_ps_idx].address + rela.r_offset,
-                };
+                let pc_addr = placed[site_ps_idx].symbol_address(rela.r_offset);
                 let section_name = obj
                     .section_names
                     .get(*target_sec_idx)
