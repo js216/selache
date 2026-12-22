@@ -1771,6 +1771,9 @@ pub struct Machine<'p> {
     landed: bool,
     /// A CJUMP from L2 code to L1 has not come back to L2 yet.
     cjumped_out_of_l2: bool,
+    /// A call from L2 code ran since the last refill in L2: leaving L2
+    /// for L1, the return comes back as from a CJUMP (L2B_BACK).
+    l2_call_push: bool,
     /// The last L2 instruction's address, for how far a jump goes.
     l2_last_pc: u32,
     /// The IPORT buffer's fetch since the last jump target (parcels): the
@@ -1785,8 +1788,10 @@ pub struct Machine<'p> {
     l2b_due: u64,
     l2b_missed: bool,
     l2b_mix: [u32; 3],
-    /// The 64-byte lines the fetch asked for last, the latest first.
-    l2b_lines: Vec<u32>,
+    /// The 64-byte lines the buffer holds, the latest used first, and the
+    /// cycle each is ready; the cycle the fill port frees.
+    l2b_lines: Vec<(u32, u64)>,
+    l2b_port: u64,
     /// Instruction count of the last operation to set each unit's flags
     /// (FLAGS_ALU, FLAGS_MUL, FLAGS_SHIFT): a condition waits only for
     /// the unit whose flags it tests (xtest/simcal_mb.py set 118).
@@ -2234,37 +2239,63 @@ const L2_CJUMP_BACK: u64 = 16;
 /// asks too.  A unit at the target that straddles a line costs
 /// L2B_MISS on the refill, and so does the refill after code that
 /// reached a miss when at least half its parcels since the target were
-/// 16-bit instructions.  xtest/simcal_mb.py sets 398 and 401 (straight
-/// 16-, 32- and 48-bit code from a target moved 0 to 31 parcels): every
-/// late stamp of the 112 runs lands where the rule puts it; sets 399
-/// and 400 (jump loops): 1.7 and 2.1 cycles a pass off.
+/// 16-bit instructions.  xtest/simcal_mb.py sets 398 to 401 (straight
+/// 16-, 32- and 48-bit code from a target moved 0 to 31 parcels, and
+/// jump loops) placed those misses, with L2B_HIDE 15 and L2B_MISS 19;
+/// L2B_LINES' fit moved them to 16 and 16 (2026-12-22).
 const L2B_LEAD: u32 = 11;
 const L2B_UNIT: u32 = 3;
-const L2B_HIDE: u32 = 15;
-const L2B_MISS: u64 = 19;
+const L2B_HIDE: u32 = 16;
+const L2B_MISS: u64 = 16;
 /// What an instruction costs past its own cycle (sixteenths, by length)
-/// and a refill, from the same sets; a refill to a line not among the
-/// L2B_LINES the fetch asked for last costs L2B_COLD more, a jump
-/// further than L2B_FAR parcels L2B_REFILL_FAR in place of L2B_REFILL
-/// (cctest_gcc_dg_long_branch's 200 KB jumps), and one from L1 code
-/// L2B_COLD alone (2026-12-03, the corpus's 229 cases that run L2 code:
-/// mean |error| 0.03 %, all within 1.8 %; the 54 printf runs with
-/// libsel's L2 code moved by 0 to 33 parcels, 1.5 %).
+/// and a refill to the next instruction, by how far the jump went: up to
+/// L2B_FAR parcels L2B_REFILL, further L2B_REFILL_FAR
+/// (cctest_gcc_dg_long_branch's 200 KB jumps).
 const L2B_FETCH_16THS: [u64; 4] = [0, 28, 24, 20];
 const L2B_REFILL: u64 = 6;
-const L2B_REFILL_FAR: u64 = 20;
+const L2B_REFILL_FAR: u64 = 12;
 const L2B_FAR: u64 = 1024;
-const L2B_COLD: u64 = 46;
-/// Five lines, not four (2026-12-05): a small L2 function called from L1
-/// pays no cold refill on the board when up to 40 NOPs of other L2 code
-/// ran since its last call, one of its two at 48 and both from 56 on
-/// (from 32 NOPs, two and three lines, in another layout); four lines
-/// charged both behind 32, as the DSP firmware's aux_poll paid every pass
-/// in one layout (its segment of the main loop +50 %).  Six fit those
-/// probes as well but took libctest_printf_1e9_oob from -1.6 % to -2.2 %
-/// of the board; five leaves the corpus's L2 cases as they were, within
-/// 0.2 %.
-const L2B_LINES: usize = 5;
+/// The buffer's lines (2026-12-22): the fetch fills a 64-byte line the
+/// buffer does not hold through one port, a fill starting no sooner
+/// than L2B_PORT after the one before; the buffer holds the L2B_LINES
+/// lines used last.  A line a lookahead unit asks for is ready
+/// L2B_FILL_AHEAD after its fill starts, the second line of a costly
+/// straddle and a jump target's line L2B_FILL_DEMAND after; an
+/// instruction runs no sooner than its lines are ready, and a costly
+/// straddle costs L2B_MISS past its second line's ready time.  A unit
+/// that straddles a 4 KB boundary is no costly straddle: a burst never
+/// crosses one.  A refill into L2 from L1 to a line the buffer does not
+/// hold costs L2B_FROM_L1 more, one to a held line L2B_BACK when it
+/// returns from a call or CJUMP that left L2 for L1.  The board, in
+/// probes: a small L2 function called from L1 stays warm with two other
+/// small L2 functions or 40 parcels of other L2 code run between its
+/// calls and goes cold with three, or with 56 parcels (six lines give
+/// both steps; eight kept it warm up to four functions and 128 parcels,
+/// five went cold a step early); straight code that runs five lines
+/// and comes back to its first finds it warm; a cold costly straddle
+/// costs about 55 cycles, a warm one 19; a call from L2 into L1 and
+/// back costs 8 to 11 more than a jump; lb's first segment copied 24
+/// parcels into a line takes 150 cycles cold and 82 warm, 108 and 66
+/// when its code crosses a 4 KB boundary
+/// (an_l2_unit_across_4_kb_costs_no_straddle).  The constants fit those
+/// probes together with the 48 placements of cctest_gcc_dg_long_branch's
+/// code (the worst -11.2 % -> 2.8 % of the board) and the corpus's 229
+/// cases that run L2 code (all within 1.6 %).  A cold call of the small
+/// function costs 114 cycles more than a warm one where the board takes
+/// 76: still open.
+const L2B_LINES: usize = 6;
+const L2B_PORT: u64 = 12;
+const L2B_FILL_AHEAD: u64 = 19;
+const L2B_FILL_DEMAND: u64 = 36;
+const L2B_FROM_L1: u64 = 6;
+const L2B_BACK: u64 = 8;
+
+/// The 3-parcel unit at `a` straddles a 64-byte line within a 4 KB
+/// block (L2B_LINES' comment): a unit that can cost a miss.
+fn l2b_straddles(a: u32) -> bool {
+    let b = a + L2B_UNIT - 1;
+    a / 32 != b / 32 && a / 0x800 == b / 0x800
+}
 
 /// The L1 block a normal-word address of the private space selects, as
 /// the bank decode reads it whether or not memory is there: long word
@@ -2631,6 +2662,7 @@ impl<'p> Machine<'p> {
             prev_in_l2: false,
             landed: false,
             cjumped_out_of_l2: false,
+            l2_call_push: false,
             l2_last_pc: 0,
             l2b_origin: 0,
             l2b_next: 0,
@@ -2640,6 +2672,7 @@ impl<'p> Machine<'p> {
             l2b_missed: false,
             l2b_mix: [0; 3],
             l2b_lines: Vec::new(),
+            l2b_port: 0,
             trace: false,
             trace_pc: None,
             notes: String::new(),
@@ -4315,29 +4348,53 @@ impl<'p> Machine<'p> {
         }
     }
 
-    /// The IPORT buffer's fetch for the instruction at `at`: it asks for
-    /// every unit up to `at` + L2B_LEAD; the miss of one that straddles a
-    /// line (L2B_LEAD's comment), or 0.
-    fn l2b_ask(&mut self, at: u32) -> u64 {
+    /// The IPORT buffer's fetch for the instruction at `at`, at cycle
+    /// `now`: it asks for every unit up to `at` + L2B_LEAD, filling the
+    /// lines the buffer does not hold; the wait for the port and the miss
+    /// of a costly straddle (L2B_LEAD's and L2B_LINES' comments), or 0.
+    /// The `tail` ask at a refill within L2 (the instruction after the
+    /// last one run before the jump) fills lines but costs no straddle.
+    fn l2b_ask(&mut self, at: u32, now: u64, tail: bool) -> u64 {
         let mut any = false;
         let mut cost = 0;
         while self.l2b_next <= at + L2B_LEAD {
             let a = self.l2b_next;
-            if self.l2b_idle && a - self.l2b_origin >= L2B_HIDE && a / 32 != (a + L2B_UNIT - 1) / 32 {
-                cost = L2B_MISS;
-            }
-            any = true;
-            for line in [a / 32, (a + L2B_UNIT - 1) / 32] {
-                if self.l2b_lines.first() != Some(&line) {
-                    self.l2b_lines.retain(|&x| x != line);
-                    self.l2b_lines.insert(0, line);
-                    self.l2b_lines.truncate(L2B_LINES);
+            let b = a + L2B_UNIT - 1;
+            let costly = !tail && self.l2b_idle && a - self.l2b_origin >= L2B_HIDE && l2b_straddles(a);
+            let lines = [a / 32, b / 32];
+            for &line in &lines[..if a / 32 != b / 32 { 2 } else { 1 }] {
+                if self.l2b_touch(line).is_none() {
+                    let lat = if costly && line == b / 32 { L2B_FILL_DEMAND } else { L2B_FILL_AHEAD };
+                    cost += self.l2b_fill(line, now + cost, lat);
                 }
             }
+            if costly {
+                let r = self.l2b_touch(b / 32).unwrap_or(0);
+                cost += L2B_MISS + r.saturating_sub(now + cost);
+            }
+            any = true;
             self.l2b_next += L2B_UNIT;
         }
         self.l2b_idle = !any;
         cost
+    }
+
+    /// The ready cycle of `line` if the buffer holds it, made most recent.
+    fn l2b_touch(&mut self, line: u32) -> Option<u64> {
+        let k = self.l2b_lines.iter().position(|&(l, _)| l == line)?;
+        let e = self.l2b_lines.remove(k);
+        self.l2b_lines.insert(0, e);
+        Some(e.1)
+    }
+
+    /// Start filling `line` at `t` or when the port frees; the wait.
+    fn l2b_fill(&mut self, line: u32, t: u64, lat: u64) -> u64 {
+        let start = t.max(self.l2b_port);
+        self.l2b_port = start + L2B_PORT;
+        self.l2b_lines.retain(|&(l, _)| l != line);
+        self.l2b_lines.insert(0, (line, start + lat));
+        self.l2b_lines.truncate(L2B_LINES);
+        start - t
     }
 
     /// Run the fetch engine up to the cycle the instruction at `pc` starts
@@ -9687,29 +9744,55 @@ impl<'p> Machine<'p> {
         self.start_cycle = self.cycles + self.due_early.len() as u64 - self.slot_lead();
         let from_l2 = std::mem::replace(&mut self.prev_in_l2, is_l2_code(pc));
         let landed = std::mem::take(&mut self.landed);
+        let buffered = self.mmr.get(&SYSCTL).is_some_and(|v| v & 1 << 13 != 0);
+        if from_l2 && !is_l2_code(pc) && buffered {
+            // Leaving L2 for L1 the fetch still asks for the instruction
+            // after the last one run, and the board pays its straddle
+            // (a CJUMP into L1 and back, entered 0 to 8 parcels into a
+            // line: 55 to 60 cycles more when that unit straddles the
+            // line's end).  A call from L2 comes back as a CJUMP does.
+            if std::mem::take(&mut self.l2_call_push) {
+                self.cjumped_out_of_l2 = true;
+            }
+            let now = self.cycles + std::mem::take(&mut self.l2b_due);
+            self.cycles = now + self.l2b_ask(self.l2b_end + 1, now, false);
+        }
         if is_l2_code(pc) {
+            if self.refill {
+                self.l2_call_push = false;
+            }
             let back = !from_l2 && std::mem::take(&mut self.cjumped_out_of_l2) && landed;
-            let buffered = self.mmr.get(&SYSCTL).is_some_and(|v| v & 1 << 13 != 0);
             if buffered {
                 if from_l2 {
                     self.cycles += std::mem::take(&mut self.l2b_due);
                 }
                 self.l2b_due = 0;
                 if self.refill || !from_l2 {
+                    let now = self.cycles;
                     let mut extra = 0;
                     if from_l2 {
-                        extra += self.l2b_ask(self.l2b_end + 1);
+                        extra += self.l2b_ask(self.l2b_end + 1, now, true);
                         let [p1, p2, p3] = self.l2b_mix;
                         if self.l2b_missed && 2 * p1 >= p1 + p2 + p3 {
                             extra += L2B_MISS;
                         }
                     }
-                    if pc / 32 != (pc + L2B_UNIT - 1) / 32 {
+                    if l2b_straddles(pc) {
                         extra += L2B_MISS;
                     }
-                    if !self.l2b_lines.contains(&(pc / 32)) {
-                        extra += L2B_COLD;
-                    }
+                    let line = pc / 32;
+                    let (cold, ready) = match self.l2b_touch(line) {
+                        Some(r) => (false, r),
+                        None => {
+                            extra += self.l2b_fill(line, now + extra, L2B_FILL_DEMAND);
+                            (true, self.l2b_touch(line).unwrap_or(0))
+                        }
+                    };
+                    extra += ready.saturating_sub(now + extra) + match (cold, from_l2) {
+                        (true, false) => L2B_FROM_L1,
+                        (false, false) if back => L2B_BACK,
+                        _ => 0,
+                    };
                     self.l2b_origin = pc;
                     self.l2b_next = pc;
                     self.l2b_idle = false;
@@ -9723,10 +9806,15 @@ impl<'p> Machine<'p> {
                         };
                     }
                 }
-                let miss = self.l2b_ask(pc);
+                let miss = self.l2b_ask(pc, self.cycles, false);
                 if miss > 0 {
                     self.l2b_due = miss;
                     self.l2b_missed = true;
+                }
+                for line in [pc / 32, (pc + dec.len - 1) / 32] {
+                    if let Some(r) = self.l2b_lines.iter().find(|&&(l, _)| l == line).map(|&(_, r)| r) {
+                        self.cycles = self.cycles.max(r);
+                    }
                 }
                 self.l2b_end = pc + dec.len - 1;
                 self.l2b_mix[(dec.len as usize).clamp(1, 3) - 1] += dec.len;
@@ -11811,6 +11899,7 @@ impl<'p> Machine<'p> {
                     if call {
                         let ra = self.return_address(SeqAddr::new(next), delayed);
                         self.pcstk_push(ra, 0);
+                        self.l2_call_push = is_l2_code(pc);
                         if delayed {
                             self.pending = Some((t, 2));
                         } else {
@@ -11876,6 +11965,7 @@ impl<'p> Machine<'p> {
                     if call {
                         let ra = self.return_address(SeqAddr::new(next), delayed);
                         self.pcstk_push(ra, 0);
+                        self.l2_call_push = is_l2_code(pc);
                         if delayed {
                             self.pending = Some((t, 2));
                         } else {
@@ -12273,6 +12363,7 @@ impl<'p> Machine<'p> {
                     if call {
                         let ra = self.return_address(SeqAddr::new(next), delayed);
                         self.pcstk_push(ra, 0);
+                        self.l2_call_push = is_l2_code(pc);
                     }
                     if delayed {
                         self.pending = Some((t, 2));
@@ -15512,6 +15603,42 @@ mod tests {
         };
         // The IDLE there, fetched from L2: a refill of 14 and its own 7.
         assert_eq!(to(0xb8_0100) - to(0x12_0100), 21);
+    }
+
+    /// With the IPORT buffer on, a 3-parcel unit that straddles a 64-byte
+    /// line costs the wait for its second line's fill, unless the two
+    /// lines lie on either side of a 4 KB boundary: a burst never
+    /// crosses one, so the fetch asks for the second line apart.  The
+    /// board (a jump from L1 to code 24 parcels into a line whose 48- and
+    /// 32-bit instructions run 2 lines on, crossing a 4 KB boundary or a
+    /// 2 KB, 1 KB, 512 B or 128 B one, and jump 3 lines further): 108
+    /// cycles from the entry to the jump target where the others take
+    /// 150, warm 66 where they take 82.  selsim: 116 and 164, 64 and 80.
+    #[test]
+    fn an_l2_unit_across_4_kb_costs_no_straddle() {
+        let body = [
+            "R2 = R3", "R2 = 0x123456", "DM (0x0,I1)=R3", "DM (0x0,I1)=R3", "DM (0x0,I1)=R3", "DM (0x0,I1)=R3",
+            "DM (0x0,I1)=R3", "DM (0x0,I1)=R3", "DM (0x0,I1)=R3", "DM (0x0,I1)=R3", "DM (0x0,I1)=R3",
+            "DM (0x0,I1)=R3", "R2 = R2 + 1", "R2 = R3", "R2 = R3", "R2 = R3", "R2 = 0x123456", "R2 = R3",
+            "R2 = R3", "R2 = R2 + 1", "JUMP (PC, 90)",
+        ];
+        let to = |target: u32| {
+            let jump = format!("I12 = {target:#x}");
+            let mut p = program_at(0x12_0000, &["M13 = 0", "I1 = 0x2C0000", jump.as_str(), "NOP", "NOP", "JUMP (M13, I12)"]);
+            p.code.remove(&0x12_0006);
+            p.code.extend(program_laid_out(target, &body).code);
+            p.code.extend(program_at(target + 130, &[]).code);
+            let p = Box::leak(Box::new(p));
+            let mut m = zeroed(p);
+            m.mmr.insert(SYSCTL, 1 << 13);
+            assert!(matches!(m.run(1000), Stop::Halted));
+            m.cycles
+        };
+        let at_4k = [0xb8_0fd8, 0xb8_57d8, 0xb8_c7d8].map(to);
+        let others = [0xb8_03d8, 0xb8_01d8, 0xb8_00d8, 0xb8_0058].map(to);
+        assert!(at_4k.iter().all(|&c| c == at_4k[0]), "{at_4k:?}");
+        assert!(others.iter().all(|&c| c == others[0]), "{others:?}");
+        assert_eq!(others[0] - at_4k[0], 48);
     }
 
     /// A jump loop whose PM store comes two instructions before its JUMP
