@@ -1,18 +1,3 @@
-71. [github] PR #15 by Leomayoral (branch pr/seld-l2-branch, opened
-   2026-12-21): since d61e8a2a5 (item 66) a large seg_swco can spill
-   to L2 with libsel's default link.ldf, and a PC-relative jump inside
-   that code then fails to link: seld takes the branch site from the
-   short-word byte address (0x20000000 + 3 parcels gives 0x10000003,
-   outside the 24-bit PC range) while the target already uses the L2
-   executable alias.  The PR uses PlacedSection::symbol_address for both
-   ends, with a CLI test linking a jump in a 12-byte and a 300,000-byte
-   section.  Check it on main first, and check it on the board (the PR
-   was checked in selsim only).  Fixes the whole class: every
-   relocation and range check must take both ends from the same address
-   space; add a structural guard so the two can never be mixed.  Credit
-   as in items 9/10: Fixes #15; Leomayoral as commit author if his code
-   is used, else Co-authored-by.
-
 72. [github] PR #16 by Leomayoral (branch pr/seld-alias-order, opened
    2026-12-22): when two definitions supply the same alias spelling
    (`_memcpy` and `memcpy.` both give `memcpy` and `_memcpy.`), seld
