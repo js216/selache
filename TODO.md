@@ -87,5 +87,8 @@
 70. [sim] insn_fuzz board diffs after item 69 (on d087295f8, the full
    dumps differ): seed 786078163 block 52 (R0 board 1debbaa5, selsim
    addbc7f3) and seed 786078294 block 96, ISA (R0 board 2f, selsim
-   f7e214fb).  Reproduce each on the board, find the instruction
-   selsim gets wrong and fix its whole class.
+   f7e214fb).  Also seed 1515775702 block 131 (R0 board dcbdd732,
+   selsim dcbdd731, near F7 = FLOAT R11), seen during item 69 on a
+   build before d087295f8: check first whether it still differs.
+   Reproduce each on the board, find the instruction selsim gets
+   wrong and fix its whole class.
