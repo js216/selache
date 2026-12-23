@@ -68,6 +68,40 @@ pub fn w48_to_byte(a: u32) -> Option<u32> {
     }
 }
 
+/// How an executable's section holds what it loads, as seld marks it
+/// (output.rs): code with `sh_entsize` 1 is VISA code, other code 48-bit
+/// ISA code; data with `sh_entsize` 5 is normal words of 32-bit memory,
+/// 40 bits each most significant first; with 6, words of 48-bit memory,
+/// 48 bits each most significant first; any other data is the bytes of
+/// byte memory as it holds them.  An executable may instead mark VISA
+/// code by an alignment of 2 and 48-bit code by an alignment of 1 with
+/// `sh_entsize` 1.  The loader and the simulator both read a section by
+/// this one rule, never by its address or name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SectionLayout {
+    VisaCode,
+    IsaCode,
+    Bytes,
+    NormalWords,
+    Words48,
+}
+
+pub fn section_layout(sh: &crate::elf::Elf32Shdr) -> SectionLayout {
+    if sh.sh_flags & crate::elf::SHF_EXECINSTR != 0 {
+        if sh.sh_addralign == 2 || (sh.sh_entsize == 1 && sh.sh_addralign != 1) {
+            SectionLayout::VisaCode
+        } else {
+            SectionLayout::IsaCode
+        }
+    } else {
+        match sh.sh_entsize {
+            5 => SectionLayout::NormalWords,
+            6 => SectionLayout::Words48,
+            _ => SectionLayout::Bytes,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

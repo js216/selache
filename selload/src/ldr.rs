@@ -5,6 +5,7 @@
 use crate::cli::Options;
 use crate::error::{Error, Result};
 use selelf::elf::{self, SHF_ALLOC, SHF_EXECINSTR, SHT_PROGBITS};
+use selelf::memmap::SectionLayout;
 
 /// ELF type: executable.
 const ET_EXEC: u16 = 2;
@@ -195,16 +196,6 @@ fn convert_to_boot(raw: &[u8], width: WordWidth) -> Vec<u8> {
     }
 }
 
-/// Determine the word width of a section from its name suffix.
-///
-/// `_bw` = byte width (8-bit), data used as-is.
-/// `_nw` = normal word (32-bit), stored as 40-bit in ELF.
-/// No recognized suffix on a non-code section = normal word (40→32 conversion).
-fn section_is_byte_width(name: &str) -> bool {
-    // Split on last underscore-delimited token before any priority suffix
-    name.contains("_bw")
-}
-
 /// Word-width encoding of a section, determining how to convert ELF
 /// data to boot stream format.
 #[derive(Clone, Copy)]
@@ -309,13 +300,6 @@ fn collect_sections(elf_data: &[u8], header: &elf::Elf32Header) -> Result<Vec<Lo
             .map(|st| elf::read_string_at(st, shdr.sh_name))
             .unwrap_or("");
 
-        // Choose the word-width encoding from the section's L1-alias
-        // range. An sh_addralign of 1 for the IVT and 2 for SW PM, and a
-        // name suffix `_bw` for byte data, are honoured
-        // when present, but seld currently emits a uniform sh_addralign
-        // of 4 and section names without `_bw`, so
-        // fall back to the SHARC+ memory-map ranges to classify a
-        // section that the linker did not annotate.
         let in_pm_nw = L1_NW.contains(&shdr.sh_addr);
         let in_pm_sw = L1_SW.contains(&shdr.sh_addr);
         // SW code placed in byte-addressed L2 is reported through the
@@ -324,39 +308,27 @@ fn collect_sections(elf_data: &[u8], header: &elf::Elf32Header) -> Result<Vec<Lo
         // boot stream still has to target the byte/fabric address.
         let in_pm_sw_l2_alias = (0x00b8_0000..0x00c0_0000).contains(&shdr.sh_addr);
         let in_bw_l1 = L1_BW.contains(&shdr.sh_addr);
-        // L2 SRAM is byte-addressed and the LDF declares mem_l2 with
-        // WIDTH(8); without this range check, sections placed in L2 by
-        // a `BW`-typed output region (e.g. `l2_data`) would fall through
-        // to the NormalWord case below and get a 40→32 bit conversion
-        // applied to data that was already 32-bit-per-word in the ELF,
-        // corrupting initialised L2 data at boot.
-        let in_bw_l2 = (0x2000_0000..0x2010_0000).contains(&shdr.sh_addr);
-        let width = if is_code {
-            if shdr.sh_addralign <= 1
-                || name == "ivt"
-                || name == "iv_code"
-                || name.starts_with("iv_")
-                || in_pm_nw
-                || L2_ISA.contains(&shdr.sh_addr)
-            {
-                WordWidth::IvCode
-            } else if in_pm_sw || in_pm_sw_l2_alias || shdr.sh_addralign >= 2 {
-                WordWidth::SwCode
-            } else {
-                WordWidth::IvCode
+        // How the section holds what it loads, by the executable's own
+        // marking (selelf memmap.rs, section_layout), as the simulator
+        // reads it too.  Guessing it from the address gave byte data
+        // outside L1 and L2 (external memory) the conversion of normal
+        // words, which took one byte in five out.
+        let width = match selelf::memmap::section_layout(&shdr) {
+            SectionLayout::VisaCode => WordWidth::SwCode,
+            SectionLayout::IsaCode => WordWidth::IvCode,
+            SectionLayout::NormalWords => WordWidth::NormalWord,
+            SectionLayout::Words48 => WordWidth::Data48,
+            SectionLayout::Bytes => {
+                if in_pm_nw || in_pm_sw {
+                    return Err(Error::InvalidElf(format!(
+                        "section `{name}` at 0x{:08X}: byte data at an L1 word address \
+                         (it is not marked as normal or 48-bit words)",
+                        shdr.sh_addr
+                    )));
+                }
+                WordWidth::ByteWidth
             }
-        } else if shdr.sh_entsize == 6 {
-            // seld marks data in 48-bit memory by its six bytes a word.
-            WordWidth::Data48
-        } else if shdr.sh_entsize == 5 {
-            // And data in 32-bit memory by its five (40 bits a word).
-            WordWidth::NormalWord
-        } else if section_is_byte_width(name) || in_bw_l1 || in_bw_l2 {
-            WordWidth::ByteWidth
-        } else {
-            WordWidth::NormalWord
         };
-
         // Translate the linker's per-section sh_addr into the byte
         // address the boot ROM's DMA engine uses (data sheet, Tables 2
         // to 4):
@@ -386,7 +358,9 @@ fn collect_sections(elf_data: &[u8], header: &elf::Elf32Header) -> Result<Vec<Lo
             WordWidth::Data48 => Some(selelf::memmap::w48_to_byte(a).map(fabric).ok_or_else(|| {
                 Error::InvalidElf(format!("section `{name}` at 0x{a:08X}: no 48-bit word there"))
             })?),
-            WordWidth::NormalWord => selelf::memmap::nw_to_byte(a).map(fabric),
+            WordWidth::NormalWord => Some(selelf::memmap::nw_to_byte(a).map(fabric).ok_or_else(|| {
+                Error::InvalidElf(format!("section `{name}` at 0x{a:08X}: no normal word there"))
+            })?),
             _ => None,
         };
         let translated = if let Some(b) = word_data {
@@ -740,6 +714,9 @@ mod tests {
         exec: bool,
         /// sh_addralign
         align: u32,
+        /// sh_entsize: seld marks VISA code 1, data in 32-bit and 48-bit
+        /// memory 5 and 6.
+        entsize: u32,
     }
 
     /// Build a minimal SHARC ELF executable with one executable
@@ -750,12 +727,12 @@ mod tests {
 
     /// Build a test ELF with a custom entry point address.
     fn make_test_elf_with_entry(addr: u32, data: &[u8], entry: u32) -> Vec<u8> {
-        make_elf(&[Sec { addr, data, exec: true, align: 0 }], entry)
+        make_elf(&[Sec { addr, data, exec: true, align: 0, entsize: 0 }], entry)
     }
 
     /// Build a test ELF with one data section.
     fn make_test_data_elf(addr: u32, data: &[u8]) -> Vec<u8> {
-        make_elf(&[Sec { addr, data, exec: false, align: 0 }], 0)
+        make_elf(&[Sec { addr, data, exec: false, align: 0, entsize: 0 }], 0)
     }
 
     /// Build a test ELF from its SHT_PROGBITS sections, all named `.text`.
@@ -802,6 +779,7 @@ mod tests {
             elf[sh + 16..sh + 20].copy_from_slice(&(data_off as u32).to_le_bytes()); // sh_offset
             elf[sh + 20..sh + 24].copy_from_slice(&(s.data.len() as u32).to_le_bytes()); // sh_size
             elf[sh + 32..sh + 36].copy_from_slice(&s.align.to_le_bytes()); // sh_addralign
+            elf[sh + 36..sh + 40].copy_from_slice(&s.entsize.to_le_bytes()); // sh_entsize
             data_off += s.data.len();
         }
 
@@ -960,7 +938,7 @@ mod tests {
             assert_eq!(blocks[1].target_addr, want, "code at 0x{addr:08x}");
         }
         let data = vec![0x22; 10];
-        let blocks = generate_boot_stream(&make_test_data_elf(0x0009_0100, &data), &default_opts()).unwrap();
+        let blocks = generate_boot_stream(&make_word_data_elf(0x0009_0100, &data, 5), &default_opts()).unwrap();
         assert_eq!(blocks[1].target_addr, 0x2824_0400, "normal words at 0x00090100");
     }
 
@@ -1100,8 +1078,8 @@ mod tests {
     fn test_sections_sharing_a_word() {
         let elf = make_elf(
             &[
-                Sec { addr: 0x2000_0006, data: &[7; 6], exec: false, align: 4 },
-                Sec { addr: 0x2000_0000, data: &[5; 6], exec: false, align: 4 },
+                Sec { addr: 0x2000_0006, data: &[7; 6], exec: false, align: 4, entsize: 0 },
+                Sec { addr: 0x2000_0000, data: &[5; 6], exec: false, align: 4, entsize: 0 },
             ],
             0,
         );
@@ -1115,8 +1093,8 @@ mod tests {
     fn test_overlapping_sections_rejected() {
         let elf = make_elf(
             &[
-                Sec { addr: 0x2000_0000, data: &[5; 8], exec: false, align: 4 },
-                Sec { addr: 0x2000_0004, data: &[7; 8], exec: false, align: 4 },
+                Sec { addr: 0x2000_0000, data: &[5; 8], exec: false, align: 4, entsize: 0 },
+                Sec { addr: 0x2000_0004, data: &[7; 8], exec: false, align: 4, entsize: 0 },
             ],
             0,
         );
@@ -1228,9 +1206,9 @@ mod tests {
         let zeros = vec![0u8; 0x1000];
         let elf = make_elf(
             &[
-                Sec { addr: 0x0012_0001, data: &code, exec: true, align: 4 },
-                Sec { addr: 0x002C_0000, data: &data, exec: false, align: 4 },
-                Sec { addr: 0x2000_0100, data: &zeros, exec: false, align: 4 },
+                Sec { addr: 0x0012_0001, data: &code, exec: true, align: 4, entsize: 1 },
+                Sec { addr: 0x002C_0000, data: &data, exec: false, align: 4, entsize: 0 },
+                Sec { addr: 0x2000_0100, data: &zeros, exec: false, align: 4, entsize: 0 },
             ],
             0x0012_0001,
         );
@@ -1319,6 +1297,7 @@ mod tests {
         let shdr_size = 40usize;
         let sh1 = shdr_off + shdr_size;
         elf[sh1 + 32..sh1 + 36].copy_from_slice(&4u32.to_le_bytes());
+        elf[sh1 + 36..sh1 + 40].copy_from_slice(&1u32.to_le_bytes());
 
         let opts = default_opts();
         let blocks = generate_boot_stream(&elf, &opts).unwrap();
@@ -1351,6 +1330,26 @@ mod tests {
             let b = blocks.iter().find(|b| b.target_addr == at).unwrap_or_else(|| panic!("no block at 0x{at:08x}"));
             assert_eq!(b.data, [0x44, 0x33, 0x22, 0x11, 0x00, 0x00, 0x80, 0x3f]);
         }
+    }
+
+    /// Data the executable does not mark as words is the bytes of byte
+    /// memory, wherever it is: in external memory too, where it used to
+    /// be taken for normal words and lose one byte in five.  At an L1
+    /// word address it names no bytes, and is refused.
+    #[test]
+    fn test_unmarked_data_is_bytes() {
+        let payload: Vec<u8> = (1..=20).collect();
+        for addr in [0x8000_0008, 0x2008_0000, 0x0031_0000] {
+            let blocks = generate_boot_stream(&make_test_data_elf(addr, &payload), &default_opts()).unwrap();
+            let at = if addr < 0x0040_0000 { addr + 0x2800_0000 } else { addr };
+            let b = blocks.iter().find(|b| b.target_addr == at).unwrap_or_else(|| panic!("no block at 0x{at:08x}"));
+            assert_eq!(b.data, payload, "data at 0x{addr:08x}");
+        }
+        for addr in [0x0009_0100, 0x0012_0000] {
+            assert!(generate_boot_stream(&make_test_data_elf(addr, &payload), &default_opts()).is_err());
+        }
+        // Words marked so at an address that names no word are refused.
+        assert!(generate_boot_stream(&make_word_data_elf(0x0005_0000, &[0; 5], 5), &default_opts()).is_err());
     }
 
     /// Data in 48-bit memory, six bytes a word: each word reversed (the

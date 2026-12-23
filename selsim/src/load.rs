@@ -14,6 +14,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use selelf::elf::{self, Elf32Shdr};
+use selelf::memmap::SectionLayout;
 use selinstr::encode::Instruction;
 
 /// One decoded instruction.
@@ -99,12 +100,10 @@ const SHT_NOBITS: u32 = 8;
 const SHF_EXECINSTR: u32 = 4;
 const SHF_ALLOC: u32 = 2;
 
-/// Whether a code section holds VISA code, as either linker marks it.
+/// Whether a code section holds VISA code (selelf memmap.rs,
+/// section_layout).
 fn is_visa(sec: &Elf32Shdr) -> bool {
-    // seld marks VISA code entsize 1 (align 4) and 48-bit code entsize 0;
-    // an executable may instead mark VISA code align 2 and 48-bit code
-    // align 1, both entsize 1.
-    sec.sh_addralign == 2 || (sec.sh_entsize == 1 && sec.sh_addralign != 1)
+    selelf::memmap::section_layout(sec) == SectionLayout::VisaCode
 }
 
 /// The byte address a VISA code address names: L2's executable alias at
@@ -126,9 +125,9 @@ pub(crate) fn visa_byte_address(addr: u32) -> u32 {
 fn data_extent(sec: &Elf32Shdr) -> Result<(u32, u32), String> {
     let a = sec.sh_addr;
     let at = |b: Option<u32>, what: &str| b.ok_or_else(|| format!("data at {what} 0x{a:08x}, which names no memory"));
-    match sec.sh_entsize {
-        5 => Ok((at(selelf::memmap::nw_to_byte(a), "normal word")?, sec.sh_size / 5 * 4)),
-        6 => Ok((at(selelf::memmap::w48_to_byte(a), "48-bit word")?, sec.sh_size)),
+    match selelf::memmap::section_layout(sec) {
+        SectionLayout::NormalWords => Ok((at(selelf::memmap::nw_to_byte(a), "normal word")?, sec.sh_size / 5 * 4)),
+        SectionLayout::Words48 => Ok((at(selelf::memmap::w48_to_byte(a), "48-bit word")?, sec.sh_size)),
         _ => Ok((a, sec.sh_size)),
     }
 }
@@ -137,9 +136,9 @@ fn data_extent(sec: &Elf32Shdr) -> Result<(u32, u32), String> {
 /// normal word's top 32 bits and a 48-bit word's six bytes, least
 /// significant first.
 fn data_bytes(sec: &Elf32Shdr, body: &[u8]) -> Vec<u8> {
-    match sec.sh_entsize {
-        5 => body.chunks_exact(5).flat_map(|w| w[..4].iter().rev().copied()).collect(),
-        6 => body.chunks_exact(6).flat_map(|w| w.iter().rev().copied()).collect(),
+    match selelf::memmap::section_layout(sec) {
+        SectionLayout::NormalWords => body.chunks_exact(5).flat_map(|w| w[..4].iter().rev().copied()).collect(),
+        SectionLayout::Words48 => body.chunks_exact(6).flat_map(|w| w.iter().rev().copied()).collect(),
         _ => body.to_vec(),
     }
 }
