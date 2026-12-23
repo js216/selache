@@ -26,14 +26,6 @@
 28. [perf] csmith_552473f8 +2.4 % with frame_objects: same calls, shorter
    code; cause not established.
 
-29. [perf] mix7's two-stage kernel (d5fe85b9c) is 27 instructions for a
-   schedule of ii 25, the assembly's 21: two PM stores in a row (one
-   each), `ib = 0` a LoadImm every pass (set once, it held an ALU-group
-   register and came out slower), and a multiply or an ALU operation of
-   a cycle alone where its operands are not in their groups.  Kernel
-   ~12400 selsim cycles against the assembly's 10120; mix17, pairs7/17
-   likewise (pairs17 136752 against the assembly's 15664 for its kernel).
-
 32. [perf] csmith_07ce365a +0.32 % (board 29438 -> 29532) from the
    early-unroll trial choosing by loop_cost alone (perf-half-stride): the
    version it took is the dearer; which term of the estimate is off is not
