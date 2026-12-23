@@ -51,14 +51,6 @@
    reference tools goes into a commit; derive the rules from the
    ELF and archive formats and the Programming Reference.
 
-79. [correctness] The boot and load formats (selload, selhex,
-   selpatch) are checked only on the images the corpus happens to
-   make.  Fuzz them with generated images: every section kind and
-   width, sizes at block limits, gaps, zero fill, L2 and external
-   memory, and compare each stream, block by block, with what boots
-   on the board.  Rules from the Programming Reference's boot
-   chapter only.
-
 # New items (from fuzzing)
 
 80. [sim] insn_fuzz seed 1473164457, block 36: R0 board 0, selsim
