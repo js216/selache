@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x300 */
-/* @exp_ticks 0x1c */
+/* @exp_ticks 0x1b */
 /* @sim_err 8 */
 
 /* `int a[]; int a[32];` is one object of the composite type int[32]

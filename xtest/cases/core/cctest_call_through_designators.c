@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0xA9 */
-/* @exp_ticks 0x48 */
-/* @sim_err 12 */
+/* @exp_ticks 0x41 */
+/* @sim_err 11 */
 
 typedef int F(int);
 

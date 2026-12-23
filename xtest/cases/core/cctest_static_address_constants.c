@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0xff */
-/* @exp_ticks 0x3c */
-/* @sim_err 10 */
+/* @exp_ticks 0x38 */
+/* @sim_err 9 */
 
 /* An address constant may be made with [], ., ->, unary & and * and
    pointer casts, from an integer cast to a pointer, a function

@@ -4,8 +4,8 @@
 // Adapted for the cctest harness 2026 by Jakob Kastelic (GCC 15.3.0)
 
 /* @expect 0x0 */
-/* @exp_ticks 0x11fe */
-/* @sim_err 737 */
+/* @exp_ticks 0x111b */
+/* @sim_err 701 */
 
 extern void abort ();
 extern int abs (int __x) __attribute__ ((__nothrow__, __leaf__)) __attribute__ ((__const__));

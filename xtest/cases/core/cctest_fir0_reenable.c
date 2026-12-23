@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x3112131 */
-/* @exp_ticks 0x1f47 */
-/* @sim_err 1282 */
+/* @exp_ticks 0x1f3e */
+/* @sim_err 1280 */
 
 // Enabled again on another chain while the channel it was stopped in
 // still runs, the write goes through at once (in under 200 cycles; 34 on

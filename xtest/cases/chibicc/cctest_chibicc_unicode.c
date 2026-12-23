@@ -4,8 +4,8 @@
 // Adapted for the cctest harness 2026 by Jakob Kastelic (chibicc 90d1f7f)
 
 /* @expect 0x0 */
-/* @exp_ticks 0x6dbd95 */
-/* @sim_err 1150714 */
+/* @exp_ticks 0x4dda */
+/* @sim_err 3189 */
 /* @expect_out */
 /* @sources chibicc_common.c */
 

@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x2A */
-/* @exp_ticks 0x287 */
-/* @sim_err 104 */
+/* @exp_ticks 0x265 */
+/* @sim_err 99 */
 
 static float a[64], b[64];
 static volatile unsigned zero;

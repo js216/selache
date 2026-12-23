@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x0 */
-/* @exp_ticks 0x8363 */
-/* @sim_err 5382 */
+/* @exp_ticks 0x6d17 */
+/* @sim_err 4469 */
 
 /* libsel's double divide refines a float reciprocal with a product into R0
    just before a RECIPS and a difference into R0 just before a conditional

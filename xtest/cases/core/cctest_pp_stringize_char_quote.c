@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x24 */
-/* @exp_ticks 0x1c */
+/* @exp_ticks 0x1b */
 /* @sim_err 8 */
 
 #define s(x) #x

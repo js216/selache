@@ -4,7 +4,7 @@
 // Adapted for the cctest harness 2026 by Jakob Kastelic (GCC 15.3.0)
 
 /* @expect 0x0 */
-/* @exp_ticks 0x14bc */
+/* @exp_ticks 0x14bb */
 /* @sim_err 850 */
 
 /* { dg-do run } */

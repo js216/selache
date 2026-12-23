@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x0 */
-/* @exp_ticks 0x28ef */
-/* @sim_err 1677 */
+/* @exp_ticks 0x27d7 */
+/* @sim_err 1632 */
 
 /* libsel had two definitions of ERANGE and they had drifted: the
    stdlib's internal header said 34, the value Linux uses, while

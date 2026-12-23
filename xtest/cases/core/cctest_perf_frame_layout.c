@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0xdfc3f375 */
-/* @exp_ticks 0x8e7 */
-/* @sim_err 365 */
+/* @exp_ticks 0x3fb */
+/* @sim_err 164 */
 /* @max_ticks 18243 */
 
 static volatile unsigned int seed = 12345u;

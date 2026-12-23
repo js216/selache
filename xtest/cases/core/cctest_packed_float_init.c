@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x9fba218 */
-/* @exp_ticks 0x37 */
+/* @exp_ticks 0x33 */
 /* @sim_err 9 */
 
 /* #pragma pack(1) puts f1 at byte offset 1, so an array of these has

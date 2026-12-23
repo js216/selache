@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x5b */
-/* @exp_ticks 0x16 */
+/* @exp_ticks 0x14 */
 /* @sim_err 8 */
 
 /* A pointer to a frame object reaches every word of it, not only the

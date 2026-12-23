@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x83 */
-/* @exp_ticks 0x1c */
+/* @exp_ticks 0x17 */
 /* @sim_err 8 */
 
 /* C99 6.5.2.5p3, 6.7.8p20: a compound literal's initializer list elides

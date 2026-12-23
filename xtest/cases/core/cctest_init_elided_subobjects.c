@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x2A */
-/* @exp_ticks 0x73 */
-/* @sim_err 19 */
+/* @exp_ticks 0x61 */
+/* @sim_err 16 */
 struct q { int k; int a[2]; int b; };
 struct p { int x, y; };
 struct s { char c[3]; int k; };

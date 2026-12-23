@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x324f342a */
-/* @exp_ticks 0x35 */
-/* @sim_err 9 */
+/* @exp_ticks 0x32 */
+/* @sim_err 8 */
 /* A parameter past the third goes on the stack, and the callee copies it
  * into its own frame on entry.  eliminate_fallthrough_frame_reload deleted
  * that copy whenever the slot's single reload sat on the fall-through side

@@ -4,8 +4,8 @@
 // Adapted for the cctest harness 2026 by Jakob Kastelic (GCC 15.3.0)
 
 /* @expect 0x0 */
-/* @exp_ticks 0x1359 */
-/* @sim_err 793 */
+/* @exp_ticks 0x1136 */
+/* @sim_err 705 */
 
 extern void abort (void);
 static void fixnum_neg(signed char x, signed char *py, int *pv)

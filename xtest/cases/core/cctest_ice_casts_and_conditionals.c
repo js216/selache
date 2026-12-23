@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x0 */
-/* @exp_ticks 0x17 */
+/* @exp_ticks 0x16 */
 /* @sim_err 8 */
 
 /* C99 6.6p6, 6.3.1.2, 6.5.15p5, 6.10.1p4: sizeof of a cast, of `!` and of

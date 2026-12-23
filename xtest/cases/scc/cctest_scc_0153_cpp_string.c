@@ -4,7 +4,7 @@
 // Adapted for the cctest harness 2026 by Jakob Kastelic (scc 66f99bc)
 
 /* @expect 0x0 */
-/* @exp_ticks 0xd3 */
+/* @exp_ticks 0xd2 */
 /* @sim_err 34 */
 
 #define M1(x,y) "This is a string $ or # or ## " #x y

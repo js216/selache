@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x2A */
-/* @exp_ticks 0x99f */
-/* @sim_err 395 */
+/* @exp_ticks 0x973 */
+/* @sim_err 388 */
 
 static float a[256], b[256], c[256];
 

@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x0 */
-/* @exp_ticks 0x1dc5 */
-/* @sim_err 1220 */
+/* @exp_ticks 0x1c45 */
+/* @sim_err 1158 */
 
 /* powf was `expf(y * logf(x))`, and the rounding of logf is multiplied
    by y before it is exponentiated: the answer carries a relative error

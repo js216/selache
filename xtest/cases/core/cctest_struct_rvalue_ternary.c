@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x0 */
-/* @exp_ticks 0x30 */
+/* @exp_ticks 0x21 */
 /* @sim_err 8 */
 
 /* Taking a member of a struct rvalue -- `(c ? x : y).a`, `f().b` -- was

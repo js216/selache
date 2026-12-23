@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x1 */
-/* @exp_ticks 0x21 */
+/* @exp_ticks 0x1d */
 /* @sim_err 8 */
 
 /* p's address is taken only in the right arm of ||, which does not run;

@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x0 */
-/* @exp_ticks 0x61 */
+/* @exp_ticks 0x5e */
 /* @sim_err 16 */
 
 /* In `int d[][w][w2]`, d[i] steps by w*w2 elements and d[i][j] by w2.

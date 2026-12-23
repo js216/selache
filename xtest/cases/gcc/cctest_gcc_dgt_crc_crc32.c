@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x43dfce */
-/* @sim_err 706471 */
+/* @sim_err 711713 */
 
 /* { dg-do run } */
 /* { dg-options "-fdump-tree-crc-details -w" } */

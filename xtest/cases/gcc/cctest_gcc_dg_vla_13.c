@@ -4,8 +4,8 @@
 // Adapted for the cctest harness 2026 by Jakob Kastelic (GCC 15.3.0)
 
 /* @expect 0x0 */
-/* @exp_ticks 0x3a */
-/* @sim_err 10 */
+/* @exp_ticks 0x38 */
+/* @sim_err 9 */
 
 /* Test for VLA size evaluation; see PR 35198.  */
 /* Origin: Joseph Myers <joseph@codesourcery.com> */

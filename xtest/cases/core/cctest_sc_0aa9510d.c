@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x3b8c6902 */
-/* @exp_ticks 0x4c */
-/* @sim_err 13 */
+/* @exp_ticks 0x42 */
+/* @sim_err 11 */
 static volatile long long gv[5] = {-2400365479327889104LL, 21685LL, -14595LL, 248LL, 11LL};
 
 static unsigned sink(long long p0, int p1, int p2, unsigned char p3, unsigned char p4)

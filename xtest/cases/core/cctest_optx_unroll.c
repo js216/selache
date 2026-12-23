@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x4a90 */
-/* @exp_ticks 0x11a5 */
+/* @exp_ticks 0x11a4 */
 /* @sim_err 723 */
 
 int test_main(void){unsigned acc=0;

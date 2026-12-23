@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x40e8e2dc */
-/* @exp_ticks 0xb5f */
-/* @sim_err 465 */
+/* @exp_ticks 0xaa7 */
+/* @sim_err 437 */
 
 /* Each function jumps back to a label inside a nested statement -- a
  * dead if, do, while or for, a block, a switch, an else -- so every use

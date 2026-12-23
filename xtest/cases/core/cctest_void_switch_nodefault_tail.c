@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x4B4 */
-/* @exp_ticks 0x6c */
-/* @sim_err 18 */
+/* @exp_ticks 0x67 */
+/* @sim_err 17 */
 
 /* No default: a value matching no case jumps straight to the switch's end,
  * and so do the `break`s.  The function still returns. */

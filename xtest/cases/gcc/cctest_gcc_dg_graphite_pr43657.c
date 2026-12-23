@@ -4,8 +4,8 @@
 // Adapted for the cctest harness 2026 by Jakob Kastelic (GCC 15.3.0)
 
 /* @expect 0x0 */
-/* @exp_ticks 0x1778c */
-/* @sim_err 15383 */
+/* @exp_ticks 0x1683e */
+/* @sim_err 14756 */
 
 /* { dg-do run } */
 /* { dg-options "-O1 -ftree-loop-linear" } */

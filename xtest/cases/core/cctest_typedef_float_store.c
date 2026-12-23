@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x2a */
-/* @exp_ticks 0x25 */
+/* @exp_ticks 0x23 */
 /* @sim_err 8 */
 
 /* An int assigned through a pointer to a typedef of float converts to

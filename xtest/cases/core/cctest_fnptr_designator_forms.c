@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x2A */
-/* @exp_ticks 0x2d */
+/* @exp_ticks 0x29 */
 /* @sim_err 8 */
 
 static int one(void)

@@ -4,7 +4,7 @@
 // Adapted for the cctest harness 2026 by Jakob Kastelic (GCC 15.3.0)
 
 /* @expect 0x0 */
-/* @exp_ticks 0x61 */
+/* @exp_ticks 0x5e */
 /* @sim_err 16 */
 
 /* Test whether division by constant works properly.  */

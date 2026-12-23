@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x11 */
-/* @exp_ticks 0xf */
+/* @exp_ticks 0xe */
 /* @sim_err 8 */
 
 /* A store to a member of a member reached through a pointer may change

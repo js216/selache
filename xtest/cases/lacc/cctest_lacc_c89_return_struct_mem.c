@@ -4,7 +4,7 @@
 // Adapted for the cctest harness 2026 by Jakob Kastelic (lacc 3083984)
 
 /* @expect 0x67 */
-/* @exp_ticks 0xf */
+/* @exp_ticks 0xe */
 /* @sim_err 8 */
 
 /* Too large to fit in two registers, pass address of result object in %rdi. */

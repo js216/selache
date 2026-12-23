@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x22269 */
-/* @exp_ticks 0x5e */
-/* @sim_err 16 */
+/* @exp_ticks 0x5a */
+/* @sim_err 15 */
 
 /* The last block is the switch's end, reached only by `break`s: it still
  * returns.  Called through a pointer so it stays out of line, with the

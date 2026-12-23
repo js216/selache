@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x1 */
-/* @exp_ticks 0xf */
+/* @exp_ticks 0xe */
 /* @sim_err 8 */
 /* C99 6.5.15 p5: with two arithmetic operands a conditional has the type
  * the usual arithmetic conversions give them, not the type of whichever

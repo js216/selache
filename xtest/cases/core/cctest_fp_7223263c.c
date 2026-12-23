@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x1603534 */
-/* @exp_ticks 0x71 */
-/* @sim_err 19 */
+/* @exp_ticks 0x69 */
+/* @sim_err 17 */
 static unsigned f0(unsigned int p0, short p1, long p2, unsigned int p3, long long p4, long p5)
 {
    unsigned acc = 0u;

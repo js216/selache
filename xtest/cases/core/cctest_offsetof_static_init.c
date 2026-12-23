@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x1ff */
-/* @exp_ticks 0xf */
+/* @exp_ticks 0xe */
 /* @sim_err 8 */
 
 /* `offsetof` expands to `&((T *)0)->member`, an address chain rooted at

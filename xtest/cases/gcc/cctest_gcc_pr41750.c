@@ -4,7 +4,7 @@
 // Adapted for the cctest harness 2026 by Jakob Kastelic (GCC 15.3.0)
 
 /* @expect 0x0 */
-/* @exp_ticks 0x23 */
+/* @exp_ticks 0x21 */
 /* @sim_err 8 */
 
 /* PR 41750 - IPA-SRA used to pass hash->sgot by value rather than by

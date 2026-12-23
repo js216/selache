@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x1fb07 */
-/* @exp_ticks 0xf */
+/* @exp_ticks 0xe */
 /* @sim_err 8 */
 
 #define f(a) (a + 1)

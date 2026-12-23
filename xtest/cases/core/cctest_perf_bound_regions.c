@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0xef2ed1fd */
-/* @exp_ticks 0x64b9 */
-/* @sim_err 4126 */
+/* @exp_ticks 0x64ad */
+/* @sim_err 4124 */
 
 /* YARPGen's program for seed 0x951d9f22 (yarpgen --std=c
    --emit-align-attr=none --emit-pragmas=none --omp-simd=off

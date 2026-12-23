@@ -4,7 +4,7 @@
 
 /* @expect 0x55 */
 /* @exp_ticks 0x1d */
-/* @sim_err 21 */
+/* @sim_err 8 */
 /* @max_ticks 600 */
 /* @slow_without ccp_floats */
 

@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x2c12dd40 */
-/* @exp_ticks 0x4d4c */
-/* @sim_err 3167 */
+/* @exp_ticks 0x4b0a */
+/* @sim_err 3074 */
 
 /* The signed run-time divide and remainder take absolute values and fix
    the signs of the results with conditional computes, not a jump around

@@ -4,8 +4,8 @@
 // Adapted for the cctest harness 2026 by Jakob Kastelic (llvm-test-suite 28644d9)
 
 /* @expect 0x0 */
-/* @exp_ticks 0x66b38c */
-/* @sim_err 1076902 */
+/* @exp_ticks 0x54d7eb */
+/* @sim_err 889648 */
 /* @expect_out */
 
 /*--- pi.c       PROGRAM RANPI

@@ -4,7 +4,7 @@
 // Adapted for the cctest harness 2026 by Jakob Kastelic (GCC 15.3.0)
 
 /* @expect 0x0 */
-/* @exp_ticks 0x1b */
+/* @exp_ticks 0x18 */
 /* @sim_err 8 */
 
 /* Test that (p!=0) + (q!=0) is computed as int,

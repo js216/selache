@@ -4,8 +4,8 @@
 // Adapted for the cctest harness 2026 by Jakob Kastelic (GCC 15.3.0)
 
 /* @expect 0x0 */
-/* @exp_ticks 0x680b */
-/* @sim_err 4262 */
+/* @exp_ticks 0x58ce */
+/* @sim_err 3638 */
 
 /* { dg-do run } */
 /* { dg-options "-O2 -lm" } */

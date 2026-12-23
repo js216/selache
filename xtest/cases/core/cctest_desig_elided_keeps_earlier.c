@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x0 */
-/* @exp_ticks 0x1d */
+/* @exp_ticks 0x19 */
 /* @sim_err 8 */
 
 /* After [0].x[2].b = 10 the positional 11 sets y[1].x[0].a, the next

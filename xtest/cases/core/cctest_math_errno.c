@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x3ff */
-/* @exp_ticks 0x1e8 */
-/* @sim_err 79 */
+/* @exp_ticks 0x1c7 */
+/* @sim_err 73 */
 
 /* Each bit of the answer is one function setting errno as C99 7.12.1
  * says on an error, or leaving it alone on a good argument. */

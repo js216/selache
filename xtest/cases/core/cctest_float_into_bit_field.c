@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x3ff */
-/* @exp_ticks 0x37 */
+/* @exp_ticks 0x34 */
 /* @sim_err 9 */
 
 /* A bit-field has its declared type (C99 6.7.2.1p9), so a floating value

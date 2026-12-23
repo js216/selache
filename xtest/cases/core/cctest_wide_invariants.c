@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0xce740141 */
-/* @exp_ticks 0x52bf */
-/* @sim_err 3390 */
+/* @exp_ticks 0x30f9 */
+/* @sim_err 2006 */
 
 /* Products, sums, shifts, widenings and narrowings of 64-bit values and
    64-bit constants that a loop computes the same each pass, read on

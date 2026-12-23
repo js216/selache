@@ -4,8 +4,8 @@
 // Adapted for the cctest harness 2026 by Jakob Kastelic (llvm-test-suite 49aac30)
 
 /* @expect 0x0 */
-/* @exp_ticks 0x121d2 */
-/* @sim_err 11872 */
+/* @exp_ticks 0x152 */
+/* @sim_err 55 */
 /* @expect_out */
 
 /* this little micro testcase is due to lli printing out char values 

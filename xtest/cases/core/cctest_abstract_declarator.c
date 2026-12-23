@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x0 */
-/* @exp_ticks 0x1d */
+/* @exp_ticks 0x1c */
 /* @sim_err 8 */
 
 /* `(int (*)[3])a` -- the cast a walk over a multidimensional array

@@ -4,8 +4,8 @@
 // Adapted for the cctest harness 2026 by Jakob Kastelic (GCC 15.3.0)
 
 /* @expect 0x0 */
-/* @exp_ticks 0x3f */
-/* @sim_err 11 */
+/* @exp_ticks 0x3b */
+/* @sim_err 10 */
 
 /* { dg-do run } */
 /* PR 25718: invalid constant operand to the "bound" insn; error at

@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x6000 */
-/* @exp_ticks 0xc11 */
-/* @sim_err 495 */
+/* @exp_ticks 0x410 */
+/* @sim_err 167 */
 
 int test_main(void)
 {

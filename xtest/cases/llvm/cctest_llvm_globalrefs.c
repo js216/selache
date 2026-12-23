@@ -4,8 +4,8 @@
 // Adapted for the cctest harness 2026 by Jakob Kastelic (llvm-test-suite 49aac30)
 
 /* @expect 0x0 */
-/* @exp_ticks 0x195893 */
-/* @sim_err 265774 */
+/* @exp_ticks 0x11f0 */
+/* @sim_err 735 */
 /* @expect_out */
 
 /* globalrefs.c - Test symbolic constant expressions constructed from

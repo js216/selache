@@ -4,8 +4,8 @@
 // Adapted for the cctest harness 2026 by Jakob Kastelic (GCC 15.3.0)
 
 /* @expect 0x0 */
-/* @exp_ticks 0x157e */
-/* @sim_err 881 */
+/* @exp_ticks 0x157b */
+/* @sim_err 880 */
 
 /* This testcase is from PR43012.
    You will need CLooG-PPL 0.15.8 or later to have this testcase fixed.  */

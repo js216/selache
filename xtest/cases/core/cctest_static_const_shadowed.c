@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x2b5 */
-/* @exp_ticks 0x12 */
+/* @exp_ticks 0x11 */
 /* @sim_err 8 */
 
 /* Three objects named v in one function: the file's table, a block's

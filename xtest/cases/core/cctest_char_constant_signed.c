@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x0 */
-/* @exp_ticks 0x14 */
+/* @exp_ticks 0x13 */
 /* @sim_err 8 */
 
 /* C99 6.4.4.4p10: a character constant of one character has the value of

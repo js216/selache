@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x30fffff */
-/* @exp_ticks 0x1f */
+/* @exp_ticks 0x1e */
 /* @sim_err 8 */
 
 // Hardware loops in their F1-active form (`DO ... UNTIL LCE (F)`):

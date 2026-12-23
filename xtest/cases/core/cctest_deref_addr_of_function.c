@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x3f */
-/* @exp_ticks 0x23 */
+/* @exp_ticks 0x20 */
 /* @sim_err 8 */
 
 /* `&f` of a function designator is a pointer to the function, and `*`

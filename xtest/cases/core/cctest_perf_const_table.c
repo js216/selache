@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x179f9931 */
-/* @exp_ticks 0x52b */
-/* @sim_err 212 */
+/* @exp_ticks 0x469 */
+/* @sim_err 181 */
 /* @slow_without in_place_consts */
 
 /* A const local array with a constant initializer, read by index and

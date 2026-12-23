@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x71c243f0 */
-/* @exp_ticks 0x3ca */
-/* @sim_err 156 */
+/* @exp_ticks 0x336 */
+/* @sim_err 132 */
 
 struct pt {
 	char tag;

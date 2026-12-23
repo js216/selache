@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x59ef329 */
-/* @exp_ticks 0x65 */
-/* @sim_err 17 */
+/* @exp_ticks 0x56 */
+/* @sim_err 14 */
 #include <stdarg.h>
 
 static unsigned drain(va_list ap)

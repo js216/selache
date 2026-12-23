@@ -4,8 +4,8 @@
 // Adapted for the cctest harness 2026 by Jakob Kastelic (tinycc e23dabed154a)
 
 /* @expect 0x0 */
-/* @exp_ticks 0xc75d1 */
-/* @sim_err 130656 */
+/* @exp_ticks 0x80e */
+/* @sim_err 330 */
 /* @expect_out */
 
 /* example from http://barnyard.syr.edu/quickies/led.c */

@@ -4,8 +4,8 @@
 // Adapted for the cctest harness 2026 by Jakob Kastelic (llvm-test-suite 49aac30)
 
 /* @expect 0x0 */
-/* @exp_ticks 0x3ae5e */
-/* @sim_err 38600 */
+/* @exp_ticks 0x805 */
+/* @sim_err 329 */
 /* @expect_out */
 
 #include "crc_macros.h"

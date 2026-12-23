@@ -4,8 +4,8 @@
 // Adapted for the cctest harness 2026 by Jakob Kastelic (lacc 3083984)
 
 /* @expect 0xd */
-/* @exp_ticks 0x1d70c */
-/* @sim_err 19295 */
+/* @exp_ticks 0xfe */
+/* @sim_err 41 */
 /* @expect_out */
 
 int puts(const char *s);

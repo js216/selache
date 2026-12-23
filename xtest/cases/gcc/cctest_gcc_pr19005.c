@@ -4,8 +4,8 @@
 // Adapted for the cctest harness 2026 by Jakob Kastelic (GCC 15.3.0)
 
 /* @expect 0x0 */
-/* @exp_ticks 0x198c */
-/* @sim_err 1047 */
+/* @exp_ticks 0x171e */
+/* @sim_err 947 */
 
 /* PR target/19005 */
 extern void abort (void);

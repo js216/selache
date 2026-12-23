@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x0 */
-/* @exp_ticks 0x121a */
+/* @exp_ticks 0x1218 */
 /* @sim_err 742 */
 
 /* A short through a pointer is aligned (C99 6.3.2.3p7), so it is one

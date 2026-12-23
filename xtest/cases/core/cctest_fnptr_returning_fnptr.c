@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x2c */
-/* @exp_ticks 0x1f */
+/* @exp_ticks 0x1c */
 /* @sim_err 8 */
 
 /* `int (*(*pg)(void))(int)`: pg points to a function taking nothing that

@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0xce0 */
-/* @exp_ticks 0x7f */
-/* @sim_err 21 */
+/* @exp_ticks 0x7d */
+/* @sim_err 20 */
 
 /* i += b + 1 has an add by one in its step that is not the counter's own:
    the loop was made a hardware loop of 23 passes, as if the step were 1,

@@ -4,8 +4,8 @@
 // Adapted for the cctest harness 2026 by Jakob Kastelic (GCC 15.3.0)
 
 /* @expect 0x0 */
-/* @exp_ticks 0x14059 */
-/* @sim_err 13122 */
+/* @exp_ticks 0x14056 */
+/* @sim_err 13121 */
 
 /* { dg-do run } */
 /* { dg-options "-O3 -fno-tree-dce" } */

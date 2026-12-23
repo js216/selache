@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x7ed0 */
-/* @exp_ticks 0xf */
+/* @exp_ticks 0xe */
 /* @sim_err 8 */
 
 static unsigned sumsq(unsigned n, unsigned acc){ if(n==0u) return acc; return sumsq(n-1u, acc + n*n); }

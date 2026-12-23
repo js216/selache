@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x0 */
-/* @exp_ticks 0x12 */
+/* @exp_ticks 0x11 */
 /* @sim_err 8 */
 
 /* C99 6.2.1p4: a typedef name declared in a block means its type to the

@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0xd3929ad5 */
-/* @exp_ticks 0x9c6 */
-/* @sim_err 401 */
+/* @exp_ticks 0x93f */
+/* @sim_err 379 */
 
 /* Choices between copies, constants and computes on one path or both,
    by every kind of test, signed and unsigned, 32 and 64 bits, and the

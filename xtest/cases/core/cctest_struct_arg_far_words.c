@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x8110 */
-/* @exp_ticks 0x3a */
-/* @sim_err 10 */
+/* @exp_ticks 0x2c */
+/* @sim_err 8 */
 
 struct big { int w[40]; };
 

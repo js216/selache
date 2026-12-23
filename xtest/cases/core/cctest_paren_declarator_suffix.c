@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x4c */
-/* @exp_ticks 0x1f */
+/* @exp_ticks 0x1c */
 /* @sim_err 8 */
 
 /* C99 6.7.5p6: parentheses around a whole declarator that is itself

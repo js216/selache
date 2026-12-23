@@ -4,8 +4,8 @@
 // Adapted for the cctest harness 2026 by Jakob Kastelic (embench-iot 09c2ed8)
 
 /* @expect 0x0 */
-/* @exp_ticks 0x1cbe */
-/* @sim_err 1178 */
+/* @exp_ticks 0x185b */
+/* @sim_err 998 */
 
 #define GLOBAL_SCALE_FACTOR 1
 #define WARMUP_HEAT 1

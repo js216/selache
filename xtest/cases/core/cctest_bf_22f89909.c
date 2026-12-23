@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x52c */
-/* @exp_ticks 0x1b */
+/* @exp_ticks 0x1a */
 /* @sim_err 8 */
 struct S {
    unsigned int f0 : 2;

@@ -4,8 +4,8 @@
 // Adapted for the cctest harness 2026 by Jakob Kastelic (8cc b480958)
 
 /* @expect 0x0 */
-/* @exp_ticks 0x487d7 */
-/* @sim_err 47508 */
+/* @exp_ticks 0x315 */
+/* @sim_err 127 */
 /* @expect_out */
 /* @sources 8cc_testmain.c */
 

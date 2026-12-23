@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x9d51e4e1 */
-/* @exp_ticks 0x23 */
+/* @exp_ticks 0x22 */
 /* @sim_err 8 */
 
 /* A static table filled by a counted loop nest and never read: its stores

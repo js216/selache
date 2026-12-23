@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x2c089002 */
-/* @exp_ticks 0x1ff */
-/* @sim_err 82 */
+/* @exp_ticks 0x164 */
+/* @sim_err 57 */
 struct w3 {
    int f0;
    int f1;

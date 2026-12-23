@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x1bc396ff */
-/* @exp_ticks 0x9f */
-/* @sim_err 26 */
+/* @exp_ticks 0x68 */
+/* @sim_err 17 */
 struct s0 {
    unsigned long m0;
    long m1;

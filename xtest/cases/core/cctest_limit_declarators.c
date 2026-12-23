@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0xa */
-/* @exp_ticks 0x21 */
+/* @exp_ticks 0x1f */
 /* @sim_err 8 */
 
 static int ten(void) { return 10; }

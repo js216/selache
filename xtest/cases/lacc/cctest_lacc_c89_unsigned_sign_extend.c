@@ -4,8 +4,8 @@
 // Adapted for the cctest harness 2026 by Jakob Kastelic (lacc 3083984)
 
 /* @expect 0x6f */
-/* @exp_ticks 0x240d */
-/* @sim_err 1477 */
+/* @exp_ticks 0x1c */
+/* @sim_err 8 */
 /* @expect_out */
 
 int putchar(int c);

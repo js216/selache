@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x1f */
-/* @exp_ticks 0x26 */
+/* @exp_ticks 0x23 */
 /* @sim_err 8 */
 
 /* A variable length is evaluated where its declarator or typedef is,

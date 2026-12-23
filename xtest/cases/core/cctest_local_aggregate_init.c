@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x38840f00 */
-/* @exp_ticks 0x7b */
-/* @sim_err 20 */
+/* @exp_ticks 0x5f */
+/* @sim_err 16 */
 static unsigned acc = 2166136261u;
 static void mix(unsigned v) { acc ^= v; acc *= 16777619u; }
 static volatile int sv = 3;

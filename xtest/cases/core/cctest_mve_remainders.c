@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x43a02c79 */
-/* @exp_ticks 0x217 */
-/* @sim_err 86 */
+/* @exp_ticks 0x204 */
+/* @sim_err 83 */
 
 /* Loops of constant counts whose kernels take more than one register per
    value: a product read a pass after the next one starts, and a load read

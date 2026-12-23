@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x0 */
-/* @exp_ticks 0x10 */
+/* @exp_ticks 0xf */
 /* @sim_err 8 */
 volatile unsigned k = 1;
 int test_main(void)

@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x11 */
-/* @exp_ticks 0x15 */
+/* @exp_ticks 0x14 */
 /* @sim_err 8 */
 
 /* An assignment's value is the left operand's after the store: a

@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x79 */
-/* @exp_ticks 0x15 */
+/* @exp_ticks 0x14 */
 /* @sim_err 8 */
 
 /* C99 6.2.7p2, 6.7.2.3p4: `extern struct X x;` declares x while struct X

@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x0 */
-/* @exp_ticks 0x23 */
+/* @exp_ticks 0x21 */
 /* @sim_err 8 */
 
 /* C99 6.3.2.1p3, 6.6p9: an array that is a member or an element of an

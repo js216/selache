@@ -4,8 +4,8 @@
 // Adapted for the cctest harness 2026 by Jakob Kastelic (scc 66f99bc)
 
 /* @expect 0x0 */
-/* @exp_ticks 0x33 */
-/* @sim_err 9 */
+/* @exp_ticks 0x2c */
+/* @sim_err 8 */
 
 static int
 decay(int argc, char *argv[])

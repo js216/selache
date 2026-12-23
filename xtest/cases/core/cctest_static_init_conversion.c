@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0xfff */
-/* @exp_ticks 0x25 */
+/* @exp_ticks 0x23 */
 /* @sim_err 8 */
 
 /* Static initializers are folded by their own evaluator, which carried a

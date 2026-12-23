@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x0 */
-/* @exp_ticks 0x1e50 */
-/* @sim_err 1242 */
+/* @exp_ticks 0x186b */
+/* @sim_err 1001 */
 
 /* The base of arr_30 stays in a register across the inner loop, read by
    an add merged into a load.  The loop-top rename must see that read and

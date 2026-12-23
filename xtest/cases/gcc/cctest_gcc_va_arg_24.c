@@ -4,8 +4,8 @@
 // Adapted for the cctest harness 2026 by Jakob Kastelic (GCC 15.3.0)
 
 /* @expect 0x0 */
-/* @exp_ticks 0x3fd */
-/* @sim_err 164 */
+/* @exp_ticks 0x3b2 */
+/* @sim_err 152 */
 
 /* The purpose of this code is to test argument passing of a tuple of
    11 integers, with the break point between named and unnamed arguments

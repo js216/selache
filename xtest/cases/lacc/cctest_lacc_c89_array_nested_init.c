@@ -4,7 +4,7 @@
 // Adapted for the cctest harness 2026 by Jakob Kastelic (lacc 3083984)
 
 /* @expect 0x60 */
-/* @exp_ticks 0x10 */
+/* @exp_ticks 0xf */
 /* @sim_err 8 */
 
 int foo[4][3][2] = {{{0}}};

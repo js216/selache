@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x2f0 */
-/* @exp_ticks 0x20 */
+/* @exp_ticks 0x1c */
 /* @sim_err 8 */
 /* Two arguments of one call holding the same constant: the constant is
  * loaded once and the second argument is a copy of the first.  Both are

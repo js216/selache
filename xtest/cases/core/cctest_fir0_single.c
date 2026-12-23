@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x82608a93 */
-/* @exp_ticks 0x2f8 */
-/* @sim_err 122 */
+/* @exp_ticks 0x2ec */
+/* @sim_err 120 */
 
 // One single-rate pass of FIR0 over random floats, its outputs hashed.  On
 // the host the same sums are worked longhand in the accelerator's order: four

@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0xb */
-/* @exp_ticks 0x18 */
+/* @exp_ticks 0x17 */
 /* @sim_err 8 */
 
 /* A `goto` may jump into a block (C99 6.8.6.1), so a fold that proves code

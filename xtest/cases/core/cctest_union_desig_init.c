@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0xf40 */
-/* @exp_ticks 0x70 */
-/* @sim_err 18 */
+/* @exp_ticks 0x64 */
+/* @sim_err 16 */
 struct P { int a, b; };
 union U1 { int i; char c[4]; };
 union U2 { int i; int a[3]; };

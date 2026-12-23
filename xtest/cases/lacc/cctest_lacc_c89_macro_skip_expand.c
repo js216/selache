@@ -4,8 +4,8 @@
 // Adapted for the cctest harness 2026 by Jakob Kastelic (lacc 3083984)
 
 /* @expect 0xf */
-/* @exp_ticks 0x21f95 */
-/* @sim_err 22266 */
+/* @exp_ticks 0x31f */
+/* @sim_err 128 */
 /* @expect_out */
 
 #ifdef FOO

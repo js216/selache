@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x55 */
-/* @exp_ticks 0x606 */
-/* @sim_err 247 */
+/* @exp_ticks 0x5b4 */
+/* @sim_err 234 */
 #include <math.h>
 
 int test_main(void)

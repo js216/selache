@@ -4,7 +4,7 @@
 
 /* @expect 0x55 */
 /* @exp_ticks 0x1ee39b */
-/* @sim_err 320956 */
+/* @sim_err 323896 */
 /* @board_only */
 
 /* Passes of FIR0 through sel_fir_run, single rate, decimating and

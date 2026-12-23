@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0xffffffff */
-/* @exp_ticks 0x27 */
+/* @exp_ticks 0x23 */
 /* @sim_err 8 */
 
 /* selcc fills `crc32_tab` with the csmith table and empties

@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x0 */
-/* @exp_ticks 0x27 */
+/* @exp_ticks 0x24 */
 /* @sim_err 8 */
 
 /* C99 6.7.5, 6.2.1p4, 6.7.7, 6.9.1p6, 6.7.5.2: `char (x[3])[4]` and a

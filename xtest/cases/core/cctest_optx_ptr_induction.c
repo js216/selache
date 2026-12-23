@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0xf000 */
-/* @exp_ticks 0x7f4a */
+/* @exp_ticks 0x7f49 */
 /* @sim_err 5214 */
 
 static unsigned arr[256];

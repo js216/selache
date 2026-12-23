@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x920baf20 */
-/* @exp_ticks 0x33d9 */
-/* @sim_err 2124 */
+/* @exp_ticks 0x33c7 */
+/* @sim_err 2121 */
 
 // Clearing the accelerator's enable does not abort it.  Once a pass is done,
 // ACDONE stays set through the disable until DMASTAT is read.  Cleared while

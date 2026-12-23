@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x1 */
-/* @exp_ticks 0xf */
+/* @exp_ticks 0xe */
 /* @sim_err 8 */
 /* C99 6.3.1.8: `unsigned long | int` is an unsigned long, so the result
  * of `4 | -18` is 4294967278, and comparing it against a long long --

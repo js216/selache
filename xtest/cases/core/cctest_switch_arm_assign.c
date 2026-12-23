@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x347 */
-/* @exp_ticks 0x1b */
+/* @exp_ticks 0x1a */
 /* @sim_err 8 */
 /* Only some arms of a switch run, so what an arm assigns is not known
    after the switch, and an arm label is reached from the dispatch rather

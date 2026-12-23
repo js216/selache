@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0xff */
-/* @exp_ticks 0x17 */
+/* @exp_ticks 0x16 */
 /* @sim_err 8 */
 
 /* The size of an array declared without one comes from its initializer

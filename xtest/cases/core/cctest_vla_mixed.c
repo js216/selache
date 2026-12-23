@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x2e5 */
-/* @exp_ticks 0xae */
-/* @sim_err 28 */
+/* @exp_ticks 0x6f */
+/* @sim_err 18 */
 static volatile int s3 = 3, s4 = 4, s2 = 2;
 int test_main(void)
 {

@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0xa6ae99b9 */
-/* @exp_ticks 0x19eb */
-/* @sim_err 1062 */
+/* @exp_ticks 0x191c */
+/* @sim_err 1029 */
 
 /* Dividends widened from words and full 64-bit ones, each divided by
    constants of every kind: nearer zero than the divisor, fitting a word,

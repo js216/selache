@@ -4,8 +4,8 @@
 // Adapted for the cctest harness 2026 by Jakob Kastelic (acwj 84855ea)
 
 /* @expect 0x0 */
-/* @exp_ticks 0x518d4 */
-/* @sim_err 53446 */
+/* @exp_ticks 0xac5 */
+/* @sim_err 442 */
 /* @expect_out */
 
 #include <stdio.h>

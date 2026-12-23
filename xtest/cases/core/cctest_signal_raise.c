@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0xFF */
-/* @exp_ticks 0xd7 */
-/* @sim_err 35 */
+/* @exp_ticks 0xc8 */
+/* @sim_err 32 */
 
 /* C99 7.14: signal returns the previous handler, SIG_ERR and a positive
  * errno for no such signal; raise calls the handler with the signal, the

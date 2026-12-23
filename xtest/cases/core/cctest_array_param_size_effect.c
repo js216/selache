@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x26 */
-/* @exp_ticks 0x14 */
+/* @exp_ticks 0x11 */
 /* @sim_err 8 */
 
 /* The size expression of an array parameter is evaluated on entry, side

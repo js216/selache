@@ -4,7 +4,7 @@
 // Adapted for the cctest harness 2026 by Jakob Kastelic (scc 66f99bc)
 
 /* @expect 0x0 */
-/* @exp_ticks 0x36 */
+/* @exp_ticks 0x35 */
 /* @sim_err 9 */
 
 float f1 = 1.0;

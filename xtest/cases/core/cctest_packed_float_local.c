@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x1f623389 */
-/* @exp_ticks 0x4d */
-/* @sim_err 13 */
+/* @exp_ticks 0x40 */
+/* @sim_err 11 */
 
 /* An automatic array of a packed struct whose float member sits at byte
    offset 1.  The static case goes through the byte packer at compile

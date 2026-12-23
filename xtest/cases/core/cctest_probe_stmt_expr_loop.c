@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x77 */
-/* @exp_ticks 0xf */
+/* @exp_ticks 0xe */
 /* @sim_err 8 */
 
 int test_main(void){ int s=0; for(int i=0;i<7;i++) s+=i; int x=s+98; return x; }

@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0xf */
-/* @exp_ticks 0x25 */
+/* @exp_ticks 0x21 */
 /* @sim_err 8 */
 
 /* A length is evaluated where its declarator is (C99 6.7.5.2p4): `int

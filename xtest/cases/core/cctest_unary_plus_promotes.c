@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x1f */
-/* @exp_ticks 0x19 */
+/* @exp_ticks 0x18 */
 /* @sim_err 8 */
 
 /* Unary + yields its operand promoted (C99 6.5.3.3p2): `sizeof(+c)` of

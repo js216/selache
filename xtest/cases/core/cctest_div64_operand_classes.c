@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x4d4b409c */
-/* @exp_ticks 0x29639 */
-/* @sim_err 27125 */
+/* @exp_ticks 0x269ef */
+/* @sim_err 25311 */
 
 /* Each pair of these values, signed and unsigned, divided and taken the
    remainder of: words, a divisor that fits a word above and below 2^31,

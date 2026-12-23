@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0xba9091d0 */
-/* @exp_ticks 0x48a3d */
+/* @exp_ticks 0x48a3c */
 /* @sim_err 47606 */
 
 /* LCNTR takes a count of 16 bits from the instruction.  A known count

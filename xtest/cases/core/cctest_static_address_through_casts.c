@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x1f */
-/* @exp_ticks 0x20 */
+/* @exp_ticks 0x1f */
 /* @sim_err 8 */
 
 /* An address constant may index a constant pointer either way and reach

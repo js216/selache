@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x3cb42204 */
-/* @exp_ticks 0xc7 */
-/* @sim_err 32 */
+/* @exp_ticks 0xbe */
+/* @sim_err 31 */
 static volatile int gv[6] = {-23, -82, 46, 14, 29, -22};
 
 static unsigned callee0(int k)

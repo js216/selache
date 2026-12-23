@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x0 */
-/* @exp_ticks 0x21 */
+/* @exp_ticks 0x1f */
 /* @sim_err 8 */
 
 /* C99 6.2.1p4, 6.5.2.2p7: a typedef name in a file-scope declaration --

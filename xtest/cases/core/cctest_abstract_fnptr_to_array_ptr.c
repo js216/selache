@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0xf */
-/* @exp_ticks 0x15 */
+/* @exp_ticks 0x14 */
 /* @sim_err 8 */
 
 /* `int (*(*)(void))[3]`, a pointer to a function returning a pointer to

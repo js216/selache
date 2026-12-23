@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x3fa8e305 */
-/* @exp_ticks 0xed */
+/* @exp_ticks 0xe9 */
 /* @sim_err 38 */
 /* A variable divisor goes to ___div32., and counting that helper as a
  * basic-block boundary made the divisor live across a spill.

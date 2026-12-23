@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x2A */
-/* @exp_ticks 0x20 */
+/* @exp_ticks 0x1f */
 /* @sim_err 8 */
 
 struct s { int a; int b[2]; } sv;

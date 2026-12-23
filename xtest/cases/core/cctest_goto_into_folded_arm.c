@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x2a */
-/* @exp_ticks 0x2b */
+/* @exp_ticks 0x2a */
 /* @sim_err 8 */
 
 /* Every label below sits in code a fold can prove unreachable -- the untaken

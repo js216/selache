@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x0 */
-/* @exp_ticks 0x72 */
-/* @sim_err 19 */
+/* @exp_ticks 0x5b */
+/* @sim_err 15 */
 #include <stdint.h>
 #include <stdarg.h>
 

@@ -4,8 +4,8 @@
 // Adapted for the cctest harness 2026 by Jakob Kastelic (tinycc e23dabed154a)
 
 /* @expect 0x0 */
-/* @exp_ticks 0xda7da8 */
-/* @sim_err 2291043 */
+/* @exp_ticks 0x10899 */
+/* @sim_err 10838 */
 /* @expect_out */
 
 /* example from http://barnyard.syr.edu/quickies/hanoi.c */

@@ -4,7 +4,7 @@
 // Adapted for the cctest harness 2026 by Jakob Kastelic (scc 66f99bc)
 
 /* @expect 0x0 */
-/* @exp_ticks 0xe5 */
+/* @exp_ticks 0xe4 */
 /* @sim_err 37 */
 
 #define a(x) #   x

@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x0 */
-/* @exp_ticks 0x45 */
-/* @sim_err 12 */
+/* @exp_ticks 0x40 */
+/* @sim_err 11 */
 
 /* Under pack(1) a short member can sit at an odd address: by its offset,
    in an array of such structs, or both.  Reached through ->, an index or

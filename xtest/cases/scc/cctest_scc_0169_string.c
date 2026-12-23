@@ -4,7 +4,7 @@
 // Adapted for the cctest harness 2026 by Jakob Kastelic (scc 66f99bc)
 
 /* @expect 0x0 */
-/* @exp_ticks 0x4f */
+/* @exp_ticks 0x4e */
 /* @sim_err 13 */
 
 char s0[] = "foo";

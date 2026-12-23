@@ -4,8 +4,8 @@
 // Adapted for the cctest harness 2026 by Jakob Kastelic (embench-iot 09c2ed8)
 
 /* @expect 0x0 */
-/* @exp_ticks 0x7e5b */
-/* @sim_err 5176 */
+/* @exp_ticks 0x6649 */
+/* @sim_err 4190 */
 
 /* BEEBS Nettle-AES
 

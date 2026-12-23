@@ -4,8 +4,8 @@
 // Adapted for the cctest harness 2026 by Jakob Kastelic (GCC 15.3.0)
 
 /* @expect 0x0 */
-/* @exp_ticks 0x2ab */
-/* @sim_err 110 */
+/* @exp_ticks 0x2a7 */
+/* @sim_err 109 */
 
 /* { dg-do run } */
 /* Note both PHI-OPT and the loop if conversion pass converts the inner if to be branchless using min/max. */

@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x130e */
-/* @exp_ticks 0x27 */
+/* @exp_ticks 0x25 */
 /* @sim_err 8 */
 struct S {
    signed int f0 : 6;

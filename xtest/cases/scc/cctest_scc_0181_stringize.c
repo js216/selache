@@ -4,7 +4,7 @@
 // Adapted for the cctest harness 2026 by Jakob Kastelic (scc 66f99bc)
 
 /* @expect 0x0 */
-/* @exp_ticks 0x49 */
+/* @exp_ticks 0x48 */
 /* @sim_err 12 */
 
 #define XSTR(x) #x

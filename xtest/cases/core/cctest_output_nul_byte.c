@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x0 */
-/* @exp_ticks 0x90d1 */
-/* @sim_err 5934 */
+/* @exp_ticks 0xbc */
+/* @sim_err 31 */
 /* @expect_out */
 
 /* A case may print a NUL byte, and its output is matched with it, on the

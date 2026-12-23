@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x54663 */
-/* @exp_ticks 0xbe */
-/* @sim_err 31 */
+/* @exp_ticks 0xa5 */
+/* @sim_err 27 */
 /* @sources block_scope_prototype_defs.c */
 
 /* A function declared inside a block has external linkage, and its

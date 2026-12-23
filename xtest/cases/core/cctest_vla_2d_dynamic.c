@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x4d5 */
-/* @exp_ticks 0xa4 */
-/* @sim_err 27 */
+/* @exp_ticks 0x99 */
+/* @sim_err 25 */
 static volatile int sv3 = 3, sv4 = 4, sv1 = 1;
 static int touch(int *p, int v) { *p = v; return v; }
 int test_main(void)

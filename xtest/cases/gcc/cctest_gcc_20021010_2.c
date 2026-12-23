@@ -4,8 +4,8 @@
 // Adapted for the cctest harness 2026 by Jakob Kastelic (GCC 15.3.0)
 
 /* @expect 0x0 */
-/* @exp_ticks 0x34 */
-/* @sim_err 9 */
+/* @exp_ticks 0x31 */
+/* @sim_err 8 */
 
 /* cse.c failure on x86 target.
    Contributed by Stuart Hastings 10 Oct 2002 <stuart@apple.com> */

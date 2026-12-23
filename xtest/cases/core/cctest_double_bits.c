@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x69c02a09 */
-/* @exp_ticks 0x2656 */
-/* @sim_err 1571 */
+/* @exp_ticks 0x1f0f */
+/* @sim_err 1273 */
 
 union bits {
 	double d;

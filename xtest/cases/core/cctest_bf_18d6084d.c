@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x1a5cb */
-/* @exp_ticks 0x36 */
-/* @sim_err 9 */
+/* @exp_ticks 0x2f */
+/* @sim_err 8 */
 struct S {
    unsigned int f0 : 14;
    unsigned int f1 : 9;

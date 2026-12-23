@@ -4,8 +4,8 @@
 // Adapted for the cctest harness 2026 by Jakob Kastelic (GCC 15.3.0)
 
 /* @expect 0x0 */
-/* @exp_ticks 0x100 */
-/* @sim_err 41 */
+/* @exp_ticks 0xe6 */
+/* @sim_err 37 */
 
 /* Test for compound literals: in C99 only.  Test for valid uses.  */
 /* Origin: Joseph Myers <jsm28@cam.ac.uk> */

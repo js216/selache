@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x0 */
-/* @exp_ticks 0x40 */
-/* @sim_err 11 */
+/* @exp_ticks 0x27 */
+/* @sim_err 8 */
 
 /* The inner loop leaves p at 54, and the outer loop's next pass reads it
    before the inner loop sets it again (C99 6.8.5.3), so a hardware loop

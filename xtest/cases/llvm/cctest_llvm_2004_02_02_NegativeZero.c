@@ -4,8 +4,8 @@
 // Adapted for the cctest harness 2026 by Jakob Kastelic (llvm-test-suite 49aac30)
 
 /* @expect 0x0 */
-/* @exp_ticks 0xb0b53 */
-/* @sim_err 115809 */
+/* @exp_ticks 0xde0 */
+/* @sim_err 569 */
 /* @expect_out */
 
 extern int printf(const char *str, ...);

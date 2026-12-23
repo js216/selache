@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x249ad100 */
-/* @exp_ticks 0x34 */
-/* @sim_err 9 */
+/* @exp_ticks 0x2f */
+/* @sim_err 8 */
 struct t0 {
    unsigned char m0[3][2];
    long m1[3][3];

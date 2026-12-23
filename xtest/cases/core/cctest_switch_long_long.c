@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x0 */
-/* @exp_ticks 0x53 */
-/* @sim_err 14 */
+/* @exp_ticks 0x51 */
+/* @sim_err 13 */
 
 /* A `switch` on a 64-bit value compared only its low word, so every
    case label whose low half matched was taken: 2^32 landed on

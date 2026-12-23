@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x0 */
-/* @exp_ticks 0x25 */
+/* @exp_ticks 0x22 */
 /* @sim_err 8 */
 
 /* Under pack(1) b takes bits 7 to 34, and a long long field may cross a

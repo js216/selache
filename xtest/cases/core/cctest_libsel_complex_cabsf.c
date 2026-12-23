@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x55 */
-/* @exp_ticks 0x53 */
-/* @sim_err 14 */
+/* @exp_ticks 0x51 */
+/* @sim_err 13 */
 
 #include <complex.h>
 #include <math.h>

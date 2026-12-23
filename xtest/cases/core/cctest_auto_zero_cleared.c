@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x0 */
-/* @exp_ticks 0x11aa */
+/* @exp_ticks 0x11a9 */
 /* @sim_err 724 */
 
 /* The link may put an uninitialised static in L1, where nothing is loaded

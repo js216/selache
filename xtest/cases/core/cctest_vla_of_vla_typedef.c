@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x7f */
-/* @exp_ticks 0x35 */
+/* @exp_ticks 0x33 */
 /* @sim_err 9 */
 
 /* `B b[n]` with `typedef int B[x]` is `int b[n][x]`: its size, its rows'

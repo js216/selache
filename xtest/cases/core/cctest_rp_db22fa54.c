@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x32205834 */
-/* @exp_ticks 0x52 */
-/* @sim_err 14 */
+/* @exp_ticks 0x47 */
+/* @sim_err 12 */
 static volatile int gv[6] = {20, 16, 77, 73, -10, -8};
 
 static unsigned churn(int a, int b)

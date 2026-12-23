@@ -4,8 +4,8 @@
 // Adapted for the cctest harness 2026 by Jakob Kastelic (lacc 3083984)
 
 /* @expect 0x4 */
-/* @exp_ticks 0x90cd */
-/* @sim_err 5932 */
+/* @exp_ticks 0x5d */
+/* @sim_err 15 */
 /* @expect_out */
 
 static const char *x86_64_registers[][4] = {

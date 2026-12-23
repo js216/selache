@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x121 */
-/* @exp_ticks 0x3d */
+/* @exp_ticks 0x39 */
 /* @sim_err 10 */
 /* A pointer in a `#pragma pack(1)` struct sits at a byte no data word
    starts on, so its four bytes straddle two words and no `.VAR` slot can

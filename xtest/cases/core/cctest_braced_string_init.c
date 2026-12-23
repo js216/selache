@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x0 */
-/* @exp_ticks 0x17 */
+/* @exp_ticks 0x16 */
 /* @sim_err 8 */
 
 /* C99 6.7.8p14: the string may be enclosed in braces.  `char b[] =

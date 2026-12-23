@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x0 */
-/* @exp_ticks 0x18 */
+/* @exp_ticks 0x16 */
 /* @sim_err 8 */
 
 /* C99 6.7.5.3p7: `buf_t b` as a parameter, buf_t naming an array, is an

@@ -4,8 +4,8 @@
 // Adapted for the cctest harness 2026 by Jakob Kastelic (GCC 15.3.0)
 
 /* @expect 0x0 */
-/* @exp_ticks 0x70143 */
-/* @sim_err 73452 */
+/* @exp_ticks 0x7009a */
+/* @sim_err 73425 */
 
 /* { dg-do run } */
 /* { dg-options "-O2 -funswitch-loops" } */

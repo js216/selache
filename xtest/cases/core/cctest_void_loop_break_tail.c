@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x3A2 */
-/* @exp_ticks 0x52 */
-/* @sim_err 14 */
+/* @exp_ticks 0x4e */
+/* @sim_err 13 */
 
 /* `for (;;)` has no test to leave by, so its exit label is reached only by
  * the `break` out of the block: the function still returns. */

@@ -4,7 +4,7 @@
 
 /* @expect 0x40abe3ed */
 /* @exp_ticks 0x1c8d */
-/* @sim_err 1169 */
+/* @sim_err 1170 */
 /* @max_ticks 59200 */
 /* @slow_without restrict_loads */
 

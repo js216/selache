@@ -4,8 +4,8 @@
 // Adapted for the cctest harness 2026 by Jakob Kastelic (GCC 15.3.0)
 
 /* @expect 0x0 */
-/* @exp_ticks 0x3f */
-/* @sim_err 11 */
+/* @exp_ticks 0x3b */
+/* @sim_err 10 */
 
 /* PR rtl-optimization/20527
    Mishandled postincrement.  This test-case is derived from the

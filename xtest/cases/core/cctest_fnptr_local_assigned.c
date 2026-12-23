@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x2a */
-/* @exp_ticks 0x18 */
+/* @exp_ticks 0x16 */
 /* @sim_err 8 */
 
 /* `p = c; return p(n);`: the call reads p, so the store to it stays.  It

@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x4b */
-/* @exp_ticks 0x30 */
+/* @exp_ticks 0x2f */
 /* @sim_err 8 */
 /* A hardware loop is armed by its `DO`, which loads LCNTR and pushes the
    loop stack.  Reaching a label inside the body any other way leaves

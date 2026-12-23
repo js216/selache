@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x0 */
-/* @exp_ticks 0x17a */
-/* @sim_err 61 */
+/* @exp_ticks 0x177 */
+/* @sim_err 60 */
 
 /* The loop keeps two globals in registers and stores them after it, the
    first counting the passes; the second takes a 64-bit division's result

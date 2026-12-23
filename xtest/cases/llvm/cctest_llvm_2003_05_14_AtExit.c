@@ -4,8 +4,8 @@
 // Adapted for the cctest harness 2026 by Jakob Kastelic (llvm-test-suite 49aac30)
 
 /* @expect 0x0 */
-/* @exp_ticks 0x121da */
-/* @sim_err 11873 */
+/* @exp_ticks 0xcd */
+/* @sim_err 33 */
 /* @expect_out */
 
 /* This test checks to make sure that LLI and the JIT both implement at_exit 

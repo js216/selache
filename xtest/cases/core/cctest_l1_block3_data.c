@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x0 */
-/* @exp_ticks 0x15056 */
-/* @sim_err 13777 */
+/* @exp_ticks 0x15054 */
+/* @sim_err 13776 */
 
 /* Blocks 1 and 2 take the first 280 KB or so of initialised data; the
    rest goes to block 3, whose boot-stream addresses selload once left

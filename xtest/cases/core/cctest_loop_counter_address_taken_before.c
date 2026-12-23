@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x0 */
-/* @exp_ticks 0x19 */
+/* @exp_ticks 0x17 */
 /* @sim_err 8 */
 
 /* j's address escapes before the loop, and peek reads j through it after

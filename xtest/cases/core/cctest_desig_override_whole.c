@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0xd3094 */
-/* @exp_ticks 0x22 */
+/* @exp_ticks 0x1f */
 /* @sim_err 8 */
 
 /* C99 6.7.8p19: an initializer for a whole subobject overrides every

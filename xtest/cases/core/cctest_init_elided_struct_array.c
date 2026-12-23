@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x7 */
-/* @exp_ticks 0x16 */
+/* @exp_ticks 0x15 */
 /* @sim_err 8 */
 
 /* `{ { 1, 2, 3, 4 } }` for an array of `struct S { unsigned u[4]; }`: each

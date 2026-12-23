@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0xcf69905 */
-/* @exp_ticks 0x9c */
-/* @sim_err 25 */
+/* @exp_ticks 0x66 */
+/* @sim_err 17 */
 struct s0 {
    long m0[3];
    short m1[3];
