@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x0 */
-/* @exp_ticks 0x14f4 */
-/* @sim_err 859 */
+/* @exp_ticks 0x14df */
+/* @sim_err 855 */
 
 /* A nonzero answer is the index of the first cell that
    disagreed with the host, plus one:

@@ -12,7 +12,7 @@ use crate::det_hash::HashSet;
 use std::sync::OnceLock;
 
 /// Every switch, with what turning it off leaves.
-pub const SWITCHES: [(&str, &str); 163] = [
+pub const SWITCHES: [(&str, &str); 164] = [
     ("add_chains", "a run of constant adds whose intermediate sums nothing else reads stays one add per step"),
     ("address_regs", "a load or store through an address a loop computes or keeps goes by way of I4, set right before it"),
     ("all_late", "a loop pipelined in a SIMD region places only its loads as late as their readers let them"),
@@ -31,6 +31,7 @@ pub const SWITCHES: [(&str, &str); 163] = [
     ("broadcast_loads", "a word both SIMD lanes read, loaded in the body, stops the pairing"),
     ("ccp", "a branch the constants decide is still tested, and the code only it reached is kept"),
     ("ccp_floats", "constant propagation leaves float adds, subtracts, multiplies and divides of the values it knows computed"),
+    ("ccp_results", "constant propagation leaves an integer computation whose one value it knows computed"),
     ("circ_offsets", "circular walks accessed at offsets from the pointer stay off the DAGs"),
     ("circptr", "__builtin_circptr is computed in integer arithmetic, not by B/L registers"),
     ("compare_loops", "a loop with a compare and a conditional copy in it is not pipelined"),

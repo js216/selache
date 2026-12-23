@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0xfffff */
-/* @exp_ticks 0xad */
-/* @sim_err 28 */
+/* @exp_ticks 0xa8 */
+/* @sim_err 27 */
 
 /* A pointer to a variable-length array type points at an object of that
    type's run-time size (C99 6.5.3.4p2, 6.5.6p8, 6.7.5.2p6): sizeof of

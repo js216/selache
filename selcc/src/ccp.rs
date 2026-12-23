@@ -206,6 +206,39 @@ fn w32(v: i64) -> i64 {
     v as i32 as i64
 }
 
+/// The load of the one value `st`, the state after `op`, gives the
+/// result of `op`, a 32-bit integer computation.  A register of a pair
+/// holds the 64-bit value it was set to, so a result is loaded only
+/// where its value is its own low word.  A 64-bit result is left: its
+/// pair's high word may have been set apart from the value tracked for
+/// its low register, and a widening made a 64-bit constant, which a
+/// product or shift of it keeps in its loop (cctest_gcc_dg_pr97459_1's
+/// `(T) 1 << i`, +1.3 %).  So are a copy and a conditional move: they
+/// set a value where paths join, and as a load each path's constant
+/// became a branch of its own (cctest_gcc_951003_1 +23 %).
+fn known_result(op: &IrOp, st: &State) -> Option<IrOp> {
+    if !matches!(
+        op,
+        IrOp::Add(..)
+            | IrOp::Sub(..)
+            | IrOp::Mul(..)
+            | IrOp::BitAnd(..)
+            | IrOp::BitOr(..)
+            | IrOp::BitXor(..)
+            | IrOp::BitNot(..)
+            | IrOp::Shl(..)
+            | IrOp::Shr(..)
+            | IrOp::Lshr(..)
+            | IrOp::Neg(..)
+            | IrOp::LongLongToInt(..)
+    ) {
+        return None;
+    }
+    let d = *dest_vregs(op).first()?;
+    let v = st.get(Loc::Reg(d)).filter(|v| v.len() == 1)?[0];
+    (v == w32(v)).then_some(IrOp::LoadImm(d, v))
+}
+
 fn one(v: i64) -> Option<Values> {
     Some(vec![v])
 }
@@ -837,6 +870,7 @@ pub fn propagate_constants(ops: &[IrOp], objects: &[(u32, u32)], plain: &dyn Fn(
     }
 
     let flags_read = crate::loops::flags_live_out(ops);
+    let results = !crate::switches::off("ccp_results");
     let mut out = Vec::with_capacity(ops.len());
     for (b, &start) in starts.iter().enumerate() {
         let Some(e) = &entry[b] else {
@@ -878,6 +912,16 @@ pub fn propagate_constants(ops: &[IrOp], objects: &[(u32, u32)], plain: &dyn Fn(
                 _ => Some(op.clone()),
             };
             step(&mut st, start + i, op, &cx);
+            // An integer result the values decide, where nothing reads
+            // the flags its op sets, is loaded: a comparison's 0 or 1
+            // shifted out leaves one value no constant_fold can see
+            // (cctest_csmith_552473f8's safe shift of `(x != 76) >> 2`,
+            // known only while its slot was not forwarded to a register).
+            // SELCC_NO=ccp_results: computed.
+            let new = match (new, known_result(op, &st)) {
+                (Some(n), Some(k)) if n == *op && !flags_read[start + i] && results => Some(k),
+                (n, _) => n,
+            };
             if let Some(new) = new {
                 out.push(new);
             }
@@ -981,6 +1025,40 @@ mod tests {
         ];
         let out = propagate_constants(&ops, &[], &|_| true);
         assert!(out.iter().any(|op| matches!(op, IrOp::FAdd(..))), "{out:?}");
+    }
+
+    #[test]
+    fn a_result_the_values_decide_is_loaded() {
+        // ((f() != 76) >> 2): 0 or 1 shifted out is 0, a register set
+        // by a compute no constant_fold can see through.
+        let ops = vec![
+            call(1, "f", vec![]),
+            IrOp::LoadImm(2, 76),
+            IrOp::Cmp(1, 2),
+            IrOp::LoadImm(3, 0),
+            IrOp::LoadImm(4, 1),
+            IrOp::CondMove(3, 4, Cond::Ne),
+            IrOp::LoadImm(5, -2),
+            IrOp::Shr(6, 3, 5),
+            IrOp::Ret(Some(6)),
+        ];
+        let out = propagate_constants(&ops, &[], &|_| true);
+        assert!(out.contains(&IrOp::LoadImm(6, 0)), "{out:?}");
+        assert!(out.contains(&IrOp::CondMove(3, 4, Cond::Ne)), "{out:?}");
+    }
+
+    #[test]
+    fn a_result_whose_flags_are_read_stays() {
+        let ops = vec![
+            call(1, "f", vec![]),
+            IrOp::LoadImm(2, 0),
+            IrOp::LoadImm(3, 0),
+            IrOp::BitOr(4, 2, 3),
+            IrOp::CondMove(4, 1, Cond::Eq),
+            IrOp::Ret(Some(4)),
+        ];
+        let out = propagate_constants(&ops, &[], &|_| true);
+        assert!(out.contains(&IrOp::BitOr(4, 2, 3)), "{out:?}");
     }
 
     #[test]

@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0xe82066f */
-/* @exp_ticks 0x9cc */
-/* @sim_err 402 */
+/* @exp_ticks 0x999 */
+/* @sim_err 394 */
 
 #include <float.h>
 #include <iso646.h>

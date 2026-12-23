@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x0 */
-/* @exp_ticks 0x15054 */
+/* @exp_ticks 0x15052 */
 /* @sim_err 13776 */
 
 /* Blocks 1 and 2 take the first 280 KB or so of initialised data; the

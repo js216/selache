@@ -3006,6 +3006,10 @@ pub fn cse_constant_loads(ops: &[IrOp]) -> Vec<IrOp> {
             IrOp::LoadImm(dst, val) => {
                 if let Some(&src) = live32.get(val) {
                     if src != *dst {
+                        // `dst` now holds `val`, whatever constant was
+                        // cached against it before: left cached, a later
+                        // load of that one became a Copy of `val`.
+                        forget_vreg(&mut live32, &mut live64, *dst);
                         out.push(IrOp::Copy(*dst, src));
                     } else {
                         out.push(op.clone());
@@ -3025,6 +3029,8 @@ pub fn cse_constant_loads(ops: &[IrOp]) -> Vec<IrOp> {
             IrOp::LoadImm64(dst, val) => {
                 if let Some(&src) = live64.get(val) {
                     if src != *dst {
+                        forget_vreg(&mut live32, &mut live64, *dst);
+                        forget_vreg(&mut live32, &mut live64, *dst + 1);
                         out.push(IrOp::Copy64(*dst, src));
                     } else {
                         out.push(op.clone());
@@ -6203,6 +6209,36 @@ mod tests {
             out.iter().any(|op| matches!(op, IrOp::Copy(3, 1))),
             "second 0xFF load should become Copy(3, 1), got: {out:?}"
         );
+    }
+
+    #[test]
+    fn cse_constant_loads_forgets_a_reloaded_vregs_constant() {
+        // v2 = 0, v1 = 1, then v2 = 1 (a Copy of v1): a later load of 0
+        // must not copy v2, which now holds 1.
+        let ops = vec![
+            IrOp::LoadImm(1, 1),
+            IrOp::LoadImm(2, 0),
+            IrOp::LoadImm(2, 1),
+            IrOp::LoadImm(3, 0),
+            IrOp::BitAnd(4, 2, 3),
+            IrOp::Ret(Some(4)),
+        ];
+        let out = cse_constant_loads(&ops);
+        assert!(out.contains(&IrOp::LoadImm(3, 0)), "{out:?}");
+        assert!(!out.contains(&IrOp::Copy(3, 2)), "{out:?}");
+    }
+
+    #[test]
+    fn cse_constant_loads_forgets_a_reloaded_pairs_constant() {
+        let ops = vec![
+            IrOp::LoadImm64(1, 1),
+            IrOp::LoadImm64(3, 0),
+            IrOp::LoadImm64(3, 1),
+            IrOp::LoadImm64(5, 0),
+            IrOp::Ret(Some(5)),
+        ];
+        let out = cse_constant_loads(&ops);
+        assert!(out.contains(&IrOp::LoadImm64(5, 0)), "{out:?}");
     }
 
     #[test]
