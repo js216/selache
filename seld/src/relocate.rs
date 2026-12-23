@@ -404,6 +404,10 @@ pub fn apply_relocations(
                                 "symbol `{sym_name}` resolved but no placed section found"
                             ))
                         })?
+                } else if sym.st_shndx == selelf::elf::SHN_ABS {
+                    // An absolute symbol of this object (a constant):
+                    // its value is the address, as for a global one.
+                    SymAddr::absolute(sym.st_value)
                 } else {
                     // A local symbol: its own section in this object.
                     let sec_idx = sym.st_shndx as usize;

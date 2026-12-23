@@ -13,6 +13,8 @@ pub const SHT_STRTAB: u32 = 3;
 pub const STB_GLOBAL: u8 = 1;
 pub const STB_WEAK: u8 = 2;
 pub const SHN_UNDEF: u16 = 0;
+/// The section index of an absolute symbol: its value is its address.
+pub const SHN_ABS: u16 = 0xfff1;
 
 // ELF object file types
 pub const ET_REL: u16 = 1;

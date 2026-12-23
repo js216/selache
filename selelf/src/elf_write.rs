@@ -11,7 +11,7 @@ use crate::attributes::{write_mem_kinds, MemKind, SHT_ATTRIBUTES};
 use crate::elf::{
     Endian, ELFDATA2LSB, ELF_MAGIC, SHF_ALLOC, SHF_EXECINSTR, SHF_WRITE, SHN_UNDEF, SHT_NOBITS,
     SHT_PROGBITS, SHT_RELA, SHT_STRTAB, SHT_SYMTAB, STB_GLOBAL, STB_LOCAL,
-    STB_WEAK, STT_FUNC, STT_NOTYPE, STT_OBJECT, STT_SECTION,
+    STB_WEAK, STT_FUNC, STT_NOTYPE, STT_OBJECT, STT_SECTION, SHN_ABS,
 };
 
 const ELF_HEADER_SIZE: usize = 52;
@@ -266,6 +266,19 @@ impl ElfWriter {
         });
     }
 
+    /// Add an absolute symbol (`SHN_ABS`) of binding `bind`: a constant,
+    /// which no section moves.
+    pub fn add_absolute(&mut self, name: &str, value: u32, bind: u8) {
+        self.symbols.push(Symbol {
+            name: name.to_string(),
+            section_idx: SHN_ABS,
+            value,
+            size: 0,
+            binding: bind,
+            sym_type: STT_NOTYPE,
+        });
+    }
+
     /// Add a local data-object symbol (`STT_OBJECT`). Used for static /
     /// file-scope initialised data (e.g. string literals).
     pub fn add_local_object(&mut self, name: &str, section: u16, offset: u32, size: u32) {
@@ -459,7 +472,11 @@ impl ElfWriter {
             .map(|(&sec_idx, relas)| {
                 let mut data = Vec::with_capacity(relas.len() * RELA_ENTRY_SIZE);
                 for rela in relas {
-                    let sym_idx = sym_name_to_idx.get(&rela.symbol_name).copied().unwrap_or(0);
+                    // A relocation names a symbol the table has: index 0 (no
+                    // symbol) would make it silently relocate against 0.
+                    let sym_idx = *sym_name_to_idx.get(&rela.symbol_name).unwrap_or_else(|| {
+                        panic!("relocation against `{}`, which has no symbol", rela.symbol_name)
+                    });
                     let r_info = ((sym_idx as u32) << 8) | (rela.rela_type as u32);
                     data.extend_from_slice(&e.write_u32(rela.offset));
                     data.extend_from_slice(&e.write_u32(r_info));

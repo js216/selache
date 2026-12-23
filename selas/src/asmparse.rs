@@ -220,12 +220,16 @@ impl<'a> AsmParser<'a> {
                 // initializer is not laid down, so it is refused rather than
                 // assembled to nothing (a zero-size object that the next one
                 // overlapped).
+                // N is 1 to 2^24 (64 MiB of words): `.VAR x[-1]` asked for
+                // 2^32 - 1 words, and the memory ran out laying them down.
                 if let Some(open) = name.find('[') {
                     let ok = !name.contains('=')
                         && name.ends_with(']')
-                        && parse_number(name[open + 1..name.len() - 1].trim()).is_some_and(|n| n > 0);
+                        && parse_number(name[open + 1..name.len() - 1].trim()).is_some_and(|n| (1..=1 << 24).contains(&n));
                     if !ok {
-                        return Err(fail(format!("unsupported .VAR array: {text} (only `.VAR name[N];`, N zero words)")));
+                        return Err(fail(format!(
+                            "unsupported .VAR array: {text} (only `.VAR name[N];`, N zero words, N from 1 to 2^24)"
+                        )));
                     }
                 }
                 Ok(Directive::Var(name))
@@ -349,8 +353,9 @@ fn parse_instruction_at_line(
         use selinstr::encode::{BranchTarget, Instruction as I};
         let fits = matches!(
             instr,
-            I::UregMemAccess { .. } | I::Modify { bitrev: false, .. } | I::CJump { .. }
-                | I::Branch { target: BranchTarget::Absolute(_), .. }
+            I::UregMemAccess { .. } | I::Modify { bitrev: false, .. } | I::CJump { .. } | I::CJumpPc { .. }
+                | I::Branch { target: BranchTarget::Absolute(_) | BranchTarget::PcRelative(_), .. }
+                | I::DoLoop { .. } | I::DoUntil { .. }
         );
         if label_ref.is_some() || !fits {
             return Err(Error::Parse { line, msg: format!("a label goes only in a 32-bit or 24-bit field: {text}") });
@@ -401,7 +406,7 @@ fn symbolic_operand(text: &str) -> Option<(String, String)> {
     let paren_after = |kw: &str| -> Option<usize> {
         let mut from = 0;
         while let Some(i) = up[from..].find(kw).map(|i| i + from) {
-            let word_start = i == 0 || !up[..i].ends_with(|c: char| c.is_alphanumeric() || "_.$".contains(c));
+            let word_start = i == 0 || !up[..i].ends_with(is_ident_char);
             let rest = &up[i + kw.len()..];
             if word_start && rest.trim_start().starts_with('(') {
                 return Some(i + kw.len() + (rest.len() - rest.trim_start().len()));
@@ -430,6 +435,40 @@ fn symbolic_operand(text: &str) -> Option<(String, String)> {
                 if let Some(r) = swap(c + 1, close) {
                     return Some(r);
                 }
+            }
+        }
+    }
+    // `(PC, e)` of a JUMP, CALL or CJUMP, and a DO loop's end `e` or
+    // `(PC, e)`: lbl + N is lbl's distance plus N (the field takes the
+    // offset N, which the label's distance or the relocation's addend
+    // completes).  `JUMP (PC, ext + 2)` used to be refused, and `DO ext + 2
+    // UNTIL LCE` became a relocation against a symbol named `ext + 2`.
+    // An N too wide for the field stays in the text for the field's own
+    // check to refuse (`DO ext + 0x400000 UNTIL LCE` was taken).
+    let pc_swap = |start: usize, end: usize| -> Option<(String, String)> {
+        let (sym, n) = sym_expr(&up[start..end])?;
+        Some((format!("{} {n} {}", &text[..start], &text[end..]), sym))
+    };
+    let mut from = 0;
+    while let Some(open) = up[from..].find('(').map(|i| i + from) {
+        from = open + 1;
+        let inner = up[open + 1..].trim_start();
+        if !inner.starts_with("PC") || !inner[2..].trim_start().starts_with(',') {
+            continue;
+        }
+        let Some(close) = find_matching_close_paren(&up, open) else { continue };
+        let comma = up[open..close].find(',')? + open;
+        if split_label_addend(up[comma + 1..close].trim()).is_some() {
+            return pc_swap(comma + 1, close);
+        }
+    }
+    if let Some(p) = up.find("DO ") {
+        let word_start = p == 0 || !up[..p].ends_with(is_ident_char);
+        let start = p + 3;
+        if let Some(end) = up[start..].find(" UNTIL").map(|e| e + start) {
+            if word_start && !up[start..end].trim_start().starts_with('(') && split_label_addend(up[start..end].trim()).is_some() {
+                let (sym, n) = sym_expr(&up[start..end])?;
+                return Some((format!("{}(PC, {n}){}", &text[..start], &text[end..]), sym));
             }
         }
     }
@@ -499,7 +538,7 @@ fn check_shape(text: &str, line: u32) -> Result<()> {
             rest = after;
         }
         let words: Vec<&str> = part
-            .split(|c: char| !(c.is_alphanumeric() || "_.$".contains(c)))
+            .split(|c: char| !is_ident_char(c))
             .filter(|w| !w.is_empty())
             .collect();
         for (i, w) in words.iter().enumerate() {
@@ -553,7 +592,7 @@ fn parse_instruction_inner_with_extra(
     // A register's name is no symbol: `JUMP (PC, I12)` was a branch to a
     // symbol I12.
     if let Some(l) = label_ref.as_deref() {
-        if let Some(r) = l.split(|c: char| !(c.is_alphanumeric() || "_.$".contains(c))).find(|t| is_register_name(t)) {
+        if let Some(r) = l.split(|c: char| !is_ident_char(c)).find(|t| is_register_name(t)) {
             return Err(Error::Parse { line, msg: format!("a register where a constant or symbol goes: {r}") });
         }
     }
@@ -611,7 +650,7 @@ fn extract_extra_label_addends(rhs: &str, primary: &str) -> Vec<(String, i64)> {
         let start = i;
         while i < bytes.len() {
             let b = bytes[i];
-            if b.is_ascii_alphanumeric() || b == b'_' || b == b'.' {
+            if is_ident_char(char::from(b)) {
                 i += 1;
             } else {
                 break;
@@ -855,27 +894,31 @@ fn parse_instruction_inner(normalized: &str, line: u32) -> Result<(Instruction, 
 
             // ureg = label_expr — load immediate with label arithmetic:
             // `label + N` / `label - N`, the offset carried to the
-            // relocation's addend, or a sum of labels, each an Add
-            // relocation (parse_instruction_inner_with_extra).  Any
-            // other shape, a difference of labels among them, has no
-            // relocation that computes it.
+            // relocation's addend, or labels added and subtracted, a
+            // relocation expression (parse_instruction_inner_with_extra).
+            // Any other shape has no relocation that computes it.
             if !rhs.is_empty() && has_label_ident(rhs) {
                 if let Some((label, adj)) = split_label_addend(rhs) {
                     if is_label_token(label) {
+                        // N is a 32-bit word (`lbl + 0x100000000` was cut
+                        // to `lbl + 0`).
                         return Ok((
-                            Instruction::LoadImm { ureg, value: adj as i32 as u32 },
+                            Instruction::LoadImm { ureg, value: const32(adj, rhs, line)? },
                             Some(label.to_string()),
                         ));
                     }
                 }
                 let sum_of_labels = rhs
-                    .split('+')
+                    .split(['+', '-'])
                     .map(str::trim)
-                    .all(|t| is_label_token(t) && t.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '.'));
+                    .all(|t| is_label_token(t) && t.chars().all(is_ident_char));
                 if !sum_of_labels {
                     return Err(Error::Parse {
                         line,
-                        msg: format!("expression `{rhs}` cannot be relocated: only `label + N`, `label - N` or a sum of labels"),
+                        msg: format!(
+                            "expression `{rhs}` cannot be relocated: only `label + N`, `label - N` \
+                             or labels added and subtracted"
+                        ),
                     });
                 }
                 let first_label = extract_first_label(rhs);
@@ -1028,7 +1071,7 @@ fn split_label_addend(expr: &str) -> Option<(&str, i64)> {
             let num_str = &expr[i..];
             // One identifier: `a + b - 8` is no label and an offset, and
             // taken as one it became a relocation to a symbol of that name.
-            let ident = label.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '.');
+            let ident = label.chars().all(is_ident_char);
             if ident && has_label_ident(label) {
                 if let Some(v) = parse_signed_number(num_str) {
                     return Some((label, v));
@@ -1046,7 +1089,7 @@ fn extract_first_label(expr: &str) -> Option<&str> {
 
 /// Split a string into identifier-like tokens (alphanumeric, '_', '.').
 fn split_identifiers(s: &str) -> impl Iterator<Item = &str> {
-    s.split(|c: char| !c.is_alphanumeric() && c != '_' && c != '.')
+    s.split(|c: char| !is_ident_char(c))
         .filter(|tok| !tok.is_empty())
 }
 
@@ -1056,10 +1099,22 @@ fn split_identifiers(s: &str) -> impl Iterator<Item = &str> {
 /// label names are case-sensitive. Given the upper-cased label from the
 /// parser and the original (un-modified-case) source line, find the
 /// matching identifier and return it in its original case.
+/// The label as the source spells it: its first occurrence as a whole
+/// name.  A match inside a longer name used to win, so `LCNTR = 4, DO l
+/// UNTIL LCE` took the `L` of LCNTR and referred to a symbol `L`.
 fn recover_label_case(upper_label: &str, original: &str) -> String {
     let hay_upper = original.to_uppercase();
-    if let Some(pos) = hay_upper.find(upper_label) {
-        return original[pos..pos + upper_label.len()].to_string();
+    if hay_upper.len() == original.len() {
+        let mut from = 0;
+        while let Some(pos) = hay_upper[from..].find(upper_label).map(|p| p + from) {
+            let end = pos + upper_label.len();
+            let before = !hay_upper[..pos].ends_with(is_ident_char);
+            let after = !hay_upper[end..].starts_with(is_ident_char);
+            if before && after && original.is_char_boundary(pos) && original.is_char_boundary(end) {
+                return original[pos..end].to_string();
+            }
+            from = pos + upper_label.chars().next().map_or(1, char::len_utf8);
+        }
     }
     upper_label.to_string()
 }
@@ -1496,7 +1551,7 @@ fn parse_pc_offset(s: &str, line: u32) -> Result<(i32, Option<String>)> {
         return Ok((v as i32, None));
     }
     let (_, label_ref) = parse_address_or_label(s, line)?;
-    if label_ref.as_deref().is_some_and(|l| !l.chars().all(|c| c.is_alphanumeric() || "_.$".contains(c))) {
+    if label_ref.as_deref().is_some_and(|l| !l.chars().all(is_ident_char)) {
         return Err(Error::Parse {
             line,
             msg: format!("invalid PC-relative offset: {s}"),
@@ -1593,6 +1648,13 @@ fn abs24_target(s: &str, line: u32) -> Result<(u32, Option<String>)> {
     parse_address_or_label(s, line)
 }
 
+/// A character of a symbol's name: a letter (any script), a digit, `_`,
+/// `.` or `$`.  Every place that reads a name goes by this one rule (some
+/// left `$` out, so `DM(a$b - 1)` was refused where `DM(a$b)` was not).
+pub(crate) fn is_ident_char(c: char) -> bool {
+    c.is_alphanumeric() || "_.$".contains(c)
+}
+
 /// A symbol's name alone: letters (any script: C's universal character
 /// names become such symbols), digits, `_`, `.` and `$`, not starting
 /// with a digit.
@@ -1601,7 +1663,7 @@ pub(crate) fn is_symbol_name(s: &str) -> bool {
         && !s.as_bytes()[0].is_ascii_digit()
         // `.5` is a number, not a name: `R0 = .5` loaded a symbol.
         && !(s.starts_with('.') && s.as_bytes().get(1).is_some_and(u8::is_ascii_digit))
-        && s.chars().all(|c| c.is_alphanumeric() || "_.$".contains(c))
+        && s.chars().all(is_ident_char)
 }
 
 // ---------------------------------------------------------------------------
@@ -5945,7 +6007,7 @@ fn ends_with_word(s: &str, w: &str) -> bool {
     s.len() >= w.len()
         && s.is_char_boundary(s.len() - w.len())
         && s[s.len() - w.len()..].eq_ignore_ascii_case(w)
-        && !s[..s.len() - w.len()].ends_with(|c: char| c.is_ascii_alphanumeric() || c == '_' || c == '.')
+        && !s[..s.len() - w.len()].ends_with(is_ident_char)
 }
 
 fn normalize_compute_spacing(text: &str) -> String {

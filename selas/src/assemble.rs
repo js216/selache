@@ -22,9 +22,9 @@ struct SectionData {
     /// Parcel count for VISA mode (each parcel = 1 address unit).
     /// In ISA mode this is not used; word_offset() uses byte length.
     parcel_count: u32,
-    /// The largest `.ALIGN` in it, in bytes: the section starts on it, so
-    /// the padding `.ALIGN` puts in places what follows on it too.  In a
-    /// word-addressed section, in words.
+    /// The largest `.ALIGN` in it, in bytes (in words in word-addressed
+    /// data and in 48-bit code): the section starts on it, so
+    /// the padding `.ALIGN` puts in places what follows on it too.
     align_bytes: u32,
     /// A word-addressed data section (`.SECTION/NW` on data): each word
     /// five bytes, a 40-bit word most significant byte first, its
@@ -45,16 +45,17 @@ impl SectionData {
         }
     }
 
-    /// Current word offset.  In ISA mode: PM instructions are 6 bytes;
-    /// DM data words are 4 bytes.  In VISA mode: parcel_count tracks
-    /// address units directly.
+    /// The address of the next item in the section's own units: the
+    /// 48-bit word in ISA code, the word in word-addressed data, the byte
+    /// in byte data (as every `.VAR` symbol is).  VISA code counts
+    /// parcels (`visa_offset`).
     fn word_offset(&self) -> u32 {
         let unit = if self.is_pm {
             6
         } else if self.is_word {
             WORD_BYTES
         } else {
-            4
+            1
         };
         (self.code.len() / unit) as u32
     }
@@ -76,6 +77,10 @@ fn word_bytes(v: u64, full: bool) -> [u8; WORD_BYTES] {
     let b = w.to_be_bytes();
     [b[3], b[4], b[5], b[6], b[7]]
 }
+
+/// The largest `.ALIGN`, in units of its section: 2^20 (1 Mi words is
+/// more than any SHARC+ memory block holds).
+const MAX_ALIGN: u32 = 1 << 20;
 
 /// A VISA NOP parcel, as selinstr encodes it, for `.ALIGN`'s padding.
 const VISA_NOP: [u8; 2] = [0x00, 0x01];
@@ -141,6 +146,39 @@ fn parse_section_name(raw: &str) -> (String, bool, bool) {
         }
     }
     (name.to_string(), is_pm, force_nw)
+}
+
+/// What is wrong with a `.SECTION`'s qualifiers, if anything: one selas
+/// has no rule for (it used to be ignored, so `/PN` for `/PM` made a data
+/// section), one given twice, or two that contradict each other (code and
+/// data, or VISA (SW) code and 48-bit (NW) code).
+fn bad_section_qualifiers(raw: &str) -> Option<String> {
+    let s = raw.trim().trim_end_matches(';').trim();
+    let s = s.strip_prefix('/').unwrap_or(s);
+    let quals = match s.rsplit_once(char::is_whitespace) {
+        Some((q, _)) => q,
+        None => return None,
+    };
+    let mut seen: Vec<String> = Vec::new();
+    for tok in quals.split('/') {
+        let q = tok.trim().to_uppercase();
+        if !matches!(q.as_str(), "PM" | "DM" | "SW" | "NW" | "CODE" | "DATA" | "DOUBLE32" | "DOUBLE64" | "DOUBLEANY") {
+            return Some(format!("unknown section qualifier `/{}`", tok.trim()));
+        }
+        if seen.contains(&q) {
+            return Some(format!("section qualifier /{q} given twice"));
+        }
+        seen.push(q);
+    }
+    let has = |q: &str| seen.iter().any(|x| x == q);
+    let code = has("PM") || has("SW") || has("CODE");
+    if code && (has("DM") || has("DATA")) {
+        return Some("a section is code (PM, SW, CODE) or data (DM, DATA), not both".into());
+    }
+    if has("SW") && has("NW") {
+        return Some("/SW (VISA code) and /NW (48-bit code) contradict each other".into());
+    }
+    None
 }
 
 /// Initializer value for a `.VAR` directive.
@@ -413,48 +451,62 @@ fn resolve_labels(
     section_name: &str,
     instr_section_idx: usize,
     instr_word_offset: u32,
-) -> Option<selinstr::encode::Instruction> {
+) -> Result<Option<selinstr::encode::Instruction>> {
     use selinstr::encode::{BranchTarget, Instruction};
     if matches!(*instr, Instruction::LoadImm { value: 0, .. }) {
-        return None;
+        return Ok(None);
     }
     if matches!(*instr, Instruction::CJump { addr: 0, .. }) {
-        return None;
+        return Ok(None);
     }
     // ImmStore with a symbolic value (e.g. a return-address label pushed
     // onto the stack in a CJUMP delay slot) needs a linker relocation for
     // the absolute address, just like LoadImm and CJump.
     if matches!(*instr, Instruction::ImmStore { .. }) {
-        return None;
+        return Ok(None);
     }
-    let (label_section, label_word_offset) = *label_map.get(label_name)?;
+    let Some(&(label_section, label_word_offset)) = label_map.get(label_name) else { return Ok(None) };
     if label_section != instr_section_idx {
-        return None;
+        return Ok(None);
     }
     if matches!(
         instr,
         Instruction::Branch {
-            target: BranchTarget::Absolute(0),
+            target: BranchTarget::Absolute(_),
             ..
         }
     ) && !section_name.contains("l2")
     {
-        return None;
+        return Ok(None);
     }
+    // The field holds `lbl + N`'s N (`symbolic_operand`): the distance is
+    // the label's plus N.  Sequencer fields are 24 bits, DO's 23.
+    let sext = |v: u32, bits: u32| ((v << (32 - bits)) as i32) >> (32 - bits);
     // A sequencer offset, taken in 24 bits like every other (SeqAddr).
     let offset = SeqAddr::new(instr_word_offset).offset_to(SeqAddr::new(label_word_offset));
+    // A DO loop's end, the label's distance plus N, in its 23 bits: one
+    // that did not fit wrapped to some other place in the section.
+    let do_end = |offset: i32, field: u32| -> Result<u32> {
+        let d = i64::from(offset) + i64::from(sext(field, 23));
+        if !(-(1i64 << 22)..1i64 << 22).contains(&d) {
+            return Err(crate::error::Error::Assemble(format!(
+                "DO loop end {label_name}: distance {d} does not fit 23 bits"
+            )));
+        }
+        Ok((d as u32 & 0x7F_FFFF) | (field & 1 << 23))
+    };
     let resolved = match *instr {
         Instruction::Branch {
             call,
             cond,
-            target: BranchTarget::Absolute(0),
+            target: BranchTarget::Absolute(n),
             delayed,
             la,
             ci,
         } => Instruction::Branch {
             call,
             cond,
-            target: BranchTarget::PcRelative(offset),
+            target: BranchTarget::PcRelative(offset.wrapping_add(sext(n, 24))),
             delayed,
             la,
             ci,
@@ -463,19 +515,19 @@ fn resolve_labels(
         Instruction::Branch {
             call,
             cond,
-            target: BranchTarget::PcRelative(0),
+            target: BranchTarget::PcRelative(n),
             delayed,
             la,
             ci,
         } => Instruction::Branch {
             call,
             cond,
-            target: BranchTarget::PcRelative(offset),
+            target: BranchTarget::PcRelative(offset.wrapping_add(n)),
             delayed,
             la,
             ci,
         },
-        Instruction::CJumpPc { offset: 0 } => Instruction::CJumpPc { offset },
+        Instruction::CJumpPc { offset: n } => Instruction::CJumpPc { offset: offset.wrapping_add(n) },
         // Types 9a and 10a, `(PC, label)` with an ELSE clause: the 6-bit
         // field, its range checked in pass 2 (`six_bit_label`).
         Instruction::BranchCompute {
@@ -507,23 +559,23 @@ fn resolve_labels(
             dm,
         },
         // Bit 23, `(F)`, stays: the offset fills the address below it.
-        Instruction::DoLoop { counter, end_pc } if end_pc & !(1 << 23) == 0 => Instruction::DoLoop {
+        Instruction::DoLoop { counter, end_pc } => Instruction::DoLoop {
             counter,
-            end_pc: (offset as u32 & 0x7F_FFFF) | end_pc,
+            end_pc: do_end(offset, end_pc)?,
         },
         // Type 13a's mode is bit 23 too: `DO lab UNTIL EQ (F)` used to
         // miss this and take a 24-bit relocation over the mode.
-        Instruction::DoUntil { addr, term } if addr & !(1 << 23) == 0 => Instruction::DoUntil {
-            addr: (offset as u32 & 0x7F_FFFF) | addr,
+        Instruction::DoUntil { addr, term } => Instruction::DoUntil {
+            addr: do_end(offset, addr)?,
             term,
         },
         // Everything else holds an absolute address or value, which only
         // the linker knows: `R0 = DM(foo)` and `R0 = foo + 1` with foo in
         // the instruction's own section used to keep their placeholder
         // (0, or the addend) with no relocation at all.
-        _ => return None,
+        _ => return Ok(None),
     };
-    Some(resolved)
+    Ok(Some(resolved))
 }
 
 /// A `(PC, label)` target of Type 9a or 10a with an ELSE clause
@@ -660,6 +712,29 @@ fn assemble_source_inner(raw_src: &str, visa: bool, proc: Option<&str>) -> Resul
 
     // Pass 1: encode instructions, build label map, track unresolved refs
     for line in &lines {
+        // A label names the address of what follows it, also when a
+        // directive follows on its line: `l: .VAR x = 3;` is x's address
+        // (the label used to be taken after the word, and in byte data
+        // as a word index where every `.VAR` has its byte offset).
+        if let Some(label) = &line.label {
+            let code = !matches!(line.directive, Some(Directive::Var(_)) | Some(Directive::Addr32 { .. }));
+            let idx = current_or_default(&mut sections, &mut current_section_idx, if code { ".text" } else { ".data" }, code, visa);
+            let sec = &mut sections[idx].1;
+            // Use per-section visa, not global: a `.SECTION/CODE/NW`
+            // section keeps `is_visa = false` even when assembling in
+            // VISA mode globally, and label offsets must be measured
+            // in the same units the encoder will emit.
+            let word_off = if sec.is_visa {
+                sec.visa_offset()
+            } else {
+                sec.word_offset()
+            };
+            sec.symbols.push((label.clone(), word_off));
+            if open_loops.iter().any(|l| l == label) {
+                ends_seen.push(label.clone());
+            }
+        }
+
         let mut state = DirectiveState {
             sections: &mut sections,
             globals: &mut globals,
@@ -684,28 +759,15 @@ fn assemble_source_inner(raw_src: &str, visa: bool, proc: Option<&str>) -> Resul
             _ => {}
         }
 
-        if let Some(label) = &line.label {
-            let idx =
-                current_or_default(&mut sections, &mut current_section_idx, ".text", true, visa);
-            let sec = &mut sections[idx].1;
-            // Use per-section visa, not global: a `.SECTION/CODE/NW`
-            // section keeps `is_visa = false` even when assembling in
-            // VISA mode globally, and label offsets must be measured
-            // in the same units the encoder will emit.
-            let word_off = if sec.is_visa {
-                sec.visa_offset()
-            } else {
-                sec.word_offset()
-            };
-            sec.symbols.push((label.clone(), word_off));
-            if open_loops.iter().any(|l| l == label) {
-                ends_seen.push(label.clone());
-            }
-        }
-
         if let Some(instr) = &line.instruction {
             let idx =
                 current_or_default(&mut sections, &mut current_section_idx, ".text", true, visa);
+            if !sections[idx].1.is_pm {
+                return Err(crate::error::Error::Assemble(format!(
+                    "an instruction in data section {}: instructions go in code (PM, SW or CODE) sections",
+                    sections[idx].0
+                )));
+            }
             let sec = &mut sections[idx].1;
             let byte_offset = sec.code.len();
             // Capture the word/parcel offset of this instruction *before*
@@ -813,6 +875,21 @@ fn assemble_source_inner(raw_src: &str, visa: bool, proc: Option<&str>) -> Resul
         }
     }
 
+    // A name is defined once: a second label, `.VAR` or `.SET` of it
+    // used to replace the first without a word (the last one won).
+    {
+        let mut seen = std::collections::HashSet::new();
+        let names = sections.iter().flat_map(|(_, sd)| sd.symbols.iter().map(|(n, _)| n)).chain(aliases.keys());
+        for name in names {
+            if !seen.insert(name) {
+                return Err(crate::error::Error::Assemble(format!("{name} is defined more than once")));
+            }
+        }
+    }
+    // Every `.SET` name, before any reference to it is resolved: one in
+    // this file is a label like any other.
+    let (external_aliases, absolute) = resolve_aliases(&mut sections, &aliases)?;
+
     // Pass 2: resolve label references in branch and loop instructions.
     // Labels defined in the same section as the referring instruction
     // become a position-independent rewrite (PC-relative branch or DO
@@ -836,7 +913,7 @@ fn assemble_source_inner(raw_src: &str, visa: bool, proc: Option<&str>) -> Resul
                 &sections[pi.section_idx].0,
                 pi.section_idx,
                 pi.word_offset,
-            ) {
+            )? {
                 Some(resolved) => {
                     let sec = &mut sections[pi.section_idx].1;
                     if visa && sec.is_visa {
@@ -947,19 +1024,27 @@ fn assemble_source_inner(raw_src: &str, visa: bool, proc: Option<&str>) -> Resul
                             target: selinstr::encode::BranchTarget::Absolute(addr),
                             ..
                         } => (*addr as i32) << 8 >> 8,
+                        // `(PC, lbl + N)` and a DO loop's `lbl + N`.
+                        selinstr::encode::Instruction::Branch {
+                            target: selinstr::encode::BranchTarget::PcRelative(n),
+                            ..
+                        }
+                        | selinstr::encode::Instruction::CJumpPc { offset: n } => *n,
+                        selinstr::encode::Instruction::DoLoop { end_pc: n, .. }
+                        | selinstr::encode::Instruction::DoUntil { addr: n, .. } => (*n as i32) << 9 >> 9,
                         _ => 0,
                     };
                     let sec = &sections[pi.section_idx].1;
                     let unit = if sec.is_visa { 2 } else { 6 };
                     let r_offset = (pi.byte_offset / unit) as u32;
                     // A multi-symbol expression like
-                    // `I7 = ldf_stack_space + ldf_stack_length;` is a
-                    // relocation expression: each symbol pushed, the
-                    // pushes added, the sum stored in the field.  A
-                    // negative connector is not expressed; it leaves
-                    // the primary as a plain single-symbol relocation.
-                    let has_extras = !pi.extra_label_refs.is_empty()
-                        && pi.extra_label_refs.iter().all(|(_, s)| *s >= 0);
+                    // `I7 = ldf_stack_space + ldf_stack_length;` or
+                    // `R0 = end - start;` is a relocation expression: the
+                    // first symbol pushed, then each further one pushed
+                    // and added or subtracted, the result stored in the
+                    // field.  (A subtracted symbol used to be dropped:
+                    // `R0 = end - start` loaded end's address.)
+                    let has_extras = !pi.extra_label_refs.is_empty();
                     let primary_type = if has_extras {
                         selelf::elf::R_SHARC_EXPR_PUSH as u8
                     } else {
@@ -973,7 +1058,7 @@ fn assemble_source_inner(raw_src: &str, visa: bool, proc: Option<&str>) -> Resul
                         addend,
                     });
                     if has_extras {
-                        for (extra_sym, _sign) in &pi.extra_label_refs {
+                        for (extra_sym, sign) in &pi.extra_label_refs {
                             if !externs.contains(extra_sym) && !label_map.contains_key(extra_sym) {
                                 externs.push(extra_sym.clone());
                             }
@@ -984,13 +1069,15 @@ fn assemble_source_inner(raw_src: &str, visa: bool, proc: Option<&str>) -> Resul
                                 rela_type: selelf::elf::R_SHARC_EXPR_PUSH as u8,
                                 addend: 0,
                             });
-                        }
-                        for _ in &pi.extra_label_refs {
                             relocs.push(PendingReloc {
                                 section_idx: pi.section_idx,
                                 byte_offset: r_offset,
                                 symbol: OPERATOR.to_string(),
-                                rela_type: selelf::elf::R_SHARC_EXPR_ADD as u8,
+                                rela_type: if *sign < 0 {
+                                    selelf::elf::R_SHARC_EXPR_SUB as u8
+                                } else {
+                                    selelf::elf::R_SHARC_EXPR_ADD as u8
+                                },
                                 addend: 0,
                             });
                         }
@@ -1010,8 +1097,6 @@ fn assemble_source_inner(raw_src: &str, visa: bool, proc: Option<&str>) -> Resul
         }
     }
 
-    // Resolve .SET aliases into section symbol tables.
-    let external_aliases = resolve_aliases(&mut sections, &aliases);
 
     // `.ADDR32 base + n, target` places a 32-bit address at byte `n`
     // past `base`, which is how a `#pragma pack(1)` pointer that follows
@@ -1026,6 +1111,16 @@ fn assemble_source_inner(raw_src: &str, visa: bool, proc: Option<&str>) -> Resul
             .iter()
             .find(|(n, _)| *n == base)
             .map(|(_, off)| *off);
+        // The four bytes are the section's: `.ADDR32 a + 100, t` in an
+        // eight-byte section used to put the relocation past its end.
+        let len = sections[*sec_idx].1.code.len() as i64;
+        if let Some(off) = base_off.filter(|off| !(0..=len - 4).contains(&(i64::from(*off) + offset))) {
+            return Err(crate::error::Error::Assemble(format!(
+                ".ADDR32 {place}: byte {} is not the start of four bytes of section {}",
+                i64::from(off) + offset,
+                sections[*sec_idx].0
+            )));
+        }
         match base_off {
             Some(off) => var_relocs.push(PendingReloc {
                 section_idx: *sec_idx,
@@ -1041,18 +1136,6 @@ fn assemble_source_inner(raw_src: &str, visa: bool, proc: Option<&str>) -> Resul
                     ".ADDR32 base `{base}` is not defined in this section"
                 )))
             }
-        }
-    }
-
-    // An alias onto another object's symbol has no address here, so a
-    // relocation naming the alias would reach the linker as a reference
-    // to a symbol nothing defines.  Name the base instead and move the
-    // alias's offset into the relocation's addend, which seld already
-    // adds to the resolved symbol address.
-    for vr in &mut var_relocs {
-        if let Some((base, addend)) = external_aliases.get(&vr.symbol) {
-            vr.symbol = base.clone();
-            vr.addend += *addend as i32;
         }
     }
 
@@ -1080,13 +1163,58 @@ fn assemble_source_inner(raw_src: &str, visa: bool, proc: Option<&str>) -> Resul
     }
     relocs.extend(var_relocs);
 
-    check_symbols(&sections, &globals, &weaks, &types)?;
+    // An alias onto another object's symbol has no address here, so a
+    // relocation naming the alias would reach the linker as a reference
+    // to a symbol nothing defines.  Every relocation, an instruction's as
+    // well as a `.VAR`'s (only those were, and `R0 = alias;` named a
+    // symbol no object has), names the base instead, the alias's offset
+    // in its addend.  An absolute name is no external either.
+    for r in &mut relocs {
+        if let Some((base, addend)) = external_aliases.get(&r.symbol) {
+            r.symbol = base.clone();
+            r.addend = r.addend.wrapping_add(*addend as i32);
+        }
+    }
+    let is_abs = |n: &str| absolute.iter().any(|(a, _)| a == n);
+    externs.retain(|e| !external_aliases.contains_key(e) && !is_abs(e));
+    // Every relocation names a symbol the table will have: a label of
+    // this file gets its local symbol, whatever made the relocation (the
+    // second symbol of `R0 = ext + lab` had none, and the relocation went
+    // against symbol 0), and anything else is an external.
+    {
+        let label_map = build_label_map(&sections);
+        for r in &relocs {
+            if r.symbol == OPERATOR || is_abs(&r.symbol) {
+                continue;
+            }
+            match label_map.get(&r.symbol) {
+                Some(&(sec_idx, off)) => {
+                    if !local_refs.iter().any(|(n, _, _)| *n == r.symbol) {
+                        local_refs.push((r.symbol.clone(), sec_idx, off));
+                    }
+                }
+                None => {
+                    if !externs.contains(&r.symbol) {
+                        externs.push(r.symbol.clone());
+                    }
+                }
+            }
+        }
+    }
+    let abs_refs: Vec<(String, u32)> = absolute
+        .iter()
+        .filter(|(n, _)| relocs.iter().any(|r| r.symbol == *n) || globals.contains(n) || weaks.contains(n))
+        .cloned()
+        .collect();
+
+    check_symbols(&sections, &globals, &weaks, &types, &absolute)?;
     Ok(emit_elf_bytes(
         &sections,
         &globals,
         &weaks,
         &externs,
         &local_refs,
+        &abs_refs,
         &relocs,
     ))
 }
@@ -1099,10 +1227,14 @@ fn check_symbols(
     globals: &[String],
     weaks: &[String],
     types: &[(String, bool)],
+    absolute: &[(String, u32)],
 ) -> Result<()> {
     let home = |name: &str| sections.iter().find(|(_, sd)| sd.symbols.iter().any(|(n, _)| n == name));
     for g in globals.iter().chain(weaks) {
-        if home(g).is_none() {
+        if weaks.contains(g) && globals.contains(g) {
+            return Err(crate::error::Error::Assemble(format!("{g} is declared both .GLOBAL and .WEAK")));
+        }
+        if home(g).is_none() && !absolute.iter().any(|(n, _)| n == g) {
             return Err(crate::error::Error::Assemble(format!("{g} is declared global but never defined")));
         }
     }
@@ -1158,6 +1290,9 @@ fn process_directives(line: &ParsedLine, state: &mut DirectiveState<'_>) -> Resu
 
     match directive {
         Directive::Section(raw_name) => {
+            if let Some(msg) = bad_section_qualifiers(raw_name) {
+                return Err(crate::error::Error::Assemble(format!(".SECTION {raw_name}: {msg}")));
+            }
             let (name, is_pm, force_nw) = parse_section_name(raw_name);
             let visa_for_section = state.visa && !force_nw;
             let fresh = !state.sections.iter().any(|(n, _)| *n == name);
@@ -1165,6 +1300,26 @@ fn process_directives(line: &ParsedLine, state: &mut DirectiveState<'_>) -> Resu
             // `/NW` on a data section makes it word-addressed.
             let word = force_nw && !is_pm;
             let sec = &mut state.sections[idx].1;
+            // Reopened by its bare name, a section keeps what it is.
+            let bare = !raw_name.trim().trim_end_matches(';').trim().trim_start_matches('/').contains(char::is_whitespace);
+            if !fresh && bare {
+                *state.current_section_idx = Some(idx);
+                return Ok(());
+            }
+            if !fresh && sec.is_pm != is_pm {
+                return Err(crate::error::Error::Assemble(format!(
+                    "section {name} is {} here but was opened as {}",
+                    if is_pm { "code" } else { "data" },
+                    if is_pm { "data" } else { "code" }
+                )));
+            }
+            if !fresh && is_pm && sec.is_visa != visa_for_section {
+                return Err(crate::error::Error::Assemble(format!(
+                    "section {name} is {} code here but was opened as {} code",
+                    if visa_for_section { "VISA" } else { "48-bit (NW)" },
+                    if visa_for_section { "48-bit (NW)" } else { "VISA" }
+                )));
+            }
             if fresh {
                 sec.is_word = word;
             } else if sec.is_word != word {
@@ -1208,9 +1363,9 @@ fn process_directives(line: &ParsedLine, state: &mut DirectiveState<'_>) -> Resu
                 false,
                 state.visa,
             );
-            if state.sections[idx].1.is_word {
+            if state.sections[idx].1.is_word || state.sections[idx].1.is_pm {
                 return Err(crate::error::Error::Assemble(
-                    ".ADDR32 places a byte offset, and a word-addressed section has none".into(),
+                    ".ADDR32 places a byte offset, and only byte-addressed data has one".into(),
                 ));
             }
             state.addr32.push((idx, place.clone(), target.clone()));
@@ -1228,6 +1383,12 @@ fn process_directives(line: &ParsedLine, state: &mut DirectiveState<'_>) -> Resu
                 Some(rest) => (true, rest),
                 None => (false, raw_body.as_str()),
             };
+            if state.sections[idx].1.is_pm {
+                return Err(crate::error::Error::Assemble(format!(
+                    ".VAR in code section {}: data goes in a data section",
+                    state.sections[idx].0
+                )));
+            }
             if full && !state.sections[idx].1.is_word {
                 return Err(crate::error::Error::Assemble(
                     ".VAR/40: only a word-addressed (/NW) data section has 40-bit words".into(),
@@ -1235,7 +1396,18 @@ fn process_directives(line: &ParsedLine, state: &mut DirectiveState<'_>) -> Resu
             }
             let (var_name, init_val) = if full {
                 let (n, v) = parse_var_body(raw_body);
-                (n, Some(v.ok_or(crate::error::Error::Assemble(".VAR/40 with no value".into()))?))
+                let v = v.ok_or(crate::error::Error::Assemble(".VAR/40 with no value".into()))?;
+                // A 40-bit word: -2^39 to 2^40 - 1, a negative one in two's
+                // complement (`-1` used to give 0x00FFFFFFFF, its 32-bit
+                // word).  A symbol has no 40-bit relocation.
+                let text = raw_body.split_once('=').map_or("", |(_, t)| t.trim());
+                let v = match (v, crate::asmparse::eval_const_expr_pub(text)) {
+                    (_, Some(w)) if (-(1i64 << 39)..1i64 << 40).contains(&w) => VarInit::Wide((w as u64) & 0xFF_FFFF_FFFF),
+                    (_, Some(_)) => VarInit::Bad(format!("{text} does not fit 40 bits")),
+                    (VarInit::Bad(m), None) => VarInit::Bad(m),
+                    (_, None) => VarInit::Bad(format!("{text}: a 40-bit word takes an integer constant")),
+                };
+                (n, Some(v))
             } else {
                 parse_var_body(raw_body)
             };
@@ -1334,6 +1506,15 @@ fn process_directives(line: &ParsedLine, state: &mut DirectiveState<'_>) -> Resu
             let Some(idx) = *state.current_section_idx else {
                 return Err(crate::error::Error::Assemble(".ALIGN outside any section".into()));
             };
+            // An alignment is a power of two, 1 to 2^20 units: `.ALIGN 0`
+            // did nothing, `.ALIGN 3` padded to a multiple of 3 that no
+            // section start could keep, and `.ALIGN -4` (0xFFFFFFFC) went
+            // on padding until the memory ran out.
+            if !boundary.is_power_of_two() || *boundary > MAX_ALIGN {
+                return Err(crate::error::Error::Assemble(format!(
+                    ".ALIGN {boundary}: not a power of two from 1 to {MAX_ALIGN}"
+                )));
+            }
             {
                 let sec = &mut state.sections[idx].1;
                 let b = *boundary as usize;
@@ -1362,10 +1543,12 @@ fn process_directives(line: &ParsedLine, state: &mut DirectiveState<'_>) -> Resu
                     4
                 };
                 let current_words = sec.code.len() / unit;
-                if sec.is_word {
-                    // A word-addressed section's alignment counts words.
+                if sec.is_word || sec.is_pm {
+                    // A word-addressed section's alignment counts words,
+                    // and 48-bit code's its 48-bit words (it used to keep
+                    // none, and the padding aligned only within it).
                     sec.align_bytes = sec.align_bytes.max(b as u32);
-                } else if !sec.is_pm {
+                } else {
                     sec.align_bytes = sec.align_bytes.max((b * unit) as u32);
                 }
                 if b > 0 {
@@ -1387,7 +1570,9 @@ fn process_directives(line: &ParsedLine, state: &mut DirectiveState<'_>) -> Resu
                 VarInit::Wide(_) => return Err(crate::error::Error::Assemble(format!(".SET {name}: {value} does not fit 32 bits"))),
                 VarInit::Bad(msg) => return Err(crate::error::Error::Assemble(format!(".SET {name}: {msg}"))),
             };
-            state.aliases.insert(name.clone(), value);
+            if state.aliases.insert(name.clone(), value).is_some() {
+                return Err(crate::error::Error::Assemble(format!("{name} is defined more than once")));
+            }
         }
         Directive::Type { name, func } => state.types.push((name.clone(), *func)),
         Directive::Listing => {}
@@ -1403,76 +1588,91 @@ fn process_directives(line: &ParsedLine, state: &mut DirectiveState<'_>) -> Resu
     Ok(())
 }
 
-/// Resolve `.SET` aliases into section symbol tables.
-///
-/// For each alias, look up the value: if it names an existing symbol in any
-/// section, copy that symbol's address; if it parses as a numeric literal,
-/// use that value directly.  The value may also be `<sym> + <num>` or
-/// `<sym> - <num>`, in which case the alias resolves to the named symbol's
-/// address adjusted by the constant offset.  This sub-word interior form
-/// is what selcc emits when a file-scope initialiser takes the address of
-/// a byte / short interior of a packed aggregate, e.g. `(char *)&g + 1`,
-/// where the resulting address is not word-aligned and therefore cannot
-/// be planted as a fresh `.VAR` slot owner.  Chains (A = B, B = C) are
-/// resolved transitively up to a bounded depth.
-///
-/// An alias whose base is defined in another object cannot be given an
-/// address here.  Rather than drop it -- which left every reference to
-/// it reported as `unresolved symbol: .addrof_ext_2.`, naming the alias
-/// instead of the object -- return it as `(base, addend)` so the caller
-/// can point the relocation at the base and carry the offset in the
-/// relocation's own addend, which is what `&ext[2]` on an extern array
-/// needs.
+/// What every `.SET` name stands for, once every label and `.VAR` has
+/// its place.  A name `.SET` onto a place of this file (`sym`, `sym + N`,
+/// `sym - N`: N units of sym's section) joins that section's symbols; one
+/// onto a constant is an absolute symbol (returned as `(name, value)`);
+/// one onto a symbol defined nowhere in the file is returned as `(base,
+/// addend)`, for every relocation naming it to name the base instead.
+/// Chains resolve through each other whatever their order, and a cycle
+/// or a place outside 0 .. 2^32 - 1 is an error.  (Aliases used to be
+/// resolved in a hash map's order, so `.SET a, b + 4; .SET b, c + 4;`
+/// gave a different object from run to run, and a constant alias was
+/// put at that offset in the first section.)
+#[allow(clippy::type_complexity)]
 fn resolve_aliases(
     sections: &mut [(String, SectionData)],
     aliases: &HashMap<String, String>,
-) -> HashMap<String, (String, i64)> {
-    let mut external: HashMap<String, (String, i64)> = HashMap::new();
-    for (alias_name, raw_value) in aliases {
-        // Resolve transitive chains: follow symbol names through the alias map.
-        let mut value = raw_value.clone();
-        for _ in 0..16 {
-            match aliases.get(&value) {
-                Some(next) => value = next.clone(),
-                None => break,
-            }
+) -> Result<(HashMap<String, (String, i64)>, Vec<(String, u32)>)> {
+    #[derive(Clone)]
+    enum Val {
+        Place(usize, i64),
+        Abs(i64),
+        Extern(String, i64),
+    }
+    fn walk(
+        name: &str,
+        sections: &[(String, SectionData)],
+        aliases: &HashMap<String, String>,
+        done: &mut HashMap<String, Val>,
+        path: &mut Vec<String>,
+    ) -> Result<Val> {
+        if let Some(v) = done.get(name) {
+            return Ok(v.clone());
         }
-
-        // Decompose the (possibly sym +/- num) form into a base name and a
-        // signed addend. Bare names produce addend 0; bare numerics get
-        // an empty base and the parsed value as the addend so the numeric
-        // literal arm below picks them up unchanged.
-        let (base, addend) = parse_sym_plus_offset(&value);
-
-        // Try to find the resolved base as an existing symbol.
-        let mut found = false;
-        for sec in sections.iter_mut() {
-            let hit = sec
-                .1
-                .symbols
-                .iter()
-                .find(|(n, _)| *n == base)
-                .map(|(_, off)| *off);
-            if let Some(addr) = hit {
-                let final_addr = (addr as i64).wrapping_add(addend) as u32;
-                sec.1.symbols.push((alias_name.clone(), final_addr));
-                found = true;
-                break;
-            }
-        }
-
-        if !found {
-            // Try as a numeric literal; add to the first section (or skip).
-            if let Some(num) = parse_u32_literal(&value) {
-                if let Some(first) = sections.first_mut() {
-                    first.1.symbols.push((alias_name.clone(), num));
+        let Some(value) = aliases.get(name) else {
+            for (idx, (_, sd)) in sections.iter().enumerate() {
+                if let Some((_, off)) = sd.symbols.iter().find(|(n, _)| n == name) {
+                    return Ok(Val::Place(idx, i64::from(*off)));
                 }
-            } else if !base.is_empty() {
-                external.insert(alias_name.clone(), (base, addend));
+            }
+            return Ok(Val::Extern(name.to_string(), 0));
+        };
+        if path.iter().any(|p| p == name) {
+            return Err(crate::error::Error::Assemble(format!(".SET {name}: it is defined through itself")));
+        }
+        path.push(name.to_string());
+        let v = if let Some(num) = parse_u32_literal(value) {
+            Val::Abs(i64::from(num))
+        } else {
+            let (base, addend) = parse_sym_plus_offset(value);
+            match walk(&base, sections, aliases, done, path)? {
+                Val::Place(sec, off) => Val::Place(sec, off + addend),
+                Val::Abs(v) => Val::Abs(v + addend),
+                Val::Extern(b, a) => Val::Extern(b, a + addend),
+            }
+        };
+        path.pop();
+        done.insert(name.to_string(), v.clone());
+        Ok(v)
+    }
+    let mut names: Vec<&String> = aliases.keys().collect();
+    names.sort();
+    let mut done = HashMap::new();
+    let mut external = HashMap::new();
+    let mut absolute = Vec::new();
+    let mut places = Vec::new();
+    for name in names {
+        match walk(name, sections, aliases, &mut done, &mut Vec::new())? {
+            Val::Place(sec, off) => match u32::try_from(off) {
+                Ok(off) => places.push((sec, name.clone(), off)),
+                Err(_) => {
+                    return Err(crate::error::Error::Assemble(format!(
+                        ".SET {name}: {off} is outside section {}",
+                        sections[sec].0
+                    )))
+                }
+            },
+            Val::Abs(v) => absolute.push((name.clone(), v as u32)),
+            Val::Extern(base, addend) => {
+                external.insert(name.clone(), (base, addend));
             }
         }
     }
-    external
+    for (sec, name, off) in places {
+        sections[sec].1.symbols.push((name, off));
+    }
+    Ok((external, absolute))
 }
 
 /// Decompose a `.SET` value into a `(base_symbol, signed_addend)` pair.
@@ -1517,6 +1717,7 @@ fn emit_elf_bytes(
     weaks: &[String],
     externs: &[String],
     local_refs: &[(String, usize, u32)],
+    absolute: &[(String, u32)],
     relocs: &[PendingReloc],
 ) -> Vec<u8> {
     let mut writer = selelf::elf_write::ElfWriter::new();
@@ -1531,7 +1732,9 @@ fn emit_elf_bytes(
             writer.align_at_least(idx, sec_data.align_bytes);
             idx
         } else if sec_data.is_pm {
-            writer.add_text_section(name, &sec_data.code)
+            let idx = writer.add_text_section(name, &sec_data.code);
+            writer.align_at_least(idx, sec_data.align_bytes);
+            idx
         } else if sec_data.is_word {
             writer.add_word_data_section(name, &sec_data.code, selelf::attributes::MemKind::DmWord, sec_data.align_bytes)
         } else {
@@ -1631,6 +1834,19 @@ fn emit_elf_bytes(
                 }
             }
         }
+    }
+
+    // Absolute symbols (`.SET name, constant`): global or weak when so
+    // declared, else local, as each relocation naming one needs it.
+    for (name, value) in absolute {
+        let bind = if weaks.contains(name) {
+            selelf::elf::STB_WEAK
+        } else if globals.contains(name) {
+            selelf::elf::STB_GLOBAL
+        } else {
+            selelf::elf::STB_LOCAL
+        };
+        writer.add_absolute(name, *value, bind);
     }
 
     // Emit deferred relocations against undefined symbols.
@@ -2202,7 +2418,9 @@ mod tests {
             assert_eq!(r_addend, want, "{insn}");
             assert_eq!(symbol_name(&data, &hdr, (r_info >> 8) as usize), "v.", "{insn}");
         }
-        let src = ".EXTERN a., b.;\n.SECTION/SW seg_swco;\nf.:\n   R0 = a. - b.;\n.ENDSEG;\n";
+        // A difference of labels is an expression (item 77); a sum with
+        // the constant first is not a form any field takes.
+        let src = ".EXTERN a.;\n.SECTION/SW seg_swco;\nf.:\n   R0 = 4 + a.;\n.ENDSEG;\n";
         assert!(assemble_source(src, false).is_err());
         // No relocation reaches a 6-bit field, nor one past 24 bits.
         for insn in ["R0 = R1 + R2, R3 = DM(v., I0)", "R0 = DM(I0, v.)", "JUMP v. + 0x1000000", "BIT SET MODE1 v."] {
@@ -2907,5 +3125,310 @@ mod tests {
         // The shifter's EXP ... (EX) is no exclusive access.
         let src = ".SECTION/SW seg_swco;\nf.: R0 = EXP R1 (EX);\n";
         assert!(assemble_source_for(src, true, Some("ADSP-21569")).is_ok());
+    }
+
+    /// An object as the tests below read it: each section's bytes and
+    /// alignment, each symbol (name, value, binding, section index) and
+    /// each relocation (section, offset, type, symbol, addend).
+    #[allow(clippy::type_complexity)]
+    struct Read {
+        secs: Vec<(String, Vec<u8>, u32)>,
+        syms: Vec<(String, u32, u8, u16)>,
+        relocs: Vec<(String, u32, u8, String, i32)>,
+    }
+
+    fn read(src: &str) -> Read {
+        let data = assemble_source(src, false).unwrap_or_else(|e| panic!("{src}: {e}"));
+        let hdr = selelf::elf::parse_header(&data).unwrap();
+        let shdrs: Vec<_> = (0..hdr.e_shnum as usize)
+            .map(|i| {
+                let off = hdr.e_shoff as usize + i * hdr.e_shentsize as usize;
+                selelf::elf::parse_section_header(&data[off..], hdr.ei_data)
+            })
+            .collect();
+        let body = |h: &selelf::elf::Elf32Shdr| data[h.sh_offset as usize..(h.sh_offset + h.sh_size) as usize].to_vec();
+        let shstr = body(&shdrs[hdr.e_shstrndx as usize]);
+        let name = |h: &selelf::elf::Elf32Shdr| selelf::elf::read_string_at(&shstr, h.sh_name).to_string();
+        let mut out = Read { secs: Vec::new(), syms: Vec::new(), relocs: Vec::new() };
+        for h in &shdrs {
+            if h.sh_type == 1 {
+                out.secs.push((name(h), body(h), h.sh_addralign));
+            }
+        }
+        let symtab = shdrs.iter().find(|h| h.sh_type == selelf::elf::SHT_SYMTAB).unwrap();
+        let strtab = body(&shdrs[symtab.sh_link as usize]);
+        let syms: Vec<_> = (0..symtab.sh_size as usize / 16)
+            .map(|k| selelf::elf::parse_symbol(&data[symtab.sh_offset as usize + 16 * k..], hdr.ei_data))
+            .collect();
+        for sym in &syms {
+            out.syms.push((
+                selelf::elf::read_string_at(&strtab, sym.st_name).to_string(),
+                sym.st_value,
+                sym.bind(),
+                sym.st_shndx,
+            ));
+        }
+        for h in shdrs.iter().filter(|h| h.sh_type == 4) {
+            for k in 0..h.sh_size as usize / 12 {
+                let r = selelf::elf::parse_rela(&data[h.sh_offset as usize + 12 * k..], hdr.ei_data);
+                let sym = &syms[(r.r_info >> 8) as usize];
+                out.relocs.push((
+                    name(&shdrs[h.sh_info as usize]),
+                    r.r_offset,
+                    (r.r_info & 0xff) as u8,
+                    selelf::elf::read_string_at(&strtab, sym.st_name).to_string(),
+                    r.r_addend,
+                ));
+            }
+        }
+        out
+    }
+
+    impl Read {
+        fn sym(&self, name: &str) -> Option<&(String, u32, u8, u16)> {
+            self.syms.iter().find(|s| s.0 == name)
+        }
+    }
+
+    /// A name is defined once: a second label, `.VAR` or `.SET` of it is
+    /// an error (the last one used to win without a word).
+    #[test]
+    fn a_name_is_defined_once() {
+        for src in [
+            ".SECTION/PM c;\na: NOP;\na: NOP;\n",
+            ".SECTION/DM d;\n.VAR a = 1;\n.VAR a = 2;\n",
+            ".SECTION/DM d;\na: .VAR a = 1;\n",
+            ".SECTION/DM d;\n.VAR a = 1;\n.SECTION/PM c;\na: NOP;\n",
+            ".SECTION/DM d;\n.SET a, 4;\n.SET a, 5;\n",
+            ".SECTION/DM d;\n.VAR a = 1;\n.SET a, 4;\n",
+        ] {
+            let e = assemble_source(src, false).expect_err(src).to_string();
+            assert!(e.contains("defined more than once"), "{src}: {e}");
+        }
+    }
+
+    /// `.SET name, constant` is an absolute symbol, which a relocation
+    /// can name; it used to be put at that offset in the first section.
+    #[test]
+    fn a_constant_set_is_absolute() {
+        let o = read(".SECTION/PM c;\n.GLOBAL k;\nf: R0 = k;\nR1 = j + 2;\n.SECTION/DM d;\n.VAR v = 1;\n.SET k, 5;\n.SET j, k + 1;\n");
+        assert_eq!(o.sym("k"), Some(&("k".into(), 5, selelf::elf::STB_GLOBAL, selelf::elf::SHN_ABS)));
+        assert_eq!(o.sym("j"), Some(&("j".into(), 6, selelf::elf::STB_LOCAL, selelf::elf::SHN_ABS)));
+        assert!(o.relocs.contains(&("c".into(), 0, selelf::elf::R_SHARC_PM32 as u8, "k".into(), 0)));
+        assert!(o.relocs.contains(&("c".into(), 1, selelf::elf::R_SHARC_PM32 as u8, "j".into(), 2)));
+    }
+
+    /// `.SET` chains resolve through each other whatever their order (a
+    /// hash map's order used to decide, so the object changed from run to
+    /// run), and a cycle is an error.
+    #[test]
+    fn set_chains_resolve_in_any_order() {
+        let src = ".SECTION/DM d;\n.GLOBAL a, b, c;\n.VAR x = 1;\n.VAR y = 2;\n.SET a, b + 4;\n.SET b, c + 4;\n.SET c, y + 4;\n";
+        for _ in 0..8 {
+            let o = read(src);
+            assert_eq!([o.sym("c").unwrap().1, o.sym("b").unwrap().1, o.sym("a").unwrap().1], [8, 12, 16]);
+        }
+        let e = assemble_source(".SECTION/DM d;\n.SET a, b + 4;\n.SET b, a;\n", false).unwrap_err();
+        assert!(e.to_string().contains("through itself"), "{e}");
+        let e = assemble_source(".SECTION/DM d;\n.VAR x = 1;\n.SET a, x - 8;\n", false).unwrap_err();
+        assert!(e.to_string().contains("outside section"), "{e}");
+    }
+
+    /// An alias of a symbol of another object is that symbol in every
+    /// relocation, an instruction's too (`R0 = s;` named a symbol `s` no
+    /// object defines).
+    #[test]
+    fn an_external_alias_names_its_base_everywhere() {
+        let o = read(".SECTION/PM c;\nR0 = s;\nR1 = DM(s + 2);\nJUMP s;\n.SECTION/DM d;\n.VAR p = s;\n.SET s, ext + 4;\n");
+        let pm32 = selelf::elf::R_SHARC_PM32 as u8;
+        assert_eq!(
+            o.relocs,
+            vec![
+                ("c".into(), 0, pm32, "ext".into(), 4),
+                ("c".into(), 1, pm32, "ext".into(), 6),
+                ("c".into(), 2, selelf::elf::R_SHARC_PM24 as u8, "ext".into(), 4),
+                ("d".into(), 0, selelf::elf::R_SHARC_ADDR32 as u8, "ext".into(), 4),
+            ]
+        );
+        assert!(o.sym("s").is_none());
+        assert_eq!(o.sym("ext").map(|s| s.3), Some(selelf::elf::SHN_UNDEF));
+    }
+
+    /// A label in byte data is a byte offset, as a `.VAR` is (it was a
+    /// word index), and a label before a `.VAR` on its line is the
+    /// word's address (it was the address after it).
+    #[test]
+    fn data_labels_are_where_the_next_word_is() {
+        let o = read(".SECTION/DM d;\n.GLOBAL l, m, n;\n.VAR a = 1;\n.VAR b = 2;\nl: .VAR c = 3;\nm:\n.VAR e = 4;\nn:\n");
+        assert_eq!([o.sym("l").unwrap().1, o.sym("m").unwrap().1, o.sym("n").unwrap().1], [8, 12, 16]);
+        let o = read(".SECTION/NW w;\n.GLOBAL l;\n.VAR a = 1;\nl: .VAR c = 3;\n");
+        assert_eq!(o.sym("l").unwrap().1, 1);
+    }
+
+    /// `ureg = a - b` pushes both and subtracts (the subtracted symbol
+    /// used to be dropped, so it loaded a's address).
+    #[test]
+    fn a_difference_of_symbols_is_an_expression() {
+        let o = read(".SECTION/PM c;\nNOP;\nR0 = a - b;\n");
+        let t = |r: u32| r as u8;
+        assert_eq!(
+            o.relocs,
+            vec![
+                ("c".into(), 1, t(selelf::elf::R_SHARC_EXPR_PUSH), "a".into(), 0),
+                ("c".into(), 1, t(selelf::elf::R_SHARC_EXPR_PUSH), "b".into(), 0),
+                ("c".into(), 1, t(selelf::elf::R_SHARC_EXPR_SUB), OPERATOR.into(), 0),
+                ("c".into(), 1, t(selelf::elf::R_SHARC_PM32), OPERATOR.into(), 0),
+            ]
+        );
+    }
+
+    /// Section qualifiers selas has no rule for, or that contradict each
+    /// other, are errors, and so is reopening a section as another kind;
+    /// a bare name reopens it as it was.
+    #[test]
+    fn section_qualifiers_and_kinds_hold() {
+        for src in [
+            ".SECTION/PN c;\nNOP;\n",
+            ".SECTION/DM/PM c;\n",
+            ".SECTION/SW/NW c;\n",
+            ".SECTION/CODE/DATA c;\n",
+            ".SECTION/PM/PM c;\n",
+            ".SECTION/PM c;\nNOP;\n.SECTION/DM c;\n",
+            ".SECTION/DM c;\n.VAR a = 1;\n.SECTION/PM c;\n",
+        ] {
+            assert!(assemble_source(src, false).is_err(), "{src}");
+        }
+        assert!(assemble_source_for(".SECTION/SW c;\nNOP;\n.SECTION/PM/NW c;\n", true, Some("ADSP-21569")).is_err());
+        let o = read(".SECTION/PM c;\nNOP;\n.SECTION/DM d;\n.VAR a = 1;\n.SECTION c;\nNOP;\n");
+        assert_eq!(o.secs.iter().find(|s| s.0 == "c").map(|s| s.1.len()), Some(12));
+    }
+
+    /// Each statement goes in a section of its kind: no instruction in
+    /// data, no `.VAR` or `.ADDR32` in code.
+    #[test]
+    fn statements_go_in_sections_of_their_kind() {
+        for src in [
+            ".SECTION/DM d;\nNOP;\n",
+            ".SECTION/NW w;\nR0 = 1;\n",
+            ".SECTION/PM c;\n.VAR a = 1;\n",
+            ".SECTION/PM c;\nf: NOP;\n.ADDR32 f + 0, g;\n",
+        ] {
+            assert!(assemble_source(src, false).is_err(), "{src}");
+        }
+    }
+
+    /// `.ALIGN n`: n a power of two from 1 to 2^20 (`.ALIGN -4` padded
+    /// until the memory ran out), and 48-bit code starts on it.
+    #[test]
+    fn align_is_a_bounded_power_of_two() {
+        for n in ["0", "3", "6", "-4", "0x80000000", "0x200000"] {
+            let src = format!(".SECTION/DM d;\n.VAR a = 1;\n.ALIGN {n};\n");
+            assert!(assemble_source(&src, false).is_err(), "{src}");
+        }
+        let o = read(".SECTION/PM c;\nNOP;\n.ALIGN 16;\nNOP;\n");
+        let c = o.secs.iter().find(|s| s.0 == "c").unwrap();
+        assert_eq!((c.1.len(), c.2 % 16), (17 * 6, 0));
+    }
+
+    /// `.VAR name[N]`: N from 1 to 2^24 (`[-1]` asked for 2^32 - 1 words).
+    #[test]
+    fn var_arrays_are_bounded() {
+        for n in ["0", "-1", "0xFFFFFFFF", "0x1000001"] {
+            let src = format!(".SECTION/DM d;\n.VAR a[{n}];\n");
+            assert!(assemble_source(&src, false).is_err(), "{src}");
+        }
+        assert_source_ok(".SECTION/DM d;\n.VAR a[0x1000];\n");
+    }
+
+    /// A name both .GLOBAL and .WEAK is an error.
+    #[test]
+    fn global_and_weak_exclude_each_other() {
+        assert!(assemble_source(".SECTION/DM d;\n.GLOBAL a;\n.WEAK a;\n.VAR a = 1;\n", false).is_err());
+    }
+
+    /// `lbl + N` in a `(PC, ...)` branch and in a DO loop's end is lbl's
+    /// distance plus N, or a relocation with N in its addend (`JUMP (PC,
+    /// x + 2)` was refused, and `DO x + 2 UNTIL LCE` a relocation against a
+    /// symbol named `x + 2`); a name with `$` reads as any other.
+    #[test]
+    fn label_offsets_in_pc_relative_fields() {
+        // The name is the source's, never part of a longer word (the `L`
+        // of LCNTR).
+        let o = read(".SECTION/PM c;\nLCNTR = 4, DO l UNTIL LCE;\nR0 = lc + 1;\n");
+        assert_eq!(o.relocs.iter().map(|r| r.3.as_str()).collect::<Vec<_>>(), ["l", "lc"]);
+        let o = read(".SECTION/PM c;\nJUMP (PC, x + 2);\nLCNTR = 4, DO x + 2 UNTIL LCE;\nDO (PC, x - 3) UNTIL EQ;\nR0 = DM(a$b - 1);\n");
+        let pc = selelf::elf::R_SHARC_PM_PCREL24 as u8;
+        assert_eq!(
+            o.relocs,
+            vec![
+                ("c".into(), 0, pc, "x".into(), 2),
+                ("c".into(), 1, pc, "x".into(), 2),
+                ("c".into(), 2, pc, "x".into(), -3),
+                ("c".into(), 3, selelf::elf::R_SHARC_PM32 as u8, "a$b".into(), -1),
+            ]
+        );
+        let code = |src: &str| read(src).secs.into_iter().find(|s| s.0 == "c").unwrap().1;
+        assert_eq!(
+            code(".SECTION/PM c;\nJUMP (PC, l + 2);\nLCNTR = 4, DO l + 1 UNTIL LCE;\nNOP;\nl: NOP;\n"),
+            code(".SECTION/PM c;\nJUMP (PC, 5);\nLCNTR = 4, DO (PC, 3) UNTIL LCE;\nNOP;\nNOP;\n")
+        );
+        for bad in [
+            "JUMP (PC, x + 0x800000);",
+            "LCNTR = 4, DO x + 0x400000 UNTIL LCE;",
+            "JUMP x + 0x800000;",
+            "NOP;\nx: NOP;\nDO x - 0x400000 UNTIL EQ;",
+            "LCNTR = 4, DO x + 0x3FFFFF UNTIL LCE;\nNOP;\nx: NOP;",
+            "x: NOP;\nJUMP (PC, x - 0x800000);",
+        ] {
+            let src = format!(".SECTION/PM c;\n{bad}\n");
+            assert!(assemble_source(&src, false).is_err(), "{src}");
+        }
+    }
+
+    /// `.ADDR32 base + n` places four bytes of base's section (it used to
+    /// put the relocation past the section's end).
+    #[test]
+    fn addr32_stays_in_its_section() {
+        assert_source_ok(".SECTION/DM d;\n.VAR a = 1;\n.VAR b = 2;\n.ADDR32 a + 4, t;\n");
+        for n in ["5", "8", "100", "0x100000000", "-1"] {
+            let src = format!(".SECTION/DM d;\n.VAR a = 1;\n.VAR b = 2;\n.ADDR32 a + {n}, t;\n");
+            assert!(assemble_source(&src, false).is_err(), "{src}");
+        }
+    }
+
+    /// Every symbol of a relocation expression is in the table: a label
+    /// of the file gets its local symbol (the second one had none, and
+    /// its relocation went against symbol 0).
+    #[test]
+    fn expression_symbols_are_all_in_the_table() {
+        let o = read(".SECTION/DM d;\nl: .VAR a = 1;\n.SECTION/PM c;\nR0 = ext + l;\nR1 = ext - a;\n");
+        assert_eq!(o.relocs.iter().filter(|r| r.3 == "l" || r.3 == "a").count(), 2);
+        assert_eq!(o.sym("l").map(|s| (s.1, s.2)), Some((0, selelf::elf::STB_LOCAL)));
+        assert_eq!(o.sym("a").map(|s| (s.1, s.2)), Some((0, selelf::elf::STB_LOCAL)));
+    }
+
+    /// `.VAR/40` takes an integer from -2^39 to 2^40 - 1, a negative one
+    /// in two's complement (`-1` gave 0x00FFFFFFFF), and `lbl + N` takes a
+    /// 32-bit N (`R0 = lbl + 0x100000000` was cut to `lbl + 0`).
+    #[test]
+    fn constants_fill_their_words_or_are_refused() {
+        let o = read(".SECTION/NW w;\n.VAR/40 a = -1;\n.VAR/40 b = -0x8000000000;\n.VAR/40 c = 0xFFFFFFFFFF;\n");
+        assert_eq!(o.secs[0].1, [[0xFF; 5], [0x80, 0, 0, 0, 0], [0xFF; 5]].concat());
+        for v in ["0x10000000000", "-0x8000000001", "1.5", "ext"] {
+            let src = format!(".SECTION/NW w;\n.VAR/40 a = {v};\n");
+            assert!(assemble_source(&src, false).is_err(), "{src}");
+        }
+        for ins in [
+            "R0 = x + 0x100000000",
+            "R0 = x - 0x80000001",
+            "DM(x + 0x100000000) = R0",
+            "MODIFY (I0, x + 0x100000000)",
+            "LCNTR = 4, DO x + 0x400000 UNTIL LCE",
+            "DO (PC, x - 0x400001) UNTIL EQ",
+            "JUMP (PC, x + 0x800000)",
+        ] {
+            let src = format!(".SECTION/PM c;\n{ins};\n");
+            assert!(assemble_source(&src, false).is_err(), "{src}");
+        }
     }
 }

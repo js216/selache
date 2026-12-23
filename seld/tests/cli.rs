@@ -1288,3 +1288,29 @@ fn script_names_only_what_exists() {
     assert_eq!(rc, 0, "{err}");
     assert_eq!(symbol_value(&std::fs::read(work.join("a.dxe")).unwrap(), "k_here"), Some(0));
 }
+
+/// A local absolute symbol (a constant `.SET` of selas) is its value
+/// wherever a relocation names it: seld looked it up as a section of the
+/// object.
+#[test]
+fn local_absolute_symbol_is_its_value() {
+    let work = make_workdir("local_abs");
+    let mut w = selelf::elf_write::ElfWriter::new();
+    let mut code = vec![0u8; 12];
+    code[..6].copy_from_slice(&[0x0f, 0, 0, 0, 0, 0]); // R0 = 0
+    let text = w.add_text_section("seg_pmco", &code);
+    w.add_function("_main", text, 0, 2);
+    w.add_absolute("k", 0x1234_5678, selelf::elf::STB_LOCAL);
+    w.add_relocation(text, 0, "k", selelf::elf::R_SHARC_PM32 as u8, 1);
+    write_file(&work, "main.doj", &w.finish());
+    write_text(&work, "test.ldf", LDF_SINGLE_CODE);
+    let (rc, _, err) = run_seld(&["-T", "test.ldf", "-o", "out.dxe", "main.doj"], &work);
+    assert_eq!(rc, 0, "rc={rc}\nstderr: {err}");
+    let dxe = std::fs::read(work.join("out.dxe")).unwrap();
+    let hdr = parse_elf_header(&dxe).unwrap();
+    let sections = parse_section_headers(&dxe, &hdr);
+    let names = get_section_names(&dxe, &hdr, &sections);
+    let i = names.iter().position(|n| n == "dxe_code").expect("dxe_code");
+    let off = sections[i].sh_offset as usize;
+    assert_eq!(dxe[off..off + 6], [0x0f, 0, 0x12, 0x34, 0x56, 0x79]);
+}
