@@ -19,6 +19,7 @@ pub struct DataRecord {
 pub fn parse_ihex(input: &str) -> Result<Vec<DataRecord>> {
     let mut records = Vec::new();
     let mut extended_address: u32 = 0;
+    let mut segmented = false;
     let mut got_eof = false;
 
     for (line_idx, line) in input.lines().enumerate() {
@@ -73,12 +74,34 @@ pub fn parse_ihex(input: &str) -> Result<Vec<DataRecord>> {
 
         match record_type {
             0x00 => {
-                // Data record
-                let full_address = extended_address | u32::from(address);
-                records.push(DataRecord {
-                    address: full_address,
-                    data: data.to_vec(),
-                });
+                // Data record.  Byte i goes to the record's offset plus i:
+                // under a segment base (type 02) that offset wraps within
+                // the segment's 64K, under a linear base (type 04) it
+                // runs on, but not past 4G.
+                let end = u32::from(address) as usize + data.len();
+                if segmented && end > 0x1_0000 {
+                    let first = 0x1_0000 - address as usize;
+                    records.push(DataRecord {
+                        address: extended_address.wrapping_add(u32::from(address)),
+                        data: data[..first].to_vec(),
+                    });
+                    records.push(DataRecord {
+                        address: extended_address,
+                        data: data[first..].to_vec(),
+                    });
+                } else {
+                    let full_address = u64::from(extended_address) + u64::from(address);
+                    if full_address + data.len() as u64 > 1 << 32 {
+                        return Err(Error::Parse {
+                            line: line_num,
+                            msg: "data record runs past the 4G address space".to_string(),
+                        });
+                    }
+                    records.push(DataRecord {
+                        address: full_address as u32,
+                        data: data.to_vec(),
+                    });
+                }
             }
             0x01 => {
                 // End of file
@@ -94,6 +117,7 @@ pub fn parse_ihex(input: &str) -> Result<Vec<DataRecord>> {
                 }
                 let segment = u16::from_be_bytes([data[0], data[1]]);
                 extended_address = u32::from(segment) << 4;
+                segmented = true;
             }
             0x03 => {
                 // Start segment address -- informational, ignore
@@ -108,6 +132,7 @@ pub fn parse_ihex(input: &str) -> Result<Vec<DataRecord>> {
                 }
                 let upper = u16::from_be_bytes([data[0], data[1]]);
                 extended_address = u32::from(upper) << 16;
+                segmented = false;
             }
             0x05 => {
                 // Start linear address -- informational, ignore
@@ -190,6 +215,29 @@ mod tests {
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].address, 0x10000);
         assert_eq!(records[0].data, vec![0xAA]);
+    }
+
+    /// A segment base and an offset add: 0x1001 << 4 plus 0x0010 is
+    /// 0x10020, which OR-ing the two made 0x10010.
+    #[test]
+    fn segment_base_and_offset_add() {
+        let input = concat!(":020000021001EB\n", ":01001000AA45\n", ":00000001FF\n");
+        let records = parse_ihex(input).unwrap();
+        assert_eq!(records[0].address, 0x10020);
+    }
+
+    /// Under a segment base a record's offset wraps within the 64K
+    /// segment; under a linear base it may not run past 4G.
+    #[test]
+    fn a_record_past_its_64k_wraps_in_a_segment_only() {
+        let input = concat!(":020000021000EC\n", ":02FFFF000102FD\n", ":00000001FF\n");
+        let records = parse_ihex(input).unwrap();
+        assert_eq!(records, vec![
+            DataRecord { address: 0x1FFFF, data: vec![1] },
+            DataRecord { address: 0x10000, data: vec![2] },
+        ]);
+        let input = concat!(":02000004FFFFFC\n", ":02FFFF000102FD\n", ":00000001FF\n");
+        assert!(parse_ihex(input).is_err());
     }
 
     #[test]

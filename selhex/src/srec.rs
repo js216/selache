@@ -90,9 +90,16 @@ fn write_srec(records: &[DataRecord], w: &mut dyn Write, width: AddrWidth) -> Re
         let mut offset: u32 = 0;
         for chunk in record.data.chunks(MAX_DATA_PER_LINE) {
             let addr = record.address.wrapping_add(offset);
-            if addr > width.max_addr() {
+            // The record's last byte must be inside the field too: the
+            // reader puts byte i at the field's address plus i.
+            let last = u64::from(addr) + chunk.len() as u64 - 1;
+            if last > u64::from(width.max_addr()) {
                 return Err(Error::AddressTooWide {
-                    addr,
+                    addr: if addr > width.max_addr() {
+                        addr
+                    } else {
+                        width.max_addr().wrapping_add(1).max(addr)
+                    },
                     tag: std::str::from_utf8(width.data_tag()).unwrap_or("S?"),
                 });
             }
@@ -139,9 +146,7 @@ fn write_line(
     Ok(())
 }
 
-/// Write raw binary data (StripHex mode).
-///
-/// Records are sorted by address. Gaps between records are filled with 0xFF.
+/// Write the records' data as hex digits (StripHex mode).
 pub fn write_striphex(records: &[DataRecord], w: &mut dyn Write) -> Result<()> {
     // `-striphex` strips the Intel HEX framing and leaves the data as
     // hex digits, one line per data record, in the order the records
@@ -206,6 +211,22 @@ mod tests {
         let mut buf = Vec::new();
         write_s2(&records, &mut buf).unwrap();
         assert!(String::from_utf8(buf).unwrap().starts_with("S2"));
+    }
+
+    #[test]
+    fn a_record_may_not_run_past_its_address_field() {
+        // Starts inside the S1 field, ends past it: its last byte would
+        // land at 0x0000 for a reader.
+        let records = vec![make_record(0xFFFE, &[1, 2, 3])];
+        let err = write_s1(&records, &mut Vec::new()).unwrap_err();
+        assert!(matches!(err, Error::AddressTooWide { addr: 0x0001_0000, tag: "S1" }), "{err:?}");
+        let records = vec![make_record(0x00FF_FFFF, &[1, 2])];
+        assert!(write_s2(&records, &mut Vec::new()).is_err());
+        let records = vec![make_record(0xFFFF_FFFF, &[1, 2])];
+        assert!(write_s3(&records, &mut Vec::new()).is_err());
+        // Ending on the field's last address is fine.
+        let records = vec![make_record(0xFFFE, &[1, 2])];
+        write_s1(&records, &mut Vec::new()).unwrap();
     }
 
     #[test]
