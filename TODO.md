@@ -64,15 +64,6 @@
 
 # New items (fuzz only)
 
-36. [tooling] Fuzz 2026-12-02 17:37 (`run.py fuzz --evb --forever`): one
-   evaluation-board job never returned, its threads waiting in poll() on
-   the UART and the FT4222's USB handle, so the fuzzer held evb.py's board
-   lock for 1 h 20 min and every other client of the board waited behind
-   it (a corpus run, the other fuzzer); stopping the fuzzer freed it.  A
-   board read in evb.py has no limit of its own: boot_and_read and its
-   FT4222 and UART calls need one, so that a read that hangs ends as a
-   TIMEOUT and lets the lock go.
-
 68. [sim] insn_fuzz seed 5753 (2026-12-18), block 97 (ISA code, BFFWRP
    0): `R1 = BITEXT 3567`, then `IF NOT SF DM(I0, M1) = S7 (LW, EX)`
    (or a plain (LW) store).  Whether the board runs the store depends on
