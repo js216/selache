@@ -210,7 +210,10 @@ fn footprint(
                 stride * 8
             ));
         }
-        let bytes = if code { (sec.sh_size + 3) & !3 } else { sec.sh_size };
+        // Code in byte memory takes whole 32-bit words; in word memory
+        // (48-bit ISA code) it is whole words of the memory already, and
+        // rounding its bytes up to four took a word more than it holds.
+        let bytes = if code && stride == 1 { (sec.sh_size + 3) & !3 } else { sec.sh_size };
         // A VISA instruction starts on a 16-bit parcel.
         let align = if qual == SectionQualifier::Sw && stride == 1 { sec.sh_addralign.max(2) } else { sec.sh_addralign };
         return Ok((bytes, align, None));
@@ -1029,6 +1032,30 @@ mod tests {
         assert_eq!(a, 0x0090_0000);
         let b = cursor.allocate(6, 1, 0, "second").unwrap();
         assert_eq!(b, 0x0090_0002);
+    }
+
+    /// Code takes whole 32-bit words of byte memory, and in 48-bit
+    /// memory exactly its instructions: nine ISA instructions are nine
+    /// units, so they fit a nine-word memory.
+    #[test]
+    fn code_footprint_is_its_words() {
+        let sec = Elf32Shdr {
+            sh_name: 0,
+            sh_type: SHT_PROGBITS,
+            sh_flags: SHF_EXECINSTR,
+            sh_addr: 0,
+            sh_offset: 0,
+            sh_size: 54,
+            sh_link: 0,
+            sh_info: 0,
+            sh_addralign: 1,
+            sh_entsize: 0,
+        };
+        let (bytes, _, _) = footprint(&sec, SecKind::Code, 6, SectionQualifier::Pm).unwrap();
+        assert_eq!(bytes.div_ceil(6), 9);
+        let sec = Elf32Shdr { sh_size: 6, ..sec };
+        let (bytes, _, _) = footprint(&sec, SecKind::Code, 1, SectionQualifier::Sw).unwrap();
+        assert_eq!(bytes, 8);
     }
 
     #[test]
