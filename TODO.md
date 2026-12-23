@@ -32,9 +32,6 @@
    a copy per call): merge_entry_copies catches some (gcc_dg_tree_ssa_bitops_3
    still +4.1 %).  Find the rest.
 
-28. [perf] csmith_552473f8 +2.4 % with frame_objects: same calls, shorter
-   code; cause not established.
-
 32. [perf] csmith_07ce365a +0.32 % (board 29438 -> 29532) from the
    early-unroll trial choosing by loop_cost alone (perf-half-stride): the
    version it took is the dearer; which term of the estimate is off is not
