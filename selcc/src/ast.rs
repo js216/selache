@@ -332,6 +332,10 @@ pub struct TranslationUnit {
     /// type, so without this nothing downstream can tell `int f(int);`
     /// from an `extern int f;`.
     pub declared_functions: crate::det_hash::HashSet<String>,
+    /// The functions any declaration of which says they never return:
+    /// `_Noreturn` (C11 6.7.4) or `__attribute__((noreturn))`.  Control
+    /// does not come back from a call to one.
+    pub noreturn_functions: crate::det_hash::HashSet<String>,
     /// Parameter types of the functions this unit only declares.  The
     /// definitions carry their own in `Function::params`; a declaration
     /// is filed in `globals` under its return type alone, so without

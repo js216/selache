@@ -538,6 +538,7 @@ impl<'a> Lexer<'a> {
             "_Complex" => Token::Complex,
             "_Imaginary" => Token::Imaginary,
             "inline" => Token::Inline,
+            "_Noreturn" => Token::Noreturn,
             "restrict" => Token::Restrict,
             _ => Token::Ident(word.to_string()),
         })

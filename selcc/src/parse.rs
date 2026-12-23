@@ -571,6 +571,8 @@ struct Parser<'a> {
     static_names: crate::det_hash::HashSet<String>,
     /// `inline` among the current declaration's specifiers.
     spec_inline: bool,
+    /// `_Noreturn` among the current declaration's specifiers.
+    spec_noreturn: bool,
     /// `restrict` among the specifiers of the type being parsed.
     spec_restrict: bool,
     block_tag_count: usize,
@@ -619,6 +621,11 @@ struct Parser<'a> {
     pending_noinline_attr: bool,
     /// Functions declared or defined `noinline`.
     noinline_names: crate::det_hash::HashSet<String>,
+    /// `noreturn` seen in an attribute of the declaration being parsed.
+    pending_noreturn_attr: bool,
+    /// Functions declared or defined `_Noreturn` or
+    /// `__attribute__((noreturn))`.
+    noreturn_names: crate::det_hash::HashSet<String>,
     /// `cold` seen in an attribute of the declaration being parsed.
     pending_cold_attr: bool,
     /// Functions declared or defined `cold`.
@@ -716,6 +723,7 @@ impl<'a> Parser<'a> {
             param_ptr_vla: None,
             static_names: crate::det_hash::HashSet::default(),
             spec_inline: false,
+            spec_noreturn: false,
             spec_restrict: false,
             block_tag_count: 0,
             pending_block_extern_decls: Vec::new(),
@@ -734,6 +742,8 @@ impl<'a> Parser<'a> {
             tag_kinds: crate::det_hash::HashMap::default(),
             pending_noinline_attr: false,
             noinline_names: crate::det_hash::HashSet::default(),
+            pending_noreturn_attr: false,
+            noreturn_names: crate::det_hash::HashSet::default(),
             pending_cold_attr: false,
             cold_names: crate::det_hash::HashSet::default(),
             param_outer_size: None,
@@ -803,12 +813,38 @@ impl<'a> Parser<'a> {
                 | Token::Sizeof | Token::Const | Token::Static | Token::Extern | Token::Volatile | Token::Register
                 | Token::Auto | Token::Return | Token::If | Token::Else | Token::While | Token::For | Token::Do
                 | Token::Switch | Token::Case | Token::Default | Token::Break | Token::Continue | Token::Goto
-                | Token::Bool | Token::Complex | Token::Imaginary | Token::Inline | Token::Restrict
+                | Token::Bool | Token::Complex | Token::Imaginary | Token::Inline | Token::Noreturn | Token::Restrict
         )
     }
 
     fn is_restrict_ident_token(tok: &Token) -> bool {
         matches!(tok, Token::Restrict)
+    }
+
+    /// The function specifier (C99 6.7.4, C11 6.7.4) among the current
+    /// declaration's specifiers, if any: only a function may have one.
+    fn fn_spec(&self) -> Option<&'static str> {
+        if self.spec_inline {
+            Some("inline")
+        } else if self.spec_noreturn {
+            Some("_Noreturn")
+        } else {
+            None
+        }
+    }
+
+    /// The function specifiers seen so far, put aside while a nested
+    /// declaration (a member or a parameter) reads its own.
+    fn take_fn_specs(&mut self) -> (bool, bool) {
+        (std::mem::take(&mut self.spec_inline), std::mem::take(&mut self.spec_noreturn))
+    }
+
+    /// Put back what `take_fn_specs` set aside; the nested declaration's
+    /// own function specifier, which it may not have, if any.
+    fn restore_fn_specs(&mut self, outer: (bool, bool)) -> Option<&'static str> {
+        let inner = self.fn_spec();
+        (self.spec_inline, self.spec_noreturn) = outer;
+        inner
     }
 
     fn skip_attribute(&mut self) -> Result<bool, Error> {
@@ -854,6 +890,8 @@ impl<'a> Parser<'a> {
                     depth -= 1;
                 } else if matches!(&self.current, Token::Ident(name) if name == "noinline" || name == "__noinline__") {
                     self.pending_noinline_attr = true;
+                } else if matches!(&self.current, Token::Ident(name) if name == "noreturn" || name == "__noreturn__") {
+                    self.pending_noreturn_attr = true;
                 } else if matches!(&self.current, Token::Ident(name) if name == "cold" || name == "__cold__") {
                     self.pending_cold_attr = true;
                 } else if matches!(&self.current, Token::Ident(name) if name == "aligned" || name == "__aligned__") {
@@ -1006,8 +1044,9 @@ impl<'a> Parser<'a> {
                 }
                 *storage = Some(self.current.clone());
                 self.advance()?;
-            } else if matches!(self.current, Token::Inline | Token::Restrict) {
+            } else if matches!(self.current, Token::Inline | Token::Noreturn | Token::Restrict) {
                 self.spec_inline |= self.current == Token::Inline;
+                self.spec_noreturn |= self.current == Token::Noreturn;
                 self.spec_restrict |= self.current == Token::Restrict;
                 self.advance()?;
             } else if Self::is_attr_ident_token(&self.current) {
@@ -1113,6 +1152,10 @@ impl<'a> Parser<'a> {
                 }
                 Token::Inline => {
                     self.spec_inline = true;
+                    self.advance()?;
+                }
+                Token::Noreturn => {
+                    self.spec_noreturn = true;
                     self.advance()?;
                 }
                 // A storage class among the specifiers: `unsigned typedef
@@ -1304,6 +1347,7 @@ impl<'a> Parser<'a> {
                 Token::Volatile => has_volatile = true,
                 Token::Restrict => self.spec_restrict = true,
                 Token::Inline => self.spec_inline = true,
+                Token::Noreturn => self.spec_noreturn = true,
                 Token::Typedef | Token::Static | Token::Register | Token::Auto | Token::Extern => {
                     if storage.is_some() {
                         return Err(self.err("two storage classes in one declaration (C99 6.7.1p2)".to_string()));
@@ -1955,8 +1999,8 @@ impl<'a> Parser<'a> {
     /// The declarators of a typedef after its specifiers, `ty`, to the
     /// semicolon: each name becomes a type.
     fn parse_typedef_declarators(&mut self, ty: Type, typedefs: &mut Vec<(String, Type)>) -> Result<(), Error> {
-        if self.spec_inline {
-            return Err(self.err("inline in a typedef (C99 6.7.4p1)".to_string()));
+        if let Some(w) = self.fn_spec() {
+            return Err(self.err(format!("{w} in a typedef (C99 6.7.4p1)")));
         }
         for (alias, alias_ty, vla) in self.parse_typedef_list(ty)? {
             if vla.is_some() {
@@ -2587,6 +2631,7 @@ impl<'a> Parser<'a> {
                 return Err(self.err(ALIGNED_OBJECTS_ONLY.to_string()));
             }
             self.pending_noinline_attr = false;
+            self.pending_noreturn_attr = false;
             self.pending_cold_attr = false;
             self.pending_aligned = 0;
             if self.pending_declarator.is_some() {
@@ -2603,7 +2648,7 @@ impl<'a> Parser<'a> {
             // Handle typedef declarations.
             if self.current == Token::Typedef {
                 self.advance()?;
-                self.spec_inline = false;
+                (self.spec_inline, self.spec_noreturn) = (false, false);
                 let ty = self.parse_type()?;
                 if self.type_storage.take().is_some() {
                     return Err(self.err("two storage classes in one declaration (C99 6.7.1p2)".to_string()));
@@ -2620,9 +2665,10 @@ impl<'a> Parser<'a> {
             let (is_static, is_extern, ty, spec_ty) = if let Some(p) = self.pending_declarator.take() {
                 p
             } else {
-                self.spec_inline = false;
-                while self.current == Token::Inline {
-                    self.spec_inline = true;
+                (self.spec_inline, self.spec_noreturn) = (false, false);
+                while matches!(self.current, Token::Inline | Token::Noreturn) {
+                    self.spec_inline |= self.current == Token::Inline;
+                    self.spec_noreturn |= self.current == Token::Noreturn;
                     self.advance()?;
                     self.skip_attributes()?;
                 }
@@ -2715,8 +2761,8 @@ impl<'a> Parser<'a> {
             // Handle pointer types at top level.
             let ty = self.parse_pointer_type(ty);
 
-            if self.current == Token::Semicolon && self.spec_inline {
-                return Err(self.err("inline in a declaration of no function (C99 6.7.4p1)".to_string()));
+            if let Some(w) = self.fn_spec().filter(|_| self.current == Token::Semicolon) {
+                return Err(self.err(format!("{w} in a declaration of no function (C99 6.7.4p1)")));
             }
             // Standalone struct/union definition: `struct foo { ... };`,
             // which declares its tag; one without a tag declares nothing
@@ -2732,8 +2778,8 @@ impl<'a> Parser<'a> {
             if self.current == Token::LParen && self.is_fnptr_declarator() && !self.is_fn_returning_ptr_declarator() {
                 self.advance()?; // (
                 let (stars, name, has_brackets, array_dim) = self.parse_paren_ptr_decl()?;
-                if self.spec_inline {
-                    return Err(self.err(format!("`{name}`, an object, declared inline (C99 6.7.4p1)")));
+                if let Some(w) = self.fn_spec() {
+                    return Err(self.err(format!("`{name}`, an object, declared {w} (C99 6.7.4p1)")));
                 }
                 let final_ty = self.finish_paren_ptr_type(ty, stars, has_brackets, array_dim)?;
                 let init = if self.current == Token::Assign {
@@ -2844,6 +2890,9 @@ impl<'a> Parser<'a> {
                     if self.pending_noinline_attr {
                         self.noinline_names.insert(name.clone());
                     }
+                    if self.spec_noreturn || self.pending_noreturn_attr {
+                        self.noreturn_names.insert(name.clone());
+                    }
                     if self.pending_cold_attr {
                         self.cold_names.insert(name.clone());
                     }
@@ -2888,6 +2937,9 @@ impl<'a> Parser<'a> {
                         self.bind_ordinary(n, false);
                     }
                     self.body_enums.clone_from(&enums);
+                    if self.spec_noreturn || self.pending_noreturn_attr {
+                        self.noreturn_names.insert(name.clone());
+                    }
                     let body = self.parse_block_stmts();
                     self.close_ordinary_scope();
                     self.object_types.pop();
@@ -2974,8 +3026,8 @@ impl<'a> Parser<'a> {
             } else {
                 // Global variable declaration (possibly comma-separated).
                 let base_ty = ty;
-                if self.spec_inline {
-                    return Err(self.err(format!("`{name}`, an object, declared inline (C99 6.7.4p1)")));
+                if let Some(w) = self.fn_spec() {
+                    return Err(self.err(format!("`{name}`, an object, declared {w} (C99 6.7.4p1)")));
                 }
                 let (decl_ty, vla) = self.parse_array_dimensions(base_ty.clone())?;
                 self.check_static_length(&name, vla.as_ref())?;
@@ -3140,6 +3192,7 @@ impl<'a> Parser<'a> {
             prototyped: std::mem::take(&mut self.prototyped),
             asm_specs: std::mem::take(&mut self.asm_specs),
             aligned: std::mem::take(&mut self.aligned_names),
+            noreturn_functions: std::mem::take(&mut self.noreturn_names),
         })
     }
 
@@ -3348,12 +3401,13 @@ impl<'a> Parser<'a> {
                 self.skip_attributes()?;
                 // A member's specifiers take no storage class and no
                 // inline; the declaration around the struct keeps its own.
-                let (outer_storage, outer_inline) = (self.type_storage.take(), std::mem::take(&mut self.spec_inline));
+                let (outer_storage, outer_specs) = (self.type_storage.take(), self.take_fn_specs());
                 let base_ty = self.parse_type()?;
-                if self.type_storage.is_some() || self.spec_inline {
-                    return Err(self.err("a storage class or inline in a member declaration (C99 6.7.2.1p1, 6.7.4p1)".to_string()));
+                if self.type_storage.is_some() || self.fn_spec().is_some() {
+                    return Err(self.err("a storage class or function specifier in a member declaration (C99 6.7.2.1p1, 6.7.4p1)".to_string()));
                 }
-                (self.type_storage, self.spec_inline) = (outer_storage, outer_inline);
+                self.type_storage = outer_storage;
+                self.restore_fn_specs(outer_specs);
                 let field_ty = self.parse_pointer_type(base_ty.clone());
                 if self.current == Token::Semicolon {
                     return Err(self.err(
@@ -3657,10 +3711,10 @@ impl<'a> Parser<'a> {
                         if self.current == Token::Register {
                             self.advance()?;
                         }
-                        let outer_inline = std::mem::take(&mut self.spec_inline);
+                        let outer_specs = self.take_fn_specs();
                         let kr_base = self.parse_type()?;
-                        if std::mem::replace(&mut self.spec_inline, outer_inline) {
-                            return Err(self.err("inline on a parameter (C99 6.7.4p1)".to_string()));
+                        if let Some(w) = self.restore_fn_specs(outer_specs) {
+                            return Err(self.err(format!("{w} on a parameter (C99 6.7.4p1)")));
                         }
                         // `int a, *b;`: the specifiers once, each declarator
                         // its own pointers.
@@ -3744,10 +3798,10 @@ impl<'a> Parser<'a> {
                             if self.current == Token::Register {
                                 self.advance()?;
                             }
-                            let outer_inline = std::mem::take(&mut self.spec_inline);
+                            let outer_specs = self.take_fn_specs();
                             let pty = self.parse_type()?;
-                            if std::mem::replace(&mut self.spec_inline, outer_inline) {
-                                return Err(self.err("inline on a parameter (C99 6.7.4p1)".to_string()));
+                            if let Some(w) = self.restore_fn_specs(outer_specs) {
+                                return Err(self.err(format!("{w} on a parameter (C99 6.7.4p1)")));
                             }
                             if self.type_storage.take().is_some_and(|c| c != Token::Register) {
                                 return Err(self.err("a parameter's only storage class is register (C99 6.7.5.3p2)".to_string()));
@@ -3927,6 +3981,11 @@ impl<'a> Parser<'a> {
         }
         self.pending_block_param_types.insert(name.clone(), pl.params.into_iter().map(|(_, t)| t).collect());
         self.pending_block_functions.insert(name.clone());
+        // Every declaration names the one function: it never returns,
+        // whichever is in view (C11 6.7.4p8).
+        if self.spec_noreturn {
+            self.noreturn_names.insert(name.clone());
+        }
         self.pending_block_extern_decls.push(GlobalDecl {
             name,
             ty: ret,
@@ -4368,10 +4427,10 @@ impl<'a> Parser<'a> {
                 if matches!(self.current, Token::Register | Token::Auto) {
                     self.advance()?;
                 }
-                let outer_inline = std::mem::take(&mut self.spec_inline);
+                let outer_specs = self.take_fn_specs();
                 let pty = self.parse_type()?;
-                if std::mem::replace(&mut self.spec_inline, outer_inline) {
-                    return Err(self.err("inline on a parameter (C99 6.7.4p1)".to_string()));
+                if let Some(w) = self.restore_fn_specs(outer_specs) {
+                    return Err(self.err(format!("{w} on a parameter (C99 6.7.4p1)")));
                 }
                 let pty = self.parse_pointer_type(pty);
                 if matches!(self.resolve_typedefs(&pty).unqualified(), Type::Void) {
@@ -5502,7 +5561,7 @@ impl<'a> Parser<'a> {
                 self.decl_register = false;
                 decl
             }
-            t if is_type_start(t) || *t == Token::Inline => self.parse_var_decl_static(false),
+            t if is_type_start(t) || matches!(t, Token::Inline | Token::Noreturn) => self.parse_var_decl_static(false),
             Token::Ident(name) if self.typedef_names.contains(name) => {
                 self.parse_var_decl_static(false)
             }
@@ -5604,7 +5663,7 @@ impl<'a> Parser<'a> {
     /// A block-scope declaration; `classed` if a storage class came before
     /// it, `is_static` if that one was static.
     fn parse_var_decl_classed(&mut self, is_static: bool, classed: bool) -> Result<Stmt, Error> {
-        self.spec_inline = false;
+        (self.spec_inline, self.spec_noreturn) = (false, false);
         // Consume optional const/volatile qualifiers.
         let is_const = self.current == Token::Const;
         if is_const {
@@ -5650,8 +5709,8 @@ impl<'a> Parser<'a> {
         // Preserve the type in a VarDecl so collect_local_struct_defs can
         // extract the struct/union definition for later use.
         if self.current == Token::Semicolon {
-            if self.spec_inline {
-                return Err(self.err("inline in a declaration of no function (C99 6.7.4p1)".to_string()));
+            if let Some(w) = self.fn_spec() {
+                return Err(self.err(format!("{w} in a declaration of no function (C99 6.7.4p1)")));
             }
             self.advance()?;
             match base_ty.unqualified() {
@@ -5731,8 +5790,8 @@ impl<'a> Parser<'a> {
         let (name, ty, vla_dim) = if self.current == Token::LParen && self.is_fnptr_declarator() {
             self.advance()?; // (
             let (stars, name, has_brackets, array_dim) = self.parse_paren_ptr_decl()?;
-            if self.spec_inline {
-                return Err(self.err(format!("`{name}`, an object, declared inline (C99 6.7.4p1)")));
+            if let Some(w) = self.fn_spec() {
+                return Err(self.err(format!("`{name}`, an object, declared {w} (C99 6.7.4p1)")));
             }
             let ty = self.finish_paren_ptr_type(ty, stars, has_brackets, array_dim)?;
             (name, ty, self.paren_vla.take())
@@ -5752,8 +5811,8 @@ impl<'a> Parser<'a> {
                 self.parse_block_fn_declarator(name, ty)?;
                 return Ok(None);
             }
-            if self.spec_inline {
-                return Err(self.err(format!("`{name}`, an object, declared inline (C99 6.7.4p1)")));
+            if let Some(w) = self.fn_spec() {
+                return Err(self.err(format!("`{name}`, an object, declared {w} (C99 6.7.4p1)")));
             }
             let (ty, vla_dim) = self.parse_array_dimensions(ty)?;
             if is_static {
@@ -6135,7 +6194,7 @@ impl<'a> Parser<'a> {
     /// Whether a declaration, not a statement, starts here.
     fn starts_declaration(&self) -> bool {
         (self.is_type_token() && !self.is_label_stmt())
-            || matches!(self.current, Token::Static | Token::Extern | Token::Register | Token::Auto | Token::Typedef | Token::Inline)
+            || matches!(self.current, Token::Static | Token::Extern | Token::Register | Token::Auto | Token::Typedef | Token::Inline | Token::Noreturn)
     }
 
     fn parse_do_while(&mut self) -> Result<Stmt, Error> {
@@ -10114,6 +10173,37 @@ mod tests {
                 assert!(vla_dim.is_none());
             }
             other => panic!("expected fixed-size array, got {other:?}"),
+        }
+    }
+
+    /// `_Noreturn` (C11 6.7.4) and GNU's `noreturn` attribute name the
+    /// functions that never return, in any declaration of them, at file
+    /// or block scope; `_Noreturn` is a function specifier, so only a
+    /// function may have it (6.7.4p1).
+    #[test]
+    fn noreturn_functions_recorded() {
+        let unit = parse(
+            "_Noreturn void a(void);\n\
+             void _Noreturn b(int), c(int);\n\
+             static _Noreturn void d(void) { for (;;) {} }\n\
+             __attribute__((noreturn)) void e(void);\n\
+             void f(void) __attribute__((__noreturn__));\n\
+             void g(void);\n\
+             int h(void) { _Noreturn void i(void); i(); }\n",
+        )
+        .unwrap();
+        let mut names: Vec<&str> = unit.noreturn_functions.iter().map(String::as_str).collect();
+        names.sort_unstable();
+        assert_eq!(names, ["a", "b", "c", "d", "e", "f", "i"]);
+        for (src, what) in [
+            ("_Noreturn int x;", "`x`, an object, declared _Noreturn"),
+            ("typedef _Noreturn void t(void);", "_Noreturn in a typedef"),
+            ("void p(_Noreturn int y);", "_Noreturn on a parameter"),
+            ("struct s { _Noreturn int m; };", "function specifier in a member declaration"),
+            ("void q(void) { _Noreturn int z; }", "`z`, an object, declared _Noreturn"),
+        ] {
+            let err = parse(src).unwrap_err().to_string();
+            assert!(err.contains(what), "{src}: expected {what:?}, got: {err}");
         }
     }
 }

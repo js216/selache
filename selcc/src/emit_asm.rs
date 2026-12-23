@@ -135,6 +135,7 @@ pub fn check_scopes(unit: &TranslationUnit) -> Result<()> {
         let lower_unit = lower::LowerUnitCtx {
             known_functions: &known,
             declared_functions: &unit.declared_functions,
+            noreturn_functions: &unit.noreturn_functions,
             function_return_types: &function_return_types,
             function_param_types: &function_param_types,
             prototyped: &unit.prototyped,
@@ -193,6 +194,7 @@ pub fn check_scopes(unit: &TranslationUnit) -> Result<()> {
         let lower_unit = lower::LowerUnitCtx {
             known_functions: &known,
             declared_functions: &unit.declared_functions,
+            noreturn_functions: &unit.noreturn_functions,
             function_return_types: &function_return_types,
             function_param_types: &function_param_types,
             prototyped: &unit.prototyped,
@@ -378,6 +380,7 @@ pub fn emit_module_sections(
     let lower_unit = lower::LowerUnitCtx {
         known_functions: &known_functions,
         declared_functions: &unit.declared_functions,
+        noreturn_functions: &unit.noreturn_functions,
         function_return_types: &function_return_types,
         function_param_types: &function_param_types,
         prototyped: &unit.prototyped,

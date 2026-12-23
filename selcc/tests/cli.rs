@@ -168,3 +168,54 @@ fn distinct_pointer_types_draw_a_warning() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A call to a function declared never to return (`_Noreturn`, or GNU's
+/// attribute) ends its path: a non-void function whose every path ends
+/// in a return or such a call draws no warning, wherever the call is.
+/// libsel's abort, exit, _Exit and longjmp are declared so.  A path that
+/// does run off the end is still warned of.
+#[test]
+fn noreturn_calls_end_a_path() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
+    let dir = make_workdir("noreturn");
+    let src = dir.join("n.c");
+    std::fs::write(
+        &src,
+        "#include <assert.h>\n\
+         #include <setjmp.h>\n\
+         #include <stdlib.h>\n\
+         static jmp_buf env;\n\
+         _Noreturn void die(int);\n\
+         __attribute__((noreturn)) void halt(void);\n\
+         int ends_in_exit(int x) { x++; exit(x); }\n\
+         int ends_in_quick(void) { _Exit(1); }\n\
+         int branches(int x) { if (x > 0) return 1; else if (x < 0) abort(); else longjmp(env, 2); }\n\
+         int switches(int x) { switch (x) { case 1: return 2; default: die(x); } }\n\
+         int attributed(void) { halt(); }\n\
+         int in_block(void) { _Noreturn void bail(void); bail(); }\n\
+         int loops(int x) { while (x) { if (x == 3) return x; x--; } exit(0); }\n\
+         int missing(int x) { if (x) exit(1); }\n\
+         int empty(void) { }\n\
+         int after_call(int x) { if (x) return 0; die(x); x++; }\n",
+    )
+    .unwrap();
+    let out = Command::new(selcc_bin())
+        .args(["-proc", "ADSP-21565", "-S", "-o"])
+        .arg(dir.join("n.s"))
+        .arg(format!("-I{}", root.join("libsel/include").display()))
+        .arg(&src)
+        .output()
+        .expect("failed to spawn selcc");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stderr: {stderr}");
+    let lines: Vec<&str> = stderr.lines().collect();
+    assert_eq!(
+        lines,
+        [
+            "warning: control reaches end of non-void function 'missing'",
+            "warning: control reaches end of non-void function 'empty'",
+        ],
+        "stderr: {stderr}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

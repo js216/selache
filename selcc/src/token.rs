@@ -58,6 +58,8 @@ pub enum Token {
     Complex,
     Imaginary,
     Inline,
+    /// `_Noreturn` (C11 6.7.4): the function never returns.
+    Noreturn,
     Restrict,
 
     // Keywords -- control flow

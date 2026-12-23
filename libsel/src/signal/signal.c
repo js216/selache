@@ -4,8 +4,7 @@
 
 #include <errno.h>
 #include <signal.h>
-
-extern void _Exit(int);
+#include <stdlib.h>
 
 /* Signals 1 to 15; a null entry is SIG_DFL. */
 #define NSIG 16

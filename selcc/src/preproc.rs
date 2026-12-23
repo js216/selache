@@ -2028,6 +2028,7 @@ fn is_c_keyword_or_type(ident: &str) -> bool {
             | "auto"
             | "register"
             | "inline"
+            | "_Noreturn"
             | "_Complex"
             | "_Imaginary"
             | "struct"

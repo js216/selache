@@ -7,6 +7,18 @@
 
 #include <stddef.h>
 
+/* C11's _Noreturn (6.7.4), which selcc takes in its C99 mode too; a
+   C99 compiler gets GNU's attribute or nothing. */
+#ifndef _SEL_NORETURN
+#if defined(__SELACHE__) || (defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L)
+#define _SEL_NORETURN _Noreturn
+#elif defined(__GNUC__)
+#define _SEL_NORETURN __attribute__((__noreturn__))
+#else
+#define _SEL_NORETURN
+#endif
+#endif
+
 #define EXIT_SUCCESS 0
 #define EXIT_FAILURE 1
 
@@ -52,9 +64,9 @@ lldiv_t lldiv(long long numer, long long denom);
 int  rand(void);
 void srand(unsigned seed);
 
-void abort(void);
-void exit(int status);
-void _Exit(int status);
+_SEL_NORETURN void abort(void);
+_SEL_NORETURN void exit(int status);
+_SEL_NORETURN void _Exit(int status);
 int  atexit(void (*func)(void));
 
 void *bsearch(const void *key, const void *base, size_t nmemb,

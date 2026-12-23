@@ -2,9 +2,9 @@
 /* exit.c --- Normal program termination with cleanup */
 /* Copyright (c) 2026 Jakob Kastelic */
 
-#include "exit_internal.h"
+#include <stdlib.h>
 
-extern void _Exit(int);
+#include "exit_internal.h"
 
 void exit(int status)
 {

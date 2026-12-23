@@ -4,13 +4,25 @@
 
 #undef assert
 
+/* C11's _Noreturn (6.7.4), which selcc takes in its C99 mode too; a
+   C99 compiler gets GNU's attribute or nothing. */
+#ifndef _SEL_NORETURN
+#if defined(__SELACHE__) || (defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L)
+#define _SEL_NORETURN _Noreturn
+#elif defined(__GNUC__)
+#define _SEL_NORETURN __attribute__((__noreturn__))
+#else
+#define _SEL_NORETURN
+#endif
+#endif
+
 #ifdef NDEBUG
 #define assert(e) ((void)0)
 #else
 /* The failure hook is named `sel_assert_fail` instead of the
    glibc-style `__assert_fail` so static analysers do not flag
    users of this header for touching a reserved identifier. */
-extern void sel_assert_fail(const char *expr, const char *file, int line);
+extern _SEL_NORETURN void sel_assert_fail(const char *expr, const char *file, int line);
 #define assert(e) ((e) ? ((void)0) : sel_assert_fail(#e, __FILE__, __LINE__))
 #endif
 

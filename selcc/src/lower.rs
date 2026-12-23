@@ -248,6 +248,8 @@ struct LowerCtx<'u> {
     /// The functions declared by a prototype.  `globals` keeps each under
     /// its name with its return type, which is not an object to read.
     declared_functions: &'u HashSet<String>,
+    /// The functions a call to which does not return.
+    noreturn_functions: &'u HashSet<String>,
     /// Return type of the current function (for implicit return warning).
     return_type: Type,
     /// Stack of IR labels for CaseLabel/DefaultLabel statements in nested
@@ -435,6 +437,7 @@ impl LowerCtx<'_> {
             vla_typedef_dims: HashMap::default(),
             known_functions: empty::set(),
             declared_functions: empty::set(),
+            noreturn_functions: empty::set(),
             return_type: Type::Void,
             switch_labels: Vec::new(),
             switch_assigned: Vec::new(),
@@ -2271,6 +2274,7 @@ pub fn lower_function(
     let unit = LowerUnitCtx {
         known_functions: &known,
         declared_functions: &HashSet::default(),
+        noreturn_functions: &HashSet::default(),
         function_return_types: &returns,
         function_param_types: &params,
         prototyped: &HashMap::default(),
@@ -2298,6 +2302,8 @@ pub fn lower_function(
 pub struct LowerUnitCtx<'a> {
     pub known_functions: &'a HashSet<String>,
     pub declared_functions: &'a HashSet<String>,
+    /// See `ast::TranslationUnit::noreturn_functions`.
+    pub noreturn_functions: &'a HashSet<String>,
     /// The unit's `asm` statements; see `ast::ASM_CALL_PREFIX`.
     pub asm_specs: &'a [crate::ast::AsmSpec],
     pub function_return_types: &'a HashMap<String, Type>,
@@ -3365,6 +3371,29 @@ fn undeclared(name: &str) -> Error {
     Error::Compile { msg: format!("'{name}' undeclared") }
 }
 
+/// Whether control can run off the end of `ops` from their entry.  A
+/// call to a function that never returns (`_Noreturn`) goes nowhere, so
+/// a body that ends in `exit(n)`, or whose every path does, does not.
+fn falls_off_end(ops: &[IrOp], noreturn: &HashSet<String>) -> bool {
+    let Some(last) = ops.len().checked_sub(1) else {
+        return true;
+    };
+    let stops = |op: &IrOp| {
+        matches!(op, IrOp::Call(_, n, _) | IrOp::CallStruct { name: n, .. } if noreturn.contains(n))
+    };
+    let succ = crate::loops::successors(ops);
+    let mut seen = vec![false; ops.len()];
+    let mut work = vec![0usize];
+    while let Some(i) = work.pop() {
+        if !std::mem::replace(&mut seen[i], true) && !stops(&ops[i]) {
+            work.extend(&succ[i]);
+        }
+    }
+    seen[last]
+        && !stops(&ops[last])
+        && !matches!(ops[last], IrOp::Branch(_) | IrOp::JumpTable(..) | IrOp::Ret(_) | IrOp::RetStruct { .. })
+}
+
 /// Lower a single function with a set of known function names for
 /// implicit declaration checking and a map of callee return types used
 /// to route struct-by-value returns through the correct ABI path.
@@ -3386,6 +3415,7 @@ pub fn lower_function_with_known(
     ctx.return_type = func.return_type.clone();
     ctx.known_functions = unit.known_functions;
     ctx.declared_functions = unit.declared_functions;
+    ctx.noreturn_functions = unit.noreturn_functions;
     ctx.asm_specs = unit.asm_specs.to_vec();
     ctx.function_return_types = unit.function_return_types;
     ctx.function_param_types = unit.function_param_types;
@@ -3972,7 +4002,9 @@ pub fn lower_function_with_known(
         }
     };
     if needs_ret {
-        if !matches!(ctx.return_type, Type::Void) {
+        // Said of the source, once: by the lowering that checks its
+        // constraints, not again by the one of what the AST passes made.
+        if ctx.check_constraints && !matches!(ctx.return_type, Type::Void) && falls_off_end(&ctx.ops, ctx.noreturn_functions) {
             eprintln!(
                 "warning: control reaches end of non-void function '{}'",
                 func.name
@@ -18423,6 +18455,7 @@ mod tests {
         let unit_ctx = LowerUnitCtx {
             known_functions: &known,
             declared_functions: &HashSet::default(),
+            noreturn_functions: &HashSet::default(),
             function_return_types: &returns,
             function_param_types: &params,
             prototyped: &HashMap::default(),
@@ -18982,6 +19015,7 @@ mod tests {
         let lower_unit = LowerUnitCtx {
             known_functions: &known,
             declared_functions: &known,
+            noreturn_functions: &HashSet::default(),
             function_return_types: &none,
             function_param_types: &HashMap::default(),
             prototyped: &HashMap::default(),
@@ -20203,6 +20237,7 @@ mod tests {
         let lower_unit = LowerUnitCtx {
             known_functions: &known,
             declared_functions: &HashSet::default(),
+            noreturn_functions: &HashSet::default(),
             function_return_types: &returns,
             function_param_types: &params,
             prototyped: &HashMap::default(),
@@ -20796,6 +20831,7 @@ mod tests {
         let unit_ctx = LowerUnitCtx {
             known_functions: &known,
             declared_functions: &HashSet::default(),
+            noreturn_functions: &HashSet::default(),
             function_return_types: &returns,
             function_param_types: &params,
             prototyped: &HashMap::default(),
@@ -21355,6 +21391,7 @@ mod tests {
         let unit_ctx = LowerUnitCtx {
             known_functions: &known,
             declared_functions: &HashSet::default(),
+            noreturn_functions: &HashSet::default(),
             function_return_types: &returns,
             function_param_types: &params,
             prototyped: &HashMap::default(),
@@ -21497,6 +21534,7 @@ mod tests {
         let unit_ctx = LowerUnitCtx {
             known_functions: &known,
             declared_functions: &HashSet::default(),
+            noreturn_functions: &HashSet::default(),
             function_return_types: &returns,
             function_param_types: &params,
             prototyped: &HashMap::default(),
@@ -21619,6 +21657,7 @@ mod tests {
         let unit_ctx = LowerUnitCtx {
             known_functions: &known,
             declared_functions: &HashSet::default(),
+            noreturn_functions: &HashSet::default(),
             function_return_types: &returns,
             function_param_types: &params,
             prototyped: &HashMap::default(),
@@ -22259,6 +22298,7 @@ mod tests {
         let unit_ctx = LowerUnitCtx {
             known_functions: &known,
             declared_functions: &HashSet::default(),
+            noreturn_functions: &HashSet::default(),
             function_return_types: &returns,
             function_param_types: &params,
             prototyped: &HashMap::default(),
@@ -22309,6 +22349,7 @@ mod tests {
         let unit_ctx = LowerUnitCtx {
             known_functions: &known,
             declared_functions: &HashSet::default(),
+            noreturn_functions: &HashSet::default(),
             function_return_types: &returns,
             function_param_types: &params,
             prototyped: &HashMap::default(),
@@ -22373,6 +22414,7 @@ mod tests {
         let unit_ctx = LowerUnitCtx {
             known_functions: &known,
             declared_functions: &HashSet::default(),
+            noreturn_functions: &HashSet::default(),
             function_return_types: &returns,
             function_param_types: &params,
             prototyped: &HashMap::default(),
@@ -22433,6 +22475,7 @@ mod tests {
         let unit_ctx = LowerUnitCtx {
             known_functions: &known,
             declared_functions: &HashSet::default(),
+            noreturn_functions: &HashSet::default(),
             function_return_types: &returns,
             function_param_types: &params,
             prototyped: &HashMap::default(),
@@ -22504,6 +22547,7 @@ mod tests {
         let unit_ctx = LowerUnitCtx {
             known_functions: &known,
             declared_functions: &HashSet::default(),
+            noreturn_functions: &HashSet::default(),
             function_return_types: &returns,
             function_param_types: &params,
             prototyped: &HashMap::default(),
@@ -22557,6 +22601,7 @@ mod tests {
         let unit_ctx = LowerUnitCtx {
             known_functions: &known,
             declared_functions: &HashSet::default(),
+            noreturn_functions: &HashSet::default(),
             function_return_types: &returns,
             function_param_types: &params,
             prototyped: &HashMap::default(),
@@ -22594,6 +22639,7 @@ mod tests {
         let unit_ctx = LowerUnitCtx {
             known_functions: &known,
             declared_functions: &HashSet::default(),
+            noreturn_functions: &HashSet::default(),
             function_return_types: &returns,
             function_param_types: &params,
             prototyped: &HashMap::default(),
@@ -22635,6 +22681,7 @@ mod tests {
         let unit_ctx = LowerUnitCtx {
             known_functions: &known,
             declared_functions: &HashSet::default(),
+            noreturn_functions: &HashSet::default(),
             function_return_types: &returns,
             function_param_types: &params,
             prototyped: &HashMap::default(),
@@ -22682,6 +22729,7 @@ mod tests {
         let unit_ctx = LowerUnitCtx {
             known_functions: &known,
             declared_functions: &HashSet::default(),
+            noreturn_functions: &HashSet::default(),
             function_return_types: &returns,
             function_param_types: &params,
             prototyped: &HashMap::default(),
@@ -22927,6 +22975,7 @@ mod tests {
         let unit_ctx = LowerUnitCtx {
             known_functions: &known,
             declared_functions: &unit.declared_functions,
+            noreturn_functions: &HashSet::default(),
             function_return_types: &returns,
             function_param_types: &params,
             prototyped: &HashMap::default(),
