@@ -97,17 +97,33 @@ impl SymAddr {
 
 impl PlacedSection {
     /// The address a symbol `st_value` into this section names: a
-    /// short-word address in SW code (`sw_pm_address`), a word address
+    /// short-word address in SW code (`sw_pm_address` of the byte its
+    /// unit names, in byte or 16-bit memory), a word address
     /// in a word-addressed data section, else the memory's own address.
     pub fn symbol_address(&self, st_value: u32) -> SymAddr {
         if let Some(w) = self.word {
             return SymAddr(w.base.wrapping_add(st_value));
         }
         SymAddr(match self.qualifier {
-            SectionQualifier::Sw => sw_pm_address(self.address) + st_value,
+            SectionQualifier::Sw => sw_pm_address(self.address * self.unit_bytes) + st_value,
             _ => self.address + st_value,
         })
     }
+}
+
+/// What a resolved symbol names: its address, and the index in `placed`
+/// of the section it is in (`None` for an absolute value, `SHN_ABS`);
+/// `None` when its section was not placed.  The one rule for a symbol's
+/// value, for relocations, the image's symbol table, the map and the
+/// entry point alike.
+pub fn symbol_value(placed: &[PlacedSection], sym: &crate::resolve::ResolvedSymbol) -> Option<(SymAddr, Option<usize>)> {
+    if sym.section_idx == crate::resolve::SHN_ABS {
+        return Some((SymAddr::absolute(sym.value), None));
+    }
+    placed
+        .iter()
+        .position(|ps| ps.object_idx == sym.object_idx && ps.input_section_idx == sym.section_idx as usize)
+        .map(|i| (placed[i].symbol_address(sym.value), Some(i)))
 }
 
 /// The executable's bytes for one address unit of a memory whose units
@@ -155,24 +171,49 @@ pub(crate) fn convert_words(raw: &[u8], in_bytes: usize, out_bytes: u32, le: boo
     out
 }
 
-/// What section `sec` of `kind` takes in memory of unit `stride`: its
-/// size in the cursor's byte count (units times `stride`, `allocate`
-/// divides back), its alignment in units, and its word layout.
+/// What section `sec` of `kind` takes in memory of unit `stride` under an
+/// output section of qualifier `qual`: its size in the cursor's byte
+/// count (units times `stride`, `allocate` divides back), its alignment
+/// in units, and its word layout.  Every input goes only where its
+/// addresses mean what they say: code (SHF_EXECINSTR) only into a code
+/// output section and data only into a data one; VISA code (SW) only
+/// into byte or 16-bit memory, whose bytes have short-word addresses,
+/// and on a parcel boundary; 48-bit code (PM) only into 48-bit memory,
+/// whose units are its instructions.
 fn footprint(
     sec: &Elf32Shdr,
     kind: SecKind,
     stride: u32,
-    code: bool,
+    qual: SectionQualifier,
 ) -> std::result::Result<(u32, u32, Option<(u32, bool, u32)>), String> {
+    let code = matches!(qual, SectionQualifier::Sw | SectionQualifier::Pm);
+    let exec = sec.sh_flags & SHF_EXECINSTR != 0;
+    if code && !exec && kind.word_bytes().is_none() {
+        return Err("data cannot go into a code section: its symbols would be code addresses".into());
+    }
+    if !code && exec {
+        return Err("code cannot go into a data section: its symbols would be data addresses".into());
+    }
+    match qual {
+        SectionQualifier::Sw if stride > 2 => {
+            return Err(format!("VISA code cannot go into {}-bit memory: it runs at short-word addresses", stride * 8));
+        }
+        SectionQualifier::Pm if stride != 6 => {
+            return Err(format!("48-bit code cannot go into {}-bit memory: it runs at 48-bit addresses", stride * 8));
+        }
+        _ => {}
+    }
     let Some(in_bytes) = kind.word_bytes() else {
-        if stride != 1 && !code && sec.sh_flags & SHF_EXECINSTR == 0 {
+        if stride != 1 && !code {
             return Err(format!(
                 "byte-addressed data cannot go into {}-bit memory: its offsets count bytes",
                 stride * 8
             ));
         }
         let bytes = if code { (sec.sh_size + 3) & !3 } else { sec.sh_size };
-        return Ok((bytes, sec.sh_addralign, None));
+        // A VISA instruction starts on a 16-bit parcel.
+        let align = if qual == SectionQualifier::Sw && stride == 1 { sec.sh_addralign.max(2) } else { sec.sh_addralign };
+        return Ok((bytes, align, None));
     };
     if code {
         return Err("word-addressed data cannot go into a code section".into());
@@ -197,6 +238,8 @@ pub struct Layout {
     /// expression evaluator for symbols like `mem_heap` and
     /// `MEMORY_START(...)`.
     pub memory_regions: std::collections::BTreeMap<String, (u32, u32)>,
+    /// The names of the description's output sections, empty or not.
+    pub output_sections: std::collections::BTreeSet<String>,
     /// Reserve name -> (start byte address, length in bytes). A
     /// `RESERVE` inside an output section carves out a fixed block at
     /// the current cursor position in the target segment. A
@@ -304,10 +347,9 @@ pub fn layout(
     ldf: &Ldf,
     objects: &[InputObject],
     variables: &BTreeMap<String, Vec<String>>,
-    entry_name: Option<&str>,
     live_sections: &LiveSections,
 ) -> Result<Layout> {
-    layout_by_heat(ldf, objects, variables, entry_name, live_sections, &Density::new(), &Pinned::new())
+    layout_by_heat(ldf, objects, variables, live_sections, &Density::new(), &Pinned::new())
 }
 
 /// The layout, with the sections a wildcard rule matches placed in order
@@ -317,7 +359,6 @@ pub fn layout_by_heat(
     ldf: &Ldf,
     objects: &[InputObject],
     variables: &BTreeMap<String, Vec<String>>,
-    entry_name: Option<&str>,
     live_sections: &LiveSections,
     density: &Density,
     pinned: &Pinned,
@@ -458,21 +499,10 @@ pub fn layout_by_heat(
         }
     }
 
-    // Resolve entry point address
-    let entry_address = if let Some(entry) = entry_name {
-        // Look for the entry symbol in placed sections' objects
-        find_entry_address(entry, objects, &placed)
-    } else {
-        // Check processor ENTRY directives
-        ldf.processors
-            .iter()
-            .filter_map(|p| p.entry.as_deref())
-            .find_map(|name| find_entry_address(name, objects, &placed))
-    };
-
     Ok(Layout {
         placed,
-        entry_address,
+        entry_address: None,
+        output_sections: ldf.processors.iter().flat_map(|p| p.sections.iter().map(|o| o.name.clone())).collect(),
         memory_regions,
         reserves,
     })
@@ -634,7 +664,6 @@ fn held_for_later(
 ) -> Vec<((usize, usize), u32, bool)> {
     let mut held = Vec::new();
     for (i, o) in later.iter().enumerate().filter(|(_, o)| o.target_memory == memory) {
-        let code = matches!(o.qualifier, SectionQualifier::Sw | SectionQualifier::Pm);
         for spec in o.input_sections.iter().filter(|s| !s.sections.iter().any(|p| p.contains('*'))) {
             let refs = resolve_object_refs(&spec.objects, variables);
             for (oi, obj) in objects.iter().enumerate() {
@@ -652,7 +681,7 @@ fn held_for_later(
                     {
                         continue;
                     }
-                    let Ok((bytes, in_align, _)) = footprint(sec, obj.kind(si), stride, code) else { continue };
+                    let Ok((bytes, in_align, _)) = footprint(sec, obj.kind(si), stride, o.qualifier) else { continue };
                     let align = o.alignment.unwrap_or(1).max(in_align).max(1);
                     let can_spill = named_later(&later[i + 1..], &obj.path, name, variables);
                     held.push(((oi, si), bytes.div_ceil(stride.max(1)) + align - 1, can_spill));
@@ -776,10 +805,9 @@ fn place_output_section(
                     continue;
                 }
 
-                let code = matches!(out_sec.qualifier, SectionQualifier::Sw | SectionQualifier::Pm);
                 let kind = obj.kind(sec_idx);
                 let stride = cursor.byte_stride.max(1);
-                let (alloc_size, input_align, word) = footprint(sec, kind, stride, code).map_err(|e| {
+                let (alloc_size, input_align, word) = footprint(sec, kind, stride, out_sec.qualifier).map_err(|e| {
                     Error::Parse(format!(
                         "section `{sec_name}` of {} in output section `{}` (memory `{}`): {e}",
                         obj.path, out_sec.name, out_sec.target_memory
@@ -923,77 +951,6 @@ fn object_matches(path: &str, refs: &[String]) -> bool {
     };
     refs.iter()
         .any(|r| r == path || r == basename || r == archive_stem)
-}
-
-fn find_entry_address(
-    name: &str,
-    objects: &[InputObject],
-    placed: &[PlacedSection],
-) -> Option<u32> {
-    use selelf::elf::{SHN_UNDEF, SHT_SYMTAB, STB_GLOBAL, STB_WEAK};
-
-    for (obj_idx, obj) in objects.iter().enumerate() {
-        for sec in &obj.sections {
-            if sec.sh_type != SHT_SYMTAB {
-                continue;
-            }
-            let entsize = if sec.sh_entsize > 0 {
-                sec.sh_entsize as usize
-            } else {
-                16
-            };
-            let strtab_idx = sec.sh_link as usize;
-            if strtab_idx >= obj.sections.len() {
-                continue;
-            }
-            let strtab_sec = &obj.sections[strtab_idx];
-            let strtab_off = strtab_sec.sh_offset as usize;
-            let strtab_sz = strtab_sec.sh_size as usize;
-            if strtab_off + strtab_sz > obj.data.len() {
-                continue;
-            }
-            let strtab = &obj.data[strtab_off..strtab_off + strtab_sz];
-
-            let sym_off = sec.sh_offset as usize;
-            let sym_sz = sec.sh_size as usize;
-            if sym_off + sym_sz > obj.data.len() {
-                continue;
-            }
-            let nsyms = sym_sz / entsize;
-            for i in 0..nsyms {
-                let off = sym_off + i * entsize;
-                if off + entsize > obj.data.len() {
-                    break;
-                }
-                let sym = selelf::elf::parse_symbol(&obj.data[off..], obj.endian);
-                let sym_name = selelf::elf::read_string_at(strtab, sym.st_name);
-                if sym_name != name {
-                    continue;
-                }
-                let bind = sym.bind();
-                if bind != STB_GLOBAL && bind != STB_WEAK {
-                    continue;
-                }
-                if sym.st_shndx == SHN_UNDEF {
-                    continue;
-                }
-                // Find the placed section for this symbol's section
-                let sec_idx = sym.st_shndx as usize;
-                for ps in placed {
-                    if ps.object_idx == obj_idx && ps.input_section_idx == sec_idx {
-                        // For SW code: ps.address is BW, st_value is
-                        // in parcel units (PM-relative). Convert base
-                        // to PM then add the parcel offset.  48-bit
-                        // code is placed at its instruction address and
-                        // st_value counts instructions, as for a
-                        // relocation (relocate.rs, find_symbol_address).
-                        return Some(ps.symbol_address(sym.st_value).get());
-                    }
-                }
-            }
-        }
-    }
-    None
 }
 
 #[cfg(test)]
@@ -1143,12 +1100,12 @@ mod tests {
             &BTreeMap::new(),
         )
         .unwrap();
-        let l = layout(&spilled, &objects, &vars, None, &live).unwrap();
+        let l = layout(&spilled, &objects, &vars, &live).unwrap();
         let at: Vec<(String, u32)> = l.placed.iter().map(|p| (p.output_name.clone(), p.address)).collect();
         assert_eq!(at, [("first".to_string(), 0x1000), ("second".to_string(), 0x2000)]);
         let alone = crate::ldf_parse::parse(&ldf(""), &BTreeMap::new()).unwrap();
         assert!(matches!(
-            layout(&alone, &objects, &vars, None, &live),
+            layout(&alone, &objects, &vars, &live),
             Err(Error::LayoutOverflow { .. })
         ));
     }
@@ -1174,7 +1131,7 @@ mod tests {
         let shdr = |sh_type: u32, sh_size: u32| selelf::elf::Elf32Shdr {
             sh_name: 0,
             sh_type,
-            sh_flags: 0,
+            sh_flags: if sh_type == SHT_PROGBITS { 6 } else { 0 },
             sh_addr: 0,
             sh_offset: 0,
             sh_size,
@@ -1198,7 +1155,7 @@ mod tests {
         pinned.insert((0, 1), BTreeMap::from([(crate::place::Target::Stack, 10.0)]));
         let place = |fill: u32| {
             let l = crate::ldf_parse::parse(&ldf(fill), &BTreeMap::new()).unwrap();
-            let l = layout_by_heat(&l, &objects, &vars, None, &live, &Density::new(), &pinned).unwrap();
+            let l = layout_by_heat(&l, &objects, &vars, &live, &Density::new(), &pinned).unwrap();
             l.placed.iter().map(|p| p.output_name.clone()).collect::<Vec<_>>()
         };
         assert_eq!(place(4), ["b1"]);
@@ -1244,7 +1201,7 @@ mod tests {
         let mut vars = BTreeMap::new();
         vars.insert("$OBJECTS".to_string(), vec!["*".to_string()]);
         let ldf = crate::ldf_parse::parse(text, &BTreeMap::new()).unwrap();
-        let l = layout(&ldf, &objects, &vars, None, &live).unwrap();
+        let l = layout(&ldf, &objects, &vars, &live).unwrap();
         let mut at: Vec<(String, u32)> = l.placed.iter().map(|p| (p.output_name.clone(), p.address)).collect();
         at.sort();
         assert_eq!(
@@ -1290,7 +1247,7 @@ mod tests {
         let mut vars = BTreeMap::new();
         vars.insert("$OBJECTS".to_string(), vec!["*".to_string()]);
         let ldf = crate::ldf_parse::parse(text, &BTreeMap::new()).unwrap();
-        let l = layout(&ldf, &objects, &vars, None, &live).unwrap();
+        let l = layout(&ldf, &objects, &vars, &live).unwrap();
         let mut at: Vec<(String, u32)> = l.placed.iter().map(|p| (p.output_name.clone(), p.address)).collect();
         at.sort();
         assert_eq!(at, [("code".to_string(), 0x1000), ("spill".to_string(), 0x2000)]);

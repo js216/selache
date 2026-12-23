@@ -324,14 +324,10 @@ pub fn link(opts: &cli::Options) -> error::Result<LinkOutput> {
     let density = place::densities(&objects);
     let pinned = place::pinned(&objects);
     let mut link_layout =
-        layout::layout_by_heat(&ldf, &objects, &variables, entry_name, &live_sections, &density, &pinned)?;
+        layout::layout_by_heat(&ldf, &objects, &variables, &live_sections, &density, &pinned)?;
 
     if opts.verbose {
-        eprintln!(
-            "Placed {} sections, entry=0x{:08x}",
-            link_layout.placed.len(),
-            link_layout.entry_address.unwrap_or(0)
-        );
+        eprintln!("Placed {} sections", link_layout.placed.len());
     }
 
     // Evaluate LDF script-constant assignments against the now-known
@@ -357,6 +353,18 @@ pub fn link(opts: &cli::Options) -> error::Result<LinkOutput> {
                 eprintln!("  script symbol {n} = 0x{:08x}", sym.value);
             }
         }
+    }
+
+    // The entry point: the symbol the entry names as any reference to it
+    // resolves (a strong definition over a weak one, then its aliases).
+    if let Some(name) = entry_name {
+        let sym = symtab
+            .symbols
+            .get(name)
+            .or_else(|| resolve::name_aliases(name).iter().find_map(|a| symtab.symbols.get(a)));
+        link_layout.entry_address = sym
+            .and_then(|s| layout::symbol_value(&link_layout.placed, s))
+            .map(|(a, _)| a.get());
     }
 
     // Apply relocations
@@ -387,13 +395,6 @@ pub fn link(opts: &cli::Options) -> error::Result<LinkOutput> {
     })
 }
 
-/// Section index marker for absolute-value symbols (ELF SHN_ABS).
-/// Script-constant assignments lack a real section to live in, so
-/// their symbols point here. Relocation callers special-case this
-/// value: no section lookup, no address rebase, just use the stored
-/// value directly.
-const SHN_ABS: u16 = 0xfff1;
-
 /// Evaluate the script-constant assignments collected from the LDF
 /// and install each resolved value as a global SHN_ABS symbol in
 /// `symtab`. A new name-alias pass also populates the two-dialect
@@ -414,7 +415,7 @@ fn install_script_symbols(
             object_idx: 0,
             value: *value,
             size: 0,
-            section_idx: SHN_ABS,
+            section_idx: resolve::SHN_ABS,
             info: (selelf::elf::STB_GLOBAL << 4) | selelf::elf::STT_OBJECT,
             is_weak: false,
         };
@@ -482,7 +483,10 @@ fn generate_map(
     let mut syms: Vec<_> = symtab.symbols.iter().collect();
     syms.sort_by_key(|(name, _)| name.to_string());
     for (name, resolved) in syms {
-        out.push_str(&format!("  {:<32} 0x{:08x}\n", name, resolved.value));
+        // A symbol whose section was dropped names no address.
+        if let Some((addr, _)) = layout::symbol_value(&link_layout.placed, resolved) {
+            out.push_str(&format!("  {:<32} 0x{:08x}\n", name, addr.get()));
+        }
     }
 
     if let Some(entry) = link_layout.entry_address {

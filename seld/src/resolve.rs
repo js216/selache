@@ -12,6 +12,11 @@ use selelf::attributes::{section_mem_kinds, MemKind, SHT_ATTRIBUTES};
 
 use crate::error::{Error, Result};
 
+/// Section index marker for absolute-value symbols (ELF SHN_ABS):
+/// script constants, which have no section, and an object's absolute
+/// symbols.  Their value is their address.
+pub const SHN_ABS: u16 = 0xfff1;
+
 /// Information about a loaded input object file.
 #[derive(Debug)]
 pub struct InputObject {

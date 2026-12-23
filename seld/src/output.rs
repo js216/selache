@@ -10,9 +10,9 @@ use selelf::elf::{
 };
 
 use crate::error::Result;
-use crate::layout::{sw_pm_address, Layout, PlacedSection};
+use crate::layout::{sw_pm_address, symbol_value, Layout, PlacedSection};
 use crate::ldf_ast::SectionQualifier;
-use crate::resolve::{InputObject, SymbolTable};
+use crate::resolve::{InputObject, SymbolTable, SHN_ABS};
 
 const ELF_HEADER_SIZE: usize = 52;
 const SHDR_SIZE: usize = 40;
@@ -138,24 +138,17 @@ pub fn generate(
             sym_strtab.extend_from_slice(name.as_bytes());
             sym_strtab.push(0);
 
-            // Find the output section index for this symbol
-            let mut shndx: u16 = 0;
-            let mut sym_value = resolved.value;
-
-            // Find which placed section contains this symbol
-            for (i, sec) in output_sections.iter().enumerate() {
-                for ps in &sec.placed {
-                    if ps.object_idx == resolved.object_idx
-                        && ps.input_section_idx == resolved.section_idx as usize
-                    {
-                        shndx = (i + 1) as u16;
-                        // SW code, word-addressed data and the rest
-                        // each name their own space (`symbol_address`).
-                        sym_value = ps.symbol_address(resolved.value).get();
-                        break;
-                    }
+            // Its value and section: an absolute symbol is SHN_ABS, a
+            // placed one is in the output section holding its input.
+            let (sym_value, shndx) = match symbol_value(&layout.placed, resolved) {
+                Some((addr, Some(pi))) => {
+                    let out = &layout.placed[pi].output_name;
+                    let i = output_sections.iter().position(|s| &s.name == out).unwrap_or(0);
+                    (addr.get(), (i + 1) as u16)
                 }
-            }
+                Some((addr, None)) => (addr.get(), SHN_ABS),
+                None => (resolved.value, 0),
+            };
 
             let mut entry = [0u8; SYM_ENTRY_SIZE];
             entry[0..4].copy_from_slice(&e.write_u32(name_off));
@@ -422,7 +415,7 @@ impl MergedSection {
     /// byte-addressed.
     fn elf_address(&self) -> u32 {
         if self.is_short_word {
-            sw_pm_address(self.address)
+            sw_pm_address(self.address * self.unit_bytes)
         } else {
             self.address
         }

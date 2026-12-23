@@ -6,13 +6,13 @@ use selelf::elf::{
     self, Elf32Rela, R_SHARC_ADDR32, R_SHARC_ADDR_VAR, R_SHARC_DATA16, R_SHARC_DATA32,
     R_SHARC_DATA6, R_SHARC_DATA7, R_SHARC_DM_ADDR32, R_SHARC_NONE, R_SHARC_PCREL, R_SHARC_PM24,
     R_SHARC_EXPR_ADD, R_SHARC_EXPR_CONST, R_SHARC_EXPR_PUSH, R_SHARC_EXPR_SUB, R_SHARC_PM32,
-    R_SHARC_PM_LOOP16, R_SHARC_PM_PCREL24, R_SHARC_PM_PCREL6, SHN_UNDEF, SHT_RELA,
+    R_SHARC_PM_LOOP16, R_SHARC_PM_PCREL24, R_SHARC_PM_PCREL6, SHN_UNDEF, SHT_RELA, STB_LOCAL,
 };
 
 use selinstr::seq::SeqAddr;
 
 use crate::error::{Error, Result};
-use crate::layout::{PlacedSection, SymAddr};
+use crate::layout::{symbol_value, PlacedSection, SymAddr};
 use crate::ldf_ast::SectionQualifier;
 use crate::resolve::{InputObject, SymbolTable};
 
@@ -382,44 +382,30 @@ pub fn apply_relocations(
                 let in_expr = sym_name == SYM_OPERATOR || sym_name == SYM_CONSTANT;
                 let sym_final_addr = if in_expr {
                     SymAddr::absolute(0)
-                } else if sym.st_shndx == SHN_UNDEF {
-                    // Look up in global symtab, then find placed
-                    // section. Honour alias names so that a `_foo`
-                    // reference can bind to a `foo.` definition and
+                } else if sym.st_shndx == SHN_UNDEF || sym.bind() != STB_LOCAL {
+                    // A global or weak name, defined here or not, is what
+                    // the symbol table resolved it to: a strong definition
+                    // elsewhere wins over a weak one here.  Aliases let a
+                    // `_foo` reference bind to a `foo.` definition and
                     // vice versa.
-                    let maybe_resolved = symtab.symbols.get(sym_name).or_else(|| {
-                        crate::resolve::name_aliases(sym_name)
-                            .into_iter()
-                            .find_map(|a| symtab.symbols.get(&a))
-                    });
-                    if let Some(resolved) = maybe_resolved {
-                        // ELF SHN_ABS (0xfff1) marks an absolute-value
-                        // symbol that has no defining section: its
-                        // `value` is already the final address. Used
-                        // by LDF script-evaluated constants such as
-                        // `ldf_stack_space`, `ldf_stack_length`,
-                        // etc. Looking those up in the placed-section
-                        // table is a category error.
-                        if resolved.section_idx == 0xfff1 {
-                            SymAddr::absolute(resolved.value)
-                        } else {
-                            find_symbol_address(
-                                resolved.object_idx,
-                                resolved.section_idx as usize,
-                                resolved.value,
-                                placed,
-                            )
-                            .ok_or_else(|| {
-                                Error::Relocation(format!(
-                                    "symbol `{sym_name}` resolved but no placed section found"
-                                ))
-                            })?
-                        }
-                    } else {
-                        return Err(Error::UnresolvedSymbol(sym_name.clone()));
-                    }
+                    let resolved = symtab
+                        .symbols
+                        .get(sym_name)
+                        .or_else(|| {
+                            crate::resolve::name_aliases(sym_name)
+                                .into_iter()
+                                .find_map(|a| symtab.symbols.get(&a))
+                        })
+                        .ok_or_else(|| Error::UnresolvedSymbol(sym_name.clone()))?;
+                    symbol_value(placed, resolved)
+                        .map(|(a, _)| a)
+                        .ok_or_else(|| {
+                            Error::Relocation(format!(
+                                "symbol `{sym_name}` resolved but no placed section found"
+                            ))
+                        })?
                 } else {
-                    // Defined in this object
+                    // A local symbol: its own section in this object.
                     let sec_idx = sym.st_shndx as usize;
                     find_symbol_address(obj_idx, sec_idx, sym.st_value, placed).ok_or_else(
                         || Error::Relocation(format!("symbol `{sym_name}` section not placed")),

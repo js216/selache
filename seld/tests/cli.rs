@@ -1100,3 +1100,191 @@ fn short_word_branch_in_spilled_code() {
         assert_eq!(&dxe[pc..pc + 6], &[0x07, 0x3e, 0, 0xff, 0xff, 0xfd]);
     }
 }
+
+// ---------------------------------------------------------------------------
+// What a symbol names (xtest/link_fuzz.py's findings)
+// ---------------------------------------------------------------------------
+
+/// A description with byte, 16-bit and 48-bit memories, in L1 and L2,
+/// and one output section `out` of qualifier `qual` in memory `mem`
+/// taking input section `sec`.
+fn width_ldf(qual: &str, mem: &str, sec: &str) -> String {
+    format!(
+        "ARCHITECTURE(ADSP-21569)\n$OBJECTS = $COMMAND_LINE_OBJECTS;\n\
+         MEMORY {{\n\
+         mem_b {{ TYPE(BW RAM) START(0x00300000) END(0x0030ffff) WIDTH(8) }}\n\
+         mem_odd {{ TYPE(BW RAM) START(0x00310001) END(0x0031ffff) WIDTH(8) }}\n\
+         mem_d {{ TYPE(BW RAM) START(0x002c0000) END(0x002cffff) WIDTH(8) }}\n\
+         mem_s {{ TYPE(BW RAM) START(0x001c0000) END(0x001c7fff) WIDTH(16) }}\n\
+         mem_l2s {{ TYPE(BW RAM) START(0x10040000) END(0x10047fff) WIDTH(16) }}\n\
+         mem_w {{ TYPE(PM RAM) START(0x000c2000) END(0x000c2fff) WIDTH(48) }}\n\
+         }}\n\
+         PROCESSOR p0 {{ OUTPUT($COMMAND_LINE_OUTPUT_FILE) ENTRY(start) SECTIONS {{\n\
+         k_here = 0x1234;\n\
+         out {qual} {{ INPUT_SECTIONS( $OBJECTS({sec}) ) }} > {mem}\n\
+         data BW {{ INPUT_SECTIONS( $OBJECTS(data) ) }} > mem_d\n\
+         }} }}\n"
+    )
+}
+
+/// One object: VISA code `code` (12 bytes, `start` at parcel 2) and data
+/// `data` (8 bytes, `d` at byte 4).
+fn code_and_data_doj(work: &Path, name: &str) -> PathBuf {
+    let mut obj = selelf::elf_write::ElfWriter::new();
+    let code = obj.add_text_section_sw("code", &[0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1]);
+    obj.add_function("start", code, 2, 4);
+    let data = obj.add_data_section("data", &[0; 8]);
+    obj.add_object("d", data, 4, 4);
+    write_file(work, name, &obj.finish())
+}
+
+fn symbol_shndx(data: &[u8], name: &str) -> Option<u16> {
+    let hdr = parse_elf_header(data)?;
+    let sections = parse_section_headers(data, &hdr);
+    let symtab = sections.iter().find(|s| s.sh_type == 2)?;
+    let strtab = &sections[symtab.sh_link as usize];
+    (0..symtab.sh_size as usize / 16).find_map(|i| {
+        let off = symtab.sh_offset as usize + i * 16;
+        (read_cstr(data, strtab.sh_offset as usize + read_u32(data, off) as usize) == name)
+            .then(|| read_u16(data, off + 14))
+    })
+}
+
+/// The map and the image give every symbol its address, the one a
+/// relocation against it gets: a VISA label its short-word address, a
+/// data label its byte address, a script constant its value, marked
+/// absolute (SHN_ABS) in the image.  The map used to print a symbol's
+/// offset into its section, the image a constant as undefined.
+#[test]
+fn map_and_image_give_symbols_their_addresses() {
+    let work = make_workdir("sym_addr");
+    code_and_data_doj(&work, "a.doj");
+    write_text(&work, "a.ldf", &width_ldf("SW", "mem_b", "code"));
+    let (rc, _, err) = run_seld(&["-T", "a.ldf", "-Map", "a.map", "-o", "a.dxe", "a.doj"], &work);
+    assert_eq!(rc, 0, "{err}");
+    let dxe = std::fs::read(work.join("a.dxe")).unwrap();
+    let map = std::fs::read_to_string(work.join("a.map")).unwrap();
+    for (name, want) in [("start", 0x0018_0002u32), ("d", 0x002c_0004), ("k_here", 0x1234)] {
+        assert_eq!(symbol_value(&dxe, name), Some(want), "{name} in the image");
+        let line = map.lines().find(|l| l.split_whitespace().next() == Some(name)).unwrap();
+        assert!(line.ends_with(&format!("0x{want:08x}")), "{name} in the map: {line}");
+    }
+    assert_eq!(symbol_shndx(&dxe, "k_here"), Some(0xfff1));
+    assert_eq!(read_u32(&dxe, 24), 0x0018_0002, "e_entry");
+}
+
+/// VISA code in 16-bit memory runs at the short-word address of the
+/// bytes its units name: in L1 the unit address itself, in L2 the
+/// executable alias at 0x00B80000, not the data view at 0x10000000.  It
+/// used to take half the unit address, as for byte memory.
+#[test]
+fn visa_code_in_16_bit_memory_runs_at_its_short_word_address() {
+    for (mem, want) in [("mem_s", 0x001c_0002u32), ("mem_l2s", 0x00bc_0002)] {
+        let work = make_workdir("sw16");
+        code_and_data_doj(&work, "a.doj");
+        write_text(&work, "a.ldf", &width_ldf("SW", mem, "code"));
+        let (rc, _, err) = run_seld(&["-T", "a.ldf", "-o", "a.dxe", "a.doj"], &work);
+        assert_eq!(rc, 0, "{mem}: {err}");
+        let dxe = std::fs::read(work.join("a.dxe")).unwrap();
+        assert_eq!(symbol_value(&dxe, "start"), Some(want), "{mem}");
+    }
+}
+
+/// A VISA instruction starts on a 16-bit parcel, however little its
+/// section asks to be aligned: in a memory that starts on an odd byte the
+/// code starts on the next even one.
+#[test]
+fn visa_code_starts_on_a_parcel() {
+    let work = make_workdir("sw_parcel");
+    code_and_data_doj(&work, "a.doj");
+    write_text(&work, "a.ldf", &width_ldf("SW", "mem_odd", "code"));
+    let (rc, _, err) = run_seld(&["-T", "a.ldf", "-o", "a.dxe", "a.doj"], &work);
+    assert_eq!(rc, 0, "{err}");
+    let dxe = std::fs::read(work.join("a.dxe")).unwrap();
+    assert_eq!(symbol_value(&dxe, "start"), Some(0x0031_0002 / 2 + 2));
+}
+
+/// An input goes only where its symbols' addresses mean what they say:
+/// data not into a code output section, code not into a data one, VISA
+/// code not into 48-bit memory, 48-bit code only into 48-bit memory.
+/// Each of these used to link, with symbols in the wrong address space.
+#[test]
+fn code_and_data_go_only_where_their_addresses_mean_it() {
+    for (qual, mem, sec) in [
+        ("SW", "mem_b", "data"),
+        ("PM", "mem_w", "data"),
+        ("BW", "mem_b", "code"),
+        ("SW", "mem_w", "code"),
+        ("PM", "mem_b", "code"),
+        ("PM", "mem_s", "code"),
+    ] {
+        let work = make_workdir("kinds");
+        code_and_data_doj(&work, "a.doj");
+        let ldf = width_ldf(qual, mem, sec).replace("data BW {", "other BW {").replace("$OBJECTS(data)", "$OBJECTS(code data)");
+        write_text(&work, "a.ldf", &ldf);
+        let (rc, _, err) = run_seld(&["-T", "a.ldf", "-o", "a.dxe", "a.doj"], &work);
+        assert_eq!(rc, 255, "{qual} {sec} into {mem} links: {err}");
+        assert!(err.contains("cannot go into"), "{qual} {sec} into {mem}: {err}");
+        assert!(!work.join("a.dxe").exists());
+    }
+}
+
+/// A strong definition wins over a weak one for every reference, also one
+/// from the object that holds the weak definition, and for the entry
+/// point.  Those two used to take the object's own weak definition.
+#[test]
+fn a_strong_definition_wins_in_the_weak_ones_object_too() {
+    let work = make_workdir("weak_own");
+    let mut a = selelf::elf_write::ElfWriter::new();
+    let code = a.add_text_section_sw("code", &[0, 1, 0, 1, 0, 1, 0, 1]);
+    a.add_weak_function("f", code, 0, 2);
+    a.add_weak_function("start", code, 2, 2);
+    let data = a.add_data_section("data", &[0; 8]);
+    a.add_object("d", data, 0, 8);
+    a.add_relocation(data, 4, "f", selelf::elf::R_SHARC_ADDR32 as u8, 0);
+    write_file(&work, "a.doj", &a.finish());
+    let mut b = selelf::elf_write::ElfWriter::new();
+    let code = b.add_text_section_sw("code", &[0, 1, 0, 1, 0, 1, 0, 1]);
+    b.add_function("f", code, 1, 2);
+    b.add_function("start", code, 3, 2);
+    write_file(&work, "b.doj", &b.finish());
+    write_text(&work, "a.ldf", &width_ldf("SW", "mem_b", "code"));
+    let (rc, _, err) = run_seld(&["-T", "a.ldf", "-o", "a.dxe", "a.doj", "b.doj"], &work);
+    assert_eq!(rc, 0, "{err}");
+    let dxe = std::fs::read(work.join("a.dxe")).unwrap();
+    // b's code follows a's 8 bytes: f at parcel 4 + 1, start at 4 + 3.
+    let f = 0x0030_0000 / 2 + 5;
+    assert_eq!(symbol_value(&dxe, "f"), Some(f));
+    let hdr = parse_elf_header(&dxe).unwrap();
+    let sections = parse_section_headers(&dxe, &hdr);
+    let names = get_section_names(&dxe, &hdr, &sections);
+    let i = names.iter().position(|n| n == "data").unwrap();
+    assert_eq!(read_u32(&dxe, sections[i].sh_offset as usize + 4), f, "the word a's code points at");
+    assert_eq!(read_u32(&dxe, 24), 0x0030_0000 / 2 + 7, "e_entry");
+}
+
+/// A script constant that names no output section, or calls a function
+/// seld does not have, is an error: `SECTION_START(nosuch)` used to be 0,
+/// as for an empty section, and `ALIGN(k)` the value of `k`.
+#[test]
+fn script_names_only_what_exists() {
+    for bad in ["SECTION_START(nosuch)", "SECTION_LENGTH(nosuch)", "ALIGN(k_here)", "SIZEOF(k_here)"] {
+        let work = make_workdir("script_names");
+        code_and_data_doj(&work, "a.doj");
+        let ldf = width_ldf("SW", "mem_b", "code").replace("k_here = 0x1234;", &format!("k_here = 0x1234;\nk_bad = {bad};"));
+        write_text(&work, "a.ldf", &ldf);
+        let (rc, _, err) = run_seld(&["-T", "a.ldf", "-o", "a.dxe", "a.doj"], &work);
+        assert_eq!(rc, 255, "{bad} links: {err}");
+        assert!(!work.join("a.dxe").exists());
+    }
+    // An output section that exists and is empty still starts at 0.
+    let work = make_workdir("script_names");
+    code_and_data_doj(&work, "a.doj");
+    let ldf = width_ldf("SW", "mem_b", "code")
+        .replace("k_here = 0x1234;", "k_here = SECTION_LENGTH(none);")
+        .replace("data BW {", "none BW { INPUT_SECTIONS( $OBJECTS(nothing) ) } > mem_d\n data BW {");
+    write_text(&work, "a.ldf", &ldf);
+    let (rc, _, err) = run_seld(&["-T", "a.ldf", "-o", "a.dxe", "a.doj"], &work);
+    assert_eq!(rc, 0, "{err}");
+    assert_eq!(symbol_value(&std::fs::read(work.join("a.dxe")).unwrap(), "k_here"), Some(0));
+}

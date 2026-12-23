@@ -129,7 +129,7 @@ fn eval_expr(
                 BinOp::Xor => Ok(l ^ r),
             }
         }
-        Expr::Call(name, args) => eval_call(name, args, resolved, layout),
+        Expr::Call(name, args) => eval_call(name, args, layout),
     }
 }
 
@@ -160,7 +160,6 @@ fn lookup_ident(
 fn eval_call(
     name: &str,
     args: &[Expr],
-    resolved: &BTreeMap<String, u32>,
     layout: &Layout,
 ) -> std::result::Result<u32, EvalErr> {
     // Helper: pull the single-identifier argument from a call. The
@@ -229,6 +228,9 @@ fn eval_call(
         // sections that fed it ended up.
         "SECTION_START" | "SECTION_LENGTH" => {
             let want = region_arg()?;
+            if !layout.output_sections.contains(want) {
+                return Err(EvalErr::Hard(format!("`{name}({want})`: no output section `{want}`")));
+            }
             let mut lo = u32::MAX;
             let mut hi = 0u32;
 
@@ -252,20 +254,9 @@ fn eval_call(
         _ => {
             // A fixed-point pass cannot resolve an unknown function;
             // there is no reason to retry. Fail hard so the operator
-            // sees the name of the missing intrinsic.
-            // Fall back to a plain lookup for names that were
-            // lexed as calls only because of a parenthesised macro
-            // expansion (e.g. `FOO(BAR)` after `#define FOO(x) x`).
-            // When args is empty, it cannot be an identifier. When
-            // there is exactly one identifier argument, treat this
-            // as an alias for that identifier.
-            if args.len() == 1 {
-                if let Expr::Ident(arg_name) = &args[0] {
-                    if let Some(v) = resolved.get(arg_name) {
-                        return Ok(*v);
-                    }
-                }
-            }
+            // sees the name of the missing intrinsic.  The macros are
+            // expanded before parsing, so a call is never a macro's
+            // leftover: `ALIGN(x)` used to be taken as `x`.
             Err(EvalErr::Hard(format!("unknown function `{name}`")))
         }
     }
@@ -340,6 +331,7 @@ mod tests {
             entry_address: None,
             memory_regions: BTreeMap::new(),
             reserves: BTreeMap::new(),
+            output_sections: Default::default(),
         }
     }
 
