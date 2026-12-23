@@ -37,9 +37,6 @@
    version it took is the dearer; which term of the estimate is off is not
    established.  csmith_b2338b7b +0.21 % likewise through known_counts.
 
-# New items (fuzz only)
-
-
 76. [correctness] seld has no fuzzer: the last three outside reports
    (#14-#16) were all linker bugs no corpus case reached (L1 code
    spilling to L2 short-word memory, two definitions competing for one
@@ -78,3 +75,7 @@
    memory, and compare each stream, block by block, with what boots
    on the board.  Rules from the Programming Reference's boot
    chapter only.
+
+# New items (from fuzzing)
+
+# New items (other)
