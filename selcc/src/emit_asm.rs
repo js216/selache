@@ -5891,19 +5891,35 @@ fn emit_function_choices(
     // Inner loops unrolled early pay where the loop around them then pairs
     // or packs; a loop that later becomes a tight walk is better kept:
     // compiled again without, and the unrolled one kept only where
-    // `loop_cost` finds it clearly cheaper.
+    // `loop_cost` finds it clearly cheaper.  Loops of up to
+    // EARLY_UNROLLED_MOST operations unrolled, where any is beyond
+    // EARLY_UNROLLED_OPS, compiled once more with only those within: the
+    // larger ones are a loss as often as a gain, and the trial would
+    // otherwise give up the smaller ones' gain with them
+    // (cctest_unroll_inner 3.4 % slower).
     // SELCC_NO=early_unroll: never.
     let once = |steer: bool| -> Result<FnEmitResult> {
-        EARLY_UNROLL.with(|e| e.set(true));
-        EARLY_UNROLLED.with(|e| e.set(false));
-        let early = once(steer)?;
-        if !EARLY_UNROLLED.with(|e| e.get()) {
+        let with = |most: usize| -> Result<FnEmitResult> {
+            EARLY_UNROLL.with(|e| e.set(most));
+            let r = once(steer);
+            EARLY_UNROLL.with(|e| e.set(crate::loops::EARLY_UNROLLED_MOST));
+            r
+        };
+        EARLY_UNROLLED.with(|e| e.set(0));
+        let early = with(crate::loops::EARLY_UNROLLED_MOST)?;
+        let unrolled = EARLY_UNROLLED.with(|e| e.get());
+        if unrolled == 0 {
             return Ok(early);
         }
-        EARLY_UNROLL.with(|e| e.set(false));
-        let late = once(steer);
-        EARLY_UNROLL.with(|e| e.set(true));
-        let late = late?;
+        let mut best = early;
+        if unrolled > crate::loops::EARLY_UNROLLED_OPS {
+            EARLY_UNROLLED.with(|e| e.set(0));
+            let small = with(crate::loops::EARLY_UNROLLED_OPS)?;
+            if EARLY_UNROLLED.with(|e| e.get()) > 0 && small.loop_cost < best.loop_cost {
+                best = small;
+            }
+        }
+        let late = with(0)?;
         // The cheaper by loop_cost.  A 3 % margin stood here while counts
         // in registers were all charged ten passes, which made the estimate
         // wrong by more than that (cctest_csmith_811ee517's func_1 slower
@@ -5912,7 +5928,7 @@ fn emit_function_choices(
         // (cctest_csmith_a51b45ca 5.4 % faster unrolled, estimated 2.9 %):
         // over the 271 corpus cases this changes in selsim, no margin is
         // the best, and the cases it was set for are no slower.
-        Ok(if early.loop_cost < late.loop_cost { early } else { late })
+        Ok(if best.loop_cost < late.loop_cost { best } else { late })
     };
     crate::gra::took_steering();
     let steered = once(true)?;
@@ -5964,10 +5980,11 @@ thread_local! {
     /// Whether this compilation of a function leaves loads to the
     /// allocator (`avail::Held`); `emit_function_instrs` compares.
     static LOAD_REMAT: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
-    /// Whether this compilation may unroll inner loops early, and whether
-    /// it did; `emit_function_instrs` compares.
-    static EARLY_UNROLL: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
-    static EARLY_UNROLLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The most operations an inner loop this compilation unrolls early
+    /// may become (none at 0), and the most one it unrolled became;
+    /// `emit_function_instrs` compares.
+    static EARLY_UNROLL: std::cell::Cell<usize> = const { std::cell::Cell::new(crate::loops::EARLY_UNROLLED_MOST) };
+    static EARLY_UNROLLED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// About the cycles a call of the function takes, by the pass counts of
@@ -6058,24 +6075,33 @@ fn loop_cost(instrs: &[MachInstr], label_map: &HashMap<Label, usize>, short: &Ha
     // an unrolled copy whose I4 and I12 sets alternate
     // (cctest_gcc_dgt_pr45764).  The clock starts again at each label.
     // SELCC_NO=dag_set_waits: the scratch register's latest set alone.
+    // A wait is charged as often as its set runs: the set before a loop
+    // of an I register its body reads first, charged every pass, made the
+    // plain loop of cctest_tsvc_s1119 (36 passes, three instructions) look
+    // dearer than 36 copies of four, 2.6 % slower.
     let timed = !crate::switches::off("dag_set_waits");
     let mut t = 0.0f64;
-    let mut ready = [f64::NEG_INFINITY; 16];
+    let mut ready = [(f64::NEG_INFINITY, 0usize); 16];
     for (i, mi) in instrs.iter().enumerate() {
         let stall = if i > 0 { f64::from(crate::pack::stall(&instrs[i - 1].instr, &mi.instr)) } else { 0.0 };
         let mut c = 1.0;
         if timed {
             if entries.contains(&i) {
-                ready = [f64::NEG_INFINITY; 16];
+                ready = [(f64::NEG_INFINITY, 0); 16];
             }
-            let wait = (0..16u8).filter(|&n| dag_access(&mi.instr, n >= 8, n % 8)).map(|n| ready[n as usize] - t).fold(0.0f64, f64::max);
-            c += stall.max(wait);
+            let (wait, set) = (0..16u8)
+                .filter(|&n| dag_access(&mi.instr, n >= 8, n % 8))
+                .map(|n| (ready[n as usize].0 - t, ready[n as usize].1))
+                .fold((0.0f64, i), |a, b| if b.0 > a.0 { b } else { a });
+            c += stall;
+            let waited = (wait - stall).max(0.0);
+            total += waited * weight[set].min(weight[i]);
             for n in 0..16u8 {
                 if sets_ureg(&mi.instr, target::ureg_i(n)) {
-                    ready[n as usize] = t + c - 1.0 + 5.0;
+                    ready[n as usize] = (t + c + waited - 1.0 + 5.0, i);
                 }
             }
-            t += c;
+            t += c + waited;
         } else {
             c += stall;
             for back in 1..=4usize {
@@ -6390,9 +6416,11 @@ fn emit_function_with(
     // seven taps: 238800 -> 228808 selsim ticks).  Kept only where
     // pair_lanes then pairs as much as it does without: in
     // cctest_perf_adec_pairs7 the unrolled taps lose both SIMD regions and
-    // double the spills, 73 % slower.  SELCC_NO=early_unroll.
-    if run("pair_lanes") && graph && simd && !off("pair_lanes") && !off("early_unroll") && EARLY_UNROLL.with(|e| e.get()) {
-        let (u, unrolled) = crate::loops::unroll_inner_within_passes(&ir, crate::loops::EARLY_UNROLLED_OPS, &|_, _| true);
+    // double the spills, 73 % slower.  Counted after jam_passes and
+    // pair_passes too: unrolled, the 32 passes of cctest_perf_jam_passes'
+    // inner loop left no loop to jam, 40 % slower.  SELCC_NO=early_unroll.
+    if run("pair_lanes") && graph && simd && !off("pair_lanes") && !off("early_unroll") && EARLY_UNROLL.with(|e| e.get()) > 0 {
+        let (u, unrolled) = crate::loops::unroll_inner_within_passes(&ir, EARLY_UNROLL.with(|e| e.get()), &|_, _| true);
         if u != ir {
             // The folds keep their places but for chain_offsets, which only
             // touches the unrolled copies: over the whole function its
@@ -6405,11 +6433,19 @@ fn emit_function_with(
             v = dead(crate::loops::fold_address_offsets(&v));
             let regions = |ir: &[crate::ir::IrOp]| {
                 let w = if run("index_walks") && !off("index_walks") { dead(crate::loops::index_walks(ir)) } else { ir.to_vec() };
-                crate::simd::pair_lanes(&w).iter().filter(|op| matches!(op, crate::ir::IrOp::Simd(true))).count()
+                let p = crate::simd::pair_lanes(&w);
+                let j = if off("jam_passes") { p } else { crate::simd::jam_passes(&p) };
+                crate::simd::pair_passes(&j).iter().filter(|op| matches!(op, crate::ir::IrOp::Simd(true))).count()
             };
             if regions(&v) >= regions(&ir) {
+                // Counted as the unrolling counts them.
+                let most = unrolled
+                    .iter()
+                    .map(|&(a, b)| u[a..b].iter().filter(|op| !matches!(op, crate::ir::IrOp::Copy(..) | crate::ir::IrOp::KeepAlive(_) | crate::ir::IrOp::Nop)).count())
+                    .max()
+                    .unwrap_or(1);
                 ir = v;
-                EARLY_UNROLLED.with(|e| e.set(true));
+                EARLY_UNROLLED.with(|e| e.set(most.max(1)));
             }
         }
     }
@@ -6440,9 +6476,11 @@ fn emit_function_with(
     // SELCC_NO=pipeline: no modulo scheduling.
     crate::swp::take_short_loops();
     crate::swp::take_apart_kernels();
+    crate::swp::take_pairs();
     ir = if run("pipeline") && graph && !off("pipeline") { crate::swp::pipeline(&ir, &lower_result.restrict) } else { ir };
     let short_loops = crate::swp::take_short_loops();
     let apart_kernels = crate::swp::take_apart_kernels();
+    let pairs = crate::swp::take_pairs();
     ir = crate::loops::straighten_one_pass_loops(&ir);
     // No pass after the pipeliner tells a block's restrict pointers apart:
     // each is the value it was set to, for load reuse and the allocator.
@@ -6568,7 +6606,22 @@ fn emit_function_with(
     ir = crate::loops::sink_inits(&ir);
     ir = if graph { crate::loops::dag_gathers(&ir) } else { ir };
     crate::ir::check_frame_base(&ir, "after the IR passes")?;
-    ir = crate::ir::renumber_vregs(&ir, num_params as u32)?;
+    let numbered = crate::ir::renumber_vregs(&ir, num_params as u32)?;
+    // The kernels' cycles of a multiply and ALU operations under their
+    // results' new numbers: renumbering maps each operation to the one in
+    // its place.
+    let renamed: HashMap<u32, u32> = ir
+        .iter()
+        .zip(&numbered)
+        .flat_map(|(old, new)| crate::ir_opt::dest_vregs(old).into_iter().zip(crate::ir_opt::dest_vregs(new)))
+        .collect();
+    crate::gra::set_pairs(
+        pairs
+            .iter()
+            .filter_map(|(m, alu)| Some((*renamed.get(m)?, alu.iter().map(|a| renamed.get(a).copied()).collect::<Option<Vec<u32>>>()?)))
+            .collect(),
+    );
+    ir = numbered;
 
     // SELCC_DUMP_IR names a function whose optimized IR is printed on
     // stderr.  Reading the IR is the only way to tell whether a sequence in
@@ -12711,6 +12764,26 @@ mod tests {
         assert_eq!(cost(&near), 2.0 + 4.0);
         assert_eq!(cost(&apart), 6.0);
         assert_eq!(crate::switches::with_off("dag_set_waits", || cost(&near)), 2.0);
+    }
+
+    /// An I register set before a loop and read first in its body is
+    /// waited for once, not on every pass (cctest_tsvc_s1119).
+    #[test]
+    fn loop_cost_charges_a_wait_before_a_loop_once() {
+        let store = plain_mi(Instruction::UregDagMove {
+            pm: false,
+            write: true,
+            ureg: 1,
+            i_reg: 1,
+            m_reg: 6,
+            cond: target::COND_TRUE,
+            compute: None,
+            post_modify: true,
+            lw: false,
+        });
+        let do_ = plain_mi(Instruction::DoLoop { counter: selinstr::encode::LoopCounter::Immediate(10), end_pc: 100 });
+        let labels: HashMap<Label, usize> = [(100, 3)].into_iter().collect();
+        assert_eq!(loop_cost(&[set_index(1, 0), do_, store], &labels, &HashMap::default()), 1.0 + 1.0 + 10.0 + 3.0);
     }
 
     /// A loop count loaded before the DO of a loop around the loop is

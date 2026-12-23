@@ -1018,6 +1018,18 @@ struct Graph {
     hints: Vec<Vec<Slot>>,
 }
 
+thread_local! {
+    /// The pipelined kernels' cycles of a multiply and ALU operations, by
+    /// their results (`swp::take_pairs`).
+    static PAIRS: std::cell::RefCell<Vec<(u32, Vec<u32>)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The function's kernel cycles of a multiply and ALU operations, for
+/// the allocations that follow.
+pub fn set_pairs(pairs: Vec<(u32, Vec<u32>)>) {
+    PAIRS.with_borrow_mut(|p| *p = pairs);
+}
+
 /// The vregs a multifunction instruction would need in a register group,
 /// with the group: 0 for R0-R3, 1 for R4-R7, 2 for R8-R11, 3 for R12-R15.
 fn multifunction_operands(instr: &Instruction) -> Vec<(u32, usize)> {
@@ -1677,12 +1689,15 @@ fn colour(
         kept + 2.0 * saved as f64
     };
     let plain = select(false);
-    let (colour, spills, steered) = if crate::switches::off("copy_lookahead") || !plain.1.is_empty() {
+    let (mut colour, spills, steered) = if crate::switches::off("copy_lookahead") || !plain.1.is_empty() {
         plain
     } else {
         let looked = select(true);
         if looked.1.is_empty() && left(&looked.0) < left(&plain.0) { looked } else { plain }
     };
+    if spills.is_empty() && steer && !crate::switches::off("kernel_groups") {
+        kernel_groups(instrs, &ids, &rep, &g, &depth, &preferred, &mut colour, &left);
+    }
     if steered {
         STEERED.with(|s| s.set(true));
     }
@@ -1692,6 +1707,219 @@ fn colour(
     Ok((0..nv)
         .map(|v| (vregs[v], colour[rep[v]].expect("coloured")))
         .collect())
+}
+
+/// How a kernel cycle's operation reads its two operands, by their
+/// nodes: in either order (a multiply, an add) or in this one (a
+/// subtract, a dual add/subtract by its subtract's).
+#[derive(Clone, Copy)]
+struct Operands {
+    x: usize,
+    y: usize,
+    either: bool,
+}
+
+impl Operands {
+    /// Whether the two are in groups `gx` and `gy` (R0-R3 0, R4-R7 1,
+    /// R8-R11 2, R12-R15 3).
+    fn fit(self, colour: &[Option<u8>], gx: u8, gy: u8) -> bool {
+        let g = |n: usize| colour[n].map(|c| c / 4);
+        (g(self.x) == Some(gx) && g(self.y) == Some(gy)) || (self.either && g(self.x) == Some(gy) && g(self.y) == Some(gx))
+    }
+}
+
+/// Recolour a pipelined kernel's values so that more of the cycles its
+/// schedule gave a multiply and an ALU operation (`swp::take_pairs`) are
+/// one multifunction instruction: their operands in R0-R3 and R4-R7, and
+/// R8-R11 and R12-R15.  The votes steer colouring there but cannot see a
+/// register a group lacks: cctest_perf_adec_pairs7's kernel, scheduled at
+/// 15 cycles, came out 22 instructions.  A value moves to a free register
+/// of the group it misses, or trades registers with the one neighbour
+/// holding it, wherever that leaves fewer such cycles split, weighed like
+/// the copies and the saved registers a colouring leaves (`left`): a
+/// split cycle costs one instruction a pass.  SELCC_NO=kernel_groups.
+fn kernel_groups(
+    instrs: &[MachInstr],
+    ids: &BTreeMap<u32, usize>,
+    rep: &[usize],
+    g: &Graph,
+    depth: &[u32],
+    preferred: &[Option<(u8, f64)>],
+    colour: &mut [Option<u8>],
+    left: &dyn Fn(&[Option<u8>]) -> f64,
+) {
+    let pairs = PAIRS.with_borrow(|p| p.clone());
+    if pairs.is_empty() {
+        return;
+    }
+    // Each result's first definition: the operation and its operands.
+    let mut made: HashMap<u32, (usize, ComputeOp)> = HashMap::default();
+    for (i, mi) in instrs.iter().enumerate() {
+        if let Instruction::Compute { compute, cond } = mi.instr {
+            if cond != target::COND_TRUE {
+                continue;
+            }
+            if let ComputeOp::Mul(MulOp::FMul { rn, .. }) | ComputeOp::Falu(FaluOp::Add { rn, .. } | FaluOp::Sub { rn, .. }) = compute {
+                made.entry(rn).or_insert((i, compute));
+            }
+        }
+    }
+    let node = |v: u32| ids.get(&v).map(|&k| rep[k]);
+    // Each cycle: its weight and the multiply's and the ALU part's
+    // operands.
+    let cycles: Vec<(f64, Operands, Operands)> = pairs
+        .iter()
+        .filter_map(|(m, alu)| {
+            let &(i, ComputeOp::Mul(MulOp::FMul { rx, ry, .. })) = made.get(m)? else { return None };
+            let mul = Operands { x: node(rx)?, y: node(ry)?, either: true };
+            let ops: Vec<ComputeOp> = alu.iter().map(|a| made.get(a).map(|&(_, c)| c)).collect::<Option<_>>()?;
+            let alu = match ops[..] {
+                [ComputeOp::Falu(FaluOp::Add { rx, ry, .. })] => Operands { x: node(rx)?, y: node(ry)?, either: true },
+                [ComputeOp::Falu(FaluOp::Sub { rx, ry, .. })] => Operands { x: node(rx)?, y: node(ry)?, either: false },
+                [ComputeOp::Falu(FaluOp::Add { .. }), ComputeOp::Falu(FaluOp::Sub { rx, ry, .. })]
+                | [ComputeOp::Falu(FaluOp::Sub { rx, ry, .. }), ComputeOp::Falu(FaluOp::Add { .. })] => {
+                    Operands { x: node(rx)?, y: node(ry)?, either: false }
+                }
+                _ => return None,
+            };
+            (mul.x != mul.y && alu.x != alu.y).then(|| (10f64.powi(depth[i].min(6) as i32), mul, alu))
+        })
+        .collect();
+    if cycles.is_empty() {
+        return;
+    }
+    let cost = |colour: &[Option<u8>]| -> f64 {
+        let split: f64 = cycles.iter().filter(|(_, m, a)| !(m.fit(colour, 0, 1) && a.fit(colour, 2, 3))).map(|c| c.0).sum();
+        split + left(colour)
+    };
+    let mut best = cost(colour);
+    // First the kernel's values coloured again ahead of the rest around
+    // them: each in a free register of the group it wants (its votes',
+    // where its cycles take that), the values of no group that held one
+    // it wants after them, in any register free.  Kept where it costs
+    // less.
+    {
+        let mut want: HashMap<usize, u8> = HashMap::default();
+        for &(_, m, a) in &cycles {
+            for (v, gs) in [(m.x, [0u8, 1]), (m.y, [1, 0]), (a.x, [2, 3]), (a.y, [3, 2])] {
+                let either = if gs[0] < 2 { m.either } else { a.either };
+                let pick = match preferred[v] {
+                    Some((p, _)) if p == gs[0] || (either && p == gs[1]) => p,
+                    _ => gs[0],
+                };
+                want.entry(v).or_insert(pick);
+            }
+        }
+        // An operand pair both wanting one group: the second the other's.
+        for &(_, m, a) in &cycles {
+            for (o, gs) in [(m, [0u8, 1]), (a, [2, 3])] {
+                if o.either && want[&o.x] == want[&o.y] {
+                    let other = if want[&o.x] == gs[0] { gs[1] } else { gs[0] };
+                    want.insert(o.y, other);
+                }
+            }
+        }
+        let mut kernel: Vec<usize> = Vec::new();
+        for &(_, m, a) in &cycles {
+            for v in [m.x, m.y, a.x, a.y] {
+                if !kernel.contains(&v) {
+                    kernel.push(v);
+                }
+            }
+        }
+        let wanted = |x: usize| -> bool { colour[x].is_some_and(|c| g.adj[x].iter().any(|n| want.get(n) == Some(&(c / 4)))) };
+        let mut squat: Vec<usize> = kernel.iter().flat_map(|&v| g.adj[v].iter().copied()).filter(|x| !want.contains_key(x) && wanted(*x)).collect();
+        squat.sort_unstable();
+        squat.dedup();
+        for mode in 0..3 {
+            let mut trial = colour.to_vec();
+            for &v in kernel.iter().chain(&squat) {
+                trial[v] = None;
+            }
+            let free = |trial: &[Option<u8>], v: usize, r: u8| g.forbid[v] & (1 << r) == 0 && !g.adj[v].iter().any(|&x| trial[x] == Some(r));
+            let mut ok = true;
+            // The one with the fewest registers left first, as DSATUR has it,
+            // the kernel's values or the others first among equals; or the
+            // kernel's in the order of their cycles, then the others.
+            let mut todo: Vec<usize> = kernel.iter().chain(&squat).copied().collect();
+            while !todo.is_empty() {
+                let room = |v: usize| ALLOCATABLE.iter().filter(|&&r| free(&trial, v, r)).count();
+                let at = match mode {
+                    0 => todo.iter().enumerate().min_by_key(|&(_, &v)| (room(v), !want.contains_key(&v), v)).map(|(k, _)| k),
+                    1 => todo.iter().enumerate().min_by_key(|&(_, &v)| (room(v), want.contains_key(&v), v)).map(|(k, _)| k),
+                    _ => Some(0),
+                }
+                .expect("todo");
+                let v = todo.remove(at);
+                let old = colour[v];
+                let grp = want.get(&v).copied();
+                let in_group = |r: u8| grp.is_none_or(|k| r / 4 == k);
+                // Out of its group, or of none: the register of the group its
+                // neighbours want least.
+                let wanted = |r: u8| g.adj[v].iter().filter(|&n| want.get(n) == Some(&(r / 4))).count();
+                let pick = old
+                    .filter(|&r| in_group(r) && free(&trial, v, r))
+                    .or_else(|| ALLOCATABLE.iter().copied().find(|&r| grp.is_some() && in_group(r) && free(&trial, v, r)))
+                    .or_else(|| ALLOCATABLE.iter().copied().filter(|&r| free(&trial, v, r)).min_by_key(|&r| (wanted(r), Some(r) != old)));
+                match pick {
+                    Some(r) => trial[v] = Some(r),
+                    None => {
+                        ok = false;
+                        break;
+                    }
+                }
+            }
+            if ok {
+                let c = cost(&trial);
+                if c < best {
+                    best = c;
+                    colour.copy_from_slice(&trial);
+                }
+            }
+        }
+    }
+    // Each round tries every value of every split cycle in every register
+    // of the group it would want; a bound keeps a large kernel's rounds
+    // few.
+    for _ in 0..8 {
+        let mut better = false;
+        for &(_, m, a) in &cycles {
+            if m.fit(colour, 0, 1) && a.fit(colour, 2, 3) {
+                continue;
+            }
+            for (v, groups) in [(m.x, [0u8, 1]), (m.y, [1, 0]), (a.x, [2, 3]), (a.y, [3, 2])] {
+                for r in ALLOCATABLE.iter().copied().filter(|&r| groups.contains(&(r / 4))) {
+                    let Some(old) = colour[v] else { continue };
+                    if r == old || g.forbid[v] & (1 << r) != 0 {
+                        continue;
+                    }
+                    let holders: Vec<usize> = g.adj[v].iter().copied().filter(|&x| colour[x] == Some(r)).collect();
+                    let swap = match holders[..] {
+                        [] => None,
+                        [u] if g.forbid[u] & (1 << old) == 0 && !g.adj[u].iter().any(|&x| x != v && colour[x] == Some(old)) => Some(u),
+                        _ => continue,
+                    };
+                    colour[v] = Some(r);
+                    if let Some(u) = swap {
+                        colour[u] = Some(old);
+                    }
+                    let c = cost(colour);
+                    if c < best {
+                        best = c;
+                        better = true;
+                    } else {
+                        colour[v] = Some(old);
+                        if let Some(u) = swap {
+                            colour[u] = Some(r);
+                        }
+                    }
+                }
+            }
+        }
+        if !better {
+            return;
+        }
+    }
 }
 
 /// The next spill temporary's number.  The return pseudo-vregs are

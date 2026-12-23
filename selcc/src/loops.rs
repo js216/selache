@@ -2861,8 +2861,12 @@ pub fn unroll_inner_loops(ops: &[IrOp]) -> Vec<IrOp> {
 }
 
 /// The most operations an inner loop unrolled before index_walks may
-/// become (emit_asm, early_unroll).
+/// become (emit_asm, early_unroll); and the most it may become in the
+/// further trial of loops beyond that.  Seventeen taps of 25 and 31
+/// operations (cctest_perf_adec_pairs17, mix17) pair only unrolled: 16 %
+/// and 5 % faster.
 pub const EARLY_UNROLLED_OPS: usize = 256;
+pub const EARLY_UNROLLED_MOST: usize = 1024;
 
 pub fn unroll_inner_within(ops: &[IrOp], most: usize) -> Vec<IrOp> {
     unroll_inner_within_passes(ops, most, &|_, _| true).0

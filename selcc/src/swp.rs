@@ -84,6 +84,12 @@ thread_local! {
 struct Apart {
     bus_free: HashSet<u8>,
     kernels: HashMap<Label, HashSet<(u8, u8)>>,
+    /// By each kernel's end label, the cycles its schedule gives both a
+    /// multiply and an ALU operation: the multiply's result and the ALU
+    /// operations' (an add and its subtract where they are one dual
+    /// add/subtract), which share an instruction only with their
+    /// operands in the multifunction register groups (`gra`).
+    pairs: HashMap<Label, Vec<(VReg, Vec<VReg>)>>,
 }
 
 thread_local! {
@@ -245,7 +251,7 @@ impl Facts for Edited<'_> {
 }
 
 /// The kernels' apart pairs one trial of `pipeline_cost` made.
-type Kernels = HashMap<Label, HashSet<(u8, u8)>>;
+type Kernels = (HashMap<Label, HashSet<(u8, u8)>>, HashMap<Label, Vec<(VReg, Vec<VReg>)>>);
 
 /// `pipeline_loop`, the cycles a pass of what it gave takes, and the apart
 /// pairs it recorded for its kernel, taken back out of `APART`: two trials
@@ -256,19 +262,24 @@ type Kernels = HashMap<Label, HashSet<(u8, u8)>>;
 #[allow(clippy::too_many_arguments)]
 fn pipeline_cost(ops: &[IrOp], facts: &dyn Facts, h: usize, e: usize, end: Label, restrict: &[VReg], most: usize, one: bool, one_stage_ok: bool) -> Option<(Vec<IrOp>, i64, Kernels)> {
     LAST_COST.with(|c| c.set(i64::MAX));
-    let before = APART.with_borrow(|a| a.kernels.clone());
+    let (before, paired) = APART.with_borrow(|a| (a.kernels.clone(), a.pairs.clone()));
     let out = pipeline_loop(ops, facts, h, e, end, restrict, most, one, one_stage_ok);
     let made: Kernels = APART.with_borrow_mut(|a| {
         let made = a.kernels.iter().filter(|(k, v)| before.get(k) != Some(v)).map(|(k, v)| (*k, v.clone())).collect();
+        let cycles = a.pairs.iter().filter(|(k, v)| paired.get(k) != Some(v)).map(|(k, v)| (*k, v.clone())).collect();
         a.kernels = before;
-        made
+        a.pairs = paired;
+        (made, cycles)
     });
     out.map(|out| (out, LAST_COST.with(|c| c.get()), made))
 }
 
-/// Put a chosen trial's kernel pairs into `APART`.
-fn keep((out, _, made): (Vec<IrOp>, i64, Kernels)) -> Vec<IrOp> {
-    APART.with_borrow_mut(|a| a.kernels.extend(made));
+/// Put a chosen trial's kernel pairs and cycles into `APART`.
+fn keep((out, _, (made, cycles)): (Vec<IrOp>, i64, Kernels)) -> Vec<IrOp> {
+    APART.with_borrow_mut(|a| {
+        a.kernels.extend(made);
+        a.pairs.extend(cycles);
+    });
     out
 }
 
@@ -276,6 +287,12 @@ fn keep((out, _, made): (Vec<IrOp>, i64, Kernels)) -> Vec<IrOp> {
 /// through, by the kernel's end label; taken, so the next starts empty.
 pub fn take_apart_kernels() -> HashMap<Label, HashSet<(u8, u8)>> {
     APART.with_borrow_mut(|a| std::mem::take(&mut a.kernels))
+}
+
+/// The kernels' cycles of a multiply and ALU operations, by their results
+/// (`Apart::pairs`); taken, so the next starts empty.
+pub fn take_pairs() -> Vec<(VReg, Vec<VReg>)> {
+    APART.with_borrow_mut(|a| std::mem::take(&mut a.pairs).into_values().flatten().collect())
 }
 
 thread_local! {
@@ -1876,6 +1893,25 @@ fn pipeline_loop(ops: &[IrOp], facts: &dyn Facts, h: usize, e: usize, end: Label
     let ii = sched.ii;
     LAST_COST.with(|c| c.set(ii));
     let stage = |k: usize| sched.t[k] / ii;
+    // The kernel's cycles of a multiply and an ALU operation, by their
+    // results.  Under modulo variable expansion none: each copy of the
+    // kernel names its values afresh.
+    let pairs: Vec<(VReg, Vec<VReg>)> = if unroll != 1 {
+        Vec::new()
+    } else {
+        let one = |k: usize| dest_vregs(&body[k]).first().copied();
+        (0..ii)
+            .filter_map(|c| {
+                let at: Vec<usize> = (0..n).filter(|&k| sched.t[k] % ii == c).collect();
+                let mul: Vec<usize> = at.iter().copied().filter(|&k| matches!(body[k], IrOp::FMul(..))).collect();
+                let alu: Vec<usize> = at.iter().copied().filter(|&k| matches!(body[k], IrOp::FAdd(..) | IrOp::FSub(..))).collect();
+                match (&mul[..], &alu[..]) {
+                    ([m], [_] | [_, _]) => Some((one(*m)?, alu.iter().map(|&k| one(k)).collect::<Option<Vec<VReg>>>()?)),
+                    _ => None,
+                }
+            })
+            .collect()
+    };
     // The registers of iteration `m - stage` of the kernel's `m`th pass.
     let named = |op: &IrOp, m: i64, st: i64| -> IrOp {
         if unroll == 1 {
@@ -1963,7 +1999,10 @@ fn pipeline_loop(ops: &[IrOp], facts: &dyn Facts, h: usize, e: usize, end: Label
             out.push(IrOp::HardwareLoop { count: (cn - r - (stages - 1)) / u, end_label: kend });
             kernel(&mut out);
             out.push(IrOp::Label(kend));
-            APART.with_borrow_mut(|a| a.kernels.insert(kend, apart_pairs.clone()));
+            APART.with_borrow_mut(|a| {
+                a.kernels.insert(kend, apart_pairs.clone());
+                a.pairs.insert(kend, pairs.clone());
+            });
             epilogue(&mut out);
             out.extend_from_slice(&ops[e + 1..]);
             return Some(out);
@@ -2009,7 +2048,10 @@ fn pipeline_loop(ops: &[IrOp], facts: &dyn Facts, h: usize, e: usize, end: Label
     out.push(IrOp::HardwareLoopReg { count: kc, end_label: kend });
     kernel(&mut out);
     out.push(IrOp::Label(kend));
-    APART.with_borrow_mut(|a| a.kernels.insert(kend, apart_pairs.clone()));
+    APART.with_borrow_mut(|a| {
+        a.kernels.insert(kend, apart_pairs.clone());
+        a.pairs.insert(kend, pairs);
+    });
     epilogue(&mut out);
     out.push(IrOp::Branch(join));
     out.push(IrOp::Label(small));
