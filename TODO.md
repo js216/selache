@@ -59,17 +59,6 @@
 
 # New items (fuzz only)
 
-68. [sim] insn_fuzz seed 5753 (2026-12-18), block 97 (ISA code, BFFWRP
-   0): `R1 = BITEXT 3567`, then `IF NOT SF DM(I0, M1) = S7 (LW, EX)`
-   (or a plain (LW) store).  Whether the board runs the store depends on
-   where the block lies: the same block at 16 places in one image runs
-   it at 11 and not at 5, the same on every rerun; selsim never runs it
-   (it sees the new SF).  Grids of BITEXT then an SF-conditional store
-   (BFFWRP 0 to 40, 0 or 1 NOP, word, LW, EX, ISA and VISA) at the
-   probe harness's places agree with the board.  Find what the place
-   changes (fetch, or the time since the harness's BFFWRP write) and
-   model it.
-
 70. [sim] insn_fuzz board diffs after item 69 (on d087295f8, the full
    dumps differ): seed 786078163 block 52 (R0 board 1debbaa5, selsim
    addbc7f3) and seed 786078294 block 96, ISA (R0 board 2f, selsim
