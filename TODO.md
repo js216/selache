@@ -40,13 +40,6 @@
    hid selsim's own error in the counted code.  Find what selsim gets
    wrong in each, fix the class, all within 2 %.
 
-74. [perf] Three cases that print nothing are over their @exp_ticks on
-   main with the old and the new harness alike: csmith_83494626 (4242
-   against 4241), gcc_dg_tree_ssa_ldist_23 (2470 against 2454) and
-   libsel_fft (127748092 against 127748087).  Find the commit that
-   made each slower and why; fix the code or, with the cause shown,
-   the budget.
-
 75. [sim] insn_fuzz seed 1802621788 block 99 (2026-12-22 23:32 on
    36c93a03a, still on bf4241181): R0 board c47b964f, selsim 3370c2e7.
    The block pushes and pops the loop stack around CURLCNTR and
