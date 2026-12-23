@@ -1981,6 +1981,11 @@ fn emit_var_bytes(
     // `.SET label = owner + byte_in_word;` so the symbol-table value
     // lands on the requested byte boundary instead of the word
     // boundary.
+    // A label is named once however many initialisers take its address
+    // (`p = f.unbuf` and `.buf = f.unbuf` each asked for one, and the
+    // second became `.SET l = l`, a name defined twice).
+    let mut seen: HashSet<&str> = HashSet::default();
+    let interior: Vec<&(usize, u32, String)> = interior.iter().filter(|(_, _, l)| seen.insert(l.as_str())).collect();
     let render_word = |out: &mut String, idx: usize, val: &InitWord| {
         // Word-aligned interior labels (byte_in_word == 0) own or alias
         // the slot for word `idx`; sub-word interior labels in this
