@@ -40,3 +40,17 @@
    established.  csmith_b2338b7b +0.21 % likewise through known_counts.
 
 # New items (fuzz only)
+
+73. [sim] With the UART's waits out of the ticks (item 34), four cases
+   are past their selsim error limit: printf_float -7.1 % (it was
+   +0.85 % of the whole run), GlobalVarInitializers +2.3 %,
+   StructureArgs -2.0 %, lacc_c89_liveness_pointer +2.0 %.  The waits
+   hid selsim's own error in the counted code.  Find what selsim gets
+   wrong in each, fix the class, all within 2 %.
+
+74. [perf] Three cases that print nothing are over their @exp_ticks on
+   main with the old and the new harness alike: csmith_83494626 (4242
+   against 4241), gcc_dg_tree_ssa_ldist_23 (2470 against 2454) and
+   libsel_fft (127748092 against 127748087).  Find the commit that
+   made each slower and why; fix the code or, with the cause shown,
+   the budget.
