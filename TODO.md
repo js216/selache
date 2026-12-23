@@ -39,3 +39,15 @@
 
 # New items (fuzz only)
 
+
+76. [correctness] seld has no fuzzer: the last three outside reports
+   (#14-#16) were all linker bugs no corpus case reached (L1 code
+   spilling to L2 short-word memory, two definitions competing for one
+   alias).  Build one as item 4 did for the assembler: generate link
+   inputs over the cases the linker must handle, from the Programming
+   Reference and seld's own rules (section sizes at and past each
+   memory's end, every code and data width, L1 overflow into L2,
+   aliases, weak and duplicate symbols, script constants, input
+   orders), including inputs it must refuse.  Check each image by its
+   map and by running it in selsim and on the board, and run it
+   forever like the other fuzzers.
