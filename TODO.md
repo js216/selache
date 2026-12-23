@@ -62,6 +62,8 @@
    selsim dcbdd731, near F7 = FLOAT R11), seen during item 69 on a
    build before d087295f8: check first whether it still differs.
    And seed 256360210 block 86, ISA, on a7a9e9411 (R1 board
-   39:9013c, selsim 37:9013c).
+   39:9013c, selsim 37:9013c).  And seed 1683138394 block 124, ISA,
+   on 58f8ed098 (R1 board 27:2fd57d1, selsim 26:d1aa2e09; BFFWRP =
+   26, raw words, `IF SF R5 = MR0F`, `R1 = FDEP R4 BY 51:60`).
    Reproduce each on the board, find the instruction selsim gets
    wrong and fix its whole class.

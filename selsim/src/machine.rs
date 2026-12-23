@@ -687,6 +687,23 @@ fn i_regs_read(instr: &Instruction) -> u16 {
     if (src >> 4) & 0xF == 1 { 1 << (src & 15) } else { 0 }
 }
 
+/// The DAG register (`Machine::dag_reg`'s index: I, M, L, B by 16) an
+/// instruction reads as a register: the source of a move or a transfer,
+/// or a register stored.
+fn dag_reg_read(instr: &Instruction) -> Option<usize> {
+    use Instruction::*;
+    let src = match *instr {
+        URegMove { src, .. } | UregTransfer { src_ureg: src, .. } => src,
+        UregDagMove { write: true, ureg, .. }
+        | UregMemAccess { write: true, ureg, .. }
+        | UregAbsAccess { write: true, ureg, .. }
+        | SubWordMove { write: true, ureg, .. } => ureg,
+        _ => return None,
+    };
+    let g = ((src >> 4) & 0xF) as usize;
+    (1..=4).contains(&g).then(|| (g - 1) * 16 + (src & 15) as usize)
+}
+
 /// The I registers an instruction sets outright, not by a post-modify:
 /// a move into I or B, or a load of one.
 fn i_regs_set(instr: &Instruction) -> u16 {
@@ -1267,6 +1284,10 @@ struct Producer {
     /// before set, or by a data-register transfer of a compute's result
     /// from the instruction before: late for a 64-bit compute.
     dp_late: bool,
+    /// The ALU's result of a fixed-point multifunction, made beside a
+    /// multiply: late for a move out of the PE, not for a compute
+    /// (`multi`).
+    multi_alu: bool,
 }
 
 impl Producer {
@@ -1278,7 +1299,7 @@ impl Producer {
     /// Table 4-43: moving it out of the PE in the next instruction waits
     /// a cycle.
     fn late_for_move(self) -> bool {
-        self.fp_compute || self.mul
+        self.fp_compute || self.mul || self.multi_alu
     }
 }
 
@@ -4911,10 +4932,11 @@ impl<'p> Machine<'p> {
     /// Before an instruction runs: the DAG registers `sf_dag` has read
     /// otherwise put in place, with their own values to put back after
     /// unless it writes them (`sf_dag_restore`).
-    fn sf_dag_apply(&mut self) -> Vec<(usize, u32, u32)> {
+    fn sf_dag_apply(&mut self, instr: &Instruction) -> Vec<(usize, u32, u32)> {
         let mut put = Vec::new();
+        let read = dag_reg_read(instr);
         for k in 0..64 {
-            if let Some(v) = self.sf_dag_read(k) {
+            if let Some(v) = self.sf_dag_read(k, read == Some(k)) {
                 put.push((k, v, self.dag_reg(k)));
                 self.set_dag_reg(k, v);
             } else if self.sf_dag[k].is_some_and(|e| e.0 < self.instret) {
@@ -4937,13 +4959,18 @@ impl<'p> Machine<'p> {
     }
 
     /// The value DAG register `k` (`dag_reg`) reads (`sf_dag_after`),
-    /// if not its own.
-    fn sf_dag_read(&self, k: usize) -> Option<u32> {
+    /// if not its own.  Read as a register, by a move, a transfer or a
+    /// store of it (`as_reg`), it reads so only four cycles less long
+    /// (the board, 2026-12-22: BFFWRP = 81 or BITDEP by 15 from 17, k
+    /// NOPs, `IF SF` or `IF NOT SF DM(I0, M1) = R15`, m NOPs, then `R6 =
+    /// I0` reads I0 as the store left it for k + m >= 1, `DM(I0, M0) =
+    /// R5` as the DAG did up to k + m = 4; insn_fuzz seed 256360210).
+    fn sf_dag_read(&self, k: usize, as_reg: bool) -> Option<u32> {
         let (at, v, own, c, early) = self.sf_dag[k]?;
         if at >= self.instret || self.instret - at > 8 || self.dag_reg(k) != own {
             return None;
         }
-        let then = self.branch_now().saturating_sub(1);
+        let then = self.branch_now().saturating_sub(1) + if as_reg { 4 } else { 0 };
         let mut seen = self.sf_early(c, then);
         if self.simd {
             let y = &self.fifo_y;
@@ -4951,6 +4978,18 @@ impl<'p> Machine<'p> {
             seen |= (Self::wrp_at(y.bffwrp, hist, then) >= 32) == (c == 14);
         }
         (seen == early).then_some(v)
+    }
+
+    /// A cycle a dual move's halves take in one block before PEy's change
+    /// of its pointer in the instruction, which a branch sees from then
+    /// (exec, DualMove), as PEx's.
+    fn hold_wrp_y(&mut self) {
+        let y = &mut *self.fifo_y;
+        if y.changed.0 == self.instret {
+            if let Some(last) = y.hist.last_mut() {
+                last.0 += 1;
+            }
+        }
     }
 
     /// A change of the write pointer, which a branch sees six cycles on
@@ -6939,6 +6978,7 @@ impl<'p> Machine<'p> {
             cond: false,
             compute: true,
             dp_late: false,
+            multi_alu: false,
         };
     }
 
@@ -7142,6 +7182,7 @@ impl<'p> Machine<'p> {
             cond: false,
             compute: true,
             dp_late: false,
+            multi_alu: false,
         };
     }
 
@@ -7199,6 +7240,7 @@ impl<'p> Machine<'p> {
             cond: false,
             compute: true,
             dp_late: false,
+            multi_alu: false,
         };
     }
 
@@ -7431,6 +7473,7 @@ impl<'p> Machine<'p> {
                     cond: false,
                     compute: true,
                     dp_late: false,
+                    multi_alu: false,
                 };
             }
             Float { rn, rx } | FloatBy { rn, rx, .. } => {
@@ -7470,6 +7513,7 @@ impl<'p> Machine<'p> {
                     cond: false,
                     compute: true,
                     dp_late: false,
+                    multi_alu: false,
                 };
             }
             Copysign { rn, rx, ry } => {
@@ -7582,6 +7626,7 @@ impl<'p> Machine<'p> {
             cond: false,
             compute: true,
             dp_late: false,
+            multi_alu: false,
         };
     }
 
@@ -7630,6 +7675,7 @@ impl<'p> Machine<'p> {
                     cond: false,
                     compute: true,
                     dp_late: false,
+                    multi_alu: false,
                 };
             }
             Fix { dst, acc, m, rx, ry } => {
@@ -7740,6 +7786,7 @@ impl<'p> Machine<'p> {
             cond: false,
             compute: true,
             dp_late: false,
+            multi_alu: false,
         };
     }
 
@@ -8089,6 +8136,7 @@ impl<'p> Machine<'p> {
                         _ => return Err("multifunction ALU op".into()),
                     };
                     self.alu(&a)?;
+                    self.producers[(ra & 15) as usize].multi_alu = true;
                 }
                 // The ALU's result wins a register both write (the board,
                 // 2026-12-07: `R7 = R1 * R7 (SSFR), R7 = R8 + R13, ...`),
@@ -8125,6 +8173,11 @@ impl<'p> Machine<'p> {
                 let m_producer = self.producers[(rm & 15) as usize];
                 self.r = saved;
                 self.dual_add_sub(is_fp, ra, rs, rxa, rya)?;
+                if !is_fp {
+                    for r in [ra, rs] {
+                        self.producers[(r & 15) as usize].multi_alu = true;
+                    }
+                }
                 // Of three results for one register the sum is kept, then
                 // the product, then the difference (the board, 2026-12-07),
                 // and a compute reading it waits as for the product,
@@ -9003,6 +9056,11 @@ impl<'p> Machine<'p> {
             ComputeOp::Mul(_) => (false, true),
             _ => (false, false),
         };
+        // Its ALU's results late for a move out of the PE as when run
+        // (`multi`; the board, 2026-12-22: `IF NE R10 = R3 * R5 (SSFR), R15
+        // = R9 + R12` with NE false, then `USTAT1 = R15`, `I3 = R15` or
+        // `PX2 = R15` a cycle longer, `R2 = PASS R15` not).
+        let fixed_multi = matches!(c, ComputeOp::Multi(MultiOp::MulAlu { fp: false, .. } | MultiOp::MulDualAddSub { fp: false, .. }));
         for r in Self::compute_writes(c) {
             let mul = mul || multi_mul == Some(r & 15);
             self.producers[(r & 15) as usize] = Producer {
@@ -9011,6 +9069,7 @@ impl<'p> Machine<'p> {
                 compute: true,
                 fp_compute: fp,
                 mul,
+                multi_alu: fixed_multi && !mul,
                 ..Producer::default()
             };
         }
@@ -10359,7 +10418,7 @@ impl<'p> Machine<'p> {
                 self.branch_lead_sf = 0;
             }
         }
-        let sf_put = self.sf_dag_apply();
+        let sf_put = self.sf_dag_apply(&instr);
         for &(k, v, _) in sf_put.iter().filter(|e| e.0 < 16) {
             before[k] = v;
         }
@@ -11115,6 +11174,9 @@ impl<'p> Machine<'p> {
                 if let Some(last) = self.bffwrp_hist.last_mut() {
                     last.0 += 1;
                 }
+            }
+            if dual_conflict {
+                self.hold_wrp_y();
             }
             // The fetch the conflict puts off holds the instructions behind
             // it, and with them the requests the L2 reads among them make
@@ -12471,11 +12533,19 @@ impl<'p> Machine<'p> {
                                 // JUMP` sees the pointer as before, as with
                                 // the PM half alone; four on, the change;
                                 // insn_fuzz seed 318484624).
+                                // PEy's change alike (the board,
+                                // 2026-12-22: in SIMD `BITDEP R12 BY R5,
+                                // DM(I0, M1) = R3, R12 = PM(I8, M9)`
+                                // moving PEy's pointer from 10 to 41
+                                // alone, two NOPs, `I13 = ...`, then `IF
+                                // NOT SF CALL (M13, I13)` calls; insn_fuzz
+                                // seed 786078163).
                                 if self.bffwrp_changed.0 == self.instret {
                                     if let Some(last) = self.bffwrp_hist.last_mut() {
                                         last.0 += 1;
                                     }
                                 }
+                                self.hold_wrp_y();
                             }
                         }
                     }
@@ -13053,6 +13123,15 @@ impl<'p> Machine<'p> {
                     };
                     if let Some(c) = compute {
                         self.compute(&c)?;
+                    }
+                    // PEy's alone stores or loads nothing, but takes the
+                    // bus as a run access does: a PM access's conflict
+                    // with the fetch is paid (the board, 2026-12-22: in
+                    // SIMD `R15 = R9 + R12` setting AC in PEx alone, then
+                    // `IF NOT AC PM(M8, I8) = R9 (LW)` a cycle longer than
+                    // a NOP, as `IF AC ...`; insn_fuzz seed 786078294).
+                    if !run_x && (lw || (px && write)) {
+                        self.skipped_at(cond, addr, write);
                     }
                     match store {
                         Some(_) if (px || lw) && !run_x => {}
@@ -22614,5 +22693,101 @@ mod tests {
                           ("IF MV F4 = PASS F6", true)] {
             assert_eq!(r2(mid), if av { 1 } else { u32::MAX }, "{mid}");
         }
+    }
+
+    /// The ALU's result of a fixed-point multifunction beside a multiply
+    /// moves out of the PE a cycle late, as a product does; a compute, a
+    /// store or a move into a data register takes it at once (the board,
+    /// 2026-12-22, by EMUCLK; insn_fuzz seed 786078294).
+    #[test]
+    fn a_fixed_multifunction_alu_result_moves_out_late() {
+        let clock = |c: &str, x: &str| {
+            let m = run(&["I0 = 0x2C0010", "M0 = 0", "NOP", "R6 = EMUCLK", c, x, "R8 = EMUCLK", "R5 = R8 - R6"]);
+            m.rf(5)
+        };
+        let base = clock("NOP", "NOP");
+        for c in ["R10 = R3 * R5 (SSFR), R15 = R9 + R12", "MRF = MRF + R3 * R5 (SSF), R15 = R9 + R12",
+                  "R10 = R3 * R5 (SSFR), R15 = R9 + R12, R11 = R9 - R12",
+                  "R10 = R3 * R5 (SSFR), R11 = R9 + R12, R15 = R9 - R12", "R10 = R3 * R5 (SSFR), R15 = (R9 + R12)/2"] {
+            for x in ["USTAT1 = R15", "PX1 = R15", "R2 = R2 + 1, USTAT2 = R15"] {
+                assert_eq!(clock(c, x), base + 1, "{c}; {x}");
+            }
+            for x in ["R2 = R15 + 1", "DM(I0, M0) = R15", "R2 = LSHIFT R15 BY 2", "R2 = R15 * R3 (SSI)", "R2 = R15"] {
+                assert_eq!(clock(c, x), base, "{c}; {x}");
+            }
+        }
+        for c in ["R15 = R9 + R12", "R15 = R9 + R12, R11 = R9 - R12"] {
+            assert_eq!(clock(c, "USTAT1 = R15"), base, "{c}");
+        }
+        // Not run alike.
+        let m = run(&["R2 = 1", "R2 = PASS R2", "NOP", "R6 = EMUCLK", "IF EQ R10 = R3 * R5 (SSFR), R15 = R9 + R12",
+                      "USTAT1 = R15", "R8 = EMUCLK", "R5 = R8 - R6"]);
+        assert_eq!(m.rf(5), base + 1);
+    }
+
+    /// In SIMD a long-word PM access PEy's condition alone runs takes the
+    /// bus as one PEx's runs: its conflict with the fetch costs a cycle
+    /// (the board, 2026-12-22; insn_fuzz seed 786078294).
+    #[test]
+    fn a_pey_alone_long_word_pm_store_pays_its_conflict() {
+        let clock = |x: &str| {
+            let m = run(&["I8 = 0x2C0010", "M8 = 0", "R1 = 8", "R2 = 0", "BIT SET MODE1 0x200000", "NOP", "ASTATX = R1",
+                          "ASTATY = R2", "NOP", "R6 = EMUCLK", x, "R8 = EMUCLK", "R5 = R8 - R6"]);
+            m.rf(5)
+        };
+        let nop = clock("NOP");
+        assert_eq!(clock("IF NOT AC PM(M8, I8) = R9 (LW)"), nop + 1);
+        assert_eq!(clock("IF AC PM(M8, I8) = R9 (LW)"), nop + 1);
+    }
+
+    /// The cycle a dual move's halves take in one block comes before
+    /// PEy's change of its bit FIFO's pointer by the compute beside them
+    /// as before PEx's: a branch sees the one as the other (the board,
+    /// 2026-12-22; insn_fuzz seed 786078163).
+    #[test]
+    fn a_one_block_dual_move_holds_pey_s_pointer_change() {
+        let jumped = |pey: bool, gap: usize| {
+            let mut p = vec!["I0 = 0x2C0010", "M1 = 0", "I8 = 0x2C0020", "M9 = 0", "R3 = 0", "S3 = R3", "R5 = 31",
+                             "R1 = 10", "R6 = 0"];
+            // The other element's pointer 0, its BITDEP by 0.
+            p.extend(if pey { ["S5 = R5", "S1 = R1", "R5 = R6", "R1 = R6"] } else { ["S5 = R6", "S1 = R6", "NOP", "NOP"] });
+            p.extend(["BIT SET MODE1 0x200000", "NOP"]);
+            p.extend(["BFFWRP = R1", "NOP", "NOP", "NOP", "NOP", "NOP", "NOP",
+                      "BITDEP R12 BY R5, DM(I0, M1) = R3, R12 = PM(I8, M9)"]);
+            p.extend(std::iter::repeat_n("NOP", gap));
+            p.extend(["IF NOT SF JUMP (PC, 2)", "R3 = 9", "NOP"]);
+            run(&p).rf(3) == 0
+        };
+        let seen: Vec<bool> = (0..6).map(|g| jumped(false, g)).collect();
+        assert!(seen.contains(&true) && seen.contains(&false));
+        for (g, &x) in seen.iter().enumerate() {
+            assert_eq!(jumped(true, g), x, "{g}");
+        }
+    }
+
+    /// A DAG register read as a register after an update under SF that
+    /// the DAG made otherwise reads what the access left four cycles
+    /// sooner than a DAG use does (the board, 2026-12-22; insn_fuzz seed
+    /// 256360210).
+    #[test]
+    fn a_register_read_of_an_sf_post_modify_sees_it_sooner() {
+        let r = |cond: &str, g: usize, h: usize| {
+            let mut p = vec!["BFFWRP = 0", "NOP", "NOP", "NOP", "NOP", "NOP", "NOP", "NOP", "NOP", "I0 = 0x2C0080", "M1 = -2", "R15 = 7",
+                             "BFFWRP = 81"];
+            p.extend(std::iter::repeat_n("NOP", g));
+            let f = format!("IF {cond} DM(I0, M1) = R15");
+            p.push(&f);
+            p.extend(std::iter::repeat_n("NOP", h));
+            p.extend(["R6 = I0", "NOP", "NOP"]);
+            run(&p).rf(6)
+        };
+        for (g, h) in [(0, 1), (1, 0), (2, 2), (4, 0)] {
+            assert_eq!(r("NOT SF", g, h), 0x2C0080, "g {g} h {h}");
+            assert_eq!(r("SF", g, h), 0x2C0078, "g {g} h {h}");
+        }
+        // Right after the access right after the change: as the DAG
+        // left it.
+        assert_eq!(r("NOT SF", 0, 0), 0x2C0078);
+        assert_eq!(r("SF", 0, 0), 0x2C0080);
     }
 }
