@@ -21,6 +21,18 @@
      word (selsim flat), and a loop's entry and exit miss 20 to 29
      cycles at some placements of the code around it (-12 to -18 at
      others); no rule found yet for either.
+   - 2026-12-23 probes (todo notes, s9-s11): the per-pass cost is 2 to 5
+     cycles at a loop top in word offset 0 or 1, 0 to 1 at 2 or 3, for
+     top-test, bottom-test and mid-test loops alike, selsim flat at the
+     minimum; charging it at back jumps fits the probes (slope error 1.7
+     -> 0.3 cycles) but no setting of the other constants then keeps the
+     corpus within 2 % (GlobalVarInitializers and fmt_g_round against
+     printf_float and StructureArgs) and set 400 gets worse, so the rest
+     of the model must change with it.  The entry and exit miss is the
+     3-parcel unit that straddles the end of the exit target's line,
+     its phase that of the loop top's chain: paid on the board when the
+     exit path's jump back is 16 or 17 and 12 or 13 parcels before it,
+     not at 14 or 15 (selsim pays only at 13).
 
 27. [perf] A parameter's slot read through two names, the forwarded copy in
    its first block and promote_frame_slots' home (both live across blocks,
