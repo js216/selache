@@ -1805,6 +1805,8 @@ pub struct Machine<'p> {
     /// cycle each is ready; the cycle the fill port frees.
     l2b_lines: Vec<(u32, u64)>,
     l2b_port: u64,
+    /// The buffer was on at the last L2 instruction.
+    l2b_on: bool,
     /// Instruction count of the last operation to set each unit's flags
     /// (FLAGS_ALU, FLAGS_MUL, FLAGS_SHIFT): a condition waits only for
     /// the unit whose flags it tests (xtest/simcal_mb.py set 118).
@@ -2700,6 +2702,7 @@ impl<'p> Machine<'p> {
             l2b_mix: [0; 3],
             l2b_lines: Vec::new(),
             l2b_port: 0,
+            l2b_on: false,
             trace: false,
             trace_pc: None,
             notes: String::new(),
@@ -9948,6 +9951,24 @@ impl<'p> Machine<'p> {
                 self.l2_call_push = false;
             }
             let back = !from_l2 && std::mem::take(&mut self.cjumped_out_of_l2) && landed;
+            if buffered && !std::mem::replace(&mut self.l2b_on, true) {
+                // Turned on since the last L2 instruction: the buffer
+                // starts empty, the fetch from the running instruction,
+                // whose lines the fetch without the buffer brought.
+                self.l2b_lines.clear();
+                if from_l2 && !self.refill {
+                    let now = self.cycles;
+                    self.l2b_lines.push((pc / 32, now));
+                    self.l2b_origin = pc;
+                    self.l2b_next = pc;
+                    self.l2b_idle = false;
+                    self.l2b_due = 0;
+                    self.l2b_missed = false;
+                    self.l2b_mix = [0; 3];
+                    self.l2b_port = now;
+                }
+            }
+            self.l2b_on = buffered;
             if buffered {
                 if from_l2 {
                     self.cycles += std::mem::take(&mut self.l2b_due);
@@ -15834,6 +15855,31 @@ mod tests {
         assert!(at_4k.iter().all(|&c| c == at_4k[0]), "{at_4k:?}");
         assert!(others.iter().all(|&c| c == others[0]), "{others:?}");
         assert_eq!(others[0] - at_4k[0], 48);
+    }
+
+    /// SYSCTL's IPORT buffer turned on in straight L2 code after a run with
+    /// it off starts from the running instruction: the NOP after the
+    /// store that turns it on costs what the next one does, not fills of
+    /// every line since the buffer was last on (xtest/simcal_mb.py set
+    /// 400, whose variants turn it on like this).
+    #[test]
+    fn the_l2_buffer_turned_on_starts_at_the_running_instruction() {
+        let run = |nops: usize| {
+            let mut body = vec!["R0 = 0", "DM (0x30024) = R0"];
+            body.extend(std::iter::repeat_n("NOP", 200));
+            body.extend(["R0 = 0x2000", "DM (0x30024) = R0"]);
+            body.extend(std::iter::repeat_n("NOP", nops));
+            let mut p = program_at(0x12_0000, &["M13 = 0", "I12 = 0xb80040", "NOP", "NOP", "JUMP (M13, I12)"]);
+            p.code.remove(&0x12_0005);
+            p.code.extend(program_laid_out(0xb8_0040, &body).code);
+            let p = Box::leak(Box::new(p));
+            let mut m = zeroed(p);
+            m.mmr.insert(SYSCTL, 1 << 13);
+            assert!(matches!(m.run(10_000), Stop::Halted));
+            m.cycles
+        };
+        let c = [0, 1, 2, 3].map(run);
+        assert!(c[1] - c[0] <= c[3] - c[2] + 1, "{c:?}");
     }
 
     /// A jump loop whose PM store comes two instructions before its JUMP
