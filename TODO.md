@@ -38,11 +38,6 @@
    (2026-11-30, `run.py fuzz -s 995`, case n=89 or n=139: yarpgen seeds
    21582444 and 3894351614).  Find which, and where selcc spends the time.
 
-31. [perf] loop_cost charges a load from L2 as one cycle: the early-unroll
-   trial, by its estimate alone since perf-half-stride, took a version of
-   llvm_crc8_le's loop with two more reads of an L2 word (about 49 cycles
-   each), +16 cycles; crc16_* likewise, 2 to 3 board ticks.
-
 32. [perf] csmith_07ce365a +0.32 % (board 29438 -> 29532) from the
    early-unroll trial choosing by loop_cost alone (perf-half-stride): the
    version it took is the dearer; which term of the estimate is off is not
