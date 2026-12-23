@@ -7976,16 +7976,94 @@ fn constant_before(consts: &[Option<[Option<i64>; 32]>], at: usize, r: u32) -> O
 
 /// The fewest passes the loop whose DO is at `d` makes: its immediate
 /// count, the constant its count register holds, or what its guard
-/// leaves ([`pass_floor`]).
-fn loop_passes(instrs: &[MachInstr], label_map: &HashMap<Label, usize>, consts: &[Option<[Option<i64>; 32]>], d: usize) -> usize {
+/// leaves ([`pass_floor`]).  `entries` is `entry_points(instrs,
+/// label_map)`, worked out by the caller once for all its loops: once for
+/// each loop, it made a function of thousands of loops quadratic in them.
+fn loop_passes(instrs: &[MachInstr], label_map: &HashMap<Label, usize>, entries: &HashSet<usize>, consts: &[Option<[Option<i64>; 32]>], d: usize) -> usize {
     match instrs[d].instr {
         Instruction::DoLoop { counter: encode::LoopCounter::Immediate(n), .. } => n as usize,
         Instruction::DoLoop { counter: encode::LoopCounter::Ureg(c), .. } if c < 0x10 => {
             let held = constant_before(consts, d, c as u32).map_or(0, |v| (v as u32).min(1 << 20) as usize);
-            held.max(pass_floor(instrs, label_map, consts, d, c as u32))
+            held.max(pass_floor(instrs, label_map, entries, consts, d, c))
         }
         _ => 0,
     }
+}
+
+/// M5 to M7 and M13 to M15, which hold 0, 1 and -1 throughout, as
+/// `register_constants` keeps them.
+fn fixed_constants() -> [Option<i64>; 32] {
+    let mut fixed = [None; 32];
+    for (m, v) in [(5, 0), (6, 1), (7, -1), (13, 0), (14, 1), (15, -1)] {
+        fixed[16 + m] = Some(v);
+    }
+    fixed
+}
+
+/// `register_constants`'s state after `mi` runs in state `s`.
+fn constants_step(mi: &MachInstr, s: &[Option<i64>; 32]) -> [Option<i64>; 32] {
+    let slot = |r: u32| match r {
+        0..=15 => Some(r as usize),
+        0x20..=0x2F => Some(16 + (r & 15) as usize),
+        _ => None,
+    };
+    let fixed = fixed_constants();
+    let mut o = *s;
+    if is_any_call(mi) {
+        // A callee keeps the registers its call does not destroy.
+        o = fixed;
+        let lost = target::call_clobbers(mi.reloc.as_ref().map(|r| r.symbol.as_str()));
+        for &r in target::CALLEE_SAVED {
+            if lost & (1 << r) == 0 {
+                o[r as usize] = s[r as usize];
+            }
+        }
+        return o;
+    }
+    let instr = &mi.instr;
+    let val = |r: u32| slot(r).and_then(|k| s[k]);
+    let fold = |c: &ComputeOp| -> Option<(u32, i64)> {
+        let v = |r: u32| val(r).map(|x| x as i32);
+        match *c {
+            ComputeOp::Alu(AluOp::Add { rn, rx, ry }) => Some((rn, v(rx)?.wrapping_add(v(ry)?) as i64)),
+            ComputeOp::Alu(AluOp::Sub { rn, rx, ry }) => Some((rn, v(rx)?.wrapping_sub(v(ry)?) as i64)),
+            ComputeOp::Alu(AluOp::Pass { rn, rx }) => Some((rn, v(rx)? as i64)),
+            ComputeOp::Shift(ShiftOp::Ashift { rn, rx, ry }) => {
+                let (x, n) = (v(rx)?, v(ry)?);
+                Some((rn, if n >= 0 { x.checked_shl(n as u32).unwrap_or(0) } else { x >> (-n).min(31) } as i64))
+            }
+            ComputeOp::Shift(ShiftOp::Lshift { rn, rx, ry }) => {
+                let (x, n) = (v(rx)? as u32, v(ry)?);
+                Some((rn, if n >= 0 { x.checked_shl(n as u32).unwrap_or(0) } else { x.checked_shr((-n) as u32).unwrap_or(0) } as i32 as i64))
+            }
+            _ => None,
+        }
+    };
+    let known: Option<(u32, i64)> = match *instr {
+        Instruction::LoadImm { ureg, value } => Some((ureg, value as i32 as i64)),
+        Instruction::URegMove { dest, src } => val(src).map(|v| (dest, v)),
+        Instruction::Compute { cond, compute } if cond == target::COND_TRUE => fold(&compute),
+        _ => None,
+    };
+    let mut written: Vec<u32> = data_writes(instr);
+    written.extend(dag_writes(instr).into_iter().map(|(r, _)| r));
+    if let Instruction::URegMove { dest, .. } | Instruction::LoadImm { ureg: dest, .. } = *instr {
+        written.push(dest);
+    }
+    for r in written {
+        if let Some(k) = slot(r) {
+            o[k] = None;
+        }
+    }
+    if let Some((r, v)) = known {
+        if let Some(k) = slot(r) {
+            o[k] = Some(v);
+        }
+    }
+    for k in [21, 22, 23, 29, 30, 31] {
+        o[k] = fixed[k];
+    }
+    o
 }
 
 /// The constant each data register (0 to 15) and M register (16 to 31)
@@ -7997,75 +8075,9 @@ fn loop_passes(instrs: &[MachInstr], label_map: &HashMap<Label, usize>, consts: 
 /// throughout.
 fn register_constants(instrs: &[MachInstr], label_map: &HashMap<Label, usize>) -> Vec<Option<[Option<i64>; 32]>> {
     type State = [Option<i64>; 32];
-    let slot = |r: u32| match r {
-        0..=15 => Some(r as usize),
-        0x20..=0x2F => Some(16 + (r & 15) as usize),
-        _ => None,
-    };
-    let mut fixed: State = [None; 32];
-    for (m, v) in [(5, 0), (6, 1), (7, -1), (13, 0), (14, 1), (15, -1)] {
-        fixed[16 + m] = Some(v);
-    }
+    let fixed = fixed_constants();
     let positions: Vec<(u32, usize)> = label_map.iter().map(|(&l, &i)| (l, i)).collect();
     let succ = regalloc::compute_successors_pub(instrs, &positions);
-    let step = |mi: &MachInstr, s: &State| -> State {
-        let mut o = *s;
-        if is_any_call(mi) {
-            // A callee keeps the registers its call does not destroy.
-            o = fixed;
-            let lost = target::call_clobbers(mi.reloc.as_ref().map(|r| r.symbol.as_str()));
-            for &r in target::CALLEE_SAVED {
-                if lost & (1 << r) == 0 {
-                    o[r as usize] = s[r as usize];
-                }
-            }
-            return o;
-        }
-        let instr = &mi.instr;
-        let val = |r: u32| slot(r).and_then(|k| s[k]);
-        let fold = |c: &ComputeOp| -> Option<(u32, i64)> {
-            let v = |r: u32| val(r).map(|x| x as i32);
-            match *c {
-                ComputeOp::Alu(AluOp::Add { rn, rx, ry }) => Some((rn, v(rx)?.wrapping_add(v(ry)?) as i64)),
-                ComputeOp::Alu(AluOp::Sub { rn, rx, ry }) => Some((rn, v(rx)?.wrapping_sub(v(ry)?) as i64)),
-                ComputeOp::Alu(AluOp::Pass { rn, rx }) => Some((rn, v(rx)? as i64)),
-                ComputeOp::Shift(ShiftOp::Ashift { rn, rx, ry }) => {
-                    let (x, n) = (v(rx)?, v(ry)?);
-                    Some((rn, if n >= 0 { x.checked_shl(n as u32).unwrap_or(0) } else { x >> (-n).min(31) } as i64))
-                }
-                ComputeOp::Shift(ShiftOp::Lshift { rn, rx, ry }) => {
-                    let (x, n) = (v(rx)? as u32, v(ry)?);
-                    Some((rn, if n >= 0 { x.checked_shl(n as u32).unwrap_or(0) } else { x.checked_shr((-n) as u32).unwrap_or(0) } as i32 as i64))
-                }
-                _ => None,
-            }
-        };
-        let known: Option<(u32, i64)> = match *instr {
-            Instruction::LoadImm { ureg, value } => Some((ureg, value as i32 as i64)),
-            Instruction::URegMove { dest, src } => val(src).map(|v| (dest, v)),
-            Instruction::Compute { cond, compute } if cond == target::COND_TRUE => fold(&compute),
-            _ => None,
-        };
-        let mut written: Vec<u32> = data_writes(instr);
-        written.extend(dag_writes(instr).into_iter().map(|(r, _)| r));
-        if let Instruction::URegMove { dest, .. } | Instruction::LoadImm { ureg: dest, .. } = *instr {
-            written.push(dest);
-        }
-        for r in written {
-            if let Some(k) = slot(r) {
-                o[k] = None;
-            }
-        }
-        if let Some((r, v)) = known {
-            if let Some(k) = slot(r) {
-                o[k] = Some(v);
-            }
-        }
-        for k in [21, 22, 23, 29, 30, 31] {
-            o[k] = fixed[k];
-        }
-        o
-    };
     let n = instrs.len();
     let mut at: Vec<Option<State>> = vec![None; n];
     if n == 0 {
@@ -8075,7 +8087,7 @@ fn register_constants(instrs: &[MachInstr], label_map: &HashMap<Label, usize>) -
     let mut work = vec![0usize];
     while let Some(i) = work.pop() {
         let Some(s) = at[i] else { continue };
-        let o = step(&instrs[i], &s);
+        let o = constants_step(&instrs[i], &s);
         for &t in &succ[i] {
             if t >= n {
                 continue;
@@ -8126,6 +8138,7 @@ fn copy_loop_top_sources(instrs: Vec<MachInstr>, label_map: &mut HashMap<Label, 
         consts: std::cell::OnceCell<Vec<Option<[Option<i64>; 32]>>>,
         live: std::cell::OnceCell<Vec<u16>>,
         simd: std::cell::OnceCell<Vec<bool>>,
+        entries: std::cell::OnceCell<HashSet<usize>>,
     }
     let facts_of = |out: &[MachInstr], label_map: &HashMap<Label, usize>| {
         let positions: Vec<(u32, usize)> = label_map.iter().map(|(&l, &i)| (l, i)).collect();
@@ -8138,7 +8151,7 @@ fn copy_loop_top_sources(instrs: Vec<MachInstr>, label_map: &mut HashMap<Label, 
                 }
             }
         }
-        Facts { succ, pred, consts: Default::default(), live: Default::default(), simd: Default::default() }
+        Facts { succ, pred, consts: Default::default(), live: Default::default(), simd: Default::default(), entries: Default::default() }
     };
     let mut facts: Option<Facts> = None;
     while let Some(&(d, e)) = loops.iter().find(|&&(d, _)| !done.contains(&d)) {
@@ -8153,7 +8166,8 @@ fn copy_loop_top_sources(instrs: Vec<MachInstr>, label_map: &mut HashMap<Label, 
         let known = |w: usize, r: u32| constant_before(&consts, d + 1 + w, r);
         let data: Vec<Vec<u32>> = body.iter().map(|mi| data_writes(&mi.instr)).collect();
         let data_written = |r: u32| data.iter().flatten().any(|&x| x == r);
-        let passes = loop_passes(&out, label_map, &consts, d);
+        let entries = fx.entries.get_or_init(|| entry_points(&out, label_map));
+        let passes = loop_passes(&out, label_map, entries, consts, d);
         let small_walk = |s: u32| steps_by_known(body, &data, s, &known, passes, label_map, d + 1);
         let top = body.len().min(LOOP_TOP);
         let Some((p, dest, src)) = (0..top).find_map(|p| match body[p].instr {
@@ -8262,8 +8276,7 @@ fn flags_live_at(instrs: &[MachInstr], label_map: &HashMap<Label, usize>, mut at
 /// as a software-pipelined loop's guard does, a loop around this one
 /// leaving `x` alone.  0 when nothing shows it, a label between the guard
 /// and the DO letting other paths in.
-fn pass_floor(instrs: &[MachInstr], label_map: &HashMap<Label, usize>, consts: &[Option<[Option<i64>; 32]>], d: usize, c: u32) -> usize {
-    let targets = entry_points(instrs, label_map);
+fn pass_floor(instrs: &[MachInstr], label_map: &HashMap<Label, usize>, targets: &HashSet<usize>, consts: &[Option<[Option<i64>; 32]>], d: usize, c: u32) -> usize {
     let known = |at: usize, r: u32| if r < 16 { consts[at].and_then(|s| s[r as usize]) } else { None };
     let (mut x, mut less) = (c, 0i64);
     let mut j = d;
@@ -8374,6 +8387,7 @@ fn version_loop_counts(instrs: Vec<MachInstr>, label_map: &mut HashMap<Label, us
     let mut loops = hardware_loops(&out, label_map);
     loops.sort_unstable();
     let mut consts_cache: Option<Vec<Option<[Option<i64>; 32]>>> = None;
+    let mut entries_cache: Option<HashSet<usize>> = None;
     for n in 0..loops.len() {
         let (d, e) = loops[n];
         let Instruction::DoLoop { counter: encode::LoopCounter::Ureg(c), .. } = out[d].instr else { continue };
@@ -8384,7 +8398,8 @@ fn version_loop_counts(instrs: Vec<MachInstr>, label_map: &mut HashMap<Label, us
         // Kept until a loop is split: once for each loop, a pass or
         // several over the function each.
         let consts = &*consts_cache.get_or_insert_with(|| register_constants(&out, label_map));
-        if loop_passes(&out, label_map, consts, d) >= 2 {
+        let entries = &*entries_cache.get_or_insert_with(|| entry_points(&out, label_map));
+        if loop_passes(&out, label_map, entries, consts, d) >= 2 {
             continue;
         }
         let body = &out[d + 1..e];
@@ -8510,6 +8525,7 @@ fn version_loop_counts(instrs: Vec<MachInstr>, label_map: &mut HashMap<Label, us
         let ins = pre.len();
         out.splice(p..p, pre);
         consts_cache = None;
+        entries_cache = None;
         // A jump to where the test now stands goes to the test.
         for v in label_map.values_mut() {
             if *v > p {
@@ -8732,7 +8748,7 @@ fn hoist_past_loop_top_loads(instrs: Vec<MachInstr>, label_map: &HashMap<Label, 
         if (d..=e.min(out.len())).any(|j| simd[j]) {
             continue;
         }
-        let passes = if split.contains(&d) { 2 } else { loop_passes(&out, label_map, &consts, d) };
+        let passes = if split.contains(&d) { 2 } else { loop_passes(&out, label_map, &entries, &consts, d) };
         let stale = |out: &[MachInstr], consts: &[Option<[Option<i64>; 32]>]| {
             let body = &out[d + 1..e];
             let known = |w: usize, r: u32| constant_before(consts, d + 1 + w, r);
@@ -8740,6 +8756,10 @@ fn hoist_past_loop_top_loads(instrs: Vec<MachInstr>, label_map: &HashMap<Label, 
         };
         let Some(first) = stale(&out, &consts) else { continue };
         let saved = out[d + 1..e].to_vec();
+        // The constants in the body as they were: a loop left as it was
+        // gets them back.  None once a move was worked out over the whole
+        // code (`register_constants_after_move`).
+        let mut saved_consts = Some(consts[d + 1..e].to_vec());
         let mut q = first;
         let mut moved = false;
         for _ in 0..2 * LOOP_TOP {
@@ -8761,10 +8781,15 @@ fn hoist_past_loop_top_loads(instrs: Vec<MachInstr>, label_map: &HashMap<Label, 
                 }
             }
             let Some(j) = pick else { break };
-            let x = out.remove(d + 1 + j);
-            out.insert(d + 1 + q, x);
+            let (lo, hi) = (d + 1 + q, d + 1 + j);
+            let old_out = consts[hi].map(|s| constants_step(&out[hi], &s));
+            let x = out.remove(hi);
+            out.insert(lo, x);
             moved = true;
-            consts = register_constants(&out, label_map);
+            if !register_constants_after_move(&out, &mut consts, lo, hi, old_out) {
+                consts = register_constants(&out, label_map);
+                saved_consts = None;
+            }
             match stale(&out, &consts) {
                 Some(nq) => q = nq,
                 None => {
@@ -8775,10 +8800,43 @@ fn hoist_past_loop_top_loads(instrs: Vec<MachInstr>, label_map: &HashMap<Label, 
         }
         if moved && (q <= first || whole && q < LOOP_TOP) {
             out.splice(d + 1..e, saved);
-            consts = register_constants(&out, label_map);
+            match saved_consts {
+                Some(c) => {
+                    consts.splice(d + 1..e, c);
+                }
+                None => consts = register_constants(&out, label_map),
+            }
         }
     }
     out
+}
+
+/// `consts`, `register_constants` of the code before the instruction at
+/// `hi` moved up to `lo` (`hoist_past_loop_top_loads`), brought up to
+/// date in `lo..=hi` alone, where it is a straight run that control
+/// enters only at its top: true where that is the whole change, the
+/// state after the run (`old_out` before the move) being the same.  The
+/// move passes only instructions independent of it (`may_pass`), so it
+/// is; working it out over the whole code again for each move took a
+/// function of thousands of loops minutes (cctest_yarpgen_e81f16fe).
+fn register_constants_after_move(
+    out: &[MachInstr],
+    consts: &mut [Option<[Option<i64>; 32]>],
+    lo: usize,
+    hi: usize,
+    old_out: Option<[Option<i64>; 32]>,
+) -> bool {
+    let Some(mut s) = consts[lo] else { return false };
+    let mut new = Vec::with_capacity(hi + 1 - lo);
+    for mi in &out[lo..=hi] {
+        new.push(Some(s));
+        s = constants_step(mi, &s);
+    }
+    if Some(s) != old_out {
+        return false;
+    }
+    consts[lo..=hi].copy_from_slice(&new);
+    true
 }
 
 /// What the code around a piece of a function gives `pad_loop_tops`'s
@@ -8949,10 +9007,11 @@ fn pad_loop_tops(instrs: &[MachInstr], label_map: &mut HashMap<Label, usize>, sa
     let mut pad = vec![0usize; instrs.len()];
     let loops = hardware_loops(instrs, label_map);
     let consts = if loops.is_empty() { Vec::new() } else { register_constants(instrs, label_map) };
+    let entries = if loops.is_empty() { HashSet::default() } else { entry_points(instrs, label_map) };
     for (d, e) in loops {
         let body = &instrs[d + 1..e];
         let known = |w: usize, r: u32| constant_before(&consts, d + 1 + w, r);
-        let passes = if split.contains(&d) { 2 } else { loop_passes(instrs, label_map, &consts, d) };
+        let passes = if split.contains(&d) { 2 } else { loop_passes(instrs, label_map, &entries, &consts, d) };
         if let Some(q) = stale_window_load(&body[..body.len().min(LOOP_TOP)], body, &known, passes, label_map, d + 1) {
             pad[d] = LOOP_TOP - q;
         }

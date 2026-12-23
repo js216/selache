@@ -1502,6 +1502,10 @@ fn colour(
         let mut stack = stack.clone();
         let mut steered = false;
         let mut colour: Vec<Option<u8>> = vec![None; nv];
+        // The registers `colour` holds so far: asking `colour` itself for
+        // each register at each node made a function of tens of thousands
+        // of values quadratic in them (cctest_yarpgen_e81f16fe).
+        let mut held = [false; 256];
         let mut spills = Vec::new();
         while let Some(v) = stack.pop() {
             let mut taken = g.forbid[v];
@@ -1520,7 +1524,7 @@ fn colour(
             // A register a function keeps costs a save unless another
             // value has it already: in a group or out of one, one that
             // costs none goes first.
-            let saves = |r: u8| target::CALLEE_SAVED.contains(&r) && !colour.iter().any(|&k| k == Some(r));
+            let saves = |r: u8| target::CALLEE_SAVED.contains(&r) && !held[r as usize];
             let in_group = group.and_then(|k| {
                 let mut g = ALLOCATABLE.iter().copied().filter(|&r| r / 4 == k && free(r));
                 let all: Vec<u8> = g.by_ref().collect();
@@ -1566,7 +1570,7 @@ fn colour(
                     }
                 }
                 if let Some(c) = pick.filter(|&c| claimed & (1 << c) != 0) {
-                    let in_use = |r: u8| !target::CALLEE_SAVED.contains(&r) || colour.iter().any(|&k| k == Some(r));
+                    let in_use = |r: u8| !target::CALLEE_SAVED.contains(&r) || held[r as usize];
                     let other = ALLOCATABLE
                         .iter()
                         .copied()
@@ -1613,7 +1617,10 @@ fn colour(
                 }
             }
             match pick {
-                Some(c) => colour[v] = Some(c),
+                Some(c) => {
+                    colour[v] = Some(c);
+                    held[c as usize] = true;
+                }
                 // A spill temporary lives from its reload to its one use:
                 // spilling it again frees nothing.  Free a register for it
                 // instead, the cheapest whose holders around it can all go

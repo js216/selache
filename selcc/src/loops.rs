@@ -1001,7 +1001,12 @@ pub fn counted_loops(ops: &[IrOp]) -> Vec<IrOp> {
                     next_vreg = vreg_before;
                 }
                 if let Some(new) = converted {
-                    if !defs.replace(&part, &new) {
+                    // Only what changed: the piece less what it starts
+                    // and ends with as before.
+                    let lead = part.iter().zip(&new).take_while(|(a, b)| a == b).count();
+                    let room = part.len().min(new.len()) - lead;
+                    let tail = part.iter().rev().zip(new.iter().rev()).take(room).take_while(|(a, b)| a == b).count();
+                    if !defs.replace(&part[lead..part.len() - tail], &new[lead..new.len() - tail]) {
                         let whole: Vec<IrOp> = out.iter().chain(&new).chain(&ops[rest..]).cloned().collect();
                         defs = def_counts(&whole);
                     }
@@ -5179,7 +5184,7 @@ fn may_write_memory(op: &IrOp) -> bool {
 pub fn promote_globals(ops: &[IrOp], plain: &dyn Fn(&str) -> bool) -> Vec<IrOp> {
     each_hardware_loop_in_pieces(ops, &mut |ops, h, e, end, cx| {
         let (lo, hi) = (h + 1, e);
-        let jumped = ops.iter().any(|op| op.targets().contains(&end));
+        let jumped = cx.targeted(ops, end);
         // A global's own name is the only way to it that a store by name
         // takes.
         let blocked = (lo..hi).any(|k| {
@@ -6105,9 +6110,205 @@ pub(crate) struct PieceFacts {
     /// The hardware loop ops, where each I register is named by a DAG
     /// operation, and whether anything broadcasts.
     dag: std::cell::OnceCell<(Vec<usize>, HashMap<u8, Vec<usize>>, bool)>,
-    /// The first hardware loop op ending at each label, and the labels
-    /// branched to.
-    headers: std::cell::OnceCell<(HashMap<Label, usize>, HashSet<Label>)>,
+    /// How many branches and jump tables name each label branched to.
+    targeted: std::cell::OnceCell<HashMap<Label, usize>>,
+    /// Whether a label is the piece's twice when `labels` was found.
+    twice: std::cell::Cell<bool>,
+    /// The hardware loop ops ending at each label, in order.
+    loop_ends: std::cell::OnceCell<HashMap<Label, Vec<usize>>>,
+    /// How many operations `flags_read_ahead` has visited since the
+    /// piece last changed: past the piece's length, `flags` is worked
+    /// out once instead.
+    flag_walk: std::cell::Cell<usize>,
+}
+
+impl PieceFacts {
+    /// `label_positions(part)`, `part` being the piece these are of.
+    fn labels(&self, part: &[IrOp]) -> &HashMap<Label, usize> {
+        self.labels.get_or_init(|| {
+            let at = label_positions(part);
+            self.twice.set(part.iter().filter(|op| matches!(op, IrOp::Label(_))).count() != at.len());
+            at
+        })
+    }
+
+    /// The facts of a piece whose operations `lead..lead + was.len()`
+    /// became `now`, from those of the piece before: where each kept
+    /// operation is moves by the difference in length, and what the new
+    /// ones add is added.  Worked out afresh after each change, they cost
+    /// a pass over the piece per loop changed, and a function of
+    /// thousands of loops in a few pieces took minutes
+    /// (cctest_yarpgen_e81f16fe).
+    fn carried(self, lead: usize, was: &[IrOp], now: &[IrOp]) -> PieceFacts {
+        let end = lead + was.len();
+        let moved = |k: usize| if k < lead { Some(k) } else if k < end { None } else { Some(k + now.len() - was.len()) };
+        let shift_all = |mut out: Positions, add: FindPositions| {
+            out.retain(|_, ks| {
+                let n = ks.partition_point(|&k| k < lead);
+                let m = ks.partition_point(|&k| k < end);
+                ks.drain(n..m);
+                for k in &mut ks[n..] {
+                    *k = *k + now.len() - was.len();
+                }
+                !ks.is_empty()
+            });
+            let mut new: Positions = HashMap::default();
+            add(now, lead, &mut new);
+            for (v, ks) in new {
+                let a = out.entry(v).or_default();
+                let i = a.partition_point(|&k| k < lead);
+                a.splice(i..i, ks);
+            }
+            out
+        };
+        let carry = |c: std::cell::OnceCell<Positions>, add: FindPositions| {
+            let out = std::cell::OnceCell::new();
+            if let Some(at) = c.into_inner() {
+                let _ = out.set(shift_all(at, add));
+            }
+            out
+        };
+        let labels = std::cell::OnceCell::new();
+        let twice = self.twice.get();
+        if let Some(mut at) = self.labels.into_inner().filter(|_| !twice) {
+            // A label that is the piece's twice is left to be found again:
+            // `label_positions` keeps the last.
+            let gone: Vec<Label> = was.iter().filter_map(|op| if let IrOp::Label(l) = op { Some(*l) } else { None }).collect();
+            let mut plain = true;
+            for l in &gone {
+                at.remove(l);
+            }
+            for v in at.values_mut() {
+                *v = moved(*v).expect("a label kept is outside the change");
+            }
+            for (i, op) in now.iter().enumerate() {
+                if let IrOp::Label(l) = op {
+                    plain &= at.insert(*l, lead + i).is_none();
+                }
+            }
+            if plain {
+                let _ = labels.set(at);
+            }
+        }
+        let targeted = std::cell::OnceCell::new();
+        if let Some(mut at) = self.targeted.into_inner() {
+            for l in was.iter().flat_map(IrOp::targets) {
+                let n = at.get_mut(&l).expect("a target counted");
+                *n -= 1;
+                if *n == 0 {
+                    at.remove(&l);
+                }
+            }
+            for l in now.iter().flat_map(IrOp::targets) {
+                *at.entry(l).or_insert(0) += 1;
+            }
+            let _ = targeted.set(at);
+        }
+        let loop_ends = std::cell::OnceCell::new();
+        if let Some(mut out) = self.loop_ends.into_inner() {
+            out.retain(|_, ks| {
+                ks.retain_mut(|k| moved(*k).map(|m| *k = m).is_some());
+                !ks.is_empty()
+            });
+            for (i, op) in now.iter().enumerate() {
+                if let IrOp::HardwareLoop { end_label, .. } | IrOp::HardwareLoopReg { end_label, .. } = op {
+                    let a = out.entry(*end_label).or_default();
+                    let k = a.partition_point(|&k| k < lead + i);
+                    a.insert(k, lead + i);
+                }
+            }
+            let _ = loop_ends.set(out);
+        }
+        // The largest vreg stays unless it was among those replaced.
+        let fresh = std::cell::OnceCell::new();
+        if let Some(f) = self.fresh.into_inner() {
+            if fresh_vreg(was) < f {
+                let _ = fresh.set(f.max(fresh_vreg(now)));
+            }
+        }
+        PieceFacts {
+            labels,
+            reads: carry(self.reads, read_positions),
+            sites: carry(self.sites, def_positions),
+            fresh,
+            targeted,
+            loop_ends,
+            ..PieceFacts::default()
+        }
+    }
+}
+
+/// `flags_live_out_into(part, exit_live)[at]` from the paths out of
+/// `part[at]` alone: whether one reaches an operation reading the flags
+/// before one setting them, or falls off the end where the code after
+/// reads them (`exit_live`); given `part`'s `label_positions` and
+/// `loop_end_positions`.  Also how many operations that visited.  The
+/// edges are `successors`', a hardware loop's from its last operation
+/// back to its first among them.
+fn flags_read_after(
+    part: &[IrOp],
+    at: usize,
+    labels: &HashMap<Label, usize>,
+    ends: &HashMap<Label, Vec<usize>>,
+    exit_live: bool,
+) -> (bool, usize) {
+    let n = part.len();
+    let falls = |op: &IrOp| !matches!(op, IrOp::Branch(_) | IrOp::JumpTable(..) | IrOp::Ret(_) | IrOp::RetStruct { .. });
+    let exits = |i: usize| exit_live && i == n - 1 && falls(&part[i]);
+    let succ = |i: usize, to: &mut Vec<usize>| {
+        if falls(&part[i]) && i + 1 < n {
+            to.push(i + 1);
+        }
+        to.extend(part[i].targets().iter().filter_map(|l| labels.get(l).copied()));
+        if let Some(IrOp::Label(l)) = part.get(i + 1) {
+            if labels.get(l) == Some(&(i + 1)) {
+                for &h in ends.get(l).into_iter().flatten() {
+                    if i + 1 > h + 1 {
+                        to.push(h + 1);
+                    }
+                }
+            }
+        }
+    };
+    if exits(at) {
+        return (true, 1);
+    }
+    let mut seen: HashSet<usize> = HashSet::default();
+    let mut work = Vec::new();
+    succ(at, &mut work);
+    while let Some(v) = work.pop() {
+        if !seen.insert(v) {
+            continue;
+        }
+        let (reads, writes) = flags_read_written(&part[v]);
+        if reads || !writes && exits(v) {
+            return (true, seen.len());
+        }
+        if !writes {
+            succ(v, &mut work);
+        }
+    }
+    (false, seen.len().max(1))
+}
+
+/// How many branches and jump tables of `ops` name each label.
+fn target_counts(ops: &[IrOp]) -> HashMap<Label, usize> {
+    let mut at: HashMap<Label, usize> = HashMap::default();
+    for l in ops.iter().flat_map(IrOp::targets) {
+        *at.entry(l).or_insert(0) += 1;
+    }
+    at
+}
+
+/// Where the hardware loop ops of `ops` ending at each label are, in order.
+fn loop_end_positions(ops: &[IrOp]) -> HashMap<Label, Vec<usize>> {
+    let mut ends: HashMap<Label, Vec<usize>> = HashMap::default();
+    for (i, op) in ops.iter().enumerate() {
+        if let IrOp::HardwareLoop { end_label, .. } | IrOp::HardwareLoopReg { end_label, .. } = op {
+            ends.entry(*end_label).or_default().push(i);
+        }
+    }
+    ends
 }
 
 /// One past the largest label `walk_loop` counts in `ops` (labels, the
@@ -6238,8 +6439,8 @@ impl LoopCx<'_> {
         if let Some(op) = self.outside.first_def.get(&v) {
             return Some(op);
         }
-        if let Some(op) = part.iter().find(|op| dest_vregs(op).contains(&v)) {
-            return Some(op);
+        if let Some(&k) = self.piece_sites(part).get(&v).and_then(|s| s.first()) {
+            return Some(&part[k]);
         }
         let at = self.outside.sites.get(&v)?;
         at.get(at.partition_point(|&k| k < self.span.end)).map(|&k| &self.outside.ops[k])
@@ -6287,9 +6488,18 @@ impl LoopCx<'_> {
         self.defs
     }
 
+    /// Where each vreg is set in `part`, this piece.
+    fn piece_sites(&self, part: &[IrOp]) -> &HashMap<VReg, Vec<usize>> {
+        self.piece.sites.get_or_init(|| {
+            let mut at = HashMap::default();
+            def_positions(part, 0, &mut at);
+            at
+        })
+    }
+
     /// `label_positions(part)`.
     pub(crate) fn labels(&self, part: &[IrOp]) -> &HashMap<Label, usize> {
-        self.piece.labels.get_or_init(|| label_positions(part))
+        self.piece.labels(part)
     }
 
     /// The operations of the whole function that read `v`, with `part`
@@ -6346,27 +6556,19 @@ impl LoopCx<'_> {
 
     /// The first hardware loop op of this piece that ends at `l`.
     pub(crate) fn header(&self, part: &[IrOp], l: Label) -> Option<usize> {
-        self.headers_of(part).0.get(&l).copied()
+        self.loop_ends(part).get(&l).and_then(|at| at.first()).copied()
     }
 
     /// Whether some branch or jump table goes to `l`, a label of this
     /// piece: none outside it can.
     pub(crate) fn targeted(&self, part: &[IrOp], l: Label) -> bool {
-        self.headers_of(part).1.contains(&l)
+        self.piece.targeted.get_or_init(|| target_counts(part)).contains_key(&l)
     }
 
-    fn headers_of(&self, part: &[IrOp]) -> &(HashMap<Label, usize>, HashSet<Label>) {
-        self.piece.headers.get_or_init(|| {
-            let mut headers: HashMap<Label, usize> = HashMap::default();
-            let mut targeted: HashSet<Label> = HashSet::default();
-            for (i, op) in part.iter().enumerate() {
-                if let IrOp::HardwareLoop { end_label, .. } | IrOp::HardwareLoopReg { end_label, .. } = op {
-                    headers.entry(*end_label).or_insert(i);
-                }
-                targeted.extend(op.targets());
-            }
-            (headers, targeted)
-        })
+    /// The hardware loop ops of this piece ending at each label, in
+    /// order.
+    fn loop_ends(&self, part: &[IrOp]) -> &HashMap<Label, Vec<usize>> {
+        self.piece.loop_ends.get_or_init(|| loop_end_positions(part))
     }
 
     /// Where `part[h]` is in the function as the pass has it so far: the
@@ -6380,11 +6582,7 @@ impl LoopCx<'_> {
     pub(crate) fn last_def_before<'b>(&'b self, part: &'b [IrOp], v: VReg, at: usize) -> Option<(usize, &'b IrOp)> {
         let d = self.done_ops.len();
         if at > d {
-            let sites = self.piece.sites.get_or_init(|| {
-                let mut at = HashMap::default();
-                def_positions(part, 0, &mut at);
-                at
-            });
+            let sites = self.piece_sites(part);
             if let Some(s) = sites.get(&v) {
                 let n = s.partition_point(|&k| k < at - d);
                 if n > 0 {
@@ -6414,7 +6612,7 @@ impl LoopCx<'_> {
         if let Some(op) = self.outside.first_def.get(&v) {
             return Some(op);
         }
-        part[..h].iter().find(|op| dest_vregs(op).contains(&v))
+        self.piece_sites(part).get(&v).and_then(|s| s.first()).filter(|&&k| k < h).map(|&k| &part[k])
     }
 
     /// `fresh_vreg` of the whole function, with `part` as this piece.
@@ -6440,12 +6638,27 @@ impl LoopCx<'_> {
         })
     }
 
+    /// `flags_read_after` of this piece: whether the flags are read after
+    /// `part[at]` before they are set, and how many operations that took.
+    fn flags_read_ahead(&self, part: &[IrOp], at: usize) -> (bool, usize) {
+        flags_read_after(part, at, self.labels(part), self.loop_ends(part), self.flags_after)
+    }
+
     /// Whether the flags are read after `part[at]` before they are set
     /// (`flags_live_out` of the whole function, with `part` as this
     /// piece); `at` may be one before the piece, the end of the one
     /// before it.
     pub(crate) fn flags_live_after(&self, part: &[IrOp], at: isize) -> bool {
         if at >= 0 {
+            if let Some(flags) = self.piece.flags.get() {
+                return flags[at as usize];
+            }
+            let walked = self.piece.flag_walk.get();
+            if walked <= part.len() {
+                let (live, seen) = self.flags_read_ahead(part, at as usize);
+                self.piece.flag_walk.set(walked + seen);
+                return live;
+            }
             return self.piece.flags.get_or_init(|| flags_live_out_into(part, self.flags_after))[at as usize];
         }
         assert_eq!(at, -1);
@@ -6518,7 +6731,7 @@ pub(crate) fn each_hardware_loop_in_pieces(
             let Some((h, end_label)) = found else { break };
             done.insert(end_label);
             from = h + 1;
-            let Some(&e) = piece.labels.get_or_init(|| label_positions(&part)).get(&end_label) else { continue };
+            let Some(&e) = piece.labels(&part).get(&end_label) else { continue };
             if e <= h {
                 continue;
             }
@@ -6548,8 +6761,8 @@ pub(crate) fn each_hardware_loop_in_pieces(
             }
             tally_reads(&mut reads, was, false);
             tally_reads(&mut reads, now, true);
+            piece = piece.carried(lead, was, now);
             part = new;
-            piece = PieceFacts::default();
             from = 0;
         }
         fresh_before = fresh_before.max(fresh_vreg(&part));
@@ -6835,6 +7048,13 @@ struct IndexWalk {
 /// Up to two vregs the loop does not change, each times a constant:
 /// `ar[2 h g + j + h]` adds j and h.
 type Adds = [Option<(VReg, i64)>; 2];
+
+/// Where each value is read or defined in a piece, ascending.
+type Positions = HashMap<VReg, Vec<usize>>;
+
+/// `read_positions` or `def_positions`: adds the positions of `ops`,
+/// counted from `base`.
+type FindPositions = fn(&[IrOp], usize, &mut Positions);
 const NO_ADDS: Adds = [None, None];
 
 /// `add` times `m`, if no product overflows.
@@ -6954,6 +7174,98 @@ fn op_is_runtime_call(op: &IrOp) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A piece of loops, branches, compares and their readers, the same
+    /// for the same `seed`.
+    fn random_piece(seed: u64, n: usize) -> Vec<IrOp> {
+        let mut x = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        let mut next = move |m: u64| {
+            x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (x >> 33) % m
+        };
+        let labels = 12;
+        let mut ops = Vec::new();
+        for _ in 0..n {
+            let (a, b) = (next(20) as VReg + 1, next(20) as VReg + 1);
+            let l = next(labels) as Label;
+            ops.push(match next(11) {
+                0 => IrOp::Label(l),
+                1 => IrOp::Branch(l),
+                2 => IrOp::BranchCond(Cond::Lt, l),
+                3 | 4 => IrOp::Cmp(a, b),
+                5 => IrOp::CondMove(a, b, Cond::Ge),
+                6 => IrOp::HardwareLoop { count: 3, end_label: l },
+                7 => IrOp::Add(a, a, b),
+                8 => IrOp::LoadImm(a, next(5) as i64),
+                9 => IrOp::Copy(a, b),
+                _ => IrOp::FMul(a, a, b),
+            });
+        }
+        ops
+    }
+
+    /// The flags read after each operation, found from that operation
+    /// alone, are what the pass over the whole piece finds.
+    #[test]
+    fn flags_read_after_an_op_are_its_live_flags() {
+        for seed in 0..300 {
+            let part = random_piece(seed, 40);
+            let (labels, ends) = (label_positions(&part), loop_end_positions(&part));
+            for exit_live in [false, true] {
+                let live = flags_live_out_into(&part, exit_live);
+                for (at, &want) in live.iter().enumerate() {
+                    assert_eq!(flags_read_after(&part, at, &labels, &ends, exit_live).0, want, "seed {seed} at {at}");
+                }
+            }
+        }
+    }
+
+    /// Facts carried across a change to a piece are those found afresh.
+    #[test]
+    fn piece_facts_carried_across_a_change_are_found_afresh() {
+        let filled = |part: &[IrOp]| {
+            let p = PieceFacts::default();
+            p.labels(part);
+            let mut reads = HashMap::default();
+            read_positions(part, 0, &mut reads);
+            let mut sites = HashMap::default();
+            def_positions(part, 0, &mut sites);
+            let _ = p.reads.set(reads);
+            let _ = p.sites.set(sites);
+            let _ = p.fresh.set(fresh_vreg(part));
+            let _ = p.targeted.set(target_counts(part));
+            let _ = p.loop_ends.set(loop_end_positions(part));
+            p
+        };
+        let sorted = |m: Option<&HashMap<VReg, Vec<usize>>>| {
+            let mut v: Vec<(VReg, Vec<usize>)> = m.unwrap().iter().map(|(k, v)| (*k, v.clone())).collect();
+            v.sort();
+            v
+        };
+        for seed in 0..300 {
+            let part = random_piece(seed, 40);
+            let other = random_piece(seed + 1000, 12);
+            let lead = (seed as usize * 7) % 30;
+            let (cut, put) = ((seed as usize % 9).min(part.len() - lead), seed as usize % 12);
+            let (was, now) = (&part[lead..lead + cut], &other[..put]);
+            let mut new = part[..lead].to_vec();
+            new.extend_from_slice(now);
+            new.extend_from_slice(&part[lead + cut..]);
+            let carried = filled(&part).carried(lead, was, now);
+            let fresh = filled(&new);
+            if let Some(l) = carried.labels.get() {
+                assert!(!fresh.twice.get(), "seed {seed}: a label twice is found again");
+                assert_eq!(l, fresh.labels.get().unwrap(), "seed {seed}");
+            }
+            assert_eq!(sorted(carried.reads.get()), sorted(fresh.reads.get()), "seed {seed}");
+            assert_eq!(sorted(carried.sites.get()), sorted(fresh.sites.get()), "seed {seed}");
+            if let Some(f) = carried.fresh.get() {
+                assert_eq!(f, fresh.fresh.get().unwrap(), "seed {seed}");
+            }
+            assert_eq!(carried.targeted.get(), fresh.targeted.get(), "seed {seed}");
+            assert_eq!(carried.loop_ends.get(), fresh.loop_ends.get(), "seed {seed}");
+        }
+    }
 
     /// `g + 3 + 5` through v3, which only the second add reads.
     fn chain(extra: &[IrOp]) -> Vec<IrOp> {

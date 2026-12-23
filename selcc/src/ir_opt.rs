@@ -3410,18 +3410,85 @@ pub fn detect_hardware_loops(ops: &[IrOp]) -> Vec<IrOp> {
 
     // Find all loop structures: Label(top) ... Branch(top) ... Label(end)
     // where the Branch to top is the back-edge.
+    //
+    // Loops are converted one at a time, first label first.  A loop that
+    // was turned down keeps its verdict while nothing up to its end label
+    // changes, so the next search resumes at the earliest label whose
+    // loop reaches the converted one instead of at the top: restarting
+    // there made a function of thousands of loops quadratic in them.
     let mut result = ops.to_vec();
-    let mut changed = true;
-
-    while changed {
-        changed = false;
-        if let Some(new_ops) = try_detect_one_loop(&result, &known) {
-            result = new_ops;
-            changed = true;
-        }
+    let mut from = 0;
+    while let Some((range, new_ops, resume)) = try_detect_one_loop(&result, &known, from) {
+        result.splice(range, new_ops);
+        from = resume;
     }
 
     result
+}
+
+/// Where a search for the next loop must resume once the ops from
+/// `changed` on were rewritten: at the first label before `changed` whose
+/// back edge (or the end label after it) lies at or past `changed`, since
+/// that loop's verdict may have changed, else at `changed`.
+fn loop_search_resume(ops: &[IrOp], jumps: &HashMap<Label, Vec<usize>>, changed: usize) -> usize {
+    ops[..changed]
+        .iter()
+        .enumerate()
+        .find(|(i, op)| {
+            let IrOp::Label(l) = op else { return false };
+            jumps.get(l).is_some_and(|at| {
+                let k = at.partition_point(|&j| j <= *i);
+                at.get(k).is_some_and(|&b| b + 1 >= changed)
+            })
+        })
+        .map_or(changed, |(i, _)| i)
+}
+
+/// Where each label is named by a jump, and where each frame slot is
+/// accessed (and read) in `ops`, ascending: try_detect_one_loop's tests of
+/// a loop against the rest of the function, a scan of every op per loop
+/// before.
+struct LoopSearchIndex {
+    refs: HashMap<Label, Vec<usize>>,
+    touches: HashMap<i32, Vec<usize>>,
+    reads: HashMap<i32, Vec<usize>>,
+}
+
+impl LoopSearchIndex {
+    fn new(ops: &[IrOp]) -> Self {
+        let mut ix = LoopSearchIndex {
+            refs: HashMap::default(),
+            touches: HashMap::default(),
+            reads: HashMap::default(),
+        };
+        for (i, op) in ops.iter().enumerate() {
+            let mut named = |l: &Label| ix.refs.entry(*l).or_default().push(i);
+            match op {
+                IrOp::Branch(l) | IrOp::BranchCond(_, l) => named(l),
+                IrOp::JumpTable(_, targets) => targets.iter().for_each(named),
+                _ => {}
+            }
+            match op {
+                IrOp::Load(_, _, slot)
+                | IrOp::Load64(_, _, slot)
+                | IrOp::LoadSub(_, _, slot, _)
+                | IrOp::FrameAddr(_, slot) => {
+                    ix.touches.entry(*slot).or_default().push(i);
+                    ix.reads.entry(*slot).or_default().push(i);
+                }
+                IrOp::Store(_, _, slot) | IrOp::Store64(_, _, slot) | IrOp::StoreSub(_, _, slot, _) => {
+                    ix.touches.entry(*slot).or_default().push(i);
+                }
+                _ => {}
+            }
+        }
+        ix
+    }
+}
+
+/// Whether ascending `at` holds a position in `lo..hi`.
+fn any_in(at: Option<&Vec<usize>>, lo: usize, hi: usize) -> bool {
+    at.is_some_and(|at| at.get(at.partition_point(|&j| j < lo)).is_some_and(|&j| j < hi))
 }
 
 /// Remove hardware loops whose optimized body has no observable effect.
@@ -3836,9 +3903,15 @@ fn tracked_value(vreg: VReg, values: &HashMap<VReg, TrackedValue>) -> TrackedVal
     values.get(&vreg).copied().unwrap_or(TrackedValue::Unknown)
 }
 
-/// Try to find and transform one for-loop in the IR. Returns `Some(new_ops)`
-/// if a transformation was made, `None` otherwise.
-fn try_detect_one_loop(ops: &[IrOp], known: &HashMap<VReg, i64>) -> Option<Vec<IrOp>> {
+/// Try to find and transform one for-loop in the IR, searching from op
+/// `from` on. Returns the ops to replace, what replaces them and where
+/// the next search must start (loop_search_resume) if a transformation
+/// was made, `None` otherwise.
+fn try_detect_one_loop(
+    ops: &[IrOp],
+    known: &HashMap<VReg, i64>,
+    from: usize,
+) -> Option<(std::ops::Range<usize>, Vec<IrOp>, usize)> {
     // Where each label is jumped to, in order: a scan ahead from every
     // label for its back edge was quadratic in a run of thousands of
     // case labels.
@@ -3848,8 +3921,9 @@ fn try_detect_one_loop(ops: &[IrOp], known: &HashMap<VReg, i64>) -> Option<Vec<I
             jumps.entry(*l).or_default().push(i);
         }
     }
+    let index = LoopSearchIndex::new(ops);
     // Scan for Label(top) positions.
-    for (label_top_idx, op) in ops.iter().enumerate() {
+    for (label_top_idx, op) in ops.iter().enumerate().skip(from) {
         let top_label = match op {
             IrOp::Label(l) => *l,
             _ => continue,
@@ -3938,11 +4012,9 @@ fn try_detect_one_loop(ops: &[IrOp], known: &HashMap<VReg, i64>) -> Option<Vec<I
             // and a `case` label may sit inside a loop (6.8.1, Duff's
             // device), so both can name a label in here from outside.
             // `goto mid;` into a `for` body gave 1 where it is 23.
-            let entered_from_outside = ops
-                .iter()
-                .enumerate()
-                .filter(|(idx, _)| *idx < info.body_start || *idx >= info.step_start)
-                .any(|(_, op)| op.targets().iter().any(|target| body_labels.contains(target)));
+            let entered_from_outside = body_labels.iter().any(|l| {
+                index.refs.get(l).is_some_and(|at| at.iter().any(|&i| i < info.body_start || i >= info.step_start))
+            });
             if entered_from_outside {
                 continue;
             }
@@ -3981,32 +4053,20 @@ fn try_detect_one_loop(ops: &[IrOp], known: &HashMap<VReg, i64>) -> Option<Vec<I
             // leaves the counter of a `for` live on exit, so scanning only
             // the body drops the init of a counter that the next statement
             // goes on to read.
-            let touches_counter_slot = |op: &IrOp| match op {
-                IrOp::Load(_, _, slot)
-                | IrOp::Store(_, _, slot)
-                | IrOp::Load64(_, _, slot)
-                | IrOp::Store64(_, _, slot)
-                | IrOp::LoadSub(_, _, slot, _)
-                | IrOp::StoreSub(_, _, slot, _)
-                | IrOp::FrameAddr(_, slot) => *slot == info.counter_slot,
-                _ => false,
-            };
+            // A load or a store of the slot, or its address, counts
+            // (LoopSearchIndex's `touches`).
+            //
             // So does a read before the loop: an enclosing loop's back
             // edge reaches it with the value this loop left (csmith seed
             // 3245430327: `for (p = 0; p < 54; p++)` inside a loop whose
             // top reads p).  So does an address taken there, which any
             // later read may go through.  The counter's own init is a
             // store there.
-            let reads_counter_slot = |op: &IrOp| match op {
-                IrOp::Load(_, _, slot) | IrOp::Load64(_, _, slot) | IrOp::LoadSub(_, _, slot, _) | IrOp::FrameAddr(_, slot) => {
-                    *slot == info.counter_slot
-                }
-                _ => false,
-            };
+            let touches = index.touches.get(&info.counter_slot);
             let body_uses_counter = info.keep_counter_state
-                || body.iter().any(&touches_counter_slot)
-                || ops[back_edge_idx + 1..].iter().any(&touches_counter_slot)
-                || ops[..label_top_idx].iter().any(reads_counter_slot);
+                || any_in(touches, info.body_start, info.step_start)
+                || any_in(touches, back_edge_idx + 1, ops.len())
+                || any_in(index.reads.get(&info.counter_slot), 0, label_top_idx);
 
             // Reject loops with an empty body. SHARC+ hardware DO
             // requires the body to span at least one instruction so
@@ -4025,16 +4085,11 @@ fn try_detect_one_loop(ops: &[IrOp], known: &HashMap<VReg, i64>) -> Option<Vec<I
 
             // Build the replacement: remove the init, header, step, and
             // back-edge, replacing with HardwareLoop + body + Label(end).
-            let mut new_ops = Vec::with_capacity(ops.len());
-
-            // Everything before the loop. If the C body reads the
-            // counter, keep the original counter initialization too;
+            // Everything before the loop stays. If the C body reads the
+            // counter, that includes the original counter initialization;
             // only the condition/header is replaced by LCNTR.
-            if body_uses_counter {
-                new_ops.extend_from_slice(&ops[..label_top_idx]);
-            } else {
-                new_ops.extend_from_slice(&ops[..info.init_store_idx]);
-            }
+            let changed = if body_uses_counter { label_top_idx } else { info.init_store_idx };
+            let mut new_ops = Vec::new();
 
             // Emit the HardwareLoop instruction.
             new_ops.extend_from_slice(&ops[info.count_setup_start..info.count_setup_end]);
@@ -4062,10 +4117,8 @@ fn try_detect_one_loop(ops: &[IrOp], known: &HashMap<VReg, i64>) -> Option<Vec<I
             };
             new_ops.extend_from_slice(&ops[info.body_start..body_end]);
 
-            // Emit Label(end) and everything after.
-            new_ops.extend_from_slice(&ops[back_edge_idx + 1..]);
-
-            return Some(new_ops);
+            // Label(end) and everything after stay.
+            return Some((changed..back_edge_idx + 1, new_ops, loop_search_resume(ops, &jumps, changed)));
         }
     }
 
@@ -5491,6 +5544,46 @@ mod tests {
         let out = canonicalize_frame_indirect_accesses(&ops);
         assert!(t.elapsed().as_secs() < 5, "took {:?}", t.elapsed());
         assert_eq!(out, vec![IrOp::Ret(None)]);
+    }
+
+    /// Counted loops after many that are turned down late, a call in
+    /// each: the search for the next loop resumes after the last one
+    /// converted, and asks of the rest of the function from tables, not
+    /// a scan of it per loop.  Starting over at the top, with a scan per
+    /// loop, a function of thousands of loops took minutes
+    /// (cctest_yarpgen_e81f16fe).
+    #[test]
+    fn many_counted_loops_after_refused_ones_convert_at_once() {
+        let n = 1500u32;
+        let mut ops = Vec::new();
+        for k in 0..2 * n {
+            let (top, end, v, slot) = (2 * k, 2 * k + 1, 10 * k + 1, 4 * k as i32 + 4);
+            let body = if k < n { IrOp::Call(v + 9, "f".into(), vec![]) } else { IrOp::Store(v + 8, 0, slot + 2) };
+            ops.extend([
+                IrOp::LoadImm(v, 0),
+                IrOp::Store(v, 0, slot),
+                IrOp::Label(top),
+                IrOp::Load(v + 1, 0, slot),
+                IrOp::LoadImm(v + 2, 7),
+                IrOp::Cmp(v + 1, v + 2),
+                IrOp::BranchCond(Cond::Ge, end),
+                IrOp::LoadImm(v + 8, 3),
+                body,
+                IrOp::Load(v + 3, 0, slot),
+                IrOp::LoadImm(v + 4, 1),
+                IrOp::Add(v + 5, v + 3, v + 4),
+                IrOp::Store(v + 5, 0, slot),
+                IrOp::Branch(top),
+                IrOp::Label(end),
+            ]);
+        }
+        ops.push(IrOp::Ret(None));
+        let t = std::time::Instant::now();
+        let out = detect_hardware_loops(&ops);
+        let limit = if cfg!(debug_assertions) { 30 } else { 5 };
+        assert!(t.elapsed().as_secs() < limit, "took {:?}", t.elapsed());
+        let hw = out.iter().filter(|op| matches!(op, IrOp::HardwareLoop { count: 7, .. })).count();
+        assert_eq!(hw, n as usize, "the loops without a call, and only they");
     }
     use crate::ir::IrOp;
 
