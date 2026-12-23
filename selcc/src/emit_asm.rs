@@ -5987,6 +5987,10 @@ thread_local! {
     static EARLY_UNROLLED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+/// What leaving a counter loop costs beyond its instructions: the flush
+/// of the pass fetched behind the last (`loop_cost`).
+const LOOP_EXIT_FLUSH: f64 = 11.0;
+
 /// About the cycles a call of the function takes, by the pass counts of
 /// its hardware loops where they are known (ten where not) and the waits
 /// pack.rs counts: a product or float result read by the next compute,
@@ -6007,13 +6011,63 @@ fn loop_cost(instrs: &[MachInstr], label_map: &HashMap<Label, usize>, short: &Ha
     // the same loop with its count 127 as an immediate, and the
     // early-unroll trial took the slower function (cctest_perf_rows, the
     // unrolled one 57016 cycles, the other 133816).  SELCC_NO=known_counts.
+    // Each DO loop's end, where only its end labels stand and nothing
+    // jumps to: the index of its DO.
+    let jumped: HashSet<Label> = instrs
+        .iter()
+        .filter_map(|mi| match mi.instr {
+            Instruction::Branch { target: BranchTarget::PcRelative(l), .. } => Some(l as Label),
+            _ => None,
+        })
+        .collect();
+    let do_ends: HashSet<Label> = instrs
+        .iter()
+        .filter_map(|mi| match mi.instr {
+            Instruction::DoLoop { end_pc, .. } => Some(end_pc),
+            _ => None,
+        })
+        .collect();
+    // Where a label stands that is not such an end.
+    let other_labels: HashSet<usize> =
+        label_map.iter().filter(|&(l, _)| jumped.contains(l) || !do_ends.contains(l)).map(|(_, &at)| at).collect();
+    let mut sibling: HashMap<usize, usize> = HashMap::default();
+    for (k, mi) in instrs.iter().enumerate() {
+        if let Instruction::DoLoop { end_pc, .. } = mi.instr {
+            if let Some(&e) = label_map.get(&end_pc) {
+                if e > k && !other_labels.contains(&e) {
+                    sibling.insert(e, k);
+                }
+            }
+        }
+    }
     let known = |d: usize, u: u32| -> Option<f64> {
         if crate::switches::off("known_counts") {
             return None;
         }
-        for j in (0..d).rev() {
+        let mut j = d;
+        while j > 0 {
+            j -= 1;
             if entries.contains(&(j + 1)) {
-                return None;
+                // The end of a loop before this one, whose body neither
+                // writes the register nor calls: the code before that
+                // loop's DO.  Stopped there, the second of two 8-pass
+                // loops in a row, its count loaded before the first, was
+                // charged ten passes while the late compilation's, loaded
+                // in between, was charged eight, and the early-unroll
+                // trial took the slower function (cctest_csmith_4b9737e5,
+                // 0.5 %).  SELCC_NO=sibling_counts.
+                match sibling.get(&(j + 1)) {
+                    Some(&k)
+                        if !crate::switches::off("sibling_counts")
+                            && instrs[k + 1..=j].iter().all(|mi| {
+                                !is_any_call(mi) && !mi.is_asm() && !crate::regalloc::instr_defs(&mi.instr).contains(&u)
+                            }) =>
+                    {
+                        j = k;
+                        continue;
+                    }
+                    _ => return None,
+                }
             }
             match instrs[j].instr {
                 // The DO of a loop around this one, whose body neither
@@ -6084,6 +6138,20 @@ fn loop_cost(instrs: &[MachInstr], label_map: &HashMap<Label, usize>, short: &Ha
         }
     }
     let mut total = 0.0;
+    // A counter loop leaves through its last instruction's execution,
+    // which flushes the next pass already fetched: eleven cycles each time
+    // the DO runs, whatever its passes (selsim's E2-active exit; selcc
+    // writes no F1-active loop).  Charged nothing, a three-pass loop of one
+    // store weighed less than the three stores unrolled, and the
+    // early-unroll trial took the loop, 17 cycles a run where the stores
+    // take 7 (cctest_csmith_47ae4a88, 7 % slower).  SELCC_NO=loop_exits.
+    if !crate::switches::off("loop_exits") {
+        for (d, mi) in instrs.iter().enumerate() {
+            if let Instruction::DoLoop { .. } = mi.instr {
+                total += LOOP_EXIT_FLUSH * weight[d];
+            }
+        }
+    }
     // An address formed from an I register a move, an immediate or a
     // load set waits for it until five cycles after the set (Programming
     // Reference table 4-40; selsim's DAG_WRITE_STALL), any I register, not
@@ -12806,7 +12874,7 @@ mod tests {
         });
         let do_ = plain_mi(Instruction::DoLoop { counter: selinstr::encode::LoopCounter::Immediate(10), end_pc: 100 });
         let labels: HashMap<Label, usize> = [(100, 3)].into_iter().collect();
-        assert_eq!(loop_cost(&[set_index(1, 0), do_, store], &labels, &HashMap::default(), &HashMap::default()), 1.0 + 1.0 + 10.0 + 3.0);
+        assert_eq!(loop_cost(&[set_index(1, 0), do_, store], &labels, &HashMap::default(), &HashMap::default()), 1.0 + 1.0 + 10.0 + 3.0 + LOOP_EXIT_FLUSH);
     }
 
     /// A loop count loaded before the DO of a loop around the loop is
@@ -12821,14 +12889,55 @@ mod tests {
         let labels: HashMap<Label, usize> = [(100, 6), (101, 6)].into_iter().collect();
         let cost = |v: &[MachInstr]| loop_cost(v, &labels, &HashMap::default(), &HashMap::default());
         let kept = [imm(5, 8), imm(9, 4), do_(9, 100), nop(), do_(5, 101), nop()];
-        assert_eq!(cost(&kept), 3.0 + 4.0 + 4.0 + 32.0);
-        assert_eq!(crate::switches::with_off("outer_counts", || cost(&kept)), 3.0 + 4.0 + 4.0 + 40.0);
+        let x = 5.0 * LOOP_EXIT_FLUSH;
+        assert_eq!(cost(&kept), 3.0 + 4.0 + 4.0 + 32.0 + x);
+        assert_eq!(crate::switches::with_off("outer_counts", || cost(&kept)), 3.0 + 4.0 + 4.0 + 40.0 + x);
         let written = [imm(5, 8), imm(9, 4), do_(9, 100), imm(5, 2), do_(5, 101), nop()];
-        assert_eq!(cost(&written), 3.0 + 4.0 + 4.0 + 8.0);
+        assert_eq!(cost(&written), 3.0 + 4.0 + 4.0 + 8.0 + x);
         // Written in the inner body, after the inner DO.
         let after = [imm(5, 8), imm(9, 4), do_(9, 100), nop(), do_(5, 101), imm(5, 3), nop()];
         let labels7: HashMap<Label, usize> = [(100, 7), (101, 6)].into_iter().collect();
-        assert_eq!(loop_cost(&after, &labels7, &HashMap::default(), &HashMap::default()), 3.0 + 4.0 + 4.0 + 40.0 + 4.0);
+        assert_eq!(loop_cost(&after, &labels7, &HashMap::default(), &HashMap::default()), 3.0 + 4.0 + 4.0 + 40.0 + 4.0 + x);
+    }
+
+    /// Each run of a DO loop pays its exit's flush once, at the weight of
+    /// the code around it, whatever its passes: three stores unrolled
+    /// cost less than a three-pass loop of one (cctest_csmith_47ae4a88).
+    /// SELCC_NO=loop_exits: nothing.
+    #[test]
+    fn loop_cost_charges_each_loop_exit() {
+        let nop = || plain_mi(Instruction::Nop);
+        let do_ = |n: u16, end_pc: u32| plain_mi(Instruction::DoLoop { counter: selinstr::encode::LoopCounter::Immediate(n), end_pc });
+        let cost = |v: &[MachInstr], labels: &[(Label, usize)]| {
+            loop_cost(v, &labels.iter().copied().collect::<HashMap<Label, usize>>(), &HashMap::default(), &HashMap::default())
+        };
+        let looped = [do_(3, 100), nop()];
+        let unrolled = [nop(), nop(), nop()];
+        assert_eq!(cost(&looped, &[(100, 2)]), 1.0 + 3.0 + LOOP_EXIT_FLUSH);
+        assert!(cost(&unrolled, &[]) < cost(&looped, &[(100, 2)]));
+        assert_eq!(crate::switches::with_off("loop_exits", || cost(&looped, &[(100, 2)])), 4.0);
+        // An inner loop leaves once a pass of the outer one.
+        let nested = [do_(4, 100), do_(3, 101), nop()];
+        assert_eq!(cost(&nested, &[(100, 3), (101, 3)]), 1.0 + 4.0 + 12.0 + 5.0 * LOOP_EXIT_FLUSH);
+    }
+
+    /// A count loaded before a loop that leaves its register alone is
+    /// still the count of the loop after it.  SELCC_NO=sibling_counts:
+    /// charged ten.
+    #[test]
+    fn loop_cost_reads_a_count_loaded_before_a_loop_before() {
+        let imm = |ureg: u32, value: u32| plain_mi(Instruction::LoadImm { ureg, value });
+        let nop = || plain_mi(Instruction::Nop);
+        let do_ = |u: u32, end_pc: u32| plain_mi(Instruction::DoLoop { counter: selinstr::encode::LoopCounter::Ureg(u), end_pc });
+        let labels: HashMap<Label, usize> = [(100, 3), (101, 5)].into_iter().collect();
+        let cost = |v: &[MachInstr]| loop_cost(v, &labels, &HashMap::default(), &HashMap::default());
+        let two = [imm(5, 8), do_(5, 100), nop(), do_(5, 101), nop()];
+        let x = 2.0 * LOOP_EXIT_FLUSH;
+        assert_eq!(cost(&two), 2.0 + 8.0 + 1.0 + 8.0 + x);
+        assert_eq!(crate::switches::with_off("sibling_counts", || cost(&two)), 2.0 + 8.0 + 1.0 + 10.0 + x);
+        // Written in the loop before: not known there.
+        let written = [imm(5, 8), do_(5, 100), imm(5, 2), do_(5, 101), nop()];
+        assert_eq!(cost(&written), 2.0 + 8.0 + 1.0 + 10.0 + x);
     }
 
     /// A loop of jumps runs the passes lowering found for the label its

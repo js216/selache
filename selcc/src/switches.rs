@@ -12,7 +12,7 @@ use crate::det_hash::HashSet;
 use std::sync::OnceLock;
 
 /// Every switch, with what turning it off leaves.
-pub const SWITCHES: [(&str, &str); 165] = [
+pub const SWITCHES: [(&str, &str); 167] = [
     ("add_chains", "a run of constant adds whose intermediate sums nothing else reads stays one add per step"),
     ("address_regs", "a load or store through an address a loop computes or keeps goes by way of I4, set right before it"),
     ("all_late", "a loop pipelined in a SIMD region places only its loads as late as their readers let them"),
@@ -113,6 +113,7 @@ pub const SWITCHES: [(&str, &str); 165] = [
     ("known_counts", "loop_cost charges a loop counted in a register ten passes, even one the code before loads with a constant"),
     ("late_loads", "a modulo-scheduled load stays as early as it can go, its register held past ii"),
     ("load_remat", "a load whose value a dead register holds is a copy of that register, never loaded again where holding it costs a spill or a register saved for the caller"),
+    ("loop_exits", "loop_cost charges a DO loop's exit nothing beyond its passes"),
     ("loop_top_hoist", "a stale load at a loop's top is padded past the fifth instruction, not moved there by the independent instructions after it"),
     ("m_wait_fill", "a fixed-point compute after a gather through an M register just set stays after the gather, not in its wait"),
     ("minus_walks", "an index taken from a base in a loop, `p - k`, is computed afresh each pass, not walked down"),
@@ -147,6 +148,7 @@ pub const SWITCHES: [(&str, &str); 165] = [
     ("select_computes", "a select between a value and an ALU operation on it computes the operation and moves it under the condition"),
     ("select_flags", "a select on a comparison tests the comparison's value against zero"),
     ("short_loops", "loop_cost charges a pipelined loop's plain copy for short counts ten passes"),
+    ("sibling_counts", "loop_cost charges a DO loop counted in a register ten passes when a loop between it and the constant's load stands in the way"),
     ("simd_edges", "NOPs after SIMD mode switches, no pair set by one load, lane sums after the region"),
     ("simd_held", "a loop pipelined in a SIMD region may hold more values than there are registers"),
     ("sink_inits", "a value the entry sets to a constant stays set there, however far its first use"),
