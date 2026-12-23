@@ -17,6 +17,15 @@
      on more than where a line starts.  Probe the far jumps, the calls
      out to L1 and the returns into L2 by absolute place; every measured
      placement within 2 %, then A/B the corpus's board cases.
+   - Former item 73, the same L2 fetch model: with the UART's waits
+     out of the ticks (item 34), printf_float -7.1 %,
+     GlobalVarInitializers +2.3 %, StructureArgs -2.0 % and
+     lacc_c89_liveness_pointer +2.0 % are past their limit, all of it
+     in L2 code.  Board probes: selsim misses the cost of a line
+     crossing 15 parcels after a return and of the read after a jump
+     within L2, and is about 4 % too slow on straight L2 code; the
+     errors cancel at the shipped layouts, so no single constant fixes
+     it.  Recalibrate the model as a whole, straight code first.
 
 27. [perf] A parameter's slot read through two names, the forwarded copy in
    its first block and promote_frame_slots' home (both live across blocks,
@@ -33,9 +42,3 @@
 
 # New items (fuzz only)
 
-73. [sim] With the UART's waits out of the ticks (item 34), four cases
-   are past their selsim error limit: printf_float -7.1 % (it was
-   +0.85 % of the whole run), GlobalVarInitializers +2.3 %,
-   StructureArgs -2.0 %, lacc_c89_liveness_pointer +2.0 %.  The waits
-   hid selsim's own error in the counted code.  Find what selsim gets
-   wrong in each, fix the class, all within 2 %.
