@@ -51,3 +51,30 @@
    orders), including inputs it must refuse.  Check each image by its
    map and by running it in selsim and on the board, and run it
    forever like the other fuzzers.
+
+77. [correctness] selas beyond instruction statements has no fuzzer:
+   asm_fuzz generates instructions from the encoding tables, but not
+   directives, data of every width, expressions over symbols and
+   sections, relocation operands, alignment and section switches,
+   where outside reports #5 and #9 already found bugs.  Generate them
+   from the Programming Reference's assembler syntax, including what
+   must be refused, check each object's bytes, relocations and
+   symbols, and run it forever like asm_fuzz.
+
+78. [correctness] Object files, archives and the tools reading them
+   (selelf, selar, seldump, selsyms) are tested only by unit tests.
+   Fuzz them both ways: our objects and archives through the
+   reference tools, theirs through seld and selar, with odd section
+   counts, empty and large members, long names, duplicate symbols.
+   Check that each side accepts what the other makes and the linked
+   result runs right in selsim and on the board.  Nothing from the
+   reference tools goes into a commit; derive the rules from the
+   ELF and archive formats and the Programming Reference.
+
+79. [correctness] The boot and load formats (selload, selhex,
+   selpatch) are checked only on the images the corpus happens to
+   make.  Fuzz them with generated images: every section kind and
+   width, sizes at block limits, gaps, zero fill, L2 and external
+   memory, and compare each stream, block by block, with what boots
+   on the board.  Rules from the Programming Reference's boot
+   chapter only.
