@@ -703,6 +703,19 @@ fn i_regs_set(instr: &Instruction) -> u16 {
     }
 }
 
+/// Whether an instruction sets a DAG register (I, M, L or B) outright:
+/// a move into one or a load of one, not a post-modify or MODIFY.
+fn dag_regs_set(instr: &Instruction) -> bool {
+    let ureg = match *instr {
+        Instruction::URegMove { dest, .. } | Instruction::UregTransfer { dst_ureg: dest, .. } | Instruction::LoadImm { ureg: dest, .. } => dest,
+        Instruction::UregDagMove { write: false, ureg, .. }
+        | Instruction::UregMemAccess { write: false, ureg, .. }
+        | Instruction::UregAbsAccess { write: false, ureg, .. } => ureg,
+        _ => return false,
+    };
+    matches!((ureg >> 4) & 0xF, 1..=4)
+}
+
 /// The first pass's extra, kept for the loop's end.
 #[derive(Debug, Clone, Copy, Default)]
 struct LoopExit {
@@ -1860,6 +1873,18 @@ pub struct Machine<'p> {
     /// operands see the other way (CondOf::Forward), for PEx and PEy:
     /// (instruction, whether it ran, the register file before it).
     fwd_miss: std::cell::Cell<[Option<(u64, bool, [u64; 16], bool)>; 2]>,
+    /// An SF or NOT SF test of the instruction being run, for PEx and
+    /// PEy: (instruction, condition, whether it holds, whether it holds
+    /// by the pointer a branch sees, `branch_bffwrp`, whether it holds by
+    /// the pointer before a change the instruction before made), for
+    /// `sf_dag_after`.
+    sf_tested: std::cell::Cell<[Option<(u64, u8, bool, bool, bool)>; 2]>,
+    /// The DAG registers (I, M, L and B, `dag_reg`) that read otherwise
+    /// for a while after an instruction under SF or NOT SF that the
+    /// pointer a branch sees runs the other way (`sf_dag_after`):
+    /// (instruction, value read, the register's own value, condition,
+    /// whether that pointer has it hold).
+    sf_dag: [Option<(u64, u32, u32, u8, bool)>; 64],
     /// What the compute of the instruction after such a one reads, for
     /// PEx and PEy: (that instruction, values, registers taken, whether
     /// a shift reads them as written, registers whose reading takes
@@ -2584,6 +2609,8 @@ impl<'p> Machine<'p> {
             cond_tested: std::cell::Cell::new(u64::MAX),
             cond_false: std::cell::Cell::new(u64::MAX),
             fwd_miss: std::cell::Cell::new([None, None]),
+            sf_tested: std::cell::Cell::new([None, None]),
+            sf_dag: [None; 64],
             fwd_stale: [None, None],
             fwd_force: None,
             flags_cycle: [0; 5],
@@ -4627,7 +4654,14 @@ impl<'p> Machine<'p> {
             let ch = m.bffwrp_changed.0;
             m.astat_written.is_some_and(|(at, ..)| at.wrapping_add(1) == ch) || m.stky_written_at.wrapping_add(1) == ch
         };
-        if matches!(c, 14 | 30) && self.bffwrp_changed.0.wrapping_add(1) == self.instret && !status_before(self) {
+        let just_changed = self.bffwrp_changed.0.wrapping_add(1) == self.instret && !status_before(self);
+        if matches!(c, 14 | 30) {
+            let before = if just_changed { (self.bffwrp_changed.1 >= 32) == (c == 14) } else { taken };
+            let mut t = self.sf_tested.get();
+            t[usize::from(self.pey)] = Some((self.instret, c, taken, self.sf_early(c, self.branch_now()), before));
+            self.sf_tested.set(t);
+        }
+        if matches!(c, 14 | 30) && just_changed {
             let fwd = (self.bffwrp_changed.1 >= 32) == (c == 14);
             if fwd != taken {
                 let mut m = self.fwd_miss.get();
@@ -4753,15 +4787,167 @@ impl<'p> Machine<'p> {
         // `R9 = R9 + R14` beside a two-cycle wait for I0, its operand a
         // cycle late, a change of BFFWRP three cycles before not;
         // insn_fuzz seed 1035713719).
-        let now = (self.start_cycle + self.branch_lead_sf + self.stat_held).max(self.else_dag_end);
+        self.bffwrp_seen(self.branch_now())
+    }
+
+    /// The cycle a branch tests SF at (`branch_bffwrp`).
+    fn branch_now(&self) -> u64 {
+        (self.start_cycle + self.branch_lead_sf + self.stat_held).max(self.else_dag_end)
+    }
+
+    /// The write pointer as a branch sees it at cycle `now`.
+    fn bffwrp_seen(&self, now: u64) -> u32 {
         let hist = if self.bffwrp_hist_raw.0.wrapping_add(1) == self.instret { &self.bffwrp_hist_raw.1 } else { &self.bffwrp_hist };
-        let mut w = self.bffwrp;
+        Self::wrp_at(self.bffwrp, hist, now)
+    }
+
+    /// The pointer `w` as it was at cycle `now`, by its changes `hist`.
+    fn wrp_at(w: u32, hist: &[(u64, u32)], now: u64) -> u32 {
+        let mut w = w;
         for &(from, before) in hist.iter().rev() {
             if from > now {
                 w = before;
             }
         }
         w
+    }
+
+    /// Whether SF (14) or NOT SF (30) holds by the pointer a branch sees
+    /// at cycle `now`.
+    fn sf_early(&self, c: u8, now: u64) -> bool {
+        (self.bffwrp_seen(now) >= 32) == (c == 14)
+    }
+
+    /// A DAG's update under SF or NOT SF goes by the pointer a branch
+    /// sees, not by the one the access's own condition tests: a
+    /// conditional access that post-modifies, a MODIFY or a write of a
+    /// DAG register that the condition skips steps or sets the register
+    /// for the DAG all the same where that pointer has the condition hold,
+    /// and one that runs leaves it as it was where that pointer does not.
+    /// A write of the register, a move or a load, goes so only by the
+    /// pointer before a change the instruction just before made, as a
+    /// compute's operands see it (`cond`).
+    /// The register keeps its own value, which a later read sees once the
+    /// pointer seen has caught up, a cycle after a branch would see it; a
+    /// DAG use before then addresses from the DAG's value, `Rn = I0`
+    /// reads it, and a post-modify or MODIFY there steps from it (the
+    /// board, 2026-12-22: BITEXT 47, BITDEP by 47 or `BFFWRP = 81` from
+    /// 0, then `IF NOT SF DM(I0, M1) = R7`, a load, `DM(I0, -2)`, `IF NOT
+    /// SF MODIFY (I0, M1)`, `IF NOT SF I0 = R3` or one with a compute
+    /// beside it, not run, then `DM(I0, M1) = R6`, `DM(M0, I0) = R6`,
+    /// `MODIFY (I0, M1)` or `R6 = I0` steps or reads I0 as stepped or
+    /// set, where the second instruction comes at most six after the
+    /// change, the first at most five; with no such use, I0 is left as
+    /// it was; `IF SF` the other way, run and read as before it; a
+    /// pre-modify access, which updates nothing, not; `IF NOT SF M1 = R3`
+    /// not run, then `DM(I0, M1) = R6` steps by R3, `IF SF` run by the
+    /// old M1; in SIMD alike; `IF NOT SF I0 = R3`, `M1 = R4` or `B0 = R3`
+    /// with a NOP or more before it not; insn_fuzz seed 5753).
+    fn sf_dag_after(&mut self, instr: &Instruction, pc: u32, next: u32, in_delay: bool, dag_before: [u32; 64]) {
+        let tested = self.sf_tested.replace([None, None]);
+        let now = self.instret;
+        let mut cond = None;
+        let (mut early, mut real) = (false, false);
+        let set = dag_regs_set(instr);
+        for &(at, c, holds, seen, before) in tested.iter().flatten() {
+            if at == now {
+                cond = Some(c);
+                early |= if set { before } else { seen };
+                real |= holds;
+            }
+        }
+        let Some(c) = cond else { return };
+        if early == real {
+            return;
+        }
+        let alt = if real {
+            dag_before
+        } else {
+            let mut sh = self.clone();
+            sh.fwd_force = Some((now, false));
+            sh.trace = false;
+            if sh.exec(instr, pc, next, in_delay).is_err() {
+                return;
+            }
+            sh.dag_regs()
+        };
+        let own = self.dag_regs();
+        for k in 0..64 {
+            let moved = if real { own[k] != dag_before[k] } else { alt[k] != own[k] };
+            if moved {
+                self.sf_dag[k] = Some((now, alt[k], own[k], c, early));
+            }
+        }
+    }
+
+    /// The DAG registers: I0-I15, M0-M15, L0-L15, B0-B15.
+    fn dag_regs(&self) -> [u32; 64] {
+        std::array::from_fn(|k| self.dag_reg(k))
+    }
+
+    fn dag_reg(&self, k: usize) -> u32 {
+        let n = k & 15;
+        match k >> 4 {
+            0 => self.i[n],
+            1 => self.m[n],
+            2 => self.l[n],
+            _ => self.b[n],
+        }
+    }
+
+    fn set_dag_reg(&mut self, k: usize, v: u32) {
+        let n = k & 15;
+        match k >> 4 {
+            0 => self.i[n] = v,
+            1 => self.m[n] = v,
+            2 => self.l[n] = v,
+            _ => self.b[n] = v,
+        }
+    }
+
+    /// Before an instruction runs: the DAG registers `sf_dag` has read
+    /// otherwise put in place, with their own values to put back after
+    /// unless it writes them (`sf_dag_restore`).
+    fn sf_dag_apply(&mut self) -> Vec<(usize, u32, u32)> {
+        let mut put = Vec::new();
+        for k in 0..64 {
+            if let Some(v) = self.sf_dag_read(k) {
+                put.push((k, v, self.dag_reg(k)));
+                self.set_dag_reg(k, v);
+            } else if self.sf_dag[k].is_some_and(|e| e.0 < self.instret) {
+                self.sf_dag[k] = None;
+            }
+        }
+        put
+    }
+
+    /// After it: the registers it did not write back to their own
+    /// values; one it wrote keeps what it wrote, from the value read.
+    fn sf_dag_restore(&mut self, put: Vec<(usize, u32, u32)>) {
+        for (k, v, own) in put {
+            if self.dag_reg(k) == v {
+                self.set_dag_reg(k, own);
+            } else {
+                self.sf_dag[k] = None;
+            }
+        }
+    }
+
+    /// The value DAG register `k` (`dag_reg`) reads (`sf_dag_after`),
+    /// if not its own.
+    fn sf_dag_read(&self, k: usize) -> Option<u32> {
+        let (at, v, own, c, early) = self.sf_dag[k]?;
+        if at >= self.instret || self.instret - at > 8 || self.dag_reg(k) != own {
+            return None;
+        }
+        let then = self.branch_now().saturating_sub(1);
+        let mut seen = self.sf_early(c, then);
+        if self.simd {
+            let y = &self.fifo_y;
+            let hist = if y.hist_raw.0.wrapping_add(1) == self.instret { &y.hist_raw.1 } else { &y.hist };
+            seen |= (Self::wrp_at(y.bffwrp, hist, then) >= 32) == (c == 14);
+        }
+        (seen == early).then_some(v)
     }
 
     /// A change of the write pointer, which a branch sees six cycles on
@@ -10152,6 +10338,11 @@ impl<'p> Machine<'p> {
                 self.branch_lead_sf = 0;
             }
         }
+        let sf_put = self.sf_dag_apply();
+        for &(k, v, _) in sf_put.iter().filter(|e| e.0 < 16) {
+            before[k] = v;
+        }
+        let dag_before = self.dag_regs();
         // Only where `cond` can test a stale ASTAT: cloning is costly.
         let float_alu = matches!(
             Self::instr_compute(&instr),
@@ -10447,6 +10638,7 @@ impl<'p> Machine<'p> {
         if let Some((k, real)) = glitch_m {
             self.m[k] = real;
         }
+        self.sf_dag_restore(sf_put);
         let halted = halted.map_err(|e| Self::stop(format!("{e} at 0x{pc:x} ({}): {}", self.prog.locate(pc), dec.text)))?;
         self.glitch_track(&instr, latch, self.flushes != flushes_before);
         // A change of ALUSAT reaches a branch's LT an instruction late.
@@ -10593,6 +10785,9 @@ impl<'p> Machine<'p> {
         }
         if self.fwd_miss.get() != [None, None] {
             self.fwd_after(&instr, pc, next, in_delay, before);
+        }
+        if self.sf_tested.get() != [None, None] {
+            self.sf_dag_after(&instr, pc, next, in_delay, dag_before);
         }
         if std::mem::take(&mut self.stack_wrapped) {
             return Err(Self::stop(format!(
@@ -21476,6 +21671,45 @@ mod tests {
         };
         assert_eq!(r("R9 = R9 + 1"), (0xF178_2C2B, 0x126));
         assert_eq!(r("NOP"), (0xF178_2C2B, 0x126));
+    }
+
+    /// A DAG update under SF or NOT SF goes by the pointer a branch sees:
+    /// a later DAG use of the register within a cycle of that seeing the
+    /// change reads it so (the board, 2026-12-22, insn_fuzz seed 5753).
+    #[test]
+    fn a_dag_update_under_a_changed_sf_goes_by_the_branchs_pointer() {
+        let r = |cond: &str, first: &str, g: usize, h: usize, second: &str| {
+            let mut p = vec!["BFFWRP = 0", "NOP", "NOP", "NOP", "NOP", "NOP", "NOP", "NOP", "NOP", "I0 = 0x2C0080", "M0 = 1", "M1 = -2",
+                             "R3 = 0x2C0040", "R4 = 4", "R6 = 5", "R7 = 7", "R1 = BITEXT 47"];
+            p.extend(std::iter::repeat_n("NOP", g));
+            let f = format!("IF {cond} {first}");
+            p.push(&f);
+            p.extend(std::iter::repeat_n("NOP", h));
+            p.extend([second, "NOP", "NOP"]);
+            let m = run(&p);
+            (m.i[0], m.rf(6))
+        };
+        let st = "DM(I0, M1) = R7";
+        // Not run, yet stepped for a store four or fewer instructions on.
+        for (g, h) in [(0, 0), (0, 4), (2, 2), (4, 0)] {
+            assert_eq!(r("NOT SF", st, g, h, "DM(I0, M1) = R6").0, 0x2C0070, "g {g} h {h}");
+        }
+        for (g, h) in [(0, 5), (2, 3), (5, 0)] {
+            assert_eq!(r("NOT SF", st, g, h, "DM(I0, M1) = R6").0, 0x2C0078, "g {g} h {h}");
+        }
+        assert_eq!(r("NOT SF", st, 0, 0, "NOP").0, 0x2C0080);
+        assert_eq!(r("NOT SF", st, 0, 0, "R6 = I0").1, 0x2C0078);
+        assert_eq!(r("NOT SF", "MODIFY (I0, M1)", 0, 0, "MODIFY (I0, M1)").0, 0x2C007C);
+        assert_eq!(r("NOT SF", "I0 = R3", 0, 0, "MODIFY (I0, M1)").0, 0x2C003E);
+        assert_eq!(r("NOT SF", "I0 = R3", 1, 0, "MODIFY (I0, M1)").0, 0x2C007E);
+        assert_eq!(r("NOT SF", "M1 = R4", 2, 0, "DM(I0, M1) = R6").0, 0x2C0078);
+        assert_eq!(r("NOT SF", "DM(M1, I0) = R7", 0, 0, "DM(I0, M1) = R6").0, 0x2C0078);
+        assert_eq!(r("NOT SF", "M1 = R4", 0, 0, "DM(I0, M1) = R6").0, 0x2C0090);
+        assert_eq!(r("SF", "M1 = R4", 0, 0, "DM(I0, M1) = R6").0, 0x2C0078);
+        // Run, yet not stepped for such a store.
+        assert_eq!(r("SF", st, 0, 0, "DM(I0, M1) = R6").0, 0x2C0078);
+        assert_eq!(r("SF", st, 0, 5, "DM(I0, M1) = R6").0, 0x2C0070);
+        assert_eq!(r("SF", st, 0, 0, "NOP").0, 0x2C0078);
     }
 
     /// A multifunction `MRF = MRF +/- Rx * Ry` after a compute under SF
