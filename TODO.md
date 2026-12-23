@@ -39,18 +39,4 @@
    version it took is the dearer; which term of the estimate is off is not
    established.  csmith_b2338b7b +0.21 % likewise through known_counts.
 
-34. [budgets] 44 cases are over their @exp_ticks on main by a few ticks on
-   the board of 2026-11-30 (chibicc_*, lacc_c89_*, ...), identical code:
-   find what changed on the board's side (its firmware, the old daemons
-   stopped, the boot stream) before touching a budget.  28cf17d07 (code
-   placement) puts 89 more 1-8 ticks past theirs, all cases that print:
-   putchar's wait for the UART lands at another phase of its bit clock,
-   so a case's ticks move with where the harness's code sits, not with
-   the case's own code.  A budget recorded at the board's exact count has
-   no room for that.  The branch-over-jump fold (item 15) puts 55 more
-   1-8 ticks past theirs the same way (printf a few cycles faster, 18 of
-   them faster in selsim too), and the prefetch buffer three more.  Count the waits out of a case's ticks (or record
-   budgets with the UART's phase allowed for), then budget them all at
-   once.
-
 # New items (fuzz only)
