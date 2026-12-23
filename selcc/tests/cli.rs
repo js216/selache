@@ -174,6 +174,51 @@ fn distinct_pointer_types_draw_a_warning() {
 /// in a return or such a call draws no warning, wherever the call is.
 /// libsel's abort, exit, _Exit and longjmp are declared so.  A path that
 /// does run off the end is still warned of.
+/// The standard library's never-returning functions, declared without
+/// `_Noreturn` under their own names, end a path too; a unit's own
+/// definition of one goes by its declarations alone.
+#[test]
+fn library_noreturn_by_name() {
+    let dir = make_workdir("libnoreturn");
+    for (name, text, warned) in [
+        (
+            "declared.c",
+            "extern void abort(void);\n\
+             void exit(int), _Exit(int);\n\
+             void quick_exit(int);\n\
+             int f(int x) { if (x) return 1; abort(); }\n\
+             int g(void) { exit(0); }\n\
+             int h(int x) { if (x) _Exit(x); else quick_exit(x); }\n\
+             int k(int x) { if (x) abort(); }\n",
+            &["k"][..],
+        ),
+        (
+            "defined.c",
+            "void abort(void);\n\
+             int f(void) { abort(); }\n\
+             void abort(void) { }\n\
+             _Noreturn void exit(int c) { for (;;) { } }\n\
+             int g(void) { exit(0); }\n",
+            &["f"][..],
+        ),
+    ] {
+        let src = dir.join(name);
+        std::fs::write(&src, text).unwrap();
+        let out = Command::new(selcc_bin())
+            .args(["-proc", "ADSP-21565", "-S", "-o"])
+            .arg(dir.join("n.s"))
+            .arg(&src)
+            .output()
+            .expect("failed to spawn selcc");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{name}: stderr: {stderr}");
+        let want: Vec<String> =
+            warned.iter().map(|f| format!("warning: control reaches end of non-void function '{f}'")).collect();
+        assert_eq!(stderr.lines().collect::<Vec<_>>(), want, "{name}: stderr: {stderr}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn noreturn_calls_end_a_path() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");

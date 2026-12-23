@@ -3140,6 +3140,20 @@ impl<'a> Parser<'a> {
             }
         }
         complex_arg_callees.extend(self.pending_block_complex_callees.drain());
+        // The standard library's functions that never return, declared
+        // at file scope with external linkage under their own names but
+        // without `_Noreturn` (`extern void abort(void);`).  Those names
+        // are reserved for the library's functions (C99 7.1.3p1), so a
+        // call to one does not return; unless the unit defines its own,
+        // whose declarations then say alone what it does.
+        for &name in STD_NORETURN {
+            if declared_functions.contains(name)
+                && self.file_linkage.get(name) == Some(&false)
+                && !functions.iter().any(|f: &Function| f.name == name)
+            {
+                self.noreturn_names.insert(name.to_string());
+            }
+        }
         declared_functions.extend(self.pending_block_functions.drain());
         for f in &mut functions {
             f.is_noinline |= self.noinline_names.contains(&f.name);
@@ -6976,6 +6990,10 @@ fn record_tag(
 /// `aligned` changes a type's layout or an object's placement; selcc
 /// places a file-scope object by it, and refuses it where it would change
 /// a type.
+/// The functions the C standard says never return to their caller:
+/// those it declares `_Noreturn` (C11 7.13.2.1, 7.22.4, 7.26.5.5).
+const STD_NORETURN: &[&str] = &["abort", "exit", "_Exit", "quick_exit", "longjmp", "thrd_exit"];
+
 const ALIGNED_OBJECTS_ONLY: &str =
     "__attribute__((aligned)) on a type, a member or a local is not supported: selcc aligns file-scope objects only";
 
@@ -10205,5 +10223,21 @@ mod tests {
             let err = parse(src).unwrap_err().to_string();
             assert!(err.contains(what), "{src}: expected {what:?}, got: {err}");
         }
+    }
+    #[test]
+    fn library_noreturn_functions_by_name() {
+        let unit = parse(
+            "extern void abort(void);\n\
+             void exit(int), longjmp();\n\
+             void _Exit(int);\n\
+             void _Exit(int c) { for (;;) {} }\n\
+             static void thrd_exit(int);\n\
+             int quick_exit;\n\
+             void abortx(void);\n",
+        )
+        .unwrap();
+        let mut names: Vec<&str> = unit.noreturn_functions.iter().map(String::as_str).collect();
+        names.sort_unstable();
+        assert_eq!(names, ["abort", "exit", "longjmp"]);
     }
 }

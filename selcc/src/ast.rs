@@ -333,8 +333,11 @@ pub struct TranslationUnit {
     /// from an `extern int f;`.
     pub declared_functions: crate::det_hash::HashSet<String>,
     /// The functions any declaration of which says they never return:
-    /// `_Noreturn` (C11 6.7.4) or `__attribute__((noreturn))`.  Control
-    /// does not come back from a call to one.
+    /// `_Noreturn` (C11 6.7.4) or `__attribute__((noreturn))`; and the
+    /// standard library's that never return (`abort`, `exit`, ...),
+    /// declared at file scope with external linkage and not defined
+    /// here.  Control does not come back from a call to one.  Only the
+    /// end-of-function warning uses it.
     pub noreturn_functions: crate::det_hash::HashSet<String>,
     /// Parameter types of the functions this unit only declares.  The
     /// definitions carry their own in `Function::params`; a declaration
