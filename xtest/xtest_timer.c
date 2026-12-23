@@ -25,9 +25,11 @@
 #define TMR_WIDTH_HALF 0x80000000U
 
 uint32_t xtest_timer_start;
+uint64_t xtest_timer_waits;
 
 void xtest_timer_init(void)
 {
+   xtest_timer_waits = 0U;
    MMR(REG_TIMER0_RUN_CLR) = 1U << 0U;
 
    MMR(REG_TIMER0_TMR0_CFG) = BIT_TMR_CFG_OUTDIS |

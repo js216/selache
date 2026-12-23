@@ -46,10 +46,12 @@ SIM_WALL_S = 10 * 3600
 
 
 def simulate(dxe):
-    """selsim's (got, cycles) for the case, or None and the SIMFAIL fields;
-    and what it sent on UART0."""
+    """selsim's (got, cycles, all cycles) for the case, or None and the
+    SIMFAIL fields; and what it sent on UART0.  The cycles are the
+    harness's, its UART waits counted out (xtest_timer.h); all cycles,
+    selsim's whole run, waits and all, tell how long the case takes."""
     try:
-        p = subprocess.run([str(SIM), "-max", str(SIM_MAX_INSTR), str(dxe)], capture_output=True, text=True, errors="replace",
+        p = subprocess.run([str(SIM), "-stats", "-max", str(SIM_MAX_INSTR), str(dxe)], capture_output=True, text=True, errors="replace",
                            timeout=SIM_WALL_S)
         out = p.stdout + p.stderr
     except subprocess.TimeoutExpired:
@@ -58,7 +60,8 @@ def simulate(dxe):
     if not m:
         why = (p.stderr.strip() or p.stdout.strip() or f"exit {p.returncode}").splitlines()[-1][:160]
         return None, f'sim=NOANSWER why="{why}"', p.stdout
-    return (int(m.group(1), 16), int(m.group(2), 16)), None, p.stdout
+    whole = re.search(r"selsim: \d+ instructions, (\d+) cycles", p.stderr)
+    return (int(m.group(1), 16), int(m.group(2), 16), int(whole.group(1)) if whole else None), None, p.stdout
 
 
 def judge(sim, expect, ticks=None, src=None):
@@ -66,7 +69,7 @@ def judge(sim, expect, ticks=None, src=None):
     ticks if given, held to the case source's @sim_err if given."""
     if sim[0] is None:
         return sim[1], "SIMFAIL"
-    got, cyc = sim[0]
+    got, cyc = sim[0][:2]
     fields = f"sim_got=0x{got:x} sim_cyc={cyc}"
     if got != expect:
         return fields, "SIMFAIL"

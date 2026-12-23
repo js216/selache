@@ -3,6 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 #include "uart.h"
+#include "xtest_timer.h"
 #include <stdint.h>
 #include <stdio.h>
 
@@ -19,6 +20,9 @@
 #define REG_UART0_CLK  0x31003010
 #define REG_UART0_RBR  0x31003020
 #define REG_UART0_THR  0x31003024
+
+// TIMER0 timer 0's count (HRM chapter 18), xtest's tick counter.
+#define REG_TIMER0_TMR0_CNT 0x31018064
 
 // UART_CTL bits (HRM 17-27..17-31).
 #define BIT_UART_CTL_EN       (1U << 0U)
@@ -79,9 +83,16 @@ void uart_init(const uint32_t baud_div)
 
 void uart_putc(const char c)
 {
+   // The poll and the write, whether the poll waits or not, go into
+   // xtest_timer_waits: the timer is read on both sides of them every
+   // time, so that what is left of a case's ticks is the same however
+   // the UART's bit clock stands.  The second read waits for the write to
+   // be done, so none of the write's time is left in the case's either.
+   uint32_t t = MMR(REG_TIMER0_TMR0_CNT);
    while ((MMR(REG_UART0_STAT) & BIT_UART_STAT_THRE) == 0U)
       ;
    MMR(REG_UART0_THR) = (uint32_t)(uint8_t)c;
+   xtest_timer_waits += MMR(REG_TIMER0_TMR0_CNT) - t;
 }
 
 void uart_drain(void)

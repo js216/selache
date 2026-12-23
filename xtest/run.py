@@ -559,18 +559,18 @@ class EvbFeed(BoardFeed):
 
 def board_limit(p):
     """The same for the board, at its SCLK0 of 106.875 MHz."""
-    if not p.sim or not p.sim[0]:
+    if not p.sim or not p.sim[0] or p.sim[0][2] is None:
         return None
-    return int(3 * p.sim[0][1] / 106875) + 1000
+    return int(3 * p.sim[0][2] / 106875) + 1000
 
 
 def evb_limit(p):
     """How long the case may run on the evb: three times what selsim says it
-    takes (its ticks at the evb's SCLK0 of 93.75 MHz), and a second; None
-    (evb.py's default) when selsim gave no count."""
-    if not p.sim or not p.sim[0]:
+    takes (all its cycles, UART waits too, at the evb's SCLK0 of 93.75 MHz),
+    and a second; None (evb.py's default) when selsim gave no count."""
+    if not p.sim or not p.sim[0] or p.sim[0][2] is None:
         return None
-    return int(3 * p.sim[0][1] / 93750) + 1000
+    return int(3 * p.sim[0][2] / 93750) + 1000
 
 
 def open_evb(first=False):

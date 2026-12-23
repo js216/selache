@@ -3,7 +3,6 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 #include "xtest_timer.h"
-#include <stdarg.h>
 #include <stdio.h>
 
 #define MMR(addr) (*(volatile uint32_t *)(addr))
@@ -94,7 +93,8 @@ static unsigned put_fault(char *s, unsigned n)
 }
 
 // Called as printf("got %x ticks %x\r\n", status, ticks) with the timer's
-// 32-bit tick count; prints the line with the count's full 64 bits, after a
+// 32-bit tick count; prints the line with the count's full 64 bits less
+// `waits` (xtest_timer_waits), after a
 // CR LF of its own that starts it on a new line whatever the case printed
 // last, for the readers that look for it at a line start.  The
 // timer wraps every 2^32 ticks.  The core's cycles since startup tell how
@@ -105,17 +105,11 @@ static unsigned put_fault(char *s, unsigned n)
 static char wide[128];
 
 #pragma section("seg_l1_block3_swco")
-void xtest_report(const char *fmt, ...)
+void xtest_report(const char *fmt, int status, uint32_t low, uint64_t waits)
 {
-   va_list ap;
-   va_start(ap, fmt);
-   int status = va_arg(ap, int);
-   uint32_t low = va_arg(ap, uint32_t);
-   va_end(ap);
-
    uint64_t start = ((uint64_t)__sel_start_cycles[1] << 32) | __sel_start_cycles[0];
    uint64_t since = (emuclk() - start) / cycles_per_tick();
-   uint64_t ticks = ((since - low + 0x80000000U) & ~(uint64_t)0xFFFFFFFFU) | low;
+   uint64_t ticks = (((since - low + 0x80000000U) & ~(uint64_t)0xFFFFFFFFU) | low) - waits;
 
    // CR LF, the fault line if any, then fmt with its last conversion made
    // %llx.

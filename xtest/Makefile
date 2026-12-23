@@ -74,7 +74,7 @@ $(BUILD)/sel/xtest_abicall.doj: abicall.s $(SELAS) $(MAKEFILE_DEPS) | $(BUILD)/s
 
 $(BUILD)/sel/xtest_main.doj: xtest_timer.h uart.h
 $(BUILD)/sel/xtest_report.doj: xtest_timer.h
-$(BUILD)/sel/xtest_uart.doj: uart.h
+$(BUILD)/sel/xtest_uart.doj: uart.h xtest_timer.h
 
 define SEL_LIB_RULES
 $$(BUILD)/sel/lib_$(1)_%.doj: $$(LIBSEL_SRC)/$(1)/%.c $$(LIBSEL_HDRS) $$(SELCC) $$(SELAS) $$(MAKEFILE_DEPS) | $$(BUILD)/sel

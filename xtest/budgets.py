@@ -13,6 +13,10 @@ board's count for one boot stream repeats exactly, so a budget is the
 count itself, with no margin, and it only ever comes down: the corpus is a
 ratchet.  A case over its budget is a performance regression to find;
 raising a budget is a decision for whoever finds its cause, made by hand.
+The ticks leave out the harness's polls of the UART (xtest_timer.h): how
+long a character waits for the line follows where the UART's bit clock
+stands, which moves with wherever the harness's code sits, so a budget
+counted with them would move with code that is not the case's.
 @sim_err, the most selsim's cycles may differ from the board's either
 way, is enforced in cycles and set from the board's count: 2 % of the
 cycles the board took, and no less than one board timer tick (eight
