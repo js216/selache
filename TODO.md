@@ -7,25 +7,20 @@
      (inline_blocks) came out a noise-level trade with large losers and
      was dropped; cctest_csmith_41cdd297, complex_ops and 8767216d are
      settled by tidy_globals, ccp_floats and the current inliner.
-   - Left: selsim's L2 fetch model (item 21's IPORT rules) misses by
-     placement.  cctest_gcc_dg_long_branch's code, moved by 2 to 34
-     parcels with L2 data before it, is 0 to 10 % slower on the board than
-     in selsim (repeatable to the tick), its layout on main one of the two
-     placements of 17 within 2 %; now -10.2 %.  EMUCLK stamps after every
-     label put the misses in every segment, 5 to 75 cycles each, and a
-     shift by one whole 64-byte line still changes them: the rule depends
-     on more than where a line starts.  Probe the far jumps, the calls
-     out to L1 and the returns into L2 by absolute place; every measured
-     placement within 2 %, then A/B the corpus's board cases.
-   - Former item 73, the same L2 fetch model: with the UART's waits
-     out of the ticks (item 34), printf_float -7.1 %,
-     GlobalVarInitializers +2.3 %, StructureArgs -2.0 % and
-     lacc_c89_liveness_pointer +2.0 % are past their limit, all of it
-     in L2 code.  Board probes: selsim misses the cost of a line
-     crossing 15 parcels after a return and of the read after a jump
-     within L2, and is about 4 % too slow on straight L2 code; the
-     errors cancel at the shipped layouts, so no single constant fixes
-     it.  Recalibrate the model as a whole, straight code first.
+   - 2026-12-23, the L2 fetch model recalibrated (stalls hide 12/16 of
+     the per-instruction fetch charge, warm straddles 18 and 19, tail
+     and jump misses 36): corpus L2 cases worst 7.13 % -> 2.27 %, over
+     2 % 4 -> 1; long_branch's 48 placements worst 2.8 -> 2.4 %, over
+     2 % 9 -> 6.
+   - Left: GlobalVarInitializers +2.27 % (straight L2 code still too
+     dear in selsim: 16 placements of convert_unsigned_float are +2.1 %
+     on average, while %f digit loops are -1.9 %); long_branch
+     placements 14 and 15 (and their copies) -2.4 and -2.1 %.  Board
+     probes (9 and 36 passes of a loop at all 32 placements of a line):
+     a pass costs 0, 2 or 4 more by the loop top's place in its 64-bit
+     word (selsim flat), and a loop's entry and exit miss 20 to 29
+     cycles at some placements of the code around it (-12 to -18 at
+     others); no rule found yet for either.
 
 27. [perf] A parameter's slot read through two names, the forwarded copy in
    its first block and promote_frame_slots' home (both live across blocks,
