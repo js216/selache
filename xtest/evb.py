@@ -35,7 +35,14 @@ stream arrives damaged now and then), $EVB_APP_BAUD (default the same) the
 rate the harness answers at, which its BOARD_BAUD_DIV sets (197 for 460800
 at the boot ROM's SCLK0 of about 90.6 MHz),
 $EVB_WAIT_MS (default 2000) how long a case may take to answer unless its
-client says otherwise.  Clients take turns on the board through a lock file,
+client says otherwise, $EVB_HANG_MS (default 15000) how much longer than
+that a board read may take before it counts as hung.
+
+Every call into the two bridges (the FT4222's library, the serial port) runs
+in a worker process of this script's own, which a client kills when a read
+outlasts its limit: a USB call that never returns then ends the case as a
+TIMEOUT with why=hung_..., the board lock goes free, and the next case
+starts a fresh worker and resets the board.  Clients take turns on the board through a lock file,
 $EVB_LOCK (default /tmp/sel-evb.lock).  A client made with first=True (run.py
 corpus) goes ahead of the others, as the board's spool serves first/ before in/:
 while it waits for the board or runs on it, it holds $EVB_LOCK.first shared,
@@ -43,10 +50,18 @@ and a client without it lets go of the board again until no such client
 does.
 """
 import concurrent.futures as cf
+import ctypes
 import fcntl
+import importlib.util
 import os
+import pickle
 import re
+import select
+import signal
+import struct
+import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -64,6 +79,12 @@ APP_BAUD = int(os.environ.get("EVB_APP_BAUD", str(BOOT_BAUD)))
 # A case's limit unless its client gives one: run.py gives a case selsim
 # knows to be long more.
 WAIT_MS = int(os.environ.get("EVB_WAIT_MS", "2000"))
+# How much longer than its case's limit a board read may take (resets, the
+# FT4222 opened three times, the stream sent, a trap's report) before it is
+# taken to hang and its worker killed.
+HANG_S = float(os.environ.get("EVB_HANG_MS", "15000")) / 1000
+# The same for one look for the bridges in serving().
+PROBE_S = 5.0
 LOCK = os.environ.get("EVB_LOCK", "/tmp/sel-evb.lock")
 # Present when the last case ended in a result line and so (built with
 # BOARD_SELF_RESET) reset the chip itself.
@@ -124,15 +145,14 @@ class Evb:
         id: another client holding it open hides its description."""
         if not os.path.exists(UART):
             return False
-        try:
-            import ft4222
-        except ImportError:
+        if importlib.util.find_spec("ft4222") is None:
             return False
         for _ in range(10):
             try:
-                n = ft4222.createDeviceInfoList()
-                if any(ft4222.getDeviceInfoDetail(i, False)["id"] == FT4222_ID for i in range(n)):
+                if WORKER.call(PROBE_S, "ft4222_present"):
                     return True
+            except Hung:
+                pass
             except Exception:
                 pass
             time.sleep(0.5)
@@ -155,6 +175,7 @@ class Evb:
         for f in self.jobs.values():
             f.cancel()
         self.pool.shutdown(wait=True, cancel_futures=True)
+        WORKER.close()
 
     def run(self, ldrs):
         pending = []
@@ -171,6 +192,129 @@ class Evb:
                 return
             ldr, job = pending.pop(0)
             yield ldr, self.wait(job)
+
+
+class Hung(Exception):
+    """A call into the bridges that outlasted its limit; its worker is
+    killed."""
+
+
+class Worker:
+    """A process of this script's own (evb.py --worker) that makes every
+    call into the FT4222's library and the serial port.  A call that hangs
+    in USB or the tty cannot be ended from Python in the same process: a
+    worker can be killed, and its handles go with it.  Started on first
+    use, again after a kill."""
+
+    def __init__(self):
+        self.proc = None
+        self.mutex = threading.Lock()
+
+    def call(self, limit, fn, *args):
+        """fn(*args) in the worker, or Hung after `limit` seconds."""
+        with self.mutex:
+            if self.proc is None or self.proc.poll() is not None:
+                cmd = [sys.executable, os.path.abspath(__file__), "--worker", str(os.getpid())]
+                self.proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+            end = time.monotonic() + limit
+            try:
+                req = pickle.dumps((fn, args))
+                self.proc.stdin.write(struct.pack("<I", len(req)) + req)
+                self.proc.stdin.flush()
+                ok, val = pickle.loads(self._read(4, end, True))
+            except (Hung, OSError, EOFError, pickle.UnpicklingError, struct.error) as e:
+                self._kill()
+                if isinstance(e, Hung):
+                    raise
+                raise RuntimeError(f"evb.py: the bridge worker died ({e!r})") from e
+            if not ok:
+                raise RuntimeError(f"evb.py: worker: {val}")
+            return val
+
+    def _read(self, n, end, header=False):
+        """`n` bytes of the worker's answer (or, with `header`, the length
+        the 4 bytes read give) by `end`."""
+        if header:
+            n = struct.unpack("<I", self._read(n, end))[0]
+        fd = self.proc.stdout.fileno()
+        buf = bytearray()
+        while len(buf) < n:
+            left = end - time.monotonic()
+            if left <= 0 or not select.select([fd], [], [], left)[0]:
+                raise Hung()
+            b = os.read(fd, n - len(buf))
+            if not b:
+                raise EOFError("the worker exited")
+            buf += b
+        return bytes(buf)
+
+    def _kill(self):
+        proc, self.proc = self.proc, None
+        try:
+            proc.kill()
+            proc.wait(timeout=5)
+        except (OSError, subprocess.TimeoutExpired):
+            # Stuck in the kernel: let it go; it holds no lock of ours.
+            pass
+        for f in (proc.stdin, proc.stdout):
+            try:
+                f.close()
+            except OSError:
+                pass
+
+    def close(self):
+        with self.mutex:
+            if self.proc is not None:
+                proc, self.proc = self.proc, None
+                try:
+                    proc.stdin.close()
+                    proc.wait(timeout=2)
+                except (OSError, subprocess.TimeoutExpired):
+                    proc.kill()
+                    proc.wait()
+                proc.stdout.close()
+
+
+WORKER = Worker()
+
+
+def ft4222_present():
+    """Whether the FT4222 is on the USB bus, known by its id."""
+    import ft4222
+    n = ft4222.createDeviceInfoList()
+    return any(ft4222.getDeviceInfoDetail(i, False)["id"] == FT4222_ID for i in range(n))
+
+
+# What a worker may be asked to do.
+CALLS = {"ft4222_present": ft4222_present}
+
+
+def worker_main(parent):
+    """evb.py --worker PID: run the calls a client sends on stdin, each a
+    length and a pickled (name, args), and answer on stdout with a length
+    and a pickled (ok, value), until stdin ends."""
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+    # Killed with its client, so that no orphan keeps the bridges.
+    ctypes.CDLL(None, use_errno=True).prctl(1, signal.SIGKILL)  # PR_SET_PDEATHSIG
+    if os.getppid() != parent:
+        return 0
+    rx = os.fdopen(os.dup(0), "rb")
+    tx = os.fdopen(os.dup(1), "wb")
+    # Nothing else may write into the answers.
+    os.dup2(2, 1)
+    sys.stdout = sys.stderr
+    while True:
+        head = rx.read(4)
+        if len(head) < 4:
+            return 0
+        fn, args = pickle.loads(rx.read(struct.unpack("<I", head)[0]))
+        try:
+            ans = (True, CALLS[fn](*args))
+        except Exception as e:
+            ans = (False, f"{type(e).__name__}: {e}")
+        out = pickle.dumps(ans)
+        tx.write(struct.pack("<I", len(out)) + out)
+        tx.flush()
 
 
 def open_ft4222():
@@ -312,6 +456,9 @@ def boot_and_read(stream, hard_reset, t0, wait_ms=WAIT_MS):
     return bytes(out)
 
 
+CALLS["boot_and_read"] = boot_and_read
+
+
 def run_one(ldr, first=False, wait_ms=None):
     """(result line, what the DSP printed) for one boot stream."""
     name = Path(ldr).name
@@ -332,16 +479,27 @@ def run_one(ldr, first=False, wait_ms=None):
             # A boot that never says "start" is retried at once, from a board
             # reset, up to BOOT_TRIES times in all.
             boots = 0
+            hung = None
+            limit = max(wait_ms or WAIT_MS, START_S * 1000) / 1000 + HANG_S
             for hard in [not waiting] + [True] * (BOOT_TRIES - 1):
                 boots += 1
                 t0 = time.monotonic()
-                out = boot_and_read(stream, hard, t0, wait_ms or WAIT_MS)
+                try:
+                    out = WORKER.call(limit, "boot_and_read", stream, hard, t0, wait_ms or WAIT_MS)
+                except Hung:
+                    # Killed with the board in an unknown state: no READY,
+                    # so the next case resets it.
+                    hung, out = limit, b""
+                    break
                 if out is None or b"start" in out:
                     break
             if out is not None and GOT_LINE.search(out):
                 Path(READY).touch()
         finally:
             fcntl.flock(lock, fcntl.LOCK_UN)
+    if hung is not None:
+        return (result("TIMEOUT", exp, None, None, t0) + f" why=hung_{hung:g}s",
+                f"evb: the board read hung; its worker was killed after {hung:g} s\n")
     if out is None:
         return result("NOBOOT", exp, None, None, t0), "evb: no autobaud acknowledge\n"
     retried = f" boots={boots}" if boots > 1 else ""
@@ -377,6 +535,8 @@ def result(verdict, exp, got, ticks, t0):
 
 
 def main(argv):
+    if len(argv) == 2 and argv[0] == "--worker":
+        return worker_main(int(argv[1]))
     if not argv or argv[0].startswith("-"):
         print(__doc__, file=sys.stderr)
         return 2
