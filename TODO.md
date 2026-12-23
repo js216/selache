@@ -54,3 +54,10 @@
    libsel_fft (127748092 against 127748087).  Find the commit that
    made each slower and why; fix the code or, with the cause shown,
    the budget.
+
+75. [sim] insn_fuzz seed 1802621788 block 99 (2026-12-22 23:32 on
+   36c93a03a, still on bf4241181): R0 board c47b964f, selsim 3370c2e7.
+   The block pushes and pops the loop stack around CURLCNTR and
+   BFFWRP writes, then an SF-conditional CALL and an SF-conditional
+   RTS beside a fixed-point multifunction.  Reproduce on the board,
+   find the instruction selsim gets wrong and fix its whole class.
