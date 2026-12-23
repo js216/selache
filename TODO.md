@@ -34,10 +34,6 @@
    ~12400 selsim cycles against the assembly's 10120; mix17, pairs7/17
    likewise (pairs17 136752 against the assembly's 15664 for its kernel).
 
-30. [compile time] selcc spent over 3 minutes compiling one fuzz case
-   (2026-11-30, `run.py fuzz -s 995`, case n=89 or n=139: yarpgen seeds
-   21582444 and 3894351614).  Find which, and where selcc spends the time.
-
 32. [perf] csmith_07ce365a +0.32 % (board 29438 -> 29532) from the
    early-unroll trial choosing by loop_cost alone (perf-half-stride): the
    version it took is the dearer; which term of the estimate is off is not
