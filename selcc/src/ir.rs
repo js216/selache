@@ -580,6 +580,35 @@ pub fn label_past(ops: &[IrOp]) -> Label {
     ops.iter().flat_map(IrOp::labels).max().map_or(0, |l| l + 1)
 }
 
+thread_local! {
+    /// The passes of the loops of jumps whose count the source tells, by
+    /// the label their back jump goes to (`LowerResult::loop_trips`), for
+    /// the function being compiled: emit_asm's `loop_cost` reads them.
+    static LOOP_TRIPS: std::cell::RefCell<crate::det_hash::HashMap<Label, f64>> =
+        std::cell::RefCell::new(crate::det_hash::HashMap::default());
+}
+
+/// The loop trips of the function about to be compiled.
+pub fn set_loop_trips(trips: &[(Label, f64)]) {
+    LOOP_TRIPS.with_borrow_mut(|m| *m = trips.iter().copied().collect());
+}
+
+/// The loop trips as the passes left them.
+pub fn loop_trips() -> crate::det_hash::HashMap<Label, f64> {
+    LOOP_TRIPS.with_borrow(Clone::clone)
+}
+
+/// A pass that copies code gives label `from`'s copy the name `to`: a
+/// loop's copy runs as many passes as the loop.  Every pass that copies
+/// labels under fresh names tells it here.
+pub fn label_copied(from: Label, to: Label) {
+    LOOP_TRIPS.with_borrow_mut(|m| {
+        if let Some(&n) = m.get(&from) {
+            m.insert(to, n);
+        }
+    });
+}
+
 pub fn check_frame_base(ir: &[IrOp], at: &str) -> crate::error::Result<()> {
     match ir.iter().find(|op| crate::ir_opt::dest_vregs(op).contains(&0)) {
         Some(op) => Err(crate::error::Error::Compile {

@@ -5995,8 +5995,10 @@ thread_local! {
 /// loop unrolled into its outer loop's body trades its count for copies,
 /// and estimate_cost's ten a loop level cannot weigh that
 /// (cctest_embench_matmult_int's 20-pass product 44 % slower unrolled,
-/// cctest_st_0850496a's 40-pass sum 33 % faster).
-fn loop_cost(instrs: &[MachInstr], label_map: &HashMap<Label, usize>, short: &HashMap<Label, i64>) -> f64 {
+/// cctest_st_0850496a's 40-pass sum 33 % faster).  A loop of jumps runs
+/// once unless `trips` holds the passes of the label its back jump goes
+/// to, as lowering found them in the source.
+fn loop_cost(instrs: &[MachInstr], label_map: &HashMap<Label, usize>, short: &HashMap<Label, i64>, trips: &HashMap<Label, f64>) -> f64 {
     let mut weight = vec![1f64; instrs.len() + 1];
     let entries: HashSet<usize> = label_map.values().copied().collect();
     // A count in a register that the straight code before the DO loads with
@@ -6059,6 +6061,26 @@ fn loop_cost(instrs: &[MachInstr], label_map: &HashMap<Label, usize>, short: &Ha
                     *x *= n;
                 }
             }
+        }
+    }
+    // A loop of jumps whose passes lowering knew: from the label to the
+    // last jump back to it.  Charged one pass, its body weighed as
+    // straight code beside the DO loops counted above, and an instruction
+    // more in each pass of cctest_csmith_07ce365a's 49-pass loop as one.
+    // SELCC_NO=jump_trips (lower.rs) leaves `trips` empty.
+    let mut back: HashMap<Label, usize> = HashMap::default();
+    for (j, mi) in instrs.iter().enumerate() {
+        if let Instruction::Branch { target: BranchTarget::PcRelative(l), call: false, .. } = mi.instr {
+            let l = l as Label;
+            if mi.reloc.is_none() && trips.contains_key(&l) && label_map.get(&l).is_some_and(|&h| h <= j) {
+                back.insert(l, j);
+            }
+        }
+    }
+    for (l, j) in back {
+        let n = trips[&l].max(1.0);
+        for x in weight.iter_mut().take(j + 1).skip(label_map[&l]) {
+            *x *= n;
         }
     }
     let mut total = 0.0;
@@ -6145,6 +6167,7 @@ fn emit_function_with(
     // second one held here for the whole function was the largest thing
     // alive in a function of many thousand operations.
     crate::avail::take_left();
+    crate::ir::set_loop_trips(&lowered.loop_trips);
     let lower_result = lower::LowerResult { ops: Vec::new(), ..lowered.clone() };
     let strings = lower_result.strings;
     let wide_strings = lower_result.wide_strings;
@@ -6812,7 +6835,7 @@ fn emit_function_with(
         return Err(Error::SimdRetry);
     }
     let cost = estimate_cost(&optimized, &label_map) + 2.0 * used_callee_saved.len() as f64;
-    let loop_cost = loop_cost(&optimized, &label_map, &short_loops) + 2.0 * used_callee_saved.len() as f64;
+    let loop_cost = loop_cost(&optimized, &label_map, &short_loops, &crate::ir::loop_trips()) + 2.0 * used_callee_saved.len() as f64;
     let steered = crate::gra::took_steering();
     // SELCC_NO=simd_edges: a NOP after each PEYEN switch.
     optimized = if crate::switches::off("simd_edges") {
@@ -12758,7 +12781,7 @@ mod tests {
                 lw: false,
             })
         };
-        let cost = |v: &[MachInstr]| loop_cost(v, &HashMap::default(), &HashMap::default());
+        let cost = |v: &[MachInstr]| loop_cost(v, &HashMap::default(), &HashMap::default(), &HashMap::default());
         let near = [set_index(1, 0), store(1)];
         let apart = [set_index(1, 0), plain_mi(Instruction::Nop), plain_mi(Instruction::Nop), plain_mi(Instruction::Nop), plain_mi(Instruction::Nop), store(1)];
         assert_eq!(cost(&near), 2.0 + 4.0);
@@ -12783,7 +12806,7 @@ mod tests {
         });
         let do_ = plain_mi(Instruction::DoLoop { counter: selinstr::encode::LoopCounter::Immediate(10), end_pc: 100 });
         let labels: HashMap<Label, usize> = [(100, 3)].into_iter().collect();
-        assert_eq!(loop_cost(&[set_index(1, 0), do_, store], &labels, &HashMap::default()), 1.0 + 1.0 + 10.0 + 3.0);
+        assert_eq!(loop_cost(&[set_index(1, 0), do_, store], &labels, &HashMap::default(), &HashMap::default()), 1.0 + 1.0 + 10.0 + 3.0);
     }
 
     /// A loop count loaded before the DO of a loop around the loop is
@@ -12796,7 +12819,7 @@ mod tests {
         let nop = || plain_mi(Instruction::Nop);
         let do_ = |u: u32, end_pc: u32| plain_mi(Instruction::DoLoop { counter: selinstr::encode::LoopCounter::Ureg(u), end_pc });
         let labels: HashMap<Label, usize> = [(100, 6), (101, 6)].into_iter().collect();
-        let cost = |v: &[MachInstr]| loop_cost(v, &labels, &HashMap::default());
+        let cost = |v: &[MachInstr]| loop_cost(v, &labels, &HashMap::default(), &HashMap::default());
         let kept = [imm(5, 8), imm(9, 4), do_(9, 100), nop(), do_(5, 101), nop()];
         assert_eq!(cost(&kept), 3.0 + 4.0 + 4.0 + 32.0);
         assert_eq!(crate::switches::with_off("outer_counts", || cost(&kept)), 3.0 + 4.0 + 4.0 + 40.0);
@@ -12805,7 +12828,34 @@ mod tests {
         // Written in the inner body, after the inner DO.
         let after = [imm(5, 8), imm(9, 4), do_(9, 100), nop(), do_(5, 101), imm(5, 3), nop()];
         let labels7: HashMap<Label, usize> = [(100, 7), (101, 6)].into_iter().collect();
-        assert_eq!(loop_cost(&after, &labels7, &HashMap::default()), 3.0 + 4.0 + 4.0 + 40.0 + 4.0);
+        assert_eq!(loop_cost(&after, &labels7, &HashMap::default(), &HashMap::default()), 3.0 + 4.0 + 4.0 + 40.0 + 4.0);
+    }
+
+    /// A loop of jumps runs the passes lowering found for the label its
+    /// back jump goes to, from that label to the jump; without them, one.
+    #[test]
+    fn loop_cost_charges_a_loop_of_jumps_its_known_passes() {
+        let nop = || plain_mi(Instruction::Nop);
+        let back = |l: i32| {
+            plain_mi(Instruction::Branch {
+                call: false,
+                cond: target::COND_TRUE,
+                target: BranchTarget::PcRelative(l),
+                delayed: false,
+                la: false,
+                ci: false,
+            })
+        };
+        // nop; L7: nop; nop; jump L7; nop
+        let code = [nop(), nop(), nop(), back(7), nop()];
+        let labels: HashMap<Label, usize> = [(7, 1)].into_iter().collect();
+        let trips: HashMap<Label, f64> = [(7, 49.0)].into_iter().collect();
+        assert_eq!(loop_cost(&code, &labels, &HashMap::default(), &HashMap::default()), 5.0);
+        assert_eq!(loop_cost(&code, &labels, &HashMap::default(), &trips), 1.0 + 3.0 * 49.0 + 1.0);
+        // A jump forward to the label is no loop.
+        let ahead = [nop(), back(7), nop(), nop()];
+        let labels3: HashMap<Label, usize> = [(7, 3)].into_iter().collect();
+        assert_eq!(loop_cost(&ahead, &labels3, &HashMap::default(), &trips), 4.0);
     }
 
     fn load_through(pm: bool, ureg: u32) -> MachInstr {

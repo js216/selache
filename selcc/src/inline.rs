@@ -559,6 +559,7 @@ pub fn inline_calls(fns: &mut [Fn], address_taken: &HashSet<String>, plain: &dyn
                 if let Some(mapped) = scopes {
                     caller.object_scopes.extend(mapped);
                 }
+                caller.loop_trips.extend(callee.loop_trips.iter().map(|&(l, n)| (l + site.lbase, n)));
                 caller.double_objects.extend(callee.double_objects.iter().map(|s| s + site.fbase));
                 caller.long_objects.extend(callee.long_objects.iter().map(|s| s + site.fbase));
                 caller.floating_vararg |= callee.floating_vararg;
@@ -691,6 +692,7 @@ mod tests {
             object_scopes: Vec::new(),
             scope_parents: Vec::new(),
             separate_scopes: Vec::new(),
+            loop_trips: Vec::new(),
         }
     }
 

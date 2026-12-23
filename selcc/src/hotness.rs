@@ -594,6 +594,13 @@ fn ident_of(e: &Expr) -> Option<&str> {
 
 /// Trips of `for (v = a; v OP b; v += k)` with `a`, `b` and `k` constants.
 fn counted_trips(init: Option<&Stmt>, cond: Option<&Expr>, step: Option<&Expr>) -> Option<f64> {
+    for_trips(init, cond, step).map(|(_, n)| n)
+}
+
+/// The counter `v` of `for (v = a; v OP b; v += k)` with `a`, `b` and
+/// `k` constants, and its trips: what the source says, as long as nothing
+/// else writes `v` or leaves the loop.
+pub(crate) fn for_trips<'a>(init: Option<&'a Stmt>, cond: Option<&Expr>, step: Option<&Expr>) -> Option<(&'a str, f64)> {
     let (var, start) = match init? {
         Stmt::Expr(Expr::Assign { target, value }) => (ident_of(target)?, const_int(value)?),
         Stmt::VarDecl {
@@ -631,7 +638,7 @@ fn counted_trips(init: Option<&Stmt>, cond: Option<&Expr>, step: Option<&Expr>) 
         _ => return None,
     };
     let k = stride.unsigned_abs() as f64;
-    Some((span.max(0) as f64 / k).ceil())
+    Some((var, (span.max(0) as f64 / k).ceil()))
 }
 
 #[cfg(test)]

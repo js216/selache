@@ -1184,6 +1184,9 @@ fn jam_of(ops: &[IrOp], facts: &LoopFacts, h: usize, e: usize) -> Option<(Vec<Ir
         });
     }
     let relabel: HashMap<Label, Label> = past.iter().map(|&l| (l, new_label())).collect();
+    for (&l, &to) in &relabel {
+        crate::ir::label_copied(l, to);
+    }
     for op in &mut out[top..] {
         *op = crate::ir::map_vregs(op, &|v| names.get(&v).copied().unwrap_or(v));
         if let IrOp::Label(l) = op {

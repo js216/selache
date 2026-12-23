@@ -5519,6 +5519,7 @@ fn unswitch_once(ops: &[IrOp], inner: bool) -> Option<Vec<IrOp>> {
             for op in &ops[h..=e] {
                 if let IrOp::Label(l) = *op {
                     rename.insert(l, next);
+                    crate::ir::label_copied(l, next);
                     next += 1;
                 }
             }

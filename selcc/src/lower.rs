@@ -106,6 +106,8 @@ struct LowerCtx<'u> {
     /// `for` counters bounded in the body being lowered: name, storage
     /// and largest value (`for_counter_bound`).
     counter_bounds: Vec<(String, String, u64)>,
+    /// `LowerResult::loop_trips` so far.
+    loop_trips: Vec<(Label, f64)>,
     /// The arguments of the copysignf call in the binary operation being
     /// lowered whose other operand is a NaN whenever its sign source is
     /// (`copysign_meets_its_nan`).
@@ -383,6 +385,7 @@ impl LowerCtx<'_> {
             const_bitfield_locals: HashMap::default(),
             const_fn_ptr_arrays: HashMap::default(),
             counter_bounds: Vec::new(),
+            loop_trips: Vec::new(),
             copysign_nan_absorbed: None,
             func_address_taken: HashSet::default(),
             func_storage_taken: HashSet::default(),
@@ -2255,6 +2258,9 @@ pub struct LowerResult {
     /// with its other inner scopes: the one the inlined calls' objects sit
     /// under, whose calls run while any block of the function may be live.
     pub separate_scopes: Vec<usize>,
+    /// The `for` loops whose passes the source tells (`jump_loop_trips`):
+    /// the label their back jump goes to, and the passes.
+    pub loop_trips: Vec<(Label, f64)>,
 }
 
 /// Lower a single function to IR, with knowledge of global variable names,
@@ -4071,6 +4077,7 @@ pub fn lower_function_with_known(
         object_scopes: ctx.object_scopes,
         scope_parents: ctx.scope_parents,
         separate_scopes: Vec::new(),
+        loop_trips: ctx.loop_trips,
     })
 }
 
@@ -13453,6 +13460,9 @@ fn lower_for(
     let break_label = ctx.alloc_label();
 
     ctx.emit(IrOp::Label(top_label));
+    if let Some(n) = jump_loop_trips(init, cond, step, body) {
+        ctx.loop_trips.push((top_label, n));
+    }
     if let Some(cond_expr) = cond {
         lower_branch_if_false(ctx, cond_expr, break_label)?;
     }
@@ -13490,6 +13500,38 @@ fn lower_for(
     ctx.restore_scope(snap_for);
     invalidate_const_locals(ctx, &assigned);
     Ok(())
+}
+
+/// The passes of `for (v = a; v OP b; v += k)` with constants `a`, `b` and
+/// `k`, where the body neither writes `v` nor leaves the loop by `break`,
+/// `return` or `goto`, nor can be entered past the test: for the
+/// cost the trials compare (emit_asm's `loop_cost`), which otherwise
+/// charges a loop of jumps, one the hardware loops do not take, a single
+/// pass.  Charged one, the loop around cctest_csmith_07ce365a's inner
+/// loops, 49 passes, weighed an instruction more in each of them as one.
+fn jump_loop_trips(init: Option<&Stmt>, cond: Option<&Expr>, step: Option<&Expr>, body: &[Stmt]) -> Option<f64> {
+    fn leaves(stmts: &[Stmt], nested: bool) -> bool {
+        stmts.iter().any(|s| match s {
+            Stmt::Return(_) | Stmt::Goto(_) => true,
+            Stmt::Break => !nested,
+            Stmt::If { then_body, else_body, .. } => {
+                leaves(then_body, nested) || else_body.as_deref().is_some_and(|e| leaves(e, nested))
+            }
+            Stmt::While { body, .. } | Stmt::DoWhile { body, .. } | Stmt::Switch { body, .. } => leaves(body, true),
+            Stmt::For { body, .. } => leaves(body, true),
+            Stmt::Block(b) | Stmt::DeclGroup(b) => leaves(b, nested),
+            Stmt::Label(_, inner) => leaves(std::slice::from_ref(inner.as_ref()), nested),
+            _ => false,
+        })
+    }
+    if crate::switches::off("jump_trips") {
+        return None;
+    }
+    let (var, n) = crate::hotness::for_trips(init, cond, step)?;
+    if leaves(body, false) || enterable_past_the_test(body, false) || assigned_in_stmts(body).contains(var) {
+        return None;
+    }
+    Some(n)
 }
 
 /// Whether control can reach `stmts` without the loop test: a label a
@@ -18490,6 +18532,27 @@ mod tests {
             }
         }
         None
+    }
+
+    /// A `for` of constant bounds and step gets its passes, unless its
+    /// body writes the counter or leaves the loop.
+    #[test]
+    fn a_counted_for_notes_its_passes() {
+        let trips = |body: &str| {
+            let src = format!("void f(int h) {{ int g; for (g = -26; g <= 22; ++g) {{ {body} }} }}");
+            let unit = parse::parse(&src).unwrap();
+            lower_function(&unit.functions[0], &HashMap::default(), &unit.struct_defs, &unit.enum_constants, &unit.typedefs)
+                .unwrap()
+                .loop_trips
+                .iter()
+                .map(|&(_, n)| n)
+                .collect::<Vec<f64>>()
+        };
+        assert_eq!(trips("h++;"), vec![49.0]);
+        assert_eq!(trips("while (h) { h--; if (h == 3) break; }"), vec![49.0]);
+        assert_eq!(trips("if (h) break;"), Vec::<f64>::new());
+        assert_eq!(trips("if (h) return;"), Vec::<f64>::new());
+        assert_eq!(trips("g += h;"), Vec::<f64>::new());
     }
 
     #[test]
