@@ -1320,6 +1320,7 @@ struct FifoState {
     hist: Vec<(u64, u32)>,
     changed: (u64, u32),
     hist_raw: (u64, Vec<(u64, u32)>),
+    hist_call: Vec<(u64, u32)>,
 }
 
 #[derive(Clone)]
@@ -1416,6 +1417,10 @@ pub struct Machine<'p> {
     /// The pointer's recent changes, (instruction a branch sees it from,
     /// pointer before), for a branch's SF.
     bffwrp_hist: Vec<(u64, u32)>,
+    /// The changes a push or a pop of the loop or the PC stack took off
+    /// `bffwrp_hist`: a CALL's SF still sees them six cycles on
+    /// (`branch_bffwrp`).
+    bffwrp_hist_call: Vec<(u64, u32)>,
     /// The instruction that last changed the pointer, and the pointer
     /// before it, for the next instruction's forwarding (cond).
     bffwrp_changed: (u64, u32),
@@ -2493,9 +2498,10 @@ impl<'p> Machine<'p> {
             bff: 0,
             bffwrp: 0,
             bffwrp_hist: Vec::new(),
+            bffwrp_hist_call: Vec::new(),
             bffwrp_changed: (u64::MAX - 1, 0),
             fifo_ran: [u64::MAX; 2],
-            fifo_y: Box::new(FifoState { bff: 0, bffwrp: 0, hist: Vec::new(), changed: (u64::MAX - 1, 0), hist_raw: (u64::MAX - 2, Vec::new()) }),
+            fifo_y: Box::new(FifoState { bff: 0, bffwrp: 0, hist: Vec::new(), changed: (u64::MAX - 1, 0), hist_raw: (u64::MAX - 2, Vec::new()), hist_call: Vec::new() }),
             start_cycle: 0,
             astat: Astat::default(),
             stky: 0,
@@ -4134,7 +4140,7 @@ impl<'p> Machine<'p> {
             }
             self.stat_written_at = self.instret;
             let t = self.board_cycles();
-            for h in self.bffwrp_hist.iter_mut().filter(|h| h.0 <= t + 3) {
+            for h in self.bffwrp_hist.iter_mut().chain(self.bffwrp_hist_call.iter_mut()).filter(|h| h.0 <= t + 3) {
                 h.0 = h.0.min(t + 2);
             }
         }
@@ -4753,9 +4759,9 @@ impl<'p> Machine<'p> {
 
     /// A branch's or a loop's condition, which sees such a write at once
     /// (`BIT SET ASTATX 1; IF EQ JUMP` jumps).
-    fn branch_cond(&self, c: u8) -> Result<bool, String> {
+    fn branch_cond(&self, c: u8, call: bool) -> Result<bool, String> {
         if c == 14 || c == 30 {
-            let sf = self.branch_bffwrp() >= 32;
+            let sf = self.branch_bffwrp(call) >= 32;
             return Ok(sf == (c == 14));
         }
         self.cond_on(c, &self.astat, CondOf::Branch)
@@ -4796,7 +4802,10 @@ impl<'p> Machine<'p> {
     /// with a read of ASTATx, ASTATy or STKYx between, which waits a
     /// cycle, as made; a compute's or a move's condition, and ASTATx,
     /// see it at once).
-    fn branch_bffwrp(&self) -> u32 {
+    /// A CALL sees too the changes a push or a pop of the loop or the PC
+    /// stack brought up to date for the other branches
+    /// (`bffwrp_hist_call`).
+    fn branch_bffwrp(&self, call: bool) -> u32 {
         // The branch looks after its own wait for operands too (the
         // board, 2026-12-08: `BFFWRP = 82`, three instructions, then
         // Type 10a's `IF NOT SF JUMP (PC, 4), ELSE BFFWRP = R1, ...`
@@ -4811,7 +4820,9 @@ impl<'p> Machine<'p> {
         // `R9 = R9 + R14` beside a two-cycle wait for I0, its operand a
         // cycle late, a change of BFFWRP three cycles before not;
         // insn_fuzz seed 1035713719).
-        self.bffwrp_seen(self.branch_now())
+        let now = self.branch_now();
+        let w = self.bffwrp_seen(now);
+        if call { Self::wrp_at(w, &self.bffwrp_hist_call, now) } else { w }
     }
 
     /// The cycle a branch tests SF at (`branch_bffwrp`).
@@ -5001,6 +5012,7 @@ impl<'p> Machine<'p> {
         // four NOPs and `IF NOT SF JUMP` sees the change as not made).
         let now = self.board_cycles().max(self.start_cycle);
         self.bffwrp_hist.retain(|&(from, _)| from > now);
+        self.bffwrp_hist_call.retain(|&(from, _)| from > now);
         if w != self.bffwrp {
             self.bffwrp_hist.push((now + 6, self.bffwrp));
             self.wrp_pushed_at = self.instret;
@@ -5081,15 +5093,15 @@ impl<'p> Machine<'p> {
 
     /// A branch's condition: in SIMD mode it has to hold in both PEx and
     /// PEy (Programming Reference, Conditional Branches, Table 4-32).
-    fn cond_both(&mut self, c: u8) -> Result<bool, String> {
-        if !self.simd || !self.branch_cond(c)? {
-            return self.branch_cond(c);
+    fn cond_both(&mut self, c: u8, call: bool) -> Result<bool, String> {
+        if !self.simd || !self.branch_cond(c, call)? {
+            return self.branch_cond(c, call);
         }
         // PEy's flags and bit FIFO, its SF (the board, 2026-12-18: in
         // SIMD `IF SF JUMP` with PEx's pointer at 36 and PEy's at 16 does
         // not jump).
         self.swap_pe();
-        let y = self.branch_cond(c);
+        let y = self.branch_cond(c, call);
         self.swap_pe();
         y
     }
@@ -6134,6 +6146,7 @@ impl<'p> Machine<'p> {
         // `PUSH STS; BFFWRP = 105; POP STS; IF SF JUMP` jumps,
         // BFFWRP 26 before).
         self.bffwrp_hist.clear();
+        self.bffwrp_hist_call.clear();
         self.bsat_prev = self.bsat;
         self.bsat = m1 & MODE1_ALUSAT != 0;
         self.bsat_cyc = None;
@@ -11476,12 +11489,12 @@ impl<'p> Machine<'p> {
                     // back): the condition as before it.  Not in a body of
                     // one, where it is seen three back too (the board: a
                     // BIT TGL alone, its passes by EMUCLK and BTF after).
-                    let full = self.cond_both(term).map_err(Self::stop)?;
+                    let full = self.cond_both(term, false).map_err(Self::stop)?;
                     let v = match self.astat_written {
                         Some((at, x, y)) if at == self.instret && self.loops[k].len != 1 => {
                             let now = (self.astat, self.astat_y);
                             (self.astat, self.astat_y) = (x, y);
-                            let v = self.cond_both(term);
+                            let v = self.cond_both(term, false);
                             (self.astat, self.astat_y) = now;
                             v.map_err(Self::stop)?
                         }
@@ -11979,6 +11992,7 @@ impl<'p> Machine<'p> {
         std::mem::swap(&mut self.bffwrp_hist, &mut y.hist);
         std::mem::swap(&mut self.bffwrp_changed, &mut y.changed);
         std::mem::swap(&mut self.bffwrp_hist_raw, &mut y.hist_raw);
+        std::mem::swap(&mut self.bffwrp_hist_call, &mut y.hist_call);
         std::mem::swap(&mut self.r, &mut self.s);
         std::mem::swap(&mut self.astat, &mut self.astat_y);
         std::mem::swap(&mut self.producers, &mut self.producers_y);
@@ -12075,7 +12089,7 @@ impl<'p> Machine<'p> {
                 // The compute's test sees SF as a compute's does, at once,
                 // the branch's six cycles late (the board, 2026-12-07).
                 let x_cond = self.cond_on(cond, &self.astat, CondOf::BranchCompute)?;
-                let taken = self.cond_both(cond)?;
+                let taken = self.cond_both(cond, false)?;
                 // Type 11a: a compute runs if the return is taken, an ELSE
                 // compute if it is not (Figure 15-5's e; as Type 9a's on the
                 // board, item 40, 2026-12-07).
@@ -12159,7 +12173,7 @@ impl<'p> Machine<'p> {
                 la,
                 ci,
             } => {
-                if self.cond_both(cond)? {
+                if self.cond_both(cond, call)? {
                     let t = Self::resolve(pc, target);
                     if la {
                         self.loop_abort()?;
@@ -12204,7 +12218,7 @@ impl<'p> Machine<'p> {
                 // The compute's test sees SF as a compute's does, at once,
                 // the branch's six cycles late (the board, 2026-12-07).
                 let x_cond = self.cond_on(cond, &self.astat, CondOf::BranchCompute)?;
-                let taken = self.cond_both(cond)?;
+                let taken = self.cond_both(cond, call)?;
                 if taken && la {
                     self.loop_abort()?;
                 }
@@ -12598,7 +12612,7 @@ impl<'p> Machine<'p> {
                 // The compute's test sees SF as a compute's does, at once,
                 // the branch's six cycles late (the board, 2026-12-07).
                 let x_cond = self.cond_on(cond, &self.astat, CondOf::BranchCompute)?;
-                let taken = self.cond_both(cond)?;
+                let taken = self.cond_both(cond, call)?;
                 if taken && la {
                     self.loop_abort()?;
                 }
@@ -12703,7 +12717,7 @@ impl<'p> Machine<'p> {
                     // 2026-12-18: `IF SF JUMP (PC, L), ELSE DM(I0, M1) =
                     // R6` with PEx's pointer at 47, PEy's at 5, does not
                     // jump; insn_fuzz seed 1934974320).
-                    self.cond_both(cond)?
+                    self.cond_both(cond, false)?
                 };
                 self.jump_x = jump;
                 self.else_dag_end = 0;
@@ -12972,8 +12986,21 @@ impl<'p> Machine<'p> {
                     // `PUSH PCSTK` or `POP PCSTK`, then `IF SF JUMP` or `IF
                     // NOT SF JUMP` sees the change; ISA and VISA; a pop
                     // of an empty stack too; in SIMD PEy's change as well).
-                    self.bffwrp_hist.clear();
-                    self.fifo_y.hist.clear();
+                    // Not a CALL's, which sees the change six cycles on
+                    // as ever (the board, 2026-12-23: `BFFWRP = 105`, a
+                    // POP LOOP, POP PCSTK, PUSH and POP PCSTK or PUSH and
+                    // POP LOOP, then `IF SF CALL`, its (PC, L), (DB) and
+                    // compute forms, `IF NOT SF CALL` alike, sees the
+                    // pointer as before; four NOPs after the POP LOOP and
+                    // it sees the change, as with five NOPs and no POP;
+                    // `IF SF JUMP`, its (DB) and (CI) forms and `IF SF
+                    // RTS` see it; PUSH and POP STS bring a CALL's up to
+                    // date too; insn_fuzz seed 1802621788).
+                    let h = std::mem::take(&mut self.bffwrp_hist);
+                    self.bffwrp_hist_call.extend(h);
+                    let y = &mut *self.fifo_y;
+                    let h = std::mem::take(&mut y.hist);
+                    y.hist_call.extend(h);
                 }
                 if ops & 0x20 != 0 {
                     if let Some(lp) = self.loops.pop() {
@@ -13028,6 +13055,7 @@ impl<'p> Machine<'p> {
                     // status push on (the board, 2026-12-07: `BITDEP; PUSH
                     // STS; IF SF JUMP`).
                     self.bffwrp_hist.clear();
+                    self.bffwrp_hist_call.clear();
                     // A status push clears MODE1's bits MMASK names.
                     self.sts.push((self.mode1, self.astat_x(), self.astat_y.to_u32()));
                     // As late for the instruction after it as a write (the
@@ -21350,6 +21378,35 @@ mod tests {
         let m = run(&["BFFWRP = 26", "NOP", "NOP", "NOP", "NOP", "NOP", "BFFWRP = 105", "NOP", "IF SF JUMP (PC, 2)", "R3 = 9"]);
         assert_eq!(m.rf(3), 9);
         assert_eq!(cycles(&["R5 = LADDR"]), cycles(&["NOP"]) + 1);
+    }
+
+    /// Not a CALL's: it sees the change six cycles on as with no stack
+    /// operation, `IF SF` or `IF NOT SF`, an RTS as a jump (the board,
+    /// 2026-12-23; insn_fuzz seed 1802621788).
+    #[test]
+    fn a_stack_op_leaves_a_call_s_sf_as_it_was() {
+        let called = |ops: &[&str], cond: &str| {
+            let mut p = vec!["BFFWRP = 26", "NOP", "NOP", "NOP", "NOP", "NOP", "BFFWRP = 105"];
+            p.extend_from_slice(ops);
+            let call = format!("IF {cond} CALL (PC, 3)");
+            p.extend([call.as_str(), "R3 = 9", "JUMP (PC, 3)", "R4 = R4 + 1", "RTS", "NOP"]);
+            run(&p).rf(4) == 1
+        };
+        for op in [&["POP LOOP"][..], &["POP PCSTK"], &["PUSH PCSTK", "POP PCSTK"], &["PUSH LOOP", "POP LOOP"]] {
+            assert!(!called(op, "SF"), "{op:?}");
+            assert!(called(op, "NOT SF"), "{op:?}");
+        }
+        for j in 0..5 {
+            let mut op = vec!["POP LOOP"];
+            op.extend(vec!["NOP"; j]);
+            assert_eq!(called(&op, "SF"), j == 4, "{j}");
+        }
+        // A status push or pop brings it up to date as ever.
+        assert!(called(&["PUSH STS", "POP STS"], "SF"));
+        // An RTS sees the change after the stack operation.
+        let m = run(&["CALL (PC, 3)", "R3 = R3 + 1", "JUMP (PC, 12)", "BFFWRP = 26", "NOP", "NOP", "NOP", "NOP", "NOP",
+                      "BFFWRP = 105", "POP LOOP", "IF SF RTS", "R4 = 9", "RTS", "NOP"]);
+        assert_eq!((m.rf(3), m.rf(4)), (1, 0));
     }
 
     /// A PM-bus access out of a hardware loop that the conflict cache
