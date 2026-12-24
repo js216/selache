@@ -76,6 +76,8 @@
    a 9-word 48-bit memory, called and checked), fix the wrong one, and
    rerun link_fuzz and boot_fuzz for a few thousand seeds each.
 
+# New items (other)
+
 83. [correctness] Unaligned word accesses by byte address.  Item 80
    (fabb6f03e) found on the board that in SIMD a word load by a byte
    address that is not word aligned loads the whole word it falls in
@@ -88,5 +90,3 @@
    a word access at an unaligned byte address in SIMD (packed structs,
    char buffers cast to int, memcpy, vectorised loops); if it can, that
    is wrong code on the board: fix it at the root with a test.
-
-# New items (other)
