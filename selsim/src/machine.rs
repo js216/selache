@@ -1543,6 +1543,9 @@ pub struct Machine<'p> {
     /// Cycle count from which each DAG register (I0-I15, then M0-M15)
     /// can feed an address.
     dag_ready: [u64; 32],
+    /// `dag_ready` as the instruction running now found it, for PEy's
+    /// half in SIMD (`simd_y`).
+    dag_ready_pre: [u64; 32],
     /// The instruction count when each DAG register was last written.
     dag_written_at: [u64; 32],
     /// The latest write of a DAG register this instruction waited for.
@@ -2607,6 +2610,7 @@ impl<'p> Machine<'p> {
             cycles: 0,
             producers: [Producer::default(); 16],
             dag_ready: [0; 32],
+            dag_ready_pre: [0; 32],
             dag_written_at: [0; 32],
             dag_waited_on: 0,
             sysreg_written: None,
@@ -6733,7 +6737,7 @@ impl<'p> Machine<'p> {
             return self.load_ureg(ureg, addr, lw);
         }
         let pey = std::mem::replace(&mut self.pey, false);
-        let w = self.read32(addr);
+        let w = self.read32(self.word_load_addr(addr));
         self.pey = pey;
         let w = w?;
         self.set_ureg(ureg, w)?;
@@ -6742,6 +6746,22 @@ impl<'p> Machine<'p> {
             self.set_ureg(other, w)?;
         }
         Ok(())
+    }
+
+    /// A word load's address.  In SIMD a byte address loads the word it
+    /// falls in, PEy the word after that; out of SIMD the four bytes from
+    /// it (the board, 2026-12-23: by a byte address one to three past a
+    /// word's, `R4 = DM(I1, M0)`, `DM(1, I1)`, `DM(M0, I1)`, `PM(I8, M8)`
+    /// and `DM(addr)`, beside a compute, in a dual move and under a
+    /// condition, load in SIMD the word there into R4 and the next into
+    /// S4, a broadcast load the word there into both; a store in SIMD,
+    /// and a long word, go as out of it).
+    fn word_load_addr(&self, a: u32) -> u32 {
+        if self.simd && is_byte_space(a) {
+            a & !3
+        } else {
+            a
+        }
     }
 
     fn load_ureg(&mut self, ureg: u32, addr: u32, lw: bool) -> Result<(), String> {
@@ -6771,7 +6791,7 @@ impl<'p> Machine<'p> {
         if lw {
             self.lw_space_check(addr)?;
         }
-        let addr = if lw { lw_base(addr) } else { addr };
+        let addr = if lw { lw_base(addr) } else { self.word_load_addr(addr) };
         let w = self.read32(addr)?;
         if lw {
             // One 64-bit read from L2, as PEy's word of a SIMD load
@@ -10223,6 +10243,7 @@ impl<'p> Machine<'p> {
         self.simd = simd;
         if simd {
             self.rs_pre = (self.r, self.s);
+            self.dag_ready_pre = self.dag_ready;
         }
         self.cross_written = 0;
         self.r_before = self.r;
@@ -12020,6 +12041,17 @@ impl<'p> Machine<'p> {
         let x_cross = self.cross_written;
         (self.r, self.s) = self.rs_pre;
         let (rp, sp) = self.rs_pre;
+        // PEy's access forms its address when PEx's does, by the DAG
+        // registers as the instruction found them: what PEx's half left
+        // for the instructions after it, a late step of the I register
+        // under a condition just set, is not PEy's to wait for, nor so
+        // the time PEy's change of its bit FIFO's pointer counts from
+        // (the board, 2026-12-23: in SIMD `F0 = F2 * F5; IF MV JUMP (PC,
+        // L), ELSE BITDEP R13 BY R14, R15 = DM(I0, M1)` not taken, PEy's
+        // pointer from 4 to 39 and PEx's unchanged, two instructions,
+        // then `IF NOT SF JUMP (PC, L2), ELSE R8 = DM(I0, M0)` sees the
+        // change as with the roles swapped; insn_fuzz seed 1473164457).
+        let x_ready = std::mem::replace(&mut self.dag_ready, self.dag_ready_pre);
         let res = self.as_pey(|m| {
             m.cross_written = 0;
             let fwd = match (sf_part, instr) {
@@ -12032,6 +12064,9 @@ impl<'p> Machine<'p> {
             }
             res
         });
+        for (r, x) in self.dag_ready.iter_mut().zip(x_ready) {
+            *r = (*r).max(x);
+        }
         let y_cross = self.cross_written;
         let (ry, sy) = (self.r, self.s);
         for k in 0..16 {
@@ -18910,6 +18945,53 @@ mod tests {
         assert_eq!(jump(47, 5), (1, 0x1001));
         assert_eq!(jump(5, 47), (1, 0x1001));
         assert_eq!(jump(47, 47), (0, 0x1000));
+    }
+
+    /// PEy's change of its bit FIFO's pointer in a not-taken Type 10a's
+    /// ELSE counts from when PEx's would, not from the late step of I0
+    /// that a condition just set leaves for the instructions after it:
+    /// two instructions on, the next 10a, its access waiting for I0,
+    /// sees the change made in either element (the board, 2026-12-23,
+    /// insn_fuzz seed 1473164457's probes).
+    #[test]
+    fn simd_pey_fifo_change_beside_a_late_i_step_counts_as_pex() {
+        let falls = |x: (u32, u32), y: (u32, u32)| {
+            let v = [format!("R0 = {}", x.0), format!("S0 = {}", y.0), format!("R14 = {}", x.1), format!("S14 = {}", y.1)];
+            let mut body: Vec<&str> = v.iter().map(String::as_str).collect();
+            body.extend_from_slice(&["R2 = 0x3F800000", "R5 = 0x3F800000", "S2 = 0x3F800000", "S5 = 0x3F800000", "I0 = 0x2C2AF8", "M0 = 1",
+                                     "M1 = -2", "BIT SET MODE1 0x200000", "NOP", "NOP", "BFFWRP = R0", "NOP", "NOP", "NOP", "NOP", "NOP", "NOP",
+                                     "F0 = F2 * F5", "IF MV JUMP (PC, 2), ELSE BITDEP R13 BY R14, R15 = DM(I0, M1)", "MRF = SAT MRF (UF)",
+                                     "R9 = BFFWRP", "IF NOT SF JUMP (PC, 2), ELSE R8 = DM(I0, M0)", "R6 = 7", "NOP"]);
+            run(&body).rf(6) == 7
+        };
+        // From 4 to 39 in PEy alone, in PEx alone, in both.
+        assert!(falls((0, 0), (4, 35)));
+        assert!(falls((4, 35), (0, 0)));
+        assert!(falls((4, 35), (4, 35)));
+    }
+
+    /// In SIMD a word load by a byte address past a word's loads that
+    /// word into the register named and the next into its complement, a
+    /// broadcast load the word into both; out of SIMD the four bytes from
+    /// the address (the board, 2026-12-23).
+    #[test]
+    fn a_simd_word_load_by_an_unaligned_byte_address_takes_whole_words() {
+        let load = |mode: &str, op: &str| {
+            let m = run(&["R1 = 0x44332211", "R2 = 0x88776655", "R3 = 0xCCBBAA99", "I0 = 0x2C0100", "M0 = 1", "DM(I0, M0) = R1",
+                          "DM(I0, M0) = R2", "DM(I0, M0) = R3", "I1 = 0x2C0102", "M1 = 0", "I8 = 0x2C0102", "M8 = 0", mode, "NOP", "NOP",
+                          op, "BIT CLR MODE1 0xA00000", "NOP", "NOP", "R5 = S4"]);
+            (m.rf(4), m.rf(5))
+        };
+        for op in ["R4 = DM(I1, M1)", "R4 = DM(0, I1)", "R4 = PM(I8, M8)", "R4 = DM(0x2C0102)", "R6 = R6 + 1, R4 = DM(I1, M1)"] {
+            assert_eq!(load("BIT SET MODE1 0x200000", op), (0x4433_2211, 0x8877_6655), "{op}");
+            assert_eq!(load("NOP", op), (0x6655_4433, 0), "{op}");
+        }
+        assert_eq!(load("BIT SET MODE1 0xA00000", "R4 = DM(I1, M1)"), (0x4433_2211, 0x4433_2211));
+        assert_eq!(load("BIT SET MODE1 0x800000", "R4 = DM(I1, M1)"), (0x6655_4433, 0x6655_4433));
+        // A store goes as addressed.
+        let mut m = run(&["R1 = 0x44332211", "I1 = 0x2C0102", "M1 = 0", "BIT SET MODE1 0x200000", "NOP", "NOP", "DM(I1, M1) = R1",
+                      "BIT CLR MODE1 0x200000", "NOP", "NOP"]);
+        assert_eq!(m.read32(0x2C0100).unwrap() >> 16, 0x2211);
     }
 
     /// IMASKP reads as it was in the instruction right after a write;
