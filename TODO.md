@@ -1,3 +1,30 @@
+86. [correctness] Report from firmware use: a float loop that reads two
+   arrays and writes two others (out_c[i] = a*c - b*s, out_s[i] =
+   b*c + a*s, with a = in_c[i], b = in_s[i]; plain pointers, no
+   restrict), built with -proc ADSP-21565 -char-size-8 at 1549cce06,
+   gives the right table in selsim and a wrong one on the board: the
+   bad entries have even indices and a stale-looking sine.  One caller
+   passes outputs right after the inputs in the same arrays (a table
+   built by doubling: out = &x[have], in = x, n = more).  Reproduce
+   on the board, find whether selcc emits wrong code (pairing, SIMD,
+   aliasing, alignment) or selsim models the board wrongly, fix at
+   the root with the whole class swept, and list which other loop
+   shapes were affected.  The reporter's files are read-only; work
+   on copies.
+
+78. [correctness] Our objects through the reference linker, the one
+   direction of the interop fuzz still open.  xtest/obj_fuzz.py
+   (26ecf7e3c, afef37496) runs forever without the reference tools;
+   it and a scratch driver beside them found what ec9db8534 to
+   6c59ca574 fixed.  Their objects and archives pass our readers,
+   selsyms, seldump, selar and seld, with the right answer in
+   selsim; obj_fuzz's images pass on the board.  The reference
+   linker refuses our objects outright for want of its own attributes
+   section, and with one added in scratch still fails to resolve
+   symbols from archives of ours in most cases, by member order.
+   Whether our tools are to write that section is a decision for the
+   user (its content would come from the reference tools' output).
+
 26. [perf] The inliner's greedy bottom-up order and what came with it.
    - 2026-12-06, the compiler part landed: copy_runs, m_wait_fill,
      number_constants, ccp_floats, tidy_globals, outer_counts and unread
@@ -96,19 +123,6 @@
    call or tested otherwise (stepped_trips: 6bdd2c16, 08b52da3);
    csmith_b2338b7b's early pick is the faster now.
 
-78. [correctness] Our objects through the reference linker, the one
-   direction of the interop fuzz still open.  xtest/obj_fuzz.py
-   (26ecf7e3c, afef37496) runs forever without the reference tools;
-   it and a scratch driver beside them found what ec9db8534 to
-   6c59ca574 fixed.  Their objects and archives pass our readers,
-   selsyms, seldump, selar and seld, with the right answer in
-   selsim; obj_fuzz's images pass on the board.  The reference
-   linker refuses our objects outright for want of its own attributes
-   section, and with one added in scratch still fails to resolve
-   symbols from archives of ours in most cases, by member order.
-   Whether our tools are to write that section is a decision for the
-   user (its content would come from the reference tools' output).
-
 # New items (from fuzzing)
 
 # New items (other)
@@ -121,17 +135,3 @@
    which unit seld must count a section's alignment, fix the units at
    their root (selas, seld, every section kind), check on the board
    that the denser layout runs, and measure the code-size gain.
-
-86. [correctness] Report from firmware use: a float loop that reads two
-   arrays and writes two others (out_c[i] = a*c - b*s, out_s[i] =
-   b*c + a*s, with a = in_c[i], b = in_s[i]; plain pointers, no
-   restrict), built with -proc ADSP-21565 -char-size-8 at 1549cce06,
-   gives the right table in selsim and a wrong one on the board: the
-   bad entries have even indices and a stale-looking sine.  One caller
-   passes outputs right after the inputs in the same arrays (a table
-   built by doubling: out = &x[have], in = x, n = more).  Reproduce
-   on the board, find whether selcc emits wrong code (pairing, SIMD,
-   aliasing, alignment) or selsim models the board wrongly, fix at
-   the root with the whole class swept, and list which other loop
-   shapes were affected.  The reporter's files are read-only; work
-   on copies.
