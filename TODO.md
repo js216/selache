@@ -121,3 +121,17 @@
    which unit seld must count a section's alignment, fix the units at
    their root (selas, seld, every section kind), check on the board
    that the denser layout runs, and measure the code-size gain.
+
+86. [correctness] Report from firmware use: a float loop that reads two
+   arrays and writes two others (out_c[i] = a*c - b*s, out_s[i] =
+   b*c + a*s, with a = in_c[i], b = in_s[i]; plain pointers, no
+   restrict), built with -proc ADSP-21565 -char-size-8 at 1549cce06,
+   gives the right table in selsim and a wrong one on the board: the
+   bad entries have even indices and a stale-looking sine.  One caller
+   passes outputs right after the inputs in the same arrays (a table
+   built by doubling: out = &x[have], in = x, n = more).  Reproduce
+   on the board, find whether selcc emits wrong code (pairing, SIMD,
+   aliasing, alignment) or selsim models the board wrongly, fix at
+   the root with the whole class swept, and list which other loop
+   shapes were affected.  The reporter's files are read-only; work
+   on copies.
