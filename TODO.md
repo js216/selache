@@ -57,6 +57,24 @@
      of the code that ran.  Loops of 41 and 42 parcels also show steady
      errors of 13 to 19 cycles a pass from the straddle just past the
      back jump.  No rule yet for either.
+   - 2026-12-24, the straddles at a loop's jump back landed (probes
+     s20-s23: a 40- to 45-parcel loop at all 32 placements, 1 to 6
+     16-bit instructions or a 48-bit one before the jump back): after a
+     jump back the tail ask's straddle costs 36 only when the jump and
+     the instruction before it asked for no unit, else 20; after one
+     over 32 parcels or more a straddle past the jump asked after two
+     quiet instructions costs 36 in all, and one 14 or 15 parcels past
+     the jump 20.  Probe errors 55.2 -> 39.1 (every steady pass within
+     4 cycles, the loop-top word cost); sets 399 and 400 4.20 -> 3.89
+     and 4.10 -> 3.34 %; corpus L2 worst 2.27 -> 2.16 %, over 2 % 1;
+     long_branch unchanged.
+   - Left: the first pass of a loop entered by falling through out of
+     its top's unit phase still misses 15 to 26 cycles when the unit
+     13 parcels past the top straddles a line (asked by the instruction
+     after the top's conditional exit jump: the board pays about 36,
+     selsim 18), and a 16-bit loop (s7's M2) at tops 12 and 13 about
+     20; GlobalVarInitializers +2.16 %; the loop-top word cost;
+     long_branch placements 14 and 15.
 
 27. [perf] A parameter's slot read through two names, the forwarded copy in
    its first block and promote_frame_slots' home (both live across blocks,
