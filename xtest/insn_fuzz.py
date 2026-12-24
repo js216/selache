@@ -11,8 +11,11 @@ machine state each ends in must be equal.  Each block starts from a
 random state: R0-R15, S0-S15, MRF and MRB, ASTATx and ASTATy, MODE1's
 ALUSAT, SSE, TRUNC, RND32, CBUFEN (PEYEN: SIMD_SHARE), USTAT2, PX, the
 bit FIFO and its write pointer, a 64-word buffer with I0 (words), I1
-(bytes), I2 (shorts) and I8 (PM) in it, and a circular buffer B3, L3, I3
-that no access uses.  It runs LEN groups of instructions: a compute
+(bytes), I2 (shorts), I8 (PM) and I9 (PM, bytes) in it, and a circular
+buffer B3, L3, I3 that no access uses.  In a share of the blocks
+(UNAL_SHARE) I0, I8 and absolute addresses are one to three bytes past
+a word's, words, long words and short words go through I1 and I9 too,
+and MODE1's BDCST1 and BDCST9 may be set.  It runs LEN groups of instructions: a compute
 (fixed and float ALU, multiplier, shifter and bit FIFO, multifunctions),
 a data move of Types 1, 3-7 and 14-19 with or without a compute (PX,
 PX1 and PX2 among them, PX to memory 48 bits or a long word), a BIT
@@ -90,31 +93,40 @@ BFF = ["BFFWRP", "BFF0", "BFF1"]
 # before PEx's is set and after it is read, so no state a block leaves
 # carries into the next.
 BFFY = ["BFFWRPY", "BFFY0", "BFFY1"]
-IN = (MS + ["MR0F", "MR1F", "MR2F", "MR0B", "MR1B", "MR2B", "MODE1", "I0", "I1", "I2", "I8", "B3", "L3", "I3",
+IN = (MS + ["MR0F", "MR1F", "MR2F", "MR0B", "MR1B", "MR2B", "MODE1", "I0", "I1", "I2", "I8", "I9", "B3", "L3", "I3",
        "BFFY0", "BFFY1", "BFFWRPY", "BFF0", "BFF1", "BFFWRP", "USTAT2", "PX1", "PX2", "ASTATY", "ASTATX"] + ["S%d" % i for i in range(16)] + ["R%d" % i for i in range(16)])
 # The state a block ends in, as the epilogue stores it (I0-I2 as offsets).
 OUT = (["R%d" % i for i in range(16)] + ["ASTATX", "STKYX", "USTAT1"]
-       + ["MR0F", "MR1F", "MR2F", "MR0B", "MR1B", "MR2B", "I0", "I1", "I2", "I8", "I3", "USTAT2", "PX1", "PX2"]
+       + ["MR0F", "MR1F", "MR2F", "MR0B", "MR1B", "MR2B", "I0", "I1", "I2", "I8", "I9", "I3", "USTAT2", "PX1", "PX2"]
        + ["S%d" % i for i in range(16)] + ["ASTATY", "STKYY"] + MS + BFF + BFFY)
 # What ifz_run keeps for the C code around a block: the data registers
 # a function keeps (R3, R5-R7, R9-R11, R13-R15) and the rest.
 SAVE = (["R%d" % i for i in (3, 5, 6, 7, 9, 10, 11, 13, 14, 15)] + ["I0", "I1", "I2", "I3", "I5", "M0", "M1", "M2", "M3"]
-        + ["L0", "L1", "L2", "L3", "B3", "I8", "M8", "M9", "L8", "I13", "MODE1", "USTAT1", "USTAT2"])
+        + ["L0", "L1", "L2", "L3", "B3", "I8", "I9", "M8", "M9", "L8", "L9", "I13", "MODE1", "USTAT1", "USTAT2"])
 CONDS = ["EQ", "NE", "LT", "GE", "LE", "GT", "AC", "NOT AC", "AV", "NOT AV", "MV", "NOT MV",
          "MS", "NOT MS", "SV", "NOT SV", "SZ", "NOT SZ", "TF", "NOT TF"]
 # ASTATx bits a block starts with: AZ AV AN AC AS AI MN MV MU MI AF SV SZ SS
 ASTAT_MASK = 0x3FFF
 # MODE1: ALUSAT (13), SSE (14), TRUNC (15), RND32 (16), CBUFEN (24)
 MODE1_OPS = (1 << 13) | (1 << 14) | (1 << 15) | (1 << 16) | (1 << 24)
-# and PEYEN (21), SIMD, for a block as a whole
+# and PEYEN (21), SIMD, for a block as a whole, and BDCST9 (22) and
+# BDCST1 (23), broadcast loads through I9 and I1, for a block of
+# unaligned accesses (UNAL_SHARE)
 PEYEN = 1 << 21
-MODE1_BITS = MODE1_OPS | PEYEN
-BUF_I = ("I0", "I1", "I2", "I8")
+BDCST9, BDCST1 = 1 << 22, 1 << 23
+MODE1_BITS = MODE1_OPS | PEYEN | BDCST9 | BDCST1
+BUF_I = ("I0", "I1", "I2", "I8", "I9")
 SIMD_SHARE = 0.25  # of the blocks run in SIMD (MODE1.PEYEN)
 # Of the blocks in ISA (48-bit, normal-word) code, where Type 10a lives:
 # a region of ISA_WORDS after the vector table, taken from L1 block 0.
 ISA_SHARE = 0.15
 ISA_WORDS = 0x800
+# Of the blocks whose word accesses go by byte addresses not word
+# aligned: I0, I8 and the absolute addresses one to three bytes past a
+# word's, word, long-word and short-word accesses through I1 and I9 (a
+# byte address anywhere), BDCST1 and BDCST9 at times.  Drawn from a
+# generator of their own (`block`), so a block not of them is as before.
+UNAL_SHARE = 0.2
 
 
 # The IF table's codes (asm_fuzz.COND, Table 4-20), for raw words.
@@ -149,6 +161,10 @@ class Gen:
         self.r = r
         self.isa = isa
         self.simd = simd
+        # A block of unaligned accesses (UNAL_SHARE) and the generator
+        # that chose it: `block` sets them.
+        self.unal = False
+        self.ru = None
 
     def cond(self):
         """A condition, the bit FIFO's SF among them (in SIMD each
@@ -364,9 +380,56 @@ class Gen:
         """A byte offset into the buffer for DM(%B + o).  In SIMD, or for a
         long word, the access takes the word after it too, so the last
         word is not one: whatever the linker puts after the buffer (the
-        atexit count, once) is the driver's, not the block's."""
+        atexit count, once) is the driver's, not the block's.  In a block
+        of unaligned accesses one to three bytes past a word's at times,
+        and never the last word, whose four bytes from there run past
+        the buffer."""
         o = self.r.randrange(NBUF) * 4
+        if self.unal:
+            return min(o, 4 * (NBUF - 2)) + self.ru.randrange(4)
         return min(o, 4 * (NBUF - 2)) if self.simd or lw else o
+
+    def unal_mem(self):
+        """In a block of unaligned accesses: a word, long-word or
+        short-word load or store through I1 (DAG1) or I9 (DAG2), byte
+        addresses anywhere in the buffer, post-modified, pre-modified by
+        an offset or an M register, beside a compute, under a condition,
+        in a dual move, or absolute; under BDCST1 or BDCST9, which the
+        block's MODE1 may have, a load through I1 or I9 is a broadcast.
+        I1's word steps are M0 and M1 (4 bytes on, 8 back), I9's M8 and
+        M9 (4 on, 4 back), so neither leaves the buffer in LEN groups."""
+        r = self.r
+        d = r.choice([self.R(), self.R(), self.R(), "S%d" % self.reg(), "USTAT2", "PX"])
+        w = r.choice(["", "", "", " (LW)", " (SW)", " (SWSE)"]) if d != "PX" else r.choice(["", " (LW)"])
+        ws = w.replace("SWSE", "SW")
+        o = r.randrange(-3, 4)
+        m, mp = f"M{r.randrange(2)}", f"M{r.randrange(8, 10)}"
+        dm = r.choice([f"DM(I1, {m})", f"DM(I1, {m})", f"DM({o}, I1)", f"DM({m}, I1)"])
+        pm = r.choice([f"PM(I9, {mp})", f"PM(I9, {mp})", f"PM({o}, I9)", f"PM({mp}, I9)"])
+        acc = r.choice([dm, pm])
+        k = r.randrange(7)
+        if k == 0:
+            return f"{d} = {acc}{w}"
+        if k == 1:
+            return f"{acc} = {d}{ws}"
+        if k == 2:
+            c = self.comp()
+            return r.choice([f"{c}, {d} = {acc}{w}", f"{c}, {acc} = {d}{ws}"])
+        if k == 3:
+            c = r.choice(["", self.comp() + ", "])
+            return r.choice([f"IF {self.cond()} {c}{d} = {acc}{w}", f"IF {self.cond()} {c}{acc} = {d}{ws}"])
+        if k == 4:
+            # Type 1: two post-modify accesses, one or both unaligned.
+            a, b = self.R(), self.R()
+            dm1 = r.choice([f"DM(I1, {m})", f"DM(I0, M{r.randrange(2)})"])
+            pm1 = r.choice([f"PM(I9, {mp})", f"PM(I8, M{r.randrange(8, 10)})"])
+            c = r.choice(["", self.comp() + ", "])
+            return r.choice([f"{c}{a} = {dm1}, {b} = {pm1}", f"{c}{dm1} = {a}, {pm1} = {b}",
+                             f"{c}{a} = {dm1}, {pm1} = {b}", f"{c}{dm1} = {a}, {b} = {pm1}"])
+        o = self.boff(bool(w))
+        if k == 5:
+            return f"{d} = DM(%B + {o}){w}"
+        return f"DM(%B + {o}) = {d}{ws}"
 
     def shift_imm(self):
         while True:
@@ -587,8 +650,9 @@ class Gen:
         it is a plain access (asm_fuzz.NO_EX); through the buffer's I
         registers as mem() goes, R, S or a universal register, either
         order of I and M.  A byte or short word through PM goes through I8
-        (a byte address, word aligned): by M8 or M9 before, or after as a
-        pair by M8 (+1) and M9 (-1), I8 as it was after them."""
+        (a byte address, word aligned but in a block of unaligned
+        accesses): by M8 or M9 before, or after as a pair by M8 (+1) and
+        M9 (-1), I8 as it was after them."""
         r = self.r
         wd = r.choice(["EX", "NW,EX", "LW,EX", "BW,EX", "BWSE,EX", "SW,EX", "SWSE,EX"])
         d = 0 if "SE" in wd else r.randrange(2)
@@ -622,6 +686,8 @@ class Gen:
 
     def one_any(self):
         r = self.r
+        if self.unal and self.ru.random() < 0.25:
+            return self.unal_mem()
         if not self.isa and r.random() < 0.04:
             return self.raw()
         if self.isa and r.random() < 0.03:
@@ -673,7 +739,7 @@ def block(r, k, length):
     st["ASTATY"] = r.getrandbits(32) & ASTAT_MASK
     st.update({"S%d" % i: rfloat(r) if r.random() < 0.3 else rint(r) for i in range(16)})
     st["MODE1"] = r.getrandbits(32) & MODE1_OPS | (PEYEN if simd else 0)
-    st["I0"] = r.randrange(24, 40) * 4       # word aligned
+    st["I0"] = r.randrange(24, 40) * 4       # word aligned (UNAL_SHARE: not)
     st["I1"] = r.randrange(100, 156)
     st["I2"] = r.randrange(50, 78) * 2       # half-word aligned
     st["I8"] = r.randrange(24, 40) * 4
@@ -691,6 +757,16 @@ def block(r, k, length):
     st["BFFY0"], st["BFFY1"] = rint(ry), rint(ry)
     st["BFFWRPY"] = ry.choice([0, 32, 64, ry.randrange(65), ry.randrange(65), ry.randrange(128)])
     st["ISA"] = isa  # not state: where the block's code goes
+    # Unaligned accesses (UNAL_SHARE) from a generator of their own, so
+    # the draws after are as they were before there were any.
+    ru = random.Random(st["PX1"] * 7 + st["PX2"] * 11 + st["USTAT2"] * 13)
+    g.unal, g.ru = ru.random() < UNAL_SHARE, ru
+    st["I9"] = ru.randrange(100, 156)
+    if g.unal:
+        st["I0"] += ru.randrange(1, 4)
+        st["I8"] += ru.randrange(1, 4)
+        st["MODE1"] |= ru.choice([0, 0, BDCST1, BDCST9, BDCST1 | BDCST9])
+    st["UNAL"] = g.unal  # not state either
     # Groups of lines kept or dropped whole (a branch with its slots and
     # labels, a loop): flattened once screened (`generate`).
     body = []
@@ -706,7 +782,7 @@ def state(regs=(), **kw):
     """A directed block's start: R0, R1, ... as given, the rest zero (the
     bit FIFO too)."""
     st = {n: 0 for n in IN}
-    st.update({"R%d" % i: v for i, v in enumerate(regs)}, I0=30 * 4, I1=120, I2=120, I8=30 * 4)
+    st.update({"R%d" % i: v for i, v in enumerate(regs)}, I0=30 * 4, I1=120, I2=120, I8=30 * 4, I9=30 * 4)
     st.update(kw)
     return st
 
@@ -741,7 +817,7 @@ def asm(blocks):
         L += [f"R0 = {x};", "DM(I4,M6) = R0;"] if x[0] in "IMLB" else [f"DM(I4,M6) = {x};"]
     L += ["DM(ifz_blk.) = R4;", "DM(ifz_outp.) = R12;", "I5 = R8;",
           "M0 = 1;", "M1 = -2;", "M2 = 3;", "M3 = -2;", "L0 = 0;", "L1 = 0;", "L2 = 0;", "L3 = 0;",
-          "M8 = 1;", "M9 = -1;", "L8 = 0;",
+          "M8 = 1;", "M9 = -1;", "L8 = 0;", "L9 = 0;",
           "USTAT1 = 0;", "STKYX = 0;", "STKYY = 0;"]
     # PEy's MR registers by way of S0-S5 in SIMD (which writes MRF and MRB
     # too; their own come next).
