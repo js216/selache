@@ -1851,6 +1851,9 @@ pub struct Machine<'p> {
     /// jump back over at least L2B_REACH_LOOP parcels (L2B_LOOP_GAP_MISS).
     l2b_asker_quiet: u32,
     l2b_loop: bool,
+    /// The jump being taken goes forward at most L2B_REACH_FWD parcels
+    /// past its last parcel from such a segment (L2B_REACH_FWD).
+    l2b_near_fwd: bool,
     /// The 64-byte lines the buffer holds, the latest used first, and the
     /// cycle each is ready; the cycle the fill port frees.
     l2b_lines: Vec<(u32, u64)>,
@@ -2411,6 +2414,21 @@ const L2B_REACH_MISS: u64 = 20;
 /// and 400 unchanged.
 const L2B_LOOP_GAP_MISS: u64 = 36;
 const L2B_JUMP_MISS: u64 = 36;
+/// A jump forward to at most L2B_REACH_FWD parcels past its last parcel,
+/// taken in such a segment (a loop's exit test at the end of its body),
+/// finds the fetch run on as after a long jump back: a unit that
+/// straddles a line L2B_REACH_FROM or L2B_REACH_FROM + 1 parcels past the
+/// jump's last parcel costs L2B_REACH_MISS.  2026-12-24 board probes (a
+/// 39-parcel loop whose exit test is its last instructions but two, at
+/// all 32 placements, 0 to 3 dead parcels before the exit target and 1
+/// to 4 live ones after it): 17 to 24 cycles an entry at the placements
+/// whose unit 15 past the exit jump straddles, whatever the exit path;
+/// none for an exit test at the loop's top (a jump 38 parcels on).
+/// Probe errors (12 probe sets) 70.3 -> 64.8; the corpus,
+/// cctest_gcc_dg_long_branch's placements and sets 399 and 400
+/// unchanged (the same reach for every short jump forward pushed three
+/// corpus cases past -2 %).
+const L2B_REACH_FWD: u32 = 16;
 /// What an instruction costs past its own cycle (sixteenths, by length)
 /// and a refill to the next instruction, by how far the jump went: up to
 /// L2B_FAR parcels L2B_REFILL, further L2B_REFILL_FAR
@@ -2860,6 +2878,7 @@ impl<'p> Machine<'p> {
             l2b_quiet: 0,
             l2b_asker_quiet: 0,
             l2b_loop: false,
+            l2b_near_fwd: false,
             l2b_reached: None,
             l2b_past: None,
             l2b_lines: Vec::new(),
@@ -4554,6 +4573,7 @@ impl<'p> Machine<'p> {
         let mut cost = 0;
         let reach = match tail {
             Some(true) if at.saturating_sub(self.l2b_origin) >= L2B_REACH_LOOP => L2B_REACH_FROM + 1,
+            Some(false) if self.l2b_near_fwd => L2B_REACH_FROM + 1,
             _ => L2B_LEAD + 1,
         };
         while self.l2b_next < at + reach {
@@ -10319,6 +10339,7 @@ impl<'p> Machine<'p> {
                     let now = self.cycles;
                     let mut extra = 0;
                     if from_l2 {
+                        self.l2b_near_fwd = self.l2b_loop && pc > self.l2b_end && pc - self.l2b_end <= L2B_REACH_FWD;
                         extra += self.l2b_ask(self.l2b_end + 1, now, Some(pc <= self.l2_last_pc));
                         if self.l2b_fwd && self.l2b_run <= L2B_EXIT_RUN {
                             extra += self.l2b_exit_reach(now + extra);
@@ -16373,6 +16394,48 @@ mod tests {
             (run(35) - run(8)) / 27
         };
         assert_eq!(pass(32) - pass(3), L2B_LOOP_GAP_MISS);
+    }
+
+    /// With the IPORT buffer on, a loop's exit test at the end of its body
+    /// taken a few parcels forward finds the fetch run on past the jump
+    /// (L2B_REACH_FWD's comment): a 39-parcel loop entered by falling
+    /// through, at its line's offset 14, pays L2B_REACH_MISS an entry for
+    /// the unit 15 parcels past the exit jump; with 12 dead parcels
+    /// before the exit target (a jump 18 on) it does not.
+    #[test]
+    fn a_loop_exit_jump_forward_pays_the_straddle_its_fetch_reached() {
+        let entry = |top: u32, dead: usize| {
+            let run = |n: u32| {
+                let count = format!("R10 = {n}");
+                let pre = [count.as_str(), "R13 = 0", "R9 = 1", "R12 = 1"];
+                let mut body = vec!["COMP (R10,R13)"];
+                body.extend(["R11 = 0x12345678"; 10]);
+                body.extend(["IF LT JUMP (PC, 0)", "R11 = PASS R11", "R10 = R10 - R9", "JUMP (PC, 0)"]);
+                let len = |b: &[&str]| b.iter().map(|s| laid_out_len(s)).sum::<u32>();
+                body.extend(vec!["R11 = 0x12345678"; dead]);
+                let at = body.len() - 4 - dead;
+                let to_exit = format!("IF LT JUMP (PC, {})", len(&body[at..]));
+                let last = body.len() - 1 - dead;
+                let back = format!("JUMP (PC, -{})", len(&body[..last]));
+                body[at] = to_exit.as_str();
+                body[last] = back.as_str();
+                body.push("R12 = R12 - 1");
+                let start = 0xb8_0400 + top - len(&pre);
+                let src: Vec<&str> = pre.iter().chain(body.iter()).copied().collect();
+                let jump = format!("I12 = {start:#x}");
+                let mut p = program_at(0x12_0000, &["M13 = 0", jump.as_str(), "NOP", "NOP", "JUMP (M13, I12)"]);
+                p.code.remove(&0x12_0005);
+                p.code.extend(program_laid_out(start, &src).code);
+                let p = Box::leak(Box::new(p));
+                let mut m = zeroed(p);
+                m.mmr.insert(SYSCTL, 1 << 13);
+                assert!(matches!(m.run(100_000), Stop::Halted));
+                m.cycles
+            };
+            let pass = (run(35) - run(8)) / 27;
+            run(8) - 9 * pass
+        };
+        assert_eq!(entry(14, 0) - entry(14, 4), L2B_REACH_MISS);
     }
 
     /// With the IPORT buffer on, a 3-parcel unit that straddles a 64-byte
