@@ -1314,3 +1314,41 @@ fn local_absolute_symbol_is_its_value() {
     let off = sections[i].sh_offset as usize;
     assert_eq!(dxe[off..off + 6], [0x0f, 0, 0x12, 0x34, 0x56, 0x79]);
 }
+
+/// 48-bit code takes exactly its words: a 9-instruction function fills a
+/// 9-word memory, and 48-bit data in the memory right after it starts on
+/// the next word.  A 48-bit instruction is one address (the Programming
+/// Reference's linear program flow), and such a function, with data
+/// loaded right after it, boots and returns its value on the board.
+/// xtest/link_fuzz.py's model rounded 48-bit code to whole 32-bit words,
+/// a tenth word here, and disagreed with seld on every run.
+#[test]
+fn nine_instructions_fill_nine_words() {
+    use selelf::attributes::MemKind;
+    let work = make_workdir("isa9");
+    let mut w = selelf::elf_write::ElfWriter::new();
+    let code = w.add_text_section("f9", &[0x0Fu8; 54]);
+    w.add_function("start", code, 0, 9);
+    let data = w.add_word_data_section("d3", &[0x11u8; 18], MemKind::PmWord, 1);
+    w.add_object("after", data, 0, 3);
+    write_file(&work, "a.doj", &w.finish());
+    let ldf = "ARCHITECTURE(ADSP-21569)\n$OBJECTS = $COMMAND_LINE_OBJECTS;\n\
+               MEMORY {\n\
+               mem_f { TYPE(PM RAM) START(0x000c2000) END(0x000c2008) WIDTH(48) }\n\
+               mem_d { TYPE(PM RAM) START(0x000c2009) END(0x000c200b) WIDTH(48) }\n\
+               }\n\
+               PROCESSOR p0 { OUTPUT($COMMAND_LINE_OUTPUT_FILE) ENTRY(start) SECTIONS {\n\
+               f PM { INPUT_SECTIONS( $OBJECTS(f9) ) } > mem_f\n\
+               d DM { INPUT_SECTIONS( $OBJECTS(d3) ) } > mem_d\n\
+               } }\n";
+    write_text(&work, "a.ldf", ldf);
+    let (rc, _, err) = run_seld(&["-T", "a.ldf", "-o", "a.dxe", "a.doj"], &work);
+    assert_eq!(rc, 0, "{err}");
+    let dxe = std::fs::read(work.join("a.dxe")).unwrap();
+    assert_eq!(symbol_value(&dxe, "start"), Some(0x000c_2000));
+    assert_eq!(symbol_value(&dxe, "after"), Some(0x000c_2009));
+    let short = ldf.replace("END(0x000c2008)", "END(0x000c2007)");
+    write_text(&work, "b.ldf", &short);
+    let (rc, _, err) = run_seld(&["-T", "b.ldf", "-o", "b.dxe", "a.doj"], &work);
+    assert_ne!(rc, 0, "9 instructions in 8 words linked: {err}");
+}

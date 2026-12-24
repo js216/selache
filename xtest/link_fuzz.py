@@ -4,7 +4,7 @@
 # Copyright (c) 2026 Jakob Kastelic
 
 """usage: link_fuzz.py [-s SEED] [-n CASES] [--forever] [--sim] [-l LOG]
-                    [--keep DIR] [-v]
+                    [--keep DIR] [--tmp DIR] [-v]
 
 Random link inputs, each a few assembly objects and a linker description,
 linked by seld and judged four ways.
@@ -942,7 +942,10 @@ def footprint(kind, size, align, stride, qual):
         return words * (4 if stride == 1 else 1), max(1, align) * (4 if stride == 1 else 1)
     if stride != 1 and not code and kind == "bd":
         raise Refuse(f"byte data in {stride * 8}-bit memory")
-    b = (size + 3) & ~3 if code else size
+    # Code in byte memory takes whole 32-bit words; in 16- and 48-bit
+    # memory exactly its parcels and words (a 48-bit instruction is one
+    # address, Programming Reference, linear program flow).
+    b = (size + 3) & ~3 if code and stride == 1 else size
     return -(-b // stride), align
 
 
@@ -1340,6 +1343,8 @@ def one_case(seed, args, brd):
         shutil.rmtree(d, ignore_errors=True)
         d.mkdir(parents=True)
         return one_case_in(d, seed, args, brd)
+    if args.tmp:
+        Path(args.tmp).mkdir(parents=True, exist_ok=True)
     d = Path(tempfile.mkdtemp(prefix="lfz", dir=args.tmp))
     try:
         return one_case_in(d, seed, args, brd)
