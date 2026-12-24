@@ -13914,8 +13914,8 @@ mod tests {
     ) -> Option<Vec<u8>> {
         let shoff = hdr.e_shoff as usize;
         let shentsize = hdr.e_shentsize as usize;
-        let shnum = hdr.e_shnum as usize;
-        let strtab_off = shoff + hdr.e_shstrndx as usize * shentsize;
+        let shnum = hdr.shnum;
+        let strtab_off = shoff + hdr.shstrndx * shentsize;
         let strtab_shdr = selelf::elf::parse_section_header(&data[strtab_off..], hdr.ei_data);
         let strtab_start = strtab_shdr.sh_offset as usize;
         let strtab_end = strtab_start + strtab_shdr.sh_size as usize;
@@ -16924,7 +16924,7 @@ mod tests {
         };
         let shoff = hdr.e_shoff as usize;
         let shentsize = hdr.e_shentsize as usize;
-        let shnum = hdr.e_shnum as usize;
+        let shnum = hdr.shnum;
         for i in 0..shnum {
             let off = shoff + i * shentsize;
             let shdr = selelf::elf::parse_section_header(&data[off..], hdr.ei_data);

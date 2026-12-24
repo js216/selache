@@ -242,13 +242,13 @@ const L2_ISA: std::ops::Range<u32> = 0x005C_0000..0x005E_AAAB;
 /// byte-swap as appropriate for the boot ROM.
 fn collect_sections(elf_data: &[u8], header: &elf::Elf32Header) -> Result<Vec<LoadableSection>> {
     let endian = header.ei_data;
-    let shnum = header.e_shnum as usize;
+    let shnum = header.shnum;
     let shoff = header.e_shoff as usize;
     let shentsz = header.e_shentsize as usize;
 
     // Read shstrtab for section name lookup.
-    let shstrtab = if (header.e_shstrndx as usize) < shnum {
-        let idx_off = shoff + header.e_shstrndx as usize * shentsz;
+    let shstrtab = if header.shstrndx < shnum {
+        let idx_off = shoff + header.shstrndx * shentsz;
         if idx_off + shentsz <= elf_data.len() {
             let st_shdr = elf::parse_section_header(&elf_data[idx_off..], endian);
             let st_off = st_shdr.sh_offset as usize;

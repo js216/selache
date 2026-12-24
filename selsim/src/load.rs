@@ -151,14 +151,7 @@ fn decode_text(text: &str) -> Result<Instruction, String> {
 pub fn load(data: &[u8]) -> Result<Program, String> {
     let hdr = elf::parse_header(data).map_err(|e| format!("{e}"))?;
     let endian = hdr.ei_data;
-    let mut sections = Vec::new();
-    for k in 0..hdr.e_shnum as usize {
-        let off = hdr.e_shoff as usize + k * hdr.e_shentsize as usize;
-        if off + 40 > data.len() {
-            return Err("section header table runs past the file".into());
-        }
-        sections.push(elf::parse_section_header(&data[off..], endian));
-    }
+    let sections = elf::section_headers(data, &hdr).map_err(|e| format!("{e}"))?;
     let bytes_of = |s: &Elf32Shdr| -> Result<&[u8], String> {
         let a = s.sh_offset as usize;
         let b = a + s.sh_size as usize;
@@ -230,20 +223,21 @@ pub fn load(data: &[u8]) -> Result<Program, String> {
 
     prog.code_bytes.sort_unstable();
 
-    for sec in &sections {
+    for (sec_idx, sec) in sections.iter().enumerate() {
         if sec.sh_type != SHT_SYMTAB {
             continue;
         }
+        let shndx = elf::ShndxTable::of(data, &sections, sec_idx, endian).map_err(|e| format!("{e}"))?;
         let strtab = sections
             .get(sec.sh_link as usize)
             .map(&bytes_of)
             .transpose()?
             .unwrap_or(&[]);
         let body = bytes_of(sec)?;
-        for chunk in body.chunks_exact(16) {
-            let sym = elf::parse_symbol(chunk, endian);
+        for (i, chunk) in body.chunks_exact(16).enumerate() {
+            let sym = shndx.symbol(chunk, i).map_err(|e| format!("{e}"))?;
             let name = elf::read_string_at(strtab, sym.st_name);
-            if name.is_empty() || sym.st_shndx == 0 {
+            if name.is_empty() || sym.st_shndx == elf::SHN_UNDEF {
                 continue;
             }
             prog.symbols.insert(name.to_string(), sym.st_value);

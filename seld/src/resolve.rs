@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use selelf::elf::{
-    self, Elf32Shdr, Elf32Sym, SHN_UNDEF, SHT_RELA, SHT_STRTAB, SHT_SYMTAB, STB_GLOBAL, STB_WEAK,
+    self, Elf32Shdr, Elf32Sym, SHF_EXECINSTR, SHN_UNDEF, SHT_RELA, SHT_STRTAB, SHT_SYMTAB, STB_GLOBAL, STB_WEAK,
 };
 
 use selelf::attributes::{section_mem_kinds, MemKind, SHT_ATTRIBUTES};
@@ -15,7 +15,7 @@ use crate::error::{Error, Result};
 /// Section index marker for absolute-value symbols (ELF SHN_ABS):
 /// script constants, which have no section, and an object's absolute
 /// symbols.  Their value is their address.
-pub const SHN_ABS: u16 = 0xfff1;
+pub use selelf::elf::SHN_ABS;
 
 /// Information about a loaded input object file.
 #[derive(Debug)]
@@ -43,7 +43,7 @@ pub struct ResolvedSymbol {
     pub object_idx: usize,
     pub value: u32,
     pub size: u32,
-    pub section_idx: u16,
+    pub section_idx: u32,
     pub info: u8,
     pub is_weak: bool,
 }
@@ -60,21 +60,12 @@ pub fn load_object(path: &str, data: Vec<u8>) -> Result<InputObject> {
     let hdr = elf::parse_header(&data)?;
     let endian = hdr.ei_data;
 
-    let mut sections = Vec::with_capacity(hdr.e_shnum as usize);
-    for i in 0..hdr.e_shnum as usize {
-        let off = hdr.e_shoff as usize + i * hdr.e_shentsize as usize;
-        if off + hdr.e_shentsize as usize > data.len() {
-            return Err(Error::Shared(selelf::error::Error::InvalidElf(
-                "section header out of bounds".into(),
-            )));
-        }
-        sections.push(elf::parse_section_header(&data[off..], endian));
-    }
+    let sections = elf::section_headers(&data, &hdr)?;
 
     // Read section names
     let mut section_names = Vec::with_capacity(sections.len());
-    let shstrtab = if (hdr.e_shstrndx as usize) < sections.len() {
-        let s = &sections[hdr.e_shstrndx as usize];
+    let shstrtab = if hdr.shstrndx < sections.len() {
+        let s = &sections[hdr.shstrndx];
         let off = s.sh_offset as usize;
         let sz = s.sh_size as usize;
         if off + sz <= data.len() {
@@ -92,14 +83,17 @@ pub fn load_object(path: &str, data: Vec<u8>) -> Result<InputObject> {
     }
 
     let kinds = section_kinds(path, &data, &sections, endian)?;
-    Ok(InputObject {
+    let obj = InputObject {
         path: path.to_string(),
         data,
         sections,
         section_names,
         endian,
         kinds,
-    })
+    };
+    // Every symbol must read, so that `read_symbols` can rely on it.
+    symbols(&obj).map_err(|e| Error::Parse(format!("{path}: {e}")))?;
+    Ok(obj)
 }
 
 /// Each section's memory kind, read from the object's attributes
@@ -115,7 +109,12 @@ fn section_kinds(path: &str, data: &[u8], sections: &[Elf32Shdr], endian: elf::E
             let slot = kinds
                 .get_mut(idx as usize)
                 .ok_or_else(|| Error::Parse(format!("{path}: attributes name section {idx}, past the last")))?;
-            *slot = k;
+            // An executable section (SHF_EXECINSTR) is code whatever
+            // word kind its attributes give; taking the kind alone
+            // refused 48-bit code given a word kind as word data in a
+            // code section.
+            let exec = sections.get(idx as usize).is_some_and(|s| s.sh_flags & SHF_EXECINSTR != 0);
+            *slot = if exec && k.word_bytes().is_some() { MemKind::Code } else { k };
         }
     }
     for (i, k) in kinds.iter().enumerate() {
@@ -132,14 +131,22 @@ fn section_kinds(path: &str, data: &[u8], sections: &[Elf32Shdr], endian: elf::E
     Ok(kinds)
 }
 
-/// Read symbols from an input object.
+/// Read symbols from an input object.  `load_object` has read them
+/// all once, so none fails here.
 pub fn read_symbols(obj: &InputObject) -> Vec<(Elf32Sym, String)> {
+    symbols(obj).unwrap_or_default()
+}
+
+/// Read symbols from an input object, failing on one that does not
+/// read (an extended section index without its table entry).
+fn symbols(obj: &InputObject) -> selelf::error::Result<Vec<(Elf32Sym, String)>> {
     let mut result = Vec::new();
 
-    for sec in &obj.sections {
+    for (sec_idx, sec) in obj.sections.iter().enumerate() {
         if sec.sh_type != SHT_SYMTAB {
             continue;
         }
+        let shndx = elf::ShndxTable::of(&obj.data, &obj.sections, sec_idx, obj.endian)?;
         let entsize = if sec.sh_entsize > 0 {
             sec.sh_entsize as usize
         } else {
@@ -172,13 +179,13 @@ pub fn read_symbols(obj: &InputObject) -> Vec<(Elf32Sym, String)> {
             if off + entsize > obj.data.len() {
                 break;
             }
-            let sym = elf::parse_symbol(&obj.data[off..], obj.endian);
+            let sym = shndx.symbol(&obj.data[off..], i)?;
             let name = elf::read_string_at(strtab, sym.st_name).to_string();
             result.push((sym, name));
         }
     }
 
-    result
+    Ok(result)
 }
 
 /// Collect the set of symbol names referenced by at least one
@@ -312,6 +319,15 @@ pub(crate) fn aliases(
         .into_iter()
         .map(|(alias, name)| (alias, definitions[name].clone()))
         .collect()
+}
+
+/// Whether a relocation against `sym` binds through the link's symbol
+/// table rather than to the object's own definition: an undefined
+/// symbol, and any global or weak one, since the definition the link
+/// chose may be another object's (a strong one over this weak one).
+/// Only a local symbol is always the object's own.
+pub fn binds_by_name(sym: &Elf32Sym) -> bool {
+    sym.st_shndx == SHN_UNDEF || matches!(sym.bind(), STB_GLOBAL | STB_WEAK)
 }
 
 /// Resolve symbols across all input objects. Build a global symbol table.

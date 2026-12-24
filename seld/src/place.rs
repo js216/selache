@@ -207,25 +207,31 @@ pub const STACK_MEMORY: &str = "mem_l1_block0";
 /// What each auto code section's function accesses a run: the data
 /// sections its reads are in, and the stack.
 pub fn pinned(objects: &[InputObject]) -> Pinned {
-    let symbols: Vec<Vec<(String, usize, bool)>> = objects
+    let symbols: Vec<Vec<(String, usize, u8)>> = objects
         .iter()
         .map(|o| {
             crate::resolve::read_symbols(o)
                 .into_iter()
                 .filter(|(s, _)| s.st_shndx != SHN_UNDEF && (s.st_shndx as usize) < o.sections.len())
-                .map(|(s, n)| (n, s.st_shndx as usize, s.bind() == STB_GLOBAL || s.bind() == STB_WEAK))
+                .map(|(s, n)| (n, s.st_shndx as usize, s.bind()))
                 .collect()
         })
         .collect();
     // A name the unit does not define is another unit's global, never
-    // another unit's static of that name.
+    // another unit's static of that name: the strong definition, or the
+    // first weak one if none is strong.
     let global_def = |sym: &str| {
-        symbols.iter().enumerate().find_map(|(o, l)| l.iter().find(|(n, _, g)| *g && n == sym).map(|&(_, s, _)| (o, s)))
+        let def = |want: u8| {
+            symbols.iter().enumerate().find_map(|(o, l)| l.iter().find(|(n, _, b)| *b == want && n == sym).map(|&(_, s, _)| (o, s)))
+        };
+        def(STB_GLOBAL).or_else(|| def(STB_WEAK))
     };
     let block_of = |obj: usize, sym: &str| -> Option<Target> {
+        // its own definition, unless a weak one, which the link may
+        // have bound to another unit's
         let def = symbols[obj]
             .iter()
-            .find(|(n, _, _)| n == sym)
+            .find(|(n, _, b)| n == sym && *b != STB_WEAK)
             .map(|&(_, s, _)| (obj, s))
             .or_else(|| global_def(sym))?;
         // A `use` of code is a call or an address taken, not a data read:
@@ -427,7 +433,8 @@ fn foreign_references(objects: &[InputObject]) -> std::collections::BTreeSet<(us
                 let Some(raw) = obj.data.get(at..at + entsize) else { break };
                 let rela = parse_rela(raw, obj.endian);
                 let Some((sym, name)) = syms.get((rela.r_info >> 8) as usize) else { continue };
-                if rela.r_info & 0xff == 0 || sym.st_shndx != SHN_UNDEF {
+                // a weak definition here may have lost to another unit's
+                if rela.r_info & 0xff == 0 || (sym.st_shndx != SHN_UNDEF && sym.bind() != STB_WEAK) {
                     continue;
                 }
                 if let Some(o) = defs.iter().position(|d| d.get(name.as_str()) == Some(&true)) {

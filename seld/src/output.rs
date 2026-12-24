@@ -72,6 +72,16 @@ pub fn generate(
     let has_symtab = !config.strip_all;
     let total_sections = 1 + num_output_secs + if has_symtab { 3 } else { 1 };
     // (without symtab we still need .shstrtab)
+    // Section indexes past 0xfeff would need extended numbering in
+    // the header and for every symbol, and the program header count
+    // has 16 bits only: refuse such an image rather than cut its
+    // counts short.
+    if total_sections >= usize::from(selelf::elf::SHN_LORESERVE) {
+        return Err(crate::error::Error::Usage(format!(
+            "{num_output_secs} output sections: an executable holds at most {}",
+            usize::from(selelf::elf::SHN_LORESERVE) - 5
+        )));
+    }
 
     let shstrtab_sec_idx = if has_symtab {
         1 + num_output_secs + 2
@@ -144,11 +154,14 @@ pub fn generate(
                 Some((addr, Some(pi))) => {
                     let out = &layout.placed[pi].output_name;
                     let i = output_sections.iter().position(|s| &s.name == out).unwrap_or(0);
-                    (addr.get(), (i + 1) as u16)
+                    (addr.get(), (i + 1) as u32)
                 }
                 Some((addr, None)) => (addr.get(), SHN_ABS),
                 None => (resolved.value, 0),
             };
+            // Fewer than SHN_LORESERVE sections (refused above), so no
+            // index needs the extended table.
+            let (shndx, _) = selelf::elf::shndx_to_raw(shndx);
 
             let mut entry = [0u8; SYM_ENTRY_SIZE];
             entry[0..4].copy_from_slice(&e.write_u32(name_off));

@@ -9,9 +9,9 @@
 
 use crate::attributes::{write_mem_kinds, MemKind, SHT_ATTRIBUTES};
 use crate::elf::{
-    Endian, ELFDATA2LSB, ELF_MAGIC, SHF_ALLOC, SHF_EXECINSTR, SHF_WRITE, SHN_UNDEF, SHT_NOBITS,
+    Endian, ELFDATA2LSB, ELF_MAGIC, SHF_ALLOC, SHF_EXECINSTR, SHF_WRITE, SHN_UNDEF, SHT_NOBITS, SHT_SYMTAB_SHNDX,
     SHT_PROGBITS, SHT_RELA, SHT_STRTAB, SHT_SYMTAB, STB_GLOBAL, STB_LOCAL,
-    STB_WEAK, STT_FUNC, STT_NOTYPE, STT_OBJECT, STT_SECTION, SHN_ABS,
+    STB_WEAK, STT_FUNC, STT_NOTYPE, STT_OBJECT, STT_SECTION, SHN_ABS, shndx_to_raw, write_section_counts,
 };
 
 const ELF_HEADER_SIZE: usize = 52;
@@ -46,7 +46,7 @@ struct Section {
 #[derive(Clone)]
 struct Symbol {
     name: String,
-    section_idx: u16,
+    section_idx: u32,
     value: u32,
     size: u32,
     binding: u8,
@@ -57,7 +57,7 @@ struct Symbol {
 #[derive(Clone)]
 struct Relocation {
     /// Index of the section being relocated (user section index, 1-based).
-    section_idx: u16,
+    section_idx: u32,
     offset: u32,
     symbol_name: String,
     rela_type: u8,
@@ -90,12 +90,12 @@ impl ElfWriter {
 
     /// Add a code section (SHT_PROGBITS, SHF_ALLOC|SHF_EXECINSTR).
     /// Returns the section index.
-    pub fn add_text_section(&mut self, name: &str, data: &[u8]) -> u16 {
+    pub fn add_text_section(&mut self, name: &str, data: &[u8]) -> u32 {
         self.add_section(name, SHT_PROGBITS, SHF_ALLOC | SHF_EXECINSTR, data)
     }
 
     /// Add a short-word code section (alignment 1, entsize 1).
-    pub fn add_text_section_sw(&mut self, name: &str, data: &[u8]) -> u16 {
+    pub fn add_text_section_sw(&mut self, name: &str, data: &[u8]) -> u32 {
         self.sections.push(Section {
             name: name.to_string(),
             sh_type: SHT_PROGBITS,
@@ -106,11 +106,11 @@ impl ElfWriter {
             entsize: 1,
             mem_kind: MemKind::Byte,
         });
-        self.sections.len() as u16
+        self.sections.len() as u32
     }
 
     /// Add a VISA code section (alignment 2 instead of 4).
-    pub fn add_text_section_visa(&mut self, name: &str, data: &[u8]) -> u16 {
+    pub fn add_text_section_visa(&mut self, name: &str, data: &[u8]) -> u32 {
         self.sections.push(Section {
             name: name.to_string(),
             sh_type: SHT_PROGBITS,
@@ -121,12 +121,12 @@ impl ElfWriter {
             entsize: 0,
             mem_kind: MemKind::Byte,
         });
-        self.sections.len() as u16
+        self.sections.len() as u32
     }
 
     /// Raise section `idx`'s alignment to `bytes` where it is less.
-    pub fn align_at_least(&mut self, idx: u16, bytes: u32) {
-        if let Some(sec) = self.sections.get_mut(usize::from(idx).wrapping_sub(1)) {
+    pub fn align_at_least(&mut self, idx: u32, bytes: u32) {
+        if let Some(sec) = self.sections.get_mut((idx as usize).wrapping_sub(1)) {
             sec.alignment = sec.alignment.max(bytes);
         }
     }
@@ -135,7 +135,7 @@ impl ElfWriter {
     ///
     /// Sets `sh_entsize = 1` (byte) and `sh_addralign = 8`: a BW
     /// (byte-width) data section, addressed by the byte.
-    pub fn add_data_section(&mut self, name: &str, data: &[u8]) -> u16 {
+    pub fn add_data_section(&mut self, name: &str, data: &[u8]) -> u32 {
         let idx = self.add_section(name, SHT_PROGBITS, SHF_ALLOC | SHF_WRITE, data);
         if let Some(sec) = self.sections.last_mut() {
             sec.entsize = 1;
@@ -148,7 +148,7 @@ impl ElfWriter {
     /// five bytes a word, or `MemKind::PmWord`, six), aligned to
     /// `align_words` words.  Its symbol values and relocation offsets
     /// count words; `finish` records the kind in an attributes section.
-    pub fn add_word_data_section(&mut self, name: &str, data: &[u8], kind: MemKind, align_words: u32) -> u16 {
+    pub fn add_word_data_section(&mut self, name: &str, data: &[u8], kind: MemKind, align_words: u32) -> u32 {
         let idx = self.add_section(name, SHT_PROGBITS, SHF_ALLOC | SHF_WRITE, data);
         if let Some(sec) = self.sections.last_mut() {
             sec.entsize = 1;
@@ -159,12 +159,12 @@ impl ElfWriter {
     }
 
     /// Add a read-only data section (SHT_PROGBITS, SHF_ALLOC).
-    pub fn add_rodata_section(&mut self, name: &str, data: &[u8]) -> u16 {
+    pub fn add_rodata_section(&mut self, name: &str, data: &[u8]) -> u32 {
         self.add_section(name, SHT_PROGBITS, SHF_ALLOC, data)
     }
 
     /// Add a BSS section (SHT_NOBITS, SHF_ALLOC|SHF_WRITE).
-    pub fn add_bss_section(&mut self, name: &str, size: u32) -> u16 {
+    pub fn add_bss_section(&mut self, name: &str, size: u32) -> u32 {
         self.sections.push(Section {
             name: name.to_string(),
             sh_type: SHT_NOBITS,
@@ -176,11 +176,11 @@ impl ElfWriter {
             mem_kind: MemKind::Byte,
         });
         // Section indices: 0 = NULL, 1..N = user sections
-        self.sections.len() as u16
+        self.sections.len() as u32
     }
 
     /// Add a custom section with explicit type and flags.
-    pub fn add_section(&mut self, name: &str, sh_type: u32, sh_flags: u32, data: &[u8]) -> u16 {
+    pub fn add_section(&mut self, name: &str, sh_type: u32, sh_flags: u32, data: &[u8]) -> u32 {
         self.sections.push(Section {
             name: name.to_string(),
             sh_type,
@@ -191,11 +191,11 @@ impl ElfWriter {
             entsize: 0,
             mem_kind: MemKind::Byte,
         });
-        self.sections.len() as u16
+        self.sections.len() as u32
     }
 
     /// Add a global function symbol in the given section.
-    pub fn add_function(&mut self, name: &str, section: u16, offset: u32, size: u32) {
+    pub fn add_function(&mut self, name: &str, section: u32, offset: u32, size: u32) {
         self.symbols.push(Symbol {
             name: name.to_string(),
             section_idx: section,
@@ -207,7 +207,7 @@ impl ElfWriter {
     }
 
     /// Add a weak function symbol in the given section.
-    pub fn add_weak_function(&mut self, name: &str, section: u16, offset: u32, size: u32) {
+    pub fn add_weak_function(&mut self, name: &str, section: u32, offset: u32, size: u32) {
         self.symbols.push(Symbol {
             name: name.to_string(),
             section_idx: section,
@@ -219,7 +219,7 @@ impl ElfWriter {
     }
 
     /// Add a global object (data) symbol.
-    pub fn add_object(&mut self, name: &str, section: u16, offset: u32, size: u32) {
+    pub fn add_object(&mut self, name: &str, section: u32, offset: u32, size: u32) {
         self.symbols.push(Symbol {
             name: name.to_string(),
             section_idx: section,
@@ -231,7 +231,7 @@ impl ElfWriter {
     }
 
     /// Add a weak object symbol.
-    pub fn add_weak_object(&mut self, name: &str, section: u16, offset: u32, size: u32) {
+    pub fn add_weak_object(&mut self, name: &str, section: u32, offset: u32, size: u32) {
         self.symbols.push(Symbol {
             name: name.to_string(),
             section_idx: section,
@@ -255,7 +255,7 @@ impl ElfWriter {
     }
 
     /// Add a local symbol.
-    pub fn add_local(&mut self, name: &str, section: u16, offset: u32) {
+    pub fn add_local(&mut self, name: &str, section: u32, offset: u32) {
         self.symbols.push(Symbol {
             name: name.to_string(),
             section_idx: section,
@@ -281,7 +281,7 @@ impl ElfWriter {
 
     /// Add a local data-object symbol (`STT_OBJECT`). Used for static /
     /// file-scope initialised data (e.g. string literals).
-    pub fn add_local_object(&mut self, name: &str, section: u16, offset: u32, size: u32) {
+    pub fn add_local_object(&mut self, name: &str, section: u32, offset: u32, size: u32) {
         self.symbols.push(Symbol {
             name: name.to_string(),
             section_idx: section,
@@ -295,7 +295,7 @@ impl ElfWriter {
     /// Add a relocation entry for a section.
     pub fn add_relocation(
         &mut self,
-        section: u16,
+        section: u32,
         offset: u32,
         symbol: &str,
         rela_type: u8,
@@ -333,7 +333,7 @@ impl ElfWriter {
         }
         let mut w = self.clone();
         let idx = w.add_section(".sel.attributes", SHT_ATTRIBUTES, 0, &write_mem_kinds(&kinds));
-        w.sections[usize::from(idx) - 1].alignment = 1;
+        w.sections[idx as usize - 1].alignment = 1;
         w.finish_sections()
     }
 
@@ -386,6 +386,9 @@ impl ElfWriter {
 
         // Build symtab bytes
         let mut symtab_data = vec![0u8; total_syms * SYM_ENTRY_SIZE];
+        // Extended section indexes (SHT_SYMTAB_SHNDX), for symbols in
+        // sections past 0xfeff; the table is written only if one is.
+        let mut shndx_words = vec![0u32; total_syms];
 
         // Symbol [0]: null (already zeroed)
 
@@ -400,8 +403,11 @@ impl ElfWriter {
             symtab_data[base + 12] = (STB_LOCAL << 4) | STT_SECTION;
             // st_other = 0
             // st_shndx = section index (1-based, matching user section)
-            let shndx = (i + 1) as u16;
-            symtab_data[base + 14..base + 16].copy_from_slice(&e.write_u16(shndx));
+            let (raw, ext) = shndx_to_raw((i + 1) as u32);
+            symtab_data[base + 14..base + 16].copy_from_slice(&e.write_u16(raw));
+            if let Some(x) = ext {
+                shndx_words[idx] = x;
+            }
         }
 
         // Local user symbols
@@ -418,6 +424,7 @@ impl ElfWriter {
                     sym_type: sym.sym_type,
                     st_shndx: sym.section_idx,
                 },
+                &mut shndx_words,
                 e,
             );
         }
@@ -436,6 +443,7 @@ impl ElfWriter {
                     sym_type: sym.sym_type,
                     st_shndx: sym.section_idx,
                 },
+                &mut shndx_words,
                 e,
             );
         }
@@ -457,7 +465,7 @@ impl ElfWriter {
         }
 
         // Group relocations by target section
-        let mut rela_by_section: std::collections::BTreeMap<u16, Vec<&Relocation>> =
+        let mut rela_by_section: std::collections::BTreeMap<u32, Vec<&Relocation>> =
             std::collections::BTreeMap::new();
         for rela in &self.relocations {
             rela_by_section
@@ -467,7 +475,7 @@ impl ElfWriter {
         }
 
         // Build rela section data
-        let rela_sections: Vec<(u16, Vec<u8>)> = rela_by_section
+        let rela_sections: Vec<(u32, Vec<u8>)> = rela_by_section
             .iter()
             .map(|(&sec_idx, relas)| {
                 let mut data = Vec::with_capacity(relas.len() * RELA_ENTRY_SIZE);
@@ -518,6 +526,13 @@ impl ElfWriter {
             shstrtab.push(0);
         }
 
+        // Name for .symtab_shndx, written only when needed
+        let shndx_needed = shndx_words.iter().any(|&w| w != 0);
+        let shndx_name_off = shstrtab.len() as u32;
+        if shndx_needed {
+            shstrtab.extend_from_slice(b".symtab_shndx\0");
+        }
+
         // Name for .shstrtab
         let shstrtab_name_off = shstrtab.len() as u32;
         shstrtab.extend_from_slice(b".shstrtab\0");
@@ -528,12 +543,14 @@ impl ElfWriter {
         //   [N+1] .strtab
         //   [N+2] .symtab
         //   [N+3..] .rela.* sections
+        //   [..] .symtab_shndx, if any symbol needs it
         //   [last] .shstrtab
         let num_user = self.sections.len();
         let strtab_shidx = num_user + 1;
         let symtab_shidx = num_user + 2;
         let rela_shidx_base = num_user + 3;
-        let shstrtab_shidx = rela_shidx_base + rela_sections.len();
+        let shndx_shidx = rela_shidx_base + rela_sections.len();
+        let shstrtab_shidx = shndx_shidx + usize::from(shndx_needed);
         let total_shdrs = shstrtab_shidx + 1;
 
         // Compute file offsets for section contents
@@ -568,6 +585,12 @@ impl ElfWriter {
             offset = off + rela_data.len();
         }
 
+        // .symtab_shndx offset (align to 4)
+        let shndx_file_off = align_up(offset, 4);
+        if shndx_needed {
+            offset = shndx_file_off + 4 * shndx_words.len();
+        }
+
         // .shstrtab offset
         let shstrtab_file_off = align_up(offset, 1);
         offset = shstrtab_file_off + shstrtab.len();
@@ -593,8 +616,8 @@ impl ElfWriter {
         out[40..42].copy_from_slice(&e.write_u16(ELF_HEADER_SIZE as u16)); // e_ehsize
                                                                            // e_phentsize = 0, e_phnum = 0
         out[46..48].copy_from_slice(&e.write_u16(SHDR_SIZE as u16)); // e_shentsize
-        out[48..50].copy_from_slice(&e.write_u16(total_shdrs as u16)); // e_shnum
-        out[50..52].copy_from_slice(&e.write_u16(shstrtab_shidx as u16)); // e_shstrndx
+        // e_shnum and e_shstrndx, extended into section 0 if need be
+        write_section_counts(&mut out, shtab_off, total_shdrs, shstrtab_shidx, e);
 
         // Write user section contents
         for (i, sec) in self.sections.iter().enumerate() {
@@ -614,6 +637,14 @@ impl ElfWriter {
         for (i, (_, rela_data)) in rela_sections.iter().enumerate() {
             let off = rela_file_offs[i];
             out[off..off + rela_data.len()].copy_from_slice(rela_data);
+        }
+
+        // Write .symtab_shndx
+        if shndx_needed {
+            for (i, w) in shndx_words.iter().enumerate() {
+                let at = shndx_file_off + 4 * i;
+                out[at..at + 4].copy_from_slice(&e.write_u32(*w));
+            }
         }
 
         // Write .shstrtab
@@ -711,6 +742,26 @@ impl ElfWriter {
             );
         }
 
+        // .symtab_shndx section header
+        if shndx_needed {
+            write_shdr(
+                &mut out,
+                shtab_off + shndx_shidx * SHDR_SIZE,
+                &ShdrFields {
+                    sh_name: shndx_name_off,
+                    sh_type: SHT_SYMTAB_SHNDX,
+                    sh_flags: 0,
+                    sh_offset: shndx_file_off as u32,
+                    sh_size: 4 * shndx_words.len() as u32,
+                    sh_link: symtab_shidx as u32,
+                    sh_info: 0,
+                    sh_addralign: 4,
+                    sh_entsize: 4,
+                },
+                e,
+            );
+        }
+
         // .shstrtab section header
         write_shdr(
             &mut out,
@@ -746,17 +797,21 @@ struct SymEntryFields {
     st_size: u32,
     binding: u8,
     sym_type: u8,
-    st_shndx: u16,
+    st_shndx: u32,
 }
 
-fn write_sym_entry(buf: &mut [u8], idx: usize, f: &SymEntryFields, e: Endian) {
+fn write_sym_entry(buf: &mut [u8], idx: usize, f: &SymEntryFields, shndx_words: &mut [u32], e: Endian) {
     let base = idx * SYM_ENTRY_SIZE;
     buf[base..base + 4].copy_from_slice(&e.write_u32(f.st_name));
     buf[base + 4..base + 8].copy_from_slice(&e.write_u32(f.st_value));
     buf[base + 8..base + 12].copy_from_slice(&e.write_u32(f.st_size));
     buf[base + 12] = (f.binding << 4) | f.sym_type;
     buf[base + 13] = 0; // st_other
-    buf[base + 14..base + 16].copy_from_slice(&e.write_u16(f.st_shndx));
+    let (raw, ext) = shndx_to_raw(f.st_shndx);
+    buf[base + 14..base + 16].copy_from_slice(&e.write_u16(raw));
+    if let Some(x) = ext {
+        shndx_words[idx] = x;
+    }
 }
 
 struct ShdrFields {
@@ -793,7 +848,7 @@ mod tests {
     fn get_section_headers(data: &[u8]) -> (elf::Elf32Header, Vec<elf::Elf32Shdr>) {
         let hdr = elf::parse_header(data).unwrap();
         let mut shdrs = Vec::new();
-        for i in 0..hdr.e_shnum as usize {
+        for i in 0..hdr.shnum {
             let off = hdr.e_shoff as usize + i * hdr.e_shentsize as usize;
             shdrs.push(elf::parse_section_header(&data[off..], hdr.ei_data));
         }
@@ -806,7 +861,7 @@ mod tests {
         hdr: &elf::Elf32Header,
         shdrs: &[elf::Elf32Shdr],
     ) -> &'a [u8] {
-        let shstrtab = &shdrs[hdr.e_shstrndx as usize];
+        let shstrtab = &shdrs[hdr.shstrndx];
         let off = shstrtab.sh_offset as usize;
         &data[off..off + shstrtab.sh_size as usize]
     }
@@ -839,7 +894,7 @@ mod tests {
         let mut result = Vec::new();
         for i in 0..nsyms {
             let off = sym_off + i * SYM_ENTRY_SIZE;
-            let sym = elf::parse_symbol(&data[off..], e);
+            let sym = elf::ShndxTable::none(e).symbol(&data[off..], 0).unwrap();
             let name = elf::read_string_at(strtab, sym.st_name).to_string();
             result.push((sym, name));
         }
@@ -1089,5 +1144,71 @@ mod tests {
 
         let off = note_sec.sh_offset as usize;
         assert_eq!(&elf[off..off + note_data.len()], note_data);
+    }
+
+    /// Past 0xfeff sections the counts go into section 0 and symbols'
+    /// indexes into SHT_SYMTAB_SHNDX (gABI extended numbering); they
+    /// were cut to 16 bits.  Written and read back both ways.
+    #[test]
+    fn extended_section_numbering() {
+        let n = 0xff10u32;
+        let mut w = ElfWriter::new();
+        for i in 0..n {
+            let idx = w.add_data_section(&format!("seg_d{i}"), &i.to_le_bytes());
+            assert_eq!(idx, i + 1);
+        }
+        w.add_object("low", 3, 0, 4);
+        w.add_object("high", n, 0, 4);
+        w.add_object("edge", 0xff00, 0, 4);
+        let elf = w.finish();
+
+        assert_eq!(u16::from_le_bytes([elf[48], elf[49]]), 0, "e_shnum");
+        assert_eq!(u16::from_le_bytes([elf[50], elf[51]]), elf::SHN_XINDEX, "e_shstrndx");
+        let hdr = elf::parse_header(&elf).unwrap();
+        let shdrs = elf::section_headers(&elf, &hdr).unwrap();
+        assert_eq!(shdrs.len(), hdr.shnum);
+        assert!(hdr.shnum > n as usize + 4);
+        let shstrtab = get_shstrtab(&elf, &hdr, &shdrs);
+        assert_eq!(elf::read_string_at(shstrtab, shdrs[n as usize].sh_name), format!("seg_d{}", n - 1));
+        assert_eq!(elf::read_string_at(shstrtab, shdrs[hdr.shstrndx].sh_name), ".shstrtab");
+
+        let symtab = shdrs.iter().position(|s| s.sh_type == elf::SHT_SYMTAB).unwrap();
+        let shndx = elf::ShndxTable::of(&elf, &shdrs, symtab, hdr.ei_data).unwrap();
+        let st = &shdrs[symtab];
+        let strtab = &shdrs[st.sh_link as usize];
+        let strs = &elf[strtab.sh_offset as usize..(strtab.sh_offset + strtab.sh_size) as usize];
+        let mut found = std::collections::BTreeMap::new();
+        for i in 0..(st.sh_size / 16) as usize {
+            let off = st.sh_offset as usize + 16 * i;
+            let sym = shndx.symbol(&elf[off..], i).unwrap();
+            found.insert(elf::read_string_at(strs, sym.st_name).to_string(), sym.st_shndx);
+        }
+        assert_eq!(found["low"], 3);
+        assert_eq!(found["high"], n);
+        assert_eq!(found["edge"], 0xff00);
+        let globals = elf::extract_global_symbols(&elf).unwrap();
+        assert!(globals.iter().any(|g| g == "high"));
+        // The section the high symbol names holds its word.
+        let sec = &shdrs[n as usize];
+        assert_eq!(&elf[sec.sh_offset as usize..sec.sh_offset as usize + 4], &(n - 1).to_le_bytes());
+    }
+
+    /// A symbol whose raw index says "extended" but whose table entry
+    /// is missing is refused, not read as section 0xffff.
+    #[test]
+    fn extended_index_without_its_table_is_refused() {
+        let mut w = ElfWriter::new();
+        let sec = w.add_data_section("seg_d", &[1, 2, 3, 4]);
+        w.add_object("x", sec, 0, 4);
+        let mut elf = w.finish();
+        let hdr = elf::parse_header(&elf).unwrap();
+        let shdrs = elf::section_headers(&elf, &hdr).unwrap();
+        let symtab = shdrs.iter().position(|s| s.sh_type == elf::SHT_SYMTAB).unwrap();
+        let st = &shdrs[symtab];
+        let last = st.sh_offset as usize + st.sh_size as usize - 16;
+        elf[last + 14..last + 16].copy_from_slice(&elf::SHN_XINDEX.to_le_bytes());
+        assert!(elf::extract_global_symbols(&elf).is_err());
+        let shndx = elf::ShndxTable::of(&elf, &shdrs, symtab, hdr.ei_data).unwrap();
+        assert!(shndx.symbol(&elf[last..], (st.sh_size / 16) as usize - 1).is_err());
     }
 }

@@ -60,7 +60,7 @@ pub fn replace_section(elf_data: &[u8], section_name: &str, new_data: &[u8]) -> 
     }
 
     // Update each section header.
-    for i in 0..hdr.e_shnum as usize {
+    for i in 0..hdr.shnum {
         let shdr_off = sh_table_off + i * shent;
         if shdr_off + shent > out.len() {
             break;
@@ -163,12 +163,12 @@ fn find_section(elf_data: &[u8], section_name: &str) -> Result<(usize, elf::Elf3
     let shent = hdr.e_shentsize as usize;
     let shoff = hdr.e_shoff as usize;
 
-    if hdr.e_shnum == 0 || hdr.e_shstrndx == 0 {
+    if hdr.shnum == 0 || hdr.shstrndx == 0 {
         return Err(Error::SectionNotFound(section_name.into()));
     }
 
     // Load the section name string table.
-    let strtab_hdr_off = shoff + hdr.e_shstrndx as usize * shent;
+    let strtab_hdr_off = shoff + hdr.shstrndx * shent;
     if strtab_hdr_off + shent > elf_data.len() {
         return Err(Error::SectionNotFound(section_name.into()));
     }
@@ -180,7 +180,7 @@ fn find_section(elf_data: &[u8], section_name: &str) -> Result<(usize, elf::Elf3
     }
     let strtab = &elf_data[strtab_off..strtab_off + strtab_sz];
 
-    for i in 0..hdr.e_shnum as usize {
+    for i in 0..hdr.shnum {
         let off = shoff + i * shent;
         if off + shent > elf_data.len() {
             break;

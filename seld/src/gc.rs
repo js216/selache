@@ -2,7 +2,7 @@
 // gc.rs --- Section-level dead-code elimination (reachability GC)
 // Copyright (c) 2026 Jakob Kastelic
 
-use selelf::elf::{self, SHN_UNDEF, SHT_NOBITS, SHT_PROGBITS, SHT_RELA};
+use selelf::elf::{self, SHT_NOBITS, SHT_PROGBITS, SHT_RELA};
 
 use crate::error::{Error, Result};
 use crate::ldf_ast::Ldf;
@@ -233,19 +233,20 @@ pub fn compute_liveness(
                         )));
                     }
                     let (sym, name) = &syms[sym_idx];
-                    if sym.st_shndx == SHN_UNDEF {
-                        // Cross-object reference: resolve via the
-                        // global symbol table (with alias search) and
-                        // mark the defining section live.
+                    if resolve::binds_by_name(sym) {
+                        // A global: resolve via the global symbol
+                        // table (with alias search) and mark the
+                        // defining section live, which for a weak one
+                        // defined here may be another object's.
                         mark_symbol_live(name, objects, &symtabs, symtab, &mut live);
                     } else {
                         // Intra-object reference: the symbol's
                         // `st_shndx` directly names the live section.
-                        // `SHN_ABS` and other special indices (>=
-                        // 0xff00) are not real sections and do not
-                        // mark anything live.
+                        // `SHN_ABS` and other reserved indices are
+                        // not real sections and do not mark anything
+                        // live.
                         let target_sec = sym.st_shndx as usize;
-                        if target_sec < live[obj_idx].len() && sym.st_shndx < 0xff00 {
+                        if target_sec < live[obj_idx].len() && selelf::elf::is_real_shndx(sym.st_shndx) {
                             live[obj_idx][target_sec] = true;
                         }
                     }
@@ -291,7 +292,7 @@ fn mark_symbol_live(
     let Some(r) = resolved else { return };
     // `SHN_ABS` entries (script constants and similar) have no
     // containing section; they cannot mark anything live.
-    if r.section_idx >= 0xff00 {
+    if !selelf::elf::is_real_shndx(r.section_idx) {
         return;
     }
     let obj_idx = r.object_idx;
@@ -410,7 +411,7 @@ mod tests {
 
     /// Build a `SymbolTable` whose entries point into the `objects`
     /// slice. Each entry maps a name to an `(object_idx, section_idx)`.
-    fn make_symtab(entries: &[(&str, usize, u16)]) -> SymbolTable {
+    fn make_symtab(entries: &[(&str, usize, u32)]) -> SymbolTable {
         let mut symbols = BTreeMap::new();
         for (name, obj_idx, sec_idx) in entries {
             symbols.insert(
@@ -584,7 +585,7 @@ mod tests {
         // Layout: index 0 null section, then one PROGBITS per name,
         // then a SYMTAB section, then a STRTAB, then relocation
         // sections. The ELF32 symbol entry size is 16 bytes in the
-        // little-endian encoding `selelf::elf::parse_symbol` expects.
+        // little-endian encoding `selelf::elf::ShndxTable::symbol` expects.
         let mut data: Vec<u8> = Vec::new();
         let mut sections: Vec<Elf32Shdr> = Vec::new();
         let mut names: Vec<String> = Vec::new();

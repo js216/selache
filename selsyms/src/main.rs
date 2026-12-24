@@ -54,10 +54,11 @@ fn print_symbols(data: &[u8], opts: &cli::Options, w: &mut dyn Write) -> error::
     let hdr = elf::parse_header(data)?;
     let sections = parse_sections(data, &hdr)?;
 
-    for sec in &sections {
+    for (sec_idx, sec) in sections.iter().enumerate() {
         if sec.sh_type != SHT_SYMTAB {
             continue;
         }
+        let shndx = elf::ShndxTable::of(data, &sections, sec_idx, hdr.ei_data)?;
 
         let strtab = load_strtab(data, &sections, sec.sh_link as usize)?;
         let sym_off = sec.sh_offset as usize;
@@ -78,7 +79,7 @@ fn print_symbols(data: &[u8], opts: &cli::Options, w: &mut dyn Write) -> error::
             if off + entsize > data.len() {
                 break;
             }
-            let sym = elf::parse_symbol(&data[off..], hdr.ei_data);
+            let sym = shndx.symbol(&data[off..], i)?;
 
             let bind = sym.bind();
             if bind != STB_GLOBAL && bind != STB_WEAK {
@@ -126,17 +127,7 @@ fn print_symbols(data: &[u8], opts: &cli::Options, w: &mut dyn Write) -> error::
 }
 
 fn parse_sections(data: &[u8], hdr: &Elf32Header) -> error::Result<Vec<Elf32Shdr>> {
-    let mut sections = Vec::with_capacity(hdr.e_shnum as usize);
-    for i in 0..hdr.e_shnum as usize {
-        let off = hdr.e_shoff as usize + i * hdr.e_shentsize as usize;
-        if off + hdr.e_shentsize as usize > data.len() {
-            return Err(
-                selelf::error::Error::InvalidElf("section header out of bounds".into()).into(),
-            );
-        }
-        sections.push(elf::parse_section_header(&data[off..], hdr.ei_data));
-    }
-    Ok(sections)
+    Ok(elf::section_headers(data, hdr)?)
 }
 
 fn load_strtab(data: &[u8], sections: &[Elf32Shdr], idx: usize) -> error::Result<Vec<u8>> {

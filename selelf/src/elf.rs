@@ -12,9 +12,64 @@ pub const SHT_SYMTAB: u32 = 2;
 pub const SHT_STRTAB: u32 = 3;
 pub const STB_GLOBAL: u8 = 1;
 pub const STB_WEAK: u8 = 2;
-pub const SHN_UNDEF: u16 = 0;
-/// The section index of an absolute symbol: its value is its address.
-pub const SHN_ABS: u16 = 0xfff1;
+
+// Section indexes.  A symbol's section index, as `Elf32Sym::st_shndx`
+// holds it, is resolved: a real index in full, past the 16 bits of the
+// field (gABI extended numbering, SHN_XINDEX and SHT_SYMTAB_SHNDX),
+// and a reserved one moved up out of the way of real ones, so that
+// section 0xfff1 of an object with that many is never taken for
+// SHN_ABS.  `shndx_from_raw` and `shndx_to_raw` convert.
+pub const SHN_UNDEF: u32 = 0;
+/// The section index of an absolute symbol: its value is its address
+/// (raw 0xfff1).
+pub const SHN_ABS: u32 = 0xffff_fff1;
+/// A common symbol (raw 0xfff2).
+pub const SHN_COMMON: u32 = 0xffff_fff2;
+/// The first reserved raw index.
+pub const SHN_LORESERVE: u16 = 0xff00;
+/// Raw: the real index is elsewhere (section 0, or SHT_SYMTAB_SHNDX).
+pub const SHN_XINDEX: u16 = 0xffff;
+/// The extended section indexes of a symbol table.
+pub const SHT_SYMTAB_SHNDX: u32 = 18;
+
+/// Whether a resolved section index names a real section.
+pub fn is_real_shndx(shndx: u32) -> bool {
+    shndx != SHN_UNDEF && shndx < 0xffff_ff00
+}
+
+/// The resolved index of a raw, 16-bit reserved one (not SHN_XINDEX).
+fn reserved_shndx(raw: u16) -> u32 {
+    0xffff_0000 | u32::from(raw)
+}
+
+/// Write a file's section count and section-name table index into
+/// its ELF header at `out[0..52]` and, when either does not fit 16
+/// bits, into section 0 at `out[shoff..]` (gABI extended numbering).
+/// Section 0 must be there, zeroed.
+pub fn write_section_counts(out: &mut [u8], shoff: usize, shnum: usize, shstrndx: usize, e: Endian) {
+    let big_num = shnum >= usize::from(SHN_LORESERVE);
+    let big_str = shstrndx >= usize::from(SHN_LORESERVE);
+    out[48..50].copy_from_slice(&e.write_u16(if big_num { 0 } else { shnum as u16 }));
+    out[50..52].copy_from_slice(&e.write_u16(if big_str { SHN_XINDEX } else { shstrndx as u16 }));
+    if big_num {
+        out[shoff + 20..shoff + 24].copy_from_slice(&e.write_u32(shnum as u32));
+    }
+    if big_str {
+        out[shoff + 24..shoff + 28].copy_from_slice(&e.write_u32(shstrndx as u32));
+    }
+}
+
+/// A symbol's raw 16-bit index and, when it does not fit, the word
+/// for its SHT_SYMTAB_SHNDX entry.
+pub fn shndx_to_raw(shndx: u32) -> (u16, Option<u32>) {
+    if shndx >= 0xffff_ff00 {
+        (shndx as u16, None)
+    } else if shndx >= u32::from(SHN_LORESERVE) {
+        (SHN_XINDEX, Some(shndx))
+    } else {
+        (shndx as u16, None)
+    }
+}
 
 // ELF object file types
 pub const ET_REL: u16 = 1;
@@ -204,8 +259,12 @@ pub struct Elf32Header {
     pub e_phentsize: u16,
     pub e_phnum: u16,
     pub e_shentsize: u16,
-    pub e_shnum: u16,
-    pub e_shstrndx: u16,
+    /// The number of section headers, read from section 0's sh_size
+    /// when it does not fit e_shnum (extended numbering).
+    pub shnum: usize,
+    /// The section name string table's index, read from section 0's
+    /// sh_link when it does not fit e_shstrndx.
+    pub shstrndx: usize,
 }
 
 #[derive(Debug)]
@@ -229,7 +288,8 @@ pub struct Elf32Sym {
     pub st_size: u32,
     pub st_info: u8,
     pub st_other: u8,
-    pub st_shndx: u16,
+    /// The resolved section index; see `SHN_UNDEF`.
+    pub st_shndx: u32,
 }
 
 impl Elf32Sym {
@@ -283,6 +343,20 @@ pub fn parse_header(data: &[u8]) -> Result<Elf32Header> {
         _ => return Err(Error::InvalidElf("invalid endianness".into())),
     };
     let e = endian;
+    let shoff = e.read_u32(&data[32..]) as usize;
+    let shentsize = e.read_u16(&data[46..]) as usize;
+    let raw_shnum = e.read_u16(&data[48..]);
+    let raw_shstrndx = e.read_u16(&data[50..]);
+    // Extended numbering: e_shnum 0 with section headers, or
+    // e_shstrndx SHN_XINDEX, put the true values in section 0.
+    let sh0 = || -> Result<Elf32Shdr> {
+        if shentsize < 40 || shoff.checked_add(40).is_none_or(|end| end > data.len()) {
+            return Err(Error::InvalidElf("extended section numbering without section 0".into()));
+        }
+        Ok(parse_section_header(&data[shoff..], e))
+    };
+    let shnum = if raw_shnum == 0 && shoff != 0 { sh0()?.sh_size as usize } else { raw_shnum as usize };
+    let shstrndx = if raw_shstrndx == SHN_XINDEX { sh0()?.sh_link as usize } else { raw_shstrndx as usize };
     Ok(Elf32Header {
         ei_data: endian,
         ei_class: data[4],
@@ -299,8 +373,8 @@ pub fn parse_header(data: &[u8]) -> Result<Elf32Header> {
         e_phentsize: e.read_u16(&data[42..]),
         e_phnum: e.read_u16(&data[44..]),
         e_shentsize: e.read_u16(&data[46..]),
-        e_shnum: e.read_u16(&data[48..]),
-        e_shstrndx: e.read_u16(&data[50..]),
+        shnum,
+        shstrndx,
     })
 }
 
@@ -320,15 +394,76 @@ pub fn parse_section_header(data: &[u8], endian: Endian) -> Elf32Shdr {
     }
 }
 
-pub fn parse_symbol(data: &[u8], endian: Endian) -> Elf32Sym {
-    let e = endian;
-    Elf32Sym {
-        st_name: e.read_u32(&data[0..]),
-        st_value: e.read_u32(&data[4..]),
-        st_size: e.read_u32(&data[8..]),
-        st_info: data[12],
-        st_other: data[13],
-        st_shndx: e.read_u16(&data[14..]),
+/// All section headers of a file, `hdr.shnum` of them (extended
+/// numbering resolved), each checked to lie within the file.
+pub fn section_headers(data: &[u8], hdr: &Elf32Header) -> Result<Vec<Elf32Shdr>> {
+    let ent = hdr.e_shentsize as usize;
+    if hdr.shnum != 0 && ent < 40 {
+        return Err(Error::InvalidElf(format!("section headers of {ent} bytes")));
+    }
+    let mut sections = Vec::with_capacity(hdr.shnum.min(data.len() / 40 + 1));
+    for i in 0..hdr.shnum {
+        let off = (hdr.e_shoff as usize)
+            .checked_add(i.checked_mul(ent).unwrap_or(usize::MAX))
+            .filter(|off| off.checked_add(ent).is_some_and(|end| end <= data.len()))
+            .ok_or_else(|| Error::InvalidElf("section header out of bounds".into()))?;
+        sections.push(parse_section_header(&data[off..], hdr.ei_data));
+    }
+    Ok(sections)
+}
+
+/// The extended section indexes (SHT_SYMTAB_SHNDX) of one symbol
+/// table, empty when it has none.  Every symbol is read through one, so
+/// that a symbol in a section past index 0xfeff is never misread.
+pub struct ShndxTable<'a> {
+    words: &'a [u8],
+    endian: Endian,
+}
+
+impl<'a> ShndxTable<'a> {
+    /// No extended indexes: for tables known to have none.
+    pub fn none(endian: Endian) -> Self {
+        ShndxTable { words: &[], endian }
+    }
+
+    /// The extended indexes of the symbol table at section `symtab`.
+    pub fn of(data: &'a [u8], sections: &[Elf32Shdr], symtab: usize, endian: Endian) -> Result<Self> {
+        let Some(s) = sections.iter().find(|s| s.sh_type == SHT_SYMTAB_SHNDX && s.sh_link as usize == symtab) else {
+            return Ok(Self::none(endian));
+        };
+        let (off, size) = (s.sh_offset as usize, s.sh_size as usize);
+        let words = off
+            .checked_add(size)
+            .and_then(|end| data.get(off..end))
+            .ok_or_else(|| Error::InvalidElf("the extended section index table runs past the file".into()))?;
+        Ok(ShndxTable { words, endian })
+    }
+
+    /// Symbol `i` of the table, whose entry starts at `data`.
+    pub fn symbol(&self, data: &[u8], i: usize) -> Result<Elf32Sym> {
+        let e = self.endian;
+        if data.len() < 16 {
+            return Err(Error::InvalidElf(format!("symbol {i} runs past the file")));
+        }
+        let raw = e.read_u16(&data[14..]);
+        let st_shndx = if raw == SHN_XINDEX {
+            let w = i.checked_mul(4).and_then(|at| self.words.get(at..at + 4)).ok_or_else(|| {
+                Error::InvalidElf(format!("symbol {i} has an extended section index but no table entry"))
+            })?;
+            e.read_u32(w)
+        } else if raw >= SHN_LORESERVE {
+            reserved_shndx(raw)
+        } else {
+            u32::from(raw)
+        };
+        Ok(Elf32Sym {
+            st_name: e.read_u32(&data[0..]),
+            st_value: e.read_u32(&data[4..]),
+            st_size: e.read_u32(&data[8..]),
+            st_info: data[12],
+            st_other: data[13],
+            st_shndx,
+        })
     }
 }
 
@@ -462,24 +597,16 @@ pub fn extract_global_symbols(data: &[u8]) -> Result<Vec<String>> {
     let hdr = parse_header(data)?;
     let e = hdr.ei_data;
 
-    if hdr.e_shoff == 0 || hdr.e_shnum == 0 {
+    if hdr.e_shoff == 0 || hdr.shnum == 0 {
         return Ok(Vec::new());
     }
 
-    // Read all section headers
-    let mut sections = Vec::with_capacity(hdr.e_shnum as usize);
-    for i in 0..hdr.e_shnum as usize {
-        let off = hdr.e_shoff as usize + i * hdr.e_shentsize as usize;
-        if off + hdr.e_shentsize as usize > data.len() {
-            return Err(Error::InvalidElf("section header out of bounds".into()));
-        }
-        sections.push(parse_section_header(&data[off..], e));
-    }
+    let sections = section_headers(data, &hdr)?;
 
     // Collect section names from shstrtab
     let mut section_names = std::collections::HashSet::new();
-    if (hdr.e_shstrndx as usize) < sections.len() {
-        let shstrtab_sec = &sections[hdr.e_shstrndx as usize];
+    if hdr.shstrndx < sections.len() {
+        let shstrtab_sec = &sections[hdr.shstrndx];
         let shstrtab_off = shstrtab_sec.sh_offset as usize;
         let shstrtab_sz = shstrtab_sec.sh_size as usize;
         if shstrtab_off + shstrtab_sz <= data.len() {
@@ -495,10 +622,11 @@ pub fn extract_global_symbols(data: &[u8]) -> Result<Vec<String>> {
 
     // Find SHT_SYMTAB
     let mut symbols = Vec::new();
-    for sec in &sections {
+    for (sec_idx, sec) in sections.iter().enumerate() {
         if sec.sh_type != SHT_SYMTAB {
             continue;
         }
+        let shndx = ShndxTable::of(data, &sections, sec_idx, e)?;
         let sym_off = sec.sh_offset as usize;
         let sym_sz = sec.sh_size as usize;
         let entsize = if sec.sh_entsize > 0 {
@@ -531,7 +659,7 @@ pub fn extract_global_symbols(data: &[u8]) -> Result<Vec<String>> {
             if off + entsize > data.len() {
                 break;
             }
-            let sym = parse_symbol(&data[off..], e);
+            let sym = shndx.symbol(&data[off..], i)?;
 
             // Skip undefined symbols
             if sym.st_shndx == SHN_UNDEF {

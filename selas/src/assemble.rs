@@ -1732,7 +1732,7 @@ fn emit_elf_bytes(
     // Add sections and collect their ELF section indices. VISA-encoded PM
     // sections use the short-word layout (alignment 1, entsize 1) so the
     // linker accepts them when cross-linking against `-swc` C objects.
-    let mut elf_indices: Vec<u16> = Vec::new();
+    let mut elf_indices: Vec<u32> = Vec::new();
     for (name, sec_data) in sections {
         let idx = if sec_data.is_visa {
             let idx = writer.add_text_section_sw(name, &sec_data.code);
@@ -1877,10 +1877,10 @@ fn find_section_by_name(
 ) -> Option<selelf::elf::Elf32Shdr> {
     let shoff = hdr.e_shoff as usize;
     let shentsize = hdr.e_shentsize as usize;
-    let shnum = hdr.e_shnum as usize;
+    let shnum = hdr.shnum;
 
     // Locate the section-header string table.
-    let strtab_off = shoff + hdr.e_shstrndx as usize * shentsize;
+    let strtab_off = shoff + hdr.shstrndx * shentsize;
     let strtab_shdr = selelf::elf::parse_section_header(&data[strtab_off..], hdr.ei_data);
     let strtab_start = strtab_shdr.sh_offset as usize;
     let strtab_end = strtab_start + strtab_shdr.sh_size as usize;
@@ -2028,7 +2028,7 @@ mod tests {
              .ENDSEG;\n",
         );
         let hdr = selelf::elf::parse_header(&data).unwrap();
-        let sections: Vec<_> = (0..hdr.e_shnum as usize)
+        let sections: Vec<_> = (0..hdr.shnum)
             .map(|i| {
                 let off = hdr.e_shoff as usize + i * hdr.e_shentsize as usize;
                 selelf::elf::parse_section_header(&data[off..], hdr.ei_data)
@@ -2045,7 +2045,7 @@ mod tests {
         let hook = (0..nsyms)
             .map(|i| {
                 let off = symtab.sh_offset as usize + i * symtab.sh_entsize as usize;
-                selelf::elf::parse_symbol(&data[off..], hdr.ei_data)
+                selelf::elf::ShndxTable::none(hdr.ei_data).symbol(&data[off..], 0).unwrap()
             })
             .find(|sym| selelf::elf::read_string_at(strtab_data, sym.st_name) == "hook.")
             .expect("missing hook. symbol");
@@ -2236,7 +2236,7 @@ mod tests {
         let symtab = find_section_by_name(&data, &hdr, ".symtab").unwrap();
         let values: Vec<(String, u32)> = (0..symtab.sh_size as usize / 16)
             .map(|i| {
-                let sym = selelf::elf::parse_symbol(&data[symtab.sh_offset as usize + 16 * i..], hdr.ei_data);
+                let sym = selelf::elf::ShndxTable::none(hdr.ei_data).symbol(&data[symtab.sh_offset as usize + 16 * i..], 0).unwrap();
                 (symbol_name(&data, &hdr, i), sym.st_value)
             })
             .collect();
@@ -2268,7 +2268,7 @@ mod tests {
         let sec = find_section_by_name(&data, &hdr, "seg_swco").unwrap();
         let symtab = find_section_by_name(&data, &hdr, ".symtab").unwrap();
         let b = (0..symtab.sh_size as usize / 16)
-            .map(|i| (symbol_name(&data, &hdr, i), selelf::elf::parse_symbol(&data[symtab.sh_offset as usize + 16 * i..], hdr.ei_data).st_value))
+            .map(|i| (symbol_name(&data, &hdr, i), selelf::elf::ShndxTable::none(hdr.ei_data).symbol(&data[symtab.sh_offset as usize + 16 * i..], 0).unwrap().st_value))
             .find(|(n, _)| n == "b.")
             .unwrap()
             .1;
@@ -2660,7 +2660,7 @@ mod tests {
         // Walk the symbol table and verify both symbols exist with the
         // expected delta. The .doj is local-symbols-then-globals so the
         // walk covers everything emitted by `emit_elf_bytes`.
-        let sections: Vec<_> = (0..hdr.e_shnum as usize)
+        let sections: Vec<_> = (0..hdr.shnum)
             .map(|i| {
                 let off = hdr.e_shoff as usize + i * hdr.e_shentsize as usize;
                 selelf::elf::parse_section_header(&data[off..], hdr.ei_data)
@@ -2678,7 +2678,7 @@ mod tests {
         let mut byte1_val: Option<u32> = None;
         for i in 0..nsyms {
             let off = symtab.sh_offset as usize + i * symtab.sh_entsize as usize;
-            let sym = selelf::elf::parse_symbol(&data[off..], hdr.ei_data);
+            let sym = selelf::elf::ShndxTable::none(hdr.ei_data).symbol(&data[off..], 0).unwrap();
             let name = selelf::elf::read_string_at(strtab_data, sym.st_name);
             if name == "_root" {
                 root_val = Some(sym.st_value);
@@ -3118,7 +3118,7 @@ mod tests {
     fn var_data_words() {
         let data = assemble_str(".SECTION/DM seg_dmda;\n.VAR a = 1.5;\n.VAR b = .5;\n.VAR c;\n.VAR d = -0.0;\n");
         let hdr = selelf::elf::parse_header(&data).unwrap();
-        let sec = (0..hdr.e_shnum as usize)
+        let sec = (0..hdr.shnum)
             .map(|i| selelf::elf::parse_section_header(&data[hdr.e_shoff as usize + i * hdr.e_shentsize as usize..], hdr.ei_data))
             .find(|s| s.sh_size == 16)
             .expect("16-byte data section");
@@ -3171,21 +3171,16 @@ mod tests {
     #[allow(clippy::type_complexity)]
     struct Read {
         secs: Vec<(String, Vec<u8>, u32)>,
-        syms: Vec<(String, u32, u8, u16)>,
+        syms: Vec<(String, u32, u8, u32)>,
         relocs: Vec<(String, u32, u8, String, i32)>,
     }
 
     fn read(src: &str) -> Read {
         let data = assemble_source(src, false).unwrap_or_else(|e| panic!("{src}: {e}"));
         let hdr = selelf::elf::parse_header(&data).unwrap();
-        let shdrs: Vec<_> = (0..hdr.e_shnum as usize)
-            .map(|i| {
-                let off = hdr.e_shoff as usize + i * hdr.e_shentsize as usize;
-                selelf::elf::parse_section_header(&data[off..], hdr.ei_data)
-            })
-            .collect();
+        let shdrs = selelf::elf::section_headers(&data, &hdr).unwrap();
         let body = |h: &selelf::elf::Elf32Shdr| data[h.sh_offset as usize..(h.sh_offset + h.sh_size) as usize].to_vec();
-        let shstr = body(&shdrs[hdr.e_shstrndx as usize]);
+        let shstr = body(&shdrs[hdr.shstrndx]);
         let name = |h: &selelf::elf::Elf32Shdr| selelf::elf::read_string_at(&shstr, h.sh_name).to_string();
         let mut out = Read { secs: Vec::new(), syms: Vec::new(), relocs: Vec::new() };
         for h in &shdrs {
@@ -3193,10 +3188,12 @@ mod tests {
                 out.secs.push((name(h), body(h), h.sh_addralign));
             }
         }
-        let symtab = shdrs.iter().find(|h| h.sh_type == selelf::elf::SHT_SYMTAB).unwrap();
+        let symtab_idx = shdrs.iter().position(|h| h.sh_type == selelf::elf::SHT_SYMTAB).unwrap();
+        let symtab = &shdrs[symtab_idx];
         let strtab = body(&shdrs[symtab.sh_link as usize]);
+        let shndx = selelf::elf::ShndxTable::of(&data, &shdrs, symtab_idx, hdr.ei_data).unwrap();
         let syms: Vec<_> = (0..symtab.sh_size as usize / 16)
-            .map(|k| selelf::elf::parse_symbol(&data[symtab.sh_offset as usize + 16 * k..], hdr.ei_data))
+            .map(|k| shndx.symbol(&data[symtab.sh_offset as usize + 16 * k..], k).unwrap())
             .collect();
         for sym in &syms {
             out.syms.push((
@@ -3223,7 +3220,7 @@ mod tests {
     }
 
     impl Read {
-        fn sym(&self, name: &str) -> Option<&(String, u32, u8, u16)> {
+        fn sym(&self, name: &str) -> Option<&(String, u32, u8, u32)> {
             self.syms.iter().find(|s| s.0 == name)
         }
     }

@@ -125,8 +125,8 @@ fn dump_file_header(ctx: &ElfCtx<'_>, w: &mut dyn Write) -> io::Result<()> {
         phnum = header.e_phnum,
         shoff = header.e_shoff,
         shsz = header.e_shentsize,
-        shnum = header.e_shnum,
-        shstr = header.e_shstrndx,
+        shnum = header.shnum,
+        shstr = header.shstrndx,
     )?;
 
     Ok(())
@@ -570,6 +570,7 @@ fn dump_symbol_table(
         &[]
     };
 
+    let shndx = symtab_shndx(ctx, sec);
     writeln!(w, "\nsymbol table")?;
     writeln!(
         w,
@@ -581,7 +582,13 @@ fn dump_symbol_table(
         if off + entsize > data.len() {
             break;
         }
-        let sym = elf::parse_symbol(&data[off..], ctx.header.ei_data);
+        let sym = match shndx.symbol(&data[off..], i) {
+            Ok(sym) => sym,
+            Err(e) => {
+                writeln!(w, "{i:04x} {e}")?;
+                continue;
+            }
+        };
         let name = elf::read_string_at(strtab, sym.st_name);
         let bind = symbol_bind_lower(sym.bind());
         let stype = symbol_type_lower(sym.sym_type());
@@ -599,15 +606,28 @@ fn dump_symbol_table(
     Ok(())
 }
 
+/// The extended section indexes of symbol table `sec`, one of
+/// `ctx.sections`; none if the table for them does not read (its
+/// symbols then show the error).
+fn symtab_shndx<'a>(ctx: &ElfCtx<'a>, sec: &Elf32Shdr) -> elf::ShndxTable<'a> {
+    let e = ctx.header.ei_data;
+    ctx.sections
+        .iter()
+        .position(|s| std::ptr::eq(s, sec))
+        .and_then(|i| elf::ShndxTable::of(ctx.data, ctx.sections, i, e).ok())
+        .unwrap_or_else(|| elf::ShndxTable::none(e))
+}
+
 /// Format the shndx field for symbol table output.
-fn format_shndx(shndx: u16) -> String {
-    const SHN_ABS: u16 = 0xfff1;
+fn format_shndx(shndx: u32) -> String {
     if shndx == elf::SHN_UNDEF {
         "UNDEF".to_string()
-    } else if shndx == SHN_ABS {
+    } else if shndx == elf::SHN_ABS {
         "ABS".to_string()
-    } else {
+    } else if elf::is_real_shndx(shndx) {
         format!("{:08x}", shndx)
+    } else {
+        format!("{:08x}", shndx & 0xffff)
     }
 }
 
@@ -692,8 +712,7 @@ fn lookup_symbol_name<'a>(
     if off + entsize > sym_data.len() {
         return "";
     }
-    let sym = elf::parse_symbol(&sym_data[off..], endian);
-    elf::read_string_at(strtab, sym.st_name)
+    elf::read_string_at(strtab, endian.read_u32(&sym_data[off..]))
 }
 
 /// Dump a SHT_RELA relocation table.
@@ -795,13 +814,16 @@ fn collect_symbols(ctx: &ElfCtx<'_>) -> Vec<(u32, String, u32, u8)> {
             continue;
         }
         let sym_data = &ctx.data[sym_off..sym_end];
+        let shndx = symtab_shndx(ctx, sec);
         let nsyms = sym_data.len() / entsize;
         for i in 0..nsyms {
             let off = i * entsize;
             if off + entsize > sym_data.len() {
                 break;
             }
-            let sym = elf::parse_symbol(&sym_data[off..], ctx.header.ei_data);
+            let Ok(sym) = shndx.symbol(&sym_data[off..], i) else {
+                continue;
+            };
             if sym.st_shndx != elf::SHN_UNDEF {
                 let name = elf::read_string_at(strtab, sym.st_name);
                 if !name.is_empty() {
@@ -1281,8 +1303,8 @@ pub fn dump_archive(
 // --- Internal helpers ---
 
 fn parse_all_sections(data: &[u8], header: &Elf32Header) -> Vec<Elf32Shdr> {
-    let mut sections = Vec::with_capacity(header.e_shnum as usize);
-    for i in 0..header.e_shnum as usize {
+    let mut sections = Vec::with_capacity(header.shnum.min(data.len() / 40 + 1));
+    for i in 0..header.shnum {
         let off = header.e_shoff as usize + i * header.e_shentsize as usize;
         if off + header.e_shentsize as usize > data.len() {
             break;
@@ -1293,7 +1315,7 @@ fn parse_all_sections(data: &[u8], header: &Elf32Header) -> Vec<Elf32Shdr> {
 }
 
 fn get_shstrtab<'a>(data: &'a [u8], header: &Elf32Header, sections: &[Elf32Shdr]) -> &'a [u8] {
-    let idx = header.e_shstrndx as usize;
+    let idx = header.shstrndx;
     if idx < sections.len() {
         let sec = &sections[idx];
         let off = sec.sh_offset as usize;
