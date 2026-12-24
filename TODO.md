@@ -65,12 +65,6 @@
 
 # New items (from fuzzing)
 
-80. [sim] insn_fuzz seed 1473164457, block 36: R0 board 0, selsim
-   0x553bf1fb.  R0 is set once, by "R0 = DM(I1, M2) (BWSE)" as the
-   block's first instruction, then read by multiplies; IMASKP and
-   PUSH STS follow.  Reproduce with insn_fuzz -s 1473164457 -n 1 -k 12
-   -b 150, find which rule selsim gets wrong, fix the class.
-
 81. [correctness] link_fuzz fails since 833fc27e1 (item 79's seld
    change d0592126e, "48-bit code takes exactly its words"): from the
    first run on that main, 223 SYMDIFF, 131 MAPDIFF and 7 BADREFUSAL in
