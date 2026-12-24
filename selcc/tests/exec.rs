@@ -1431,6 +1431,40 @@ fn neighbouring_halves_run_in_simd() {
     }
 }
 
+/// Under a packing below a word a member's words may sit off their word
+/// boundary, where in SIMD an access takes the whole word the address
+/// falls in (PEy the next): a unit with such a struct runs its loops'
+/// halves one at a time.  Here the halves of `scale` and `dot`, on the
+/// words of an array one byte into a packed struct, would pair.
+#[test]
+fn words_off_their_boundary_stay_out_of_simd() {
+    for pack in [1, 2] {
+        let src = format!(
+            "#pragma pack({pack})
+             struct P {{ char c; int a[16]; }};
+             #pragma pack()
+             struct P p, q;
+             void scale(struct P *s, int k, int n)
+             {{ for (int i = 0; i < n; i++) {{ s->a[2 * i] = s->a[2 * i] * k + 1; s->a[2 * i + 1] = s->a[2 * i + 1] * k + 1; }} }}
+             int dot(const struct P *x, const struct P *y, int n)
+             {{ int e = 0, o = 0;
+                for (int i = 0; i < n; i++) {{ e += x->a[2 * i] * y->a[2 * i]; o += x->a[2 * i + 1] * y->a[2 * i + 1]; }}
+                return e + 2 * o; }}
+             int main(void) {{
+               for (int i = 0; i < 16; i++) {{ p.a[i] = i + 0x1000; q.a[i] = 3 - i; }}
+               scale(&p, 3, 8);
+               int ok = 1;
+               for (int i = 0; i < 16; i++) ok = ok && p.a[i] == (i + 0x1000) * 3 + 1;
+               int e = 0, o = 0;
+               for (int i = 0; i < 16; i += 2) {{ e += p.a[i] * q.a[i]; o += p.a[i + 1] * q.a[i + 1]; }}
+               return ok * 2 + (dot(&p, &q, 8) == e + 2 * o); }}"
+        );
+        let run = run(&src);
+        assert_eq!(run.r0, 3, "pack({pack}):\n{}", run.asm);
+        assert!(!run.asm.contains("BIT SET MODE1 0x200000"), "pack({pack}): a SIMD region:\n{}", run.asm);
+    }
+}
+
 /// Walks in the same loop take DAG1 and DAG2 in turn: the second walks
 /// over the PM bus, with its own M registers, circular or not, and the
 /// function puts back the DAG2 registers it used.

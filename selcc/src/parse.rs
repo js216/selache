@@ -664,6 +664,8 @@ struct Parser<'a> {
     current_pack: u8,
     /// See `TranslationUnit::packs_to_bytes`.
     packs_to_bytes: bool,
+    /// See `TranslationUnit::packs_below_word`.
+    packs_below_word: bool,
     /// `#pragma pack(push)` / `pack(pop)` stack of pack values.  Each
     /// `push` records the value to restore on the next `pop`.
     pack_stack: Vec<u8>,
@@ -757,6 +759,7 @@ impl<'a> Parser<'a> {
             aligned_names: crate::det_hash::HashMap::default(),
             current_pack: 0,
             packs_to_bytes: false,
+            packs_below_word: false,
             pack_stack: Vec::new(),
         })
     }
@@ -3192,6 +3195,7 @@ impl<'a> Parser<'a> {
             typedefs,
             struct_packs,
             packs_to_bytes: self.packs_to_bytes,
+            packs_below_word: self.packs_below_word,
             struct_defs,
             enum_constants: self
                 .enum_constants
@@ -3536,6 +3540,7 @@ impl<'a> Parser<'a> {
             self.current_pack
         };
         self.packs_to_bytes |= packed == 1 && !fields.is_empty();
+        self.packs_below_word |= matches!(packed, 1 | 2) && !fields.is_empty();
         if let Some(n) = &name {
             if !fields.is_empty() {
                 self.known_struct_defs.insert(n.clone(), fields.clone());

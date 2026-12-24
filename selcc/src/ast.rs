@@ -307,6 +307,11 @@ pub struct TranslationUnit {
     /// alignment, and a pointer to it, as `&packed.member` gives, below
     /// what it points at.
     pub packs_to_bytes: bool,
+    /// Whether a struct or union with members was declared under
+    /// `#pragma pack(1)` or `pack(2)`, which can put a word off its word
+    /// boundary: in SIMD such a word's access takes the whole word it
+    /// falls in, so no loop runs in SIMD regions (`emit_function_with`).
+    pub packs_below_word: bool,
     pub enum_constants: Vec<(String, i64)>,
     /// Names of functions known to be variadic (declared with `...`),
     /// including forward declarations of externs. Looked up by call

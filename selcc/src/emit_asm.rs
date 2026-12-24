@@ -541,6 +541,7 @@ pub fn emit_module_sections(
         variadic_reg_slots: &variadic_reg_slots,
         complex_arg_callees: &complex_arg_reg_slots,
         readonly_words: &readonly_words,
+        packs_below_word: unit.packs_below_word,
     };
     // libsel links printf's floating conversions only into a program
     // that names this symbol; a floating argument to `...` is the sign
@@ -5743,6 +5744,8 @@ struct UnitCtx<'a> {
     complex_arg_callees: &'a HashMap<String, usize>,
     /// The words of each read-only object; see `readonly_words`.
     readonly_words: &'a HashMap<String, Vec<u32>>,
+    /// See `TranslationUnit::packs_below_word`.
+    packs_below_word: bool,
 }
 
 /// Run the per-function pipeline and return the final machine-instruction
@@ -6257,6 +6260,14 @@ fn emit_function_with(
     unit: &UnitCtx<'_>,
     simd: bool,
 ) -> Result<FnEmitResult> {
+    // SIMD regions assume that every word they load or store sits on its
+    // word boundary: in SIMD a word's access by a byte address past one
+    // takes the whole word it falls in, PEy the next (the board,
+    // 2026-12-23), where out of SIMD it takes the four bytes from the
+    // address.  C puts every word on its boundary but under a packing
+    // below a word, where a member, or a pointer to one, may sit off it:
+    // there pair_lanes and pair_passes make no regions.
+    let regions_ok = simd && !unit.packs_below_word;
     // The passes start from `lowered.ops` and make their own copies; a
     // second one held here for the whole function was the largest thing
     // alive in a function of many thousand operations.
@@ -6573,7 +6584,7 @@ fn emit_function_with(
         ir
     };
     // SELCC_NO=pair_lanes: no SIMD regions.
-    ir = if run("pair_lanes") && graph && simd && !off("pair_lanes") { crate::simd::pair_lanes(&ir) } else { ir };
+    ir = if run("pair_lanes") && graph && regions_ok && !off("pair_lanes") { crate::simd::pair_lanes(&ir) } else { ir };
     // SELCC_NO=jam_passes: an outer loop's passes one at a time.
     ir = match run("pair_lanes") && graph && simd && !off("pair_lanes") && !off("jam_passes") {
         true => match crate::simd::jam_passes(&ir) {
@@ -6582,7 +6593,7 @@ fn emit_function_with(
         },
         false => ir,
     };
-    ir = if run("pair_lanes") && graph && simd && !off("pair_lanes") { dead(crate::simd::pair_passes(&ir)) } else { ir };
+    ir = if run("pair_lanes") && graph && regions_ok && !off("pair_lanes") { dead(crate::simd::pair_passes(&ir)) } else { ir };
     // SELCC_NO=dag_walks: no DAG walks; circptr, circ_offsets and dag2
     // are gated inside.
     ir = if run("dag_walks") && graph && !off("dag_walks") { dead(crate::loops::dag_walks(&ir)) } else { ir };
