@@ -4,7 +4,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x535f */
-/* @sim_err 3415 */
+/* @sim_err 3416 */
 /* @sources paranoia.c */
 
 /* Kahan's paranoia (paranoia.c beside this, its sites numbered by

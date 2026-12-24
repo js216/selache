@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x177 */
-/* @sim_err 60 */
+/* @sim_err 61 */
 /* @expect_out */
 
 extern int printf(const char *format, ...);

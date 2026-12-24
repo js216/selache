@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x132 */
-/* @sim_err 49 */
+/* @sim_err 50 */
 /* @expect_out */
 
 unsigned long window_size = 0x10000;

@@ -5,7 +5,7 @@
 
 /* @expect 0x0 */
 /* @exp_ticks 0x272f */
-/* @sim_err 1605 */
+/* @sim_err 1606 */
 /* @expect_out */
 /* @sources chibicc_common.c */
 

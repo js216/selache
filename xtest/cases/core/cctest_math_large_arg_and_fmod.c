@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x55 */
-/* @exp_ticks 0x2f0 */
-/* @sim_err 121 */
+/* @exp_ticks 0x2ea */
+/* @sim_err 120 */
 /* Three things libsel's math got wrong on arguments away from the middle
  * of the range, checked by property rather than by value so the host's
  * libm satisfies the same assertions:

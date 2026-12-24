@@ -4,8 +4,8 @@
 // Adapted for the cctest harness 2026 by Jakob Kastelic (embench-iot 09c2ed8)
 
 /* @expect 0x0 */
-/* @exp_ticks 0x405a8 */
-/* @sim_err 42175 */
+/* @exp_ticks 0x4023e */
+/* @sim_err 42035 */
 
 /* BEEBS cover benchmark
 

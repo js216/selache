@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x55 */
-/* @exp_ticks 0x9e94f6 */
-/* @sim_err 1662852 */
+/* @exp_ticks 0x9e71d6 */
+/* @sim_err 1661413 */
 
 /* libsel's string and memory routines go a word at a time where the
    bytes allow, bytes elsewhere.  Each is checked here against a byte at

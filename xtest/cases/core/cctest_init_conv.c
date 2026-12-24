@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x3a9e43dc */
-/* @exp_ticks 0xd9 */
+/* @exp_ticks 0xd6 */
 /* @sim_err 35 */
 
 /* An initializer converts to the type of what it initialises, exactly as

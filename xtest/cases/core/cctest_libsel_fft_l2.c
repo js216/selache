@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x55 */
-/* @exp_ticks 0x29825 */
-/* @sim_err 27204 */
+/* @exp_ticks 0x297d0 */
+/* @sim_err 27190 */
 /* @board_only */
 
 /* The real and imaginary parts in L2, the twiddles in L1: the whole

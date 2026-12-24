@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0xa31f012a */
-/* @exp_ticks 0x43d */
+/* @exp_ticks 0x43b */
 /* @sim_err 174 */
 
 /* Each operation done or not by every kind of test, signed and
