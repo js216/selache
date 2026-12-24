@@ -54,9 +54,9 @@ fields, and selas's own documented rules):
 - `.ALIGN n;` (n a power of two, 1 up) pads with zero words (data), NOP
   words (ISA code) or NOP parcels (VISA code) to a multiple of n units
   from the section's start, and the section starts on such a multiple
-  (its sh_addralign: bytes for byte data and VISA code, words for word
-  data and ISA code).  n above 2^20 is an error, and so is an .ALIGN
-  outside a section.
+  (its sh_addralign: bytes for byte data, parcels for VISA code, words
+  for word data and instructions for ISA code).  n above 2^20 is an
+  error, and so is an .ALIGN outside a section.
 - `.GLOBAL` and `.WEAK` name labels of the file (an error otherwise, and
   both on one name is an error); `.EXTERN` names give undefined symbols
   unless the file defines them.  A global in code is STT_FUNC, in data
@@ -479,7 +479,7 @@ class Module:
         self.emit(f"{case(r, '.ALIGN')} {num(r, n) if r.random() < 0.2 else n};", "align:" + s.kind)
         # n words (four bytes each in byte data), ISA words or parcels.
         step = {BYTE: 4 * n, WORD: n, ISA: n, VISA: n}[s.kind]
-        s.align = max(s.align, 2 * n if s.kind == VISA else step)
+        s.align = max(s.align, step)
         pad = {BYTE: bytes(4), WORD: bytes(5), ISA: NOP48, VISA: NOP16}[s.kind]
         while s.here() % step:
             s.data += pad
