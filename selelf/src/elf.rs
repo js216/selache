@@ -395,11 +395,15 @@ pub fn parse_section_header(data: &[u8], endian: Endian) -> Elf32Shdr {
 }
 
 /// All section headers of a file, `hdr.shnum` of them (extended
-/// numbering resolved), each checked to lie within the file.
+/// numbering resolved), checked against the gABI: each the size of an
+/// ELF32 section header, each within the file, and no byte of the file
+/// in two sections' contents.  Without these a damaged header table
+/// read as many sections, each over most of the file, and a dump of
+/// them ran to gigabytes.
 pub fn section_headers(data: &[u8], hdr: &Elf32Header) -> Result<Vec<Elf32Shdr>> {
     let ent = hdr.e_shentsize as usize;
-    if hdr.shnum != 0 && ent < 40 {
-        return Err(Error::InvalidElf(format!("section headers of {ent} bytes")));
+    if hdr.shnum != 0 && ent != 40 {
+        return Err(Error::InvalidElf(format!("section headers of {ent} bytes, not 40")));
     }
     let mut sections = Vec::with_capacity(hdr.shnum.min(data.len() / 40 + 1));
     for i in 0..hdr.shnum {
@@ -408,6 +412,24 @@ pub fn section_headers(data: &[u8], hdr: &Elf32Header) -> Result<Vec<Elf32Shdr>>
             .filter(|off| off.checked_add(ent).is_some_and(|end| end <= data.len()))
             .ok_or_else(|| Error::InvalidElf("section header out of bounds".into()))?;
         sections.push(parse_section_header(&data[off..], hdr.ei_data));
+    }
+    // The contents: within the file, and apart (section 0 and SHT_NOBITS
+    // have none in the file).
+    let mut spans: Vec<(usize, usize, usize)> = Vec::new();
+    for (i, s) in sections.iter().enumerate().skip(1) {
+        if s.sh_type == SHT_NOBITS || s.sh_type == SHT_NULL || s.sh_size == 0 {
+            continue;
+        }
+        let start = s.sh_offset as usize;
+        let end = start + s.sh_size as usize;
+        if end > data.len() {
+            return Err(Error::InvalidElf(format!("section {i} runs past the end of the file")));
+        }
+        spans.push((start, end, i));
+    }
+    spans.sort_unstable();
+    if let Some(w) = spans.windows(2).find(|w| w[1].0 < w[0].1) {
+        return Err(Error::InvalidElf(format!("sections {} and {} overlap in the file", w[0].2, w[1].2)));
     }
     Ok(sections)
 }

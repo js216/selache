@@ -1211,4 +1211,53 @@ mod tests {
         let shndx = elf::ShndxTable::of(&elf, &shdrs, symtab, hdr.ei_data).unwrap();
         assert!(shndx.symbol(&elf[last..], (st.sh_size / 16) as usize - 1).is_err());
     }
+
+    /// A section header table the gABI does not allow is refused: entries
+    /// not 40 bytes, a section past the end, two sections over the same
+    /// bytes.  A damaged entry size read every section header out of
+    /// step, each over most of the file.
+    #[test]
+    fn a_section_table_out_of_the_rules_is_refused() {
+        let mut w = ElfWriter::new();
+        let a = w.add_data_section("seg_a", &[1, 2, 3, 4, 5, 6, 7, 8]);
+        w.add_data_section("seg_b", &[9, 10, 11, 12]);
+        w.add_object("x", a, 0, 4);
+        let good = w.finish();
+        let hdr = elf::parse_header(&good).unwrap();
+        assert!(elf::section_headers(&good, &hdr).is_ok());
+        let shoff = hdr.e_shoff as usize;
+
+        // What takes no file space shares offsets freely: an empty
+        // section and a SHT_NOBITS one at seg_a's offset are no overlap.
+        let mut w = ElfWriter::new();
+        let a2 = w.add_data_section("seg_a", &[1, 2, 3, 4, 5, 6, 7, 8]);
+        w.add_data_section("seg_empty", &[]);
+        w.add_bss_section("seg_bss", 64);
+        w.add_object("y", a2, 0, 4);
+        let mut ok = w.finish();
+        let h2 = elf::parse_header(&ok).unwrap();
+        let so = h2.e_shoff as usize;
+        let a_off = ok[so + 40 + 16..so + 40 + 20].to_vec();
+        for k in [2usize, 3] {
+            ok[so + k * 40 + 16..so + k * 40 + 20].copy_from_slice(&a_off);
+        }
+        assert_eq!(u32::from_le_bytes(ok[so + 3 * 40 + 4..so + 3 * 40 + 8].try_into().unwrap()), elf::SHT_NOBITS);
+        assert!(elf::section_headers(&ok, &h2).is_ok(), "empty and NOBITS sections overlap nothing");
+
+        let mut bad = good.clone();
+        bad[46] = 105;
+        let h = elf::parse_header(&bad).unwrap();
+        assert!(elf::section_headers(&bad, &h).is_err(), "entry size");
+
+        let mut bad = good.clone();
+        let at = shoff + 2 * 40 + 16; // seg_b's sh_offset onto seg_a's bytes
+        let a_off = u32::from_le_bytes(bad[shoff + 40 + 16..shoff + 40 + 20].try_into().unwrap());
+        bad[at..at + 4].copy_from_slice(&(a_off + 4).to_le_bytes());
+        assert!(elf::section_headers(&bad, &hdr).is_err(), "overlap");
+
+        let mut bad = good.clone();
+        let at = shoff + 40 + 20; // seg_a's sh_size past the end
+        bad[at..at + 4].copy_from_slice(&(good.len() as u32).to_le_bytes());
+        assert!(elf::section_headers(&bad, &hdr).is_err(), "past the end");
+    }
 }

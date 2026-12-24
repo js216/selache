@@ -35,7 +35,13 @@ pub fn dump_elf(data: &[u8], opts: &Options, w: &mut dyn Write) -> io::Result<()
         }
     };
 
-    let sections = parse_all_sections(data, &header);
+    let sections = match parse_all_sections(data, &header) {
+        Ok(s) => s,
+        Err(e) => {
+            writeln!(w, "error: {e}")?;
+            return Ok(());
+        }
+    };
     let shstrtab = get_shstrtab(data, &header, &sections);
 
     let ctx = ElfCtx {
@@ -1302,16 +1308,8 @@ pub fn dump_archive(
 
 // --- Internal helpers ---
 
-fn parse_all_sections(data: &[u8], header: &Elf32Header) -> Vec<Elf32Shdr> {
-    let mut sections = Vec::with_capacity(header.shnum.min(data.len() / 40 + 1));
-    for i in 0..header.shnum {
-        let off = header.e_shoff as usize + i * header.e_shentsize as usize;
-        if off + header.e_shentsize as usize > data.len() {
-            break;
-        }
-        sections.push(elf::parse_section_header(&data[off..], header.ei_data));
-    }
-    sections
+fn parse_all_sections(data: &[u8], header: &Elf32Header) -> selelf::error::Result<Vec<Elf32Shdr>> {
+    elf::section_headers(data, header)
 }
 
 fn get_shstrtab<'a>(data: &'a [u8], header: &Elf32Header, sections: &[Elf32Shdr]) -> &'a [u8] {
@@ -1335,7 +1333,7 @@ mod tests {
     fn test_file_header_dump() {
         let data = selelf::testutil::make_elf_object(0x85, elf::ELFDATA2LSB, &[]);
         let header = elf::parse_header(&data).unwrap();
-        let sections = parse_all_sections(&data, &header);
+        let sections = parse_all_sections(&data, &header).unwrap();
         let shstrtab = get_shstrtab(&data, &header, &sections);
         let ctx = ElfCtx {
             data: &data,
@@ -1357,7 +1355,7 @@ mod tests {
     fn test_section_headers_dump() {
         let data = selelf::testutil::make_elf_object(0x85, elf::ELFDATA2LSB, &[("_main", true)]);
         let header = elf::parse_header(&data).unwrap();
-        let sections = parse_all_sections(&data, &header);
+        let sections = parse_all_sections(&data, &header).unwrap();
         let shstrtab = get_shstrtab(&data, &header, &sections);
         let ctx = ElfCtx {
             data: &data,
@@ -1383,7 +1381,7 @@ mod tests {
             &[("_main", true), ("_helper", true)],
         );
         let header = elf::parse_header(&data).unwrap();
-        let sections = parse_all_sections(&data, &header);
+        let sections = parse_all_sections(&data, &header).unwrap();
         let shstrtab = get_shstrtab(&data, &header, &sections);
         let ctx = ElfCtx {
             data: &data,
@@ -1468,7 +1466,7 @@ mod tests {
 
         let data = selelf::testutil::make_elf_with_symconstr(&strtab, &entry, 16);
         let header = elf::parse_header(&data).unwrap();
-        let sections = parse_all_sections(&data, &header);
+        let sections = parse_all_sections(&data, &header).unwrap();
         let shstrtab = get_shstrtab(&data, &header, &sections);
         let ctx = ElfCtx {
             data: &data,
@@ -1509,7 +1507,7 @@ mod tests {
 
         let data = selelf::testutil::make_elf_with_symconstr(&strtab, &entry, 16);
         let header = elf::parse_header(&data).unwrap();
-        let sections = parse_all_sections(&data, &header);
+        let sections = parse_all_sections(&data, &header).unwrap();
         let shstrtab = get_shstrtab(&data, &header, &sections);
         let ctx = ElfCtx {
             data: &data,
