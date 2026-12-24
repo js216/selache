@@ -33,6 +33,22 @@
      its phase that of the loop top's chain: paid on the board when the
      exit path's jump back is 16 or 17 and 12 or 13 parcels before it,
      not at 14 or 15 (selsim pays only at 13).
+   - 2026-12-23, the exit miss landed: a jump within L2 leaving a
+     segment of at most three instructions entered by a jump forward
+     (a loop's exit path) finds the fetch run on to that target + 18,
+     and a straddle up to there costs 25 (board probes: the cost moves
+     with the exit target, +25 to +27 at its offsets 12 and 13; a loop's
+     own exit and tight jump loops don't pay it).  Probe intercept
+     errors (mean, cycles an outer pass) 9.0 -> 3.3, 8.4 -> 2.4 and
+     6.6 -> 4.4; corpus, long_branch's placements and set 400 unchanged,
+     set 399 4.18 -> 4.20.
+   - Left: a per-entry cost of 17 to 41 cycles at some loop placements
+     (selsim cheaper; by the loop's place and the entry code's unit
+     phase, period 3), most likely what printf_float and StructureArgs
+     miss; the loop-top cost, charged at a branch second or third after
+     a target by the target's word offset, fits the probes and leaves
+     sets 399 and 400 alone but puts the corpus's straight code over 2 %
+     until that entry cost is modelled.
 
 27. [perf] A parameter's slot read through two names, the forwarded copy in
    its first block and promote_frame_slots' home (both live across blocks,
