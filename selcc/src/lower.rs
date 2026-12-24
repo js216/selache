@@ -47,6 +47,7 @@ mod empty {
     static TYPES: LazyLock<HashMap<String, Type>> = LazyLock::new(HashMap::default);
     static PARAMS: LazyLock<HashMap<String, Vec<Type>>> = LazyLock::new(HashMap::default);
     static PROTO: LazyLock<HashMap<String, usize>> = LazyLock::new(HashMap::default);
+    static RETURNS: LazyLock<HashMap<String, &'static crate::ast::Function>> = LazyLock::new(HashMap::default);
 
     pub(super) fn set() -> &'static HashSet<String> {
         &SET
@@ -59,6 +60,9 @@ mod empty {
     }
     pub(super) fn proto() -> &'static HashMap<String, usize> {
         &PROTO
+    }
+    pub(super) fn returns() -> &'static HashMap<String, &'static crate::ast::Function> {
+        &RETURNS
     }
 }
 
@@ -278,6 +282,8 @@ struct LowerCtx<'u> {
     /// loses sign / zero extension. Populated by `emit_module`
     /// alongside `function_return_types`.
     function_param_types: &'u HashMap<String, Vec<Type>>,
+    /// See `LowerUnitCtx::returns`.
+    returns: &'u HashMap<String, &'u crate::ast::Function>,
     /// The functions whose prototype gives their parameters, and where;
     /// see `TranslationUnit::prototyped`.
     prototyped: &'u HashMap<String, usize>,
@@ -447,6 +453,7 @@ impl LowerCtx<'_> {
             switch_label_idx: 0,
             function_return_types: empty::types(),
             function_param_types: empty::params(),
+            returns: empty::returns(),
             prototyped: empty::proto(),
             variadic_functions: empty::set(),
             func_seq: 0,
@@ -2283,6 +2290,7 @@ pub fn lower_function(
         noreturn_functions: &HashSet::default(),
         function_return_types: &returns,
         function_param_types: &params,
+        returns: empty::returns(),
         prototyped: &HashMap::default(),
         variadic_functions: &HashSet::default(),
         check_constraints: true,
@@ -2314,6 +2322,9 @@ pub struct LowerUnitCtx<'a> {
     pub asm_specs: &'a [crate::ast::AsmSpec],
     pub function_return_types: &'a HashMap<String, Type>,
     pub function_param_types: &'a HashMap<String, Vec<Type>>,
+    /// The unit's functions whose body is a single `return` of an
+    /// expression (`returns_of`): what `stepped_trips` may run.
+    pub returns: &'a HashMap<String, &'a crate::ast::Function>,
     pub prototyped: &'a HashMap<String, usize>,
     /// The functions declared with `...`.
     pub variadic_functions: &'a HashSet<String>,
@@ -3425,6 +3436,7 @@ pub fn lower_function_with_known(
     ctx.asm_specs = unit.asm_specs.to_vec();
     ctx.function_return_types = unit.function_return_types;
     ctx.function_param_types = unit.function_param_types;
+    ctx.returns = unit.returns;
     ctx.prototyped = unit.prototyped;
     ctx.variadic_functions = unit.variadic_functions;
     ctx.func_seq = func.seq;
@@ -13460,7 +13472,7 @@ fn lower_for(
     let break_label = ctx.alloc_label();
 
     ctx.emit(IrOp::Label(top_label));
-    if let Some(n) = jump_loop_trips(init, cond, step, body) {
+    if let Some(n) = jump_loop_trips(ctx, init, cond, step, body) {
         ctx.loop_trips.push((top_label, n));
     }
     if let Some(cond_expr) = cond {
@@ -13509,7 +13521,7 @@ fn lower_for(
 /// charges a loop of jumps, one the hardware loops do not take, a single
 /// pass.  Charged one, the loop around cctest_csmith_07ce365a's inner
 /// loops, 49 passes, weighed an instruction more in each of them as one.
-fn jump_loop_trips(init: Option<&Stmt>, cond: Option<&Expr>, step: Option<&Expr>, body: &[Stmt]) -> Option<f64> {
+fn jump_loop_trips(ctx: &LowerCtx, init: Option<&Stmt>, cond: Option<&Expr>, step: Option<&Expr>, body: &[Stmt]) -> Option<f64> {
     fn leaves(stmts: &[Stmt], nested: bool) -> bool {
         stmts.iter().any(|s| match s {
             Stmt::Return(_) | Stmt::Goto(_) => true,
@@ -13527,11 +13539,190 @@ fn jump_loop_trips(init: Option<&Stmt>, cond: Option<&Expr>, step: Option<&Expr>
     if crate::switches::off("jump_trips") {
         return None;
     }
-    let (var, n) = crate::hotness::for_trips(init, cond, step)?;
+    let (var, n) = crate::hotness::for_trips(init, cond, step).or_else(|| stepped_trips(ctx, init?, cond?, step?))?;
     if leaves(body, false) || enterable_past_the_test(body, false) || assigned_in_stmts(body).contains(var) {
         return None;
     }
     Some(n)
+}
+
+/// The unit's functions whose body is a single `return` of an expression
+/// and whose parameters and result are integers: what a loop's step may
+/// call for `stepped_trips` to run it.
+pub fn returns_of(functions: &[Function]) -> HashMap<String, &Function> {
+    functions
+        .iter()
+        .filter(|f| !f.is_variadic && matches!(f.body.as_slice(), [Stmt::Return(Some(_))]))
+        .map(|f| (f.name.clone(), f))
+        .collect()
+}
+
+/// The most passes `stepped_trips` runs a loop for: past them it gives
+/// up, as for a loop that does not end by its test.
+const STEPPED_TRIPS_MOST: u32 = 1 << 16;
+
+/// The passes of `for (v = a; cond; step)` whose test and step are
+/// integer expressions of `v` and constants, the step perhaps through
+/// calls of `returns` functions, as csmith's `for (g_123 = 0; (g_123 <=
+/// 22); g_123 = safe_add_func_int8_t_s_s(g_123, 1))`: counted by running
+/// the loop on the counter alone, in its own type.  `for_trips` reads
+/// only a constant step and an ordered test, so such a loop was charged
+/// one pass, and the early-unroll trial took the function whose extra
+/// instruction sat in it (cctest_csmith_07ce365a, 23 passes, 0.3 %
+/// slower).  SELCC_NO=stepped_trips.
+fn stepped_trips<'a>(ctx: &LowerCtx, init: &'a Stmt, cond: &Expr, step: &Expr) -> Option<(&'a str, f64)> {
+    if crate::switches::off("stepped_trips") {
+        return None;
+    }
+    let (var, start) = match init {
+        Stmt::Expr(Expr::Assign { target, value }) => match target.as_ref() {
+            Expr::Ident(n) => (n.as_str(), value.as_ref()),
+            _ => return None,
+        },
+        Stmt::VarDecl { name, init: Some(value), .. } => (name.as_str(), value),
+        _ => return None,
+    };
+    let declared = ctx.local_types.get(var).or_else(|| ctx.globals.get(var))?;
+    let ty = resolve_type(declared, ctx);
+    if declared.is_volatile() || !ty.is_integer() {
+        return None;
+    }
+    let env = HashMap::default();
+    let mut v = crate::eval_integer_cast(&ty, int_value(ctx, start, &env, 0)?.0);
+    for n in 0..STEPPED_TRIPS_MOST {
+        let env: HashMap<&str, (i64, Type)> = [(var, (v, ty.clone()))].into_iter().collect();
+        if int_value(ctx, cond, &env, 0)?.0 == 0 {
+            return Some((var, f64::from(n)));
+        }
+        v = match step {
+            Expr::Assign { target, value } if matches!(target.as_ref(), Expr::Ident(n) if n == var) => int_value(ctx, value, &env, 0)?.0,
+            Expr::PostInc(x) | Expr::PreInc(x) if matches!(x.as_ref(), Expr::Ident(n) if n == var) => v.wrapping_add(1),
+            Expr::PostDec(x) | Expr::PreDec(x) if matches!(x.as_ref(), Expr::Ident(n) if n == var) => v.wrapping_sub(1),
+            Expr::CompoundAssign { op, target, value } if matches!(target.as_ref(), Expr::Ident(n) if n == var) => {
+                let rhs = int_value(ctx, value, &env, 0)?;
+                int_binary(*op, (v, ty.clone()), rhs)?.0
+            }
+            _ => return None,
+        };
+        v = crate::eval_integer_cast(&ty, v);
+    }
+    None
+}
+
+/// The value of an integer expression of the names in `env` (each with
+/// its type), constants and calls of `ctx.returns` functions, and its
+/// type, by C99 6.3.1 and 6.5; `None` for anything else, a division by
+/// zero or an out-of-range shift.  `depth` bounds calls in calls.
+fn int_value(ctx: &LowerCtx, e: &Expr, env: &HashMap<&str, (i64, Type)>, depth: u32) -> Option<(i64, Type)> {
+    Some(match e {
+        Expr::IntLit(v, suffix) => (*v, crate::int_literal_type_for_fold(*v, *suffix)),
+        Expr::CharLit(v) => (*v, Type::Int),
+        Expr::Ident(n) => env.get(n.as_str())?.clone(),
+        Expr::Cast(ty, x) => {
+            let ty = resolve_type(ty, ctx);
+            if !ty.is_integer() || ty == Type::Bool {
+                return None;
+            }
+            let (v, _) = int_value(ctx, x, env, depth)?;
+            (crate::eval_integer_cast(&ty, v), ty)
+        }
+        Expr::Unary { op, operand } => {
+            let (v, t) = int_value(ctx, operand, env, depth)?;
+            let p = t.integer_promoted();
+            match op {
+                UnaryOp::Plus => (v, p),
+                UnaryOp::Neg => (crate::eval_integer_cast(&p, v.wrapping_neg()), p),
+                UnaryOp::BitNot => (crate::eval_integer_cast(&p, !v), p),
+                UnaryOp::LogNot => (i64::from(v == 0), Type::Int),
+            }
+        }
+        Expr::Binary { op: BinaryOp::LogAnd, lhs, rhs } => {
+            let a = int_value(ctx, lhs, env, depth)?.0 != 0;
+            (i64::from(a && int_value(ctx, rhs, env, depth)?.0 != 0), Type::Int)
+        }
+        Expr::Binary { op: BinaryOp::LogOr, lhs, rhs } => {
+            let a = int_value(ctx, lhs, env, depth)?.0 != 0;
+            (i64::from(a || int_value(ctx, rhs, env, depth)?.0 != 0), Type::Int)
+        }
+        Expr::Binary { op, lhs, rhs } => int_binary(*op, int_value(ctx, lhs, env, depth)?, int_value(ctx, rhs, env, depth)?)?,
+        Expr::Ternary { cond, then_expr, else_expr } => {
+            let (c, _) = int_value(ctx, cond, env, depth)?;
+            let (a, ta) = int_value(ctx, then_expr, env, depth)?;
+            let (b, tb) = int_value(ctx, else_expr, env, depth)?;
+            let t = Type::usual_arithmetic_conversion(&ta, &tb);
+            (crate::eval_integer_cast(&t, if c != 0 { a } else { b }), t)
+        }
+        Expr::Call { name, args } if depth < 8 && !ctx.locals.contains_key(name) => {
+            let f = ctx.returns.get(name)?;
+            let [Stmt::Return(Some(body))] = f.body.as_slice() else {
+                return None;
+            };
+            if args.len() != f.params.len() {
+                return None;
+            }
+            let mut inner = HashMap::default();
+            for ((pname, pty), a) in f.params.iter().zip(args) {
+                let pty = resolve_type(pty, ctx);
+                if !pty.is_integer() || pty == Type::Bool {
+                    return None;
+                }
+                let (v, _) = int_value(ctx, a, env, depth)?;
+                inner.insert(pname.as_str(), (crate::eval_integer_cast(&pty, v), pty));
+            }
+            let ret = resolve_type(&f.return_type, ctx);
+            if !ret.is_integer() || ret == Type::Bool {
+                return None;
+            }
+            let (v, _) = int_value(ctx, body, &inner, depth + 1)?;
+            (crate::eval_integer_cast(&ret, v), ret)
+        }
+        _ => return None,
+    })
+}
+
+/// `a op b` for `int_value`: in the operands' common type, a shift in
+/// the left one's promoted type, a comparison an `int`.
+fn int_binary(op: BinaryOp, (a, ta): (i64, Type), (b, tb): (i64, Type)) -> Option<(i64, Type)> {
+    if matches!(op, BinaryOp::Shl | BinaryOp::Shr) {
+        let t = ta.integer_promoted();
+        let bits = t.size_bytes() * 8;
+        if !(0..i64::from(bits)).contains(&b) {
+            return None;
+        }
+        let v = match op {
+            BinaryOp::Shl => a.wrapping_shl(b as u32),
+            _ if t.is_unsigned() => ((a as u64) >> b) as i64,
+            _ => a >> b,
+        };
+        return Some((crate::eval_integer_cast(&t, v), t));
+    }
+    let t = Type::usual_arithmetic_conversion(&ta, &tb);
+    let (a, b) = (crate::eval_integer_cast(&t, a), crate::eval_integer_cast(&t, b));
+    let unsigned = t.is_unsigned();
+    let order = if unsigned { (a as u64).cmp(&(b as u64)) } else { a.cmp(&b) };
+    let v = match op {
+        BinaryOp::Add => a.wrapping_add(b),
+        BinaryOp::Sub => a.wrapping_sub(b),
+        BinaryOp::Mul => a.wrapping_mul(b),
+        BinaryOp::BitAnd => a & b,
+        BinaryOp::BitOr => a | b,
+        BinaryOp::BitXor => a ^ b,
+        BinaryOp::Div | BinaryOp::Mod if b == 0 => return None,
+        BinaryOp::Div if unsigned => ((a as u64) / (b as u64)) as i64,
+        BinaryOp::Mod if unsigned => ((a as u64) % (b as u64)) as i64,
+        BinaryOp::Div => a.checked_div(b)?,
+        BinaryOp::Mod => a.checked_rem(b)?,
+        BinaryOp::Eq => return Some((i64::from(order.is_eq()), Type::Int)),
+        BinaryOp::Ne => return Some((i64::from(order.is_ne()), Type::Int)),
+        BinaryOp::Lt => return Some((i64::from(order.is_lt()), Type::Int)),
+        BinaryOp::Gt => return Some((i64::from(order.is_gt()), Type::Int)),
+        BinaryOp::Le => return Some((i64::from(order.is_le()), Type::Int)),
+        BinaryOp::Ge => return Some((i64::from(order.is_ge()), Type::Int)),
+        BinaryOp::LogAnd => i64::from(a != 0 && b != 0),
+        BinaryOp::LogOr => i64::from(a != 0 || b != 0),
+        BinaryOp::Shl | BinaryOp::Shr => unreachable!(),
+    };
+    Some((crate::eval_integer_cast(&t, v), t))
 }
 
 /// Whether control can reach `stmts` without the loop test: a label a
@@ -18500,6 +18691,7 @@ mod tests {
             noreturn_functions: &HashSet::default(),
             function_return_types: &returns,
             function_param_types: &params,
+            returns: empty::returns(),
             prototyped: &HashMap::default(),
             variadic_functions: &HashSet::default(),
             check_constraints: true,
@@ -18553,6 +18745,56 @@ mod tests {
         assert_eq!(trips("if (h) break;"), Vec::<f64>::new());
         assert_eq!(trips("if (h) return;"), Vec::<f64>::new());
         assert_eq!(trips("g += h;"), Vec::<f64>::new());
+    }
+
+    /// A `for` whose step calls a function of one `return` is counted by
+    /// running it in the counter's type, and given up past its most passes.
+    #[test]
+    fn a_for_stepped_through_a_call_notes_its_passes() {
+        let trips = |decl: &str, head: &str| {
+            let src = format!(
+                "typedef signed char int8_t;\n\
+                 static int8_t add8(int8_t a, int8_t b) {{ return a + b; }}\n\
+                 static unsigned subu(unsigned a, unsigned b) {{ return a - b; }}\n\
+                 static int subs(int a, int b) {{ return ((a ^ b) & (((a ^ ((a ^ b) & ~2147483647)) - b) ^ b)) < 0 ? a : a - b; }}\n\
+                 {decl}\n\
+                 void f(int h) {{ for ({head}) {{ h++; }} }}"
+            );
+            let unit = parse::parse(&src).unwrap();
+            let types: HashMap<String, Type> = unit.globals.iter().map(|g| (g.name.clone(), g.ty.clone())).collect();
+            let known: HashSet<String> = unit.functions.iter().map(|f| f.name.clone()).collect();
+            let returns = returns_of(&unit.functions);
+            let unit_ctx = LowerUnitCtx {
+                known_functions: &known,
+                declared_functions: &HashSet::default(),
+                noreturn_functions: &HashSet::default(),
+                function_return_types: &HashMap::default(),
+                function_param_types: &HashMap::default(),
+                returns: &returns,
+                prototyped: &HashMap::default(),
+                variadic_functions: &HashSet::default(),
+                check_constraints: false,
+                struct_packs: &unit.struct_packs,
+                packs_to_bytes: unit.packs_to_bytes,
+                asm_specs: &[],
+            };
+            let f = unit.functions.iter().find(|f| f.name == "f").unwrap();
+            lower_function_with_known(f, &types, &unit.struct_defs, &unit.enum_constants, &unit.typedefs, &unit_ctx)
+                .unwrap()
+                .loop_trips
+                .iter()
+                .map(|&(_, n)| n)
+                .collect::<Vec<f64>>()
+        };
+        assert_eq!(trips("int8_t g;", "g = 0; g <= 22; g = add8(g, 1)"), vec![23.0]);
+        assert_eq!(trips("int8_t g;", "g = 100; g > 0; g = add8(g, 10)"), vec![3.0]);
+        assert_eq!(trips("int8_t g;", "g = 2; g == 5; g = add8(g, 9)"), vec![0.0]);
+        assert_eq!(trips("int g;", "g = -21; g >= -40; g = subs(g, 4)"), vec![5.0]);
+        assert_eq!(trips("unsigned g;", "g = 28; g >= 4; g = subu(g, 1)"), vec![25.0]);
+        assert_eq!(trips("unsigned g;", "g = 28; g >= 4; g = subu(g, 9)"), vec![3.0]);
+        // 28, 19, 10, 1, 4294967288 and on: past the most before 4.
+        assert_eq!(trips("unsigned g;", "g = 28; g != 4; g = subu(g, 9)"), Vec::<f64>::new());
+        assert_eq!(trips("int8_t g; int k;", "g = 0; g <= 22; g = add8(g, k)"), Vec::<f64>::new());
     }
 
     #[test]
@@ -19081,6 +19323,7 @@ mod tests {
             noreturn_functions: &HashSet::default(),
             function_return_types: &none,
             function_param_types: &HashMap::default(),
+            returns: empty::returns(),
             prototyped: &HashMap::default(),
             variadic_functions: &known,
             check_constraints: false,
@@ -20303,6 +20546,7 @@ mod tests {
             noreturn_functions: &HashSet::default(),
             function_return_types: &returns,
             function_param_types: &params,
+            returns: empty::returns(),
             prototyped: &HashMap::default(),
             variadic_functions: &HashSet::default(),
             check_constraints: true,
@@ -20897,6 +21141,7 @@ mod tests {
             noreturn_functions: &HashSet::default(),
             function_return_types: &returns,
             function_param_types: &params,
+            returns: empty::returns(),
             prototyped: &HashMap::default(),
             variadic_functions: &HashSet::default(),
             check_constraints: true,
@@ -21457,6 +21702,7 @@ mod tests {
             noreturn_functions: &HashSet::default(),
             function_return_types: &returns,
             function_param_types: &params,
+            returns: empty::returns(),
             prototyped: &HashMap::default(),
             variadic_functions: &HashSet::default(),
             check_constraints: true,
@@ -21600,6 +21846,7 @@ mod tests {
             noreturn_functions: &HashSet::default(),
             function_return_types: &returns,
             function_param_types: &params,
+            returns: empty::returns(),
             prototyped: &HashMap::default(),
             variadic_functions: &HashSet::default(),
             check_constraints: true,
@@ -21723,6 +21970,7 @@ mod tests {
             noreturn_functions: &HashSet::default(),
             function_return_types: &returns,
             function_param_types: &params,
+            returns: empty::returns(),
             prototyped: &HashMap::default(),
             variadic_functions: &HashSet::default(),
             check_constraints: true,
@@ -22364,6 +22612,7 @@ mod tests {
             noreturn_functions: &HashSet::default(),
             function_return_types: &returns,
             function_param_types: &params,
+            returns: empty::returns(),
             prototyped: &HashMap::default(),
             variadic_functions: &HashSet::default(),
             check_constraints: true,
@@ -22415,6 +22664,7 @@ mod tests {
             noreturn_functions: &HashSet::default(),
             function_return_types: &returns,
             function_param_types: &params,
+            returns: empty::returns(),
             prototyped: &HashMap::default(),
             variadic_functions: &HashSet::default(),
             check_constraints: true,
@@ -22480,6 +22730,7 @@ mod tests {
             noreturn_functions: &HashSet::default(),
             function_return_types: &returns,
             function_param_types: &params,
+            returns: empty::returns(),
             prototyped: &HashMap::default(),
             variadic_functions: &HashSet::default(),
             check_constraints: true,
@@ -22541,6 +22792,7 @@ mod tests {
             noreturn_functions: &HashSet::default(),
             function_return_types: &returns,
             function_param_types: &params,
+            returns: empty::returns(),
             prototyped: &HashMap::default(),
             variadic_functions: &HashSet::default(),
             check_constraints: true,
@@ -22613,6 +22865,7 @@ mod tests {
             noreturn_functions: &HashSet::default(),
             function_return_types: &returns,
             function_param_types: &params,
+            returns: empty::returns(),
             prototyped: &HashMap::default(),
             variadic_functions: &HashSet::default(),
             check_constraints: true,
@@ -22667,6 +22920,7 @@ mod tests {
             noreturn_functions: &HashSet::default(),
             function_return_types: &returns,
             function_param_types: &params,
+            returns: empty::returns(),
             prototyped: &HashMap::default(),
             variadic_functions: &HashSet::default(),
             check_constraints: true,
@@ -22705,6 +22959,7 @@ mod tests {
             noreturn_functions: &HashSet::default(),
             function_return_types: &returns,
             function_param_types: &params,
+            returns: empty::returns(),
             prototyped: &HashMap::default(),
             variadic_functions: &HashSet::default(),
             check_constraints: true,
@@ -22747,6 +23002,7 @@ mod tests {
             noreturn_functions: &HashSet::default(),
             function_return_types: &returns,
             function_param_types: &params,
+            returns: empty::returns(),
             prototyped: &HashMap::default(),
             variadic_functions: &HashSet::default(),
             check_constraints: true,
@@ -22795,6 +23051,7 @@ mod tests {
             noreturn_functions: &HashSet::default(),
             function_return_types: &returns,
             function_param_types: &params,
+            returns: empty::returns(),
             prototyped: &HashMap::default(),
             variadic_functions: &HashSet::default(),
             check_constraints: true,
@@ -23041,6 +23298,7 @@ mod tests {
             noreturn_functions: &HashSet::default(),
             function_return_types: &returns,
             function_param_types: &params,
+            returns: empty::returns(),
             prototyped: &HashMap::default(),
             variadic_functions: &HashSet::default(),
             check_constraints: true,

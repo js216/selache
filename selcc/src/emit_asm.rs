@@ -116,6 +116,7 @@ pub fn check_scopes(unit: &TranslationUnit) -> Result<()> {
         unit.functions.iter().map(|f| (f.name.clone(), f.return_type.clone())).collect();
     let mut function_param_types: HashMap<String, Vec<crate::types::Type>> = unit.declared_param_types.clone();
     function_param_types.extend(unit.functions.iter().map(|f| (f.name.clone(), f.params.iter().map(|(_, t)| t.clone()).collect())));
+    let returns = lower::returns_of(&unit.functions);
     // What is in scope grows from one function to the next, kept as it
     // goes rather than made again for each: the globals declared above
     // it, the functions defined above it and itself, and those declared
@@ -138,6 +139,7 @@ pub fn check_scopes(unit: &TranslationUnit) -> Result<()> {
             noreturn_functions: &unit.noreturn_functions,
             function_return_types: &function_return_types,
             function_param_types: &function_param_types,
+            returns: &returns,
             prototyped: &unit.prototyped,
             variadic_functions: &unit.variadic_functions,
             check_constraints: true,
@@ -197,6 +199,7 @@ pub fn check_scopes(unit: &TranslationUnit) -> Result<()> {
             noreturn_functions: &unit.noreturn_functions,
             function_return_types: &function_return_types,
             function_param_types: &function_param_types,
+            returns: &returns,
             prototyped: &unit.prototyped,
             variadic_functions: &unit.variadic_functions,
             check_constraints: true,
@@ -311,6 +314,7 @@ pub fn emit_module_sections(
             f.params.iter().map(|(_, t)| t.clone()).collect(),
         )
     }));
+    let returns = lower::returns_of(&unit.functions);
 
     // How many argument slots a complex-arg callee still takes in
     // `ARG_REGS`: the slots ahead of its first `_Complex` parameter.
@@ -383,6 +387,7 @@ pub fn emit_module_sections(
         noreturn_functions: &unit.noreturn_functions,
         function_return_types: &function_return_types,
         function_param_types: &function_param_types,
+        returns: &returns,
         prototyped: &unit.prototyped,
             variadic_functions: &unit.variadic_functions,
         check_constraints: false,
