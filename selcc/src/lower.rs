@@ -13652,6 +13652,27 @@ fn int_value(ctx: &LowerCtx, e: &Expr, env: &HashMap<&str, (i64, Type)>, depth: 
             let t = Type::usual_arithmetic_conversion(&ta, &tb);
             (crate::eval_integer_cast(&t, if c != 0 { a } else { b }), t)
         }
+        // `(t = a, b)`, as inline_guarded_ternary_calls binds a call's
+        // arguments: `b` with the local `t` holding `a` in its type.
+        // Not read, the loops it steps were charged one pass
+        // (cctest_csmith_f428aa68's 8-pass `g_2 = safe_add(g_2, 1)`).
+        // SELCC_NO=bound_steps.
+        Expr::Comma(first, rest) if !crate::switches::off("bound_steps") => {
+            let Expr::Assign { target, value } = first.as_ref() else {
+                return None;
+            };
+            let Expr::Ident(t) = target.as_ref() else {
+                return None;
+            };
+            let ty = resolve_type(ctx.local_types.get(t.as_str())?, ctx);
+            if !ty.is_integer() || ty == Type::Bool || !ctx.locals.contains_key(t.as_str()) {
+                return None;
+            }
+            let (v, _) = int_value(ctx, value, env, depth)?;
+            let mut inner: HashMap<&str, (i64, Type)> = env.iter().map(|(k, v)| (*k, v.clone())).collect();
+            inner.insert(t.as_str(), (crate::eval_integer_cast(&ty, v), ty));
+            int_value(ctx, rest, &inner, depth)?
+        }
         Expr::Call { name, args } if depth < 8 && !ctx.locals.contains_key(name) => {
             let f = ctx.returns.get(name)?;
             let [Stmt::Return(Some(body))] = f.body.as_slice() else {
@@ -18787,6 +18808,11 @@ mod tests {
                 .collect::<Vec<f64>>()
         };
         assert_eq!(trips("int8_t g;", "g = 0; g <= 22; g = add8(g, 1)"), vec![23.0]);
+        // A call inline_guarded_ternary_calls replaced by its body, the
+        // arguments bound to temps: `h` is a local of `f`.
+        assert_eq!(trips("int8_t g;", "g = 0; g <= 22; g = (h = g, (int8_t)(h + 1))"), vec![23.0]);
+        // A global bound is no temp: its value outlives the step.
+        assert_eq!(trips("int8_t g; int8_t g2;", "g = 0; g <= 22; g = (g2 = g, (int8_t)(g2 + 1))"), Vec::<f64>::new());
         assert_eq!(trips("int8_t g;", "g = 100; g > 0; g = add8(g, 10)"), vec![3.0]);
         assert_eq!(trips("int8_t g;", "g = 2; g == 5; g = add8(g, 9)"), vec![0.0]);
         assert_eq!(trips("int g;", "g = -21; g >= -40; g = subs(g, 4)"), vec![5.0]);
