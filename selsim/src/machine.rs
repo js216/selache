@@ -2236,6 +2236,20 @@ fn is_complemented(ureg: u32) -> bool {
     ureg < 0x10 || (0x50..0x60).contains(&ureg) || matches!(ureg, 0x6C | 0x6D | 0x70 | 0x71 | 0x7E | 0x7F | 0x76..=0x79)
 }
 
+/// A data register, R or S.
+fn is_data_reg(ureg: u32) -> bool {
+    matches!((ureg >> 4) & 0xF, 0 | 5)
+}
+
+/// A data register's SIMD complement: R's S, S's R.
+fn complement(ureg: u32) -> u32 {
+    if (ureg >> 4) & 0xF == 0 {
+        ureg | 0x50
+    } else {
+        ureg & 0xF
+    }
+}
+
 /// Byte-addressed space: L1 byte space, L2 and the system MMRs.  The
 /// DAGs scale offsets and modifiers only for addresses in it.  W2B leaves
 /// 0x00200000 up as it is (set 303).
@@ -6754,12 +6768,30 @@ impl<'p> Machine<'p> {
         }
     }
 
+    /// Whether a load through index register `n` is a broadcast: MODE1's
+    /// BDCST1 for I1, BDCST9 for I9.  A load right after a MODE1 write
+    /// sees the old bits (the board, 2026-12-07: `BIT SET MODE1 BDCST1`
+    /// and a load through I1 right after it does not broadcast; one a
+    /// NOP later does).
+    fn broadcasts(&self, n: usize) -> bool {
+        let mode1 = self.mode1c();
+        (n == 1 && mode1 & MODE1_BDCST1 != 0) || (n == 9 && mode1 & MODE1_BDCST9 != 0)
+    }
+
     /// A load through index register `n`.  With MODE1's BDCST1 (for I1) or
     /// BDCST9 (for I9) set, a data or S register takes the word and so
     /// does its complement, in SISD as in SIMD, where PEy's half reads the
     /// named word too, not the next, and writes the complement in its own
     /// turn (Programming Reference, Broadcast Load Mode; on the board,
-    /// xtest/cases probe 2026-10-25).
+    /// xtest/cases probe 2026-10-25).  Another register loads as with no
+    /// broadcast (the board, 2026-12-23: `USTAT2 = DM(I1, M0)` and `PX1 =
+    /// DM(I1, M0)` leave USTAT1 and PX2 out of SIMD, and in it load them
+    /// with the next word).  A long word likewise: the register
+    /// named and the other of its pair take it, and so do their
+    /// complements, in SISD as in SIMD (the board, 2026-12-23: `R4 =
+    /// DM(I1, M0) (LW)` and `PM(I9, M8)` load R4, R5, S4 and S5, `S4 =
+    /// ...` the same, by a byte address on the long word or past it):
+    /// the complements' half is `lw_broadcast_y`'s.
     fn load_via(&mut self, n: usize, ureg: u32, addr: u32, lw: bool) -> Result<(), String> {
         self.l2_pm = n >= 8;
         let r = self.load_via_bus(n, ureg, addr, lw);
@@ -6768,35 +6800,53 @@ impl<'p> Machine<'p> {
     }
 
     fn load_via_bus(&mut self, n: usize, ureg: u32, addr: u32, lw: bool) -> Result<(), String> {
-        // A load right after a MODE1 write sees the old BDCST bits (the
-        // board, 2026-12-07: `BIT SET MODE1 BDCST1` and a load through I1
-        // right after it does not broadcast; one a NOP later does).
-        let mode1 = self.mode1c();
-        let broadcast = (n == 1 && mode1 & MODE1_BDCST1 != 0) || (n == 9 && mode1 & MODE1_BDCST9 != 0);
-        if !broadcast || lw || !is_complemented(ureg) {
+        let broadcast = self.broadcasts(n);
+        if !broadcast || lw || !is_data_reg(ureg) {
             return self.load_ureg(ureg, addr, lw);
         }
         let pey = std::mem::replace(&mut self.pey, false);
-        let w = self.read32(self.word_load_addr(addr));
+        let w = self.read32(self.simd_word_addr(addr));
         self.pey = pey;
         let w = w?;
         self.set_ureg(ureg, w)?;
         if !self.simd {
-            let other = if ureg < 0x10 { 0x50 | ureg } else { ureg & 0xF };
-            self.set_ureg(other, w)?;
+            self.set_ureg(complement(ureg), w)?;
         }
         Ok(())
     }
 
-    /// A word load's address.  In SIMD a byte address loads the word it
-    /// falls in, PEy the word after that; out of SIMD the four bytes from
-    /// it (the board, 2026-12-23: by a byte address one to three past a
-    /// word's, `R4 = DM(I1, M0)`, `DM(1, I1)`, `DM(M0, I1)`, `PM(I8, M8)`
-    /// and `DM(addr)`, beside a compute, in a dual move and under a
-    /// condition, load in SIMD the word there into R4 and the next into
-    /// S4, a broadcast load the word there into both; a store in SIMD,
-    /// and a long word, go as out of it).
-    fn word_load_addr(&self, a: u32) -> u32 {
+    /// The complements' half of a broadcast long-word load into a data
+    /// register through I`n` (`load_via`): by PEy's condition in SIMD, the
+    /// register named and its pair by PEx's (the board, 2026-12-23: with
+    /// BDCST9 and EQ in one element alone, `IF EQ S1 = PM(I9, M8) (LW)`
+    /// loads S1 and S0 by PEx's, R1 and R0 by PEy's, `IF EQ R4 = ...`
+    /// R4 and R5 by PEx's, S4 and S5 by PEy's).  `loaded`: PEx's half
+    /// loaded the long word.
+    fn lw_broadcast_y(&mut self, n: usize, ureg: u32, addr: u32, loaded: bool) -> Result<(), String> {
+        if !self.broadcasts(n) || !is_data_reg(ureg) {
+            return Ok(());
+        }
+        let (w, w2) = if loaded {
+            (self.ureg(ureg)?, self.ureg(ureg ^ 1)?)
+        } else {
+            let a = lw_base(addr);
+            (self.read32(a)?, self.read32(a + if is_byte_space(a) { 4 } else { 1 })?)
+        };
+        self.set_ureg(complement(ureg), w)?;
+        self.set_ureg(complement(ureg ^ 1), w2)
+    }
+
+    /// A normal word's address.  In SIMD a byte address loads or stores
+    /// the word it falls in, PEy the word after that; out of SIMD the four
+    /// bytes from it (the board, 2026-12-23: by a byte address one to
+    /// three past a word's, `R4 = DM(I1, M0)`, `DM(1, I1)`, `DM(M0, I1)`,
+    /// `PM(I8, M8)` and `DM(addr)`, beside a compute, in a dual move and
+    /// under a condition, load in SIMD the word there into R4 and the next
+    /// into S4, a broadcast load the word there into both; `DM(I0, M0) =
+    /// R3` and `PM(2, I9) = R8` store R3 or R8 into the word there and S3
+    /// or S8 into the next; insn_fuzz).  A long word goes by its own
+    /// boundary (`lw_base`).
+    fn simd_word_addr(&self, a: u32) -> u32 {
         if self.simd && is_byte_space(a) {
             a & !3
         } else {
@@ -6831,7 +6881,7 @@ impl<'p> Machine<'p> {
         if lw {
             self.lw_space_check(addr)?;
         }
-        let addr = if lw { lw_base(addr) } else { self.word_load_addr(addr) };
+        let addr = if lw { lw_base(addr) } else { self.simd_word_addr(addr) };
         let w = self.read32(addr)?;
         if lw {
             // One 64-bit read from L2, as PEy's word of a SIMD load
@@ -6932,7 +6982,7 @@ impl<'p> Machine<'p> {
     /// long word, `pair` its second word (`store_ureg`).
     fn write_word(&mut self, ureg: u32, addr: u32, v: u32, pair: Option<u32>) -> Result<(), String> {
         if !(0x0004_8000..0x0008_0000).contains(&addr) {
-            return self.write32(addr, v);
+            return self.write32(self.simd_word_addr(addr), v);
         }
         // In SIMD PEy stores nothing (the board, 2026-12-18: `DM(I4, M4)
         // = R7` writes R7 and R6, not S7).
@@ -12576,12 +12626,12 @@ impl<'p> Machine<'p> {
                 // A normal word's half, PEx's then in SIMD PEy's.
                 let word = |m: &mut Self, a: u32, i: usize, v: Option<(u32, u32)>, vy: u32, n: u32| -> Result<(), String> {
                     match v {
-                        Some((x, _)) => m.write32(a, x)?,
+                        Some((x, _)) => m.write32(m.simd_word_addr(a), x)?,
                         None => m.load_via(i, n, a, false)?,
                     }
                     if simd {
                         m.as_pey(|m| match v {
-                            Some(_) => m.write32(a, vy),
+                            Some(_) => m.write32(m.simd_word_addr(a), vy),
                             None => m.load_via(i, n, a, false),
                         })?;
                     }
@@ -12636,11 +12686,11 @@ impl<'p> Machine<'p> {
                     (None, None)
                 };
                 let dm_half = |m: &mut Self, v: Option<u32>| match v {
-                    Some(v) => m.write32(dm_addr, v),
+                    Some(v) => m.write32(m.simd_word_addr(dm_addr), v),
                     None => m.load_via((dm.i_reg & 7) as usize, dm.dreg, dm_addr, false),
                 };
                 let pm_half = |m: &mut Self, v: Option<u32>| match v {
-                    Some(v) => m.write32(pm_addr, v),
+                    Some(v) => m.write32(m.simd_word_addr(pm_addr), v),
                     None => m.load_via(8 + (pm.i_reg & 7) as usize, pm.dreg, pm_addr, false),
                 };
                 dm_half(self, dm_val)?;
@@ -12919,7 +12969,7 @@ impl<'p> Machine<'p> {
                             self.compute(&c)?;
                         }
                         match stored {
-                            Some(v) => self.write32(addr, v)?,
+                            Some(v) => self.write32(self.simd_word_addr(addr), v)?,
                             None => self.load_via(n, dm.dreg, addr, false)?,
                         }
                     }
@@ -12939,7 +12989,7 @@ impl<'p> Machine<'p> {
                             self.branch_compute(&c, jump, cond)?;
                         }
                         match stored {
-                            Some(v) => self.write32(addr, v)?,
+                            Some(v) => self.write32(self.simd_word_addr(addr), v)?,
                             None => {
                                 self.load_via(n, dm.dreg, addr, false)?;
                                 // Under a condition the instruction before
@@ -13296,7 +13346,12 @@ impl<'p> Machine<'p> {
                     } else {
                         self.pre_modify(n, mv)
                     };
-                    if let Some(c) = compute {
+                    // The compute beside it is PEx's by PEx's condition
+                    // alone, PEy's in its own half (the board, 2026-12-23:
+                    // in SIMD with EQ in PEy alone, `IF EQ R12 = PASS R11,
+                    // PM(I9, M8) = S7 (LW)`, `R4 = PM(I9, M8) (LW)` or `PX =
+                    // PM(I9, M8)` beside it leave R12 and write S12).
+                    if let Some(c) = compute.filter(|_| run_x) {
                         self.compute(&c)?;
                     }
                     // PEy's alone stores or loads nothing, but takes the
@@ -13318,6 +13373,7 @@ impl<'p> Machine<'p> {
                         None if lw && !run_x => {
                             self.lw_space_check(addr)?;
                             self.lw_complement(ureg, addr)?;
+                            self.lw_broadcast_y(n, ureg, addr, false)?;
                         }
                         Some(v) => {
                             self.cond_store_wait(cond, addr);
@@ -13334,6 +13390,9 @@ impl<'p> Machine<'p> {
                             self.load_via(n, ureg, addr, lw)?;
                             if lw && run_y {
                                 self.lw_complement(ureg, addr)?;
+                            }
+                            if lw && (run_y || !self.simd) {
+                                self.lw_broadcast_y(n, ureg, addr, true)?;
                             }
                             if late {
                                 self.mark_dp_late(ureg);
@@ -13572,6 +13631,7 @@ impl<'p> Machine<'p> {
                     self.load_via(n, ureg, addr, lw)?;
                     if lw {
                         self.lw_complement(ureg, addr)?;
+                        self.lw_broadcast_y(n, ureg, addr, true)?;
                     }
                 }
             }
@@ -13668,7 +13728,7 @@ impl<'p> Machine<'p> {
                     self.fwd_read(&Self::imm_shift_writes(shift_type, sub_op, rn), &Self::imm_shift_reads(shift_type, sub_op, rn, rx), true, |m| m.imm_shift(shift_type, sub_op, imm, rn, rx, len_hi))?;
                     self.set_flags(&[FLAGS_SHIFT]);
                     match stored {
-                        Some(v) => self.write32(addr, v)?,
+                        Some(v) => self.write32(self.simd_word_addr(addr), v)?,
                         None => self.load_via(n, dreg, addr, false)?,
                     }
                     if late {
@@ -13699,7 +13759,7 @@ impl<'p> Machine<'p> {
                         self.write32((addr << 3) + 4, value)?;
                     }
                 } else {
-                    self.write32(addr, value)?;
+                    self.write32(self.simd_word_addr(addr), value)?;
                 }
             }
             SubWordMove {
@@ -13760,11 +13820,26 @@ impl<'p> Machine<'p> {
                         }
                         self.sub_word_void = true;
                     }
+                    // A broadcast load (`load_via`) of a byte or a short
+                    // word puts it into the data register named and its
+                    // complement, in SISD as in SIMD, where PEy takes
+                    // PEx's bytes (the board, 2026-12-23: `R4 = DM(I1, M0)`
+                    // (BW), (BWSE), (SW), `DM(1, I1) (SW)`, `PM(I9, M8)
+                    // (SW)` and `S4 = DM(I1, M0) (BW)` by any byte address;
+                    // `USTAT2 = DM(I1, M0) (SW)` as with no broadcast).
+                    let bcast = !write
+                        && is_data_reg(ureg)
+                        && match addr {
+                            SubAddr::Dag { pm, i_reg, .. } | SubAddr::Imm { pm, i_reg, .. } => {
+                                self.broadcasts(((i_reg & 7) + if pm { 8 } else { 0 }) as usize)
+                            }
+                            SubAddr::Abs { .. } => false,
+                        };
                     // PEy takes the bytes after PEx's.
                     if !self.pey {
                         self.sub_x = a;
                     }
-                    let a = if self.pey { a + k } else { a };
+                    let a = if self.pey && !bcast { a + k } else { a };
                     let void = std::mem::take(&mut self.sub_word_void);
                     match store {
                         Some(_) if void => {}
@@ -13781,6 +13856,9 @@ impl<'p> Machine<'p> {
                                 v
                             };
                             self.set_ureg(ureg, v)?;
+                            if bcast && !self.simd {
+                                self.set_ureg(complement(ureg), v)?;
+                            }
                         }
                     }
                 } else {
@@ -19048,8 +19126,8 @@ mod tests {
 
     /// In SIMD a word load by a byte address past a word's loads that
     /// word into the register named and the next into its complement, a
-    /// broadcast load the word into both; out of SIMD the four bytes from
-    /// the address (the board, 2026-12-23).
+    /// broadcast load the word into both, and a store stores so; out of
+    /// SIMD the four bytes from the address (the board, 2026-12-23).
     #[test]
     fn a_simd_word_load_by_an_unaligned_byte_address_takes_whole_words() {
         let load = |mode: &str, op: &str| {
@@ -19064,10 +19142,67 @@ mod tests {
         }
         assert_eq!(load("BIT SET MODE1 0xA00000", "R4 = DM(I1, M1)"), (0x4433_2211, 0x4433_2211));
         assert_eq!(load("BIT SET MODE1 0x800000", "R4 = DM(I1, M1)"), (0x6655_4433, 0x6655_4433));
-        // A store goes as addressed.
-        let mut m = run(&["R1 = 0x44332211", "I1 = 0x2C0102", "M1 = 0", "BIT SET MODE1 0x200000", "NOP", "NOP", "DM(I1, M1) = R1",
-                      "BIT CLR MODE1 0x200000", "NOP", "NOP"]);
-        assert_eq!(m.read32(0x2C0100).unwrap() >> 16, 0x2211);
+        // A store likewise: R1 into the word, S1 into the next.
+        let mut m = run(&["R1 = 0x44332211", "S1 = 0x88776655", "I1 = 0x2C0102", "M1 = 0", "BIT SET MODE1 0x200000", "NOP", "NOP",
+                          "DM(I1, M1) = R1", "BIT CLR MODE1 0x200000", "NOP", "NOP"]);
+        assert_eq!((m.read32(0x2C0100).unwrap(), m.read32(0x2C0104).unwrap()), (0x4433_2211, 0x8877_6655));
+        // In a dual move, a Type 10a's ELSE and an immediate store too.
+        for op in ["DM(I1, M1) = R1, PM(I8, M8) = R2", "IF EQ JUMP (PC, 2), ELSE DM(I1, M1) = R1", "DM(I1, M1) = 0x44332211"] {
+            let mut m = run(&["R1 = 0x44332211", "S1 = 0x88776655", "R2 = 0x11", "S2 = 0x22", "I1 = 0x2C0102", "M1 = 0",
+                              "I8 = 0x2C0113", "M8 = 0", "R0 = 1", "R0 = PASS R0", "BIT SET MODE1 0x200000", "NOP", "NOP", op,
+                              "BIT CLR MODE1 0x200000", "NOP", "NOP"]);
+            let simd_y = if op.contains("0x44") { 0x4433_2211 } else { 0x8877_6655 };
+            assert_eq!((m.read32(0x2C0100).unwrap(), m.read32(0x2C0104).unwrap()), (0x4433_2211, simd_y), "{op}");
+            if op.contains("PM") {
+                assert_eq!((m.read32(0x2C0110).unwrap(), m.read32(0x2C0114).unwrap()), (0x11, 0x22), "{op}");
+            }
+        }
+    }
+
+    /// A broadcast load of a long word, a byte or a short word fills the
+    /// data register named and its complement, in SISD as in SIMD; of a
+    /// user status register, or PX1 or PX2, it loads as with no
+    /// broadcast (the board, 2026-12-23).
+    #[test]
+    fn broadcast_loads_of_every_width_fill_both_data_registers() {
+        let load = |simd: bool, op: &str| {
+            let mode = if simd { "BIT SET MODE1 0xA00000" } else { "BIT SET MODE1 0x800000" };
+            let m = run(&["R1 = 0x44332211", "R2 = 0x88776655", "I0 = 0x2C0100", "M0 = 1", "DM(I0, M0) = R1", "DM(I0, M0) = R2",
+                          "I1 = 0x2C0101", "M1 = 0", "R4 = 0", "R5 = 0", "S4 = 0", "S5 = 0", "USTAT1 = 0", "USTAT2 = 0", mode, "NOP",
+                          "NOP", op, "BIT CLR MODE1 0xA00000", "NOP", "NOP", "R6 = S4", "R7 = S5", "R8 = USTAT1", "R9 = USTAT2"]);
+            [4, 5, 6, 7, 8, 9].map(|r| m.rf(r))
+        };
+        for simd in [false, true] {
+            assert_eq!(load(simd, "R4 = DM(I1, M1) (BW)"), [0x22, 0, 0x22, 0, 0, 0], "{simd}");
+            assert_eq!(load(simd, "S4 = DM(I1, M1) (BWSE)"), [0x22, 0, 0x22, 0, 0, 0], "{simd}");
+            assert_eq!(load(simd, "R4 = DM(1, I1) (SW)"), [0x5544, 0, 0x5544, 0, 0, 0], "{simd}");
+            assert_eq!(load(simd, "R4 = DM(I1, M1) (LW)"), [0x4433_2211, 0x8877_6655, 0x4433_2211, 0x8877_6655, 0, 0], "{simd}");
+        }
+        assert_eq!(load(false, "USTAT2 = DM(I1, M1)"), [0, 0, 0, 0, 0, 0x5544_3322]);
+        assert_eq!(load(true, "USTAT2 = DM(I1, M1)"), [0, 0, 0, 0, 0x8877_6655, 0x4433_2211]);
+    }
+
+    /// In SIMD a long-word access under a condition holding in one
+    /// element: the compute beside it is that element's alone, and a
+    /// broadcast load puts the long word into the register named and its
+    /// pair by PEx's condition, into their complements by PEy's (the
+    /// board, 2026-12-23).
+    #[test]
+    fn a_conditional_simd_long_word_goes_by_each_elements_condition() {
+        let go = |x: u32, y: u32, op: &str| {
+            let m = run(&["R1 = 0x44332211", "R2 = 0x88776655", "I0 = 0x2C0100", "M0 = 1", "DM(I0, M0) = R1", "DM(I0, M0) = R2",
+                          &format!("R0 = {x}"), &format!("S0 = {y}"), "I9 = 0x2C0100", "M8 = 0", "R11 = 0x11", "S11 = 0x22",
+                          "R12 = 0", "S12 = 0", "R4 = 0", "R5 = 0", "S4 = 0", "S5 = 0", "BIT SET MODE1 0x600000", "NOP", "NOP",
+                          "ASTATX = R0", "NOP", "NOP", op, "BIT CLR MODE1 0x600000", "NOP", "NOP", "R6 = S4", "R7 = S5",
+                          "R8 = S12"]);
+            [4, 5, 6, 7, 12, 8].map(|r| m.rf(r))
+        };
+        let (a, b) = (0x4433_2211, 0x8877_6655);
+        assert_eq!(go(1, 0, "IF EQ R4 = PM(I9, M8) (LW)"), [a, b, 0, 0, 0, 0]);
+        assert_eq!(go(0, 1, "IF EQ R4 = PM(I9, M8) (LW)"), [0, 0, a, b, 0, 0]);
+        assert_eq!(go(1, 1, "IF EQ R4 = PM(I9, M8) (LW)"), [a, b, a, b, 0, 0]);
+        assert_eq!(go(0, 1, "IF EQ R12 = PASS R11, R4 = PM(I9, M8) (LW)"), [0, 0, a, b, 0, 0x22]);
+        assert_eq!(go(1, 0, "IF EQ R12 = PASS R11, R4 = PM(I9, M8) (LW)"), [a, b, 0, 0, 0x11, 0]);
     }
 
     /// IMASKP reads as it was in the instruction right after a write;
