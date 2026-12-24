@@ -6939,8 +6939,19 @@ fn emit_function_with(
     if !simd_regions_clean(&optimized) {
         return Err(Error::SimdRetry);
     }
-    let cost = estimate_cost(&optimized, &label_map) + 2.0 * used_callee_saved.len() as f64;
-    let loop_cost = loop_cost(&optimized, &label_map, &short_loops, &crate::ir::loop_trips()) + 2.0 * used_callee_saved.len() as f64;
+    // Estimated once the NOPs and moves at loop ends and tops are in:
+    // pad_loop_tops moves a stale load at a loop's top past the fifth
+    // instruction, which can fill the wait after its I register's set.
+    // Estimated before, both versions of cctest_csmith_d750597a's
+    // test_main were charged the same wait in a 42-pass loop that only
+    // the late one then filled, and the early-unroll trial took the
+    // early one, 0.7 % slower.  SELCC_NO=late_estimate: before them.
+    let early_estimate = crate::switches::off("late_estimate");
+    let estimate = |code: &[MachInstr], labels: &HashMap<Label, usize>| {
+        let saved = 2.0 * used_callee_saved.len() as f64;
+        (estimate_cost(code, labels) + saved, loop_cost(code, labels, &short_loops, &crate::ir::loop_trips()) + saved)
+    };
+    let mut costs = early_estimate.then(|| estimate(&optimized, &label_map));
     let steered = crate::gra::took_steering();
     // SELCC_NO=simd_edges: a NOP after each PEYEN switch.
     optimized = if crate::switches::off("simd_edges") {
@@ -6951,6 +6962,7 @@ fn emit_function_with(
     optimized = drop_empty_hw_loops(&optimized, &mut label_map);
     optimized = pad_loop_ends(&optimized, &mut label_map);
     optimized = pad_loop_tops_in_pieces(&optimized, &mut label_map, &used_callee_saved);
+    let (cost, loop_cost) = costs.take().unwrap_or_else(|| estimate(&optimized, &label_map));
     if debug_fn {
         eprintln!("=== {} after eliminate_copies ===", func.name);
         for (i, mi) in optimized.iter().enumerate() {
