@@ -755,13 +755,18 @@ def check_archive(d, want, objs):
 # Running the tools
 # ---------------------------------------------------------------------------
 
-def run(cmd, cwd=None, timeout=TOOL_TIMEOUT):
-    """(returncode, output); a crash, a panic or a hang raise Bad."""
+def run(cmd, cwd=None, timeout=TOOL_TIMEOUT, quiet=False):
+    """(returncode, output); a crash, a panic or a hang raise Bad.
+
+    quiet: drop the tool's standard output, keeping only its errors (and
+    a panic's message): for damaged inputs, whose dump is of no use and
+    has no bound but the file's, which held in memory killed the run."""
     try:
-        p = subprocess.run([str(x) for x in cmd], cwd=cwd, capture_output=True, timeout=timeout)
+        p = subprocess.run([str(x) for x in cmd], cwd=cwd, timeout=timeout, stderr=subprocess.PIPE,
+                           stdout=subprocess.DEVNULL if quiet else subprocess.PIPE)
     except subprocess.TimeoutExpired:
         raise Bad(f"{Path(str(cmd[0])).name} hung: {' '.join(map(str, cmd[1:]))[:200]}")
-    out = (p.stdout + p.stderr).decode("latin1")
+    out = ((p.stdout or b"") + p.stderr).decode("latin1")
     if p.returncode < 0 or p.returncode == PANIC or "panicked" in out:
         raise Bad(f"{Path(str(cmd[0])).name} crashed ({p.returncode}): {' '.join(map(str, cmd[1:]))[:200]}: "
                   f"{out.strip().splitlines()[-1] if out.strip() else ''}")
@@ -964,14 +969,14 @@ def refusals(c, work, lib, harness, proc):
             bad = work / f"bad{src.suffix}"
             bad.write_bytes(bytes(d))
             if src.suffix == ".a":
-                run([REL / "selar", "-p", bad])
-                run([REL / "seldump", "-arall", bad])
-                run([REL / "seld", "-proc", proc, "-T", LDF, "-o", work / "no.dxe", main, bad, harness])
+                run([REL / "selar", "-p", bad], quiet=True)
+                run([REL / "seldump", "-arall", bad], quiet=True)
+                run([REL / "seld", "-proc", proc, "-T", LDF, "-o", work / "no.dxe", main, bad, harness], quiet=True)
             else:
-                run([REL / "selsyms", bad])
-                run([REL / "seldump", "-all", bad])
-                run([REL / "seld", "-proc", proc, "-T", LDF, "-o", work / "no.dxe", bad, harness])
-                run([REL / "selar", "-c", work / "bad_lib.a", bad])
+                run([REL / "selsyms", bad], quiet=True)
+                run([REL / "seldump", "-all", bad], quiet=True)
+                run([REL / "seld", "-proc", proc, "-T", LDF, "-o", work / "no.dxe", bad, harness], quiet=True)
+                run([REL / "selar", "-c", work / "bad_lib.a", bad], quiet=True)
 
 
 def harness_archive(proc):
