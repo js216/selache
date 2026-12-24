@@ -39,10 +39,19 @@
    a copy per call): merge_entry_copies catches some (gcc_dg_tree_ssa_bitops_3
    still +4.1 %).  Find the rest.
 
-32. [perf] csmith_07ce365a +0.32 % (board 29438 -> 29532) from the
-   early-unroll trial choosing by loop_cost alone (perf-half-stride): the
-   version it took is the dearer; which term of the estimate is off is not
-   established.  csmith_b2338b7b +0.21 % likewise through known_counts.
+32. [perf] The early-unroll trial still takes the dearer version where
+   the difference sits in a loop of jumps whose passes loop_cost cannot
+   know: its counter a global the body's calls may write, or stepped by
+   a call (`g_123 = safe_add_func_int8_t_s_s(g_123, 1)`); such a loop is
+   charged one pass.  csmith_07ce365a +0.32 % (board 29438 -> 29532):
+   its 23-pass loop steps through that call, and the late version's
+   extra code sits in a branch that never runs (in an inlined callee).
+   The 11 budgets raised in f28f7dcd1 (d750597a 0.7 %, 08b52da3,
+   f428aa68, 47e47a78 ...) are near-ties of the same kind: a constant
+   hoisted into a counted loop against one reloaded in an uncounted loop
+   inside it.  Done: counted jump loops (jump_trips), loop exits
+   (loop_exits), sibling counts and dead labels (live_labels);
+   csmith_b2338b7b's early pick is the faster now.
 
 77. [correctness] selas beyond instruction statements has no fuzzer:
    asm_fuzz generates instructions from the encoding tables, but not
