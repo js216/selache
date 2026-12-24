@@ -109,6 +109,8 @@ import time
 from collections import Counter
 from pathlib import Path
 
+import asm_words
+
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 REL = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")) / "release"
@@ -310,6 +312,14 @@ class Module:
             w = self.r.choice(short)
             self.used_short.add(w)
             return self.r.choice([w, w.upper()])
+        # Now and then a word of the syntax, any case: only a register's
+        # name is no symbol's (asm_words).  One spelling a module: two
+        # symbols that differ in case only cannot share an instruction.
+        words = [w for w in asm_words.WORDS if w not in self.used_short]
+        if words and self.r.random() < 0.08:
+            w = self.r.choice(words)
+            self.used_short.add(w)
+            return asm_words.spelled(self.r, w)
         nm = f"{stem}{self.n}" + self.r.choice(["", ".", "_", "$x", ".z", "_A"])
         k = self.r.random()
         return "_" + nm if k < 0.15 else "." + nm if k < 0.2 else nm

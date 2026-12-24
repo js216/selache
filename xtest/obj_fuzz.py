@@ -65,6 +65,8 @@ import tempfile
 import time
 from pathlib import Path
 
+import asm_words
+
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 REL = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")) / "release"
@@ -108,29 +110,30 @@ class Bad(Exception):
 NAME_CHARS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_"
 
 
-# Names the assembler's syntax gives a meaning: no symbol may take one.
-KEYWORDS = {"if", "do", "dm", "pm", "lw", "nw", "sw", "db", "la", "ci", "jump", "call", "rts", "rti", "nop",
-            "until", "else", "not", "and", "or", "xor", "pass", "comp", "lshift", "ashift", "rframe", "cjump",
-            "modify", "bitrev", "push", "pop", "idle", "emuidle", "forever", "true", "lce", "astat", "astatx",
-            "astaty", "stky", "stkyx", "stkyy", "mode1", "mode2", "irptl", "imask", "imaskp", "lirptl", "mmask",
-            "ustat1", "ustat2", "ustat3", "ustat4", "pc", "pcstk", "pcstkp", "faddr", "daddr", "laddr", "curlcntr",
-            "lcntr", "px", "px1", "px2", "tperiod", "tcount", "mrf", "mrb", "mr0f", "mr1f", "mr2f", "mr0b",
-            "mr1b", "mr2b", "eq", "ne", "lt", "le", "gt", "ge", "ac", "av", "mv", "ms", "sv", "sz", "tf", "sf",
-            "bm", "fext", "fdep", "bset", "bclr", "btgl", "btst", "min", "max", "abs", "clip", "recips", "rsqrts",
-            "trunc", "fix", "float", "scalb", "mantissa", "logb", "sat", "rnd", "by", "exp", "exp2", "leftz",
-            "lefto", "fpack", "funpack", "bitdep", "bffwrp", "bitext", "ex", "bw", "bwse", "sse", "ssi", "ssf",
-            "uuf", "uui", "ufi", "sfi", "dmb", "inc", "dec", "flush", "cache", "with", "clr", "set", "tgl",
-            "tst", "ldf", "var", "global", "extern", "weak", "section", "endseg", "i", "m", "l", "b", "r", "f"}
+# Registers' names, the only words no symbol may take: a register stands
+# where a value does (`R0 = PX`), and every other word of the syntax
+# (a modifier, condition, operator or directive's) is a name wherever a
+# name goes (`DM(uf + 12)`).
+REGISTERS = {"faddr", "daddr", "pc", "pcstk", "pcstkp", "laddr", "curlcntr", "lcntr", "emuclk", "emuclk2",
+             "px", "px1", "px2", "tperiod", "tcount", "ustat1", "ustat2", "ustat3", "ustat4", "mode1", "mode2",
+             "mmask", "flags", "astat", "astatx", "astaty", "stky", "stkyx", "stkyy", "irptl", "imask",
+             "imaskp", "mode1stk", "lirptl", "mrf", "mrb", "mr0f", "mr1f", "mr2f", "mr0b", "mr1b", "mr2b",
+             "bffwrp"}
 
 
 def reserved(s):
     t = s.rstrip(".").lower()
-    return t in KEYWORDS or re.fullmatch(r"(r|f|i|m|l|b|s|sf|mr[0-2]?[fb]?|ustat|px)\d*", t) is not None
+    return t in REGISTERS or re.fullmatch(r"(r|f|i|m|l|b|s|sf)\d+(:\d+)?", t) is not None
 
 
 def ident(r, used, lo=1, hi=40, prefix=""):
     """A fresh symbol name: letters, digits, `_`, maybe ending in `.`
     (C's names), sometimes hundreds of characters long."""
+    words = [w for w in asm_words.WORDS if prefix + w not in {u.lower() for u in used}]
+    if not prefix and words and r.random() < 0.05:
+        s = asm_words.spelled(r, r.choice(words))
+        used.add(s)
+        return s
     while True:
         n = r.choice([r.randint(lo, hi), r.randint(lo, hi), r.randint(100, 600)]) if r.random() < 0.15 else r.randint(lo, hi)
         s = prefix + r.choice("abcdefghijklmnopqrstuvwxyz_") + "".join(r.choice(NAME_CHARS) for _ in range(n - 1))
