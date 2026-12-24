@@ -23,7 +23,10 @@ operation or a write of ASTATx, STKYx, USTAT1 or MODE1, or a branch,
 call, return, loop or status push of Types 8, 9, 11, 12 and 20 ((CI) and
 RTI, IMASKP set or not, and pushes of the loop and PC stacks among them),
 with its slots and labels.  A block in ISA code (ISA_SHARE) has Type 10a
-besides.
+besides.  A share of the blocks (STALE_SHARE) has one group more: a
+write of ASTATx, a float ALU compute under a condition that does not
+see it yet, and an add with carry or EXP (EX) reading the compute's
+result.
 Then it stores R0-R15, S0-S15, ASTATx/y, STKYx/y, USTAT1-2, PX, MRF,
 MRB, the index registers and the bit FIFO; the C driver hashes them with
 the buffer and the words PX's 48-bit accesses reach (PXM; buf[64] on in
@@ -127,6 +130,12 @@ ISA_WORDS = 0x800
 # byte address anywhere), BDCST1 and BDCST9 at times.  Drawn from a
 # generator of their own (`block`), so a block not of them is as before.
 UNAL_SHARE = 0.2
+# Of the blocks with a group that writes ASTATx, then runs a float ALU
+# compute under a condition that the write has not reached yet, then
+# an add with carry or EXP (EX) that reads what the float compute
+# writes (or now and then not): the flags a compute so skipped leaves
+# (selsim's ac_other).  From a generator of its own (`block`).
+STALE_SHARE = 0.15
 
 
 # The IF table's codes (asm_fuzz.COND, Table 4-20), for raw words.
@@ -199,6 +208,34 @@ class Gen:
                  f"{n} = {x} * {y}", f"{n} = RECIPS {x}", f"{n} = RSQRTS {x}", f"R{self.reg()} = MANT {x}",
                  f"R{self.reg()} = FIX {x} BY R{self.reg()}", f"R{self.reg()} = TRUNC {x} BY R{self.reg()}"]
         return r.choice(forms)
+
+    def stale(self, r):
+        """A write of ASTATx, a float ALU compute under a condition that
+        sees ASTATx as before the write, then an add with carry or EXP
+        (EX), conditional at times, reading the float compute's result
+        register mostly, drawn from r, so that the draws of the
+        block's own generator are as they were without it."""
+        own, self.r = self.r, r
+        try:
+            return self.stale_in(r)
+        finally:
+            self.r = own
+
+    def stale_in(self, r):
+        while True:
+            f = self.falu()
+            m = re.match(r"[RF](\d+) =", f)
+            if m:
+                break
+        d, k, y = int(m.group(1)), self.reg(), self.reg()
+        v = r.getrandbits(32) & ASTAT_MASK
+        w = r.choice([f"BIT {r.choice(['SET', 'CLR', 'TGL'])} ASTATX 0x{v:X}", f"ASTATX = R{y}"])
+        x = d if r.random() < 0.8 else self.reg()
+        use = r.choice([f"R{k} = R{x} + CI", f"R{k} = R{x} + CI - 1", f"R{k} = R{x} + R{y} + CI",
+                        f"R{k} = R{y} - R{x} + CI - 1", f"R{k} = R{x} - R{y} + CI - 1", f"R{k} = EXP R{x} (EX)"])
+        if r.random() < 0.25:
+            use = f"IF {r.choice(CONDS)} {use}"
+        return [w, f"IF {r.choice(CONDS)} {f}", use]
 
     def mul(self):
         r, n, x, y = self.r, self.R(), self.R(), self.R()
@@ -767,6 +804,8 @@ def block(r, k, length):
         st["I8"] += ru.randrange(1, 4)
         st["MODE1"] |= ru.choice([0, 0, BDCST1, BDCST9, BDCST1 | BDCST9])
     st["UNAL"] = g.unal  # not state either
+    rs = random.Random(st["B3"] * 17 + st["I3"] * 19 + st["L3"])
+    stale = rs.random() < STALE_SHARE
     # Groups of lines kept or dropped whole (a branch with its slots and
     # labels, a loop): flattened once screened (`generate`).
     body = []
@@ -775,6 +814,10 @@ def block(r, k, length):
         # Each group's labels its own: %L1 of the nth is %L(10n+1).
         t = [re.sub(r"%L(\d)", lambda m: f"%L{10 * n + int(m.group(1))}", x) for x in (t if isinstance(t, list) else [t])]
         body.append(t)
+    if stale:
+        n = rs.randrange(length + 1)
+        t = [re.sub(r"%L(\d)", lambda m: f"%L{10 * length + int(m.group(1))}", x) for x in g.stale(rs)]
+        body.insert(n, t)
     return st, body
 
 

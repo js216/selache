@@ -1265,6 +1265,22 @@ fn first_pass_extra(t: u64, s: u64) -> u64 {
     }
 }
 
+/// The flags a compute skipped by a stale ASTAT's condition would have
+/// left (`Machine::ac_other`).
+#[derive(Clone, Copy, Debug)]
+struct OtherFlags {
+    /// The skipped compute's instruction count.
+    at: u64,
+    ac: bool,
+    av: bool,
+    /// A float ALU compute into R0 (F0): the next EXP (EX) takes its AV.
+    float_r0: bool,
+    /// The registers a float ALU compute (single or double precision)
+    /// writes: the next add with carry or EXP (EX) reading one takes its
+    /// flags, conditional or not.
+    float_dest: u16,
+}
+
 /// Where each register was last written, for the stall model.
 #[derive(Debug, Clone, Copy, Default)]
 struct Producer {
@@ -1921,9 +1937,10 @@ pub struct Machine<'p> {
     /// way: its instruction count and whether it ran (`cond`); then, if
     /// it did not, the AC it would have left, a conditional add's carry
     /// in right after (`alu`), and its AV, with whether it is a float
-    /// ALU compute's (`ExpEx`); each element its own.
+    /// ALU compute's into R0 (`ExpEx`) and the registers a float ALU
+    /// compute writes (`OtherFlags::float_dest`); each element its own.
     cond_other: std::cell::Cell<[Option<(u64, bool)>; 2]>,
-    ac_other: [Option<(u64, bool, bool, bool)>; 2],
+    ac_other: [Option<OtherFlags>; 2],
     /// The last instruction a compute's condition was tested in.
     cond_tested: std::cell::Cell<u64>,
     /// Where a compute's condition last came out false (`step`).
@@ -7315,9 +7332,22 @@ impl<'p> Machine<'p> {
         // `IF NOT AC R13 = -R8` run or `IF AC R2 = R9 + R10` not, then `IF
         // GE R3 = R12 + R15 + CI` adds 1; with `BIT CLR` and `IF AC R13 =
         // -R8`, neither way, 0; insn_fuzz seed 777858).
-        let ci = match self.ac_other[usize::from(self.pey)] {
-            Some((at, ac, ..)) if at + 1 == self.instret && self.cond_tested.get() == self.instret => ac,
-            _ => self.astat.ac,
+        // An unconditional one too if it reads a register a float ALU
+        // compute so skipped writes (the board, 2026-12-24: `BIT SET
+        // ASTATX 0x8`, `ASTATX = R4` or `BIT TGL` setting AC, then `IF AC
+        // F13 = ABS F3`, FLOAT, FIX, RECIPS, CLIP, `F3 + F3` or `F13:12 =
+        // ABS F3:2` not run, then `R12 = R13 + CI`, `R10 + R13 + CI`, `R13
+        // - R10 + CI - 1` or `R13 + R13 + CI` adds 0, in SISD and SIMD;
+        // `R12 = R10 + CI`, or after a fixed-point add, a multiply, a
+        // shift or COMP, the AC written; insn_fuzz seed 1813917210).
+        let reads = match *op {
+            AddCi { rx, ry, .. } | SubCi { rx, ry, .. } => Self::reg_bit(rx) | Self::reg_bit(ry),
+            PassCi { rx, .. } | PassCiMinus1 { rx, .. } => Self::reg_bit(rx),
+            _ => 0,
+        };
+        let ci = match self.other_flags(reads) {
+            Some(o) => o.ac,
+            None => self.astat.ac,
         } as u32;
         let (lx, ly) = match *op {
             Add { rx, ry, .. } | Sub { rx, ry, .. } | AddCi { rx, ry, .. } | SubCi { rx, ry, .. } | Avg { rx, ry, .. }
@@ -8291,9 +8321,17 @@ impl<'p> Machine<'p> {
                 // EXP R13 (EX)` gives 0, as with the negate run; with a
                 // NOP between, unconditional, or a multiply in place of
                 // the negate, the AV written; insn_fuzz seed 367569651).
-                let av_in = match self.ac_other[usize::from(self.pey)] {
-                    Some((at, _, av, float)) if at + 1 == self.instret && (float || self.cond_tested.get() == self.instret) => av,
-                    _ => self.astat.av,
+                // Unconditional, as an add's carry is too (`alu`: the
+                // board, 2026-12-24: `BIT SET ASTATX 0x80` keeping AV, `IF
+                // MV F4 = ABS F6` not run, then `R2 = EXP R4 (EX)` takes AV
+                // clear, `EXP R7 (EX)` AV set, and after `IF MV F7 = ABS
+                // F6` clear; insn_fuzz seed 1813917210).
+                let av_in = match self.other_flags(Self::reg_bit(rx)) {
+                    Some(o) => o.av,
+                    None => match self.ac_other[usize::from(self.pey)] {
+                        Some(o) if o.at + 1 == self.instret && o.float_r0 => o.av,
+                        _ => self.astat.av,
+                    },
                 };
                 let av = matches!(op, ExpEx { .. }) && av_in;
                 let e = if av { 1 } else { 1 - lead as i32 };
@@ -8701,6 +8739,30 @@ impl<'p> Machine<'p> {
             ComputeLoadStore { access, .. } => access.pm,
             _ => false,
         }
+    }
+
+    /// A register's bit in a mask of the sixteen of a file.
+    fn reg_bit(r: u32) -> u16 {
+        1 << (r & 15)
+    }
+
+    /// The flags of a compute the instruction before skipped by a stale
+    /// ASTAT (`ac_other`), for a compute reading the registers `reads`:
+    /// under a condition always, else if it reads what a float ALU one
+    /// writes.
+    fn other_flags(&self, reads: u16) -> Option<OtherFlags> {
+        self.ac_other[usize::from(self.pey)]
+            .filter(|o| o.at + 1 == self.instret && (self.cond_tested.get() == self.instret || o.float_dest & reads != 0))
+    }
+
+    /// Whether a float ALU compute writes R0 (F0), and the registers a
+    /// float ALU compute, single or double precision, writes.
+    fn float_writes(instr: &Instruction, float_alu: bool) -> (bool, u16) {
+        let Some(c) = Self::instr_compute(instr) else { return (false, 0) };
+        let w = Self::compute_writes(&c);
+        let float_r0 = float_alu && w.iter().any(|r| r & 15 == 0);
+        let dest = if float_alu || matches!(c, ComputeOp::Dfalu(_)) { w.iter().fold(0, |m, &r| m | Self::reg_bit(r)) } else { 0 };
+        (float_r0, dest)
     }
 
     /// The registers a compute writes.
@@ -10809,7 +10871,9 @@ impl<'p> Machine<'p> {
                 MultiOp::MulAlu { fp: false, .. } | MultiOp::MulDualAddSub { fp: false, .. } | MultiOp::DualAddSub { fp: false, .. }
             ))
         );
-        let shadow = ((float_alu || fixed_multi || matches!(Self::instr_compute(&instr), Some(ComputeOp::Alu(_))))
+        // A double-precision float ALU one too, for its flags
+        // (`float_writes`).
+        let shadow = ((float_alu || fixed_multi || matches!(Self::instr_compute(&instr), Some(ComputeOp::Alu(_) | ComputeOp::Dfalu(_))))
             && Self::instr_cond(&instr).is_some_and(|c| c < 31)
             && matches!(self.astat_written, Some((at, ..)) if at + 1 == self.instret))
         .then(|| self.clone());
@@ -11018,8 +11082,14 @@ impl<'p> Machine<'p> {
                 // `F4 = F6 + F6` or `F4 = PASS F6` not run, then `R2 = EXP
                 // R7 (EX)` takes AV set; the same into F0 AV clear;
                 // insn_fuzz seeds 2113190113 and 2113197248).
-                let float_r0 = float_alu && Self::instr_compute(&instr).is_some_and(|c| Self::compute_writes(&c).iter().any(|r| r & 15 == 0));
-                self.ac_other[0] = sh.exec(&instr, pc, next, in_delay).ok().map(|_| (self.instret, sh.astat.ac, sh.astat.av, float_r0));
+                let (float_r0, float_dest) = Self::float_writes(&instr, float_alu);
+                self.ac_other[0] = sh.exec(&instr, pc, next, in_delay).ok().map(|_| OtherFlags {
+                    at: self.instret,
+                    ac: sh.astat.ac,
+                    av: sh.astat.av,
+                    float_r0,
+                    float_dest,
+                });
             }
         }
         self.in_branch = false;
@@ -11185,8 +11255,8 @@ impl<'p> Machine<'p> {
                     sh.cond_other.set([None, None]);
                     self.ac_other[1] =
                         sh.simd_y(&instr, before, pc, next).ok().map(|_| {
-                            let float_r0 = float_alu && Self::instr_compute(&instr).is_some_and(|c| Self::compute_writes(&c).iter().any(|r| r & 15 == 0));
-                            (self.instret, sh.astat_y.ac, sh.astat_y.av, float_r0)
+                            let (float_r0, float_dest) = Self::float_writes(&instr, float_alu);
+                            OtherFlags { at: self.instret, ac: sh.astat_y.ac, av: sh.astat_y.av, float_r0, float_dest }
                         });
                 }
             }
@@ -18142,6 +18212,49 @@ mod tests {
         // next add the AC written.
         assert_eq!(with("IF AC R2 = R9 * R10 (SSI)", "IF AC R0 = R9 + CI"), 0x21);
         assert_eq!(with("IF AC R2 = LSHIFT R9 BY 2", "IF AC R0 = R9 + CI"), 0x21);
+    }
+
+    /// An unconditional add with carry or EXP (EX) right after a float
+    /// ALU compute a stale ASTAT skipped takes that compute's flags if
+    /// it reads a register the compute writes, else ASTAT's (the board,
+    /// 2026-12-24, insn_fuzz seed 1813917210).
+    #[test]
+    fn a_read_of_a_skipped_float_compute_s_register_takes_its_flags() {
+        let ci = |w: &str, c: &str, add: &str, simd: bool| {
+            let pe = if simd { "BIT SET MODE1 0x200000" } else { "NOP" };
+            let m = run(&["R3 = 1", "R10 = 0", "R4 = 8", "R12 = 0x77", "R13 = 0x55", "S3 = 1", "S4 = 8", "S10 = 0", "S13 = 0x55",
+                          "S12 = 0x77", "BIT CLR ASTATX 0x8", "BIT CLR ASTATY 0x8", pe, "NOP", "NOP", w, c, add]);
+            if simd { assert_eq!(m.rf(12), (m.s[12] >> 8) as u32) }
+            m.rf(12)
+        };
+        for simd in [false, true] {
+            for w in ["BIT SET ASTATX 0x8", "ASTATX = R4", "BIT TGL ASTATX 0x8"] {
+                for c in ["IF AC F13 = ABS F3", "IF AC F13 = FLOAT R3", "IF AC R13 = FIX F3", "IF AC F13 = RECIPS F3",
+                          "IF AC F13 = CLIP F3 BY F3", "IF AC F13 = F3 + F3", "IF AC F13:12 = ABS F3:2"] {
+                    assert_eq!(ci(w, c, "R12 = R13 + CI", simd), 0x55, "{w}; {c}");
+                    assert_eq!(ci(w, c, "R12 = R10 + R13 + CI", simd), 0x55, "{w}; {c}");
+                    assert_eq!(ci(w, c, "R12 = R13 - R10 + CI - 1", simd), 0x54, "{w}; {c}");
+                    if !c.contains(':') {
+                        assert_eq!(ci(w, c, "R12 = R10 + CI", simd), 1, "{w}; {c}");
+                    }
+                }
+                assert_eq!(ci(w, "IF AC F13:12 = ABS F3:2", "R12 = R12 + CI", simd), 0x77);
+                // A fixed-point add, a multiply or COMP: the AC written.
+                for c in ["IF AC R13 = R3 + R3", "IF AC F13 = F3 * F3", "IF AC COMP (F13, F3)"] {
+                    assert_eq!(ci(w, c, "R12 = R13 + CI", simd), 0x56, "{w}; {c}");
+                }
+            }
+        }
+        // EXP (EX) the same way with AV.
+        let exp = |c: &str, e: &str| {
+            let m = run(&["R4 = 0x44", "R6 = 0x3F800000", "R7 = 0x1234", "BIT CLR ASTATX 0x80", "BIT SET ASTATX 0x2", "NOP", "NOP",
+                          "BIT SET ASTATX 0x80", c, e]);
+            m.rf(2)
+        };
+        assert_eq!(exp("IF MV F4 = ABS F6", "R2 = EXP R7 (EX)"), 1);
+        assert_eq!(exp("IF MV F4 = ABS F6", "R2 = EXP R4 (EX)"), 0xFFFF_FFE8);
+        assert_eq!(exp("IF MV F7 = ABS F6", "R2 = EXP R7 (EX)"), 0xFFFF_FFEE);
+        assert_eq!(exp("IF MV R4 = R6 + R6", "R2 = EXP R4 (EX)"), 1);
     }
 
     /// Under RND32 a float operand's eight low bits read as zeros
