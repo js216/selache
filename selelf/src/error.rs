@@ -12,6 +12,7 @@ pub enum Error {
     InvalidMemberHeader,
     InvalidElf(String),
     MemberNotFound(String),
+    CorruptArchive(String),
 }
 
 impl fmt::Display for Error {
@@ -22,6 +23,7 @@ impl fmt::Display for Error {
             Error::InvalidMemberHeader => write!(f, "corrupt member header"),
             Error::InvalidElf(msg) => write!(f, "invalid ELF: {msg}"),
             Error::MemberNotFound(name) => write!(f, "member not found: {name}"),
+            Error::CorruptArchive(msg) => write!(f, "corrupt archive: {msg}"),
         }
     }
 }

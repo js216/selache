@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 use crate::elf;
-use crate::error::Result;
+use crate::error::{Error, Result};
 
 /// An entry in the symbol index: symbol name + archive offset of the member.
 pub struct SymEntry {
@@ -55,15 +55,16 @@ pub fn serialize(entries: &[SymEntry]) -> Result<Vec<u8>> {
 /// Parse a symbol index (the `/` member content).
 /// Returns a list of (symbol_name, archive_offset) pairs.
 pub fn parse(data: &[u8]) -> Result<Vec<(String, u32)>> {
+    let bad = |msg: String| Err(Error::CorruptArchive(format!("symbol index: {msg}")));
     if data.len() < 4 {
-        return Ok(Vec::new());
+        return bad(format!("{} bytes, no count", data.len()));
     }
 
     let count = u32::from_le_bytes([data[0], data[1], data[2], data[3]]) as usize;
-    let offsets_end = 4 + count * 4;
-    if offsets_end > data.len() {
-        return Ok(Vec::new());
-    }
+    let offsets_end = match count.checked_mul(4).and_then(|n| n.checked_add(4)) {
+        Some(e) if e <= data.len() => e,
+        _ => return bad(format!("{count} offsets in {} bytes", data.len())),
+    };
 
     let mut offsets = Vec::with_capacity(count);
     for i in 0..count {
@@ -73,18 +74,17 @@ pub fn parse(data: &[u8]) -> Result<Vec<(String, u32)>> {
         offsets.push(offset);
     }
 
-    // Parse null-terminated strings
+    // Null-terminated strings, one for each offset.  Fewer names than
+    // offsets used to read past the end of the member and panic.
     let strtab = &data[offsets_end..];
     let mut names = Vec::with_capacity(count);
     let mut pos = 0;
-    for _ in 0..count {
-        let end = strtab[pos..]
-            .iter()
-            .position(|&b| b == 0)
-            .map(|p| pos + p)
-            .unwrap_or(strtab.len());
-        names.push(String::from_utf8_lossy(&strtab[pos..end]).to_string());
-        pos = end + 1;
+    for i in 0..count {
+        let Some(len) = strtab.get(pos..).and_then(|t| t.iter().position(|&b| b == 0)) else {
+            return bad(format!("{i} names for {count} offsets"));
+        };
+        names.push(String::from_utf8_lossy(&strtab[pos..pos + len]).to_string());
+        pos += len + 1;
     }
 
     Ok(offsets

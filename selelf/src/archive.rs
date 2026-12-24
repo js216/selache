@@ -60,13 +60,24 @@ pub fn read(data: &[u8]) -> Result<Archive> {
     // special members (`/`, `//`) were skipped.
     let mut header_offset_to_member: Vec<(usize, usize)> = Vec::new();
 
-    while pos + MEMBER_HDR_SIZE <= data.len() {
+    // Every byte after the magic belongs to a member or is the pad byte
+    // that puts the next one at an even offset.  An archive cut short or
+    // with bytes after its last member is refused: it used to read as
+    // the members that were whole, and an `-a` or `-r` then wrote the
+    // rest away.
+    while pos < data.len() {
         // Align to even boundary
         if pos % 2 != 0 {
             pos += 1;
+            if pos == data.len() {
+                break;
+            }
         }
         if pos + MEMBER_HDR_SIZE > data.len() {
-            break;
+            return Err(Error::CorruptArchive(format!(
+                "{} bytes at offset {pos} are no member header",
+                data.len() - pos
+            )));
         }
 
         let header_pos = pos;
@@ -83,7 +94,8 @@ pub fn read(data: &[u8]) -> Result<Archive> {
         let raw_gid = &hdr[34..40];
         let raw_mode = &hdr[40..48];
 
-        let size = parse_decimal(raw_size) as usize;
+        let size = parse_size(raw_size)
+            .ok_or_else(|| Error::CorruptArchive(format!("member at offset {pos}: size field {:?}", String::from_utf8_lossy(raw_size))))?;
         let timestamp = parse_decimal(raw_date);
         let uid = parse_decimal(raw_uid) as u32;
         let gid = parse_decimal(raw_gid) as u32;
@@ -92,7 +104,10 @@ pub fn read(data: &[u8]) -> Result<Archive> {
         let content_start = pos + MEMBER_HDR_SIZE;
         let content_end = content_start + size;
         if content_end > data.len() {
-            break;
+            return Err(Error::CorruptArchive(format!(
+                "member at offset {pos} of {size} bytes runs past the end ({} bytes)",
+                data.len()
+            )));
         }
         let content = &data[content_start..content_end];
 
@@ -115,7 +130,8 @@ pub fn read(data: &[u8]) -> Result<Archive> {
         }
 
         // Resolve member name
-        let name = resolve_name(name_str, &extnames_data);
+        let name = resolve_name(name_str, &extnames_data)
+            .ok_or_else(|| Error::CorruptArchive(format!("member at offset {pos}: no long name {name_str}")))?;
 
         let member_idx = archive.members.len();
         header_offset_to_member.push((header_pos, member_idx));
@@ -137,17 +153,16 @@ pub fn read(data: &[u8]) -> Result<Archive> {
     // are silently dropped; this preserves the invariant that every
     // entry in `symbol_index` can be dereferenced as
     // `members[member_index]`.
+    // A malformed index, or one naming an offset where no member
+    // starts, is refused: it used to be dropped, and the linker then
+    // found none of the archive's symbols.
     if !sym_index_raw.is_empty() {
-        if let Ok(entries) = symindex::parse(&sym_index_raw) {
-            for (name, offset) in entries {
-                let target = offset as usize;
-                if let Some(&(_, idx)) = header_offset_to_member
-                    .iter()
-                    .find(|&&(hdr_pos, _)| hdr_pos == target)
-                {
-                    archive.symbol_index.push((name, idx));
-                }
-            }
+        for (name, offset) in symindex::parse(&sym_index_raw)? {
+            let target = offset as usize;
+            let Some(&(_, idx)) = header_offset_to_member.iter().find(|&&(hdr_pos, _)| hdr_pos == target) else {
+                return Err(Error::CorruptArchive(format!("the symbol index puts `{name}` at offset {offset}, where no member starts")));
+            };
+            archive.symbol_index.push((name, idx));
         }
     }
 
@@ -160,19 +175,28 @@ pub fn read_file(path: &Path) -> Result<Archive> {
     read(&data)
 }
 
-/// Resolve a member name from the ar_name field, using the extended names table if needed.
-fn resolve_name(raw: &str, extnames_data: &[u8]) -> String {
+/// Resolve a member name from the ar_name field, using the extended
+/// names table if needed; None for a `/N` naming no long name.
+fn resolve_name(raw: &str, extnames_data: &[u8]) -> Option<String> {
     let trimmed = raw.trim_end();
     if let Some(rest) = trimmed.strip_prefix('/') {
         // Extended name reference: /offset
         if let Ok(offset) = rest.parse::<usize>() {
-            if let Some(name) = extnames::lookup(extnames_data, offset) {
-                return name;
-            }
+            return extnames::lookup(extnames_data, offset);
         }
     }
     // Inline name: strip trailing '/'
-    trimmed.strip_suffix('/').unwrap_or(trimmed).to_string()
+    Some(trimmed.strip_suffix('/').unwrap_or(trimmed).to_string())
+}
+
+/// A member's size: decimal digits, space-padded; None for anything else
+/// (it used to read as 0, and the member's bytes as the next header).
+fn parse_size(field: &[u8]) -> Option<usize> {
+    let s = std::str::from_utf8(field).ok()?.trim_end_matches(' ');
+    if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    s.parse().ok()
 }
 
 fn parse_decimal(field: &[u8]) -> u64 {
@@ -195,6 +219,48 @@ mod tests {
         let data = testutil::make_archive_bytes(&[]);
         let archive = read(&data).unwrap();
         assert!(archive.members.is_empty());
+    }
+
+    /// An archive cut anywhere, a member size that is no number, a long
+    /// name the long-name member lacks, bytes after the last member and
+    /// a symbol index with fewer names than offsets are refused, never
+    /// read as fewer members (or a panic, for the index).
+    #[test]
+    fn a_damaged_archive_is_refused() {
+        let obj = testutil::make_sharc_object(&["_main", "_init"]);
+        let other = testutil::make_sharc_object(&["_other"]);
+        // b's symbol in the index: an archive cut before b is refused too.
+        let data = testutil::make_archive_bytes(&[("a_member_of_a_long_name.doj", &obj), ("b.doj", &other)]);
+        assert_eq!(read(&data).unwrap().members.len(), 2);
+        for cut in 9..data.len() {
+            // A cut on the last member's pad byte leaves it whole.
+            if cut == data.len() - 1 && data.len() % 2 == 0 && data[cut] == b'\n' {
+                continue;
+            }
+            assert!(read(&data[..cut]).is_err(), "cut at {cut} of {}", data.len());
+        }
+        let mut more = data.clone();
+        more.extend_from_slice(b"junk");
+        assert!(read(&more).is_err(), "bytes after the last member");
+        // The first ordinary member's header: its size, then its name.
+        let first = 8 + MEMBER_HDR_SIZE + {
+            let n: usize = std::str::from_utf8(&data[8 + 48..8 + 58]).unwrap().trim().parse().unwrap();
+            n + (n & 1)
+        };
+        let long = first + MEMBER_HDR_SIZE + {
+            let n: usize = std::str::from_utf8(&data[first + 48..first + 58]).unwrap().trim().parse().unwrap();
+            n + (n & 1)
+        };
+        let mut bad = data.clone();
+        bad[long + 48..long + 58].copy_from_slice(b"12x4      ");
+        assert!(read(&bad).is_err(), "a size of letters");
+        let mut bad = data.clone();
+        bad[long..long + 16].copy_from_slice(b"/999            ");
+        assert!(read(&bad).is_err(), "a long name past the long-name member");
+        // The index: its count raised by one, with no name for it.
+        let mut bad = data.clone();
+        bad[8 + MEMBER_HDR_SIZE] += 1;
+        assert!(read(&bad).is_err(), "an index of more offsets than names");
     }
 
     #[test]
