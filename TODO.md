@@ -71,4 +71,15 @@
    PUSH STS follow.  Reproduce with insn_fuzz -s 1473164457 -n 1 -k 12
    -b 150, find which rule selsim gets wrong, fix the class.
 
+81. [correctness] link_fuzz fails since 833fc27e1 (item 79's seld
+   change d0592126e, "48-bit code takes exactly its words"): from the
+   first run on that main, 223 SYMDIFF, 131 MAPDIFF and 7 BADREFUSAL in
+   an hour, none before.  E.g. seed 1396467968: symbol fzk2 at 0x45 in
+   the map, 0x46 in the fuzzer's model; seed 1396467979: the model
+   refuses (fznw2 does not fit mem_fz4), seld links it.  Either seld's
+   new 48-bit rule or link_fuzz's model is wrong: settle which from the
+   Programming Reference and the board (a 9-instruction ISA function in
+   a 9-word 48-bit memory, called and checked), fix the wrong one, and
+   rerun link_fuzz and boot_fuzz for a few thousand seeds each.
+
 # New items (other)
