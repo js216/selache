@@ -2142,6 +2142,37 @@ mod tests {
         assert!(syms.contains(&"_main".to_string()));
     }
 
+    /// A label keeps its case when its upper-cased name is also a part of
+    /// a word before it: `d` in `DM(d)` came back as the `D` of `DM`,
+    /// `r` in `R0 = DM(r)` as the `R` of `R0`, and the object referred
+    /// to a symbol nothing defines.  Two spellings of one name in one
+    /// instruction are refused.
+    #[test]
+    fn a_label_inside_a_longer_word_keeps_its_case() {
+        for (line, want) in [
+            ("R0 = DM(d);", "d"),
+            ("DM(d) = R0;", "d"),
+            ("R0 = DM(d + 4);", "d"),
+            ("R1 = DM(r);", "r"),
+            ("DM(m + 8) = R2;", "m"),
+            ("R0 = PM(p);", "p"),
+            ("JUMP j;", "j"),
+            ("CALL c;", "c"),
+            ("R0 = d;", "d"),
+        ] {
+            let data = assemble_str(&format!(
+                ".EXTERN {want};\n.SECTION/SW seg_swco;\nf: {line}\n.ENDSEG;\n"
+            ));
+            let hdr = selelf::elf::parse_header(&data).unwrap();
+            let rela = find_section_by_name(&data, &hdr, ".rela.seg_swco").expect("a relocation");
+            let off = rela.sh_offset as usize;
+            let r_info = u32::from_le_bytes(data[off + 4..off + 8].try_into().unwrap());
+            assert_eq!(symbol_name(&data, &hdr, (r_info >> 8) as usize), want, "{line}");
+        }
+        let src = ".EXTERN ab, AB;\n.SECTION/SW seg_swco;\nf: R0 = DM(ab + 4), R1 = AB;\n.ENDSEG;\n";
+        assert!(assemble_source(src, false).is_err(), "two spellings of one name must be refused");
+    }
+
     #[test]
     fn test_forward_label_reference() {
         let data = assemble_str(

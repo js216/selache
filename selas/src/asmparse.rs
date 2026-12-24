@@ -360,16 +360,16 @@ fn parse_instruction_at_line(
         if label_ref.is_some() || !fits {
             return Err(Error::Parse { line, msg: format!("a label goes only in a 32-bit or 24-bit field: {text}") });
         }
-        return Ok((instr, Some(recover_label_case(&sym, &normalized)), Vec::new()));
+        return Ok((instr, Some(recover_label_case(&sym, &normalized, line)?), Vec::new()));
     }
     let (instr, label_ref, extra) = parse_instruction_inner_with_extra(&normalized, line)?;
     // The inner parser works on upper-cased text, so label names lose their
     // original case. Recover it from the un-modified source.
-    let label_ref = label_ref.map(|lr| recover_label_case(&lr, &normalized));
+    let label_ref = label_ref.map(|lr| recover_label_case(&lr, &normalized, line)).transpose()?;
     let extra: Vec<(String, i64)> = extra
         .into_iter()
-        .map(|(name, addend)| (recover_label_case(&name, &normalized), addend))
-        .collect();
+        .map(|(name, addend)| Ok((recover_label_case(&name, &normalized, line)?, addend)))
+        .collect::<Result<_>>()?;
     Ok((instr, label_ref, extra))
 }
 
@@ -1099,24 +1099,30 @@ fn split_identifiers(s: &str) -> impl Iterator<Item = &str> {
 /// label names are case-sensitive. Given the upper-cased label from the
 /// parser and the original (un-modified-case) source line, find the
 /// matching identifier and return it in its original case.
-/// The label as the source spells it: its first occurrence as a whole
-/// name.  A match inside a longer name used to win, so `LCNTR = 4, DO l
-/// UNTIL LCE` took the `L` of LCNTR and referred to a symbol `L`.
-fn recover_label_case(upper_label: &str, original: &str) -> String {
-    let hay_upper = original.to_uppercase();
-    if hay_upper.len() == original.len() {
-        let mut from = 0;
-        while let Some(pos) = hay_upper[from..].find(upper_label).map(|p| p + from) {
-            let end = pos + upper_label.len();
-            let before = !hay_upper[..pos].ends_with(is_ident_char);
-            let after = !hay_upper[end..].starts_with(is_ident_char);
-            if before && after && original.is_char_boundary(pos) && original.is_char_boundary(end) {
-                return original[pos..end].to_string();
+///
+/// Only a whole identifier matches: the label `d` in `R0 = DM(d);` used
+/// to be found inside `DM` and came back as `D`, another symbol, and
+/// `LCNTR = 4, DO l UNTIL LCE` took the `L` of LCNTR.  Two
+/// spellings of the name in one instruction (`abc` and `ABC`) cannot be
+/// told apart once upper-cased, so the instruction is refused rather
+/// than given one of them for both.
+fn recover_label_case(upper_label: &str, original: &str, line: u32) -> Result<String> {
+    let mut found: Option<&str> = None;
+    for tok in split_identifiers(original) {
+        if tok.to_uppercase() != upper_label {
+            continue;
+        }
+        match found {
+            Some(f) if f != tok => {
+                return Err(Error::Parse {
+                    line,
+                    msg: format!("`{f}` and `{tok}` differ only in case in one instruction: {original}"),
+                })
             }
-            from = pos + upper_label.chars().next().map_or(1, char::len_utf8);
+            _ => found = Some(tok),
         }
     }
-    upper_label.to_string()
+    Ok(found.unwrap_or(upper_label).to_string())
 }
 
 // ---------------------------------------------------------------------------
