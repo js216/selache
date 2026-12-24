@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x0 */
-/* @exp_ticks 0xfa6d */
-/* @sim_err 10258 */
+/* @exp_ticks 0xfa5e */
+/* @sim_err 10256 */
 
 /* The transform an FFT analyzer runs, as plain C: radix-2 stages in
  * place on bit-reversed input, the longer of a group's butterflies or a
