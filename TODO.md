@@ -82,4 +82,13 @@
    a 9-word 48-bit memory, called and checked), fix the wrong one, and
    rerun link_fuzz and boot_fuzz for a few thousand seeds each.
 
+82. [correctness] asmdir_fuzz --forever (on b61d4284f): 5 of 45000
+   modules "accepted what must be refused (range)", e.g. seeds
+   7144824377071 (no -proc), 7144825873762, 7144828685007,
+   7144830934003, 7144831211168 (-proc ADSP-21569).  Reproduce each
+   with asmdir_fuzz -s SEED -n 1 -v, find which operand range selas
+   lets through (or which rule the fuzzer's model gets wrong, from the
+   Programming Reference), fix the class with a test, and run a few
+   hundred thousand modules clean.
+
 # New items (other)
