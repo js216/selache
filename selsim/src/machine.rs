@@ -1846,6 +1846,11 @@ pub struct Machine<'p> {
     l2b_quiet: u32,
     l2b_reached: Option<(u32, bool)>,
     l2b_past: Option<(u32, u64)>,
+    /// How many instructions in a row asked for no unit before the last
+    /// one that asked for some, and whether the segment was entered by a
+    /// jump back over at least L2B_REACH_LOOP parcels (L2B_LOOP_GAP_MISS).
+    l2b_asker_quiet: u32,
+    l2b_loop: bool,
     /// The 64-byte lines the buffer holds, the latest used first, and the
     /// cycle each is ready; the cycle the fill port frees.
     l2b_lines: Vec<(u32, u64)>,
@@ -2387,6 +2392,24 @@ const L2B_TAIL_NEAR: u64 = 20;
 const L2B_REACH_LOOP: u32 = 32;
 const L2B_REACH_FROM: u32 = 14;
 const L2B_REACH_MISS: u64 = 20;
+/// In a segment entered by a jump back over at least L2B_REACH_LOOP
+/// parcels (a loop's pass, or the first pass after an outer loop's jump
+/// back), a costly straddle more than L2B_HIDE parcels past the target
+/// asked after two instructions that asked for no unit, when the
+/// instruction that asked for the unit before had come after fewer than
+/// two such, costs L2B_LOOP_GAP_MISS, not L2B_MISS.
+/// 2026-12-24 board probes (a 38- to 44-parcel loop of eight seeded
+/// mixes of 16-, 32- and 48-bit instructions at all 32 placements of its
+/// line, entered by falling through from an outer loop's top 20 parcels
+/// before it, 9 and 36 passes): every such straddle costs 36 to 40 a pass
+/// and on the first pass, one asked after a single quiet instruction 18
+/// to 20; set 399's NOP loops (asks every third instruction, two quiet
+/// ones before each, the first L2B_HIDE past the target) pay L2B_MISS,
+/// and so do loops shorter than L2B_REACH_LOOP.  Probe errors (mean
+/// sim - board over 10 probe sets, cycles a pass and an entry) 65.5 ->
+/// 55.1; the corpus, cctest_gcc_dg_long_branch's placements and sets 399
+/// and 400 unchanged.
+const L2B_LOOP_GAP_MISS: u64 = 36;
 const L2B_JUMP_MISS: u64 = 36;
 /// What an instruction costs past its own cycle (sixteenths, by length)
 /// and a refill to the next instruction, by how far the jump went: up to
@@ -2835,6 +2858,8 @@ impl<'p> Machine<'p> {
             l2b_run: 0,
             l2b_fwd: false,
             l2b_quiet: 0,
+            l2b_asker_quiet: 0,
+            l2b_loop: false,
             l2b_reached: None,
             l2b_past: None,
             l2b_lines: Vec::new(),
@@ -4562,7 +4587,8 @@ impl<'p> Machine<'p> {
                     Some(_) => L2B_TAIL_MISS,
                     None => {
                         self.l2b_reached = Some((a, self.l2b_quiet >= 2));
-                        L2B_MISS + r.saturating_sub(now + cost)
+                        let gap = self.l2b_loop && self.l2b_quiet >= 2 && self.l2b_asker_quiet < 2 && a - self.l2b_origin > L2B_HIDE;
+                        (if gap { L2B_LOOP_GAP_MISS } else { L2B_MISS }) + r.saturating_sub(now + cost)
                     }
                 };
             }
@@ -4570,6 +4596,9 @@ impl<'p> Machine<'p> {
             self.l2b_next += L2B_UNIT;
         }
         self.l2b_idle = !any;
+        if any {
+            self.l2b_asker_quiet = self.l2b_quiet;
+        }
         self.l2b_quiet = if any { 0 } else { self.l2b_quiet + 1 };
         cost
     }
@@ -10323,6 +10352,8 @@ impl<'p> Machine<'p> {
                     self.l2b_mix = [0; 3];
                     self.l2b_run = 0;
                     self.l2b_quiet = 0;
+                    self.l2b_asker_quiet = 0;
+                    self.l2b_loop = from_l2 && self.refill && self.l2_last_pc >= pc + L2B_REACH_LOOP;
                     self.l2b_reached = None;
                     self.l2b_past = None;
                     self.l2b_fwd = from_l2 && self.refill && pc > self.l2_last_pc;
@@ -16299,6 +16330,49 @@ mod tests {
         assert_eq!(pass(14) - base, L2B_TAIL_MISS);
         assert_eq!(pass(11) - base, L2B_TAIL_NEAR);
         assert_eq!(pass(8) - base, L2B_REACH_MISS);
+    }
+
+    /// With the IPORT buffer on, a loop's costly straddle asked after two
+    /// quiet instructions, when the ask before it came after at most one,
+    /// costs L2B_LOOP_GAP_MISS a pass (L2B_LOOP_GAP_MISS' comment): a
+    /// 39-parcel loop of 16- and 48-bit instructions, its exit test at the
+    /// end, at its line's offset 0 pays that for the unit 30 parcels past
+    /// its top, asked by the fourth of a run of 16-bit instructions; at 3
+    /// it pays no straddle (2026-12-24 board probes: 112 and 74 cycles a
+    /// pass).
+    #[test]
+    fn a_loop_pays_a_straddle_asked_after_a_gap_in_full() {
+        let pass = |top: u32| {
+            let run = |n: u32| {
+                let count = format!("R10 = {n}");
+                let pre = [count.as_str(), "R13 = 0", "R9 = 1"];
+                let mut body = Vec::new();
+                for c in "1313111131111111333".chars() {
+                    body.push(if c == '1' { "R11 = PASS R11" } else { "R11 = 0x12345678" });
+                }
+                body.extend(["COMP (R10,R13)", "IF LT JUMP (PC, 0)", "R10 = R10 - R9", "JUMP (PC, 0)"]);
+                let len = |b: &[&str]| b.iter().map(|s| laid_out_len(s)).sum::<u32>();
+                let at = body.len() - 3;
+                let to_exit = format!("IF LT JUMP (PC, {})", len(&body[at..]));
+                let back = format!("JUMP (PC, -{})", len(&body[..body.len() - 1]));
+                body[at] = to_exit.as_str();
+                let last = body.len() - 1;
+                body[last] = back.as_str();
+                let start = 0xb8_0400 + top - len(&pre);
+                let src: Vec<&str> = pre.iter().chain(body.iter()).copied().collect();
+                let jump = format!("I12 = {start:#x}");
+                let mut p = program_at(0x12_0000, &["M13 = 0", jump.as_str(), "NOP", "NOP", "JUMP (M13, I12)"]);
+                p.code.remove(&0x12_0005);
+                p.code.extend(program_laid_out(start, &src).code);
+                let p = Box::leak(Box::new(p));
+                let mut m = zeroed(p);
+                m.mmr.insert(SYSCTL, 1 << 13);
+                assert!(matches!(m.run(100_000), Stop::Halted));
+                m.cycles
+            };
+            (run(35) - run(8)) / 27
+        };
+        assert_eq!(pass(32) - pass(3), L2B_LOOP_GAP_MISS);
     }
 
     /// With the IPORT buffer on, a 3-parcel unit that straddles a 64-byte
