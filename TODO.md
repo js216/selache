@@ -49,6 +49,14 @@
      a target by the target's word offset, fits the probes and leaves
      sets 399 and 400 alone but puts the corpus's straight code over 2 %
      until that entry cost is modelled.
+   - 2026-12-24 probes (todo notes, s16-s19): the per-entry cost is
+     the first pass of a loop entered by falling through with a unit
+     phase other than its top's (entered with the top's phase, every
+     placement is within 7 cycles); it moves with the loop's back jump,
+     not its top, so it is the tail ask after that jump in the phase
+     of the code that ran.  Loops of 41 and 42 parcels also show steady
+     errors of 13 to 19 cycles a pass from the straddle just past the
+     back jump.  No rule yet for either.
 
 27. [perf] A parameter's slot read through two names, the forwarded copy in
    its first block and promote_frame_slots' home (both live across blocks,
