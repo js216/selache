@@ -6004,7 +6004,20 @@ const LOOP_EXIT_FLUSH: f64 = 11.0;
 /// to, as lowering found them in the source.
 fn loop_cost(instrs: &[MachInstr], label_map: &HashMap<Label, usize>, short: &HashMap<Label, i64>, trips: &HashMap<Label, f64>) -> f64 {
     let mut weight = vec![1f64; instrs.len() + 1];
-    let entries: HashSet<usize> = label_map.values().copied().collect();
+    // Where code can come in, not every label: a label left behind where
+    // no jump or loop names it (the late compilation's, from the copies
+    // its passes dropped) stopped known_counts and the DAG wait clock
+    // as a jump target would, and the early-unroll trial took the
+    // function whose four 8-pass loops it counted, over the same loops
+    // charged ten (cctest_csmith_47e47a78, 0.3 % slower).  SELCC_NO=
+    // live_labels: every label.
+    let entries: HashSet<usize> = if crate::switches::off("live_labels") {
+        label_map.values().copied().collect()
+    } else {
+        // (Where a jump by register may come in anywhere, the labels.)
+        let labelled: HashSet<usize> = label_map.values().copied().collect();
+        entry_points(instrs, label_map).intersection(&labelled).copied().collect()
+    };
     // A count in a register that the straight code before the DO loads with
     // a constant, with no label, call or jump between: that constant.
     // Charged ten, a loop of 128 passes counted in R3 weighed less than
@@ -6013,23 +6026,26 @@ fn loop_cost(instrs: &[MachInstr], label_map: &HashMap<Label, usize>, short: &Ha
     // unrolled one 57016 cycles, the other 133816).  SELCC_NO=known_counts.
     // Each DO loop's end, where only its end labels stand and nothing
     // jumps to: the index of its DO.
-    let jumped: HashSet<Label> = instrs
-        .iter()
-        .filter_map(|mi| match mi.instr {
-            Instruction::Branch { target: BranchTarget::PcRelative(l), .. } => Some(l as Label),
-            _ => None,
-        })
-        .collect();
-    let do_ends: HashSet<Label> = instrs
-        .iter()
-        .filter_map(|mi| match mi.instr {
-            Instruction::DoLoop { end_pc, .. } => Some(end_pc),
-            _ => None,
-        })
-        .collect();
-    // Where a label stands that is not such an end.
-    let other_labels: HashSet<usize> =
-        label_map.iter().filter(|&(l, _)| jumped.contains(l) || !do_ends.contains(l)).map(|(_, &at)| at).collect();
+    let other_labels: HashSet<usize> = if crate::switches::off("live_labels") {
+        let jumped: HashSet<Label> = instrs
+            .iter()
+            .filter_map(|mi| match mi.instr {
+                Instruction::Branch { target: BranchTarget::PcRelative(l), .. } => Some(l as Label),
+                _ => None,
+            })
+            .collect();
+        let do_ends: HashSet<Label> = instrs
+            .iter()
+            .filter_map(|mi| match mi.instr {
+                Instruction::DoLoop { end_pc, .. } => Some(end_pc),
+                _ => None,
+            })
+            .collect();
+        label_map.iter().filter(|&(l, _)| jumped.contains(l) || !do_ends.contains(l)).map(|(_, &at)| at).collect()
+    } else {
+        let labelled: HashSet<usize> = label_map.values().copied().collect();
+        jump_entries(instrs, label_map).intersection(&labelled).copied().collect()
+    };
     let mut sibling: HashMap<usize, usize> = HashMap::default();
     for (k, mi) in instrs.iter().enumerate() {
         if let Instruction::DoLoop { end_pc, .. } = mi.instr {
@@ -8729,6 +8745,16 @@ fn version_loop_counts(instrs: Vec<MachInstr>, label_map: &mut HashMap<Label, us
 /// every label where a jump table may name any, and every instruction
 /// where a jump goes by an offset or a register (an `asm` statement's).
 fn entry_points(instrs: &[MachInstr], label_map: &HashMap<Label, usize>) -> HashSet<usize> {
+    entries_of(instrs, label_map, true)
+}
+
+/// `entry_points` but for the ends of DO loops: where code comes in by a
+/// jump.
+fn jump_entries(instrs: &[MachInstr], label_map: &HashMap<Label, usize>) -> HashSet<usize> {
+    entries_of(instrs, label_map, false)
+}
+
+fn entries_of(instrs: &[MachInstr], label_map: &HashMap<Label, usize>, do_ends: bool) -> HashSet<usize> {
     let anywhere = instrs.iter().any(|mi| match mi.instr {
         Instruction::BranchCompute { call: false, .. } => true,
         Instruction::IndirectBranch { call: false, .. } => mi.reloc.as_ref().is_none_or(|r| r.kind != RelocKind::JumpTable) && !matches!(mi.instr, Instruction::IndirectBranch { pm_m: 6, .. }),
@@ -8746,8 +8772,8 @@ fn entry_points(instrs: &[MachInstr], label_map: &HashMap<Label, usize>) -> Hash
         .iter()
         .filter_map(|mi| match mi.instr {
             Instruction::Branch { target: BranchTarget::PcRelative(l), .. } if mi.reloc.is_none() => Some(l as Label),
-            Instruction::DoLoop { end_pc, .. } => Some(end_pc as Label),
-            Instruction::DoUntil { addr, .. } => Some(addr as Label),
+            Instruction::DoLoop { end_pc, .. } if do_ends => Some(end_pc as Label),
+            Instruction::DoUntil { addr, .. } if do_ends => Some(addr as Label),
             _ => None,
         })
         .filter_map(|l| label_map.get(&l).copied())
@@ -12938,6 +12964,25 @@ mod tests {
         // Written in the loop before: not known there.
         let written = [imm(5, 8), do_(5, 100), imm(5, 2), do_(5, 101), nop()];
         assert_eq!(cost(&written), 2.0 + 8.0 + 1.0 + 10.0 + x);
+    }
+
+    /// A label that no jump or loop names is no place code comes in at:
+    /// the count loaded before it is still the loop's after it.  Named
+    /// by a jump, it is.  SELCC_NO=live_labels: charged ten.
+    #[test]
+    fn loop_cost_reads_a_count_past_a_dead_label() {
+        let imm = |ureg: u32, value: u32| plain_mi(Instruction::LoadImm { ureg, value });
+        let nop = || plain_mi(Instruction::Nop);
+        let do_ = |u: u32, end_pc: u32| plain_mi(Instruction::DoLoop { counter: selinstr::encode::LoopCounter::Ureg(u), end_pc });
+        let labels: HashMap<Label, usize> = [(200, 1), (101, 4)].into_iter().collect();
+        let cost = |v: &[MachInstr]| loop_cost(v, &labels, &HashMap::default(), &HashMap::default());
+        let dead = [imm(5, 8), nop(), do_(5, 101), nop()];
+        let x = LOOP_EXIT_FLUSH;
+        assert_eq!(cost(&dead), 2.0 + 1.0 + 8.0 + x);
+        assert_eq!(crate::switches::with_off("live_labels", || cost(&dead)), 2.0 + 1.0 + 10.0 + x);
+        let jump = plain_mi(Instruction::Branch { call: false, cond: target::COND_TRUE, target: BranchTarget::PcRelative(200), delayed: false, la: false, ci: false });
+        let named = [imm(5, 8), nop(), do_(5, 101), nop(), jump];
+        assert_eq!(cost(&named), 2.0 + 1.0 + 10.0 + x + 1.0);
     }
 
     /// A loop of jumps runs the passes lowering found for the label its
