@@ -250,7 +250,7 @@ fn data_value(val_str: &str) -> VarInit {
         Ok(None) => {}
     }
     let (sym, addend) = parse_sym_plus_offset(val_str);
-    let name_ok = crate::asmparse::is_symbol_name(&sym) && !crate::asmparse::is_register_name(&sym);
+    let name_ok = crate::asmparse::is_definable_name(&sym);
     if !name_ok {
         VarInit::Bad(format!("invalid value: {val_str}"))
     } else if i32::try_from(addend).is_err() && u32::try_from(addend).is_err() {
@@ -1430,7 +1430,7 @@ fn process_directives(line: &ParsedLine, state: &mut DirectiveState<'_>) -> Resu
             };
             // A name is a symbol's; none only on a continuation word,
             // which has its value.
-            if (var_name.is_empty() && init_val.is_none()) || (!var_name.is_empty() && !crate::asmparse::is_symbol_name(&var_name)) {
+            if (var_name.is_empty() && init_val.is_none()) || (!var_name.is_empty() && !crate::asmparse::is_definable_name(&var_name)) {
                 return Err(crate::error::Error::Assemble(format!(".VAR: not a variable: {raw_body}")));
             }
             if state.sections[idx].1.is_word {
@@ -1972,6 +1972,43 @@ mod tests {
         let start = strtab.sh_offset as usize;
         let end = start + strtab.sh_size as usize;
         selelf::elf::read_string_at(&data[start..end], st_name).to_string()
+    }
+
+    /// A word of the syntax names a symbol wherever one is defined or
+    /// used (a label, `.VAR`, `.SET`, `.GLOBAL`, `.WEAK`, `.EXTERN`,
+    /// `.TYPE`, data and operands), in any case; a register's name names
+    /// none, and every definition of one is refused.
+    #[test]
+    fn a_keyword_names_a_symbol_and_a_register_none() {
+        let words = ["uf", "ssf", "if", "else", "do", "until", "jump", "call", "rts", "dm", "pm", "lce", "eq",
+                     "not", "db", "la", "ci", "pass", "abs", "modify", "bitrev", "w2b", "by", "or", "and",
+                     "forever", "true", "var", "section", "global", "extern", "set", "nop", "idle", "sat"];
+        for w in words {
+            let (lo, up, mixed) = (w.to_string(), w.to_uppercase(), format!("{}{}", &w[..1].to_uppercase(), &w[1..]));
+            let src = format!(
+                ".GLOBAL {lo};\n.WEAK {up};\n.EXTERN {w}_x;\n.SET {mixed}, 5;\n.SECTION/DM seg_dmda;\n\
+                 .VAR {lo} = {up} + 4;\n.VAR = {w}_x;\n.SECTION/SW seg_swco;\n\
+                 {up}: R0 = DM({lo} + 12);\nDM({lo} - 4) = R0;\nR1 = {mixed};\nJUMP {up};\n\
+                 IF EQ CALL {w}_x;\nLCNTR = 2, DO {w}_e UNTIL LCE;\nNOP;\n{w}_e: NOP;\n.TYPE {up}, STT_FUNC;\n"
+            );
+            let data = assemble_source(&src, false).unwrap_or_else(|e| panic!("{src}: {e}"));
+            let hdr = selelf::elf::parse_header(&data).unwrap();
+            let symtab = find_section_by_name(&data, &hdr, ".symtab").expect("no .symtab");
+            let names: Vec<String> = (0..symtab.sh_size as usize / 16).map(|i| symbol_name(&data, &hdr, i)).collect();
+            for n in [&lo, &up, &format!("{w}_x")] {
+                assert!(names.contains(n), "{w}: no symbol {n} in {names:?}");
+            }
+        }
+        for r in ["r0", "F15", "i4", "M12", "L1", "b3", "S0", "sf2", "px", "PX1", "mode1", "ASTATX", "ustat2",
+                  "lcntr", "PC", "mrf", "MR0B", "bffwrp", "r16"] {
+            for def in [format!("{r}: NOP;"), format!(".VAR {r};"), format!(".VAR {r} = 1;"), format!(".SET {r}, 1;"),
+                        format!(".GLOBAL {r};"), format!(".EXTERN {r};"), format!(".WEAK {r};"),
+                        format!(".VAR x = {r};"), format!("R0 = DM({r} + 4);")] {
+                let sec = if def.starts_with(".VAR") { ".SECTION/DM seg_dmda;" } else { ".SECTION/SW seg_swco;" };
+                let src = format!("{sec}\n{def}\n");
+                assert!(assemble_source(&src, false).is_err(), "`{def}` defines or names a register");
+            }
+        }
     }
 
     use std::sync::atomic::{AtomicU32, Ordering};

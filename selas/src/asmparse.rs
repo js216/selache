@@ -256,7 +256,7 @@ impl<'a> AsmParser<'a> {
                 } else {
                     return Err(fail(format!("invalid .SET syntax: {text}")));
                 };
-                if !is_symbol_name(&name) {
+                if !is_definable_name(&name) {
                     return Err(fail(format!("invalid .SET name `{name}`: {text}")));
                 }
                 Ok(Directive::Set(name, value))
@@ -267,7 +267,7 @@ impl<'a> AsmParser<'a> {
             ".TYPE" => {
                 let (name, kind) = rest.trim().split_once(',').ok_or_else(|| fail(format!("invalid .TYPE syntax: {text}")))?;
                 let (name, kind) = (name.trim(), kind.trim());
-                if !is_symbol_name(name) {
+                if !is_definable_name(name) {
                     return Err(fail(format!("invalid .TYPE name `{name}`: {text}")));
                 }
                 let func = match kind {
@@ -292,7 +292,7 @@ impl<'a> AsmParser<'a> {
     /// symbol name, no empty entry.
     fn symbol_list(&self, text: &str, rest: &str) -> Result<Vec<String>> {
         let names: Vec<String> = rest.split(',').map(|n| n.trim().to_string()).collect();
-        match names.iter().find(|n| !is_symbol_name(n)) {
+        match names.iter().find(|n| !is_definable_name(n)) {
             Some(bad) => Err(Error::Parse { line: self.line, msg: format!("invalid symbol name `{bad}` in {text}") }),
             None => Ok(names),
         }
@@ -421,7 +421,7 @@ fn symbolic_operand(text: &str) -> Option<(String, String)> {
         let Some(close) = find_matching_close_paren(&up, open) else { continue };
         let inner = &up[open + 1..close];
         if let Some(c) = inner.rfind(',') {
-            if inner[c + 1..].trim().starts_with('I') && !inner[..c].trim().starts_with(['I', 'M']) {
+            if inner[c + 1..].trim().starts_with('I') && !is_register_name(inner[..c].trim()) {
                 if let Some(r) = swap(open + 1, open + 1 + c) {
                     return Some(r);
                 }
@@ -465,7 +465,7 @@ fn symbolic_operand(text: &str) -> Option<(String, String)> {
     if let Some(p) = up.find("DO ") {
         let word_start = p == 0 || !up[..p].ends_with(is_ident_char);
         let start = p + 3;
-        if let Some(end) = up[start..].find(" UNTIL").map(|e| e + start) {
+        if let Some(end) = rfind_word(&up[start..], "UNTIL").map(|e| e + start) {
             if word_start && !up[start..end].trim_start().starts_with('(') && split_label_addend(up[start..end].trim()).is_some() {
                 let (sym, n) = sym_expr(&up[start..end])?;
                 return Some((format!("{}(PC, {n}){}", &text[..start], &text[end..]), sym));
@@ -540,15 +540,26 @@ fn check_shape(text: &str, line: u32) -> Result<()> {
             }
             rest = after;
         }
-        let words: Vec<&str> = part
-            .split(|c: char| !is_ident_char(c))
-            .filter(|w| !w.is_empty())
-            .collect();
-        for (i, w) in words.iter().enumerate() {
-            if *w == "IF" && (k > 0 || i > 0 || !part.starts_with("IF")) {
+        // IF and ELSE where a name goes are names (`JUMP else`, `DM(if +
+        // 4)`): after an operator, an opening parenthesis or a branch's or
+        // loop's word.
+        let mut words = Vec::new();
+        let mut at = 0;
+        for w in part.split(|c: char| !is_ident_char(c)) {
+            if !w.is_empty() {
+                words.push((at, w));
+            }
+            at += w.len() + 1;
+        }
+        for (i, &(at, w)) in words.iter().enumerate() {
+            let before = part[..at].trim_end();
+            let name = before.ends_with(['(', ',', '=', '+', '-', '*', '/', '|', '&', '^', '~'])
+                || (i > 0 && before.ends_with(words[i - 1].1)
+                    && ["JUMP", "CALL", "CJUMP", "DO"].contains(&words[i - 1].1));
+            if w == "IF" && !name && (k > 0 || i > 0) {
                 return err(format!("`IF cond` opens an instruction: {text}"));
             }
-            if *w == "ELSE" && (k != 1 || i > 0 || !part.starts_with("ELSE")) {
+            if w == "ELSE" && !name && (k != 1 || i > 0) {
                 return err(format!("ELSE opens the part after a branch: {text}"));
             }
         }
@@ -876,6 +887,18 @@ fn parse_instruction_inner(normalized: &str, line: u32) -> Result<(Instruction, 
         let lhs = upper[..eq].trim();
         let rhs = upper[eq + 1..].trim();
         if let Some(ureg) = ureg_code(lhs) {
+            // A word of the syntax names a symbol wherever no register
+            // stands (Table 13-1's keywords are notation; none is kept
+            // from naming one), so a name in the value is a symbol's only
+            // if the line is no compute: `R0 = uf + 12` loads an
+            // address, `F1 = RND F1` rounds.
+            if !rhs.is_empty() && has_label_ident(rhs) {
+                if let Ok(instr) = parse_compute_or_load(&upper, line) {
+                    if !matches!(instr, Instruction::LoadImm { .. }) {
+                        return Ok((instr, None));
+                    }
+                }
+            }
             if !rhs.is_empty()
                 && (rhs.starts_with('_')
                     || rhs.starts_with('.')
@@ -938,7 +961,7 @@ fn parse_instruction_inner(normalized: &str, line: u32) -> Result<(Instruction, 
     Ok((instr, None))
 }
 
-/// Check if a token looks like a label (not a register, not a compute keyword).
+/// Whether a token is a name (not a register's, not a number).
 fn is_label_token(tok: &str) -> bool {
     if tok.is_empty() {
         return false;
@@ -950,107 +973,12 @@ fn is_label_token(tok: &str) -> bool {
         return false;
     }
     // Not a register
-    if ureg_code(tok).is_some() {
+    if is_register_name(tok) {
         return false;
     }
-    // Not a number
-    if tok.parse::<u64>().is_ok() || tok.starts_with("0X") {
-        return false;
-    }
-    // Not a compute mnemonic or keyword
-    !matches!(
-        tok,
-        "ABS"
-            | "PASS"
-            | "LSHIFT"
-            | "ASHIFT"
-            | "ROT"
-            | "FEXT"
-            | "FDEP"
-            | "BSET"
-            | "BCLR"
-            | "BTGL"
-            | "BTST"
-            | "AND"
-            | "OR"
-            | "XOR"
-            | "NOT"
-            | "MIN"
-            | "MAX"
-            | "CLIP"
-            | "FIX"
-            | "FLOAT"
-            | "TRUNC"
-            | "RECIPS"
-            | "RND"
-            | "RSQRTS"
-            | "LOGB"
-            | "MANT"
-            | "SCALB"
-            | "COPYSIGN"
-            | "EXP"
-            | "LEFTZ"
-            | "LEFTO"
-            | "FPACK"
-            | "FUNPACK"
-            | "SAT"
-            | "TRNC"
-            | "MRF"
-            | "MRB"
-            | "MR0F"
-            | "MR1F"
-            | "MR2F"
-            | "MR0B"
-            | "MR1B"
-            | "MR2B"
-            | "COMP"
-            | "COMPU"
-            | "CI"
-            | "BY"
-            | "SSF"
-            | "SSI"
-            | "SUI"
-            | "USI"
-            | "UUI"
-            | "UUF"
-            | "SUF"
-            | "USF"
-            | "SSFR"
-            | "SUFR"
-            | "USFR"
-            | "UUFR"
-            | "SF"
-            | "UF"
-            | "SI"
-            | "UI"
-            | "ELSE"
-            | "IF"
-            // Suffixes and mnemonics that reach here as bare words.  A
-            // token this list misses is taken for a label, and an
-            // instruction the parser did not otherwise claim becomes a
-            // relocation against one of its own keywords: `I4 = MODIFY
-            // (I4,0x10)` emitted a reference to MODIFY, and
-            // `R3 = R3 OR FEXT R4 BY R5 (SE)` one to SE, each stopping
-            // the link with `unresolved symbol` naming a mnemonic.
-            | "SE"
-            | "EX"
-            | "DB"
-            | "LA"
-            | "MODIFY"
-            | "BITREV"
-            | "TRUE"
-            | "DM"
-            | "PM"
-            | "LW"
-            | "BW"
-            | "SW"
-            | "NW"
-            // The bit FIFO's: `R1 = BFFWRP` is no load of a symbol.
-            | "BITDEP"
-            | "BITEXT"
-            | "BFFWRP"
-            | "NU"
-    )
+    // Not a number.  Any other word may name a symbol: the line's syntax
+    // tells a name from a keyword (`DM(uf + 12)`).
+    !(tok.parse::<u64>().is_ok() || tok.starts_with("0X"))
 }
 
 /// Check if an expression string contains at least one label-like identifier
@@ -1109,23 +1037,68 @@ fn split_identifiers(s: &str) -> impl Iterator<Item = &str> {
 /// spellings of the name in one instruction (`abc` and `ABC`) cannot be
 /// told apart once upper-cased, so the instruction is refused rather
 /// than given one of them for both.
+///
+/// A keyword spelt as the name is no second spelling (`IF NOT AV CALL
+/// av`, `DO until UNTIL LCE`): each spelling is renamed in turn, and the
+/// name's is the one whose renaming renames the symbol, the instruction
+/// the same, while renaming the other leaves no instruction or another.
 fn recover_label_case(upper_label: &str, original: &str, line: u32) -> Result<String> {
-    let mut found: Option<&str> = None;
+    let mut spellings: Vec<&str> = Vec::new();
     for tok in split_identifiers(original) {
-        if tok.to_uppercase() != upper_label {
-            continue;
-        }
-        match found {
-            Some(f) if f != tok => {
-                return Err(Error::Parse {
-                    line,
-                    msg: format!("`{f}` and `{tok}` differ only in case in one instruction: {original}"),
-                })
-            }
-            _ => found = Some(tok),
+        if tok.to_uppercase() == upper_label && !spellings.contains(&tok) {
+            spellings.push(tok);
         }
     }
-    Ok(found.unwrap_or(upper_label).to_string())
+    match spellings[..] {
+        [] => return Ok(upper_label.to_string()),
+        [one] => return Ok(one.to_string()),
+        _ => {}
+    }
+    const PROBE: &str = "QQ_SPELLING_PROBE";
+    let base = instruction_refs(original);
+    let renamed = |s: &str| {
+        let mut out = String::new();
+        let mut word = String::new();
+        for c in original.chars().chain(std::iter::once(' ')) {
+            if is_ident_char(c) {
+                word.push(c);
+                continue;
+            }
+            out.push_str(if word == s { PROBE } else { &word });
+            word.clear();
+            out.push(c);
+        }
+        out.pop();
+        instruction_refs(&out)
+    };
+    let mut name = Vec::new();
+    let mut syntax = 0;
+    for &s in &spellings {
+        match (renamed(s), &base) {
+            (Some((i, refs)), Some((b, _))) if i == *b && refs.iter().any(|r| r == PROBE) => name.push(s),
+            (Some((i, _)), Some((b, _))) if i == *b => {}
+            _ => syntax += 1,
+        }
+    }
+    if let ([s], true) = (&name[..], syntax == spellings.len() - 1) {
+        return Ok(s.to_string());
+    }
+    Err(Error::Parse {
+        line,
+        msg: format!("`{}` and `{}` differ only in case in one instruction: {original}", spellings[0], spellings[1]),
+    })
+}
+
+/// The instruction `text` reads as and the symbols it names (upper
+/// case), as parse_instruction_at_line finds them before their case is
+/// recovered; None if it reads as none.
+fn instruction_refs(text: &str) -> Option<(Instruction, Vec<String>)> {
+    if let Some((rewritten, sym)) = symbolic_operand(text) {
+        let (instr, _, _) = parse_instruction_inner_with_extra(&rewritten, 0).ok()?;
+        return Some((instr, vec![sym]));
+    }
+    let (instr, label, extra) = parse_instruction_inner_with_extra(text, 0).ok()?;
+    Some((instr, label.into_iter().chain(extra.into_iter().map(|(n, _)| n)).collect()))
 }
 
 // ---------------------------------------------------------------------------
@@ -2154,7 +2127,7 @@ fn parse_do_loop(text: &str, line: u32) -> Result<(Instruction, Option<String>)>
         }
     } else {
         // Absolute: "0x003000 UNTIL LCE"
-        let until_pos = do_part.find("UNTIL").ok_or_else(|| Error::Parse {
+        let until_pos = rfind_word(do_part, "UNTIL").ok_or_else(|| Error::Parse {
             line,
             msg: "expected 'UNTIL' in DO loop".into(),
         })?;
@@ -2177,7 +2150,7 @@ fn parse_do_loop(text: &str, line: u32) -> Result<(Instruction, Option<String>)>
     let tail = if do_part.starts_with('(') {
         &do_part[find_matching_close_paren(do_part, 0).map_or(0, |c| c + 1)..]
     } else {
-        &do_part[do_part.find("UNTIL").unwrap_or(0)..]
+        &do_part[rfind_word(do_part, "UNTIL").unwrap_or(0)..]
     };
     match tail.replace(' ', "").as_str() {
         "UNTILLCE" => {}
@@ -2267,7 +2240,7 @@ fn norm_commas(s: &str) -> String {
 /// leaving reladdr 0; and a `NOT` termination was unknown.
 fn parse_do_until(text: &str, line: u32) -> Result<(Instruction, Option<String>)> {
     let rest = text.strip_prefix("DO").unwrap().trim();
-    let until_pos = rest.find("UNTIL").ok_or_else(|| Error::Parse {
+    let until_pos = rfind_word(rest, "UNTIL").ok_or_else(|| Error::Parse {
         line,
         msg: "expected 'UNTIL' in DO instruction".into(),
     })?;
@@ -2889,7 +2862,7 @@ fn find_exclusive_group(text: &str) -> Option<(usize, usize, ExWidth)> {
 fn find_sub_word_group(text: &str) -> Option<(usize, usize, SubWord)> {
     let t = text.trim_end();
     let width = |close: usize| -> Option<(usize, SubWord)> {
-        let open = t[..close].rfind('(')?;
+        let open = after_access(t, t[..close].rfind('(')?)?;
         let inner: String = t[open + 1..close].chars().filter(|c| !c.is_whitespace()).collect();
         let w = match inner.to_uppercase().as_str() {
             "BW" => SubWord::Bw,
@@ -2917,9 +2890,21 @@ fn find_sub_word_group(text: &str) -> Option<(usize, usize, SubWord)> {
     Some((open, close + 1 - open, w))
 }
 
+/// `open`, unless the group opening there is an access's own
+/// parentheses: in `R0 = DM(lw)` they hold a symbol named lw, no width.
+fn after_access(t: &str, open: usize) -> Option<usize> {
+    (!is_access_paren(t, open)).then_some(open)
+}
+
+/// The parenthesis at `open` follows the word DM or PM.
+fn is_access_paren(t: &str, open: usize) -> bool {
+    let before = t[..open].trim_end();
+    ends_with_word(before, "DM") || ends_with_word(before, "PM")
+}
+
 /// The exclusive width the group closing at `close` names, if any.
 fn group_width(t: &str, close: usize) -> Option<ExWidth> {
-    let open = t[..close].rfind('(')?;
+    let open = after_access(t, t[..close].rfind('(')?)?;
     let inner: String = t[open + 1..close].chars().filter(|c| !c.is_whitespace()).collect();
     match inner.to_uppercase().as_str() {
         "EX" | "NW,EX" => Some(ExWidth::Nw),
@@ -4987,7 +4972,7 @@ fn try_parse_bitfifo_imm(text: &str, line: u32) -> Result<Option<Instruction>> {
         }
         return Ok(Some(imm(0xF, v, 0, 0)));
     }
-    if let Some(arg) = rhs.strip_prefix("BITEXT") {
+    if let Some(arg) = rhs.strip_prefix("BITEXT").filter(|a| is_operand_text(a)) {
         let (arg, nu) = match arg.trim().strip_suffix("(NU)") {
             Some(a) => (a, true),
             None => (arg, false),
@@ -4998,6 +4983,13 @@ fn try_parse_bitfifo_imm(text: &str, line: u32) -> Result<Option<Instruction>> {
         }
     }
     Ok(None)
+}
+
+/// The text after an operator's word, if it is the operator's operand:
+/// spaced or parenthesised, and starting with no operator of its own,
+/// so `R0 = bitext + 8` loads the address of a symbol bitext plus 8.
+fn is_operand_text(a: &str) -> bool {
+    a.starts_with([' ', '(']) && !a.trim_start().starts_with(['+', '-', '*', '/', '|', '&', '^'])
 }
 
 /// The bit FIFO's register forms: `BITDEP Rx BY Ry`, `Rn = BITEXT Rx
@@ -5032,7 +5024,7 @@ fn parse_bitfifo_reg(text: &str, line: u32) -> Result<Option<ComputeOp>> {
     if rhs == "BFFWRP" {
         return Ok(Some(ComputeOp::Shift(ShiftOp::BffwrpRead { rn: parse_dreg(lhs, line)? })));
     }
-    if let Some(arg) = rhs.strip_prefix("BITEXT") {
+    if let Some(arg) = rhs.strip_prefix("BITEXT").filter(|a| is_operand_text(a)) {
         let (arg, nu) = match arg.trim().strip_suffix("(NU)") {
             Some(a) => (a, true),
             None => (arg, false),
@@ -6011,6 +6003,14 @@ fn find_matching_close_paren(text: &str, open: usize) -> Option<usize> {
     None
 }
 
+/// Where the last whole word `w` (upper case) stands in `s` (upper
+/// case): not inside a name (`DO zUNTIL UNTIL LCE`).
+fn rfind_word(s: &str, w: &str) -> Option<usize> {
+    s.rmatch_indices(w).map(|(i, _)| i).find(|&i| {
+        !s[..i].ends_with(is_ident_char) && !s[i + w.len()..].starts_with(is_ident_char)
+    })
+}
+
 /// `s` ends with the whole word `w`, in any case.
 fn ends_with_word(s: &str, w: &str) -> bool {
     s.len() >= w.len()
@@ -6121,14 +6121,14 @@ fn normalize_compute_spacing(text: &str) -> String {
 fn extract_width_modifier(s: &str) -> (&str, Option<&str>) {
     let s = s.trim();
     for suffix in &["(LW)", "(BW)", "(BWSE)", "(SW)", "(SWSE)", "(NW)"] {
-        if let Some(stripped) = s.strip_suffix(suffix) {
+        if let Some(stripped) = s.strip_suffix(suffix).filter(|t| !is_access_paren(s, t.len())) {
             return (stripped.trim(), Some(suffix));
         }
     }
     if let Some(pos) = s.rfind(" (") {
         let candidate = s[pos..].trim();
         for suffix in &["(LW)", "(BW)", "(BWSE)", "(SW)", "(SWSE)", "(NW)"] {
-            if candidate == *suffix {
+            if candidate == *suffix && !is_access_paren(s, pos + 1) {
                 return (s[..pos].trim(), Some(suffix));
             }
         }
@@ -6279,7 +6279,14 @@ fn split_statements(src: &str) -> Result<Vec<(u32, String)>> {
 
 /// A label is a symbol name, the same names a reference may use.
 fn is_valid_label(s: &str) -> bool {
-    is_symbol_name(s)
+    is_definable_name(s)
+}
+
+/// A name a label, `.VAR`, `.SET` or a symbol list may define: any
+/// symbol name but a register's, which no instruction could name (`R0
+/// = PX` reads the register).  Every other word of the syntax may.
+pub(crate) fn is_definable_name(s: &str) -> bool {
+    is_symbol_name(s) && !is_register_name(s)
 }
 
 /// True when `name` is the right-hand side of an assignment in `text`,
@@ -6906,7 +6913,9 @@ fn parse_address_or_label(s: &str, line: u32) -> Result<(u32, Option<String>)> {
 /// no symbol (`.VAR x = R0;` used to be a relocation against "R0").
 pub(crate) fn is_register_name(name: &str) -> bool {
     let up = name.to_uppercase();
-    ureg_code(&up).is_some() || MRREG_NAMES.contains(&up.as_str()) || register_shaped(&up)
+    // The bit FIFO's write pointer is read and written as a register is
+    // (`R1 = BFFWRP`, `BFFWRP = 64`).
+    ureg_code(&up).is_some() || MRREG_NAMES.contains(&up.as_str()) || register_shaped(&up) || up == "BFFWRP"
 }
 
 /// A register file's letter and a number, R16 or R05, which names no
@@ -7061,9 +7070,13 @@ mod tests {
         ] {
             assert_eq!(word(text), want, "{text}");
         }
-        for text in ["BFFWRP = 128", "BFFWRP = -1", "BITDEP R1 BY 4096", "R1 = BITEXT -1", "BITDEP R1"] {
+        for text in ["BFFWRP = 128", "BFFWRP = -1", "BITDEP R1 BY 4096", "BITDEP R1"] {
             assert!(parse_instruction(text).is_err(), "{text}");
         }
+        // A count is unsigned (uimm12): a sign after the word makes it a
+        // symbol's name and an offset, as `R1 = x - 1` is.
+        let (_, label, _) = parse_instruction_at_line("R1 = BITEXT -1", 0).unwrap();
+        assert_eq!(label.as_deref(), Some("BITEXT"));
     }
 
     /// A shift count spelled as a 32-bit word is read as signed, and a
@@ -7569,11 +7582,10 @@ mod tests {
         });
     }
 
-    /// `Fn = RND Fx` has to reach the float parser.  Every mnemonic the
-    /// compute parsers accept must also be named in `is_label_token`, or
-    /// the line is read as `ureg = label_expr` instead: it assembles
-    /// without complaint and the linker then reports the mnemonic itself
-    /// as an unresolved symbol.
+    /// `Fn = RND Fx` has to reach the float parser: a line the compute
+    /// parsers accept is a compute before it is `ureg = label_expr`, or
+    /// it assembles without complaint and the linker then reports the
+    /// mnemonic itself as an unresolved symbol.
     #[test]
     fn rnd_is_a_compute_not_a_symbol() {
         let instr = parse_instruction("F1 = RND F1").expect("RND must parse");
@@ -10126,5 +10138,65 @@ mod tests {
             }
         }
         assert!(bad.is_empty(), "{} words, e.g.:\n{}", bad.len(), bad[..bad.len().min(300)].join("\n"));
+    }
+
+    /// Every word selas knows (the upper-case words of its string
+    /// literals) or the disassembler writes (every word of its).
+    fn known_words() -> Vec<String> {
+        let mut words = std::collections::BTreeSet::new();
+        for (src, upper_only) in [(include_str!("asmparse.rs"), true), (include_str!("assemble.rs"), true),
+                                  (include_str!("../../selinstr/src/disasm.rs"), false),
+                                  (include_str!("../../selinstr/src/visa.rs"), false)] {
+            for (k, lit) in src.split('"').enumerate() {
+                if k % 2 == 0 || lit.contains('\n') {
+                    continue;
+                }
+                for w in lit.split(|c: char| !is_ident_char(c) || c == '.') {
+                    let word = w.len() >= 2 && w.starts_with(|c: char| c.is_ascii_alphabetic())
+                        && w.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                        && (!upper_only || !w.contains(|c: char| c.is_ascii_lowercase()));
+                    if word {
+                        words.insert(w.to_uppercase());
+                    }
+                }
+            }
+        }
+        words.into_iter().collect()
+    }
+
+    /// Where a name goes, every word but a register's is a name: the
+    /// line with it parses as the line with a plain name does.
+    #[test]
+    fn a_keyword_where_a_name_goes_is_a_name() {
+        const FORMS: &[&str] = &[
+            "R0 = DM(@)", "R0 = DM(@ + 12)", "DM(@ - 4) = R1", "R0 = PM(@)", "PM(@ + 1) = R2",
+            "R0 = @", "R0 = @ + 8", "I4 = @ - 3", "R0 = @ - QQB", "R0 = QQB + @", "R0 = @ + QQB - 2",
+            "JUMP @", "CALL @ (DB)", "IF EQ JUMP @", "IF NOT AV CALL @ + 2", "JUMP @ (LA)",
+            "DM(I4, M5) = @", "DM(I4, M5) = @ + 4", "PM(I8, M9) = @ - 1",
+            "LCNTR = 4, DO @ UNTIL LCE", "DO @ UNTIL LCE", "DO @ - 1 UNTIL NOT EQ",
+            "R0 = DM(@, I4)", "DM(@ + 2, I1) = R3", "I4 = MODIFY(I4, @)", "MODIFY(I4, @ + 1)",
+            "CJUMP @ (DB)", "R0 = DM(@);", "IF EQ R0 = DM(@)",
+        ];
+        let neutral = "QQA";
+        let mut bad = Vec::new();
+        // The word alone, and inside a name (`DO zUNTIL UNTIL LCE`).
+        let names = known_words().into_iter().filter(|w| !is_register_name(w) && !w.starts_with("QQ"))
+            .flat_map(|w| [format!("{w}Z"), format!("Z{w}"), format!("Z{w}Z"), w]);
+        for w in names {
+            for &form in FORMS {
+                let want = parse_instruction_at_line(&form.replace('@', neutral), 0);
+                let Ok((wi, wl, we)) = want else { continue };
+                let rename = |s: String| if s.eq_ignore_ascii_case(neutral) { w.to_lowercase() } else { s };
+                let wl = wl.map(rename);
+                let we: Vec<_> = we.into_iter().map(|(s, n)| (rename(s), n)).collect();
+                let text = form.replace('@', &w.to_lowercase());
+                match parse_instruction_at_line(&text, 0) {
+                    Ok((i, l, e)) if i == wi && l == wl && e == we => {}
+                    Ok((i, l, e)) => bad.push(format!("`{text}`: {i:?} {l:?} {e:?}")),
+                    Err(e) => bad.push(format!("`{text}`: {e}")),
+                }
+            }
+        }
+        assert!(bad.is_empty(), "{} lines, e.g.:\n{}", bad.len(), bad[..bad.len().min(400)].join("\n"));
     }
 }
