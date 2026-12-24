@@ -122,15 +122,5 @@
    a 9-word 48-bit memory, called and checked), fix the wrong one, and
    rerun link_fuzz and boot_fuzz for a few thousand seeds each.
 
-84. [correctness] obj_fuzz --forever (d003d90ac), case
-   247206454023624: selas refuses a generated module with "line 18:
-   invalid absolute address: UF + 12".  UF is a symbol name that is
-   also a modifier word (unsigned fraction), the class 3b9696ff0 fixed
-   for operator words.  Its files are kept in the scratch obj-fuzz
-   keep dir.  Find every place where selas takes a name for a reserved
-   word (modifiers, registers, conditions, operators), settle from the
-   Programming Reference which words may name symbols, fix the class
-   with tests, and extend asmdir_fuzz's names to cover them.
-
 # New items (other)
 
