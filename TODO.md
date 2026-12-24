@@ -78,15 +78,18 @@
    call or tested otherwise (stepped_trips: 6bdd2c16, 08b52da3);
    csmith_b2338b7b's early pick is the faster now.
 
-78. [correctness] Object files, archives and the tools reading them
-   (selelf, selar, seldump, selsyms) are tested only by unit tests.
-   Fuzz them both ways: our objects and archives through the
-   reference tools, theirs through seld and selar, with odd section
-   counts, empty and large members, long names, duplicate symbols.
-   Check that each side accepts what the other makes and the linked
-   result runs right in selsim and on the board.  Nothing from the
-   reference tools goes into a commit; derive the rules from the
-   ELF and archive formats and the Programming Reference.
+78. [correctness] Our objects through the reference linker, the one
+   direction of the interop fuzz still open.  xtest/obj_fuzz.py
+   (26ecf7e3c, afef37496) runs forever without the reference tools;
+   it and a scratch driver beside them found what ec9db8534 to
+   6c59ca574 fixed.  Their objects and archives pass our readers,
+   selsyms, seldump, selar and seld, with the right answer in
+   selsim; obj_fuzz's images pass on the board.  The reference
+   linker refuses our objects outright for want of its own attributes
+   section, and with one added in scratch still fails to resolve
+   symbols from archives of ours in most cases, by member order.
+   Whether our tools are to write that section is a decision for the
+   user (its content would come from the reference tools' output).
 
 # New items (from fuzzing)
 
