@@ -146,4 +146,12 @@
    the whole class (every conversion and rounding mode), and have
    insn_fuzz cover it.
 
+88. [perf] 131 corpus cases run over their tick budgets on the board at
+   main c8707d4eb itself (found by item 27's board run of 437 changed
+   cases; the same ticks with and without item 27), most by one or two
+   ticks.  Find which commit put each over (the budgets were set by
+   their own board runs), and why: a real slowdown to fix in selcc, a
+   selsim or harness change, or code and data moved.  Fix the causes;
+   raise a budget only with its cause named.
+
 # New items (other)
