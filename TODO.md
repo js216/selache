@@ -55,18 +55,19 @@
    a copy per call): merge_entry_copies catches some (gcc_dg_tree_ssa_bitops_3
    still +4.1 %).  Find the rest.
 
-32. [perf] The early-unroll trial still takes the dearer version where
-   the difference sits in a loop of jumps whose passes loop_cost cannot
-   know: its counter a global the body's calls may write, or stepped by
-   a call (`g_123 = safe_add_func_int8_t_s_s(g_123, 1)`); such a loop is
-   charged one pass.  csmith_07ce365a +0.32 % (board 29438 -> 29532):
-   its 23-pass loop steps through that call, and the late version's
-   extra code sits in a branch that never runs (in an inlined callee).
-   The 11 budgets raised in f28f7dcd1 (d750597a 0.7 %, 08b52da3,
-   f428aa68, 47e47a78 ...) are near-ties of the same kind: a constant
-   hoisted into a counted loop against one reloaded in an uncounted loop
-   inside it.  Done: counted jump loops (jump_trips), loop exits
-   (loop_exits), sibling counts and dead labels (live_labels);
+32. [perf] The early-unroll trial still takes the dearer version in
+   near-ties the estimate cannot see.  csmith_07ce365a +0.32 % (board
+   29438 -> 29532): func_1's late version's extra code sits in a branch
+   that never runs (in an inlined callee), which loop_cost charges as
+   if it ran.  d750597a 0.7 %, 47e47a78, f428aa68 (budgets raised in
+   f28f7dcd1) are test_main's crc loops, early cheaper by 4 or 5 of
+   12000 to 17000: loop_cost charges both versions the same I4 set
+   right before its load in the 42-pass loop, but the late version's
+   packing then moves three instructions between them and the early
+   one's does not, so the difference is made after loop_cost looks.
+   Done: counted jump loops (jump_trips), loop exits (loop_exits),
+   sibling counts and dead labels (live_labels), loops stepped by a
+   call or tested otherwise (stepped_trips: 6bdd2c16, 08b52da3);
    csmith_b2338b7b's early pick is the faster now.
 
 78. [correctness] Object files, archives and the tools reading them
