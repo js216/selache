@@ -4,11 +4,14 @@
 # Copyright (c) 2026 Jakob Kastelic
 
 """usage: asmdir_fuzz.py [-s SEED] [-n COUNT] [-j JOBS] [--forever] [-l LOG] [-v] [--cover]
+       asmdir_fuzz.py --round SEED
 
 asm_fuzz checks instruction statements; this checks the rest of an
 assembly file: sections and their switches, data of every width, labels,
 alignment, symbols and their binding, constants and expressions in data,
-and the symbol operands of instructions that become relocations.  Each
+and the symbol operands of instructions that become relocations.
+Modules come in rounds of 50; a difference names its round's seed and
+the module in it (seed= module=), and --round SEED runs that round again.  Each
 module is a random file of those statements, written in random
 spellings, together with the object it must give, worked out here from
 the rules below; selas's object is read with the ELF reader below (no
@@ -1077,14 +1080,21 @@ def main(argv):
     ap.add_argument("--cover", action="store_true")
     ap.add_argument("-l", default=str(HERE / "build" / "asmdir_fuzz.log"))
     ap.add_argument("-v", action="store_true")
+    ap.add_argument("--round", type=int, default=None)
     ap.add_argument("-h", "--help", action="store_true")
     args = ap.parse_args(argv)
     if args.help:
         print(__doc__)
         return 0
+    per = 50
+    if args.round is not None:
+        diffs, _, n = one_round(args.round, per)
+        for dd in diffs:
+            report(*dd, None)
+        print(f"{n} modules, {len(diffs)} differences", flush=True)
+        return 1 if diffs else 0
     seed = args.s if args.s is not None else random.randrange(1 << 31)
     print(f"seed {seed}", flush=True)
-    per = 50
     if args.forever:
         Path(args.l).parent.mkdir(parents=True, exist_ok=True)
         jobs = (((seed + k) * 7919, per) for k in itertools.count())

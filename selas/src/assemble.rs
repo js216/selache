@@ -7,7 +7,6 @@
 
 use std::collections::HashMap;
 
-use selinstr::seq::SeqAddr;
 
 use crate::asmparse::{AsmParser, Directive, ParsedLine};
 use crate::error::Result;
@@ -482,17 +481,25 @@ fn resolve_labels(
     // The field holds `lbl + N`'s N (`symbolic_operand`): the distance is
     // the label's plus N.  Sequencer fields are 24 bits, DO's 23.
     let sext = |v: u32, bits: u32| ((v << (32 - bits)) as i32) >> (32 - bits);
-    // A sequencer offset, taken in 24 bits like every other (SeqAddr).
-    let offset = SeqAddr::new(instr_word_offset).offset_to(SeqAddr::new(label_word_offset));
-    // A DO loop's end, the label's distance plus N, in its 23 bits: one
-    // that did not fit wrapped to some other place in the section.
-    let do_end = |offset: i32, field: u32| -> Result<u32> {
-        let d = i64::from(offset) + i64::from(sext(field, 23));
-        if !(-(1i64 << 22)..1i64 << 22).contains(&d) {
-            return Err(crate::error::Error::Assemble(format!(
-                "DO loop end {label_name}: distance {d} does not fit 23 bits"
-            )));
+    // The distance within the section, exact: a place past the 24-bit
+    // program space (`.SET far = lbl + 0x7FFFFFFF`) is not reached by
+    // wrapping around it.  SeqAddr's 24-bit difference wrapped such a
+    // distance into the field, and the branch or loop went to some other
+    // place in the section.
+    let offset = i64::from(label_word_offset) - i64::from(instr_word_offset);
+    let fit = |d: i64, bits: u32, what: &str| -> Result<i32> {
+        if (-(1i64 << (bits - 1))..1i64 << (bits - 1)).contains(&d) {
+            Ok(d as i32)
+        } else {
+            Err(crate::error::Error::Assemble(format!(
+                "{what} {label_name}: distance {d} does not fit {bits} bits"
+            )))
         }
+    };
+    let branch = |n: i32| fit(offset + i64::from(n), 24, "branch to");
+    // A DO loop's end, the label's distance plus N, in its 23 bits.
+    let do_end = |field: u32| -> Result<u32> {
+        let d = fit(offset + i64::from(sext(field, 23)), 23, "DO loop end")?;
         Ok((d as u32 & 0x7F_FFFF) | (field & 1 << 23))
     };
     let resolved = match *instr {
@@ -506,7 +513,7 @@ fn resolve_labels(
         } => Instruction::Branch {
             call,
             cond,
-            target: BranchTarget::PcRelative(offset.wrapping_add(sext(n, 24))),
+            target: BranchTarget::PcRelative(branch(sext(n, 24))?),
             delayed,
             la,
             ci,
@@ -522,12 +529,12 @@ fn resolve_labels(
         } => Instruction::Branch {
             call,
             cond,
-            target: BranchTarget::PcRelative(offset.wrapping_add(n)),
+            target: BranchTarget::PcRelative(branch(n)?),
             delayed,
             la,
             ci,
         },
-        Instruction::CJumpPc { offset: n } => Instruction::CJumpPc { offset: offset.wrapping_add(n) },
+        Instruction::CJumpPc { offset: n } => Instruction::CJumpPc { offset: branch(n)? },
         // Types 9a and 10a, `(PC, label)` with an ELSE clause: the 6-bit
         // field, its range checked in pass 2 (`six_bit_label`).
         Instruction::BranchCompute {
@@ -561,12 +568,12 @@ fn resolve_labels(
         // Bit 23, `(F)`, stays: the offset fills the address below it.
         Instruction::DoLoop { counter, end_pc } => Instruction::DoLoop {
             counter,
-            end_pc: do_end(offset, end_pc)?,
+            end_pc: do_end(end_pc)?,
         },
         // Type 13a's mode is bit 23 too: `DO lab UNTIL EQ (F)` used to
         // miss this and take a 24-bit relocation over the mode.
         Instruction::DoUntil { addr, term } => Instruction::DoUntil {
-            addr: do_end(offset, addr)?,
+            addr: do_end(addr)?,
             term,
         },
         // Everything else holds an absolute address or value, which only
@@ -3379,6 +3386,11 @@ mod tests {
             "NOP;\nx: NOP;\nDO x - 0x400000 UNTIL EQ;",
             "LCNTR = 4, DO x + 0x3FFFFF UNTIL LCE;\nNOP;\nx: NOP;",
             "x: NOP;\nJUMP (PC, x - 0x800000);",
+            // A place past the program space is not reached by wrapping.
+            "x: NOP;\n.SET far = x + 0x7FFFFFFF;\nLCNTR = 4, DO far UNTIL LCE;",
+            "x: NOP;\n.SET far = x + 0x1000000;\nDO far UNTIL EQ;",
+            "x: NOP;\n.SET far = x + 0x1000001;\nJUMP (PC, far);",
+            "x: NOP;\n.SET far = x + 0x1000001;\nCJUMP (PC, far) (DB);",
         ] {
             let src = format!(".SECTION/PM c;\n{bad}\n");
             assert!(assemble_source(&src, false).is_err(), "{src}");
