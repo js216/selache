@@ -5584,10 +5584,23 @@ mod tests {
             ]);
         }
         ops.push(IrOp::Ret(None));
-        let t = std::time::Instant::now();
+        // CPU time of this thread, not wall time: a loaded machine
+        // stretches the wall clock, not the work.  Elsewhere than Linux
+        // the wall clock stands in.
+        fn cpu_secs() -> Option<f64> {
+            let s = std::fs::read_to_string("/proc/thread-self/stat").ok()?;
+            let f: Vec<&str> = s.rsplit_once(") ")?.1.split(' ').collect();
+            // utime and stime, fields 14 and 15, in USER_HZ (100) ticks
+            Some((f.get(11)?.parse::<u64>().ok()? + f.get(12)?.parse::<u64>().ok()?) as f64 / 100.0)
+        }
+        let (t, c) = (std::time::Instant::now(), cpu_secs());
         let out = detect_hardware_loops(&ops);
-        let limit = if cfg!(debug_assertions) { 30 } else { 5 };
-        assert!(t.elapsed().as_secs() < limit, "took {:?}", t.elapsed());
+        let took = match (c, cpu_secs()) {
+            (Some(a), Some(b)) => b - a,
+            _ => t.elapsed().as_secs_f64(),
+        };
+        let limit = if cfg!(debug_assertions) { 30.0 } else { 5.0 };
+        assert!(took < limit, "took {took:.1} s of CPU");
         let hw = out.iter().filter(|op| matches!(op, IrOp::HardwareLoop { count: 7, .. })).count();
         assert_eq!(hw, n as usize, "the loops without a call, and only they");
     }
