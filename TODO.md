@@ -116,15 +116,3 @@
 
 # New items (other)
 
-83. [correctness] Unaligned word accesses by byte address.  Item 80
-   (fabb6f03e) found on the board that in SIMD a word load by a byte
-   address that is not word aligned loads the whole word it falls in
-   (PEy the next word; a broadcast load that word in both), while out
-   of SIMD, and for stores and long words, the 4 bytes at the address
-   are taken.  insn_fuzz never makes such accesses.  (1) Make
-   insn_fuzz generate unaligned byte-address loads and stores in SIMD
-   and SISD, every width and addressing form, so selsim is checked
-   against the board on them.  (2) Check whether selcc can ever emit
-   a word access at an unaligned byte address in SIMD (packed structs,
-   char buffers cast to int, memcpy, vectorised loops); if it can, that
-   is wrong code on the board: fix it at the root with a test.
