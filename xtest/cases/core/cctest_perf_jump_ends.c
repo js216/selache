@@ -5,7 +5,7 @@
 /* @expect 0x7d0 */
 /* @exp_ticks 0x9038 */
 /* @sim_err 5908 */
-/* @max_ticks 300500 */
+/* @max_ticks 296560 */
 /* @slow_without jump_ends */
 
 /* Three searches inlined one after another, each ending in a jump past

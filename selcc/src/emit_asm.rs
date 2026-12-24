@@ -6331,7 +6331,7 @@ fn emit_function_with(
         if run("remove_dead") && graph && !off("remove_dead") { crate::loops::remove_dead(&ir) } else { ir }
     };
     let fwd = |ir: Vec<crate::ir::IrOp>| {
-        if run("forward_copies") && graph && !off("forward_copies") { crate::loops::forward_copies(&ir) } else { ir }
+        if run("forward_copies") && graph && !off("forward_copies") { crate::loops::forward_copies(&crate::loops::merge_arm_heads(&ir)) } else { ir }
     };
     let reserves_r1: bool;
     let cached = PREFIX.with_borrow(|p| p.clone());
@@ -6732,6 +6732,7 @@ fn emit_function_with(
     };
     ir = crate::simd::hoist_broadcast_mode(&ir);
     ir = crate::loops::sink_inits(&ir);
+    ir = if graph { crate::loops::sink_to_copies(&ir) } else { ir };
     ir = if graph { crate::loops::dag_gathers(&ir) } else { ir };
     crate::ir::check_frame_base(&ir, "after the IR passes")?;
     let numbered = crate::ir::renumber_vregs(&ir, num_params as u32)?;
@@ -6923,6 +6924,8 @@ fn emit_function_with(
     } else {
         crate::pack::pack(&optimized, &mut label_map, &apart_kernels)
     };
+    // The blocks merged above leave labels nothing jumps to.
+    drop_unnamed_labels(&optimized, &mut label_map);
     // SELCC_NO=early_conditions: a condition set right before its reader.
     optimized = if crate::switches::off("early_conditions") {
         optimized
@@ -11195,6 +11198,16 @@ fn if_convert(instrs: &[MachInstr], label_map: &mut HashMap<Label, usize>, saved
     out
 }
 
+/// Takes out of `label_map` the labels no branch, loop, jump table or
+/// `asm` statement names any more, as blocks merged into their neighbours
+/// leave them: the passes after take a label for a place a jump may come
+/// in at (cctest_gcc_dgt_crc_28, where one kept a condition set right
+/// before its conditional compute).
+fn drop_unnamed_labels(instrs: &[MachInstr], label_map: &mut HashMap<Label, usize>) {
+    let entries = entry_points(instrs, label_map);
+    label_map.retain(|l, p| entries.contains(p) || *l >= Label::MAX / 2);
+}
+
 fn if_convert_once(instrs: &[MachInstr], label_map: &mut HashMap<Label, usize>, saved: &[u32]) -> Option<Vec<MachInstr>> {
     let n = instrs.len();
     let lm: &HashMap<Label, usize> = label_map;
@@ -11254,8 +11267,13 @@ fn if_convert_once(instrs: &[MachInstr], label_map: &mut HashMap<Label, usize>, 
             return None;
         }
         let diamond = (t >= i + 2).then(|| jump_to(&instrs[t - 1], false)).flatten().filter(|&(_, _, e)| e > t);
+        // An arm that ends in a jump to where the other, empty, arm ends:
+        // `IF c JUMP L1; A; JUMP L2; L1: L2:`, the second arm's copy gone
+        // with its register coalesced.  The jump goes with the branch.
+        let skip = diamond.is_none() && (t >= i + 2) && jump_to(&instrs[t - 1], false).is_some_and(|(_, _, e)| e == t);
         let (a, b, join) = match diamond {
             Some((_, _, e)) => (i + 1..t - 1, t..e, e),
+            None if skip => (i + 1..t - 1, t..t, t),
             None => (i + 1..t, t..t, t),
         };
         if !(i + 1..join).all(|p| plain(p) || (p == t && labels_at[&p].iter().all(|l| *l == l1 || unnamed(l))))
@@ -11373,6 +11391,7 @@ fn if_convert_once(instrs: &[MachInstr], label_map: &mut HashMap<Label, usize>, 
         let new = code.len();
         let ok = match diamond {
             Some(_) => new <= 1 + wait + a.len() + 1 + TAKEN_BRANCH && new <= 1 + wait + TAKEN_BRANCH + b.len(),
+            None if skip => new <= 1 + wait + TAKEN_BRANCH && new <= 1 + wait + a.len() + 1 + TAKEN_BRANCH,
             None => new <= 1 + wait + TAKEN_BRANCH && new <= 1 + wait + a.len(),
         };
         ok.then_some((join, code, l1))
@@ -11916,7 +11935,8 @@ fn eliminate_dead_copies(
 /// Whether `Rx = PASS Rx` at `i` leaves ASTAT as it found it: the last
 /// instruction to write ASTAT before it was an AND, OR, XOR, NOT or PASS
 /// that produced Rx, and those set AZ, AV, AN, AC, AS and AI exactly as
-/// PASS does (Programming Reference, table 3-2).
+/// PASS does (Programming Reference, table 3-2).  A shifter operation
+/// between them sets only SZ, SV and SS, which PASS leaves alone.
 fn pass_repeats_flags(instrs: &[MachInstr], i: usize, targets: &crate::det_hash::HashSet<usize>) -> bool {
     use selinstr::encode::AluOp;
     let Some((x, _)) = is_pass_copy(&instrs[i].instr) else { return false };
@@ -11939,6 +11959,10 @@ fn pass_repeats_flags(instrs: &[MachInstr], i: usize, targets: &crate::det_hash:
                     _ => false,
                 };
             }
+            Instruction::Compute {
+                cond: target::COND_TRUE,
+                compute: ComputeOp::Shift(_),
+            } if !writes_x => {}
             // Neither touches ASTAT.
             Instruction::LoadImm { .. }
             | Instruction::URegMove { .. }
@@ -14080,10 +14104,23 @@ mod tests {
         assert_eq!(eliminate_copies(&after_add, &mut HashMap::default()).len(), 3);
         let after_or = vec![
             alu(target::COND_TRUE, AluOp::Or { rn: 1, rx: 1, ry: 3 }),
-            test,
-            use_flags,
+            test.clone(),
+            use_flags.clone(),
         ];
         assert_eq!(eliminate_copies(&after_or, &mut HashMap::default()).len(), 2);
+        // A shift between sets only the shifter's flags: the AND's stand,
+        // unless the shift writes R1 itself.
+        let shift = |rn| MachInstr {
+            instr: Instruction::Compute {
+                cond: target::COND_TRUE,
+                compute: ComputeOp::Shift(selinstr::encode::ShiftOp::Lshift { rn, rx: 2, ry: 4 }),
+            },
+            reloc: None,
+        };
+        let and = alu(target::COND_TRUE, AluOp::And { rn: 1, rx: 1, ry: 3 });
+        let past = |rn| vec![and.clone(), shift(rn), test.clone(), use_flags.clone()];
+        assert_eq!(eliminate_copies(&past(2), &mut HashMap::default()).len(), 3);
+        assert_eq!(eliminate_copies(&past(1), &mut HashMap::default()).len(), 4);
     }
 
     /// `R1 = PASS R0` read by the two instructions after it and then

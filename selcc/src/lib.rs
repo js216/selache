@@ -25953,6 +25953,18 @@ mod tests {
         assert!(shift < and && and < add, "{asm}");
     }
 
+    /// The same where the if the condition picks between was a branch
+    /// both of whose arms start with the shift: the join's label, left
+    /// with no jump to it, does not hold the AND before the shift.
+    #[test]
+    fn a_condition_is_set_ahead_of_a_shift_both_arms_made() {
+        let src = "unsigned short f(unsigned char *p, int n) { unsigned short crc = 0, i; while (--n >= 0) { crc = crc ^ (int)*p++ << 8; for (i = 0; i < 8; ++i) { if (crc & 0x8000) crc = crc << 1 ^ 0x1021; else crc = crc << 1; } } return crc; }";
+        let asm = asm_of(src);
+        let lines: Vec<&str> = asm.lines().collect();
+        let at = lines.iter().position(|l| l.contains("IF NE R")).unwrap_or_else(|| panic!("{asm}"));
+        assert!(lines[at - 1].contains("LSHIFT") && lines[at - 2].contains(" AND "), "{asm}");
+    }
+
     /// A branch between two copies, or a constant and a copy, is no
     /// branch: one copy, or the constant, made on both paths, the other
     /// moved in under the condition.  SELCC_NO=if_convert: the branches.
@@ -25977,6 +25989,36 @@ mod tests {
         let asm = asm_of(src);
         assert!(asm.matches("JUMP .L_branch").count() == 0 && asm.matches("LSHIFT").count() == 1, "{asm}");
         assert!(asm.contains("IF GT R0 = R0 XOR R"), "{asm}");
+    }
+
+    /// The same with each arm's shift into a register of its own, crc32
+    /// inlined into the loop that carries crc (cctest_perf_arm_heads):
+    /// the shift is made once, the else arm left empty is no arm, and the
+    /// if is one conditional XOR.  SELCC_NO=arm_heads: a shift under each
+    /// condition.
+    #[test]
+    fn a_shift_each_arm_makes_of_crc_is_made_once() {
+        let src = "static unsigned crc32(unsigned data, unsigned crc) {
+                      for (int i = 0; i < 32; i++) {
+                         if (((crc & 0x80000000u) ^ (data & 0x80000000u)) != 0) crc = (crc << 1) ^ 0x04c11db7u;
+                         else crc = crc << 1;
+                         data <<= 1;
+                      }
+                      return crc; }
+                   unsigned ref(unsigned data, unsigned crc);
+                   unsigned g(unsigned n, unsigned k) {
+                      unsigned crc = 0;
+                      for (unsigned i = 0; i < n; i++) {
+                         unsigned b = crc32(i * k, crc);
+                         if (ref(i * k, crc) != b) return 1;
+                         crc = b;
+                      }
+                      return crc; }";
+        let shifts_under = |asm: &str| asm.lines().filter(|l| l.trim_start().starts_with("IF ") && l.contains("= LSHIFT")).count();
+        let asm = asm_of(src);
+        assert!(shifts_under(&asm) == 0 && asm.contains(" XOR R"), "{asm}");
+        let asm = crate::switches::with_off("arm_heads", || asm_of(src));
+        assert!(shifts_under(&asm) > 0, "{asm}");
     }
 
     /// An inner loop of eight passes in a loop is eight copies of its

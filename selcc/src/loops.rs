@@ -2066,6 +2066,44 @@ pub fn forward_copies(ops: &[IrOp]) -> Vec<IrOp> {
             }
         }
     }
+    // A source written more than once still holds the copy's value
+    // wherever no write of it comes between the copy and a read of the
+    // copy: a loop's counter copied for a call's argument and for a
+    // compare, both live across an inner loop, two registers for one
+    // value (cctest_branch_logic).  SELCC_NO=copies_held.
+    if !crate::switches::off("copies_held") {
+        // A pointer stepped round a ring keeps its copies: a walk through
+        // a copy of it, and its own step, each take a DAG of their own
+        // (selcc's exec test a_loop_around_a_loop).
+        let mut ring: HashSet<VReg> = HashSet::default();
+        for op in ops {
+            if let IrOp::Call(d, name, args) = op {
+                if name == crate::lower::CIRCPTR {
+                    ring.insert(*d);
+                    ring.extend(args.iter().copied());
+                }
+            }
+        }
+        for op in ops {
+            if let IrOp::Copy(d, x) = *op {
+                if ring.contains(&x) {
+                    ring.insert(d);
+                }
+            }
+        }
+        let held: Vec<(usize, VReg, VReg)> = ops
+            .iter()
+            .enumerate()
+            .filter_map(|(i, op)| match *op {
+                IrOp::Copy(d, s) if d != s && d != 0 && s != 0 && defs.get(&d) == Some(&1) && !once(s) => Some((i, d, s)),
+                _ => None,
+            })
+            .filter(|&(_, d, s)| !early.contains(&d) && !paired.contains(&d) && !paired.contains(&s) && !ring.contains(&s))
+            .collect();
+        for (d, s) in copies_held(ops, &held, &to) {
+            to.insert(d, s);
+        }
+    }
     let resolve = |mut v: VReg| {
         while let Some(&s) = to.get(&v) {
             v = s;
@@ -2076,6 +2114,495 @@ pub fn forward_copies(ops: &[IrOp]) -> Vec<IrOp> {
         .filter(|op| !matches!(op, IrOp::Copy(d, _) if to.contains_key(d)))
         .map(|op| crate::ir::map_vregs(op, &resolve))
         .collect()
+}
+
+/// An operation both arms of an if start with, the same but for its
+/// destination, made once before the compare that picks the arm; the
+/// second arm copies it.  Forwarded copies leave both arms reading one
+/// name, where the register allocator then gives the two results
+/// different registers and if_convert, which merges only instructions
+/// alike to the register, puts both under the condition
+/// (cctest_gcc_dgt_crc_crc32's shift of crc: one shift and a conditional
+/// XOR became three conditional instructions and a copy, +11.5 %).
+/// SELCC_NO=arm_heads.
+pub fn merge_arm_heads(ops: &[IrOp]) -> Vec<IrOp> {
+    if crate::switches::off("arm_heads") {
+        return ops.to_vec();
+    }
+    let mut ops = ops.to_vec();
+    for _ in 0..4 {
+        let defs = def_counts(&ops);
+        let labels = label_positions(&ops);
+        let mut refs: HashMap<Label, usize> = HashMap::default();
+        for op in &ops {
+            for l in op.targets() {
+                *refs.entry(l).or_default() += 1;
+            }
+        }
+        let mut found = None;
+        for i in 1..ops.len().saturating_sub(1) {
+            let IrOp::BranchCond(_, l1) = ops[i] else { continue };
+            let cmp = &ops[i - 1];
+            if !dest_vregs(cmp).is_empty() || !op_writes_flags(cmp) || refs.get(&l1) != Some(&1) {
+                continue;
+            }
+            let Some(&at) = labels.get(&l1) else { continue };
+            // An if: the first arm ends in a jump on past the second, or
+            // back to where the second goes too (both arms ending a loop's
+            // body).  Not a loop's exit test, its body jumping back and
+            // what follows the loop going on (cctest_gcc_dgt_pr77436).
+            if at <= i + 1 || at + 1 >= ops.len() {
+                continue;
+            }
+            let joins = match ops[at - 1] {
+                IrOp::Branch(l2) => labels.get(&l2).is_some_and(|&j| {
+                    j > at
+                        || ops[at + 1..]
+                            .iter()
+                            .find(|o| !o.targets().is_empty() || matches!(o, IrOp::Label(_) | IrOp::Ret(_)))
+                            .is_some_and(|o| matches!(o, IrOp::Branch(l) | IrOp::Label(l) if *l == l2))
+                }),
+                _ => false,
+            };
+            if !joins {
+                continue;
+            }
+            let (a, b) = (&ops[i + 1], &ops[at + 1]);
+            let (dsa, dsb) = (dest_vregs(a), dest_vregs(b));
+            let (&[da], &[db]) = (dsa.as_slice(), dsb.as_slice()) else { continue };
+            if !is_pure(a) || wide(a) || !op_writes_flags(a) || da == db || defs.get(&da) != Some(&1) || defs.get(&db) != Some(&1) {
+                continue;
+            }
+            if crate::ir::map_vregs(b, &|v| if v == db { da } else { v }) != *a || source_vregs(a).contains(&da) {
+                continue;
+            }
+            // A copy only where what follows it in each arm is then the
+            // same too (crc32's shift of its copy of crc): one copy made
+            // before the branch for itself would only stand between crc
+            // and the register the arms' own copies shared with it
+            // (cctest_gcc_dgt_crc_coremark16_data16).
+            if matches!(a, IrOp::Copy(..)) {
+                let (a2, b2) = (&ops[i + 2], &ops[at + 2]);
+                let (d2a, d2b) = (dest_vregs(a2), dest_vregs(b2));
+                // Not a second copy: the pair only moves (cctest_perf_
+                // volatile_names, a PASS more in one arm).
+                let same = match (d2a.as_slice(), d2b.as_slice()) {
+                    (&[x], &[y]) => !matches!(a2, IrOp::Copy(..)) && crate::ir::map_vregs(b2, &|v| if v == db { da } else if v == y { x } else { v }) == *a2,
+                    _ => false,
+                };
+                if !same {
+                    continue;
+                }
+            }
+            // Not where an arm calls: the value made before the branch
+            // then meets the call's argument registers on one path and
+            // its result on the other, a copy more after the call
+            // (cctest_csmith_408867f9's safe division).
+            let end = ops[at + 1..].iter().position(|o| !o.targets().is_empty() || matches!(o, IrOp::Label(_) | IrOp::Ret(_))).map_or(ops.len(), |k| at + 1 + k);
+            if ops[i + 1..at].iter().chain(&ops[at + 1..end]).any(arm_calls) {
+                continue;
+            }
+            found = Some((i, at, da, db));
+            break;
+        }
+        let Some((i, at, da, db)) = found else {
+            if sink_arm_tail(&mut ops) || hoist_lone_arm_copy(&mut ops) {
+                continue;
+            }
+            break;
+        };
+        let a = ops.remove(i + 1);
+        ops[at] = IrOp::Copy(db, da);
+        // Before the compare, which reads the flags `a` sets too.  Before
+        // what makes the compared value as well, where that comes right
+        // before the compare: the compare may then be folded into it
+        // (crc32's XOR sets the flags its test would).  Not where that
+        // reads what `a` reads: `a`'s result could no longer take the
+        // register of a source read last there (crc_28's crc & 0x8000);
+        // there the shift's flags are not the ALU's, and the compare
+        // still folds (emit_asm's pass_repeats_flags).
+        let mut to = i - 1;
+        if to > 0 {
+            let def = &ops[to - 1];
+            let made = dest_vregs(def);
+            let (reads, read) = (source_vregs(&a), source_vregs(def));
+            if made.iter().any(|v| source_vregs(&ops[to]).contains(v))
+                && !reads.iter().any(|v| made.contains(v) || read.contains(v))
+                && !flags_read_written(def).0
+                && !matches!(def, IrOp::Label(_))
+            {
+                to -= 1;
+            }
+        }
+        ops.insert(to, a);
+    }
+    ops
+}
+
+/// An operation whose one result only a later copy back into one of its
+/// sources reads, moved down to that copy where nothing between changes
+/// its sources: `j + 1` made at
+/// the top of a loop body for the copy back into `j` at its end keeps
+/// both `j` and `j + 1` live across the body.  Forwarded copies let
+/// value numbering find the increment the same as a `j + 1` the body
+/// once read (cctest_gcc_dg_unroll_and_jam's init, its other reads gone
+/// to strength reduction).  Within straight-line code only, with no
+/// flags read between, nor after the copy before they are set again.
+/// SELCC_NO=copies_held.
+pub fn sink_to_copies(ops: &[IrOp]) -> Vec<IrOp> {
+    if crate::switches::off("copies_held") {
+        return ops.to_vec();
+    }
+    let mut ops = ops.to_vec();
+    let defs = def_counts(&ops);
+    let mut reads: HashMap<VReg, Vec<usize>> = HashMap::default();
+    for (i, op) in ops.iter().enumerate() {
+        for v in source_vregs(op) {
+            reads.entry(v).or_default().push(i);
+        }
+    }
+    // What ends straight-line code, or may read a vreg unseen: a jump, a
+    // label, a call or any other operation not plain arithmetic or memory.
+    let ends = |op: &IrOp| !op.targets().is_empty() || matches!(op, IrOp::Label(_)) || !is_pure(op) && !matches!(op, IrOp::Store(..) | IrOp::Load(..));
+    let mut k = 0;
+    while k < ops.len() {
+        let op = &ops[k];
+        let d = dest_vregs(op);
+        let ([d], true) = (d.as_slice(), is_pure(op) && !wide(op) && !matches!(op, IrOp::Copy(..) | IrOp::LoadImm(..))) else {
+            k += 1;
+            continue;
+        };
+        let d = *d;
+        let at = match reads.get(&d).map(|r| r.as_slice()) {
+            Some(&[u]) if u > k + 1 && defs.get(&d) == Some(&1) && matches!(ops[u], IrOp::Copy(c, x) if x == d && source_vregs(op).contains(&c)) => u,
+            _ => {
+                k += 1;
+                continue;
+            }
+        };
+        let srcs = source_vregs(op);
+        let clear = (k + 1..at).all(|j| {
+            let o = &ops[j];
+            !ends(o) && !flags_read_written(o).0 && !dest_vregs(o).iter().any(|v| srcs.contains(v))
+        });
+        // The flags it sets, now after the copy: read by nothing before
+        // they are set again.
+        let after = ops[at + 1..]
+            .iter()
+            .find(|o| flags_read_written(o).0 || flags_read_written(o).1 || !o.targets().is_empty() || matches!(o, IrOp::Label(_)))
+            .is_none_or(|o| !flags_read_written(o).0 && flags_read_written(o).1);
+        if !clear || !after {
+            k += 1;
+            continue;
+        }
+        let moved = ops.remove(k);
+        ops.insert(at - 1, moved);
+        // Positions between shifted by one: recount from scratch.
+        reads.clear();
+        for (i, op) in ops.iter().enumerate() {
+            for v in source_vregs(op) {
+                reads.entry(v).or_default().push(i);
+            }
+        }
+    }
+    ops
+}
+
+/// An else arm that is only `x = s`, the then arm ending in its own
+/// copy into `x`: `x = s` made before the compare instead, the then arm
+/// overwriting it, and the else arm left empty.  The then arm reads `s`
+/// where `x` holds it, so the two share a register: crc32's shift both
+/// arms start with, made once by `merge_arm_heads`, became `crc` itself,
+/// and the if one conditional XOR.  Neither the compare nor the then
+/// arm may read `x`, nor the then arm write `s`, which it must read.
+/// Whether one was moved.
+fn hoist_lone_arm_copy(ops: &mut Vec<IrOp>) -> bool {
+    let labels = label_positions(ops);
+    let mut refs: HashMap<Label, usize> = HashMap::default();
+    for op in ops.iter() {
+        for l in op.targets() {
+            *refs.entry(l).or_default() += 1;
+        }
+    }
+    for i in 1..ops.len() {
+        // `cmp; BranchCond(_, l1); A...; Copy(x, y); Branch(l2); Label(l1); Copy(x, s); Label(l2)`.
+        let IrOp::BranchCond(_, l1) = ops[i] else { continue };
+        let Some(&at) = labels.get(&l1) else { continue };
+        if refs.get(&l1) != Some(&1) || at < i + 3 || at + 2 >= ops.len() {
+            continue;
+        }
+        let (IrOp::Branch(l2), IrOp::Copy(x, s), IrOp::Label(l3)) = (&ops[at - 1], &ops[at + 1], &ops[at + 2]) else { continue };
+        let (x, s) = (*x, *s);
+        if l2 != l3 || refs.get(l2) != Some(&1) || x == s || !matches!(ops[at - 2], IrOp::Copy(d, _) if d == x) {
+            continue;
+        }
+        let cmp = &ops[i - 1];
+        if !dest_vregs(cmp).is_empty() || !op_writes_flags(cmp) || source_vregs(cmp).contains(&x) {
+            continue;
+        }
+        let arm = &ops[i + 1..at - 2];
+        if !arm.iter().any(|o| source_vregs(o).contains(&s)) || arm.iter().any(|o| !o.targets().is_empty() || matches!(o, IrOp::Label(_)) || source_vregs(o).contains(&x) || dest_vregs(o).contains(&x) || dest_vregs(o).contains(&s)) {
+            continue;
+        }
+        // Above what makes the compared value too, where that comes right
+        // before the compare, which may then be folded into it.
+        let mut to = i - 1;
+        if to > 0 {
+            let def = &ops[to - 1];
+            let made = dest_vregs(def);
+            if made.iter().any(|v| source_vregs(cmp).contains(v))
+                && !made.contains(&s)
+                && !made.contains(&x)
+                && !source_vregs(def).contains(&x)
+                && !flags_read_written(def).0
+                && !matches!(def, IrOp::Label(_))
+            {
+                to -= 1;
+            }
+        }
+        ops.remove(at + 1);
+        ops.insert(to, IrOp::Copy(x, s));
+        return true;
+    }
+    false
+}
+
+/// A 64-bit operation: it names a pair of vregs by the low one.
+fn wide(op: &IrOp) -> bool {
+    format!("{op:?}").split('(').next().is_some_and(|n| n.ends_with("64"))
+}
+
+/// The operation both arms of an if end with, the same but for one
+/// source, made once after them: each arm copies its source into a new
+/// vreg instead.  Left after `merge_arm_heads` took the shift crc_28's
+/// arms start with, `crc = (crc << 1 ^ 0x1021) & 0xffff` and `crc =
+/// crc << 1 & 0xffff` end in an AND each; made once, the XOR's arm is
+/// one conditional instruction.  Whether one was moved.
+fn sink_arm_tail(ops: &mut Vec<IrOp>) -> bool {
+    let labels = label_positions(ops);
+    let defs = def_counts(ops);
+    let mut refs: HashMap<Label, usize> = HashMap::default();
+    let mut reads: HashMap<VReg, usize> = HashMap::default();
+    for op in ops.iter() {
+        for l in op.targets() {
+            *refs.entry(l).or_default() += 1;
+        }
+        for v in source_vregs(op) {
+            *reads.entry(v).or_default() += 1;
+        }
+    }
+    for at in 3..ops.len() {
+        // `A...; a; Branch(l2); Label(l1); B...; b; Label(l2)`.
+        let IrOp::Branch(l2) = ops[at - 1] else { continue };
+        let Some(&join) = labels.get(&l2) else { continue };
+        if refs.get(&l2) != Some(&1) || join <= at + 1 || !matches!(ops[at], IrOp::Label(_)) {
+            continue;
+        }
+        let (mut pa, mut pb) = (at - 2, join - 1);
+        // Each arm's result copied into the variable both set: the
+        // operations before the copies, their own results read only there.
+        let mut into = None;
+        if let (IrOp::Copy(c, xa), IrOp::Copy(c2, xb)) = (&ops[pa], &ops[pb]) {
+            let one = |x: &VReg, p: usize| dest_vregs(&ops[p]) == [*x] && defs.get(x) == Some(&1) && reads.get(x) == Some(&1);
+            if c != c2 || xa == xb || pb <= at + 1 || !one(xa, pa - 1) || !one(xb, pb - 1) {
+                continue;
+            }
+            into = Some((*c, *xa, *xb));
+            pa -= 1;
+            pb -= 1;
+        }
+        let (a, b) = (&ops[pa], &ops[pb]);
+        // Not a copy: the copies this leaves in the arms would be taken
+        // again, each time for one more copy.
+        if !is_pure(a) || wide(a) || matches!(a, IrOp::Copy(..)) || !a.targets().is_empty() || !b.targets().is_empty() {
+            continue;
+        }
+        let b = match into {
+            Some((_, xa, xb)) => crate::ir::map_vregs(b, &|v| if v == xb { xa } else { v }),
+            None => b.clone(),
+        };
+        let (da, db) = (dest_vregs(a), dest_vregs(&b));
+        let (sa, sb) = (source_vregs(a), source_vregs(&b));
+        if da.len() != 1 || da != db || sa.len() != sb.len() {
+            continue;
+        }
+        let differ: Vec<(VReg, VReg)> = sa.iter().zip(&sb).filter(|(x, y)| x != y).map(|(&x, &y)| (x, y)).collect();
+        let [(s1, s2)] = differ[..] else { continue };
+        if s1 == da[0] || s2 == da[0] || crate::ir::map_vregs(&b, &|v| if v == s2 { s1 } else { v }) != *a {
+            continue;
+        }
+        let t = crate::ir_opt::fresh_vreg(ops);
+        let mut sunk = vec![crate::ir::map_vregs(a, &|v| if v == s1 { t } else { v })];
+        if let Some((c, xa, _)) = into {
+            sunk.push(IrOp::Copy(c, xa));
+        }
+        ops.splice(join + 1..join + 1, sunk);
+        ops[pb] = IrOp::Copy(t, s2);
+        ops[pa] = IrOp::Copy(t, s1);
+        if into.is_some() {
+            ops.remove(pb + 1);
+            ops.remove(pa + 1);
+        }
+        return true;
+    }
+    false
+}
+
+/// The copies of `held`, each `(at, d, s)` with `d` written once by
+/// `Copy(d, s)` at `at`, whose source is written nowhere between the copy
+/// and any read of `d` or of a vreg `to` forwards to `d`: walking back
+/// from each read, every path meets the copy before a write of `s`, and
+/// none reaches the entry.  Each pair `(d, s)` found may forward `d` to
+/// `s`.
+fn copies_held(ops: &[IrOp], held: &[(usize, VReg, VReg)], to: &HashMap<VReg, VReg>) -> Vec<(VReg, VReg)> {
+    let n = ops.len();
+    if held.is_empty() || n == 0 {
+        return Vec::new();
+    }
+    let succ = successors(ops);
+    let mut leader = vec![false; n];
+    leader[0] = true;
+    for i in 0..n {
+        if succ[i] != [i + 1] {
+            if i + 1 < n {
+                leader[i + 1] = true;
+            }
+            for &t in &succ[i] {
+                leader[t] = true;
+            }
+        }
+    }
+    let starts: Vec<usize> = (0..n).filter(|&i| leader[i]).collect();
+    let nb = starts.len();
+    let mut block_of = vec![0usize; n];
+    for (b, &st) in starts.iter().enumerate() {
+        let e = starts.get(b + 1).copied().unwrap_or(n);
+        block_of[st..e].fill(b);
+    }
+    let end = |b: usize| starts.get(b + 1).copied().unwrap_or(n);
+    let mut preds: Vec<Vec<usize>> = vec![Vec::new(); nb];
+    for b in 0..nb {
+        for &t in &succ[end(b) - 1] {
+            preds[block_of[t]].push(b);
+        }
+    }
+    let writes = |range: std::ops::Range<usize>, s: VReg| ops[range].iter().any(|op| dest_vregs(op).contains(&s));
+    let mut reads: HashMap<VReg, Vec<usize>> = HashMap::default();
+    for (i, op) in ops.iter().enumerate() {
+        for v in source_vregs(op) {
+            reads.entry(v).or_default().push(i);
+        }
+    }
+    // The vregs read for each copy's destination: those `to` forwards to it.
+    let mut named: HashMap<VReg, Vec<VReg>> = HashMap::default();
+    for &v in to.keys() {
+        let mut r = v;
+        while let Some(&t) = to.get(&r) {
+            r = t;
+        }
+        named.entry(r).or_default().push(v);
+    }
+    let bsucc: Vec<Vec<usize>> = (0..nb).map(|b| succ[end(b) - 1].iter().filter(|&&t| t < n).map(|&t| block_of[t]).collect()).collect();
+    // Whether `s` is read again after `u` before it is written, on some
+    // path: forwarding a copy read only where `s` is live anyway adds
+    // nothing to `s`'s range.  Where `s` is dead after the copy's read,
+    // the copy carried the value alone: forwarded, `s` would live on
+    // across what came between (a call: cctest_abi_93bcd4dd's `acc`, then
+    // saved and no longer in the return register).
+    let live_after = |u: usize, s: VReg, live_in: &[bool]| -> bool {
+        let b = block_of[u];
+        for op in &ops[u + 1..end(b)] {
+            if source_vregs(op).contains(&s) {
+                return true;
+            }
+            if dest_vregs(op).contains(&s) {
+                return false;
+            }
+        }
+        bsucc[b].iter().any(|&t| live_in[t])
+    };
+    let live_in_of = |s: VReg| -> Vec<bool> {
+        let first: Vec<Option<bool>> = (0..nb)
+            .map(|b| {
+                ops[starts[b]..end(b)].iter().find_map(|op| {
+                    if source_vregs(op).contains(&s) {
+                        Some(true)
+                    } else if dest_vregs(op).contains(&s) {
+                        Some(false)
+                    } else {
+                        None
+                    }
+                })
+            })
+            .collect();
+        let mut live: Vec<bool> = first.iter().map(|f| *f == Some(true)).collect();
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for b in (0..nb).rev() {
+                if !live[b] && first[b].is_none() && bsucc[b].iter().any(|&t| live[t]) {
+                    live[b] = true;
+                    changed = true;
+                }
+            }
+        }
+        live
+    };
+    let mut found = Vec::new();
+    let mut seen = vec![false; nb];
+    for &(at, d, s) in held {
+        let s_live = live_in_of(s);
+        let home = block_of[at];
+        seen.iter_mut().for_each(|x| *x = false);
+        let mut stack: Vec<usize> = Vec::new();
+        let mut ok = true;
+        // Read only in the copy's own block, the copy is a short range
+        // the allocator keeps in a register where `s` is spilled: each
+        // read through `s` would load it again (cctest_embench_nettle_aes,
+        // a pointer loaded once for sixteen byte reads).
+        let mut across = false;
+        let names = std::iter::once(d).chain(named.get(&d).into_iter().flatten().copied());
+        'reads: for v in names {
+            for &u in reads.get(&v).map(Vec::as_slice).unwrap_or(&[]) {
+                if !live_after(u, s, &s_live) {
+                    ok = false;
+                    break 'reads;
+                }
+                let b = block_of[u];
+                across |= b != home || u < at;
+                if b == home && at < u {
+                    if writes(at + 1..u, s) {
+                        ok = false;
+                        break 'reads;
+                    }
+                    continue;
+                }
+                if writes(starts[b]..u, s) || b == 0 {
+                    ok = false;
+                    break 'reads;
+                }
+                stack.extend(&preds[b]);
+                while let Some(p) = stack.pop() {
+                    if seen[p] {
+                        continue;
+                    }
+                    seen[p] = true;
+                    let blocked = if p == home { writes(at + 1..end(p), s) } else { p == 0 || writes(starts[p]..end(p), s) };
+                    if blocked {
+                        ok = false;
+                        break 'reads;
+                    }
+                    if p != home {
+                        stack.extend(&preds[p]);
+                    }
+                }
+            }
+        }
+        if ok && across {
+            found.push((d, s));
+        }
+    }
+    found
 }
 
 /// The vregs of `watched`, each written once, read where the write does
@@ -4371,6 +4898,7 @@ fn gather_loop(ops: &[IrOp], cx: &LoopCx, h: usize, e: usize, free_m: &mut Vec<u
     let in_body: HashSet<VReg> = (lo..hi).flat_map(|k| dest_vregs(&ops[k])).collect();
     let def_at = |v: VReg| (lo..hi).filter(|&k| dest_vregs(&ops[k]).contains(&v)).collect::<Vec<_>>();
     let uses = |v: VReg| cx.reads(v);
+    let written_between = |q: usize, k: usize, x: VReg| (q + 1..k).any(|j| dest_vregs(&ops[j]).contains(&x));
     let names_i = |op: &IrOp, i: u8| match op {
         IrOp::Dag(
             DagOp::Init { i: j, .. }
@@ -4385,6 +4913,11 @@ fn gather_loop(ops: &[IrOp], cx: &LoopCx, h: usize, e: usize, free_m: &mut Vec<u
     };
     // Each gather: its Init's place, I, base, index; then each index's M.
     let mut gathers: Vec<(usize, u8, VReg, VReg)> = Vec::new();
+    // The shift that made each access's offset, where the access reads the
+    // index after it is written again: its M is set there, after the
+    // shift, from the index as it was (cctest_buf_view loaded v[i + 1]
+    // once the address's copy of i was i itself).
+    let mut late: HashMap<usize, usize> = HashMap::default();
     // The adds and shifts that made the addresses: dropped once unread.
     let mut made_by: Vec<usize> = Vec::new();
     for k in lo..hi {
@@ -4410,18 +4943,22 @@ fn gather_loop(ops: &[IrOp], cx: &LoopCx, h: usize, e: usize, free_m: &mut Vec<u
         }
         let [p] = def_at(addr)[..] else { continue };
         let IrOp::Add(_, a, b) = ops[p] else { continue };
-        let shifted = |s: VReg| -> Option<VReg> {
+        let until = named.iter().copied().max().unwrap_or(k);
+        let shifted = |s: VReg| -> Option<(VReg, usize)> {
             let [q] = def_at(s)[..] else { return None };
             match ops[q] {
-                IrOp::Shl(_, x, c) if constant(&defs, c) == Some(2) => Some(x),
+                IrOp::Shl(_, x, c) if constant(&defs, c) == Some(2) && q < p && p < k => Some((x, q)),
                 _ => None,
             }
         };
-        let (base, x) = match (shifted(a), shifted(b)) {
+        let (base, (x, q)) = match (shifted(a), shifted(b)) {
             (Some(x), _) if !in_body.contains(&b) => (b, x),
             (_, Some(x)) if !in_body.contains(&a) => (a, x),
             _ => continue,
         };
+        if written_between(q, until, x) {
+            late.insert(k, q);
+        }
         gathers.push((k, i, base, x));
         made_by.extend([p]);
         made_by.extend(def_at(if shifted(a).is_some() { a } else { b }));
@@ -4439,18 +4976,21 @@ fn gather_loop(ops: &[IrOp], cx: &LoopCx, h: usize, e: usize, free_m: &mut Vec<u
         }
         let [p] = def_at(addr)[..] else { continue };
         let IrOp::Add(_, a, b) = ops[p] else { continue };
-        let shifted = |s: VReg| -> Option<VReg> {
+        let shifted = |s: VReg| -> Option<(VReg, usize)> {
             let [q] = def_at(s)[..] else { return None };
             match ops[q] {
-                IrOp::Shl(_, x, c) if constant(&defs, c) == Some(2) => Some(x),
+                IrOp::Shl(_, x, c) if constant(&defs, c) == Some(2) && q < p && p < k => Some((x, q)),
                 _ => None,
             }
         };
-        let (base, x) = match (shifted(a), shifted(b)) {
+        let (base, (x, q)) = match (shifted(a), shifted(b)) {
             (Some(x), _) if !in_body.contains(&b) && b != 0 => (b, x),
             (_, Some(x)) if !in_body.contains(&a) && a != 0 => (a, x),
             _ => continue,
         };
+        if written_between(q, k, x) {
+            late.insert(k, q);
+        }
         let i = match plain_i.get(&base) {
             Some(&i) => i,
             None => {
@@ -4470,24 +5010,22 @@ fn gather_loop(ops: &[IrOp], cx: &LoopCx, h: usize, e: usize, free_m: &mut Vec<u
     if gathers.is_empty() && plain.is_empty() {
         return None;
     }
-    let mut m_of: HashMap<(bool, VReg), u8> = HashMap::default();
-    let mut set_at: HashMap<usize, (u8, VReg)> = HashMap::default();
+    let mut m_of: HashMap<(bool, VReg, Option<usize>), u8> = HashMap::default();
     let mut kept: Vec<(usize, u8, VReg, u8)> = Vec::new();
-    // Plain loads: their M, set right before the first load of its index.
+    // Plain loads: their M, one for each index (set below).
     let mut plain_m: HashMap<usize, u8> = HashMap::default();
-    let mut plain_set: HashMap<usize, (u8, VReg)> = HashMap::default();
     let mut ks: Vec<usize> = plain.keys().copied().collect();
     ks.sort_unstable();
     for k in ks {
         let (i, x) = plain[&k];
         let dag2 = i >= 8;
-        let m = match m_of.get(&(dag2, x)) {
+        let key = (dag2, x, late.get(&k).copied());
+        let m = match m_of.get(&key) {
             Some(&m) => m,
             None => {
                 let Some(at) = free_m.iter().position(|&m| (m >= 8) == dag2) else { continue };
                 let m = free_m.remove(at);
-                m_of.insert((dag2, x), m);
-                plain_set.insert(k, (m, x));
+                m_of.insert(key, m);
                 m
             }
         };
@@ -4495,13 +5033,13 @@ fn gather_loop(ops: &[IrOp], cx: &LoopCx, h: usize, e: usize, free_m: &mut Vec<u
     }
     for &(k, i, base, x) in &gathers {
         let dag2 = i >= 8;
-        let m = match m_of.get(&(dag2, x)) {
+        let key = (dag2, x, late.get(&k).copied());
+        let m = match m_of.get(&key) {
             Some(&m) => m,
             None => {
                 let Some(at) = free_m.iter().position(|&m| (m >= 8) == dag2) else { continue };
                 let m = free_m.remove(at);
-                m_of.insert((dag2, x), m);
-                set_at.insert(k, (m, x));
+                m_of.insert(key, m);
                 m
             }
         };
@@ -4518,30 +5056,70 @@ fn gather_loop(ops: &[IrOp], cx: &LoopCx, h: usize, e: usize, free_m: &mut Vec<u
     out.extend(bases.iter().map(|&(b, i)| IrOp::Dag(DagOp::Init { i, addr: b, circ: None })));
     out.push(ops[h].clone());
     let mut pos: HashMap<usize, usize> = HashMap::default();
+    // Accesses with one index share its M, set again before each where
+    // the last setting may not hold: on another path of the body (past a
+    // label or a branch), or with the index written since.  Set once
+    // before the first in body order, an access in the other arm of an
+    // if read an M never set (cctest_perf_volatile_names, once its two
+    // arms' indexes were one vreg).
+    // An access whose index changes before it: its M set after the shift.
+    let mut after_q: HashMap<usize, Vec<(u8, VReg)>> = HashMap::default();
+    for (&k, &q) in &late {
+        let set = match (plain_m.get(&k), kept.iter().find(|g| g.0 == k)) {
+            (Some(&m), _) => (m, plain[&k].1),
+            (None, Some(&(_, _, _, m))) => (m, gathers.iter().find(|g| g.0 == k).map(|g| g.3).expect("a kept gather is a gather")),
+            _ => continue,
+        };
+        let at = after_q.entry(q).or_default();
+        if !at.contains(&set) {
+            at.push(set);
+        }
+    }
+    let late_m: HashSet<u8> = after_q.values().flatten().map(|&(m, _)| m).collect();
+    let mut holds: HashMap<u8, VReg> = HashMap::default();
+    let set_m = |out: &mut Vec<IrOp>, holds: &mut HashMap<u8, VReg>, m: u8, x: VReg| {
+        if !late_m.contains(&m) && holds.get(&m) != Some(&x) {
+            out.push(IrOp::Dag(DagOp::SetM { m, value: x }));
+            holds.insert(m, x);
+        }
+    };
     for k in lo..hi {
         pos.insert(k, out.len());
         if kept.iter().any(|g| g.0 == k) {
-            if let Some(&(m, x)) = set_at.get(&k) {
-                out.push(IrOp::Dag(DagOp::SetM { m, value: x }));
+            if let Some(&(_, _, _, m)) = kept.iter().find(|g| g.0 == k) {
+                let x = gathers.iter().find(|g| g.0 == k).map(|g| g.3).expect("a kept gather is a gather");
+                set_m(&mut out, &mut holds, m, x);
             }
             continue;
         }
         if let (Some(&m), IrOp::Load(dst, ..)) = (plain_m.get(&k), &ops[k]) {
-            if let Some(&(m, x)) = plain_set.get(&k) {
-                out.push(IrOp::Dag(DagOp::SetM { m, value: x }));
-            }
+            set_m(&mut out, &mut holds, m, plain[&k].1);
             out.push(IrOp::Dag(DagOp::LoadAt { dst: *dst, i: plain[&k].0, m }));
+            holds.retain(|_, x| *x != *dst);
             continue;
         }
+        if matches!(ops[k], IrOp::Label(_) | IrOp::Branch(_) | IrOp::BranchCond(..) | IrOp::JumpTable(..)) {
+            holds.clear();
+        }
+        let written = dest_vregs(&ops[k]);
+        holds.retain(|_, x| !written.contains(x));
         match &ops[k] {
             IrOp::Dag(DagOp::Load { dst, i, m: None, off: 0, bcast: false }) => {
-                if let Some(&(_, _, _, m)) = kept.iter().find(|g| g.1 == *i && g.0 < k) {
+                if let Some(&(g, _, _, m)) = kept.iter().find(|g| g.1 == *i && g.0 < k) {
+                    let x = gathers.iter().find(|h| h.0 == g).map(|h| h.3).expect("a kept gather is a gather");
+                    set_m(&mut out, &mut holds, m, x);
                     out.push(IrOp::Dag(DagOp::LoadAt { dst: *dst, i: *i, m }));
+                    holds.retain(|_, x| *x != *dst);
                     continue;
                 }
                 out.push(ops[k].clone());
             }
-            op => out.push(op.clone()),
+            op => {
+                out.push(op.clone());
+                for &(m, x) in after_q.get(&k).into_iter().flatten() {
+                    out.push(IrOp::Dag(DagOp::SetM { m, value: x }));
+                }
+            }
         }
     }
     out.extend_from_slice(&ops[hi..]);
@@ -5263,11 +5841,15 @@ pub fn hoist_dag_setup(ops: &[IrOp]) -> Vec<IrOp> {
         let mut replace: HashMap<usize, Option<IrOp>> = HashMap::default();
         for k in body.clone() {
             match dag(k) {
+                // Every setting of the M in the body to the one invariant
+                // (gather_loop sets it again on each path that reads it):
+                // one setting before the loop does for all.
                 Some(DagOp::SetM { m, value }) if !defined_in.contains(&value) => {
-                    let others = body.clone().filter(|&j| matches!(dag(j), Some(DagOp::SetM { m: o, .. }) if o == m)).count();
-                    if others == 1 {
+                    let sets: Vec<usize> = body.clone().filter(|&j| matches!(dag(j), Some(DagOp::SetM { m: o, .. }) if o == m)).collect();
+                    let same = sets.iter().all(|&j| matches!(dag(j), Some(DagOp::SetM { value: v, .. }) if v == value));
+                    if same && sets[0] == k {
                         pre.push(ops[k].clone());
-                        replace.insert(k, None);
+                        replace.extend(sets.iter().map(|&j| (j, None)));
                     }
                 }
                 Some(DagOp::Init { i, addr, circ: Some((b, l)) }) if !defined_in.contains(&b) && !defined_in.contains(&l) => {
@@ -7161,6 +7743,23 @@ fn affine(
     }
 }
 
+/// A call, or an operation that may become one (a division by a
+/// variable goes to the runtime's).
+fn arm_calls(op: &IrOp) -> bool {
+    op_is_runtime_call(op)
+        || matches!(
+            op,
+            IrOp::Call(..)
+                | IrOp::CallIndirect(..)
+                | IrOp::CallStruct { .. }
+                | IrOp::CallIndirectStruct { .. }
+                | IrOp::Div(..)
+                | IrOp::UDiv(..)
+                | IrOp::Mod(..)
+                | IrOp::UMod(..)
+        )
+}
+
 /// An operation isel turns into a call to a runtime helper.
 fn op_is_runtime_call(op: &IrOp) -> bool {
     matches!(
@@ -8226,6 +8825,214 @@ mod tests {
         assert_eq!(out.iter().filter(|op| matches!(op, IrOp::Dag(DagOp::End { .. }))).count(), 1, "{out:?}");
     }
 
+    /// The shift both arms start with is made once, before the compare,
+    /// and the second arm copies it (cctest_gcc_dgt_crc_crc32).
+    #[test]
+    fn a_shift_both_arms_start_with_is_made_once() {
+        let ops = vec![
+            IrOp::LoadImm(6, 1),
+            IrOp::LoadImm(8, 7),
+            IrOp::Load(5, 9, 0),
+            IrOp::Test(5),
+            IrOp::BranchCond(Cond::Eq, 3),
+            IrOp::Shl(7, 13, 6),
+            IrOp::BitXor(9, 7, 8),
+            IrOp::Copy(13, 9),
+            IrOp::Branch(4),
+            IrOp::Label(3),
+            IrOp::Shl(10, 13, 6),
+            IrOp::Copy(13, 10),
+            IrOp::Label(4),
+            IrOp::Ret(Some(13)),
+        ];
+        let out = merge_arm_heads(&ops);
+        assert_eq!(&out[2..6], &[IrOp::Shl(7, 13, 6), IrOp::Load(5, 9, 0), IrOp::Test(5), IrOp::BranchCond(Cond::Eq, 3)], "{out:?}");
+        assert!(out.contains(&IrOp::Copy(10, 7)), "{out:?}");
+        assert_eq!(out.iter().filter(|op| matches!(op, IrOp::Shl(..))).count(), 1, "{out:?}");
+        // Another way into the second arm: left as it is.
+        let mut other = ops.clone();
+        other.insert(0, IrOp::BranchCond(Cond::Ne, 3));
+        assert_eq!(merge_arm_heads(&other), other);
+        // A loop's exit test: the body jumps back, and what follows the
+        // loop is no arm (cctest_gcc_dgt_pr77436).
+        let looped = vec![
+            IrOp::Label(0),
+            IrOp::Load(5, 9, 0),
+            IrOp::Test(5),
+            IrOp::BranchCond(Cond::Eq, 3),
+            IrOp::Shl(7, 13, 6),
+            IrOp::Copy(13, 7),
+            IrOp::Branch(0),
+            IrOp::Label(3),
+            IrOp::Shl(10, 13, 6),
+            IrOp::Ret(Some(10)),
+        ];
+        assert_eq!(merge_arm_heads(&looped), looped);
+    }
+
+    /// The AND both arms end with, on the XOR's result in one and the
+    /// shift's in the other, is made once after them on a vreg each arm
+    /// copies its own into (cctest_gcc_dgt_crc_28); the shift's copy, all
+    /// its arm then holds, goes before the if.
+    #[test]
+    fn an_and_both_arms_end_with_is_made_once() {
+        let ops = vec![
+            IrOp::Test(5),
+            IrOp::BranchCond(Cond::Eq, 3),
+            IrOp::BitXor(9, 7, 8),
+            IrOp::BitAnd(13, 9, 6),
+            IrOp::Branch(4),
+            IrOp::Label(3),
+            IrOp::BitAnd(13, 7, 6),
+            IrOp::Label(4),
+            IrOp::Ret(Some(13)),
+        ];
+        let out = merge_arm_heads(&ops);
+        assert_eq!(
+            out,
+            vec![
+                IrOp::Copy(14, 7),
+                IrOp::Test(5),
+                IrOp::BranchCond(Cond::Eq, 3),
+                IrOp::BitXor(9, 7, 8),
+                IrOp::Copy(14, 9),
+                IrOp::Branch(4),
+                IrOp::Label(3),
+                IrOp::Label(4),
+                IrOp::BitAnd(13, 14, 6),
+                IrOp::Ret(Some(13)),
+            ]
+        );
+        // The copies it leaves end both arms: no tail to take again.
+        assert_eq!(merge_arm_heads(&out), out);
+        // Another way to the join: left as it is.
+        let mut other = ops.clone();
+        other.insert(0, IrOp::BranchCond(Cond::Ne, 4));
+        assert_eq!(merge_arm_heads(&other), other);
+        // Each AND into a vreg of its own, copied into the variable.
+        let copied = vec![
+            IrOp::Test(5),
+            IrOp::BranchCond(Cond::Eq, 3),
+            IrOp::BitXor(9, 7, 8),
+            IrOp::BitAnd(10, 9, 6),
+            IrOp::Copy(13, 10),
+            IrOp::Branch(4),
+            IrOp::Label(3),
+            IrOp::BitAnd(11, 7, 6),
+            IrOp::Copy(13, 11),
+            IrOp::Label(4),
+            IrOp::Ret(Some(13)),
+        ];
+        assert_eq!(
+            merge_arm_heads(&copied),
+            vec![
+                IrOp::Copy(14, 7),
+                IrOp::Test(5),
+                IrOp::BranchCond(Cond::Eq, 3),
+                IrOp::BitXor(9, 7, 8),
+                IrOp::Copy(14, 9),
+                IrOp::Branch(4),
+                IrOp::Label(3),
+                IrOp::Label(4),
+                IrOp::BitAnd(10, 14, 6),
+                IrOp::Copy(13, 10),
+                IrOp::Ret(Some(13)),
+            ]
+        );
+        // The else arm's AND read again elsewhere: left as it is.
+        let mut read = copied.clone();
+        read.insert(10, IrOp::Add(12, 11, 11));
+        assert_eq!(merge_arm_heads(&read), read);
+    }
+
+    /// An else arm that only copies the shift into crc: the copy made
+    /// before the compare and its value's maker, the then arm overwriting
+    /// it.  Not where the then arm reads crc.
+    #[test]
+    fn a_lone_copy_in_an_arm_is_made_before_the_if() {
+        let ops = vec![
+            IrOp::Shl(7, 12, 6),
+            IrOp::BitXor(5, 3, 4),
+            IrOp::Test(5),
+            IrOp::BranchCond(Cond::Eq, 3),
+            IrOp::BitXor(9, 7, 8),
+            IrOp::Copy(12, 9),
+            IrOp::Branch(4),
+            IrOp::Label(3),
+            IrOp::Copy(12, 7),
+            IrOp::Label(4),
+            IrOp::Ret(Some(12)),
+        ];
+        let out = merge_arm_heads(&ops);
+        assert_eq!(&out[..4], &[IrOp::Shl(7, 12, 6), IrOp::Copy(12, 7), IrOp::BitXor(5, 3, 4), IrOp::Test(5)], "{out:?}");
+        assert_eq!(&out[7..10], &[IrOp::Branch(4), IrOp::Label(3), IrOp::Label(4)], "{out:?}");
+        let mut reads = ops.clone();
+        reads[4] = IrOp::BitXor(9, 12, 8);
+        assert_eq!(merge_arm_heads(&reads), reads);
+    }
+
+    /// `j + 1`, made at the top of a loop body for the copy back into
+    /// `j` at its end, is made there instead; not past a write of `j`,
+    /// a label or a flags reader (cctest_gcc_dg_unroll_and_jam).
+    #[test]
+    fn an_increment_only_its_copy_reads_moves_down_to_it() {
+        let body = |mid: IrOp| {
+            vec![
+                IrOp::Label(5),
+                IrOp::Add(5, 32, 4),
+                IrOp::Shl(11, 32, 10),
+                mid,
+                IrOp::Store(8, 11, 0),
+                IrOp::Copy(32, 5),
+                IrOp::Branch(5),
+            ]
+        };
+        let out = sink_to_copies(&body(IrOp::Add(12, 9, 11)));
+        assert_eq!(&out[1..6], &[IrOp::Shl(11, 32, 10), IrOp::Add(12, 9, 11), IrOp::Store(8, 11, 0), IrOp::Add(5, 32, 4), IrOp::Copy(32, 5)], "{out:?}");
+        for mid in [IrOp::Add(32, 9, 11), IrOp::Label(7), IrOp::CondMove(12, 9, Cond::Eq)] {
+            let ops = body(mid);
+            assert_eq!(sink_to_copies(&ops), ops);
+        }
+        // A copy into a vreg the operation does not read: no range ends.
+        let mut other = body(IrOp::Add(12, 9, 11));
+        other[1] = IrOp::Add(5, 9, 4);
+        assert_eq!(sink_to_copies(&other), other);
+    }
+
+    /// An M set to one invariant on each arm of an if in the body is set
+    /// once before the loop; set to two values, it stays in the body.
+    #[test]
+    fn an_m_set_alike_on_each_arm_is_set_once() {
+        let body = |v: VReg| {
+            vec![
+                IrOp::LoadImm(1, 2),
+                IrOp::LoadImm(2, 3),
+                IrOp::HardwareLoop { count: 3, end_label: 8 },
+                IrOp::Load(7, 9, 0),
+                IrOp::Cmp(7, 1),
+                IrOp::BranchCond(Cond::Le, 5),
+                IrOp::Dag(DagOp::SetM { m: 0, value: 1 }),
+                IrOp::Dag(DagOp::LoadAt { dst: 3, i: 0, m: 0 }),
+                IrOp::Branch(6),
+                IrOp::Label(5),
+                IrOp::Dag(DagOp::SetM { m: 0, value: v }),
+                IrOp::Dag(DagOp::LoadAt { dst: 3, i: 0, m: 0 }),
+                IrOp::Label(6),
+                IrOp::StoreGlobal(3, "g".into()),
+                IrOp::Label(8),
+                IrOp::Ret(None),
+            ]
+        };
+        let sets = |ops: &[IrOp]| ops.iter().filter(|op| matches!(op, IrOp::Dag(DagOp::SetM { .. }))).count();
+        let out = hoist_dag_setup(&body(1));
+        let at = out.iter().position(|op| matches!(op, IrOp::HardwareLoop { .. })).unwrap();
+        assert_eq!(out[at - 1], IrOp::Dag(DagOp::SetM { m: 0, value: 1 }), "{out:?}");
+        assert_eq!(sets(&out), 1, "{out:?}");
+        let out = hoist_dag_setup(&body(2));
+        assert_eq!(sets(&out), 2, "{out:?}");
+        assert!(matches!(out[2], IrOp::HardwareLoop { .. }), "{out:?}");
+    }
+
     /// A value defined once but read only where its definition cannot
     /// reach -- before it, with no way round -- is dead, as it was when
     /// every definition went through the dataflow; one reached round a
@@ -8526,6 +9333,94 @@ mod tests {
         ];
         let out = forward_copies(&ops);
         assert!(!out.contains(&IrOp::Copy(5, 3)), "{out:?}");
+    }
+
+    /// A loop counter copied in the outer loop and read across the inner
+    /// one, where the counter is not written: the copy's reads take the
+    /// counter itself (cctest_branch_logic).
+    #[test]
+    fn a_copy_of_a_counter_not_written_meanwhile_is_the_counter() {
+        let ops = vec![
+            IrOp::LoadImm(1, 0),
+            IrOp::LoadImm(6, 1),
+            IrOp::Label(0),
+            IrOp::Copy(2, 1),
+            IrOp::Label(1),
+            IrOp::StoreGlobal(2, "g".into()),
+            IrOp::Load(5, 9, 0),
+            IrOp::Cmp(5, 6),
+            IrOp::BranchCond(Cond::Ne, 1),
+            IrOp::Add(1, 1, 6),
+            IrOp::Cmp(1, 5),
+            IrOp::BranchCond(Cond::Lt, 0),
+            IrOp::Ret(Some(1)),
+        ];
+        let out = forward_copies(&ops);
+        assert!(!out.contains(&IrOp::Copy(2, 1)), "{out:?}");
+        assert!(out.contains(&IrOp::StoreGlobal(1, "g".into())), "{out:?}");
+    }
+
+    /// The source dead after the copy's read, written again before it is
+    /// read: the copy alone carries the value across the call, and stays
+    /// (cctest_abi_93bcd4dd).
+    #[test]
+    fn a_copy_read_where_its_source_is_dead_stays() {
+        let ops = vec![
+            IrOp::LoadImm(1, 5),
+            IrOp::LoadImm(7, 31),
+            IrOp::Copy(2, 1),
+            IrOp::Call(3, "f".into(), vec![]),
+            IrOp::Mul(4, 2, 7),
+            IrOp::Add(8, 4, 3),
+            IrOp::Copy(1, 8),
+            IrOp::Ret(Some(1)),
+        ];
+        assert!(forward_copies(&ops).contains(&IrOp::Mul(4, 2, 7)));
+    }
+
+    /// The source written on one path between the copy and a read: the
+    /// copy keeps the old value there, and stays.
+    #[test]
+    fn a_copy_whose_source_changes_on_a_path_stays() {
+        let ops = vec![
+            IrOp::LoadImm(1, 0),
+            IrOp::LoadImm(6, 1),
+            IrOp::Label(0),
+            IrOp::Copy(2, 1),
+            IrOp::Load(5, 9, 0),
+            IrOp::Cmp(5, 6),
+            IrOp::BranchCond(Cond::Ne, 1),
+            IrOp::Add(1, 1, 6),
+            IrOp::Label(1),
+            IrOp::StoreGlobal(2, "g".into()),
+            IrOp::Cmp(1, 5),
+            IrOp::BranchCond(Cond::Lt, 0),
+            IrOp::Ret(Some(1)),
+        ];
+        let out = forward_copies(&ops);
+        assert!(out.contains(&IrOp::Copy(2, 1)), "{out:?}");
+        assert!(out.contains(&IrOp::StoreGlobal(2, "g".into())), "{out:?}");
+    }
+
+    /// A copy of the copy read after the source's next write: the first
+    /// copy is read only before it, but the second, forwarded to it, is
+    /// read after, so neither takes the source.
+    #[test]
+    fn a_copy_of_a_copy_read_after_the_source_changes_stays() {
+        let ops = vec![
+            IrOp::LoadImm(1, 0),
+            IrOp::LoadImm(6, 1),
+            IrOp::Label(0),
+            IrOp::Copy(2, 1),
+            IrOp::Copy(3, 2),
+            IrOp::Add(1, 1, 6),
+            IrOp::StoreGlobal(3, "g".into()),
+            IrOp::Cmp(1, 6),
+            IrOp::BranchCond(Cond::Lt, 0),
+            IrOp::Ret(Some(1)),
+        ];
+        let out = forward_copies(&ops);
+        assert!(!out.contains(&IrOp::StoreGlobal(1, "g".into())), "{out:?}");
     }
 
     /// A load's offset counts bytes: `p[0]` and `p[1]` of an int walk,

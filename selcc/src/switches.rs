@@ -12,11 +12,12 @@ use crate::det_hash::HashSet;
 use std::sync::OnceLock;
 
 /// Every switch, with what turning it off leaves.
-pub const SWITCHES: [(&str, &str); 171] = [
+pub const SWITCHES: [(&str, &str); 173] = [
     ("add_chains", "a run of constant adds whose intermediate sums nothing else reads stays one add per step"),
     ("address_regs", "a load or store through an address a loop computes or keeps goes by way of I4, set right before it"),
     ("all_late", "a loop pipelined in a SIMD region places only its loads as late as their readers let them"),
     ("alone_schedule", "a loop body's own cycles, against which pipelining it is weighed, are the longer of its chain and its busiest compute slot, not placed"),
+    ("arm_heads", "an operation both arms of an if start or end with stays in each arm"),
     ("auto_place", "each unit places its own code and data against its own budgets, instead of the link placing them all"),
     ("avail_loads", "a load every path already made, with no store since, is made again"),
     ("avail_pairs", "a 64-bit load every path already made, or a 64-bit store wrote, with no store since, is made again"),
@@ -39,6 +40,7 @@ pub const SWITCHES: [(&str, &str); 171] = [
     ("cond_compares", "a 64-bit compare jumps past its low words' compare where the high words differ, not compares them under condition"),
     ("conditional_arith", "a conditional add or subtract is a branch around it"),
     ("constant_tests", "a path that sets a value to a constant goes on to the test of it where paths join, branching twice"),
+    ("copies_held", "a copy of a source written more than once keeps its own register even where the source still holds its value"),
     ("copy_lookahead", "the allocator gives a value the register an uncoloured neighbour's copy partner holds, keeping the copy, though another is free"),
     ("copy_runs", "a register copy is forwarded into the next instruction only, not into a short run that reads the copy and then writes it"),
     ("dag2", "pointer walks use DAG1 only"),
