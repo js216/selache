@@ -214,8 +214,15 @@ fn footprint(
         // (48-bit ISA code) it is whole words of the memory already, and
         // rounding its bytes up to four took a word more than it holds.
         let bytes = if code && stride == 1 { (sec.sh_size + 3) & !3 } else { sec.sh_size };
-        // A VISA instruction starts on a 16-bit parcel.
-        let align = if qual == SectionQualifier::Sw && stride == 1 { sec.sh_addralign.max(2) } else { sec.sh_addralign };
+        // Its alignment counts its own addresses, those its symbols
+        // count: 48-bit code's are instructions, the units of the 48-bit
+        // memory it goes to; byte data's are bytes; VISA code's are
+        // 16-bit parcels, two bytes of byte memory or one unit of 16-bit
+        // memory, and it starts on one.
+        let align = match qual {
+            SectionQualifier::Sw => sec.sh_addralign.max(1).saturating_mul(2) / stride,
+            _ => sec.sh_addralign,
+        };
         return Ok((bytes, align, None));
     };
     if code {

@@ -21,10 +21,12 @@ struct SectionData {
     /// Parcel count for VISA mode (each parcel = 1 address unit).
     /// In ISA mode this is not used; word_offset() uses byte length.
     parcel_count: u32,
-    /// The largest `.ALIGN` in it, in bytes (in words in word-addressed
-    /// data and in 48-bit code): the section starts on it, so
-    /// the padding `.ALIGN` puts in places what follows on it too.
-    align_bytes: u32,
+    /// The largest `.ALIGN` in it, in the section's address units as
+    /// its `sh_addralign` counts them: bytes in byte data, words in
+    /// word-addressed data, parcels in VISA code, instructions in 48-bit
+    /// code.  The section starts on it, so the padding `.ALIGN` puts
+    /// in places what follows on it too.
+    align: u32,
     /// A word-addressed data section (`.SECTION/NW` on data): each word
     /// five bytes, a 40-bit word most significant byte first, its
     /// symbols counting words.
@@ -39,7 +41,7 @@ impl SectionData {
             is_pm,
             is_visa: is_visa && is_pm,
             parcel_count: 0,
-            align_bytes: 0,
+            align: 0,
             is_word: false,
         }
     }
@@ -1538,7 +1540,7 @@ fn process_directives(line: &ParsedLine, state: &mut DirectiveState<'_>) -> Resu
                             sec.code.extend_from_slice(&VISA_NOP);
                         }
                         sec.parcel_count += pad as u32;
-                        sec.align_bytes = sec.align_bytes.max((b * 2) as u32);
+                        sec.align = sec.align.max(b as u32);
                     }
                     return Ok(());
                 }
@@ -1554,9 +1556,9 @@ fn process_directives(line: &ParsedLine, state: &mut DirectiveState<'_>) -> Resu
                     // A word-addressed section's alignment counts words,
                     // and 48-bit code's its 48-bit words (it used to keep
                     // none, and the padding aligned only within it).
-                    sec.align_bytes = sec.align_bytes.max(b as u32);
+                    sec.align = sec.align.max(b as u32);
                 } else {
-                    sec.align_bytes = sec.align_bytes.max((b * unit) as u32);
+                    sec.align = sec.align.max((b * unit) as u32);
                 }
                 if b > 0 {
                     let remainder = current_words % b;
@@ -1736,17 +1738,17 @@ fn emit_elf_bytes(
     for (name, sec_data) in sections {
         let idx = if sec_data.is_visa {
             let idx = writer.add_text_section_sw(name, &sec_data.code);
-            writer.align_at_least(idx, sec_data.align_bytes);
+            writer.align_at_least(idx, sec_data.align);
             idx
         } else if sec_data.is_pm {
             let idx = writer.add_text_section(name, &sec_data.code);
-            writer.align_at_least(idx, sec_data.align_bytes);
+            writer.align_at_least(idx, sec_data.align);
             idx
         } else if sec_data.is_word {
-            writer.add_word_data_section(name, &sec_data.code, selelf::attributes::MemKind::DmWord, sec_data.align_bytes)
+            writer.add_word_data_section(name, &sec_data.code, selelf::attributes::MemKind::DmWord, sec_data.align)
         } else {
             let idx = writer.add_data_section(name, &sec_data.code);
-            writer.align_at_least(idx, sec_data.align_bytes);
+            writer.align_at_least(idx, sec_data.align);
             idx
         };
         elf_indices.push(idx);
@@ -2314,7 +2316,9 @@ mod tests {
         // Two NOPs and a 32-bit PM load, then four NOP parcels.
         assert!(code[8..16].chunks(2).all(|p| p == VISA_NOP), "{code:02x?}");
         assert_eq!(code.len(), 16 + 2);
-        assert!(sec.sh_addralign >= 16, "{}", sec.sh_addralign);
+        // Eight parcels, as its symbols count them (it used to say 16
+        // bytes, which seld took for 16 units of a 16-bit memory).
+        assert_eq!(sec.sh_addralign, 8);
     }
 
     #[test]
@@ -3260,6 +3264,29 @@ mod tests {
         fn sym(&self, name: &str) -> Option<&(String, u32, u8, u32)> {
             self.syms.iter().find(|s| s.0 == name)
         }
+    }
+
+    /// Every section's alignment counts its own addresses: 48-bit code's
+    /// instructions, one unless `.ALIGN` asks for more (any 48-bit word
+    /// may start an instruction: a non-VISA address increments for every
+    /// 48-bit word, Programming Reference, Instruction Cache Operation),
+    /// word data's words and byte data's bytes (`.ALIGN` there counting
+    /// 32-bit words).  48-bit code used to get 4, which seld counts in
+    /// instructions, and every ISA section started on a four-word
+    /// boundary.
+    #[test]
+    fn alignment_counts_each_sections_own_addresses() {
+        let o = read(
+            ".SECTION/PM c1;\nf.: NOP;\n\
+             .SECTION/PM c4;\n.ALIGN 4;\ng.: NOP;\n\
+             .SECTION/DM/NW w2;\n.ALIGN 2;\n.VAR w. = 1;\n\
+             .SECTION/DM b4;\n.ALIGN 4;\n.VAR b. = 1;\n",
+        );
+        let align = |n: &str| o.secs.iter().find(|s| s.0 == n).unwrap().2;
+        assert_eq!(align("c1"), 1);
+        assert_eq!(align("c4"), 4);
+        assert_eq!(align("w2"), 2);
+        assert_eq!(align("b4"), 16);
     }
 
     /// A name is defined once: a second label, `.VAR` or `.SET` of it is

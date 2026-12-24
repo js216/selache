@@ -407,7 +407,7 @@ fn dump_section_content(
                     show_labels: false,
                     mnemonic_only: false,
                     symbols: &symbols,
-                    is_visa: detect_byte_width(sec) == 2,
+                    is_visa: detect_byte_width(ctx, sec) == 2,
                 },
                 w,
             )?;
@@ -423,7 +423,7 @@ fn dump_section_content(
                     show_labels: true,
                     mnemonic_only: false,
                     symbols: &symbols,
-                    is_visa: detect_byte_width(sec) == 2,
+                    is_visa: detect_byte_width(ctx, sec) == 2,
                 },
                 w,
             )?;
@@ -439,7 +439,7 @@ fn dump_section_content(
                     show_labels: false,
                     mnemonic_only: true,
                     symbols: &symbols,
-                    is_visa: detect_byte_width(sec) == 2,
+                    is_visa: detect_byte_width(ctx, sec) == 2,
                 },
                 w,
             )?;
@@ -490,7 +490,7 @@ fn dump_section_default(
                     show_labels: false,
                     mnemonic_only: false,
                     symbols: &symbols,
-                    is_visa: detect_byte_width(sec) == 2,
+                    is_visa: detect_byte_width(ctx, sec) == 2,
                 },
                 w,
             )
@@ -844,22 +844,27 @@ fn collect_symbols(ctx: &ElfCtx<'_>) -> Vec<(u32, String, u32, u8)> {
 /// Detect byte width for a code section.
 /// Returns 2 for VISA, 6 for ISA.
 ///
-/// The short-word-code ("seg_swco") layout used by selas for
+/// An executable's code is read by the one rule the loader and the
+/// simulator use (`selelf::memmap::section_layout`).  In an object,
+/// the short-word-code ("seg_swco") layout used by selas for
 /// VISA-mode output sets `sh_entsize = 1` on the section header, and
 /// that is the authoritative signal: every VISA section emitted by
 /// `ElfWriter::add_text_section_sw` carries it, while plain ISA
-/// sections leave `sh_entsize = 0`. `sh_addralign == 2` is the
-/// signal for the alternative VISA layout
-/// (`add_text_section_visa`). Falling back to "size not a multiple of
+/// sections leave `sh_entsize = 0`.  An object's alignment says
+/// nothing: an ISA section's counts instructions, and `.ALIGN 2`
+/// makes it 2.  Falling back to "size not a multiple of
 /// 6" only catches VISA sections that happen to contain at least one
 /// compressed parcel whose length is not evenly divisible by 6 -- a
 /// correct VISA loop body of exactly four 48-bit instructions, for
 /// instance, would be 24 bytes and would be misdetected as ISA.
-fn detect_byte_width(sec: &Elf32Shdr) -> u32 {
-    if sec.sh_entsize == 1 {
-        return 2;
+fn detect_byte_width(ctx: &ElfCtx<'_>, sec: &Elf32Shdr) -> u32 {
+    if ctx.header.e_type == elf::ET_EXEC {
+        return match selelf::memmap::section_layout(sec) {
+            selelf::memmap::SectionLayout::VisaCode => 2,
+            _ => 6,
+        };
     }
-    if sec.sh_addralign == 2 {
+    if sec.sh_entsize == 1 {
         return 2;
     }
     if !sec.sh_size.is_multiple_of(6) && sec.sh_size.is_multiple_of(2) {
@@ -1349,6 +1354,31 @@ mod tests {
         assert!(s.contains("relo"));
         assert!(s.contains("SHARC"));
         assert!(s.contains("32-bit"));
+    }
+
+    /// An object's ISA section is disassembled as ISA whatever its
+    /// alignment: `.ALIGN 2` gives it 2, which used to be read as VISA.
+    #[test]
+    fn isa_code_aligned_to_two_is_isa() {
+        let mut w = selelf::elf_write::ElfWriter::new();
+        let isa = w.add_text_section("isa", &[0u8; 12]);
+        w.align_at_least(isa, 2);
+        w.add_text_section_sw("visa", &[0u8; 12]);
+        let data = w.finish();
+        let header = elf::parse_header(&data).unwrap();
+        let sections = parse_all_sections(&data, &header).unwrap();
+        let shstrtab = get_shstrtab(&data, &header, &sections);
+        let ctx = ElfCtx {
+            data: &data,
+            header: &header,
+            sections: &sections,
+            shstrtab,
+        };
+        let code: Vec<_> = sections.iter().filter(|s| s.sh_flags & SHF_EXECINSTR != 0).collect();
+        assert_eq!(code.len(), 2);
+        assert_eq!(code[0].sh_addralign, 2);
+        assert_eq!(detect_byte_width(&ctx, code[0]), 6);
+        assert_eq!(detect_byte_width(&ctx, code[1]), 2);
     }
 
     #[test]

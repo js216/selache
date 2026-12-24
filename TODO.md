@@ -137,12 +137,3 @@
    insn_fuzz cover it.
 
 # New items (other)
-
-85. [perf] selas gives code in 48-bit (ISA) sections an alignment of 4,
-   which seld counts in 48-bit words, so each ISA function starts on a
-   4-word boundary and up to 3 words of code memory go to padding per
-   function (seen while fixing item 81).  Find from the Programming
-   Reference what alignment ISA code needs in 48-bit memory and in
-   which unit seld must count a section's alignment, fix the units at
-   their root (selas, seld, every section kind), check on the board
-   that the denser layout runs, and measure the code-size gain.

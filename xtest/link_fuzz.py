@@ -21,7 +21,8 @@ often named by several rules, the later ones in other memories (L1 into
 L2), so that what does not fit spills there.  The objects hold VISA code,
 48-bit (ISA) code, byte data and normal-word data (.VAR and .VAR/40)
 sections whose sizes are drawn around what is left of their memories, so
-that they fit exactly, miss by a unit or spill; symbols with
+that they fit exactly, miss by a unit or spill, some with an .ALIGN in
+their own address units; symbols with
 definitions in several objects (strong and weak, the compiler's `name.`
 and the assembler's `_name` spellings, which seld takes as aliases of
 each other) and references in every spelling; script constants of the
@@ -184,6 +185,7 @@ class Sec:
         self.obj, self.name, self.kind = obj, name, kind
         self.lines = []          # assembly
         self.labels = []         # (label, spelling-group or None)
+        self.align = 1           # its `.ALIGN`, in its own address units
 
 
 class Def:
@@ -280,6 +282,12 @@ def generate(seed, args):
     gen_sizes(r, c)
     c.order = list(range(nobj))
     r.shuffle(c.order)
+    # Some sections ask for an alignment; drawn apart, so that a seed's
+    # other draws stay what they were.
+    ra = random.Random(seed ^ 0x5EC7A11)
+    for s in c.secs:
+        if ra.random() < 0.3:
+            s.align = ra.choice([2, 4, 8, 16])
     return c
 
 
@@ -613,6 +621,8 @@ def emit_objects(r, c, d):
         for s in [x for x in c.secs if x.obj == o]:
             q = {"sw": "/SW", "nw": "/PM/NW", "bd": "/DM", "wd": "/DM/NW"}[s.kind]
             body.append(f".SECTION{q} {s.name};")
+            if s.align > 1:
+                body.append(f".ALIGN {s.align};")
             for it in s.items:
                 body += emit_item(r, c, s, it, used)
             body += pad_lines(s)
@@ -920,6 +930,18 @@ def stride_of(width):
     return {8: 1, 16: 2, 32: 4, 48: 6}[width]
 
 
+def object_align(s):
+    """The alignment an input section's object must give it, from its
+    `.ALIGN`, in the units its symbols count, which seld reads it in: a
+    VISA section's parcels, a 48-bit code section's instructions (any
+    48-bit word may start one: the Programming Reference's linear program
+    flow), byte data's bytes (its `.ALIGN` counts 32-bit words, a long
+    word at the least) and word data's words.  Taken from the generator,
+    not the object, so that an object aligned in the wrong unit, or more
+    than asked, places its section where the model does not."""
+    return {"sw": s.align, "nw": s.align, "bd": max(8, 4 * s.align), "wd": s.align}[s.kind]
+
+
 def footprint(kind, size, align, stride, qual):
     """(units, alignment in units) of an input section, or Refuse: code
     only in code output sections and data only in data ones, VISA code in
@@ -931,8 +953,10 @@ def footprint(kind, size, align, stride, qual):
         raise Refuse(f"VISA code in {stride * 8}-bit memory")
     if qual == "PM" and stride != 6:
         raise Refuse(f"48-bit code in {stride * 8}-bit memory")
-    if qual == "SW" and stride == 1:
-        align = max(align, 2)
+    if qual == "SW":
+        # A VISA section's alignment counts parcels, two bytes of byte
+        # memory or one unit of 16-bit memory, and it starts on one.
+        align = max(align, 1) * 2 // stride
     if kind == "wd":
         if code:
             raise Refuse("word data in a code section")
@@ -977,7 +1001,7 @@ def model(c, info):
         secs, _ = info[o]
         for nm, (idx, typ, flags, size, align) in sorted(secs.items(), key=lambda x: x[1][0]):
             if (oi, nm) in secs_by:
-                cand.append((oi, idx, nm, size, align))
+                cand.append((oi, idx, nm, size, object_align(secs_by[(oi, nm)])))
     cur = {m.name: [m.start, m.end] for m in c.mems}
     placed = {}                                     # (oi, nm) -> (rule, address)
     claimed = set()

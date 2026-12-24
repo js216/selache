@@ -1083,7 +1083,7 @@ fn short_word_branch_in_spilled_code() {
         let mut obj = selelf::elf_write::ElfWriter::new();
         let mut code = vec![0u8; bytes];
         code[6..9].copy_from_slice(&[0x07, 0x3e, 0x00]);
-        let section = obj.add_text_section_visa("seg_swco", &code);
+        let section = obj.add_text_section_sw("seg_swco", &code);
         obj.add_function("start", section, 0, 6);
         obj.add_relocation(section, 3, "start", selelf::elf::R_SHARC_PM_PCREL24 as u8, 0);
         write_file(&work, "branch.doj", &obj.finish());
@@ -1351,4 +1351,61 @@ fn nine_instructions_fill_nine_words() {
     write_text(&work, "b.ldf", &short);
     let (rc, _, err) = run_seld(&["-T", "b.ldf", "-o", "b.dxe", "a.doj"], &work);
     assert_ne!(rc, 0, "9 instructions in 8 words linked: {err}");
+}
+
+/// 48-bit code sections follow each other with no gap: their alignment
+/// counts instructions, and any 48-bit word may start one (a non-VISA
+/// address increments for every 48-bit word, Programming Reference,
+/// Instruction Cache Operation).  An alignment asked for is kept, in
+/// instructions.  Every ISA section used to be aligned to four words, up
+/// to three of them lost before each.
+#[test]
+fn isa_sections_pack_back_to_back() {
+    let work = make_workdir("isa_pack");
+    let mut w = selelf::elf_write::ElfWriter::new();
+    for (k, n) in [9usize, 7, 5].into_iter().enumerate() {
+        let s = w.add_text_section(&format!("f{k}"), &vec![0x0Fu8; 6 * n]);
+        w.add_function(&format!("g{k}"), s, 0, n as u32);
+    }
+    let s = w.add_text_section("f3", &[0x0Fu8; 6]);
+    w.align_at_least(s, 4);
+    w.add_function("g3", s, 0, 1);
+    write_file(&work, "a.doj", &w.finish());
+    let ldf = "ARCHITECTURE(ADSP-21569)\n$OBJECTS = $COMMAND_LINE_OBJECTS;\n\
+               MEMORY {\n\
+               mem_f { TYPE(PM RAM) START(0x000c2000) END(0x000c2fff) WIDTH(48) }\n\
+               }\n\
+               PROCESSOR p0 { OUTPUT($COMMAND_LINE_OUTPUT_FILE) ENTRY(g0) SECTIONS {\n\
+               f PM { INPUT_SECTIONS( $OBJECTS(f0 f1 f2 f3) ) } > mem_f\n\
+               } }\n";
+    write_text(&work, "a.ldf", ldf);
+    let (rc, _, err) = run_seld(&["-T", "a.ldf", "-o", "a.dxe", "a.doj"], &work);
+    assert_eq!(rc, 0, "{err}");
+    let dxe = std::fs::read(work.join("a.dxe")).unwrap();
+    for (name, want) in [("g0", 0x000c_2000u32), ("g1", 0x000c_2009), ("g2", 0x000c_2010), ("g3", 0x000c_2018)] {
+        assert_eq!(symbol_value(&dxe, name), Some(want), "{name}");
+    }
+}
+
+/// A VISA section's alignment counts parcels, as its symbols do: eight
+/// parcels are eight units of 16-bit memory and sixteen bytes of byte
+/// memory.  selas wrote it in bytes, which 16-bit memory took for units,
+/// twice the boundary asked for.
+#[test]
+fn visa_alignment_counts_parcels() {
+    let work = make_workdir("sw_align16");
+    let mut w = selelf::elf_write::ElfWriter::new();
+    let a = w.add_text_section_sw("a", &[0, 1, 0, 1, 0, 1]);
+    w.add_function("start", a, 0, 3);
+    let b = w.add_text_section_sw("b", &[0, 1]);
+    w.align_at_least(b, 8);
+    w.add_function("later", b, 0, 1);
+    write_file(&work, "a.doj", &w.finish());
+    for (mem, want) in [("mem_s", 0x001c_0008u32), ("mem_b", 0x0018_0008)] {
+        write_text(&work, "a.ldf", &width_ldf("SW", mem, "a b"));
+        let (rc, _, err) = run_seld(&["-T", "a.ldf", "-o", "a.dxe", "a.doj"], &work);
+        assert_eq!(rc, 0, "{mem}: {err}");
+        let dxe = std::fs::read(work.join("a.dxe")).unwrap();
+        assert_eq!(symbol_value(&dxe, "later"), Some(want), "{mem}");
+    }
 }

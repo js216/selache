@@ -32,8 +32,12 @@ struct Section {
     data: Vec<u8>,
     /// For SHT_NOBITS, the logical size (no file data).
     nobits_size: u32,
-    /// Section alignment (sh_addralign), 4 unless set: the one carrier of
-    /// `.ALIGN`, which seld reads to place the section (layout.rs).
+    /// Section alignment (sh_addralign) in the section's own address
+    /// units, those its symbols count: bytes for byte data, words for
+    /// word data, 16-bit parcels for VISA code and instructions for
+    /// 48-bit ISA code, where a 48-bit word is one address.  The one
+    /// carrier of `.ALIGN`, which seld reads to place the section
+    /// (layout.rs).
     alignment: u32,
     /// Entry size (sh_entsize). 0 for most sections; 1 for SW code.
     entsize: u32,
@@ -88,13 +92,22 @@ impl ElfWriter {
         }
     }
 
-    /// Add a code section (SHT_PROGBITS, SHF_ALLOC|SHF_EXECINSTR).
-    /// Returns the section index.
+    /// Add a 48-bit ISA code section (SHT_PROGBITS,
+    /// SHF_ALLOC|SHF_EXECINSTR), six bytes an instruction, aligned to one
+    /// instruction: ISA code is addressed by the 48-bit word and may start
+    /// at any one (Programming Reference, Instruction Cache Operation:
+    /// a non-VISA address increments for every 48-bit word).  Returns
+    /// the section index.
     pub fn add_text_section(&mut self, name: &str, data: &[u8]) -> u32 {
-        self.add_section(name, SHT_PROGBITS, SHF_ALLOC | SHF_EXECINSTR, data)
+        let idx = self.add_section(name, SHT_PROGBITS, SHF_ALLOC | SHF_EXECINSTR, data);
+        if let Some(sec) = self.sections.last_mut() {
+            sec.alignment = 1;
+        }
+        idx
     }
 
-    /// Add a short-word code section (alignment 1, entsize 1).
+    /// Add a short-word (VISA) code section (alignment one parcel,
+    /// entsize 1).
     pub fn add_text_section_sw(&mut self, name: &str, data: &[u8]) -> u32 {
         self.sections.push(Section {
             name: name.to_string(),
@@ -109,25 +122,11 @@ impl ElfWriter {
         self.sections.len() as u32
     }
 
-    /// Add a VISA code section (alignment 2 instead of 4).
-    pub fn add_text_section_visa(&mut self, name: &str, data: &[u8]) -> u32 {
-        self.sections.push(Section {
-            name: name.to_string(),
-            sh_type: SHT_PROGBITS,
-            sh_flags: SHF_ALLOC | SHF_EXECINSTR,
-            data: data.to_vec(),
-            nobits_size: 0,
-            alignment: 2,
-            entsize: 0,
-            mem_kind: MemKind::Byte,
-        });
-        self.sections.len() as u32
-    }
-
-    /// Raise section `idx`'s alignment to `bytes` where it is less.
-    pub fn align_at_least(&mut self, idx: u32, bytes: u32) {
+    /// Raise section `idx`'s alignment to `units` of its own address
+    /// (see `Section::alignment`) where it is less.
+    pub fn align_at_least(&mut self, idx: u32, units: u32) {
         if let Some(sec) = self.sections.get_mut((idx as usize).wrapping_sub(1)) {
-            sec.alignment = sec.alignment.max(bytes);
+            sec.alignment = sec.alignment.max(units);
         }
     }
 
