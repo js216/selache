@@ -8016,9 +8016,8 @@ mod tests {
             ]);
         }
         ops.push(IrOp::Ret(None));
-        let t = std::time::Instant::now();
-        let loops = find_loops(&ops, false);
-        assert!(t.elapsed().as_secs() < 5, "took {:?}", t.elapsed());
+        let (loops, took) = crate::cpu_time::timed(|| find_loops(&ops, false));
+        assert!(took.as_secs() < 5, "took {took:?} of CPU");
         assert_eq!(loops.len(), 20_000);
     }
 
@@ -8052,23 +8051,24 @@ mod tests {
             ]);
         }
         ops.push(IrOp::Ret(None));
-        let t = std::time::Instant::now();
-        let ops = counted_loops(&ops);
-        let hw = ops.iter().filter(|op| matches!(op, IrOp::HardwareLoopReg { .. })).count();
-        assert_eq!(hw, n as usize, "every loop counted");
-        let ops = hoist_from_hardware_loops(&ops);
-        let ops = promote_globals(&ops, &|_| true);
-        let ops = index_walks(&ops);
-        let ops = unswitch(&ops, true);
-        let ops = dag_walks(&ops);
-        let ops = dag_gathers(&ops);
-        let ops = address_regs(&ops);
-        let ops = crate::simd::jam_passes(&ops);
-        let ops = crate::simd::pair_passes(&ops);
-        let ops = crate::swp::pipeline(&ops, &[]);
+        let (ops, took) = crate::cpu_time::timed(|| {
+            let ops = counted_loops(&ops);
+            let hw = ops.iter().filter(|op| matches!(op, IrOp::HardwareLoopReg { .. })).count();
+            assert_eq!(hw, n as usize, "every loop counted");
+            let ops = hoist_from_hardware_loops(&ops);
+            let ops = promote_globals(&ops, &|_| true);
+            let ops = index_walks(&ops);
+            let ops = unswitch(&ops, true);
+            let ops = dag_walks(&ops);
+            let ops = dag_gathers(&ops);
+            let ops = address_regs(&ops);
+            let ops = crate::simd::jam_passes(&ops);
+            let ops = crate::simd::pair_passes(&ops);
+            crate::swp::pipeline(&ops, &[])
+        });
         // Some 1.4 s optimized, past 6 minutes before; unoptimized ten times that.
         let limit = if cfg!(debug_assertions) { 30 } else { 5 };
-        assert!(t.elapsed().as_secs() < limit, "took {:?}", t.elapsed());
+        assert!(took.as_secs() < limit, "took {took:?} of CPU");
         let reads = ops.iter().filter(|op| matches!(op, IrOp::ReadGlobal(..))).count();
         assert_eq!(reads, n as usize, "the global read once a loop, before it");
     }
@@ -8083,9 +8083,8 @@ mod tests {
         let mut ops = vec![IrOp::LoadImm(1, 0), IrOp::LoadImm(2, 5), IrOp::Label(0), IrOp::Cmp(1, 2), IrOp::BranchCond(Cond::Lt, 1)];
         ops.extend((0..n).map(|k| IrOp::Add(10 + k, 1, 2)));
         ops.extend([IrOp::Branch(0), IrOp::Label(1), IrOp::Ret(None)]);
-        let t = std::time::Instant::now();
-        let out = hoist_bound_regions(&ops);
-        assert!(t.elapsed().as_secs() < 5, "took {:?}", t.elapsed());
+        let (out, took) = crate::cpu_time::timed(|| hoist_bound_regions(&ops));
+        assert!(took.as_secs() < 5, "took {took:?} of CPU");
         assert_eq!(out, ops);
     }
 

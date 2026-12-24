@@ -5531,9 +5531,8 @@ mod tests {
         }
         ops.push(IrOp::Add(100_003, 100_001, 2));
         ops.push(IrOp::Ret(Some(100_003)));
-        let t = std::time::Instant::now();
-        let out = cse_pure_computations(&ops);
-        assert!(t.elapsed().as_secs() < 5, "took {:?}", t.elapsed());
+        let (out, took) = crate::cpu_time::timed(|| cse_pure_computations(&ops));
+        assert!(took.as_secs() < 5, "took {took:?} of CPU");
         assert_eq!(out[out.len() - 2], IrOp::Copy(100_003, 100_002));
     }
 
@@ -5546,9 +5545,8 @@ mod tests {
             ops.push(IrOp::Add(v, v - 1, 2));
         }
         ops.push(IrOp::Ret(None));
-        let t = std::time::Instant::now();
-        let out = canonicalize_frame_indirect_accesses(&ops);
-        assert!(t.elapsed().as_secs() < 5, "took {:?}", t.elapsed());
+        let (out, took) = crate::cpu_time::timed(|| canonicalize_frame_indirect_accesses(&ops));
+        assert!(took.as_secs() < 5, "took {took:?} of CPU");
         assert_eq!(out, vec![IrOp::Ret(None)]);
     }
 
@@ -5584,23 +5582,9 @@ mod tests {
             ]);
         }
         ops.push(IrOp::Ret(None));
-        // CPU time of this thread, not wall time: a loaded machine
-        // stretches the wall clock, not the work.  Elsewhere than Linux
-        // the wall clock stands in.
-        fn cpu_secs() -> Option<f64> {
-            let s = std::fs::read_to_string("/proc/thread-self/stat").ok()?;
-            let f: Vec<&str> = s.rsplit_once(") ")?.1.split(' ').collect();
-            // utime and stime, fields 14 and 15, in USER_HZ (100) ticks
-            Some((f.get(11)?.parse::<u64>().ok()? + f.get(12)?.parse::<u64>().ok()?) as f64 / 100.0)
-        }
-        let (t, c) = (std::time::Instant::now(), cpu_secs());
-        let out = detect_hardware_loops(&ops);
-        let took = match (c, cpu_secs()) {
-            (Some(a), Some(b)) => b - a,
-            _ => t.elapsed().as_secs_f64(),
-        };
-        let limit = if cfg!(debug_assertions) { 30.0 } else { 5.0 };
-        assert!(took < limit, "took {took:.1} s of CPU");
+        let (out, took) = crate::cpu_time::timed(|| detect_hardware_loops(&ops));
+        let limit = if cfg!(debug_assertions) { 30 } else { 5 };
+        assert!(took.as_secs() < limit, "took {took:?} of CPU");
         let hw = out.iter().filter(|op| matches!(op, IrOp::HardwareLoop { count: 7, .. })).count();
         assert_eq!(hw, n as usize, "the loops without a call, and only they");
     }

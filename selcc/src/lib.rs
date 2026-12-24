@@ -31,6 +31,8 @@ pub mod swp;
 pub mod switches;
 pub mod avail;
 pub mod ccp;
+#[cfg(test)]
+mod cpu_time;
 pub mod target;
 pub mod token;
 pub mod types;
@@ -20770,14 +20772,8 @@ mod tests {
             src.push_str(&format!("  {{ int t{i} = g(a + {i}); if (t{i} == {}) r += t{i}; else sink = t{i}; }}\n", i * 7));
         }
         src.push_str("  return r; }\n");
-        // The first field of schedstat: nanoseconds this thread has run.
-        let cpu_ns = || -> u64 {
-            let s = std::fs::read_to_string("/proc/thread-self/schedstat").expect("schedstat");
-            s.split_whitespace().next().and_then(|n| n.parse().ok()).expect("run time")
-        };
-        let t0 = cpu_ns();
-        crate::compile_to_asm(&src, "t.c", &Default::default()).expect("compiles");
-        let used = std::time::Duration::from_nanos(cpu_ns() - t0);
+        let (asm, used) = crate::cpu_time::timed(|| crate::compile_to_asm(&src, "t.c", &Default::default()));
+        asm.expect("compiles");
         assert!(used < std::time::Duration::from_secs(30), "{used:?}");
     }
 
