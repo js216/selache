@@ -95,13 +95,25 @@
      4 cycles, the loop-top word cost); sets 399 and 400 4.20 -> 3.89
      and 4.10 -> 3.34 %; corpus L2 worst 2.27 -> 2.16 %, over 2 % 1;
      long_branch unchanged.
-   - Left: the first pass of a loop entered by falling through out of
-     its top's unit phase still misses 15 to 26 cycles when the unit
-     13 parcels past the top straddles a line (asked by the instruction
-     after the top's conditional exit jump: the board pays about 36,
-     selsim 18), and a 16-bit loop (s7's M2) at tops 12 and 13 about
-     20; GlobalVarInitializers +2.16 %; the loop-top word cost;
-     long_branch placements 14 and 15.
+   - 2026-12-24, two more rules landed (probes s24-s28: what follows
+     the top's exit jump, eight seeded mixes of 16-, 32- and 48-bit
+     loop bodies, the exit target and path moved; all at 32
+     placements).  In a loop (a segment entered by a jump back over 32
+     parcels or more), a costly straddle more than 15 parcels past the
+     target, asked after two quiet instructions when the ask before it
+     came after at most one, costs 36, not 18 (also on the first pass
+     of a fall-through entry: the old "top + 13" miss).  An exit jump
+     forward at most 16 parcels from such a loop finds the fetch run on
+     as a long jump back does (the unit 14 or 15 past it costs 20).
+     Probe errors 65.5 -> 55.1 and 70.3 -> 64.8 (with s27 and s28);
+     corpus, long_branch and sets 399 and 400 unchanged.
+   - Left: first-pass misses of about 20 at a few placements (s7 tops
+     17 and 18 still -21; s24's 16-bit-after-jump variant at tops 12
+     to 15, there with a steady +18 too); GlobalVarInitializers
+     +2.16 %; the loop-top word cost; long_branch placements 14 and
+     15.  Dead ends: the same reach for every short jump forward
+     (StructureArgs, printf_float, struct_ret_1 past -2 %); the
+     two-quiet rule for NOP loops or loops under 32 parcels (set 399).
 
 27. [perf] A parameter's slot read through two names, the forwarded copy in
    its first block and promote_frame_slots' home (both live across blocks,
