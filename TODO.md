@@ -115,11 +115,6 @@
      (StructureArgs, printf_float, struct_ret_1 past -2 %); the
      two-quiet rule for NOP loops or loops under 32 parcels (set 399).
 
-27. [perf] A parameter's slot read through two names, the forwarded copy in
-   its first block and promote_frame_slots' home (both live across blocks,
-   a copy per call): merge_entry_copies catches some (gcc_dg_tree_ssa_bitops_3
-   still +4.1 %).  Find the rest.
-
 32. [perf] The early-unroll trial still takes the dearer version in
    near-ties the estimate cannot see.  csmith_07ce365a +0.32 % (board
    29438 -> 29532): func_1's late version's extra code (five byte
