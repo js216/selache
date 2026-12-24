@@ -528,7 +528,10 @@ fn check_shape(text: &str, line: u32) -> Result<()> {
         while let Some(open) = rest.find('(') {
             let after = &rest[open + 1..];
             // B2W and W2B take theirs so (Type 7d's ACONV Encode Table).
-            let conv = rest[..open].trim_end().ends_with("B2W") || rest[..open].trim_end().ends_with("W2B");
+            let before = rest[..open].trim_end();
+            let conv = ["B2W", "W2B"].iter().any(|kw| {
+                before.strip_suffix(kw).is_some_and(|b| !b.ends_with(|c: char| c.is_alphanumeric() || "_.$".contains(c)))
+            });
             if let Some(close) = after.find(')').filter(|_| !conv) {
                 let name = after[..close].trim();
                 if ureg_code(name).is_some() || find_pair(name).is_some_and(|(a, b, _)| a == 0 && b == name.len()) {
@@ -2730,7 +2733,7 @@ fn parse_modify_assign(text: &str, line: u32) -> Result<Instruction> {
     if let Some(comma) = last_comma_outside_parens(text) {
         let before = text[..comma].trim();
         let after = text[comma + 1..].trim();
-        if after.contains("MODIFY") || after.contains("BITREV") {
+        if assigns_from(after, "MODIFY") || assigns_from(after, "BITREV") {
             let compute = parse_compute_op(before, line)?;
             let base = parse_modify_assign_inner(after, line)?;
             return modify_with(base, 31, Some(compute), line);
@@ -6289,9 +6292,14 @@ fn is_valid_label(s: &str) -> bool {
 /// emitted a relocation against a symbol named MODIFY.  seld then
 /// stopped with `unresolved symbol: MODIFY`, naming the mnemonic as
 /// though it were a missing global.
+///
+/// Only the whole word, called: `name` right after the `=` and an
+/// opening parenthesis after it.  A symbol whose name begins with the
+/// word (`R0 = W2Bx;`, `R0 = MODIFYx;`) used to be taken for it.
 fn assigns_from(text: &str, name: &str) -> bool {
-    text.match_indices(name)
-        .any(|(i, _)| text[..i].trim_end().ends_with('='))
+    text.match_indices(name).any(|(i, _)| {
+        text[..i].trim_end().ends_with('=') && text[i + name.len()..].trim_start().starts_with('(')
+    })
 }
 
 /// Peel an `ELSE` keyword off a compute that runs beside a branch.
@@ -8750,6 +8758,27 @@ mod tests {
             }
         }
         roundtrip(&parse_instruction("F8 = F1 * F5 , F12 = F8 + F12 , I1=MODIFY (I1,M6)(NW)").unwrap());
+    }
+
+    /// A symbol whose name begins with an operator's word is a symbol:
+    /// `R0 = W2Bx` loads its address, as `R0 = x` does.  The word was
+    /// found inside the name and the instruction refused, or parsed as
+    /// the operator.
+    #[test]
+    fn a_name_beginning_with_an_operator_word_is_a_symbol() {
+        for word in ["W2B", "B2W", "MODIFY", "BITREV"] {
+            let forms = [
+                format!("R0 = {word}x"),
+                format!("I0 = {word}_y"),
+                format!("R0 = DM({word}z)"),
+                format!("DM({word}z) = R1"),
+            ];
+            for text in forms {
+                let (i, label, _) = parse_instruction_at_line(&text, 0)
+                    .unwrap_or_else(|e| panic!("`{text}`: {e}"));
+                assert!(label.is_some_and(|l| l.starts_with(word)), "`{text}`: {i:?}");
+            }
+        }
     }
 
     /// Type 7d: W2B and B2W on I and B registers, with a condition and a
