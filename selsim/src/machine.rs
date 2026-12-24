@@ -1834,6 +1834,10 @@ pub struct Machine<'p> {
     l2b_due: u64,
     l2b_missed: bool,
     l2b_mix: [u32; 3],
+    /// The instructions run since the jump target, and whether a jump
+    /// forward within L2 reached it (L2B_EXIT_MISS).
+    l2b_run: u32,
+    l2b_fwd: bool,
     /// The 64-byte lines the buffer holds, the latest used first, and the
     /// cycle each is ready; the cycle the fill port frees.
     l2b_lines: Vec<(u32, u64)>,
@@ -2325,6 +2329,19 @@ const L2B_MISS: u64 = 18;
 /// (item 73's call and loop probes, cctest_gcc_dg_long_branch's
 /// placements).
 const L2B_TARGET_MISS: u64 = 19;
+/// A jump within L2 that leaves a segment of at most L2B_EXIT_RUN
+/// instructions entered by a jump forward (a loop's exit path, say) finds
+/// the fetch run on to that segment's target + L2B_EXIT_REACH parcels: a
+/// unit up to there that straddles a line, at least L2B_HIDE parcels past
+/// the target, costs L2B_EXIT_MISS on the refill.  2026-12-23 probes (a
+/// loop at three placements, 0 to 11 instructions and 0 to 31 parcels
+/// of padding on its exit path): the exit path's cost moves with the
+/// straddle at its target + 18, not with its jump's place; a loop's own
+/// exit (reached by falling through) and tight jump loops (set 399)
+/// don't pay it.
+const L2B_EXIT_RUN: u32 = 3;
+const L2B_EXIT_REACH: u32 = 18;
+const L2B_EXIT_MISS: u64 = 25;
 const L2B_TAIL_MISS: u64 = 36;
 const L2B_JUMP_MISS: u64 = 36;
 /// What an instruction costs past its own cycle (sixteenths, by length)
@@ -2771,6 +2788,8 @@ impl<'p> Machine<'p> {
             l2b_due: 0,
             l2b_missed: false,
             l2b_mix: [0; 3],
+            l2b_run: 0,
+            l2b_fwd: false,
             l2b_lines: Vec::new(),
             l2b_port: 0,
             l2b_on: false,
@@ -4480,6 +4499,27 @@ impl<'p> Machine<'p> {
             self.l2b_next += L2B_UNIT;
         }
         self.l2b_idle = !any;
+        cost
+    }
+
+    /// The fetch's run on past a short segment entered by a jump forward,
+    /// at a refill at cycle `now`: it asks for every unit up to the
+    /// segment's target + L2B_EXIT_REACH; the waits and misses
+    /// (L2B_EXIT_MISS' comment).
+    fn l2b_exit_reach(&mut self, now: u64) -> u64 {
+        let mut cost = 0;
+        while self.l2b_next <= self.l2b_origin + L2B_EXIT_REACH {
+            let a = self.l2b_next;
+            for line in [a / 32, (a + L2B_UNIT - 1) / 32] {
+                if self.l2b_touch(line).is_none() {
+                    cost += self.l2b_fill(line, now + cost, L2B_FILL_AHEAD);
+                }
+            }
+            if a - self.l2b_origin >= L2B_HIDE && l2b_straddles(a) {
+                cost += L2B_EXIT_MISS;
+            }
+            self.l2b_next += L2B_UNIT;
+        }
         cost
     }
 
@@ -10130,6 +10170,9 @@ impl<'p> Machine<'p> {
                     let mut extra = 0;
                     if from_l2 {
                         extra += self.l2b_ask(self.l2b_end + 1, now, Some(pc <= self.l2_last_pc));
+                        if self.l2b_fwd && self.l2b_run <= L2B_EXIT_RUN {
+                            extra += self.l2b_exit_reach(now + extra);
+                        }
                         let [p1, p2, p3] = self.l2b_mix;
                         if self.l2b_missed && 2 * p1 >= p1 + p2 + p3 {
                             extra += L2B_MISS;
@@ -10157,6 +10200,8 @@ impl<'p> Machine<'p> {
                     self.l2b_idle = false;
                     self.l2b_missed = false;
                     self.l2b_mix = [0; 3];
+                    self.l2b_run = 0;
+                    self.l2b_fwd = from_l2 && self.refill && pc > self.l2_last_pc;
                     if self.refill {
                         self.cycles += extra + match from_l2 {
                             true if u64::from(pc.abs_diff(self.l2_last_pc)) > L2B_FAR => L2B_REFILL_FAR,
@@ -10176,6 +10221,7 @@ impl<'p> Machine<'p> {
                     }
                 }
                 self.l2b_end = pc + dec.len - 1;
+                self.l2b_run += 1;
                 self.l2b_mix[(dec.len as usize).clamp(1, 3) - 1] += dec.len;
                 let charge = L2B_FETCH_16THS[(dec.len as usize).min(3)];
                 let hidden = charge * L2B_HIDDEN_16THS / 16;
@@ -16027,6 +16073,36 @@ mod tests {
         };
         // The IDLE there, fetched from L2: a refill of 14 and its own 7.
         assert_eq!(to(0xb8_0100) - to(0x12_0100), 21);
+    }
+
+    /// With the IPORT buffer on, a one-instruction segment entered by a
+    /// jump forward within L2 (a loop's exit path) and left by a jump
+    /// finds the fetch run on to its target + 18: the unit at 18 that
+    /// straddles a line when the target is 12 or 13 parcels into its line
+    /// costs L2B_EXIT_MISS, at 11 none; entered by a jump back, it is
+    /// free (2026-12-23 board probes: +25 to +27 at the exit target's
+    /// offsets 12 and 13 only).
+    #[test]
+    fn a_short_exit_path_pays_the_straddle_its_fetch_runs_on_to() {
+        let to = |x: u32, back: bool| {
+            let s = if back { x + 0x100 } else { x - 0x100 };
+            let jump = format!("I12 = {s:#x}");
+            let mut p = program_at(0x12_0000, &["M13 = 0", jump.as_str(), "NOP", "NOP", "JUMP (M13, I12)"]);
+            p.code.remove(&0x12_0005);
+            let into = format!("JUMP (PC, {})", x as i64 - s as i64);
+            p.code.extend(program_laid_out(s, &[into.as_str()]).code);
+            p.code.extend(program_laid_out(x, &["JUMP (PC, 0x200)"]).code);
+            p.code.extend(program_at(x + 0x200, &[]).code);
+            let p = Box::leak(Box::new(p));
+            let mut m = zeroed(p);
+            m.mmr.insert(SYSCTL, 1 << 13);
+            assert!(matches!(m.run(1000), Stop::Halted));
+            m.cycles
+        };
+        let line = 0xb8_0400;
+        assert_eq!(to(line + 12, false) - to(line + 11, false), L2B_EXIT_MISS);
+        assert_eq!(to(line + 13, false) - to(line + 11, false), L2B_EXIT_MISS);
+        assert_eq!(to(line + 12, true), to(line + 11, true));
     }
 
     /// With the IPORT buffer on, a 3-parcel unit that straddles a 64-byte
