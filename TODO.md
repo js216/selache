@@ -110,18 +110,21 @@
 
 32. [perf] The early-unroll trial still takes the dearer version in
    near-ties the estimate cannot see.  csmith_07ce365a +0.32 % (board
-   29438 -> 29532): func_1's late version's extra code sits in a branch
-   that never runs (in an inlined callee), which loop_cost charges as
-   if it ran.  d750597a 0.7 %, 47e47a78, f428aa68 (budgets raised in
-   f28f7dcd1) are test_main's crc loops, early cheaper by 4 or 5 of
-   12000 to 17000: loop_cost charges both versions the same I4 set
-   right before its load in the 42-pass loop, but the late version's
-   packing then moves three instructions between them and the early
-   one's does not, so the difference is made after loop_cost looks.
+   29438 -> 29532): func_1's late version's extra code (five byte
+   stores, each with its own I4 set) sits in a branch that never runs,
+   which loop_cost charges as if it ran.  Charging each arm of a test
+   half (arm_odds, tried) does not flip it and loses over the corpus
+   (75 cases slower, 10 faster, +7320 cycles): what is left needs to
+   know which branches run.  Of the 11 budgets raised in f28f7dcd1,
+   c32f72c6 (+13 ticks), d3726ab8 (+2) and 5169a8ec (+1) still stand
+   above where they were; not yet examined.
    Done: counted jump loops (jump_trips), loop exits (loop_exits),
    sibling counts and dead labels (live_labels), loops stepped by a
-   call or tested otherwise (stepped_trips: 6bdd2c16, 08b52da3);
-   csmith_b2338b7b's early pick is the faster now.
+   call or tested otherwise (stepped_trips: 6bdd2c16, 08b52da3), the
+   estimate made after the loop-top padding (late_estimate: d750597a,
+   47e47a78, 25 cases faster), steps bound by an inlined call
+   (bound_steps: f428aa68, 844e8959); csmith_b2338b7b's early pick is
+   the faster now.
 
 # New items (from fuzzing)
 
