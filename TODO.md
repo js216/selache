@@ -53,15 +53,6 @@
    (loop_exits), sibling counts and dead labels (live_labels);
    csmith_b2338b7b's early pick is the faster now.
 
-77. [correctness] selas beyond instruction statements has no fuzzer:
-   asm_fuzz generates instructions from the encoding tables, but not
-   directives, data of every width, expressions over symbols and
-   sections, relocation operands, alignment and section switches,
-   where outside reports #5 and #9 already found bugs.  Generate them
-   from the Programming Reference's assembler syntax, including what
-   must be refused, check each object's bytes, relocations and
-   symbols, and run it forever like asm_fuzz.
-
 78. [correctness] Object files, archives and the tools reading them
    (selelf, selar, seldump, selsyms) are tested only by unit tests.
    Fuzz them both ways: our objects and archives through the
