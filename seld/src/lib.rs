@@ -109,15 +109,15 @@ pub fn link(opts: &cli::Options) -> error::Result<LinkOutput> {
                 eprintln!("  {path}");
             }
         }
-        // `.dlb` on the command line is an archive: route it through
-        // the same on-demand-pull machinery that LDF-declared archives
-        // use so seld interoperates with build systems that pass
-        // libxtest.dlb / libfoo.dlb directly to the linker.
-        if path.ends_with(".dlb") {
+        // An archive on the command line, known by its magic whatever
+        // its name: route it through the same on-demand-pull machinery
+        // that LDF-declared archives use, so that build systems may
+        // pass archives directly to the linker.
+        let data = std::fs::read(path)?;
+        if data.starts_with(selelf::archive::ELFA_MAGIC) {
             cli_archives.push(libs::load_archive_at(std::path::PathBuf::from(path))?);
             continue;
         }
-        let data = std::fs::read(path)?;
         let obj = resolve::load_object(path, data)?;
         objects.push(obj);
     }
