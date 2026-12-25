@@ -114,6 +114,26 @@
      15.  Dead ends: the same reach for every short jump forward
      (StructureArgs, printf_float, struct_ret_1 past -2 %); the
      two-quiet rule for NOP loops or loops under 32 parcels (set 399).
+   - 2026-12-24, four more rules landed (6aa6f5f9f, f2f31a244): a
+     loop's exit test at the end of its body, taken when it asked for
+     no unit, pays the tail straddle (20) though the pass left its
+     target's line; a jump's own straddle past its last parcel costs
+     its own miss (at most 36) in a loop's pass after one quiet
+     instruction and in any other segment always; an outer loop's jump
+     back of 32 or more from an exit path of four or more instructions
+     reaches 15 on; and a 32- or 48-bit asker pays the loop gap miss.
+     Probe errors 64.8 -> 60.9; sets 399 and 400 3.89 -> 3.48 % (worst
+     26.2 -> 12.4) and 3.34 -> 3.24 %; corpus and long_branch
+     unchanged.
+   - Left: the loop-top word cost (charged at the top's exit branch by
+     the top's word offset) takes the probes from 60.9 to 43.8 and
+     leaves the sets alone, but puts GlobalVarInitializers and
+     fmt_g_round at +2.2 %; every regrid of the straight-code charge
+     that brings them under 2 % puts StructureArgs, printf_float and
+     long_branch placement 14 past -2 %.  Those - side cases lack a cost
+     selsim does not model (likely the same as placements 14 and 15):
+     find it first.  Also open: s7 and s24 first passes at tops 12 and
+     13 (-20 to -25), the gap at exactly 15 past the target (s26).
 
 32. [perf] The early-unroll trial still takes the dearer version in
    near-ties the estimate cannot see.  csmith_07ce365a +0.32 % (board
