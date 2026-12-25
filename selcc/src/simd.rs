@@ -1478,11 +1478,69 @@ pub(crate) fn peyen_write(instr: &selinstr::encode::Instruction, on: bool) -> Op
     }
 }
 
-/// Fill the NOP after each switch of MODE1.PEYEN, which takes effect an
-/// instruction late: the SISD instruction before `BIT SET` runs there
-/// just as well, and so does a register move after `BIT CLR` -- in SIMD
-/// mode it also copies between S registers, which hold nothing once the
-/// region ends.
+/// The I, M, L and B registers: one copy each, in SISD and SIMD alike.
+fn dag_reg(r: u32) -> bool {
+    (0x10..0x50).contains(&r)
+}
+
+/// An instruction that does the same in SISD and in SIMD mode: it touches
+/// no data register, no flag and no memory, or it jumps as it is told
+/// (an unconditional jump with no delay slots, a loop's set-up).
+fn mode_blind(mi: &crate::mach::MachInstr) -> bool {
+    use selinstr::encode::Instruction as I;
+    if mi.is_asm() {
+        return false;
+    }
+    match mi.instr {
+        I::Branch { call: false, cond: 31, delayed: false, .. } | I::DoLoop { .. } => return true,
+        _ => {}
+    }
+    mi.reloc.is_none()
+        && match mi.instr {
+            I::Nop => true,
+            I::LoadImm { ureg, .. } => dag_reg(ureg),
+            I::URegMove { dest, src } | I::UregTransfer { dst_ureg: dest, src_ureg: src, cond: 31, compute: None } => dag_reg(dest) && dag_reg(src),
+            I::Modify { .. } => true,
+            I::DagModify { compute: None, cond: 31, .. } => true,
+            _ => false,
+        }
+}
+
+/// Where `instrs` puts an instruction that could run in either mode right
+/// after a switch of MODE1.PEYEN (see [`fill_mode_slots`]): what it is,
+/// for an internal error.  Right after `BIT CLR` a move into an R register
+/// may stand, as there.
+pub fn mode_slot_fault(instrs: &[crate::mach::MachInstr]) -> Option<String> {
+    use selinstr::encode::Instruction as I;
+    let data = |r: u32| r < 0x10 || (0x50..0x60).contains(&r);
+    for (k, mi) in instrs.iter().enumerate() {
+        let I::BitOp { op: op @ (0 | 1), sreg: 0x02, data: bits } = mi.instr else { continue };
+        // A user's asm switches as it pleases.
+        if bits & crate::target::MODE1_PEYEN == 0 || mi.is_asm() {
+            continue;
+        }
+        let Some(next) = instrs.get(k + 1) else { continue };
+        let ok = mode_blind(next)
+            || (op == 1
+                && next.reloc.is_none()
+                && matches!(next.instr, I::URegMove { dest, src } | I::UregTransfer { dst_ureg: dest, src_ureg: src, .. } if dest < 0x10 && data(src)));
+        if !ok {
+            return Some(format!("{:?} right after a PEYEN switch runs in either mode", next.instr));
+        }
+    }
+    None
+}
+
+/// Fill the NOP after each switch of MODE1.PEYEN.  The instruction right
+/// after a switch runs in either mode on the board: an instruction late
+/// as a rule, but in SIMD already where the core reaches it late (the
+/// board, 2026-12-24: `S4=R4` there swapped R4 and S4 in a firmware loop
+/// whose code sat in L2, where the same lines ran in SISD elsewhere).  So
+/// only what does the same in both modes fills it: before `BIT SET`, an
+/// instruction that touches no data register, no flag and no memory (a
+/// DAG register set or moved, an index modified); after `BIT CLR`, a
+/// move into an R register, which in SIMD mode also writes the S register
+/// paired with it, and S registers hold nothing once the region ends.
 pub fn fill_mode_slots(
     instrs: &[crate::mach::MachInstr],
     label_map: &mut crate::det_hash::HashMap<crate::ir::Label, usize>,
@@ -1495,6 +1553,7 @@ pub fn fill_mode_slots(
     let nop = |k: usize| matches!(instrs.get(k).map(|mi| &mi.instr), Some(I::Nop));
     let landed: HashSet<usize> = label_map.values().copied().collect();
     let data = |r: u32| r < 0x10 || (0x50..0x60).contains(&r);
+    let mode_blind = |k: usize| mode_blind(&instrs[k]);
     let plain = |k: usize| {
         let mi = &instrs[k];
         mi.reloc.is_none()
@@ -1528,7 +1587,7 @@ pub fn fill_mode_slots(
             continue;
         }
         match switch(k) {
-            Some(true) if k > 0 && plain(k - 1) && !delayed(k - 1) && !gone.contains(&(k - 1)) => {
+            Some(true) if k > 0 && plain(k - 1) && mode_blind(k - 1) && !delayed(k - 1) && !gone.contains(&(k - 1)) => {
                 order[k - 1] = k;
                 order[k] = k - 1;
                 gone.insert(k + 1);
@@ -1536,7 +1595,7 @@ pub fn fill_mode_slots(
             Some(false)
                 if k + 2 < instrs.len()
                     && !landed.contains(&(k + 2))
-                    && matches!(instrs[k + 2].instr, I::URegMove { dest, src } if data(dest) && data(src))
+                    && matches!(instrs[k + 2].instr, I::URegMove { dest, src } if dest < 0x10 && data(src))
                     && instrs[k + 2].reloc.is_none() =>
             {
                 order[k + 1] = k + 2;
@@ -2060,21 +2119,32 @@ mod tests {
         assert!(!out.contains(&IrOp::FAdd(7, 2, 4)), "{out:?}");
     }
 
-    /// The NOP after `BIT SET` takes the instruction before it, the NOP
-    /// after `BIT CLR` the register move after it.
+    /// The NOP after `BIT SET` takes the instruction before it where that
+    /// does the same in either mode (a DAG register move), the NOP after
+    /// `BIT CLR` the move into an R register after it; a data register
+    /// move before `BIT SET` leaves its NOP.
     #[test]
     fn mode_switch_slots_are_filled() {
         use selinstr::encode::Instruction as I;
         let plain = |instr| crate::mach::MachInstr { instr, reloc: None };
         let set = I::BitOp { op: 0, sreg: 0x02, data: crate::target::MODE1_PEYEN };
         let clr = I::BitOp { op: 1, sreg: 0x02, data: crate::target::MODE1_PEYEN };
-        let mv = I::URegMove { dest: 1, src: 2 };
+        let mv = I::URegMove { dest: 0x11, src: 0x12 };
         let back = I::URegMove { dest: 3, src: 0x52 };
         let instrs = vec![plain(mv), plain(set), plain(I::Nop), plain(I::Nop), plain(clr), plain(I::Nop), plain(back), plain(I::Nop)];
         let mut labels = HashMap::from_iter([(1, 3), (2, 7)]);
         let out: Vec<I> = fill_mode_slots(&instrs, &mut labels).into_iter().map(|mi| mi.instr).collect();
         assert_eq!(out, vec![set, mv, I::Nop, clr, back, I::Nop]);
         assert_eq!(labels, HashMap::from_iter([(1, 2), (2, 5)]));
+        assert_eq!(mode_slot_fault(&fill_mode_slots(&instrs, &mut HashMap::default())), None);
+        // A twin set, or any data register move, stays before the switch.
+        for data in [I::URegMove { dest: 0x54, src: 4 }, I::URegMove { dest: 1, src: 2 }] {
+            let instrs = vec![plain(data), plain(set), plain(I::Nop), plain(clr), plain(I::Nop)];
+            let out: Vec<I> = fill_mode_slots(&instrs, &mut HashMap::default()).into_iter().map(|mi| mi.instr).collect();
+            assert_eq!(out, vec![data, set, I::Nop, clr, I::Nop]);
+            let moved = vec![plain(set), plain(data), plain(clr), plain(I::Nop)];
+            assert!(mode_slot_fault(&moved).is_some());
+        }
     }
 
     /// An outer loop of a word a pass around an inner loop of a stride:

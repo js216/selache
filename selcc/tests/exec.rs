@@ -1465,6 +1465,42 @@ fn words_off_their_boundary_stay_out_of_simd() {
     }
 }
 
+/// The instruction right after `BIT SET MODE1 PEYEN` runs in SISD or in
+/// SIMD by the board's timing, so nothing that differs between the two
+/// goes there: the S registers a region takes its constants in are set
+/// before the switch.  Here `turn`'s passes pair, `c` and `s` in S4 and
+/// S5; with `S4=R4` moved after the switch the board swapped R4 and S4
+/// at times, one lane turning by a stale sine, and selsim stops there.
+#[test]
+fn twins_are_set_before_the_simd_switch() {
+    let src = "float co[64], si[64], tc[64], ts[64];
+               void turn(float *const to_c, float *const to_s, const float *const a,
+                         const float *const b, const unsigned n, const float c, const float s)
+               { for (unsigned i = 0; i < n; i++) { const float x = a[i]; const float y = b[i];
+                   to_c[i] = (x * c) - (y * s); to_s[i] = (y * c) + (x * s); } }
+               int main(void) {
+                 for (int i = 0; i < 64; i++) { co[i] = (float)i + 1.0f; si[i] = (float)i * 0.5f - 3.0f; }
+                 volatile float vc = 0.8f, vs = 0.6f;
+                 int ok = 1;
+                 for (unsigned n = 2; n < 64; n += 9) {
+                   turn(tc, ts, co, si, n, vc, vs);
+                   for (unsigned i = 0; i < n; i++) {
+                     volatile float x = co[i], y = si[i];
+                     volatile float p = x * vc, q = y * vs, u = y * vc, v = x * vs;
+                     ok = ok && tc[i] == p - q && ts[i] == u + v; } }
+                 return ok; }";
+    let run = run(src);
+    assert_eq!(run.r0, 1, "{}", run.asm);
+    assert!(run.asm.contains("BIT SET MODE1 0x200000"), "no SIMD region:\n{}", run.asm);
+    let lines: Vec<&str> = run.asm.lines().map(str::trim).collect();
+    for (k, l) in lines.iter().enumerate() {
+        if l.starts_with("BIT SET MODE1 0x200000") {
+            let next = lines.get(k + 1).copied().unwrap_or("");
+            assert!(!next.starts_with('S') && !next.contains("DM") && !next.contains("PM"), "`{next}` right after the switch:\n{}", run.asm);
+        }
+    }
+}
+
 /// Walks in the same loop take DAG1 and DAG2 in turn: the second walks
 /// over the PM bus, with its own M registers, circular or not, and the
 /// function puts back the DAG2 registers it used.

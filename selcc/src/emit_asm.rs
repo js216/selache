@@ -6965,6 +6965,9 @@ fn emit_function_with(
     optimized = drop_empty_hw_loops(&optimized, &mut label_map);
     optimized = pad_loop_ends(&optimized, &mut label_map);
     optimized = pad_loop_tops_in_pieces(&optimized, &mut label_map, &used_callee_saved);
+    if let Some(msg) = crate::simd::mode_slot_fault(&optimized) {
+        return Err(Error::Compile { msg: format!("{}: internal: {msg}", func.name) });
+    }
     let (cost, loop_cost) = costs.take().unwrap_or_else(|| estimate(&optimized, &label_map));
     if debug_fn {
         eprintln!("=== {} after eliminate_copies ===", func.name);
