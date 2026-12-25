@@ -15,7 +15,7 @@
 use crate::det_hash::{HashMap, HashSet};
 use std::fmt::Write;
 
-use crate::ast::{BinaryOp, Expr, Function, TranslationUnit, UnaryOp};
+use crate::ast::{BinaryOp, Expr, Function, SubExpr, TranslationUnit, UnaryOp};
 use crate::error::{Error, Result};
 use crate::ir::Label;
 use crate::ir_opt;
@@ -4333,7 +4333,7 @@ fn subst_init_consts(
     globals: &HashMap<String, crate::types::Type>,
     tctx: &dyn crate::types::TypeCtx,
 ) -> Expr {
-    let go = |e: &Expr| Box::new(subst_init_consts(e, enums, globals, tctx));
+    let go = |e: &Expr| SubExpr::new(subst_init_consts(e, enums, globals, tctx));
     match expr {
         Expr::Ident(name) if !globals.contains_key(name) => {
             match enums.iter().rev().find(|(n, _)| n == name) {
@@ -4583,11 +4583,11 @@ fn complit_chain_root(expr: &Expr) -> Option<(&crate::types::Type, &Expr)> {
 fn rename_chain_root(expr: &Expr, name: &str) -> Expr {
     match expr {
         Expr::Cast(_, init) if matches!(init.as_ref(), Expr::InitList(_)) => Expr::Ident(name.to_string()),
-        Expr::Index(base, i) => Expr::Index(Box::new(rename_chain_root(base, name)), i.clone()),
-        Expr::Member(base, m) => Expr::Member(Box::new(rename_chain_root(base, name)), m.clone()),
-        Expr::Arrow(base, m) => Expr::Arrow(Box::new(rename_chain_root(base, name)), m.clone()),
-        Expr::Deref(base) => Expr::Deref(Box::new(rename_chain_root(base, name))),
-        Expr::AddrOf(inner) => Expr::AddrOf(Box::new(rename_chain_root(inner, name))),
+        Expr::Index(base, i) => Expr::Index(SubExpr::new(rename_chain_root(base, name)), i.clone()),
+        Expr::Member(base, m) => Expr::Member(SubExpr::new(rename_chain_root(base, name)), m.clone()),
+        Expr::Arrow(base, m) => Expr::Arrow(SubExpr::new(rename_chain_root(base, name)), m.clone()),
+        Expr::Deref(base) => Expr::Deref(SubExpr::new(rename_chain_root(base, name))),
+        Expr::AddrOf(inner) => Expr::AddrOf(SubExpr::new(rename_chain_root(inner, name))),
         other => other.clone(),
     }
 }
@@ -4627,22 +4627,22 @@ fn fold_addr_chain(expr: &Expr) -> Expr {
                 match inner.as_ref() {
                     Expr::Index(root, i) => {
                         if let (Some(i), Some(k)) = (eval_const_expr_i64(i), eval_const_expr_i64(idx)) {
-                            return Expr::Index(root.clone(), Box::new(Expr::IntLit(i + k, crate::token::IntSuffix::None)));
+                            return Expr::Index(root.clone(), SubExpr::new(Expr::IntLit(i + k, crate::token::IntSuffix::None)));
                         }
                     }
                     other if eval_const_expr_i64(idx) == Some(0) => return other.clone(),
                     _ => {}
                 }
             }
-            Expr::Index(Box::new(base), idx.clone())
+            Expr::Index(SubExpr::new(base), idx.clone())
         }
         Expr::Deref(inner) => match fold_addr_chain(inner) {
-            Expr::AddrOf(x) => *x,
-            other => Expr::Deref(Box::new(other)),
+            Expr::AddrOf(x) => x.into_inner(),
+            other => Expr::Deref(SubExpr::new(other)),
         },
-        Expr::Member(base, field) => Expr::Member(Box::new(fold_addr_chain(base)), field.clone()),
-        Expr::Arrow(base, field) => Expr::Arrow(Box::new(fold_addr_chain(base)), field.clone()),
-        Expr::AddrOf(inner) => Expr::AddrOf(Box::new(fold_addr_chain(inner))),
+        Expr::Member(base, field) => Expr::Member(SubExpr::new(fold_addr_chain(base)), field.clone()),
+        Expr::Arrow(base, field) => Expr::Arrow(SubExpr::new(fold_addr_chain(base)), field.clone()),
+        Expr::AddrOf(inner) => Expr::AddrOf(SubExpr::new(fold_addr_chain(inner))),
         other => other.clone(),
     }
 }
@@ -4659,7 +4659,7 @@ fn eval_init_word(
         if matches!(inner.as_ref(), Expr::Index(..) | Expr::Deref(_)) {
             let folded = fold_addr_chain(inner);
             if folded != **inner {
-                return eval_init_word(&Expr::AddrOf(Box::new(folded)), tctx, ictx);
+                return eval_init_word(&Expr::AddrOf(SubExpr::new(folded)), tctx, ictx);
             }
         }
     }
@@ -4684,7 +4684,7 @@ fn eval_init_word(
         }
         Expr::Ident(name) => Ok(InitWord::Sym(name.clone())),
         e if decays_to_static_address(e, tctx, ictx.global_types) => {
-            eval_init_word(&Expr::AddrOf(Box::new(e.clone())), tctx, ictx)
+            eval_init_word(&Expr::AddrOf(SubExpr::new(e.clone())), tctx, ictx)
         }
         Expr::AddrOf(inner) => match inner.as_ref() {
             Expr::Ident(name) => Ok(InitWord::Sym(name.clone())),
@@ -15714,7 +15714,7 @@ mod tests {
         assert_eq!(initialized_flexible_member(&given, &ty, &NullCtx), Some("p".into()));
         let designated = Expr::InitList(vec![Expr::DesignatedInit {
             field: "p".into(),
-            value: Box::new(Expr::StringLit("wx".into())),
+            value: SubExpr::new(Expr::StringLit("wx".into())),
         }]);
         assert_eq!(initialized_flexible_member(&designated, &ty, &NullCtx), Some("p".into()));
         let left_out = Expr::InitList(vec![Expr::CharLit(1)]);

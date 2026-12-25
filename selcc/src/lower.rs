@@ -10,7 +10,7 @@
 
 use crate::det_hash::{HashMap, HashSet};
 
-use crate::ast::{BinaryOp, Expr, Function, SizeofArg, Stmt, UnaryOp};
+use crate::ast::{BinaryOp, Expr, Function, SizeofArg, Stmt, SubExpr, UnaryOp};
 use crate::error::{Error, Result};
 use crate::ir::{Cond, IrOp, Label, VReg};
 use crate::target;
@@ -47,7 +47,6 @@ mod empty {
     static TYPES: LazyLock<HashMap<String, Type>> = LazyLock::new(HashMap::default);
     static PARAMS: LazyLock<HashMap<String, Vec<Type>>> = LazyLock::new(HashMap::default);
     static PROTO: LazyLock<HashMap<String, usize>> = LazyLock::new(HashMap::default);
-    static RETURNS: LazyLock<HashMap<String, &'static crate::ast::Function>> = LazyLock::new(HashMap::default);
 
     pub(super) fn set() -> &'static HashSet<String> {
         &SET
@@ -61,8 +60,13 @@ mod empty {
     pub(super) fn proto() -> &'static HashMap<String, usize> {
         &PROTO
     }
+    /// A function's operands keep their types in cells, so a table of
+    /// functions cannot be shared between threads: one per thread.
     pub(super) fn returns() -> &'static HashMap<String, &'static crate::ast::Function> {
-        &RETURNS
+        thread_local! {
+            static RETURNS: &'static HashMap<String, &'static crate::ast::Function> = Box::leak(Box::default());
+        }
+        RETURNS.with(|r| *r)
     }
 }
 
@@ -88,6 +92,68 @@ impl Globals<'_> {
     }
 }
 
+/// A part of the context that the types of expressions depend on: the
+/// names' types, the tags, the typedefs.  Changing it in any way takes
+/// a new [`type_stamp`], so that no operand keeps a type found before.
+struct TypeEnv<T>(T);
+
+impl<T> TypeEnv<T> {
+    fn new(v: T) -> Self {
+        TYPE_STAMP.with(TypeStamp::bump);
+        Self(v)
+    }
+}
+
+impl<T> std::ops::Deref for TypeEnv<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        &self.0
+    }
+}
+
+impl<T> std::ops::DerefMut for TypeEnv<T> {
+    fn deref_mut(&mut self) -> &mut T {
+        TYPE_STAMP.with(TypeStamp::bump);
+        &mut self.0
+    }
+}
+
+/// The stamp the operands' kept types are good for, and the context
+/// that last asked for one.
+#[derive(Default)]
+struct TypeStamp {
+    stamp: std::cell::Cell<u64>,
+    ctx: std::cell::Cell<u64>,
+    contexts: std::cell::Cell<u64>,
+}
+
+impl TypeStamp {
+    fn bump(&self) {
+        self.stamp.set(self.stamp.get() + 1);
+    }
+
+    fn next_ctx(&self) -> u64 {
+        self.contexts.set(self.contexts.get() + 1);
+        self.contexts.get()
+    }
+}
+
+thread_local! {
+    static TYPE_STAMP: TypeStamp = TypeStamp::default();
+}
+
+/// The stamp an operand's type found now is good for: a new one when
+/// `ctx`'s types changed, or another context asked last.
+fn type_stamp(ctx: &LowerCtx) -> u64 {
+    TYPE_STAMP.with(|s| {
+        if s.ctx.get() != ctx.type_ctx {
+            s.ctx.set(ctx.type_ctx);
+            s.bump();
+        }
+        s.stamp.get()
+    })
+}
+
 /// State maintained while lowering a single function.
 struct LowerCtx<'u> {
     ops: Vec<IrOp>,
@@ -98,7 +164,7 @@ struct LowerCtx<'u> {
     /// Map from variable name to its storage location.
     locals: HashMap<String, LocalStorage>,
     /// Type of each local variable.
-    local_types: HashMap<String, Type>,
+    local_types: TypeEnv<HashMap<String, Type>>,
     /// Known integer values for unescaped scalar locals.
     const_locals: HashMap<String, i64>,
     /// Known IEEE-754 single-precision bit patterns for unescaped float locals.
@@ -200,7 +266,7 @@ struct LowerCtx<'u> {
     /// above it.
     switch_assigned: Vec<HashSet<String>>,
     /// Names of global variables visible to this function.
-    globals: Globals<'u>,
+    globals: TypeEnv<Globals<'u>>,
     /// String literals collected during lowering (shared across functions).
     strings: Vec<String>,
     /// Wide string literals collected during lowering.
@@ -211,17 +277,17 @@ struct LowerCtx<'u> {
     /// label definition), supporting forward references.
     goto_labels: HashMap<String, Label>,
     /// Struct definitions from the translation unit.
-    struct_defs: Vec<(String, Vec<(String, Type)>)>,
+    struct_defs: TypeEnv<Vec<(String, Vec<(String, Type)>)>>,
     /// Per-tag `#pragma pack(N)` member-alignment caps from the
     /// translation unit. Storage sizing still uses the existing natural
     /// window policy, but member offsets must honor the cap.
-    struct_packs: Vec<(String, u8)>,
+    struct_packs: TypeEnv<Vec<(String, u8)>>,
     /// See `ast::TranslationUnit::packs_to_bytes`.
     packs_to_bytes: bool,
     /// Enum constants: name -> value.
     enum_constants: HashMap<String, i64>,
     /// Typedef mappings: name -> resolved type.
-    typedefs: Vec<(String, Type)>,
+    typedefs: TypeEnv<Vec<(String, Type)>>,
     /// Name of the current function (for generating static local symbols).
     func_name: String,
     /// Static local variables: (mangled_name, type, init_expr).
@@ -250,10 +316,10 @@ struct LowerCtx<'u> {
     /// striding a variable declared from it.
     vla_typedef_dims: HashMap<String, Vec<VReg>>,
     /// Set of known function names (from declarations and definitions).
-    known_functions: &'u HashSet<String>,
+    known_functions: TypeEnv<&'u HashSet<String>>,
     /// The functions declared by a prototype.  `globals` keeps each under
     /// its name with its return type, which is not an object to read.
-    declared_functions: &'u HashSet<String>,
+    declared_functions: TypeEnv<&'u HashSet<String>>,
     /// The functions a call to which does not return.
     noreturn_functions: &'u HashSet<String>,
     /// Return type of the current function (for implicit return warning).
@@ -270,7 +336,7 @@ struct LowerCtx<'u> {
     /// the callee returns a struct by value (and how many words) so that
     /// the caller can route the result through the R0:R1 / hidden-pointer
     /// ABI. Populated by `emit_module` before lowering each function.
-    function_return_types: &'u HashMap<String, Type>,
+    function_return_types: TypeEnv<&'u HashMap<String, Type>>,
     /// Parameter types of every function defined or declared in this
     /// translation unit, keyed by function name. Used at call sites to
     /// implement C99 6.5.2.2p7's "implicitly converted, as if by
@@ -323,6 +389,8 @@ struct LowerCtx<'u> {
     /// The target of the assignment a statement throws the value of
     /// away: a bit-field's value need not be cut for it.
     discarded_target: Option<*const Expr>,
+    /// This context's own number, for [`type_stamp`].
+    type_ctx: u64,
 }
 
 /// Snapshot of the variable-name binding state at block-scope entry.
@@ -385,7 +453,7 @@ impl LowerCtx<'_> {
             next_vreg: 0,
             next_label: 0,
             locals: HashMap::default(),
-            local_types: HashMap::default(),
+            local_types: TypeEnv::new(HashMap::default()),
             const_locals: HashMap::default(),
             const_float_locals: HashMap::default(),
             const_bitfield_locals: HashMap::default(),
@@ -426,16 +494,16 @@ impl LowerCtx<'_> {
             warned: std::cell::RefCell::default(),
             volatile_loads: Vec::new(),
             inner_spans: Vec::new(),
-            globals: Globals { unit: empty::types(), own: HashMap::default() },
+            globals: TypeEnv::new(Globals { unit: empty::types(), own: HashMap::default() }),
             strings: Vec::new(),
             wide_strings: Vec::new(),
             loop_stack: Vec::new(),
             goto_labels: HashMap::default(),
-            struct_defs: Vec::new(),
-            struct_packs: Vec::new(),
+            struct_defs: TypeEnv::new(Vec::new()),
+            struct_packs: TypeEnv::new(Vec::new()),
             packs_to_bytes: false,
             enum_constants: HashMap::default(),
-            typedefs: Vec::new(),
+            typedefs: TypeEnv::new(Vec::new()),
             func_name: String::new(),
             static_locals: Vec::new(),
             const_template_counter: 0,
@@ -444,14 +512,14 @@ impl LowerCtx<'_> {
             vla_dim_vregs: HashMap::default(),
             vla_typedefs: HashMap::default(),
             vla_typedef_dims: HashMap::default(),
-            known_functions: empty::set(),
-            declared_functions: empty::set(),
+            known_functions: TypeEnv::new(empty::set()),
+            declared_functions: TypeEnv::new(empty::set()),
             noreturn_functions: empty::set(),
             return_type: Type::Void,
             switch_labels: Vec::new(),
             switch_assigned: Vec::new(),
             switch_label_idx: 0,
-            function_return_types: empty::types(),
+            function_return_types: TypeEnv::new(empty::types()),
             function_param_types: empty::params(),
             returns: empty::returns(),
             prototyped: empty::proto(),
@@ -465,6 +533,7 @@ impl LowerCtx<'_> {
             escape_all: HashSet::default(),
             escape_reach: HashMap::default(),
             discarded_target: None,
+            type_ctx: TYPE_STAMP.with(|s| s.next_ctx()),
         }
     }
 
@@ -612,7 +681,7 @@ impl LowerCtx<'_> {
     /// declarations from sibling scopes.
     fn restore_scope(&mut self, snap: ScopeSnapshot) {
         self.locals = snap.locals;
-        self.local_types = snap.local_types;
+        *self.local_types = snap.local_types;
         self.const_locals = snap.const_locals;
         self.const_float_locals = snap.const_float_locals;
         self.const_bitfield_locals = snap.const_bitfield_locals;
@@ -726,7 +795,7 @@ impl LowerCtx<'_> {
 
 impl TypeCtx for LowerCtx<'_> {
     fn resolve_tag(&self, name: &str) -> Option<&[(String, Type)]> {
-        for (def_name, def_fields) in &self.struct_defs {
+        for (def_name, def_fields) in self.struct_defs.iter() {
             if def_name == name && !def_fields.is_empty() {
                 return Some(def_fields.as_slice());
             }
@@ -797,15 +866,15 @@ fn float_class_expr(ctx: &LowerCtx, name: &str, args: &[Expr]) -> Option<Expr> {
 /// compared, as the math.h macros read it.
 pub(crate) fn float_class_c(which: &str, x: &Expr) -> Option<Expr> {
     let u = |v: i64| Expr::IntLit(v, IntSuffix::U);
-    let bin = |op, l: Expr, r: Expr| Expr::Binary { op, lhs: Box::new(l), rhs: Box::new(r) };
+    let bin = |op, l: Expr, r: Expr| Expr::Binary { op, lhs: SubExpr::new(l), rhs: SubExpr::new(r) };
     let pun = Type::Union {
         name: None,
         fields: vec![("f".into(), Type::Float), ("u".into(), Type::Unsigned(Box::new(Type::Int)))],
         packed: 0,
     };
-    let x = Expr::Cast(Type::Float, Box::new(x.clone()));
-    let literal = Expr::InitList(vec![Expr::DesignatedInit { field: "f".into(), value: Box::new(x) }]);
-    let bits = Expr::Member(Box::new(Expr::Cast(pun, Box::new(literal))), "u".into());
+    let x = Expr::Cast(Type::Float, SubExpr::new(x.clone()));
+    let literal = Expr::InitList(vec![Expr::DesignatedInit { field: "f".into(), value: SubExpr::new(x) }]);
+    let bits = Expr::Member(SubExpr::new(Expr::Cast(pun, SubExpr::new(literal))), "u".into());
     Some(match which {
         "isnan" => bin(BinaryOp::Gt, bin(BinaryOp::BitAnd, bits, u(0x7FFF_FFFF)), u(0x7F80_0000)),
         "isinf" => bin(BinaryOp::Eq, bin(BinaryOp::BitAnd, bits, u(0x7FFF_FFFF)), u(0x7F80_0000)),
@@ -816,7 +885,7 @@ pub(crate) fn float_class_c(which: &str, x: &Expr) -> Option<Expr> {
             bin(BinaryOp::Sub, bin(BinaryOp::BitAnd, bits, u(0x7F80_0000)), u(0x0080_0000)),
             u(0x7F00_0000),
         ),
-        "signbit" => Expr::Cast(Type::Int, Box::new(bin(BinaryOp::Shr, bits, u(31)))),
+        "signbit" => Expr::Cast(Type::Int, SubExpr::new(bin(BinaryOp::Shr, bits, u(31)))),
         _ => return None,
     })
 }
@@ -3423,18 +3492,18 @@ pub fn lower_function_with_known(
     unit: &LowerUnitCtx<'_>,
 ) -> Result<LowerResult> {
     let mut ctx = LowerCtx::new();
-    ctx.globals = Globals { unit: global_types, own: HashMap::default() };
-    ctx.struct_defs = struct_defs.to_vec();
-    ctx.struct_packs = unit.struct_packs.to_vec();
+    *ctx.globals = Globals { unit: global_types, own: HashMap::default() };
+    *ctx.struct_defs = struct_defs.to_vec();
+    *ctx.struct_packs = unit.struct_packs.to_vec();
     ctx.packs_to_bytes = unit.packs_to_bytes;
-    ctx.typedefs = typedefs.to_vec();
+    *ctx.typedefs = typedefs.to_vec();
     ctx.func_name = func.name.clone();
     ctx.return_type = func.return_type.clone();
-    ctx.known_functions = unit.known_functions;
-    ctx.declared_functions = unit.declared_functions;
+    *ctx.known_functions = unit.known_functions;
+    *ctx.declared_functions = unit.declared_functions;
     ctx.noreturn_functions = unit.noreturn_functions;
     ctx.asm_specs = unit.asm_specs.to_vec();
-    ctx.function_return_types = unit.function_return_types;
+    *ctx.function_return_types = unit.function_return_types;
     ctx.function_param_types = unit.function_param_types;
     ctx.returns = unit.returns;
     ctx.prototyped = unit.prototyped;
@@ -4424,7 +4493,7 @@ fn lower_asm(ctx: &mut LowerCtx, index: &str, args: &[Expr]) -> Result<VReg> {
             ctx.locals.insert(ptr.clone(), LocalStorage::Reg(addr));
             ctx.local_types.insert(ptr.clone(), Type::Pointer(Box::new(ty.clone())));
             bound.push(ptr.clone());
-            Expr::Deref(Box::new(Expr::Ident(ptr)))
+            Expr::Deref(SubExpr::new(Expr::Ident(ptr)))
         };
         out_types.push(ty);
         let reg = take_reg(&which)?;
@@ -4592,8 +4661,8 @@ fn lower_asm(ctx: &mut LowerCtx, index: &str, args: &[Expr]) -> Result<VReg> {
         ctx.local_types.insert(tmp.clone(), out_types[i].clone());
         bound.push(tmp.clone());
         let assign = Expr::Assign {
-            target: Box::new(out_targets[i].clone()),
-            value: Box::new(Expr::Ident(tmp)),
+            target: SubExpr::new(out_targets[i].clone()),
+            value: SubExpr::new(Expr::Ident(tmp)),
         };
         if let Err(e) = lower_expr(ctx, &assign) {
             result = Err(e);
@@ -5831,7 +5900,7 @@ fn resolve_struct_fields<'a>(ty: &'a Type, ctx: &'a LowerCtx) -> Option<&'a [(St
             if fields.is_empty() {
                 // Named struct/union reference with no inline fields — look up in defs.
                 if let Some(sname) = name {
-                    for (def_name, def_fields) in &ctx.struct_defs {
+                    for (def_name, def_fields) in ctx.struct_defs.iter() {
                         if def_name == sname && !def_fields.is_empty() {
                             return Some(def_fields.as_slice());
                         }
@@ -5849,7 +5918,7 @@ fn resolve_struct_fields<'a>(ty: &'a Type, ctx: &'a LowerCtx) -> Option<&'a [(St
                 return resolve_struct_fields(td_ty, ctx);
             }
             // Also try struct_defs directly (typedef name might match struct name).
-            for (def_name, def_fields) in &ctx.struct_defs {
+            for (def_name, def_fields) in ctx.struct_defs.iter() {
                 if def_name == name {
                     return Some(def_fields.as_slice());
                 }
@@ -7205,7 +7274,7 @@ fn emit_bitfield_load(ctx: &mut LowerCtx, container_addr: VReg, info: &BitfieldI
 /// local it names, `static int *p = a;` with `a` a static local too, by
 /// the symbol it is emitted under.
 fn name_static_locals(ctx: &LowerCtx, e: &Expr) -> Expr {
-    let r = |x: &Expr| Box::new(name_static_locals(ctx, x));
+    let r = |x: &Expr| SubExpr::new(name_static_locals(ctx, x));
     match e {
         Expr::Ident(n) => match ctx.locals.get(n) {
             Some(LocalStorage::Static(sym)) => Expr::Ident(sym.clone()),
@@ -7842,12 +7911,12 @@ pub(crate) fn int_literal_type(val: i64, suffix: IntSuffix) -> Type {
 /// type (e.g. an unresolved typedef in dead code), the original order is
 /// preserved so existing callers that rely on the literal AST shape keep
 /// working.
-fn canonical_index_operands<'a>(
-    base: &'a Expr,
-    idx: &'a Expr,
+fn canonical_index_operands<'a, E: Typed>(
+    base: &'a E,
+    idx: &'a E,
     ctx: &LowerCtx,
-) -> (&'a Expr, &'a Expr) {
-    let base_is_ptr = expr_type(base, ctx)
+) -> (&'a E, &'a E) {
+    let base_is_ptr = base.ty(ctx)
         .as_ref()
         .map(|t| {
             let r = resolve_type_chain(t, ctx);
@@ -7857,7 +7926,7 @@ fn canonical_index_operands<'a>(
     if base_is_ptr {
         return (base, idx);
     }
-    let idx_is_ptr = expr_type(idx, ctx)
+    let idx_is_ptr = idx.ty(ctx)
         .as_ref()
         .map(|t| {
             let r = resolve_type_chain(t, ctx);
@@ -7890,6 +7959,30 @@ fn function_designator(ctx: &LowerCtx, e: &Expr) -> bool {
         }
         _ => false,
     }
+}
+
+/// An expression or an operand, whose type can be asked.
+trait Typed {
+    fn ty(&self, ctx: &LowerCtx) -> Option<Type>;
+}
+
+impl Typed for Expr {
+    fn ty(&self, ctx: &LowerCtx) -> Option<Type> {
+        expr_type(self, ctx)
+    }
+}
+
+impl Typed for SubExpr {
+    fn ty(&self, ctx: &LowerCtx) -> Option<Type> {
+        sub_type(self, ctx)
+    }
+}
+
+/// [`expr_type`] of an operand, found once for as long as nothing it
+/// depends on changes: asked again at every level of a long expression,
+/// each level would find its whole subtree's types again.
+fn sub_type(e: &SubExpr, ctx: &LowerCtx) -> Option<Type> {
+    e.memo_type(type_stamp(ctx), |x| expr_type(x, ctx))
 }
 
 fn expr_type(expr: &Expr, ctx: &LowerCtx) -> Option<Type> {
@@ -7941,12 +8034,12 @@ fn expr_type(expr: &Expr, ctx: &LowerCtx) -> Option<Type> {
             // its unsigned type.  `~c` is then treated as unsigned, and C99
             // 6.5.3.3 p4 makes it a *signed* int -- so widening it to 64 bits
             // zero-extended and `>>` shifted in zeros.
-            expr_type(operand, ctx).map(|t| resolve_type(&t, ctx).integer_promoted())
+            sub_type(operand, ctx).map(|t| resolve_type(&t, ctx).integer_promoted())
         }
         Expr::Binary { op, lhs, rhs } => {
             // Apply integer promotions, then usual arithmetic conversions.
-            let lt = expr_type(lhs, ctx).map(|t| resolve_type(&t, ctx).integer_promoted());
-            let rt = expr_type(rhs, ctx).map(|t| resolve_type(&t, ctx).integer_promoted());
+            let lt = sub_type(lhs, ctx).map(|t| resolve_type(&t, ctx).integer_promoted());
+            let rt = sub_type(rhs, ctx).map(|t| resolve_type(&t, ctx).integer_promoted());
             if matches!(
                 op,
                 BinaryOp::Eq
@@ -8010,7 +8103,7 @@ fn expr_type(expr: &Expr, ctx: &LowerCtx) -> Option<Type> {
             }
         }
         Expr::Deref(inner) => {
-            let inner_ty = expr_type(inner, ctx)?;
+            let inner_ty = sub_type(inner, ctx)?;
             // Resolve typedef chains so `*p` on a `typedef int(*P)[3]; P p`
             // reports an `int[3]` value type, not None. Without this the
             // outer `[i]` cannot compute the `sizeof(int)` stride and
@@ -8031,7 +8124,7 @@ fn expr_type(expr: &Expr, ctx: &LowerCtx) -> Option<Type> {
             // C99 6.5.2.1: subscript is commutative; `2[arr]` is equivalent
             // to `arr[2]`. Find which operand is the pointer / array.
             let (base, _) = canonical_index_operands(a, b, ctx);
-            let base_ty = expr_type(base, ctx)?;
+            let base_ty = sub_type(base, ctx)?;
             // See Deref above for why typedef resolution is required.
             let resolved = resolve_type_chain(&base_ty, ctx);
             match resolved.unqualified() {
@@ -8049,7 +8142,7 @@ fn expr_type(expr: &Expr, ctx: &LowerCtx) -> Option<Type> {
             }
         }
         Expr::Member(base, field) => {
-            let base_ty = expr_type(base, ctx)?;
+            let base_ty = sub_type(base, ctx)?;
             let fields = resolve_struct_fields(&base_ty, ctx)?;
             let fty = if is_union_type(&base_ty, ctx) {
                 union_field_type(fields, field, ctx)?
@@ -8061,7 +8154,7 @@ fn expr_type(expr: &Expr, ctx: &LowerCtx) -> Option<Type> {
             Some(qualify_member_from_base(&base_ty, fty, ctx))
         }
         Expr::Arrow(base, field) => {
-            let base_ty = expr_type(base, ctx)?;
+            let base_ty = sub_type(base, ctx)?;
             // Resolve typedef chains so `p->x` on `typedef struct S *SP; SP p`
             // can find the pointee struct.
             let base_ty = resolve_type_chain(&base_ty, ctx);
@@ -8084,16 +8177,16 @@ fn expr_type(expr: &Expr, ctx: &LowerCtx) -> Option<Type> {
                 None
             }
         }
-        Expr::Assign { target, .. } | Expr::CompoundAssign { target, .. } => expr_type(target, ctx),
-        Expr::Comma(_, rhs) => expr_type(rhs, ctx),
+        Expr::Assign { target, .. } | Expr::CompoundAssign { target, .. } => sub_type(target, ctx),
+        Expr::Comma(_, rhs) => sub_type(rhs, ctx),
         Expr::AddrOf(inner) => match inner.as_ref() {
-            Expr::Deref(p) if expr_type(p, ctx).is_some_and(|t| matches!(resolve_type(&t, ctx).unqualified(), Type::FunctionPtr { .. })) => {
-                expr_type(p, ctx)
+            Expr::Deref(p) if sub_type(p, ctx).is_some_and(|t| matches!(resolve_type(&t, ctx).unqualified(), Type::FunctionPtr { .. })) => {
+                sub_type(p, ctx)
             }
-            _ => expr_type(inner, ctx).map(|t| Type::Pointer(Box::new(t))),
+            _ => sub_type(inner, ctx).map(|t| Type::Pointer(Box::new(t))),
         },
         Expr::PostInc(inner) | Expr::PostDec(inner) | Expr::PreInc(inner) | Expr::PreDec(inner) => {
-            expr_type(inner, ctx)
+            sub_type(inner, ctx)
         }
         // C99 6.5.15: result type of `?:` follows the usual arithmetic
         // conversion of the second/third operands. For aggregate
@@ -8114,8 +8207,8 @@ fn expr_type(expr: &Expr, ctx: &LowerCtx) -> Option<Type> {
                     _ => t,
                 })
             };
-            let tt = decay(expr_type(then_expr, ctx));
-            let et = decay(expr_type(else_expr, ctx));
+            let tt = decay(sub_type(then_expr, ctx));
+            let et = decay(sub_type(else_expr, ctx));
             match (&tt, &et) {
                 // Both arithmetic: integer promotion then usual arithmetic
                 // conversions (C99 6.5.15p5, 6.3.1.1, 6.3.1.8).
@@ -8886,7 +8979,7 @@ fn lower_expr_inner(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
                 let total = args
                     .iter()
                     .cloned()
-                    .reduce(|lhs, rhs| Expr::Binary { op: BinaryOp::Mul, lhs: Box::new(lhs), rhs: Box::new(rhs) })
+                    .reduce(|lhs, rhs| Expr::Binary { op: BinaryOp::Mul, lhs: SubExpr::new(lhs), rhs: SubExpr::new(rhs) })
                     .ok_or_else(|| Error::Compile { msg: format!("the type name {typedef} with no bounds") })?;
                 fix_vla_typedef(ctx, typedef, &ty, &crate::ast::VlaDims { total, dims: args.clone() })?;
                 let dst = ctx.alloc_vreg();
@@ -9520,7 +9613,7 @@ fn lower_expr_inner(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
             // Subscript is commutative (`2[arr]` == `arr[2]`); pick the
             // pointer / array operand as the base.
             let (base, idx) = canonical_index_operands(a, b, ctx);
-            if let Expr::Ident(name) = base {
+            if let Expr::Ident(name) = &**base {
                 if let Some(index) = const_index_expr(ctx, idx) {
                     if let Some((items, elem_ty, _)) =
                         ctx.const_array_literal_ptrs.get(name).cloned()
@@ -14816,14 +14909,14 @@ fn lower_compound_assign(
         }
         let combined = Expr::Binary {
             op,
-            lhs: Box::new(target.clone()),
-            rhs: Box::new(value.clone()),
+            lhs: SubExpr::new(target.clone()),
+            rhs: SubExpr::new(value.clone()),
         };
         return lower_expr(
             ctx,
             &Expr::Assign {
-                target: Box::new(target.clone()),
-                value: Box::new(combined),
+                target: SubExpr::new(target.clone()),
+                value: SubExpr::new(combined),
             },
         );
     }
@@ -14843,20 +14936,20 @@ fn lower_compound_assign(
             let name = format!("\u{1}lvalue{}", ctx.next_vreg);
             ctx.locals.insert(name.clone(), LocalStorage::Reg(addr));
             ctx.local_types.insert(name.clone(), Type::Pointer(Box::new(tty.clone())));
-            Expr::Deref(Box::new(Expr::Ident(name)))
+            Expr::Deref(SubExpr::new(Expr::Ident(name)))
         } else {
             target.clone()
         };
         let combined = Expr::Binary {
             op,
-            lhs: Box::new(target.clone()),
-            rhs: Box::new(value.clone()),
+            lhs: SubExpr::new(target.clone()),
+            rhs: SubExpr::new(value.clone()),
         };
         return lower_expr(
             ctx,
             &Expr::Assign {
-                target: Box::new(target),
-                value: Box::new(combined),
+                target: SubExpr::new(target),
+                value: SubExpr::new(combined),
             },
         );
     }
@@ -17129,7 +17222,7 @@ fn is_aggregate_type(ty: &Type, ctx: &LowerCtx) -> bool {
                 return is_aggregate_type(td_ty, ctx);
             }
             // Typedef may alias a struct tag directly.
-            for (def_name, def_fields) in &ctx.struct_defs {
+            for (def_name, def_fields) in ctx.struct_defs.iter() {
                 if def_name == name && !def_fields.is_empty() {
                     return true;
                 }

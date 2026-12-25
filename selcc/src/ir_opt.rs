@@ -2982,34 +2982,74 @@ fn is_block_boundary(op: &IrOp) -> bool {
 /// destinations are normally fresh single-def vregs).
 /// Drop every cached constant that lives in `d`, in either map.  A 64-bit
 /// entry names its low vreg, so writing either half of the pair ends it.
-fn forget_vreg(live32: &mut HashMap<i64, VReg>, live64: &mut HashMap<i64, VReg>, d: VReg) {
-    live32.retain(|_, v| *v != d);
-    live64.retain(|_, v| *v != d && *v + 1 != d);
+fn forget_vreg(live: &mut LiveConsts, d: VReg) {
+    for val in live.held32.remove(&d).into_iter().flatten() {
+        if live.live32.get(&val) == Some(&d) {
+            live.live32.remove(&val);
+        }
+    }
+    for lo in [Some(d), d.checked_sub(1)].into_iter().flatten() {
+        for val in live.held64.remove(&lo).into_iter().flatten() {
+            if live.live64.get(&val) == Some(&lo) {
+                live.live64.remove(&val);
+            }
+        }
+    }
+}
+
+/// The constants a block has loaded, by value, and the values each
+/// register was given: forgetting a register's by looking through all
+/// of them took the block's constants times its writes.  A value given
+/// to a register keeps its place in `held` once it has gone; it is
+/// dropped from `live` only while that register still holds it.
+#[derive(Default)]
+struct LiveConsts {
+    /// Immediate value -> vreg currently holding it in this block.
+    live32: HashMap<i64, VReg>,
+    /// 64-bit immediate value -> lo vreg of the pair holding it.
+    live64: HashMap<i64, VReg>,
+    held32: HashMap<VReg, Vec<i64>>,
+    held64: HashMap<VReg, Vec<i64>>,
+}
+
+impl LiveConsts {
+    fn clear(&mut self) {
+        self.live32.clear();
+        self.live64.clear();
+        self.held32.clear();
+        self.held64.clear();
+    }
+
+    fn insert32(&mut self, val: i64, d: VReg) {
+        self.live32.insert(val, d);
+        self.held32.entry(d).or_default().push(val);
+    }
+
+    fn insert64(&mut self, val: i64, lo: VReg) {
+        self.live64.insert(val, lo);
+        self.held64.entry(lo).or_default().push(val);
+    }
 }
 
 pub fn cse_constant_loads(ops: &[IrOp]) -> Vec<IrOp> {
-    // Map immediate value -> vreg currently holding it in this block.
-    let mut live32: HashMap<i64, VReg> = HashMap::default();
-    // Map 64-bit immediate value -> lo vreg of the pair holding it.
-    let mut live64: HashMap<i64, VReg> = HashMap::default();
+    let mut live = LiveConsts::default();
     let mut out = Vec::with_capacity(ops.len());
 
     for op in ops {
         if is_block_boundary(op) {
-            live32.clear();
-            live64.clear();
+            live.clear();
             out.push(op.clone());
             continue;
         }
 
         match op {
             IrOp::LoadImm(dst, val) => {
-                if let Some(&src) = live32.get(val) {
+                if let Some(&src) = live.live32.get(val) {
                     if src != *dst {
                         // `dst` now holds `val`, whatever constant was
                         // cached against it before: left cached, a later
                         // load of that one became a Copy of `val`.
-                        forget_vreg(&mut live32, &mut live64, *dst);
+                        forget_vreg(&mut live, *dst);
                         out.push(IrOp::Copy(*dst, src));
                     } else {
                         out.push(op.clone());
@@ -3021,25 +3061,25 @@ pub fn cse_constant_loads(ops: &[IrOp]) -> Vec<IrOp> {
                     // different constants left the first value cached
                     // against it, and the next load of that value became a
                     // Copy of the second.
-                    forget_vreg(&mut live32, &mut live64, *dst);
+                    forget_vreg(&mut live, *dst);
                     out.push(IrOp::LoadImm(*dst, *val));
-                    live32.insert(*val, *dst);
+                    live.insert32(*val, *dst);
                 }
             }
             IrOp::LoadImm64(dst, val) => {
-                if let Some(&src) = live64.get(val) {
+                if let Some(&src) = live.live64.get(val) {
                     if src != *dst {
-                        forget_vreg(&mut live32, &mut live64, *dst);
-                        forget_vreg(&mut live32, &mut live64, *dst + 1);
+                        forget_vreg(&mut live, *dst);
+                        forget_vreg(&mut live, *dst + 1);
                         out.push(IrOp::Copy64(*dst, src));
                     } else {
                         out.push(op.clone());
                     }
                 } else {
-                    forget_vreg(&mut live32, &mut live64, *dst);
-                    forget_vreg(&mut live32, &mut live64, *dst + 1);
+                    forget_vreg(&mut live, *dst);
+                    forget_vreg(&mut live, *dst + 1);
                     out.push(IrOp::LoadImm64(*dst, *val));
-                    live64.insert(*val, *dst);
+                    live.insert64(*val, *dst);
                 }
             }
             other => {
@@ -3054,7 +3094,7 @@ pub fn cse_constant_loads(ops: &[IrOp]) -> Vec<IrOp> {
         // CondMove) must not be reused.
         if !matches!(op, IrOp::LoadImm(..) | IrOp::LoadImm64(..)) {
             for d in dest_vregs(op) {
-                forget_vreg(&mut live32, &mut live64, d);
+                forget_vreg(&mut live, d);
             }
         }
     }
@@ -3348,9 +3388,19 @@ pub fn select_on_compares(ops: &[IrOp]) -> Vec<IrOp> {
         }
         None
     };
+    // The ops reading each vreg, each op once.
+    let mut readers: HashMap<VReg, usize> = HashMap::default();
+    for op in ops {
+        let mut srcs = source_vregs(op);
+        srcs.sort_unstable();
+        srcs.dedup();
+        for v in srcs {
+            *readers.entry(v).or_default() += 1;
+        }
+    }
     // Reads of v but by the op at `at`: a conditional move reads what it
     // writes.
-    let reads = |v: VReg, at: usize| ops.iter().enumerate().filter(|&(k, op)| k != at && source_vregs(op).contains(&v)).count();
+    let reads = |v: VReg, at: usize| readers.get(&v).copied().unwrap_or(0) - usize::from(source_vregs(&ops[at]).contains(&v));
     let complement = |c: Cond| match c {
         Cond::Eq => Some(Cond::Ne),
         Cond::Ne => Some(Cond::Eq),

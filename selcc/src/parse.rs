@@ -2,7 +2,7 @@
 // parse.rs --- Recursive-descent C parser with Pratt expression parsing
 // Copyright (c) 2026 Jakob Kastelic
 
-use crate::ast::{BinaryOp, Expr, Function, GlobalDecl, SizeofArg, Stmt, TranslationUnit, UnaryOp, VlaDims};
+use crate::ast::{BinaryOp, Expr, Function, GlobalDecl, SizeofArg, Stmt, SubExpr, TranslationUnit, UnaryOp, VlaDims};
 use crate::error::Error;
 use crate::lex::Lexer;
 use crate::token::Token;
@@ -2164,7 +2164,7 @@ impl<'a> Parser<'a> {
             self.advance()?;
         }
         self.expect(&Token::RParen)?;
-        Ok(Expr::Cast(Type::Unsigned(Box::new(Type::Int)), Box::new(Expr::IntLit(offset, crate::token::IntSuffix::None))))
+        Ok(Expr::Cast(Type::Unsigned(Box::new(Type::Int)), SubExpr::new(Expr::IntLit(offset, crate::token::IntSuffix::None))))
     }
 
     /// `ty` with its typedefs and qualifiers peeled.
@@ -3254,7 +3254,7 @@ impl<'a> Parser<'a> {
             self.advance()?;
             for (op, expr) in self.parse_asm_operands()? {
                 outputs.push(op);
-                args.push(Expr::AddrOf(Box::new(expr)));
+                args.push(Expr::AddrOf(SubExpr::new(expr)));
             }
         }
         if self.current == Token::Colon {
@@ -4584,8 +4584,8 @@ impl<'a> Parser<'a> {
         let runtime: Vec<Expr> = dims.iter().filter_map(|(_, e)| e.clone()).collect();
         let vla_dim = runtime.iter().cloned().reduce(|lhs, rhs| Expr::Binary {
             op: BinaryOp::Mul,
-            lhs: Box::new(lhs),
-            rhs: Box::new(rhs),
+            lhs: SubExpr::new(lhs),
+            rhs: SubExpr::new(rhs),
         });
         let vla_dim = vla_dim.map(|total| VlaDims {
             total,
@@ -4753,8 +4753,8 @@ impl<'a> Parser<'a> {
             .cloned()
             .reduce(|lhs, rhs| Expr::Binary {
                 op: BinaryOp::Mul,
-                lhs: Box::new(lhs),
-                rhs: Box::new(rhs),
+                lhs: SubExpr::new(lhs),
+                rhs: SubExpr::new(rhs),
             })
             .map(|total| VlaDims { total, dims: runtime });
         let mut elem_ty = base;
@@ -5003,13 +5003,13 @@ impl<'a> Parser<'a> {
             Some(t) if !self.length_unknown(&t) => Expr::Sizeof(Box::new(crate::ast::SizeofArg::Type(t))),
             Some(t) if has_side_effects(&expr) => match (expr, t) {
                 (Expr::Deref(p), Type::Typedef(n)) if self.vla_typedef_names.contains(&n) => {
-                    Expr::Comma(p, Box::new(Expr::Sizeof(Box::new(crate::ast::SizeofArg::Type(Type::Typedef(n))))))
+                    Expr::Comma(p, SubExpr::new(Expr::Sizeof(Box::new(crate::ast::SizeofArg::Type(Type::Typedef(n))))))
                 }
                 // `sizeof a[i++]` for `int a[n][m]`: i++, then the size
                 // of a row, which no index changes.
                 (Expr::Index(a, i), _) if !has_side_effects(&a) => {
-                    let row = Expr::Index(a, Box::new(Expr::IntLit(0, crate::token::IntSuffix::None)));
-                    Expr::Comma(i, Box::new(Expr::Sizeof(Box::new(crate::ast::SizeofArg::Expr(row)))))
+                    let row = Expr::Index(a, SubExpr::new(Expr::IntLit(0, crate::token::IntSuffix::None)));
+                    Expr::Comma(i, SubExpr::new(Expr::Sizeof(Box::new(crate::ast::SizeofArg::Expr(row)))))
                 }
                 (e, _) => Expr::Sizeof(Box::new(crate::ast::SizeofArg::Expr(e))),
             },
@@ -5981,11 +5981,11 @@ impl<'a> Parser<'a> {
             value = match designator {
                 Designator::Field(field) => Expr::DesignatedInit {
                     field,
-                    value: Box::new(value),
+                    value: SubExpr::new(value),
                 },
                 Designator::Index(index) => Expr::ArrayDesignator {
-                    index: Box::new(index),
-                    value: Box::new(value),
+                    index: SubExpr::new(index),
+                    value: SubExpr::new(value),
                 },
             };
         }
@@ -6244,7 +6244,7 @@ impl<'a> Parser<'a> {
         while self.current == Token::Comma {
             self.advance()?;
             let rhs = self.parse_assign()?;
-            expr = Expr::Comma(Box::new(expr), Box::new(rhs));
+            expr = Expr::Comma(SubExpr::new(expr), SubExpr::new(rhs));
         }
         Ok(expr)
     }
@@ -6257,8 +6257,8 @@ impl<'a> Parser<'a> {
             self.advance()?;
             let value = self.parse_assign()?;
             return Ok(Expr::Assign {
-                target: Box::new(expr),
-                value: Box::new(value),
+                target: SubExpr::new(expr),
+                value: SubExpr::new(value),
             });
         }
 
@@ -6281,8 +6281,8 @@ impl<'a> Parser<'a> {
             let value = self.parse_assign()?;
             return Ok(Expr::CompoundAssign {
                 op,
-                target: Box::new(expr),
-                value: Box::new(value),
+                target: SubExpr::new(expr),
+                value: SubExpr::new(value),
             });
         }
 
@@ -6298,9 +6298,9 @@ impl<'a> Parser<'a> {
             self.expect(&Token::Colon)?;
             let else_expr = self.parse_ternary()?;
             Ok(Expr::Ternary {
-                cond: Box::new(cond),
-                then_expr: Box::new(then_expr),
-                else_expr: Box::new(else_expr),
+                cond: SubExpr::new(cond),
+                then_expr: SubExpr::new(then_expr),
+                else_expr: SubExpr::new(else_expr),
             })
         } else {
             Ok(cond)
@@ -6341,8 +6341,8 @@ impl<'a> Parser<'a> {
             let rhs = self.parse_binary(prec + 1)?;
             lhs = Expr::Binary {
                 op,
-                lhs: Box::new(lhs),
-                rhs: Box::new(rhs),
+                lhs: SubExpr::new(lhs),
+                rhs: SubExpr::new(rhs),
             };
         }
 
@@ -6356,7 +6356,7 @@ impl<'a> Parser<'a> {
                 let operand = self.parse_unary()?;
                 Ok(Expr::Unary {
                     op: UnaryOp::Plus,
-                    operand: Box::new(operand),
+                    operand: SubExpr::new(operand),
                 })
             }
             Token::Minus => {
@@ -6364,7 +6364,7 @@ impl<'a> Parser<'a> {
                 let operand = self.parse_unary()?;
                 Ok(Expr::Unary {
                     op: UnaryOp::Neg,
-                    operand: Box::new(operand),
+                    operand: SubExpr::new(operand),
                 })
             }
             Token::Tilde => {
@@ -6372,7 +6372,7 @@ impl<'a> Parser<'a> {
                 let operand = self.parse_unary()?;
                 Ok(Expr::Unary {
                     op: UnaryOp::BitNot,
-                    operand: Box::new(operand),
+                    operand: SubExpr::new(operand),
                 })
             }
             Token::Bang => {
@@ -6380,13 +6380,13 @@ impl<'a> Parser<'a> {
                 let operand = self.parse_unary()?;
                 Ok(Expr::Unary {
                     op: UnaryOp::LogNot,
-                    operand: Box::new(operand),
+                    operand: SubExpr::new(operand),
                 })
             }
             Token::Star => {
                 self.advance()?;
                 let operand = self.parse_unary()?;
-                Ok(Expr::Deref(Box::new(operand)))
+                Ok(Expr::Deref(SubExpr::new(operand)))
             }
             Token::Amp => {
                 self.advance()?;
@@ -6408,17 +6408,17 @@ impl<'a> Parser<'a> {
                         return Err(self.err(format!("& of `{n}`, of type void, which designates no object (C99 6.5.3.2p1)")));
                     }
                 }
-                Ok(Expr::AddrOf(Box::new(operand)))
+                Ok(Expr::AddrOf(SubExpr::new(operand)))
             }
             Token::PlusPlus => {
                 self.advance()?;
                 let operand = self.parse_unary()?;
-                Ok(Expr::PreInc(Box::new(operand)))
+                Ok(Expr::PreInc(SubExpr::new(operand)))
             }
             Token::MinusMinus => {
                 self.advance()?;
                 let operand = self.parse_unary()?;
-                Ok(Expr::PreDec(Box::new(operand)))
+                Ok(Expr::PreDec(SubExpr::new(operand)))
             }
             _ => self.parse_postfix(),
         }
@@ -6437,17 +6437,17 @@ impl<'a> Parser<'a> {
                     self.advance()?;
                     let idx = self.parse_expr()?;
                     self.expect(&Token::RBracket)?;
-                    expr = Expr::Index(Box::new(expr), Box::new(idx));
+                    expr = Expr::Index(SubExpr::new(expr), SubExpr::new(idx));
                 }
                 Token::Dot => {
                     self.advance()?;
                     let member = self.expect_ident()?;
-                    expr = Expr::Member(Box::new(expr), member);
+                    expr = Expr::Member(SubExpr::new(expr), member);
                 }
                 Token::Arrow => {
                     self.advance()?;
                     let member = self.expect_ident()?;
-                    expr = Expr::Arrow(Box::new(expr), member);
+                    expr = Expr::Arrow(SubExpr::new(expr), member);
                 }
                 Token::LParen => {
                     // Indirect function call: expr(args)
@@ -6477,7 +6477,7 @@ impl<'a> Parser<'a> {
                         _ => {
                             // Indirect call through function pointer expression.
                             expr = Expr::CallIndirect {
-                                func_expr: Box::new(expr),
+                                func_expr: SubExpr::new(expr),
                                 args,
                             };
                         }
@@ -6485,11 +6485,11 @@ impl<'a> Parser<'a> {
                 }
                 Token::PlusPlus => {
                     self.advance()?;
-                    expr = Expr::PostInc(Box::new(expr));
+                    expr = Expr::PostInc(SubExpr::new(expr));
                 }
                 Token::MinusMinus => {
                     self.advance()?;
-                    expr = Expr::PostDec(Box::new(expr));
+                    expr = Expr::PostDec(SubExpr::new(expr));
                 }
                 _ => break,
             }
@@ -6663,8 +6663,8 @@ impl<'a> Parser<'a> {
                             let elem_size = self.vla_static_factor(&ty);
                             return Ok(Expr::Binary {
                                 op: BinaryOp::Mul,
-                                lhs: Box::new(dim.total),
-                                rhs: Box::new(Expr::IntLit(
+                                lhs: SubExpr::new(dim.total),
+                                rhs: SubExpr::new(Expr::IntLit(
                                     elem_size as i64,
                                     crate::token::IntSuffix::None,
                                 )),
@@ -6743,7 +6743,7 @@ impl<'a> Parser<'a> {
                             let value = std::mem::replace(leaf, Expr::IntLit(0, crate::token::IntSuffix::None));
                             *leaf = with_bounds(bounds, value);
                         }
-                        Ok(Expr::Cast(ty, Box::new(init)))
+                        Ok(Expr::Cast(ty, SubExpr::new(init)))
                     } else {
                         let operand = self.parse_unary()?;
                         // A cast names a scalar type or void (C99 6.5.4p2);
@@ -6756,7 +6756,7 @@ impl<'a> Parser<'a> {
                             return Err(self.err("a cast to a struct, union, array or function type (C99 6.5.4p2)".to_string()));
                         }
                         let bounds = self.type_name_bounds(vm_from);
-                        Ok(with_bounds(bounds, Expr::Cast(ty, Box::new(operand))))
+                        Ok(with_bounds(bounds, Expr::Cast(ty, SubExpr::new(operand))))
                     }
                 } else {
                     let expr = self.parse_expr()?;
@@ -6787,7 +6787,7 @@ fn has_side_effects(e: &Expr) -> bool {
 
 /// `e` after the calls that fix a type name's bounds, `(b1, (b2, e))`.
 fn with_bounds(bounds: Vec<Expr>, e: Expr) -> Expr {
-    bounds.into_iter().rev().fold(e, |acc, b| Expr::Comma(Box::new(b), Box::new(acc)))
+    bounds.into_iter().rev().fold(e, |acc, b| Expr::Comma(SubExpr::new(b), SubExpr::new(acc)))
 }
 
 /// The first scalar a compound literal's list initializes, where its

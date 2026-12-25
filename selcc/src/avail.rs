@@ -107,11 +107,11 @@ struct Facts {
     number: HashMap<Fact, usize>,
     /// The facts about a key, a copy, a constant: `Have` by key, `Eq` and
     /// `Const` by the register they describe.
-    have: HashMap<Key, Vec<usize>>,
-    eq: HashMap<VReg, Vec<usize>>,
-    consts: HashMap<VReg, Vec<usize>>,
+    have: HashMap<Key, FactList>,
+    eq: HashMap<VReg, FactList>,
+    consts: HashMap<VReg, FactList>,
     /// The facts a write to a register ends.
-    touching: HashMap<VReg, Vec<usize>>,
+    touching: HashMap<VReg, FactList>,
     /// The facts a write to memory ends, and the same as a mask of a
     /// state's words: clearing each in turn at every store took stores
     /// times those facts.
@@ -172,8 +172,54 @@ impl Facts {
     }
 
     /// The fact of `list` that `st` holds.
-    fn held<'a>(&'a self, list: Option<&Vec<usize>>, st: &State) -> Option<&'a Fact> {
-        list?.iter().copied().find(|&i| st.has(i)).map(|i| &self.list[i])
+    fn held<'a>(&'a self, list: Option<&FactList>, st: &State) -> Option<&'a Fact> {
+        list?.first_held(st).map(|i| &self.list[i])
+    }
+}
+
+/// Facts by number, in the order they were numbered, and the same as the
+/// words of a state they are in, each with its mask: a register's facts
+/// grow with its writes, and looking through them one by one at each
+/// write took the writes times the facts.
+#[derive(Default)]
+struct FactList {
+    ids: Vec<usize>,
+    words: Vec<(usize, u64)>,
+}
+
+impl FactList {
+    fn push(&mut self, i: usize) {
+        self.ids.push(i);
+        match self.words.last_mut() {
+            Some((w, m)) if *w == i / 64 => *m |= 1 << (i % 64),
+            _ => self.words.push((i / 64, 1 << (i % 64))),
+        }
+    }
+
+    fn iter(&self) -> impl Iterator<Item = &usize> {
+        self.ids.iter()
+    }
+
+    /// The first of these facts `st` holds.
+    fn first_held(&self, st: &State) -> Option<usize> {
+        for &(w, m) in &self.words {
+            let held = st.bits.get(w)? & m;
+            if held != 0 {
+                return Some(w * 64 + held.trailing_zeros() as usize);
+            }
+        }
+        None
+    }
+
+    /// The last of these facts `st` holds.
+    fn last_held(&self, st: &State) -> Option<usize> {
+        for &(w, m) in self.words.iter().rev() {
+            let held = st.bits.get(w).copied().unwrap_or(0) & m;
+            if held != 0 {
+                return Some(w * 64 + 63 - held.leading_zeros() as usize);
+            }
+        }
+        None
     }
 }
 
@@ -230,7 +276,7 @@ impl State {
     /// The register `have` would give, but of the facts held the one
     /// learnt last.
     fn have_newest(&self, key: &Key, cx: &Facts) -> Option<VReg> {
-        let i = cx.have.get(key)?.iter().copied().rev().find(|&i| self.has(i))?;
+        let i = cx.have.get(key)?.last_held(self)?;
         match &cx.list[i] {
             Fact::Have(_, v) => Some(*v),
             _ => None,
@@ -256,8 +302,9 @@ impl State {
 
     /// `v` is written: nothing it held or took part in is known now.
     fn kill(&mut self, v: VReg, cx: &Facts) {
-        for &i in cx.touching.get(&v).into_iter().flatten() {
-            self.clear(i);
+        for &(w, m) in cx.touching.get(&v).into_iter().flat_map(|l| &l.words) {
+            let Some(b) = self.bits.get_mut(w) else { break };
+            *b &= !m;
         }
     }
 
@@ -304,7 +351,7 @@ impl State {
     /// constant and what it copies are wanted no more, unless a fact
     /// still holds `v` as a value, which could hand it on to a reader.
     fn drop_local(&mut self, v: VReg, cx: &Facts) {
-        let handed_on = cx.touching.get(&v).into_iter().flatten().any(|&i| {
+        let handed_on = cx.touching.get(&v).into_iter().flat_map(FactList::iter).any(|&i| {
             self.has(i)
                 && match &cx.list[i] {
                     Fact::Have(_, x) => *x == v,
@@ -315,7 +362,7 @@ impl State {
         if handed_on {
             return;
         }
-        for &i in cx.consts.get(&v).into_iter().flatten().chain(cx.eq.get(&v).into_iter().flatten()) {
+        for &i in cx.consts.get(&v).into_iter().flat_map(FactList::iter).chain(cx.eq.get(&v).into_iter().flat_map(FactList::iter)) {
             self.clear(i);
         }
     }

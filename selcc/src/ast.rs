@@ -36,6 +36,111 @@ pub enum BinaryOp {
     LogOr,
 }
 
+/// An operand of an expression: the operand, and the type lowering
+/// found for it and its constant value.  They are kept with the node
+/// they belong to, so a question about an operator asks its operands
+/// once each, not their whole subtrees again at every level of a long
+/// expression.
+///
+/// They are good only for the operand as it was: changing the operand
+/// through this box forgets them, and a copy starts without them.  The
+/// type is good only for the stamp it was found under besides (lowering
+/// takes a new one whenever a name's type changes).
+pub struct SubExpr(Box<SubNode>);
+
+struct SubNode {
+    expr: Expr,
+    ty: std::cell::Cell<Option<(u64, Option<Type>)>>,
+    int: std::cell::Cell<Option<Option<i64>>>,
+}
+
+impl SubExpr {
+    pub fn new(expr: Expr) -> Self {
+        Self(Box::new(SubNode { expr, ty: std::cell::Cell::new(None), int: std::cell::Cell::new(None) }))
+    }
+
+    pub fn into_inner(self) -> Expr {
+        self.0.expr
+    }
+
+    /// The operand's type under `stamp`: the one kept if it was found
+    /// under the same stamp, else `find`'s, kept for the next query.
+    pub fn memo_type(&self, stamp: u64, find: impl FnOnce(&Expr) -> Option<Type>) -> Option<Type> {
+        let kept = self.0.ty.take();
+        if let Some((at, ty)) = kept {
+            if at == stamp {
+                self.0.ty.set(Some((at, ty.clone())));
+                return ty;
+            }
+        }
+        let ty = find(&self.0.expr);
+        self.0.ty.set(Some((stamp, ty.clone())));
+        ty
+    }
+
+    /// The operand's value as an integer constant expression: the one
+    /// kept, else `find`'s, kept for the next query.
+    pub fn memo_int(&self, find: impl FnOnce(&Expr) -> Option<i64>) -> Option<i64> {
+        if let Some(v) = self.0.int.get() {
+            return v;
+        }
+        let v = find(&self.0.expr);
+        self.0.int.set(Some(v));
+        v
+    }
+}
+
+impl From<Expr> for SubExpr {
+    fn from(expr: Expr) -> Self {
+        Self::new(expr)
+    }
+}
+
+impl std::ops::Deref for SubExpr {
+    type Target = Expr;
+    fn deref(&self) -> &Expr {
+        &self.0.expr
+    }
+}
+
+impl std::ops::DerefMut for SubExpr {
+    fn deref_mut(&mut self) -> &mut Expr {
+        *self.0.ty.get_mut() = None;
+        *self.0.int.get_mut() = None;
+        &mut self.0.expr
+    }
+}
+
+impl AsRef<Expr> for SubExpr {
+    fn as_ref(&self) -> &Expr {
+        self
+    }
+}
+
+impl AsMut<Expr> for SubExpr {
+    fn as_mut(&mut self) -> &mut Expr {
+        self
+    }
+}
+
+impl Clone for SubExpr {
+    fn clone(&self) -> Self {
+        Self::new(self.0.expr.clone())
+    }
+}
+
+impl PartialEq for SubExpr {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.expr == other.0.expr
+    }
+}
+
+impl std::fmt::Debug for SubExpr {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.expr.fmt(f)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum SizeofArg {
     Expr(Expr),
@@ -57,55 +162,55 @@ pub enum Expr {
     Ident(String),
     Unary {
         op: UnaryOp,
-        operand: Box<Expr>,
+        operand: SubExpr,
     },
     Binary {
         op: BinaryOp,
-        lhs: Box<Expr>,
-        rhs: Box<Expr>,
+        lhs: SubExpr,
+        rhs: SubExpr,
     },
     Call {
         name: String,
         args: Vec<Expr>,
     },
     CallIndirect {
-        func_expr: Box<Expr>,
+        func_expr: SubExpr,
         args: Vec<Expr>,
     },
     Assign {
-        target: Box<Expr>,
-        value: Box<Expr>,
+        target: SubExpr,
+        value: SubExpr,
     },
-    Deref(Box<Expr>),
-    AddrOf(Box<Expr>),
-    Index(Box<Expr>, Box<Expr>),
-    Member(Box<Expr>, String),
-    Arrow(Box<Expr>, String),
+    Deref(SubExpr),
+    AddrOf(SubExpr),
+    Index(SubExpr, SubExpr),
+    Member(SubExpr, String),
+    Arrow(SubExpr, String),
     Sizeof(Box<SizeofArg>),
-    Cast(Type, Box<Expr>),
-    PreInc(Box<Expr>),
-    PreDec(Box<Expr>),
-    PostInc(Box<Expr>),
-    PostDec(Box<Expr>),
+    Cast(Type, SubExpr),
+    PreInc(SubExpr),
+    PreDec(SubExpr),
+    PostInc(SubExpr),
+    PostDec(SubExpr),
     CompoundAssign {
         op: BinaryOp,
-        target: Box<Expr>,
-        value: Box<Expr>,
+        target: SubExpr,
+        value: SubExpr,
     },
     Ternary {
-        cond: Box<Expr>,
-        then_expr: Box<Expr>,
-        else_expr: Box<Expr>,
+        cond: SubExpr,
+        then_expr: SubExpr,
+        else_expr: SubExpr,
     },
     InitList(Vec<Expr>),
-    Comma(Box<Expr>, Box<Expr>),
+    Comma(SubExpr, SubExpr),
     DesignatedInit {
         field: String,
-        value: Box<Expr>,
+        value: SubExpr,
     },
     ArrayDesignator {
-        index: Box<Expr>,
-        value: Box<Expr>,
+        index: SubExpr,
+        value: SubExpr,
     },
 }
 

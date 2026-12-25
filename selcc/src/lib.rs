@@ -37,6 +37,7 @@ pub mod target;
 pub mod token;
 pub mod types;
 
+use crate::ast::SubExpr;
 use crate::error::Result;
 use crate::det_hash::{HashMap, HashSet};
 
@@ -807,20 +808,20 @@ fn demote_unused_wide_member_loop_counter(
         *init.clone(),
         ast::Stmt::For {
             init: Some(Box::new(ast::Stmt::Expr(ast::Expr::Assign {
-                target: Box::new(tmp_expr.clone()),
-                value: Box::new(ast::Expr::IntLit(0, token::IntSuffix::None)),
+                target: SubExpr::new(tmp_expr.clone()),
+                value: SubExpr::new(ast::Expr::IntLit(0, token::IntSuffix::None)),
             }))),
             cond: Some(ast::Expr::Binary {
                 op: ast::BinaryOp::Lt,
-                lhs: Box::new(tmp_expr.clone()),
-                rhs: Box::new(ast::Expr::IntLit(trip_count, token::IntSuffix::None)),
+                lhs: SubExpr::new(tmp_expr.clone()),
+                rhs: SubExpr::new(ast::Expr::IntLit(trip_count, token::IntSuffix::None)),
             }),
-            step: Some(ast::Expr::PostInc(Box::new(tmp_expr))),
+            step: Some(ast::Expr::PostInc(SubExpr::new(tmp_expr))),
             body: body.clone(),
         },
         ast::Stmt::Expr(ast::Expr::Assign {
             target: target.clone(),
-            value: Box::new(ast::Expr::IntLit(trip_count, token::IntSuffix::None)),
+            value: SubExpr::new(ast::Expr::IntLit(trip_count, token::IntSuffix::None)),
         }),
     ])
 }
@@ -1847,8 +1848,8 @@ fn fold_expr_constants(expr: &mut ast::Expr, tu_functions: &HashSet<String>) {
             }
             ast::BinaryOp::LogOr if eval_const_int_expr(rhs).is_some_and(|v| v != 0) => {
                 *expr = ast::Expr::Comma(
-                    Box::new((**lhs).clone()),
-                    Box::new(ast::Expr::IntLit(1, crate::token::IntSuffix::None)),
+                    SubExpr::new((**lhs).clone()),
+                    SubExpr::new(ast::Expr::IntLit(1, crate::token::IntSuffix::None)),
                 );
             }
             ast::BinaryOp::LogOr if eval_const_int_expr(lhs).is_some_and(|v| v != 0) => {
@@ -1867,8 +1868,8 @@ fn fold_expr_constants(expr: &mut ast::Expr, tu_functions: &HashSet<String>) {
             }
             ast::BinaryOp::LogAnd if eval_const_int_expr(rhs) == Some(0) => {
                 *expr = ast::Expr::Comma(
-                    Box::new((**lhs).clone()),
-                    Box::new(ast::Expr::IntLit(0, crate::token::IntSuffix::None)),
+                    SubExpr::new((**lhs).clone()),
+                    SubExpr::new(ast::Expr::IntLit(0, crate::token::IntSuffix::None)),
                 );
             }
             ast::BinaryOp::LogAnd if eval_const_int_expr(lhs) == Some(0) => {
@@ -1904,7 +1905,7 @@ fn fold_expr_constants(expr: &mut ast::Expr, tu_functions: &HashSet<String>) {
             };
             *expr = match (common, const_int_expr_type(chosen)) {
                 (Some(common), Some(chosen_ty)) if common != chosen_ty => {
-                    ast::Expr::Cast(common, Box::new(chosen.clone()))
+                    ast::Expr::Cast(common, SubExpr::new(chosen.clone()))
                 }
                 _ => chosen.clone(),
             };
@@ -2194,10 +2195,10 @@ impl InitPath {
     /// The designated initializer that puts `value` where the path leads.
     fn designate(&self, value: ast::Expr) -> ast::Expr {
         self.steps.iter().rev().fold(value, |value, step| match step {
-            InitStep::Member(field) => ast::Expr::DesignatedInit { field: field.clone(), value: Box::new(value) },
+            InitStep::Member(field) => ast::Expr::DesignatedInit { field: field.clone(), value: SubExpr::new(value) },
             InitStep::Element(k) => ast::Expr::ArrayDesignator {
-                index: Box::new(ast::Expr::IntLit(*k, crate::token::IntSuffix::None)),
-                value: Box::new(value),
+                index: SubExpr::new(ast::Expr::IntLit(*k, crate::token::IntSuffix::None)),
+                value: SubExpr::new(value),
             },
         })
     }
@@ -2818,7 +2819,7 @@ fn convert_bool_init(init: &mut ast::Expr, ty: &types::Type, env: &InitTypeEnv) 
     if matches!(value, ast::Expr::InitList(_)) || is_designator(value) {
         return;
     }
-    if let Some(b) = eval_const_int_expr(&ast::Expr::Cast(types::Type::Bool, Box::new(value.clone()))) {
+    if let Some(b) = eval_const_int_expr(&ast::Expr::Cast(types::Type::Bool, SubExpr::new(value.clone()))) {
         *value = ast::Expr::IntLit(b, token::IntSuffix::None);
     }
 }
@@ -2879,7 +2880,7 @@ fn settle_union_members(init: &mut ast::Expr, ty: &types::Type, env: &InitTypeEn
                         })
                         .collect();
                     if let Some(value) = merged_init_value(&values) {
-                        *items = vec![ast::Expr::DesignatedInit { field, value: Box::new(value) }];
+                        *items = vec![ast::Expr::DesignatedInit { field, value: SubExpr::new(value) }];
                     }
                 }
             }
@@ -3106,9 +3107,9 @@ fn normalize_elided_init_expr(init: &mut ast::Expr, ty: &types::Type, env: &Init
                 let Some(mut earlier) = take_earlier(&mut out, &mut keys, &key, chars) else {
                     return Ok(());
                 };
-                let head = Box::new(run[0].clone());
+                let head = SubExpr::new(run[0].clone());
                 run[0] = match first {
-                    InitStep::Element(at) => ast::Expr::ArrayDesignator { index: Box::new(ast::Expr::IntLit(at, crate::token::IntSuffix::None)), value: head },
+                    InitStep::Element(at) => ast::Expr::ArrayDesignator { index: SubExpr::new(ast::Expr::IntLit(at, crate::token::IntSuffix::None)), value: head },
                     InitStep::Member(field) => ast::Expr::DesignatedInit { field, value: head },
                 };
                 earlier.extend(run);
@@ -3132,8 +3133,8 @@ fn normalize_elided_init_expr(init: &mut ast::Expr, ty: &types::Type, env: &Init
         }
         keys.push(key);
         out.push(match &items[i] {
-            ast::Expr::ArrayDesignator { index, .. } => ast::Expr::ArrayDesignator { index: index.clone(), value: Box::new(value) },
-            ast::Expr::DesignatedInit { field, .. } => ast::Expr::DesignatedInit { field: field.clone(), value: Box::new(value) },
+            ast::Expr::ArrayDesignator { index, .. } => ast::Expr::ArrayDesignator { index: index.clone(), value: SubExpr::new(value) },
+            ast::Expr::DesignatedInit { field, .. } => ast::Expr::DesignatedInit { field: field.clone(), value: SubExpr::new(value) },
             _ => value,
         });
         i += take;
@@ -3205,9 +3206,9 @@ fn designate_positional(out: &mut [ast::Expr], keys: &[Option<InitKey>]) {
         if is_designator(item) {
             continue;
         }
-        let value = Box::new(item.clone());
+        let value = SubExpr::new(item.clone());
         *item = match key {
-            Some(InitKey::Index(at)) => ast::Expr::ArrayDesignator { index: Box::new(ast::Expr::IntLit(*at, crate::token::IntSuffix::None)), value },
+            Some(InitKey::Index(at)) => ast::Expr::ArrayDesignator { index: SubExpr::new(ast::Expr::IntLit(*at, crate::token::IntSuffix::None)), value },
             Some(InitKey::Member(field)) => ast::Expr::DesignatedInit { field: field.clone(), value },
             None => continue,
         };
@@ -3619,16 +3620,16 @@ fn substitute_const_ptr_alias_expr(
         }
         Expr::Unary { op, operand } => Some(Expr::Unary {
             op: *op,
-            operand: Box::new(substitute_const_ptr_alias_expr(operand, state)?),
+            operand: SubExpr::new(substitute_const_ptr_alias_expr(operand, state)?),
         }),
         Expr::Cast(ty, operand) => Some(Expr::Cast(
             ty.clone(),
-            Box::new(substitute_const_ptr_alias_expr(operand, state)?),
+            SubExpr::new(substitute_const_ptr_alias_expr(operand, state)?),
         )),
         Expr::Binary { op, lhs, rhs } => Some(Expr::Binary {
             op: *op,
-            lhs: Box::new(substitute_const_ptr_alias_expr(lhs, state)?),
-            rhs: Box::new(substitute_const_ptr_alias_expr(rhs, state)?),
+            lhs: SubExpr::new(substitute_const_ptr_alias_expr(lhs, state)?),
+            rhs: SubExpr::new(substitute_const_ptr_alias_expr(rhs, state)?),
         }),
         Expr::Ternary {
             cond,
@@ -3775,8 +3776,8 @@ fn simple_inc_dec_counted_loop_replacement(
         }
     }
     replacement.push(ast::Stmt::Expr(ast::Expr::Assign {
-        target: Box::new(target),
-        value: Box::new(ast::Expr::IntLit(
+        target: SubExpr::new(target),
+        value: SubExpr::new(ast::Expr::IntLit(
             final_value,
             crate::token::IntSuffix::None,
         )),
@@ -4044,8 +4045,8 @@ fn delta_compound_stmt(target: ast::Expr, delta: i64) -> ast::Stmt {
     };
     ast::Stmt::Expr(ast::Expr::CompoundAssign {
         op,
-        target: Box::new(target),
-        value: Box::new(ast::Expr::IntLit(value, crate::token::IntSuffix::None)),
+        target: SubExpr::new(target),
+        value: SubExpr::new(ast::Expr::IntLit(value, crate::token::IntSuffix::None)),
     })
 }
 
@@ -10025,7 +10026,7 @@ fn substitute_const_global_aggregate_reads_in_expr(
             {
                 *expr = Expr::Cast(
                     field_ty,
-                    Box::new(Expr::IntLit(value, crate::token::IntSuffix::None)),
+                    SubExpr::new(Expr::IntLit(value, crate::token::IntSuffix::None)),
                 );
             }
         }
@@ -10060,7 +10061,7 @@ fn substitute_const_global_aggregate_reads_in_expr(
             if let Some((value, elem_ty)) = const_global_array_element_value(lhs, rhs, arrays) {
                 *expr = Expr::Cast(
                     elem_ty,
-                    Box::new(Expr::IntLit(value, crate::token::IntSuffix::None)),
+                    SubExpr::new(Expr::IntLit(value, crate::token::IntSuffix::None)),
                 );
             }
         }
@@ -11541,7 +11542,7 @@ fn const_local_replacement_expr(
         return None;
     }
     if resolved_ty.is_integer() {
-        let typed = ast::Expr::Cast(resolved_ty.clone(), Box::new(init.clone()));
+        let typed = ast::Expr::Cast(resolved_ty.clone(), SubExpr::new(init.clone()));
         let value = eval_const_int_expr(&typed)?;
         if matches!(resolved_ty.unqualified(), types::Type::LongLong) && value < 0 {
             return None;
@@ -11555,7 +11556,7 @@ fn const_local_replacement_expr(
         // that constant converted to its own type (C99 6.7.8p11), not as
         // the int: `float f = 97` passed to printf is the double 97.0.
         eval_const_int_expr(init).map(|v| {
-            ast::Expr::Cast(resolved_ty.unqualified().clone(), Box::new(ast::Expr::IntLit(v, crate::token::IntSuffix::None)))
+            ast::Expr::Cast(resolved_ty.unqualified().clone(), SubExpr::new(ast::Expr::IntLit(v, crate::token::IntSuffix::None)))
         })
     }
 }
@@ -11583,7 +11584,7 @@ fn expr_is_prunable_unused_local_init(expr: &ast::Expr, ty: &types::Type) -> boo
         return true;
     }
     if matches!(ty.unqualified(), types::Type::Bool) {
-        let typed = ast::Expr::Cast(ty.clone(), Box::new(expr.clone()));
+        let typed = ast::Expr::Cast(ty.clone(), SubExpr::new(expr.clone()));
         return eval_const_int_expr(&typed).is_some();
     }
     false
@@ -11916,7 +11917,7 @@ fn substitute_bool_locals_in_stmts(
                         {
                             expr.clone()
                         } else {
-                            ast::Expr::Cast(local_ty.unqualified().clone(), Box::new(expr.clone()))
+                            ast::Expr::Cast(local_ty.unqualified().clone(), SubExpr::new(expr.clone()))
                         };
                         env.insert(name.clone(), value);
                     }
@@ -13237,7 +13238,7 @@ fn single_use_pure_local_candidates(
                     ast::Expr::FloatLit(v) if matches!(resolved_ty.unqualified(), types::Type::Double { .. }) => {
                         ast::Expr::DoubleLit(*v)
                     }
-                    _ => ast::Expr::Cast(resolved_ty.unqualified().clone(), Box::new(init.clone())),
+                    _ => ast::Expr::Cast(resolved_ty.unqualified().clone(), SubExpr::new(init.clone())),
                 },
             },
         );
@@ -14555,12 +14556,12 @@ fn simplify_signed_char_unsigned_range_compares_in_expr(
 
     *expr = ast::Expr::Binary {
         op: ast::BinaryOp::Ne,
-        lhs: Box::new(ast::Expr::Binary {
+        lhs: SubExpr::new(ast::Expr::Binary {
             op: ast::BinaryOp::BitAnd,
-            lhs: Box::new(sign_source),
-            rhs: Box::new(ast::Expr::IntLit(0x80, crate::token::IntSuffix::U)),
+            lhs: SubExpr::new(sign_source),
+            rhs: SubExpr::new(ast::Expr::IntLit(0x80, crate::token::IntSuffix::U)),
         }),
-        rhs: Box::new(ast::Expr::IntLit(0, crate::token::IntSuffix::U)),
+        rhs: SubExpr::new(ast::Expr::IntLit(0, crate::token::IntSuffix::U)),
     };
 }
 
@@ -15838,12 +15839,19 @@ fn expr_contains_suffixed_int_lit(expr: &ast::Expr) -> bool {
     }
 }
 
+/// [`eval_const_int_expr`] of an operand, found once while it stays as
+/// it is: asked again at every level of a long expression, each level
+/// would evaluate its whole subtree again.
+fn sub_const_int(e: &ast::SubExpr) -> Option<i64> {
+    e.memo_int(eval_const_int_expr)
+}
+
 fn eval_const_int_expr(expr: &ast::Expr) -> Option<i64> {
     use ast::{BinaryOp, Expr, UnaryOp};
     match expr {
         Expr::IntLit(v, _) | Expr::CharLit(v) => Some(*v),
         Expr::Unary { op, operand } => {
-            let v = eval_const_int_expr(operand)?;
+            let v = sub_const_int(operand)?;
             if *op == UnaryOp::LogNot {
                 return Some(i64::from(v == 0));
             }
@@ -15865,7 +15873,7 @@ fn eval_const_int_expr(expr: &ast::Expr) -> Option<i64> {
             })
         }
         Expr::Cast(ty, operand) if *ty == types::Type::Bool => {
-            if let Some(v) = eval_const_int_expr(operand) {
+            if let Some(v) = sub_const_int(operand) {
                 return Some(i64::from(v != 0));
             }
             match operand.as_ref() {
@@ -15875,12 +15883,12 @@ fn eval_const_int_expr(expr: &ast::Expr) -> Option<i64> {
             }
         }
         Expr::Cast(ty, operand) if ty.is_integer() => {
-            let v = eval_const_int_expr(operand)?;
+            let v = sub_const_int(operand)?;
             Some(eval_integer_cast(ty, v))
         }
         Expr::Binary { op, lhs, rhs } => {
-            let a = eval_const_int_expr(lhs)?;
-            let b = eval_const_int_expr(rhs)?;
+            let a = sub_const_int(lhs)?;
+            let b = sub_const_int(rhs)?;
             Some(match op {
                 BinaryOp::Add => a.wrapping_add(b),
                 BinaryOp::Sub => a.wrapping_sub(b),
@@ -16893,8 +16901,8 @@ fn build_guarded_inline(h: &GuardedHelper, args: &[ast::Expr], gen: &mut Guarded
             };
             gen.decls.push((tname.clone(), tty));
             prelude.push(ast::Expr::Assign {
-                target: Box::new(ast::Expr::Ident(tname.clone())),
-                value: Box::new(inline_arg_expr(ty, arg)),
+                target: SubExpr::new(ast::Expr::Ident(tname.clone())),
+                value: SubExpr::new(inline_arg_expr(ty, arg)),
             });
             subst.insert(param.as_str(), ast::Expr::Ident(tname));
         } else if uses >= 1 {
@@ -16908,7 +16916,7 @@ fn build_guarded_inline(h: &GuardedHelper, args: &[ast::Expr], gen: &mut Guarded
     let body_subst = substitute_inline_expr(&h.body, &subst);
     let mut result = inline_return_expr(&h.return_type, body_subst);
     for pre in prelude.into_iter().rev() {
-        result = ast::Expr::Comma(Box::new(pre), Box::new(result));
+        result = ast::Expr::Comma(SubExpr::new(pre), SubExpr::new(result));
     }
     result
 }
@@ -18045,7 +18053,7 @@ fn inline_expr(
 
 fn inline_arg_expr(ty: &crate::types::Type, arg: &ast::Expr) -> ast::Expr {
     if ty.is_scalar() {
-        ast::Expr::Cast(ty.clone(), Box::new(arg.clone()))
+        ast::Expr::Cast(ty.clone(), SubExpr::new(arg.clone()))
     } else {
         arg.clone()
     }
@@ -18214,7 +18222,7 @@ fn pointer_like_params_used_as_values_only(
 
 fn inline_return_expr(ty: &crate::types::Type, body: ast::Expr) -> ast::Expr {
     if ty.is_scalar() {
-        ast::Expr::Cast(ty.clone(), Box::new(body))
+        ast::Expr::Cast(ty.clone(), SubExpr::new(body))
     } else {
         body
     }
@@ -18636,36 +18644,36 @@ fn substitute_inline_expr(
             .unwrap_or_else(|| expr.clone()),
         Unary { op, operand } => Unary {
             op: *op,
-            operand: Box::new(substitute_inline_expr(operand, subst)),
+            operand: SubExpr::new(substitute_inline_expr(operand, subst)),
         },
         Binary { op, lhs, rhs } => Binary {
             op: *op,
-            lhs: Box::new(substitute_inline_expr(lhs, subst)),
-            rhs: Box::new(substitute_inline_expr(rhs, subst)),
+            lhs: SubExpr::new(substitute_inline_expr(lhs, subst)),
+            rhs: SubExpr::new(substitute_inline_expr(rhs, subst)),
         },
         Assign { target, value } => Assign {
-            target: Box::new(substitute_inline_expr(target, subst)),
-            value: Box::new(substitute_inline_expr(value, subst)),
+            target: SubExpr::new(substitute_inline_expr(target, subst)),
+            value: SubExpr::new(substitute_inline_expr(value, subst)),
         },
         CompoundAssign { op, target, value } => CompoundAssign {
             op: *op,
-            target: Box::new(substitute_inline_expr(target, subst)),
-            value: Box::new(substitute_inline_expr(value, subst)),
+            target: SubExpr::new(substitute_inline_expr(target, subst)),
+            value: SubExpr::new(substitute_inline_expr(value, subst)),
         },
-        PreInc(operand) => PreInc(Box::new(substitute_inline_expr(operand, subst))),
-        PreDec(operand) => PreDec(Box::new(substitute_inline_expr(operand, subst))),
-        PostInc(operand) => PostInc(Box::new(substitute_inline_expr(operand, subst))),
-        PostDec(operand) => PostDec(Box::new(substitute_inline_expr(operand, subst))),
-        Cast(ty, operand) => Cast(ty.clone(), Box::new(substitute_inline_expr(operand, subst))),
+        PreInc(operand) => PreInc(SubExpr::new(substitute_inline_expr(operand, subst))),
+        PreDec(operand) => PreDec(SubExpr::new(substitute_inline_expr(operand, subst))),
+        PostInc(operand) => PostInc(SubExpr::new(substitute_inline_expr(operand, subst))),
+        PostDec(operand) => PostDec(SubExpr::new(substitute_inline_expr(operand, subst))),
+        Cast(ty, operand) => Cast(ty.clone(), SubExpr::new(substitute_inline_expr(operand, subst))),
         Deref(operand) => {
             let operand = substitute_inline_expr(operand, subst);
             if let AddrOf(inner) = operand {
-                *inner
+                inner.into_inner()
             } else {
-                Deref(Box::new(operand))
+                Deref(SubExpr::new(operand))
             }
         }
-        AddrOf(operand) => AddrOf(Box::new(substitute_inline_expr(operand, subst))),
+        AddrOf(operand) => AddrOf(SubExpr::new(substitute_inline_expr(operand, subst))),
         Call { name, args } => Call {
             name: name.clone(),
             args: args
@@ -18674,40 +18682,40 @@ fn substitute_inline_expr(
                 .collect(),
         },
         CallIndirect { func_expr, args } => CallIndirect {
-            func_expr: Box::new(substitute_inline_expr(func_expr, subst)),
+            func_expr: SubExpr::new(substitute_inline_expr(func_expr, subst)),
             args: args
                 .iter()
                 .map(|arg| substitute_inline_expr(arg, subst))
                 .collect(),
         },
         Index(a, b) => Index(
-            Box::new(substitute_inline_expr(a, subst)),
-            Box::new(substitute_inline_expr(b, subst)),
+            SubExpr::new(substitute_inline_expr(a, subst)),
+            SubExpr::new(substitute_inline_expr(b, subst)),
         ),
         Comma(a, b) => Comma(
-            Box::new(substitute_inline_expr(a, subst)),
-            Box::new(substitute_inline_expr(b, subst)),
+            SubExpr::new(substitute_inline_expr(a, subst)),
+            SubExpr::new(substitute_inline_expr(b, subst)),
         ),
-        Member(base, field) => Member(Box::new(substitute_inline_expr(base, subst)), field.clone()),
-        Arrow(base, field) => Arrow(Box::new(substitute_inline_expr(base, subst)), field.clone()),
+        Member(base, field) => Member(SubExpr::new(substitute_inline_expr(base, subst)), field.clone()),
+        Arrow(base, field) => Arrow(SubExpr::new(substitute_inline_expr(base, subst)), field.clone()),
         Ternary {
             cond,
             then_expr,
             else_expr,
         } => Ternary {
-            cond: Box::new(substitute_inline_expr(cond, subst)),
-            then_expr: Box::new(substitute_inline_expr(then_expr, subst)),
-            else_expr: Box::new(substitute_inline_expr(else_expr, subst)),
+            cond: SubExpr::new(substitute_inline_expr(cond, subst)),
+            then_expr: SubExpr::new(substitute_inline_expr(then_expr, subst)),
+            else_expr: SubExpr::new(substitute_inline_expr(else_expr, subst)),
         },
         // A compound literal's items name the parameters too.
         InitList(items) => InitList(items.iter().map(|e| substitute_inline_expr(e, subst)).collect()),
         DesignatedInit { field, value } => DesignatedInit {
             field: field.clone(),
-            value: Box::new(substitute_inline_expr(value, subst)),
+            value: SubExpr::new(substitute_inline_expr(value, subst)),
         },
         ArrayDesignator { index, value } => ArrayDesignator {
-            index: Box::new(substitute_inline_expr(index, subst)),
-            value: Box::new(substitute_inline_expr(value, subst)),
+            index: SubExpr::new(substitute_inline_expr(index, subst)),
+            value: SubExpr::new(substitute_inline_expr(value, subst)),
         },
         Sizeof(_) => expr.clone(),
         _ => expr.clone(),
@@ -18917,7 +18925,7 @@ fn discarded_expr_effect_expr(expr: &ast::Expr) -> Option<ast::Expr> {
             discarded_expr_effect_expr(lhs),
             discarded_expr_effect_expr(rhs),
         ) {
-            (Some(lhs), Some(rhs)) => Some(ast::Expr::Comma(Box::new(lhs), Box::new(rhs))),
+            (Some(lhs), Some(rhs)) => Some(ast::Expr::Comma(SubExpr::new(lhs), SubExpr::new(rhs))),
             (Some(lhs), None) => Some(lhs),
             (None, Some(rhs)) => Some(rhs),
             (None, None) => None,
@@ -21359,10 +21367,10 @@ mod tests {
         let none = crate::det_hash::HashMap::default();
         let init = Expr::IntLit(97, crate::token::IntSuffix::None);
         let got = crate::const_local_replacement_expr(&Type::Float, &init, &none);
-        assert_eq!(got, Some(Expr::Cast(Type::Float, Box::new(init.clone()))));
+        assert_eq!(got, Some(Expr::Cast(Type::Float, crate::ast::SubExpr::new(init.clone()))));
         let double = Type::Double { long: false };
         let got = crate::const_local_replacement_expr(&double, &init, &none);
-        assert_eq!(got, Some(Expr::Cast(double, Box::new(init))));
+        assert_eq!(got, Some(Expr::Cast(double, crate::ast::SubExpr::new(init))));
     }
 
     #[test]
@@ -22515,13 +22523,13 @@ mod tests {
     #[test]
     fn records_address_taken_base_for_member_and_index() {
         let mut address_taken = crate::det_hash::HashSet::default();
-        let member_expr = crate::ast::Expr::AddrOf(Box::new(crate::ast::Expr::Member(
-            Box::new(crate::ast::Expr::Ident("s".to_string())),
+        let member_expr = crate::ast::Expr::AddrOf(crate::ast::SubExpr::new(crate::ast::Expr::Member(
+            crate::ast::SubExpr::new(crate::ast::Expr::Ident("s".to_string())),
             "a".to_string(),
         )));
-        let index_expr = crate::ast::Expr::AddrOf(Box::new(crate::ast::Expr::Index(
-            Box::new(crate::ast::Expr::Ident("arr".to_string())),
-            Box::new(crate::ast::Expr::IntLit(0, crate::token::IntSuffix::None)),
+        let index_expr = crate::ast::Expr::AddrOf(crate::ast::SubExpr::new(crate::ast::Expr::Index(
+            crate::ast::SubExpr::new(crate::ast::Expr::Ident("arr".to_string())),
+            crate::ast::SubExpr::new(crate::ast::Expr::IntLit(0, crate::token::IntSuffix::None)),
         )));
 
         crate::collect_address_taken_idents(&member_expr, &mut address_taken);

@@ -7,8 +7,9 @@
 //! for each operation, copy, global or literal made selcc quadratic: a
 //! function of 1000 short statements took 15 s, a unit of 100 000
 //! globals, a function of 100 000 parameters and a switch of 100 000
-//! cases each over half a minute, and a loop body of a few hundred
-//! operations as long for the pipeliner's search.  Each input here has
+//! cases each over half a minute, a loop body of a few hundred
+//! operations as long for the pipeliner's search, and one expression of
+//! 2000 terms 8 s for the types of its operands.  Each input here has
 //! the shape of one of those; a quadratic step makes it grow about
 //! sixteen times.
 
@@ -124,6 +125,28 @@ fn loop_body(n: usize) -> String {
     s + "  }\n}\n"
 }
 
+/// One expression of `n` terms: shifts and conditionals of unsigned
+/// and narrow operands among signed ones, under every operator, and
+/// parenthesised every third term.  Asking an operator's type asked its
+/// whole subtree's again at every level.
+fn expression(n: usize) -> String {
+    let ops = ["+", "-", "^", "|", "&", "*", "+", "-"];
+    let term = |i: usize| match i % 4 {
+        0 => format!("(u >> {})", i % 5 + 1),
+        1 => format!("(x * {i} - (u ^ {i}u))"),
+        2 => format!("((x < {i}) ? c : (unsigned char)u)"),
+        _ => format!("(-x & {i})"),
+    };
+    let mut e = term(0);
+    for i in 1..n {
+        e = format!("{e} {} {}", ops[i % ops.len()], term(i));
+        if i % 3 == 0 {
+            e = format!("({e})");
+        }
+    }
+    format!("int test_main(int x, unsigned u, signed char c) {{ return {e}; }}\n")
+}
+
 #[test]
 fn functions_grow_linearly() {
     check("functions", grows(100, functions));
@@ -162,4 +185,9 @@ fn switch_cases_grow_linearly() {
 #[test]
 fn a_loop_body_grows_linearly() {
     check("loop statements", grows(20, loop_body));
+}
+
+#[test]
+fn an_expression_grows_linearly() {
+    check("expression terms", grows(300, expression));
 }
