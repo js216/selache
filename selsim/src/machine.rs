@@ -1887,6 +1887,9 @@ pub struct Machine<'p> {
     /// instruction was a conditional branch (L2B_RUNON_NEAR).
     l2b_fill_line: u32,
     l2b_cond_branch: bool,
+    /// The last L2 instruction was an indirect jump or call
+    /// (L2B_RUNON_INDIRECT).
+    l2b_indirect: bool,
     /// L2B_TOP_WORD's charge due at the next L2 instruction, and the
     /// target it goes with.
     l2b_top_word: (u64, u32),
@@ -2378,9 +2381,10 @@ const L2_CJUMP_BACK: u64 = 16;
 /// cctest_gcc_dg_long_branch's placements, those whose last segment
 /// before a jump forward crossed a line show no such cost, those whose
 /// segment stayed in one line do; jump loops pay it).  A unit at
-/// the target that straddles a line costs L2B_TARGET_MISS on the refill,
-/// and the refill after code that reached a miss when at least half its
-/// parcels since the target were 16-bit instructions costs L2B_MISS.
+/// the target that straddles a line the buffer holds costs
+/// L2B_TARGET_MISS on the refill (L2B_TARGET_MISS' comment), and the
+/// refill after code that reached a miss when at least half its parcels
+/// since the target were 16-bit instructions costs L2B_MISS.
 /// xtest/simcal_mb.py sets 398 to 401 (straight 16-, 32- and 48-bit code
 /// from a target moved 0 to 31 parcels, and jump loops) placed those
 /// misses, with L2B_HIDE 15 and L2B_MISS 19; L2B_LINES' fit moved them to
@@ -2400,7 +2404,12 @@ const L2B_MISS: u64 = 18;
 /// L2B_TAIL_MISS, whatever the line's ready time, and a miss due when
 /// a jump within L2 is taken costs L2B_JUMP_MISS instead of its own
 /// (item 73's call and loop probes, cctest_gcc_dg_long_branch's
-/// placements).
+/// placements).  At a target whose line the buffer does not hold the
+/// target's straddle costs nothing past the line fills: 2026-12-25 board
+/// probes (cctest_gcc_dg_long_branch's case entries at offset 31 of a
+/// cold line against offset 1, every path): selsim's difference was 21
+/// to 23 more than the board's for every path, 2 to 4 without the
+/// charge.
 const L2B_TARGET_MISS: u64 = 19;
 /// A jump within L2 that leaves a segment of at most L2B_EXIT_RUN
 /// instructions entered by a jump forward (a loop's exit path, say) finds
@@ -2538,10 +2547,54 @@ const L2B_RUNON_HOLD: u64 = 34;
 /// of the board.  A far jump (lacc_c89_liveness_pointer's, 764 parcels
 /// from such a place) does not wait.
 const L2B_RUNON_NEAR: u64 = 128;
+/// After a taken conditional jump within L2 out of a segment of more
+/// than L2B_EXIT_RUN instructions, near or far, the fetch has run on
+/// into the fall-through code before the condition was known: it reaches
+/// L2B_RUNON_LEAD parcels past the start of the L2B_RUNON_INSNS-th
+/// instruction after the jump, and a line from the jump's last parcel
+/// up to that unit's end that the buffer does not hold is filled, each
+/// fill holding the port for L2B_RUNON_HOLD (a burst the fetch has
+/// started is not left).  2026-12-24 board probes
+/// (cctest_gcc_dg_long_branch's function with each case's path alone at
+/// all 32 offsets of a line, followed by NOPs or by the next case's
+/// 2-parcel code): the jump's cost rises 27 to 34 for a jump ending 14
+/// to 18 parcels before a line with NOPs after it (reach: the jump's end
+/// + 16) and 13 to 18 before one with 2-parcel code (end + 19), for
+/// every path and the function's first call alike; selsim had none.  The
+/// near conditional jumps of the same probes (about 250 parcels) pay it
+/// too (selsim 20 to 30 cheap there); the corpus's mean error 0.19 ->
+/// 0.09 % with it.
+///
+/// When a fill the fetch's own lookahead started in that segment is for
+/// a line at least L2B_RUNON_HOLD_FROM parcels past the jump's last
+/// parcel and within the reach, the jump's target fill waits for it as
+/// well (L2B_RUNON_HOLD after its start): the same probes with the jump
+/// ending 5 to 13 parcels before a line need 16 to 22 more, ending 1
+/// or 2 before one (the lookahead's fill started 20 to 25 cycles
+/// before the jump) none.  An indirect jump (a switch's dispatch) does
+/// not wait for the lookahead's fill (2026-12-25 probes: the dispatch
+/// moved over a line with its NOP fall-through, entry with and without
+/// such a fill alike).
+const L2B_RUNON_INSNS: u32 = 3;
+const L2B_RUNON_LEAD: u32 = 10;
+const L2B_RUNON_HOLD_FROM: u32 = 5;
+/// After a taken indirect jump within L2 out of such a segment the fetch
+/// has run on to L2B_RUNON_INDIRECT parcels past its last parcel, and a
+/// fill up to there holds the port L2B_RUNON_INDIRECT_HOLD.  2026-12-25
+/// board probes (cctest_gcc_dg_long_branch's dispatch moved by 0 to 30
+/// parcels of NOP fall-through over a line): the call costs 34 more
+/// once the jump ends 20 or fewer parcels before the next line, none
+/// at 22 or more before it; the hold is 22 to 30 there, 11 to 16 with
+/// the dispatch block itself moved over a line, 22 in the case's own
+/// placements' per-call sums.
+const L2B_RUNON_INDIRECT: u32 = 16;
+const L2B_RUNON_INDIRECT_HOLD: u64 = 22;
 /// What an instruction costs past its own cycle (sixteenths, by length)
-/// and a refill to the next instruction, by how far the jump went: up to
-/// L2B_FAR parcels L2B_REFILL, further L2B_REFILL_FAR
-/// (cctest_gcc_dg_long_branch's 200 KB jumps).
+/// and a refill to the next instruction within L2, L2B_REFILL however
+/// far the jump went: 2026-12-24 board probes (cctest_gcc_dg_long_branch's
+/// cases with their paths 256 to 16k parcels from the common tail) show
+/// no cost by distance, and its calls' two far jumps each, with the
+/// fall-through run-on above, come within 2 cycles of the board.
 const L2B_FETCH_16THS: [u64; 4] = [0, 28, 24, 20];
 /// The sixteenths of each of those charges the instruction's own stalls
 /// hide: the fetch of the next instruction runs while the core waits
@@ -2584,7 +2637,7 @@ const L2B_TOP_WORD_RUN: u32 = 2;
 const L2B_DO_TOP_MISS: u64 = 16;
 const L2B_DO_TOP_EARLY: u64 = 4;
 const L2B_REFILL: u64 = 6;
-const L2B_REFILL_FAR: u64 = 12;
+/// A jump over more than L2B_FAR parcels is far (L2B_RUNON_HOLD).
 const L2B_FAR: u64 = 1024;
 /// The buffer's lines (2026-12-22): the fetch fills a 64-byte line the
 /// buffer does not hold through one port, a fill starting no sooner
@@ -3025,6 +3078,7 @@ impl<'p> Machine<'p> {
             l2b_seg_start: 0,
             l2b_fill_line: 0,
             l2b_cond_branch: false,
+            l2b_indirect: false,
             l2b_top_word: (0, 0),
             l2b_asker_len: 0,
             l2b_reached: None,
@@ -4800,6 +4854,38 @@ impl<'p> Machine<'p> {
         cost
     }
 
+    /// The fetch's run-on into the fall-through code of a taken
+    /// conditional or indirect jump at `now` (L2B_RUNON_INSNS,
+    /// L2B_RUNON_INDIRECT): fill the lines up to its reach; the wait.
+    fn l2b_runon(&mut self, now: u64) -> u64 {
+        let end = self.l2b_end;
+        let (upto, hold) = if self.l2b_indirect {
+            (end + L2B_RUNON_INDIRECT + L2B_UNIT - 1, L2B_RUNON_INDIRECT_HOLD)
+        } else {
+            let mut a = end + 1;
+            for _ in 0..L2B_RUNON_INSNS {
+                a += self.prog.code.get(&a).map_or(1, |d| d.len);
+            }
+            (a + L2B_RUNON_LEAD + L2B_UNIT - 1, L2B_RUNON_HOLD)
+        };
+        let mut wait = 0;
+        for line in end / 32..=upto / 32 {
+            if !self.l2b_lines.iter().any(|&(l, _)| l == line) {
+                wait += self.l2b_fill_held(line, now + wait, L2B_FILL_AHEAD, hold);
+            }
+        }
+        let latest = self.l2b_fill_line * 32;
+        if self.l2b_cond_branch
+            && self.l2b_fill_start >= self.l2b_seg_start
+            && latest > end
+            && latest - end >= L2B_RUNON_HOLD_FROM
+            && self.l2b_fill_line <= upto / 32
+        {
+            self.l2b_port = self.l2b_port.max(self.l2b_fill_start + L2B_RUNON_HOLD);
+        }
+        wait
+    }
+
     /// The ready cycle of `line` if the buffer holds it, made most recent.
     fn l2b_touch(&mut self, line: u32) -> Option<u64> {
         let k = self.l2b_lines.iter().position(|&(l, _)| l == line)?;
@@ -4810,10 +4896,15 @@ impl<'p> Machine<'p> {
 
     /// Start filling `line` at `t` or when the port frees; the wait.
     fn l2b_fill(&mut self, line: u32, t: u64, lat: u64) -> u64 {
+        self.l2b_fill_held(line, t, lat, L2B_PORT)
+    }
+
+    /// l2b_fill for a fill that holds the port `hold` cycles.
+    fn l2b_fill_held(&mut self, line: u32, t: u64, lat: u64, hold: u64) -> u64 {
         let start = t.max(self.l2b_port);
         self.l2b_fill_start = start;
         self.l2b_fill_line = line;
-        self.l2b_port = start + L2B_PORT;
+        self.l2b_port = start + hold;
         self.l2b_lines.retain(|&(l, _)| l != line);
         self.l2b_lines.insert(0, (line, start + lat));
         self.l2b_lines.truncate(L2B_LINES);
@@ -10654,12 +10745,15 @@ impl<'p> Machine<'p> {
                                 }
                             }
                         }
+                        if self.l2b_run > L2B_EXIT_RUN && (self.l2b_cond_branch || self.l2b_indirect) {
+                            extra += self.l2b_runon(now + extra);
+                        }
                         let [p1, p2, p3] = self.l2b_mix;
                         if self.l2b_missed && 2 * p1 >= p1 + p2 + p3 {
                             extra += L2B_MISS;
                         }
                     }
-                    if l2b_straddles(pc) {
+                    if l2b_straddles(pc) && self.l2b_lines.iter().any(|&(l, _)| l == pc / 32) {
                         extra += L2B_TARGET_MISS;
                     }
                     let line = pc / 32;
@@ -10705,11 +10799,7 @@ impl<'p> Machine<'p> {
                     self.l2b_past = None;
                     self.l2b_fwd = from_l2 && self.refill && pc > self.l2_last_pc;
                     if self.refill {
-                        self.cycles += extra + match from_l2 {
-                            true if u64::from(pc.abs_diff(self.l2_last_pc)) > L2B_FAR => L2B_REFILL_FAR,
-                            true => L2B_REFILL,
-                            false => 0,
-                        };
+                        self.cycles += extra + if from_l2 { L2B_REFILL } else { 0 };
                     }
                 }
                 self.l2b_asker_len = dec.len;
@@ -10725,6 +10815,7 @@ impl<'p> Machine<'p> {
                 }
                 self.l2b_end = pc + dec.len - 1;
                 self.l2b_cond_branch = dec.instr.as_ref().is_ok_and(|i| Self::is_branch_instr(i) && Self::instr_cond(i).is_some_and(|c| c != 31));
+                self.l2b_indirect = matches!(dec.instr, Ok(Instruction::IndirectBranch { .. }));
                 if (1..=L2B_TOP_WORD_RUN).contains(&self.l2b_run) && dec.instr.as_ref().is_ok_and(Self::is_branch_instr) {
                     self.l2b_top_word = (L2B_TOP_WORD[(self.l2b_origin % 4) as usize], self.l2b_origin);
                 }
@@ -16939,6 +17030,120 @@ mod tests {
             m.cycles
         };
         assert!(at("IF EQ ") > at("") + 4, "{} {}", at("IF EQ "), at(""));
+    }
+
+    /// With the IPORT buffer on, a jump within L2 refills the same however
+    /// far it goes (L2B_REFILL).
+    #[test]
+    fn a_far_jump_within_l2_refills_as_a_near_one() {
+        let at = |d: u32| {
+            let x = 0xb8_0404;
+            let jump = format!("I12 = {x:#x}");
+            let mut p = program_at(0x12_0000, &["M13 = 0", jump.as_str(), "NOP", "NOP", "JUMP (M13, I12)"]);
+            p.code.remove(&0x12_0005);
+            let far = format!("JUMP (PC, {d:#x})");
+            let q = program_laid_out(x, &["NOP", "NOP", "NOP", "NOP", "NOP", far.as_str()]);
+            let end = q.code.iter().find(|(_, d)| d.text == far).map(|(a, _)| *a).unwrap();
+            p.code.extend(q.code);
+            p.code.extend(program_laid_out(end + d, &["NOP"]).code);
+            let p = Box::leak(Box::new(p));
+            let mut m = zeroed(p);
+            m.mmr.insert(SYSCTL, 1 << 13);
+            assert!(matches!(m.run(100_000), Stop::Halted));
+            m.cycles
+        };
+        assert_eq!(at(0x2000), at(0x200));
+    }
+
+    /// With the IPORT buffer on, a jump from L1 to an L2 target whose
+    /// unit straddles a line the buffer does not hold pays no
+    /// L2B_TARGET_MISS (its comment); a warm one, in a jump loop, does.
+    #[test]
+    fn a_cold_target_straddle_costs_no_target_miss() {
+        let entry = |o: u32, passes: u32| {
+            let x = 0xb8_0400 + o;
+            let jump = format!("I12 = {x:#x}");
+            let count = format!("R0 = {passes}");
+            let mut p = program_at(0x12_0000, &["M13 = 0", count.as_str(), jump.as_str(), "NOP", "NOP", "JUMP (M13, I12)"]);
+            p.code.remove(&0x12_0006);
+            let back = format!("IF NE JUMP (PC, -{})", laid_out_len("R0 = R0 - 1"));
+            p.code.extend(program_laid_out(x, &["R0 = R0 - 1", back.as_str()]).code);
+            let p = Box::leak(Box::new(p));
+            let mut m = zeroed(p);
+            m.mmr.insert(SYSCTL, 1 << 13);
+            assert!(matches!(m.run(100_000), Stop::Halted));
+            m.cycles
+        };
+        assert!(entry(30, 1) < entry(28, 1) + L2B_TARGET_MISS, "{} {}", entry(30, 1), entry(28, 1));
+        let warm = |o: u32| entry(o, 9) - entry(o, 1);
+        assert!(warm(30) >= warm(28) + 8 * L2B_TARGET_MISS, "{} {}", warm(30), warm(28));
+    }
+
+    /// The fetch's run-on past a taken conditional or indirect jump
+    /// (L2B_RUNON_INSNS, L2B_RUNON_INDIRECT): the jump's last parcel at
+    /// `off` in the line at 0xb8_0400, `fall` after it; the wait and the
+    /// lines filled.
+    fn l2b_runon_at(off: u32, fall: &str, indirect: bool) -> (u64, Vec<u32>) {
+        let line = 0xb8_0400;
+        let p = Box::leak(Box::new(program_laid_out(line + off + 1, &[fall; 8])));
+        let mut m = zeroed(p);
+        m.l2b_end = line + off;
+        m.l2b_cond_branch = !indirect;
+        m.l2b_indirect = indirect;
+        m.l2b_seg_start = 900;
+        let wait = m.l2b_runon(1000);
+        let mut lines: Vec<u32> = m.l2b_lines.iter().map(|&(l, _)| l * 32 - line).collect();
+        lines.sort();
+        (wait, lines)
+    }
+
+    /// After a taken conditional jump the fetch has run on to
+    /// L2B_RUNON_LEAD past the start of the third instruction after it:
+    /// with NOPs after the jump to its last parcel + 16, with 2-parcel
+    /// instructions to + 19; the next line's fill waits for the port the
+    /// first held (L2B_RUNON_HOLD).
+    #[test]
+    fn a_taken_conditional_jump_finds_the_fetch_run_on() {
+        assert_eq!(l2b_runon_at(15, "NOP", false), (0, vec![0]));
+        assert_eq!(l2b_runon_at(16, "NOP", false), (L2B_RUNON_HOLD, vec![0, 32]));
+        assert_eq!(l2b_runon_at(12, "R0 = R1 + R2", false), (0, vec![0]));
+        assert_eq!(l2b_runon_at(13, "R0 = R1 + R2", false), (L2B_RUNON_HOLD, vec![0, 32]));
+    }
+
+    /// After a taken indirect jump (a switch's dispatch) the fetch has run
+    /// on to L2B_RUNON_INDIRECT past its last parcel, whatever follows, a
+    /// fill holding the port L2B_RUNON_INDIRECT_HOLD.
+    #[test]
+    fn a_taken_indirect_jump_finds_the_fetch_run_on() {
+        assert_eq!(l2b_runon_at(13, "R0 = R1 + R2", true), (0, vec![0]));
+        assert_eq!(l2b_runon_at(14, "NOP", true), (L2B_RUNON_INDIRECT_HOLD, vec![0, 32]));
+    }
+
+    /// A line the lookahead started filling in the jump's segment at
+    /// least L2B_RUNON_HOLD_FROM parcels past a taken conditional jump's
+    /// last parcel, within the run-on's reach, holds the port
+    /// L2B_RUNON_HOLD from its start; one nearer, or past an indirect
+    /// jump, does not.
+    #[test]
+    fn a_lookahead_fill_past_a_conditional_jump_holds_the_port() {
+        let port = |dist: u32, indirect: bool| {
+            let line = 0xb8_0400;
+            let p = Box::leak(Box::new(program_laid_out(line + 32 - dist + 1, &["NOP"; 8])));
+            let mut m = zeroed(p);
+            m.l2b_end = line + 32 - dist;
+            m.l2b_cond_branch = !indirect;
+            m.l2b_indirect = indirect;
+            m.l2b_seg_start = 900;
+            m.l2b_lines = vec![(line / 32 + 1, 1009), (line / 32, 950)];
+            m.l2b_fill_line = line / 32 + 1;
+            m.l2b_fill_start = 990;
+            m.l2b_port = 1002;
+            assert_eq!(m.l2b_runon(1000), 0);
+            m.l2b_port
+        };
+        assert_eq!(port(L2B_RUNON_HOLD_FROM, false), 990 + L2B_RUNON_HOLD);
+        assert_eq!(port(L2B_RUNON_HOLD_FROM - 1, false), 1002);
+        assert_eq!(port(L2B_RUNON_HOLD_FROM, true), 1002);
     }
 
     /// With the IPORT buffer on, a loop's exit test at the end of its body
