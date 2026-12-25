@@ -169,14 +169,6 @@
 
 # New items (from fuzzing)
 
-92. [sim] insn_fuzz seed 1113732113 (21:48 on 2026-12-24, main
-   8ada9ba4d, -k 12 -b 150), block 42: R1 differs, board 32:6ea9 and
-   selsim 31:d99d.  The block writes R1 by R1 = BITEXT 19 (NU) after
-   R5 = BITEXT (24), with BFFWRP = R15 in the next instruction;
-   MODE1 0x101c000.  Reproduce it on the board, reduce the block,
-   find which bit FIFO rule selsim gets wrong, and sweep the class
-   (every BITEXT/BITDEP/BFFWRP order and NU form).
-
 # New items (other)
 
 94. [crash] selcc dies of a stack overflow on one expression of about
