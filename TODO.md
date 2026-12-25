@@ -178,15 +178,3 @@
    (every BITEXT/BITDEP/BFFWRP order and NU form).
 
 # New items (other)
-
-93. [perf] selcc is still quadratic in the terms of one long
-   expression (item 91): a 2000-term expression takes 8 s, because
-   the type queries in lower.rs (expr_type, is_unsigned_expr and the
-   like) recompute the whole subtree at every level.  Carry each
-   node's type through lowering once (no pointer-keyed cache: a
-   freed temporary at a reused address would get a stale type), add
-   a long-expression shape to selcc/tests/scaling.rs, and keep the
-   corpus .s byte-identical.  While there, the milder growth item 91
-   left (avail.rs kill() over facts of multiply-defined vregs,
-   per-block bitsets over all facts) if it can go without changing
-   output.
