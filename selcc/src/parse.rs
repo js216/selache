@@ -4,6 +4,7 @@
 
 use crate::ast::{BinaryOp, Expr, Function, GlobalDecl, SizeofArg, Stmt, SubExpr, TranslationUnit, UnaryOp, VlaDims};
 use crate::error::Error;
+use std::sync::Arc;
 use crate::lex::Lexer;
 use crate::token::Token;
 use crate::types::{struct_field_layout_ctx, Type};
@@ -385,10 +386,10 @@ fn matching_paren(rest: &[u8]) -> Option<usize> {
 /// one scope is one type, the declarations before its member list and the
 /// one that gives it (C99 6.7.2.3p1, p4).
 fn by_tag(t: &Type) -> Type {
-    let b = |t: &Type| Box::new(by_tag(t));
+    let b = |t: &Type| Arc::new(by_tag(t));
     match t {
-        Type::Struct { name: Some(n), .. } => Type::Struct { name: Some(n.clone()), fields: Vec::new(), packed: 0 },
-        Type::Union { name: Some(n), .. } => Type::Union { name: Some(n.clone()), fields: Vec::new(), packed: 0 },
+        Type::Struct { name: Some(n), .. } => Type::Struct { name: Some(n.clone()), fields: Arc::default(), packed: 0 },
+        Type::Union { name: Some(n), .. } => Type::Union { name: Some(n.clone()), fields: Arc::default(), packed: 0 },
         Type::Pointer(x) => Type::Pointer(b(x)),
         Type::Const(x) => Type::Const(b(x)),
         Type::Restrict(x) => Type::Restrict(b(x)),
@@ -1245,11 +1246,11 @@ impl<'a> Parser<'a> {
                 }
                 Type::Double { long: long_count == 1 }
             } else if has_char && has_unsigned {
-                Type::Unsigned(Box::new(Type::Char { signed: false }))
+                Type::Unsigned(Arc::new(Type::Char { signed: false }))
             } else if has_char {
                 Type::Char { signed: has_signed }
             } else if has_short && has_unsigned {
-                Type::Unsigned(Box::new(Type::Short))
+                Type::Unsigned(Arc::new(Type::Short))
             } else if has_short {
                 Type::Short
             } else if long_count >= 2 && has_unsigned {
@@ -1257,24 +1258,24 @@ impl<'a> Parser<'a> {
             } else if long_count >= 2 {
                 Type::LongLong
             } else if long_count == 1 && has_unsigned {
-                Type::Unsigned(Box::new(Type::Long))
+                Type::Unsigned(Arc::new(Type::Long))
             } else if long_count == 1 {
                 Type::Long
             } else if has_unsigned {
-                Type::Unsigned(Box::new(Type::Int))
+                Type::Unsigned(Arc::new(Type::Int))
             } else {
                 Type::Int
             }; // int, or bare signed
             if has_complex {
-                ty = Type::Complex(Box::new(ty));
+                ty = Type::Complex(Arc::new(ty));
             } else if has_imaginary {
-                ty = Type::Imaginary(Box::new(ty));
+                ty = Type::Imaginary(Arc::new(ty));
             }
             if has_volatile {
-                ty = Type::Volatile(Box::new(ty));
+                ty = Type::Volatile(Arc::new(ty));
             }
             if has_const {
-                ty = Type::Const(Box::new(ty));
+                ty = Type::Const(Arc::new(ty));
             }
             return Ok(ty);
         }
@@ -1418,10 +1419,10 @@ impl<'a> Parser<'a> {
         }
         let mut ty = base;
         if has_volatile {
-            ty = Type::Volatile(Box::new(ty));
+            ty = Type::Volatile(Arc::new(ty));
         }
         if has_const {
-            ty = Type::Const(Box::new(ty));
+            ty = Type::Const(Arc::new(ty));
         }
         Ok(ty)
     }
@@ -1487,7 +1488,7 @@ impl<'a> Parser<'a> {
             }
             *elem_bytes = Some(bytes);
         }
-        Ok(Type::Array(Box::new(ty), size))
+        Ok(Type::Array(Arc::new(ty), size))
     }
 
     /// C99 6.7.8p6: the constant expression of an array designator "shall
@@ -1792,26 +1793,26 @@ impl<'a> Parser<'a> {
     /// type const int[2] (6.7.8p22).  `None` for any other type, and for
     /// an array declarator written out, which the caller completes as is.
     fn typedef_unknown_size_array(&self, ty: &Type) -> Option<Type> {
-        let mut quals: Vec<fn(Box<Type>) -> Type> = Vec::new();
+        let mut quals: Vec<fn(std::sync::Arc<Type>) -> Type> = Vec::new();
         let mut cur = ty.clone();
         let mut through_typedef = false;
         loop {
             cur = match cur {
                 Type::Const(inner) => {
                     quals.push(Type::Const);
-                    *inner
+                    Arc::unwrap_or_clone(inner)
                 }
                 Type::Volatile(inner) => {
                     quals.push(Type::Volatile);
-                    *inner
+                    Arc::unwrap_or_clone(inner)
                 }
                 Type::Typedef(name) => {
                     through_typedef = true;
                     self.typedef_types.get(&name)?.clone()
                 }
                 Type::Array(elem, None) if through_typedef => {
-                    let elem = quals.into_iter().rev().fold(*elem, |e, q| q(Box::new(e)));
-                    return Some(Type::Array(Box::new(elem), None));
+                    let elem = quals.into_iter().rev().fold(Arc::unwrap_or_clone(elem), |e, q| q(Arc::new(e)));
+                    return Some(Type::Array(Arc::new(elem), None));
                 }
                 _ => return None,
             };
@@ -1823,7 +1824,7 @@ impl<'a> Parser<'a> {
     /// grouping is brace elision's, done once the unit is parsed
     /// (`normalize_elided_initializers`), which then sizes it.
     fn sized_by_list(&self, elem: &Type, items: &[Expr]) -> Type {
-        let ty = |n| Type::Array(Box::new(elem.clone()), n);
+        let ty = |n| Type::Array(Arc::new(elem.clone()), n);
         // A string in braces sizes a character array as it does bare
         // (C99 6.7.8p14, p15): `char b[] = { "ab" }` has three elements.
         let elem_bare = self.resolve_typedefs(elem).unqualified().clone();
@@ -1880,7 +1881,7 @@ impl<'a> Parser<'a> {
         let subs: Vec<Type> = match self.resolve_typedefs(ty).unqualified() {
             Type::Array(elem, Some(n)) => vec![(**elem).clone(); *n],
             Type::Struct { name, fields, .. } | Type::Union { name, fields, .. } => {
-                let fields = if fields.is_empty() { name.as_ref().and_then(|n| self.known_struct_defs.get(n))?.clone() } else { fields.clone() };
+                let fields = if fields.is_empty() { name.as_ref().and_then(|n| self.known_struct_defs.get(n))?.clone() } else { fields.to_vec() };
                 let named: Vec<Type> = fields.into_iter().filter(|(n, t)| !(n.is_empty() && matches!(t, Type::Bitfield(..)))).map(|(_, t)| t).collect();
                 if matches!(self.resolve_typedefs(ty).unqualified(), Type::Union { .. }) { named.into_iter().take(1).collect() } else { named }
             }
@@ -2100,7 +2101,7 @@ impl<'a> Parser<'a> {
                 if self.current == Token::LParen {
                     let (params, variadic, void_list) = self.parse_fnptr_params()?;
                     function = true;
-                    (alias, Type::FunctionPtr { return_type: Box::new(base), params, variadic, void_list }, None)
+                    (alias, Type::FunctionPtr { return_type: Arc::new(base), params, variadic, void_list }, None)
                 } else if self.current == Token::LBracket {
                     let (arr_ty, vla_dim) = self.parse_array_dimensions(base)?;
                     (alias, arr_ty, vla_dim)
@@ -2215,9 +2216,9 @@ impl<'a> Parser<'a> {
                     let Type::Array(elem, _) = self.resolve_typedefs(&ty) else {
                         return Err(self.err("offsetof: an index into a member that is no array".to_string()));
                     };
-                    let size = crate::types::size_bytes_ctx(&elem, &self.type_ctx());
+                    let size = crate::types::size_bytes_ctx(elem, &self.type_ctx());
                     offset += index * i64::from(size);
-                    ty = *elem;
+                    ty = (**elem).clone();
                 } else {
                     break;
                 }
@@ -2228,15 +2229,17 @@ impl<'a> Parser<'a> {
             self.advance()?;
         }
         self.expect(&Token::RParen)?;
-        Ok(Expr::Cast(Type::Unsigned(Box::new(Type::Int)), SubExpr::new(Expr::IntLit(offset, crate::token::IntSuffix::None))))
+        Ok(Expr::Cast(Type::Unsigned(Arc::new(Type::Int)), SubExpr::new(Expr::IntLit(offset, crate::token::IntSuffix::None))))
     }
 
     /// `ty` with its typedefs and qualifiers peeled.
-    fn resolve_typedefs(&self, ty: &Type) -> Type {
-        let mut ty = ty.unqualified().clone();
-        while let Type::Typedef(name) = &ty {
+    /// A reference, not a copy: a copy costs the type's whole depth, and
+    /// callers ask once for each level of a nest.
+    fn resolve_typedefs<'t>(&'t self, ty: &'t Type) -> &'t Type {
+        let mut ty = ty.unqualified();
+        while let Type::Typedef(name) = ty {
             match self.typedef_types.get(name) {
-                Some(target) => ty = target.unqualified().clone(),
+                Some(target) => ty = target.unqualified(),
                 None => break,
             }
         }
@@ -2421,12 +2424,12 @@ impl<'a> Parser<'a> {
     fn has_flexible_member(&self, t: &Type) -> bool {
         match self.resolve_typedefs(t) {
             Type::Struct { fields, name, .. } => {
-                let fields = if fields.is_empty() { name.as_ref().and_then(|n| self.known_struct_defs.get(n)).cloned().unwrap_or_default() } else { fields };
+                let fields = if fields.is_empty() { name.as_ref().and_then(|n| self.known_struct_defs.get(n)).map_or(&[][..], |f| f.as_slice()) } else { fields.as_slice() };
                 // `T b;` with `typedef int T[];` is one too.
                 fields.last().is_some_and(|(_, t)| matches!(self.resolve_typedefs(t).unqualified(), Type::Array(_, None)))
             }
             Type::Union { fields, name, .. } => {
-                let fields = if fields.is_empty() { name.as_ref().and_then(|n| self.known_struct_defs.get(n)).cloned().unwrap_or_default() } else { fields };
+                let fields = if fields.is_empty() { name.as_ref().and_then(|n| self.known_struct_defs.get(n)).map_or(&[][..], |f| f.as_slice()) } else { fields.as_slice() };
                 fields.iter().any(|(_, t)| self.has_flexible_member(t))
             }
             _ => false,
@@ -2460,7 +2463,7 @@ impl<'a> Parser<'a> {
                             Some(target) => target.clone(),
                             None => break false,
                         },
-                        Type::Array(elem, _) | Type::Volatile(elem) | Type::Restrict(elem) => *elem,
+                        Type::Array(elem, _) | Type::Volatile(elem) | Type::Restrict(elem) => Arc::unwrap_or_clone(elem),
                         _ => break false,
                     };
                 };
@@ -2514,15 +2517,17 @@ impl<'a> Parser<'a> {
         let Expr::InitList(items) = init else {
             return Ok(());
         };
-        let ty = self.resolve_typedefs(ty).unqualified().clone();
-        let fields = match &ty {
+        // References all through, no copies: a copy of a type costs its
+        // whole depth, once for each level of a nest.
+        let ty = self.resolve_typedefs(ty).unqualified();
+        let fields: Option<&[(String, Type)]> = match ty {
             Type::Struct { name, fields, .. } | Type::Union { name, fields, .. } => Some(if fields.is_empty() {
                 match name.as_ref().and_then(|n| self.known_struct_defs.get(n)) {
-                    Some(f) => f.clone(),
+                    Some(f) => f,
                     None => return Ok(()),
                 }
             } else {
-                fields.clone()
+                fields
             }),
             Type::Array(..) => None,
             _ => return Ok(()),
@@ -2534,19 +2539,19 @@ impl<'a> Parser<'a> {
         let mut deep = false;
         for item in items {
             // Where the designators lead, and what is put there.
-            let mut target = ty.clone();
+            let mut target = ty;
             let mut value = item;
             let mut first = true;
             let mut steps = 0;
             loop {
                 match value {
                     Expr::DesignatedInit { field, value: v } => {
-                        let members = match self.resolve_typedefs(&target).unqualified() {
+                        let members: &[(String, Type)] = match self.resolve_typedefs(target).unqualified() {
                             Type::Struct { name, fields, .. } | Type::Union { name, fields, .. } => {
                                 if fields.is_empty() {
-                                    name.as_ref().and_then(|n| self.known_struct_defs.get(n)).cloned().unwrap_or_default()
+                                    name.as_ref().and_then(|n| self.known_struct_defs.get(n)).map_or(&[][..], |f| f.as_slice())
                                 } else {
-                                    fields.clone()
+                                    fields
                                 }
                             }
                             _ => return Err(self.err(format!("a member designator `.{field}` for what is no structure or union (C99 6.7.8p7)"))),
@@ -2557,19 +2562,19 @@ impl<'a> Parser<'a> {
                         if first {
                             at = k;
                         }
-                        target = members[k].1.clone();
+                        target = &members[k].1;
                         value = v;
                     }
                     Expr::ArrayDesignator { index, value: v } => {
-                        let Type::Array(elem, size) = self.resolve_typedefs(&target).unqualified().clone() else {
+                        let Type::Array(elem, size) = self.resolve_typedefs(target).unqualified() else {
                             return Err(self.err("an array designator for what is no array (C99 6.7.8p6)".to_string()));
                         };
-                        if let (Some(n), Some(k)) = (size, self.try_const_eval_with_enums(index)) {
+                        if let (Some(n), Some(k)) = (*size, self.try_const_eval_with_enums(index)) {
                             if k < 0 || k >= n as i64 {
                                 return Err(self.err(format!("a designator [{k}] past an array of {n} elements (C99 6.7.8p6)")));
                             }
                         }
-                        target = *elem;
+                        target = elem;
                         value = v;
                     }
                     _ => break,
@@ -2585,18 +2590,18 @@ impl<'a> Parser<'a> {
             }
             if first {
                 // A positional item: the next member, or an element.
-                target = match &fields {
+                target = match fields {
                     Some(f) => match f.get(at) {
-                        Some((_, t)) => t.clone(),
+                        Some((_, t)) => t,
                         None => return Ok(()),
                     },
-                    None => match &ty {
-                        Type::Array(elem, _) => (**elem).clone(),
+                    None => match ty {
+                        Type::Array(elem, _) => elem,
                         _ => return Ok(()),
                     },
                 };
             }
-            let char_array = match self.resolve_typedefs(&target).unqualified() {
+            let char_array = match self.resolve_typedefs(target).unqualified() {
                 Type::Array(elem, _) => match self.resolve_typedefs(elem).unqualified() {
                     Type::Char { .. } => true,
                     Type::Unsigned(b) => matches!(b.as_ref(), Type::Char { .. }),
@@ -2605,8 +2610,8 @@ impl<'a> Parser<'a> {
                 _ => false,
             };
             if matches!(value, Expr::InitList(_)) || (char_array && matches!(value, Expr::StringLit(_))) {
-                self.check_initializer(name, &target, value)?;
-            } else if matches!(self.resolve_typedefs(&target).unqualified(), Type::Struct { .. } | Type::Union { .. } | Type::Array(..)) {
+                self.check_initializer(name, target, value)?;
+            } else if matches!(self.resolve_typedefs(target).unqualified(), Type::Struct { .. } | Type::Union { .. } | Type::Array(..)) {
                 return Ok(());
             }
             at += 1;
@@ -2616,7 +2621,7 @@ impl<'a> Parser<'a> {
 
     /// The type of a function's `__func__`, `const char[]` of its name.
     fn func_name_type(name: &str) -> Type {
-        Type::Array(Box::new(Type::Const(Box::new(Type::Char { signed: false }))), Some(name.len() + 1))
+        Type::Array(Arc::new(Type::Const(Arc::new(Type::Char { signed: false }))), Some(name.len() + 1))
     }
 
     /// A member list names a member (C99 6.7.2.1p7), its names are
@@ -2781,8 +2786,8 @@ impl<'a> Parser<'a> {
                         }
                         // The qualifiers before the specifiers are the
                         // type's (C99 6.7p2): `const char typedef *p`.
-                        let ty = if is_volatile && !ty.is_volatile() { Type::Volatile(Box::new(ty)) } else { ty };
-                        let ty = if is_const && !ty.is_const() { Type::Const(Box::new(ty)) } else { ty };
+                        let ty = if is_volatile && !ty.is_volatile() { Type::Volatile(Arc::new(ty)) } else { ty };
+                        let ty = if is_const && !ty.is_const() { Type::Const(Arc::new(ty)) } else { ty };
                         record_tag(&ty, &mut struct_defs, &mut struct_packs);
                         if !self.declares_only_its_tag(&ty)? {
                             self.parse_typedef_declarators(ty, &mut typedefs)?;
@@ -2816,12 +2821,12 @@ impl<'a> Parser<'a> {
                 // could be folded or dropped.  Arrays were already right,
                 // because their bounds are applied after this point.
                 let ty = if is_volatile && !ty.is_volatile() {
-                    Type::Volatile(Box::new(ty))
+                    Type::Volatile(Arc::new(ty))
                 } else {
                     ty
                 };
                 let ty = if is_const && !ty.is_const() {
-                    Type::Const(Box::new(ty))
+                    Type::Const(Arc::new(ty))
                 } else {
                     ty
                 };
@@ -3532,7 +3537,7 @@ impl<'a> Parser<'a> {
                         let width = self.bitfield_width(&width_expr)?;
                         self.check_bitfield_type(&declarator_base, width, false)?;
                         let anon_name = format!("__anon{}", fields.len());
-                        fields.push((anon_name, Type::Bitfield(Box::new(declarator_base), width)));
+                        fields.push((anon_name, Type::Bitfield(Arc::new(declarator_base), width)));
                         declarator_base = base_ty.clone();
                         if self.current == Token::Comma {
                             self.advance()?;
@@ -3557,7 +3562,7 @@ impl<'a> Parser<'a> {
                         let width = self.bitfield_width(&width_expr)?;
                         self.check_bitfield_type(&decl_ty, width, true)?;
                         self.skip_attributes()?;
-                        Type::Bitfield(Box::new(decl_ty), width)
+                        Type::Bitfield(Arc::new(decl_ty), width)
                     } else {
                         decl_ty
                     };
@@ -3622,13 +3627,13 @@ impl<'a> Parser<'a> {
         if is_struct {
             Ok(Type::Struct {
                 name,
-                fields,
+                fields: Arc::new(fields),
                 packed,
             })
         } else {
             Ok(Type::Union {
                 name,
-                fields,
+                fields: Arc::new(fields),
                 packed,
             })
         }
@@ -3705,13 +3710,13 @@ impl<'a> Parser<'a> {
             }
             ty = self.pointer_to(ty);
             if self.pointer_restrict {
-                ty = Type::Restrict(Box::new(ty));
+                ty = Type::Restrict(Arc::new(ty));
             }
             if ptr_volatile {
-                ty = Type::Volatile(Box::new(ty));
+                ty = Type::Volatile(Arc::new(ty));
             }
             if ptr_const {
-                ty = Type::Const(Box::new(ty));
+                ty = Type::Const(Arc::new(ty));
             }
         }
         self.drop_grouping_parens();
@@ -3996,7 +4001,7 @@ impl<'a> Parser<'a> {
                                 self.advance()?; // (
                                 let (fparams, variadic, void_list) = self.parse_fnptr_params()?;
                                 self.expect(&Token::RParen)?;
-                                let fty = Type::FunctionPtr { return_type: Box::new(pty), params: fparams, variadic, void_list };
+                                let fty = Type::FunctionPtr { return_type: Arc::new(pty), params: fparams, variadic, void_list };
                                 params.push((format!("__param{}", params.len()), self.decay_parameter_type(fty)));
                                 param_vla_dims.push(None);
                             } else if self.current == Token::LParen && self.is_abstract_paren_ptr() {
@@ -4030,7 +4035,7 @@ impl<'a> Parser<'a> {
                                 // `int (int)`: a pointer to such a function
                                 // (C99 6.7.5.3p8, p11).
                                 let (fparams, variadic, void_list) = self.parse_fnptr_params()?;
-                                let fty = Type::FunctionPtr { return_type: Box::new(pty), params: fparams, variadic, void_list };
+                                let fty = Type::FunctionPtr { return_type: Arc::new(pty), params: fparams, variadic, void_list };
                                 params.push((format!("__param{}", params.len()), self.decay_parameter_type(fty)));
                                 param_vla_dims.push(None);
                             } else if self.current == Token::LBracket {
@@ -4061,7 +4066,7 @@ impl<'a> Parser<'a> {
                                     // type is a pointer to it (C99 6.7.5.3p8).
                                     let (fparams, variadic, void_list) = self.parse_fnptr_params()?;
                                     self.decay_parameter_type(Type::FunctionPtr {
-                                        return_type: Box::new(pty),
+                                        return_type: Arc::new(pty),
                                         params: fparams,
                                         variadic,
                                         void_list,
@@ -4302,9 +4307,9 @@ impl<'a> Parser<'a> {
 
     /// `ty` qualified as one star of `parse_qualified_stars` says.
     fn qualify_pointer(ty: Type, (is_const, is_volatile, is_restrict): (bool, bool, bool)) -> Type {
-        let ty = if is_restrict { Type::Restrict(Box::new(ty)) } else { ty };
-        let ty = if is_volatile { Type::Volatile(Box::new(ty)) } else { ty };
-        if is_const { Type::Const(Box::new(ty)) } else { ty }
+        let ty = if is_restrict { Type::Restrict(Arc::new(ty)) } else { ty };
+        let ty = if is_volatile { Type::Volatile(Arc::new(ty)) } else { ty };
+        if is_const { Type::Const(Arc::new(ty)) } else { ty }
     }
 
     /// Parse the interior of a parenthesized pointer declarator after `(`.
@@ -4460,11 +4465,11 @@ impl<'a> Parser<'a> {
         };
         let mut quals = inner_stars.iter().copied();
         let mut ty = Self::qualify_pointer(
-            Type::FunctionPtr { return_type: Box::new(ty), params, variadic, void_list },
+            Type::FunctionPtr { return_type: Arc::new(ty), params, variadic, void_list },
             quals.next().unwrap_or_default(),
         );
         for q in quals {
-            ty = Self::qualify_pointer(Type::Pointer(Box::new(ty)), q);
+            ty = Self::qualify_pointer(Type::Pointer(Arc::new(ty)), q);
         }
         Ok(ty)
     }
@@ -4488,7 +4493,7 @@ impl<'a> Parser<'a> {
                 return Err(self.err("a function returning a function or an array (C99 6.7.5.3p1)".to_string()));
             }
             let fnptr_ty = Type::FunctionPtr {
-                return_type: Box::new(base_ty),
+                return_type: Arc::new(base_ty),
                 params: fp_params,
                 variadic: fp_variadic,
                 void_list: fp_void,
@@ -4496,11 +4501,11 @@ impl<'a> Parser<'a> {
             // Wrap in extra pointer indirection for **, ***, etc.
             let mut ty = Self::qualify_pointer(fnptr_ty, quals.next().unwrap_or_default());
             for _ in 0..extra {
-                ty = Self::qualify_pointer(Type::Pointer(Box::new(ty)), quals.next().unwrap_or_default());
+                ty = Self::qualify_pointer(Type::Pointer(Arc::new(ty)), quals.next().unwrap_or_default());
             }
             if has_brackets {
                 let dim = self.paren_array_dim(array_dim)?;
-                Ok(Type::Array(Box::new(ty), dim))
+                Ok(Type::Array(Arc::new(ty), dim))
             } else {
                 Ok(ty)
             }
@@ -4526,7 +4531,7 @@ impl<'a> Parser<'a> {
             };
             let mut ty = Self::qualify_pointer(self.pointer_to(arr_ty), quals.next().unwrap_or_default());
             for _ in 0..extra {
-                ty = Self::qualify_pointer(Type::Pointer(Box::new(ty)), quals.next().unwrap_or_default());
+                ty = Self::qualify_pointer(Type::Pointer(Arc::new(ty)), quals.next().unwrap_or_default());
             }
             // Brackets *inside* the parens make the declarator an array
             // of those pointers: `int (*p[2])[3]` is two pointers to
@@ -4535,7 +4540,7 @@ impl<'a> Parser<'a> {
             // back 4 rather than 8 and `p[1]` read the wrong object.
             if has_brackets {
                 let dim = self.paren_array_dim(array_dim)?;
-                ty = Type::Array(Box::new(ty), dim);
+                ty = Type::Array(Arc::new(ty), dim);
             }
             Ok(ty)
         }
@@ -4634,7 +4639,7 @@ impl<'a> Parser<'a> {
                     if self.current == Token::LParen {
                         let (fparams, fvariadic, fvoid_list) = self.parse_fnptr_params()?;
                         params.push(self.decay_parameter_type(Type::FunctionPtr {
-                            return_type: Box::new(pty),
+                            return_type: Arc::new(pty),
                             params: fparams,
                             variadic: fvariadic,
                             void_list: fvoid_list,
@@ -4774,7 +4779,7 @@ impl<'a> Parser<'a> {
         if let Type::Array(inner, None) = &arr_ty {
             if unsized_levels(&arr_ty) == dims.dims.len() + 1 && !dims.dims.is_empty() {
                 let rows = self.vm_levels((**inner).clone(), &dims.dims);
-                return Type::Array(Box::new(rows), None);
+                return Type::Array(Arc::new(rows), None);
             }
         }
         if unsized_levels(&arr_ty) != dims.dims.len() {
@@ -4787,11 +4792,11 @@ impl<'a> Parser<'a> {
     fn vm_levels(&mut self, ty: Type, dims: &[Expr]) -> Type {
         match ty {
             Type::Array(inner, None) => {
-                let inner = self.vm_levels(*inner, &dims[1..]);
+                let inner = self.vm_levels(Arc::unwrap_or_clone(inner), &dims[1..]);
                 let level = VlaDims { total: dims[0].clone(), dims: vec![dims[0].clone()] };
-                Type::Typedef(self.next_vm_typedef(Type::Array(Box::new(inner), None), level))
+                Type::Typedef(self.next_vm_typedef(Type::Array(Arc::new(inner), None), level))
             }
-            Type::Array(inner, Some(n)) => Type::Array(Box::new(self.vm_levels(*inner, dims)), Some(n)),
+            Type::Array(inner, Some(n)) => Type::Array(Arc::new(self.vm_levels(Arc::unwrap_or_clone(inner), dims)), Some(n)),
             other => other,
         }
     }
@@ -4900,7 +4905,7 @@ impl<'a> Parser<'a> {
         for (size, _) in dims.into_iter().skip(1).rev() {
             elem_ty = self.array_of(elem_ty, size, &mut bytes)?;
         }
-        Ok((Self::qualify_pointer(Type::Pointer(Box::new(elem_ty)), quals), vla_dim))
+        Ok((Self::qualify_pointer(Type::Pointer(Arc::new(elem_ty)), quals), vla_dim))
     }
 
     const UNKNOWN_SIZE_ELEMENT: &'static str = "an array of arrays of unknown size: only the first bound may be empty (C99 6.7.5.2p1)";
@@ -4944,12 +4949,12 @@ impl<'a> Parser<'a> {
                 Type::Array(elem, _) => {
                     let mut elem = (**elem).clone();
                     if is_volatile && !elem.is_volatile() {
-                        elem = Type::Volatile(Box::new(elem));
+                        elem = Type::Volatile(Arc::new(elem));
                     }
                     if is_const && !elem.is_const() {
-                        elem = Type::Const(Box::new(elem));
+                        elem = Type::Const(Arc::new(elem));
                     }
-                    return Type::Pointer(Box::new(elem));
+                    return Type::Pointer(Arc::new(elem));
                 }
                 _ => return ty,
             }
@@ -5190,12 +5195,12 @@ impl<'a> Parser<'a> {
             Expr::Assign { target, .. } | Expr::CompoundAssign { target, .. } => self.operand_type_here(target),
             Expr::PreInc(t) | Expr::PreDec(t) | Expr::PostInc(t) | Expr::PostDec(t) => self.operand_type_here(t),
             // size_t (C99 6.5.3.4p4), `unsigned int` here as in stddef.h.
-            Expr::Sizeof(_) => Some(Type::Unsigned(Box::new(Type::Int))),
+            Expr::Sizeof(_) => Some(Type::Unsigned(Arc::new(Type::Int))),
             // A string literal is an array of char, or of wchar_t, its
             // length the characters and the null (C99 6.4.5p5):
             // `char s1[sizeof ("1")]` has two.
-            Expr::StringLit(s) => Some(Type::Array(Box::new(Type::Char { signed: false }), Some(crate::lex::literal_len(s) + 1))),
-            Expr::WideStringLit(w) => Some(Type::Array(Box::new(Type::Int), Some(w.len() + 1))),
+            Expr::StringLit(s) => Some(Type::Array(Arc::new(Type::Char { signed: false }), Some(crate::lex::literal_len(s) + 1))),
+            Expr::WideStringLit(w) => Some(Type::Array(Arc::new(Type::Int), Some(w.len() + 1))),
             // A cast's type, or a compound literal's (C99 6.5.4p4,
             // 6.5.2.5p4): `sizeof((char)1)` is 1.
             Expr::Cast(ty, _) => (!matches!(self.resolve_typedefs(ty).unqualified(), Type::Void)).then(|| ty.clone()),
@@ -5216,7 +5221,7 @@ impl<'a> Parser<'a> {
                 _ => None,
             },
             Expr::Index(base, _) => match self.resolve_typedefs(&self.operand_type_here(base)?) {
-                Type::Array(elem, _) | Type::Pointer(elem) => Some(*elem),
+                Type::Array(elem, _) | Type::Pointer(elem) => Some((**elem).clone()),
                 _ => None,
             },
             // `(a, b)` is `b` converted as a value: an array or a function
@@ -5224,7 +5229,7 @@ impl<'a> Parser<'a> {
             Expr::Comma(_, rhs) => {
                 let object = |n: &str| self.object_types.iter().any(|scope| scope.contains_key(n));
                 if matches!(rhs.as_ref(), Expr::Ident(n) if self.file_kinds.get(n) == Some(&OrdinaryKind::Function) && !object(n)) {
-                    return Some(Type::Pointer(Box::new(Type::Void)));
+                    return Some(Type::Pointer(Arc::new(Type::Void)));
                 }
                 let t = self.operand_type_here(rhs)?;
                 match self.resolve_typedefs(&t).unqualified() {
@@ -5314,9 +5319,9 @@ impl<'a> Parser<'a> {
     /// the pointer to it already, so a pointer to one is that type.
     fn pointer_to(&self, t: Type) -> Type {
         if self.is_function_type(&t) {
-            self.resolve_typedefs(&t)
+            self.resolve_typedefs(&t).clone()
         } else {
-            Type::Pointer(Box::new(t))
+            Type::Pointer(Arc::new(t))
         }
     }
 
@@ -5407,7 +5412,7 @@ impl<'a> Parser<'a> {
 
     /// `t` with every typedef name replaced by what it names.
     fn untypedef(&self, t: &Type) -> Type {
-        let b = |t: &Type| Box::new(self.untypedef(t));
+        let b = |t: &Type| Arc::new(self.untypedef(t));
         match t {
             Type::Typedef(n) => match self.typedef_types.get(n) {
                 Some(target) if !matches!(target, Type::Typedef(m) if m == n) => self.untypedef(target),
@@ -5846,8 +5851,8 @@ impl<'a> Parser<'a> {
                 return Err(self.err("two storage classes in one declaration (C99 6.7.1p2)".to_string()));
             }
             if matches!(class, Token::Typedef | Token::Extern) {
-                let ty = if is_volatile { Type::Volatile(Box::new(decl_base_ty)) } else { decl_base_ty };
-                let ty = if is_const { Type::Const(Box::new(ty)) } else { ty };
+                let ty = if is_volatile { Type::Volatile(Arc::new(decl_base_ty)) } else { decl_base_ty };
+                let ty = if is_const { Type::Const(Arc::new(ty)) } else { ty };
                 return if class == Token::Typedef { self.parse_block_typedefs(ty) } else { self.parse_block_extern_declarators(ty) };
             }
             is_static = class == Token::Static;
@@ -5858,12 +5863,12 @@ impl<'a> Parser<'a> {
         // belong to the specifier type, so they have to be on
         // `decl_base_ty` before any declarator turns it into a pointer.
         let decl_base_ty = if is_volatile && !decl_base_ty.is_volatile() {
-            Type::Volatile(Box::new(decl_base_ty))
+            Type::Volatile(Arc::new(decl_base_ty))
         } else {
             decl_base_ty
         };
         let decl_base_ty = if is_const && !decl_base_ty.is_const() {
-            Type::Const(Box::new(decl_base_ty))
+            Type::Const(Arc::new(decl_base_ty))
         } else {
             decl_base_ty
         };
@@ -7132,7 +7137,7 @@ fn record_tag(
         Type::Struct { name, fields, packed } | Type::Union { name, fields, packed } => {
             if let Some(n) = name {
                 if !fields.is_empty() && !struct_defs.iter().any(|(d, _)| d == n) {
-                    struct_defs.push((n.clone(), fields.clone()));
+                    struct_defs.push((n.clone(), fields.to_vec()));
                     if *packed != 0 {
                         struct_packs.push((n.clone(), *packed));
                     }
@@ -7140,7 +7145,7 @@ fn record_tag(
             }
             // A tag defined inside a member's declaration has file scope
             // too (C99 6.2.1p4): `struct S { struct T {...} t; }` declares T.
-            for (_, fty) in fields {
+            for (_, fty) in fields.iter() {
                 record_tag(fty, struct_defs, struct_packs);
             }
         }
@@ -7468,12 +7473,27 @@ mod tests {
 
     /// The whole compiler takes the forms at their limits, and the ones
     /// past them are errors there too.  The forms its passes take longest
-    /// over at the limit (long chains of conditionals and nests of loops,
-    /// braces and members: seconds to minutes) are checked by
-    /// `nesting_limits` only.
+    /// over at the limit (a tenth of a second to two seconds in a release
+    /// build: chains of operators, subscripts and arrows, nests of loops
+    /// and ifs) are checked by `nesting_limits` only, and by
+    /// tests/scaling.rs for their time.
     #[test]
     fn nesting_limits_compile() {
-        let quick = ["parentheses", "prefix operators", "sizeof", "calls", "labels", "commas", "pointers", "array dimensions"];
+        let quick = [
+            "parentheses",
+            "prefix operators",
+            "sizeof",
+            "calls",
+            "labels",
+            "commas",
+            "pointers",
+            "array dimensions",
+            "assignments",
+            "blocks",
+            "initializer braces",
+            "member lists",
+            "parameter lists",
+        ];
         for (name, max, form) in deep_forms().into_iter().filter(|(n, _, _)| quick.contains(n)) {
             if let Err(e) = crate::compile_to_asm(&form(max), "deep.c", &Default::default()) {
                 panic!("{name} {max} deep: {e}");
@@ -7550,7 +7570,7 @@ mod tests {
         let unit = parse("int f(a, p) int a, *p; { return a + *p; }").unwrap();
         let params = &unit.functions[0].params;
         assert_eq!(params[0].1, Type::Int);
-        assert_eq!(params[1].1, Type::Pointer(Box::new(Type::Int)));
+        assert_eq!(params[1].1, Type::Pointer(Arc::new(Type::Int)));
     }
 
     /// An object, a parameter, a function or an enumerator hides a typedef
@@ -7588,7 +7608,7 @@ mod tests {
         }
         let unit = parse("int ((*t)(int)); int ((*a)[2]);").unwrap();
         assert!(matches!(&unit.globals[0].ty, Type::FunctionPtr { .. }), "{:?}", unit.globals[0].ty);
-        assert_eq!(unit.globals[1].ty, Type::Pointer(Box::new(Type::Array(Box::new(Type::Int), Some(2)))));
+        assert_eq!(unit.globals[1].ty, Type::Pointer(Arc::new(Type::Array(Arc::new(Type::Int), Some(2)))));
     }
 
     /// `_Complex` before the base type starts a declaration in a block
@@ -7652,8 +7672,8 @@ mod tests {
     fn member_declarators_have_their_own_pointers() {
         let unit = parse("struct A { int v; }; struct B { struct A *x, *y; int *p, q; };").unwrap();
         let (_, fields) = unit.struct_defs.iter().find(|(n, _)| n == "B").unwrap();
-        let a = Type::Struct { name: Some("A".into()), fields: vec![], packed: 0 };
-        assert_eq!(fields[1].1, Type::Pointer(Box::new(a)));
+        let a = Type::Struct { name: Some("A".into()), fields: Arc::new(vec![]), packed: 0 };
+        assert_eq!(fields[1].1, Type::Pointer(Arc::new(a)));
         assert_eq!(fields[3].1, Type::Int);
     }
 
@@ -8456,8 +8476,8 @@ mod tests {
             int f(b_t a, const b_t b, c_t c, b_t); int f(b_t a, const b_t b, c_t c, b_t d) { return a[1]; }
             int g(a) b_t a; { return a[0]; }";
         let unit = parse(src).unwrap();
-        let int_ptr = Type::Pointer(Box::new(Type::Int));
-        let const_ptr = Type::Pointer(Box::new(Type::Const(Box::new(Type::Int))));
+        let int_ptr = Type::Pointer(Arc::new(Type::Int));
+        let const_ptr = Type::Pointer(Arc::new(Type::Const(Arc::new(Type::Int))));
         let f = &unit.functions[0];
         let types: Vec<&Type> = f.params.iter().map(|(_, t)| t).collect();
         assert_eq!(types, [&int_ptr, &const_ptr, &const_ptr, &int_ptr]);
@@ -8469,7 +8489,7 @@ mod tests {
         let src = "int f(int *p) { return *p; }";
         let unit = parse(src).unwrap();
         let f = &unit.functions[0];
-        assert_eq!(f.params[0].1, Type::Pointer(Box::new(Type::Int)));
+        assert_eq!(f.params[0].1, Type::Pointer(Arc::new(Type::Int)));
         match &f.body[0] {
             Stmt::Return(Some(Expr::Deref(inner))) => {
                 assert_eq!(inner.as_ref(), &Expr::Ident("p".into()));
@@ -8764,8 +8784,8 @@ mod tests {
         let src = "void f(char *s, unsigned int x, long y) { return; }";
         let unit = parse(src).unwrap();
         let f = &unit.functions[0];
-        assert_eq!(f.params[0].1, Type::Pointer(Box::new(Type::Char { signed: false })));
-        assert_eq!(f.params[1].1, Type::Unsigned(Box::new(Type::Int)));
+        assert_eq!(f.params[0].1, Type::Pointer(Arc::new(Type::Char { signed: false })));
+        assert_eq!(f.params[1].1, Type::Unsigned(Arc::new(Type::Int)));
         assert_eq!(f.params[2].1, Type::Long);
     }
 
@@ -8776,7 +8796,7 @@ mod tests {
         match &unit.functions[0].body[0] {
             Stmt::VarDecl { name, ty, .. } => {
                 assert_eq!(name, "arr");
-                assert_eq!(*ty, Type::Array(Box::new(Type::Int), Some(10)));
+                assert_eq!(*ty, Type::Array(Arc::new(Type::Int), Some(10)));
             }
             other => panic!("expected array decl, got {other:?}"),
         }
@@ -9278,7 +9298,7 @@ mod tests {
         let unit = parse("int f(void) { return sizeof __func__; }").unwrap();
         let Stmt::VarDecl { name, ty, is_static, .. } = &unit.functions[0].body[0] else { panic!("{:?}", unit.functions[0].body) };
         assert_eq!((name.as_str(), *is_static), ("__func__", true));
-        assert_eq!(ty, &Type::Array(Box::new(Type::Const(Box::new(Type::Char { signed: false }))), Some(2)));
+        assert_eq!(ty, &Type::Array(Arc::new(Type::Const(Arc::new(Type::Char { signed: false }))), Some(2)));
     }
 
     #[test]
@@ -9373,7 +9393,7 @@ mod tests {
                 ..
             } => {
                 assert_eq!(name, "arr");
-                assert_eq!(*ty, Type::Array(Box::new(Type::Int), Some(3)));
+                assert_eq!(*ty, Type::Array(Arc::new(Type::Int), Some(3)));
                 assert_eq!(items.len(), 3);
                 assert_eq!(items[0], Expr::IntLit(1, IntSuffix::None));
                 assert_eq!(items[1], Expr::IntLit(2, IntSuffix::None));
@@ -9392,7 +9412,7 @@ mod tests {
         // Array size should be inferred from the init list.
         assert_eq!(
             unit.globals[0].ty,
-            Type::Array(Box::new(Type::Int), Some(3))
+            Type::Array(Arc::new(Type::Int), Some(3))
         );
         match &unit.globals[0].init {
             Some(Expr::InitList(items)) => {
@@ -9429,7 +9449,7 @@ mod tests {
         let unit = parse(src).unwrap();
         match &unit.functions[0].body[0] {
             Stmt::VarDecl { ty, .. } => {
-                assert_eq!(*ty, Type::Volatile(Box::new(Type::Int)));
+                assert_eq!(*ty, Type::Volatile(Arc::new(Type::Int)));
             }
             other => panic!("expected volatile var decl, got {other:?}"),
         }
@@ -9450,12 +9470,12 @@ mod tests {
                 _ => None,
             })
             .collect();
-        let fnptr = Type::FunctionPtr { return_type: Box::new(Type::Int), params: vec![], variadic: false, void_list: true };
-        assert_eq!(*tys[0], Type::Volatile(Box::new(fnptr.clone())));
-        assert_eq!(*tys[1], Type::Volatile(Box::new(Type::Pointer(Box::new(Type::Int)))));
+        let fnptr = Type::FunctionPtr { return_type: Arc::new(Type::Int), params: vec![], variadic: false, void_list: true };
+        assert_eq!(*tys[0], Type::Volatile(Arc::new(fnptr.clone())));
+        assert_eq!(*tys[1], Type::Volatile(Arc::new(Type::Pointer(Arc::new(Type::Int)))));
         assert_eq!(
             *tys[2],
-            Type::Volatile(Box::new(Type::Pointer(Box::new(Type::Const(Box::new(fnptr))))))
+            Type::Volatile(Arc::new(Type::Pointer(Arc::new(Type::Const(Arc::new(fnptr))))))
         );
     }
 
@@ -9469,7 +9489,7 @@ mod tests {
                 init: Some(Expr::InitList(items)),
                 ..
             } => {
-                assert_eq!(*ty, Type::Array(Box::new(Type::Int), Some(4)));
+                assert_eq!(*ty, Type::Array(Arc::new(Type::Int), Some(4)));
                 assert_eq!(items.len(), 2);
             }
             other => panic!("expected partial init list, got {other:?}"),
@@ -9571,7 +9591,7 @@ mod tests {
                 // int m[2][3] -> Array(Array(Int, Some(3)), Some(2))
                 assert_eq!(
                     *ty,
-                    Type::Array(Box::new(Type::Array(Box::new(Type::Int), Some(3))), Some(2))
+                    Type::Array(Arc::new(Type::Array(Arc::new(Type::Int), Some(3))), Some(2))
                 );
             }
             other => panic!("expected var decl, got {other:?}"),
@@ -9851,23 +9871,23 @@ mod tests {
         let unit = parse("volatile int *p; int f(void) { return 0; }").unwrap();
         assert_eq!(
             unit.globals[0].ty,
-            Type::Pointer(Box::new(Type::Volatile(Box::new(Type::Int))))
+            Type::Pointer(Arc::new(Type::Volatile(Arc::new(Type::Int))))
         );
         // A qualifier after the `*` really does qualify the pointer.
         let unit = parse("int *volatile q; int f(void) { return 0; }").unwrap();
         assert_eq!(
             unit.globals[0].ty,
-            Type::Volatile(Box::new(Type::Pointer(Box::new(Type::Int))))
+            Type::Volatile(Arc::new(Type::Pointer(Arc::new(Type::Int))))
         );
         // Without a declarator the qualifier lands where it always did.
         let unit = parse("volatile int v; int f(void) { return 0; }").unwrap();
-        assert_eq!(unit.globals[0].ty, Type::Volatile(Box::new(Type::Int)));
+        assert_eq!(unit.globals[0].ty, Type::Volatile(Arc::new(Type::Int)));
         // And an array's bounds are applied after the qualifier, so its
         // element type carries it -- unchanged by this.
         let unit = parse("volatile int a[4]; int f(void) { return 0; }").unwrap();
         assert_eq!(
             unit.globals[0].ty,
-            Type::Array(Box::new(Type::Volatile(Box::new(Type::Int))), Some(4))
+            Type::Array(Arc::new(Type::Volatile(Arc::new(Type::Int))), Some(4))
         );
         // The same at block scope, first declarator and second alike.
         let unit = parse("int f(void) { volatile int *a, *b; return 0; }").unwrap();
@@ -9889,7 +9909,7 @@ mod tests {
         for ty in tys {
             assert_eq!(
                 ty,
-                Type::Pointer(Box::new(Type::Volatile(Box::new(Type::Int))))
+                Type::Pointer(Arc::new(Type::Volatile(Arc::new(Type::Int))))
             );
         }
     }
@@ -9899,7 +9919,7 @@ mod tests {
         let src = "float _Complex z; int f() { return 0; }";
         let unit = parse(src).unwrap();
         assert!(!unit.globals.is_empty());
-        assert_eq!(unit.globals[0].ty, Type::Complex(Box::new(Type::Float)));
+        assert_eq!(unit.globals[0].ty, Type::Complex(Arc::new(Type::Float)));
     }
 
     /// Unnamed parameters of array and function types, wrapped or not,
@@ -9918,8 +9938,8 @@ mod tests {
     #[test]
     fn a_typedef_of_an_unknown_size_array_is_completed_by_the_initializer() {
         let unit = parse("typedef int A[]; A d = {1, 2, 3}; const A e = {4, 5}; int f(void) { A a = {1, 2}; return (int)sizeof a; }").unwrap();
-        assert_eq!(unit.globals[0].ty, Type::Array(Box::new(Type::Int), Some(3)));
-        assert_eq!(unit.globals[1].ty, Type::Array(Box::new(Type::Const(Box::new(Type::Int))), Some(2)));
+        assert_eq!(unit.globals[0].ty, Type::Array(Arc::new(Type::Int), Some(3)));
+        assert_eq!(unit.globals[1].ty, Type::Array(Arc::new(Type::Const(Arc::new(Type::Int))), Some(2)));
     }
 
     #[test]
@@ -9927,7 +9947,7 @@ mod tests {
         let unit = parse("double d; long double q; const double c = 2.5; float x = 3.1; float y = 2.5L;").unwrap();
         assert_eq!(unit.globals[0].ty, Type::Double { long: false });
         assert_eq!(unit.globals[1].ty, Type::Double { long: true });
-        assert_eq!(unit.globals[2].ty, Type::Const(Box::new(Type::Double { long: false })));
+        assert_eq!(unit.globals[2].ty, Type::Const(Arc::new(Type::Double { long: false })));
         assert_eq!(unit.globals[3].init, Some(Expr::DoubleLit(3.1)));
         assert_eq!(unit.globals[4].init, Some(Expr::DoubleLit(2.5)));
         assert_eq!(parse("float x = 3.1f;").unwrap().globals[0].init, Some(Expr::FloatLit(f64::from(3.1f32))));
@@ -10100,7 +10120,7 @@ mod tests {
     fn parse_imaginary_type() {
         let src = "float _Imaginary z; int f() { return 0; }";
         let unit = parse(src).unwrap();
-        assert_eq!(unit.globals[0].ty, Type::Imaginary(Box::new(Type::Float)));
+        assert_eq!(unit.globals[0].ty, Type::Imaginary(Arc::new(Type::Float)));
     }
 
     #[test]
@@ -10140,7 +10160,7 @@ mod tests {
         let unit = parse(src).unwrap();
         assert_eq!(
             unit.functions[0].params[0].1,
-            Type::Pointer(Box::new(Type::Int))
+            Type::Pointer(Arc::new(Type::Int))
         );
     }
 
@@ -10236,7 +10256,7 @@ mod tests {
                 name, ty, vla_dim, ..
             } => {
                 assert_eq!(name, "a");
-                assert_eq!(*ty, Type::Array(Box::new(Type::Int), None));
+                assert_eq!(*ty, Type::Array(Arc::new(Type::Int), None));
                 assert!(vla_dim.is_some());
                 let vd = vla_dim.as_ref().unwrap();
                 assert_eq!(vd.total, Expr::Ident("n".into()));
@@ -10285,7 +10305,7 @@ mod tests {
                 ty,
                 ..
             } => {
-                assert_eq!(*ty, Type::Array(Box::new(Type::Int), None));
+                assert_eq!(*ty, Type::Array(Arc::new(Type::Int), None));
             }
             other => panic!("expected VLA var decl, got {other:?}"),
         }
@@ -10426,7 +10446,7 @@ mod tests {
         let unit = parse(src).unwrap();
         match &unit.functions[0].body[0] {
             Stmt::VarDecl { ty, vla_dim, .. } => {
-                assert_eq!(*ty, Type::Array(Box::new(Type::Int), Some(10)));
+                assert_eq!(*ty, Type::Array(Arc::new(Type::Int), Some(10)));
                 assert!(vla_dim.is_none());
             }
             other => panic!("expected fixed-size array, got {other:?}"),

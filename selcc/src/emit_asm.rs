@@ -14,6 +14,7 @@
 
 use crate::det_hash::{HashMap, HashSet};
 use std::fmt::Write;
+use std::sync::Arc;
 
 use crate::ast::{BinaryOp, Expr, Function, SubExpr, TranslationUnit, UnaryOp};
 use crate::error::{Error, Result};
@@ -898,6 +899,7 @@ pub fn emit_module_sections(
                 global_types: &global_types,
                 interior_reqs: &mut interior_reqs,
                 functions: &init_functions,
+                plain_array_elem: false,
             };
             match build_init_words(
                 &init,
@@ -947,6 +949,7 @@ pub fn emit_module_sections(
                 global_types: &static_local_types,
                 interior_reqs: &mut interior_reqs,
                 functions: &init_functions,
+                plain_array_elem: false,
             };
             match build_init_words(
                 &init,
@@ -1759,25 +1762,6 @@ fn array_leaf_type<'a>(
     }
 }
 
-fn array_needs_byte_stride_flatten(
-    ty: &crate::types::Type,
-    tctx: &dyn crate::types::TypeCtx,
-) -> bool {
-    use crate::types::Type;
-    match strip_type(ty, tctx) {
-        Type::Array(elem, Some(_)) => {
-            let stripped_elem = strip_type(elem, tctx);
-            let elem_is_aggregate = matches!(
-                stripped_elem,
-                Type::Array(..) | Type::Struct { .. } | Type::Union { .. }
-            );
-            (elem_is_aggregate && !crate::types::size_bytes_ctx(elem, tctx).is_multiple_of(4))
-                || array_needs_byte_stride_flatten(elem, tctx)
-        }
-        _ => false,
-    }
-}
-
 /// Flatten an arbitrarily nested array initializer into a sequence of
 /// leaf-element half values (16 bits each for short arrays, 8 bits
 /// each for char arrays).  `byte_offset` is the starting byte offset
@@ -2279,6 +2263,7 @@ fn readonly_words<'a>(
             global_types,
             interior_reqs: &mut interior_reqs,
             functions,
+            plain_array_elem: false,
         };
         let Ok(values) = build_init_words(&init, size, tctx, Some(ty), &mut ictx) else { continue };
         let words: Option<Vec<u32>> =
@@ -3285,6 +3270,7 @@ fn build_init_words(
     ictx: &mut InitCtx<'_>,
 ) -> Result<Vec<InitWord>> {
     use crate::types::Type;
+    let plain_array_elem = std::mem::take(&mut ictx.plain_array_elem);
     if let Some(fam) = ty.and_then(|t| initialized_flexible_member(init, t, tctx)) {
         return Err(Error::Compile {
             msg: format!("field {fam}: a flexible array member takes no initializer (C99 6.7.2.1p16)"),
@@ -3443,7 +3429,7 @@ fn build_init_words(
             // init tree into a flat byte buffer before packing into
             // 32-bit words is the only layout that keeps the data
             // emission, `sizeof`, and pointer arithmetic consistent.
-            if let Some(t) = ty {
+            if let Some(t) = ty.filter(|t| !(plain_array_elem && matches!(strip_type(t, tctx), Type::Array(..)))) {
                 if let Some(leaf) = array_leaf_type(t, tctx) {
                     let leaf_bytes = crate::types::size_bytes_ctx(leaf, tctx);
                     if leaf_bytes == 1 || leaf_bytes == 2 {
@@ -3452,7 +3438,7 @@ fn build_init_words(
                         return Ok(pack_narrow_entries(&entries, leaf_bytes, size_bytes));
                     }
                 }
-                if array_needs_byte_stride_flatten(t, tctx) {
+                if crate::types::array_needs_byte_stride_flatten(t, tctx) {
                     let declared_words = (size_bytes.div_ceil(4)).max(1) as usize;
                     let mut v: Vec<InitWord> = vec![InitWord::Num(0); declared_words];
                     flatten_const_aggregate_bytes(&mut v, "array", init, t, 0, tctx, ictx)?;
@@ -3823,6 +3809,7 @@ fn build_init_words(
                             let elem_words = (elem_size.div_ceil(4)).max(1) as usize;
                             let woff = field_cursor * elem_words;
                             let mark = ictx.subword_syms.len();
+                            ictx.plain_array_elem = true;
                             let sub = build_init_words(other, elem_size, tctx, Some(elem), ictx)?;
                             rebase_subword_syms(ictx, mark, woff);
                             for (k, w) in sub.into_iter().enumerate() {
@@ -3983,6 +3970,13 @@ struct InitCtx<'a> {
     /// function declaration in `globals` under its return type, so the
     /// type table alone cannot tell `int f(int);` from an `int`.
     functions: &'a HashSet<String>,
+    /// The walk about to start is of an element of an array the walk
+    /// above found free of designators, of narrow leaves and of elements
+    /// laid out byte by byte; an element that is an array then is so
+    /// too, and is not asked again.  Asked at each level of a nest of
+    /// braces, the whole nest below it was walked each time.  Each walk
+    /// takes it as it starts, so it holds for that one walk only.
+    plain_array_elem: bool,
 }
 
 /// Walk a constant-address lvalue chain rooted at a named global and
@@ -4247,7 +4241,7 @@ fn static_expr_type(
         Expr::StringLit(text) => {
             let len = crate::lex::literal_bytes(text).len() + 1;
             Some(crate::types::Type::Array(
-                Box::new(crate::types::Type::Char { signed: false }),
+                Arc::new(crate::types::Type::Char { signed: false }),
                 Some(len),
             ))
         }
@@ -4262,7 +4256,7 @@ fn static_expr_type(
             let t = strip_type(&static_expr_type(operand, tctx, globals)?, tctx).clone();
             arithmetic(&t).then(|| t.integer_promoted())
         }
-        Expr::AddrOf(inner) => Some(Type::Pointer(Box::new(static_expr_type(inner, tctx, globals)?))),
+        Expr::AddrOf(inner) => Some(Type::Pointer(Arc::new(static_expr_type(inner, tctx, globals)?))),
         Expr::Assign { target, .. } | Expr::CompoundAssign { target, .. } => {
             Some(strip_type(&static_expr_type(target, tctx, globals)?, tctx).clone())
         }
@@ -15707,7 +15701,7 @@ mod tests {
         use crate::types::{NullCtx, Type};
         let ty = Type::Struct {
             name: None,
-            fields: vec![("c".into(), Type::Char { signed: false }), ("p".into(), Type::Array(Box::new(Type::Char { signed: false }), None))],
+            fields: Arc::new(vec![("c".into(), Type::Char { signed: false }), ("p".into(), Type::Array(Arc::new(Type::Char { signed: false }), None))]),
             packed: 0,
         };
         let given = Expr::InitList(vec![Expr::CharLit(1), Expr::StringLit("wx".into())]);

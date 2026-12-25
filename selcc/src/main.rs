@@ -10,6 +10,8 @@ use selcc::cli::{self, StopAfter};
 use selcc::error::{self, Error};
 
 fn main() {
+    let raw: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    selcc::compile_on_first_thread(&raw);
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.is_empty() {
         print_usage();

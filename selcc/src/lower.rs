@@ -9,6 +9,7 @@
 //! temporaries.
 
 use crate::det_hash::{HashMap, HashSet};
+use std::sync::Arc;
 
 use crate::ast::{BinaryOp, Expr, Function, SizeofArg, Stmt, SubExpr, UnaryOp};
 use crate::error::{Error, Result};
@@ -869,7 +870,7 @@ pub(crate) fn float_class_c(which: &str, x: &Expr) -> Option<Expr> {
     let bin = |op, l: Expr, r: Expr| Expr::Binary { op, lhs: SubExpr::new(l), rhs: SubExpr::new(r) };
     let pun = Type::Union {
         name: None,
-        fields: vec![("f".into(), Type::Float), ("u".into(), Type::Unsigned(Box::new(Type::Int)))],
+        fields: Arc::new(vec![("f".into(), Type::Float), ("u".into(), Type::Unsigned(Arc::new(Type::Int)))]),
         packed: 0,
     };
     let x = Expr::Cast(Type::Float, SubExpr::new(x.clone()));
@@ -1825,6 +1826,12 @@ fn escape_points(
         /// loop: no snapshot is kept, so a loop inside is walked once,
         /// not twice at every level of a nest.
         whole: bool,
+        /// Inside a loop whose start already counts all that escapes
+        /// anywhere in it, none of it a new object each pass: what a loop
+        /// inside lets out is counted already, and its body is not
+        /// walked again for it (at each level of a nest of loops, the
+        /// whole nest inside was).
+        covered: bool,
     }
     // Whether `ty` is or holds an array; an unknown type counts as one.
     fn holds_array(ty: &Type, ctx: &LowerCtx, w: &Walk, depth: u32) -> bool {
@@ -1845,7 +1852,7 @@ fn escape_points(
                         None => return true,
                     }
                 } else {
-                    fields
+                    fields.to_vec()
                 };
                 fields.iter().any(|(_, fty)| holds_array(fty, ctx, w, depth + 1))
             }
@@ -1942,8 +1949,11 @@ fn escape_points(
     // which decays to its address.
     // An index chain on an array of scalars no longer than its rank
     // reads an element, which hands on nothing.
+    // The root is looked for only for a value used bare: the bases
+    // inside a chain are not, and looking for it at each of them took
+    // the chain's length each time.
     fn leak_inner_array(e: &Expr, w: &mut Walk, bare: bool) {
-        if let (true, Some(root)) = (bare, lvalue_root_ident(e)) {
+        if let Some(root) = bare.then(|| lvalue_root_ident(e)).flatten() {
             if !w.holds_array.contains(root) {
                 return;
             }
@@ -2075,9 +2085,10 @@ fn escape_points(
     // (`mark_escapes`).  A loop's whole body, back edge included, counts
     // from the loop's start and all through it.
     fn stmt(s: &Stmt, w: &mut Walk) {
+        let a_loop = matches!(s, Stmt::While { .. } | Stmt::DoWhile { .. } | Stmt::For { .. });
         if w.whole {
             body_of(s, w);
-        } else if matches!(s, Stmt::While { .. } | Stmt::DoWhile { .. } | Stmt::For { .. }) {
+        } else if a_loop && !w.covered {
             let mut whole = w.clone();
             whole.snaps.clear();
             whole.whole = true;
@@ -2091,9 +2102,13 @@ fn escape_points(
                 body.iter().for_each(|b| auto_decls(b, &mut names));
                 fresh.extend(names.into_iter().filter(|n| w.declared_once.contains(n)));
             }
-            w.floor.extend(closure(&whole).into_iter().filter(|n| !fresh.contains(n)));
+            let escaped = closure(&whole);
+            let all_counted = !escaped.iter().any(|n| fresh.contains(n));
+            w.floor.extend(escaped.into_iter().filter(|n| !fresh.contains(n)));
             snap(s, w);
+            w.covered = all_counted;
             body_of(s, w);
+            w.covered = false;
             w.floor = saved;
         } else {
             snap(s, w);
@@ -2240,6 +2255,22 @@ fn body_has_goto(stmts: &[Stmt]) -> bool {
         Stmt::Label(_, inner) => body_has_goto(std::slice::from_ref(inner.as_ref())),
         _ => false,
     })
+}
+
+/// `invalidate_const_locals` of the names `names` finds, which it is
+/// asked for only when there is a constant to forget: it walks the whole
+/// of a statement or expression, and a nest of them again at each level.
+fn invalidate_const_locals_with(ctx: &mut LowerCtx, names: impl Fn() -> HashSet<String>) {
+    let none = ctx.const_locals.is_empty()
+        && ctx.const_float_locals.is_empty()
+        && ctx.const_bitfield_locals.is_empty()
+        && ctx.const_fn_ptr_arrays.is_empty()
+        && ctx.const_fn_ptr_aliases.is_empty()
+        && ctx.const_scalar_ptr_values.is_empty()
+        && ctx.const_array_literal_ptrs.is_empty();
+    if !none {
+        invalidate_const_locals(ctx, &names());
+    }
 }
 
 fn invalidate_const_locals(ctx: &mut LowerCtx, names: &HashSet<String>) {
@@ -2426,7 +2457,7 @@ fn check_constraints(ctx: &LowerCtx, expr: &Expr) -> Result<()> {
     let function_name = |e: &Expr| matches!(e, Expr::Ident(n) if names_function(ctx, n));
     let ty = |e: &Expr| {
         if function_name(e) {
-            Some(Type::Pointer(Box::new(Type::Void)))
+            Some(Type::Pointer(Arc::new(Type::Void)))
         } else {
             expr_type(e, ctx).map(|t| resolve_type(&t, ctx))
         }
@@ -2933,7 +2964,7 @@ fn operand_type(ctx: &LowerCtx, value: &Expr) -> Option<Type> {
         if let Expr::Ident(n) = inner.as_ref() {
             let whole = format!("__vmobj_{n}");
             if ctx.vla_dims.contains_key(n) && ctx.vla_typedefs.contains_key(&whole) {
-                return Some(Type::Pointer(Box::new(Type::Typedef(whole))));
+                return Some(Type::Pointer(Arc::new(Type::Typedef(whole))));
             }
         }
     }
@@ -2941,8 +2972,10 @@ fn operand_type(ctx: &LowerCtx, value: &Expr) -> Option<Type> {
     // pointer to it (C99 6.3.2.1p4); the result has that pointer type.
     match value {
         Expr::Ternary { then_expr, else_expr, .. } => {
+            // Each arm's kept, not found again: a chain of `?:` was
+            // walked to its end for each of its levels.
             for arm in [then_expr, else_expr] {
-                if let t @ Some(Type::FunctionPtr { .. }) = operand_type(ctx, arm) {
+                if let t @ Some(Type::FunctionPtr { .. }) = arm.memo_operand_type(type_stamp(ctx), |e| operand_type(ctx, e)) {
                     return t;
                 }
             }
@@ -2961,7 +2994,7 @@ fn operand_type(ctx: &LowerCtx, value: &Expr) -> Option<Type> {
                 let params = ctx.function_param_types.get(n).cloned().unwrap_or_default();
                 let void_list = params.is_empty() && ctx.prototyped.contains_key(n);
                 let variadic = ctx.variadic_functions.contains(n);
-                return Some(Type::FunctionPtr { return_type: Box::new(ret.clone()), params, variadic, void_list });
+                return Some(Type::FunctionPtr { return_type: Arc::new(ret.clone()), params, variadic, void_list });
             }
             if ctx.declared_functions.contains(n) || (ctx.known_functions.contains(n) && !ctx.globals.contains_key(n)) {
                 return None;
@@ -3180,8 +3213,10 @@ fn bad_return_type(ctx: &LowerCtx, r: &Type) -> Option<&'static str> {
 /// The scalar objects `init` sets in an object of type `ty`, each with
 /// what it is set to, as far as the braces say: an item whose braces are
 /// elided ends the walk of its list, a string initializes a char array.
+/// Types are borrowed: a copy at each level of a nest of braces cost the
+/// nest's whole depth.
 fn init_leaves<'e>(ctx: &LowerCtx, ty: &Type, init: &'e Expr, out: &mut Vec<(Type, &'e Expr)>) {
-    let t = resolve_type(ty, ctx);
+    let t = resolve_type_ref(ty, ctx);
     let Expr::InitList(items) = init else {
         // A structure or union set by one expression is set as by an
         // assignment (C99 6.7.8p13).
@@ -3190,9 +3225,9 @@ fn init_leaves<'e>(ctx: &LowerCtx, ty: &Type, init: &'e Expr, out: &mut Vec<(Typ
         }
         return;
     };
-    let members: Vec<Type> = match t.unqualified() {
-        Type::Struct { .. } | Type::Union { .. } => match resolve_struct_fields(&t, ctx) {
-            Some(f) => f.iter().filter(|(n, _)| !n.is_empty()).map(|(_, t)| t.clone()).collect(),
+    let members: Vec<&Type> = match t.unqualified() {
+        Type::Struct { .. } | Type::Union { .. } => match resolve_struct_fields(t, ctx) {
+            Some(f) => f.iter().filter(|(n, _)| !n.is_empty()).map(|(_, t)| t).collect(),
             None => return,
         },
         // `char q[4] = { "ab" };`: a braced string (C99 6.7.8p14).
@@ -3206,9 +3241,9 @@ fn init_leaves<'e>(ctx: &LowerCtx, ty: &Type, init: &'e Expr, out: &mut Vec<(Typ
             return;
         }
     };
-    let names: Vec<String> = match t.unqualified() {
+    let names: Vec<&str> = match t.unqualified() {
         Type::Struct { .. } | Type::Union { .. } => {
-            resolve_struct_fields(&t, ctx).map(|f| f.iter().filter(|(n, _)| !n.is_empty()).map(|(n, _)| n.clone()).collect()).unwrap_or_default()
+            resolve_struct_fields(t, ctx).map(|f| f.iter().filter(|(n, _)| !n.is_empty()).map(|(n, _)| n.as_str()).collect()).unwrap_or_default()
         }
         _ => Vec::new(),
     };
@@ -3218,18 +3253,18 @@ fn init_leaves<'e>(ctx: &LowerCtx, ty: &Type, init: &'e Expr, out: &mut Vec<(Typ
             Expr::DesignatedInit { field, value } => match names.iter().position(|n| n == field) {
                 Some(k) => {
                     at = k;
-                    (members[k].clone(), value.as_ref())
+                    (members[k], value.as_ref())
                 }
                 None => return,
             },
             Expr::ArrayDesignator { value, .. } => match t.unqualified() {
-                Type::Array(elem, _) => ((**elem).clone(), value.as_ref()),
+                Type::Array(elem, _) => (elem.as_ref(), value.as_ref()),
                 _ => return,
             },
             _ => match t.unqualified() {
-                Type::Array(elem, _) => ((**elem).clone(), item),
+                Type::Array(elem, _) => (elem.as_ref(), item),
                 _ => match members.get(at) {
-                    Some(m) => (m.clone(), item),
+                    Some(m) => (*m, item),
                     None => return,
                 },
             },
@@ -3238,7 +3273,7 @@ fn init_leaves<'e>(ctx: &LowerCtx, ty: &Type, init: &'e Expr, out: &mut Vec<(Typ
         if matches!(value, Expr::DesignatedInit { .. } | Expr::ArrayDesignator { .. }) {
             return;
         }
-        let rt = resolve_type(&target, ctx);
+        let rt = resolve_type_ref(target, ctx);
         let aggregate = matches!(rt.unqualified(), Type::Struct { .. } | Type::Union { .. } | Type::Array(..));
         if aggregate && !matches!(value, Expr::InitList(_)) {
             // A string for a char array, a structure value for a
@@ -3247,7 +3282,7 @@ fn init_leaves<'e>(ctx: &LowerCtx, ty: &Type, init: &'e Expr, out: &mut Vec<(Typ
                 return;
             }
         } else {
-            init_leaves(ctx, &target, value, out);
+            init_leaves(ctx, target, value, out);
         }
         at += 1;
     }
@@ -4498,7 +4533,7 @@ fn lower_asm(ctx: &mut LowerCtx, index: &str, args: &[Expr]) -> Result<VReg> {
             let addr = lower_expr(ctx, &args[i])?;
             let ptr = format!("{}{}.ptr{i}", crate::ast::ASM_CALL_PREFIX, ctx.asm_blocks.len());
             ctx.locals.insert(ptr.clone(), LocalStorage::Reg(addr));
-            ctx.local_types.insert(ptr.clone(), Type::Pointer(Box::new(ty.clone())));
+            ctx.local_types.insert(ptr.clone(), Type::Pointer(Arc::new(ty.clone())));
             bound.push(ptr.clone());
             Expr::Deref(SubExpr::new(Expr::Ident(ptr)))
         };
@@ -5101,9 +5136,9 @@ fn lower_stmt_inner(ctx: &mut LowerCtx, stmt: &Stmt) -> Result<()> {
                 // time, for `&vla` to point to: complete, and compatible with
                 // the unsized array of its elements (C99 6.7.5.2p6).
                 let whole = format!("__vmobj_{name}");
-                ctx.typedefs.push((whole.clone(), Type::Array(Box::new(elem.clone()), None)));
+                ctx.typedefs.push((whole.clone(), Type::Array(Arc::new(elem.clone()), None)));
                 ctx.vla_typedefs.insert(whole, count_vreg);
-                ctx.local_types.insert(name.clone(), Type::Pointer(Box::new(elem)));
+                ctx.local_types.insert(name.clone(), Type::Pointer(Arc::new(elem)));
 
                 // Record the dimension vreg for runtime sizeof.
                 ctx.vla_dims.insert(name.clone(), count_vreg);
@@ -5606,10 +5641,10 @@ fn qualify_member_from_base(base: &Type, member: Type, ctx: &LowerCtx) -> Type {
     let resolved = resolve_type_chain(base, ctx);
     let mut out = member;
     if resolved.is_volatile() && !out.is_volatile() {
-        out = Type::Volatile(Box::new(out));
+        out = Type::Volatile(Arc::new(out));
     }
     if resolved.is_const() && !out.is_const() {
-        out = Type::Const(Box::new(out));
+        out = Type::Const(Arc::new(out));
     }
     out
 }
@@ -5680,8 +5715,11 @@ const CALL_SCRATCH_WORD_BYTES: i64 = 4;
 /// Lower a block of statements as its own scope; leaving it ends its VLAs.
 fn lower_block_with_vla_scope(ctx: &mut LowerCtx, stmts: &[Stmt]) -> Result<()> {
     let snap = ctx.snapshot_scope();
-    let mut assigned = assigned_in_stmts(stmts);
-    add_address_taken_roots_in_stmts(stmts, &mut assigned);
+    let assigned = || {
+        let mut assigned = assigned_in_stmts(stmts);
+        add_address_taken_roots_in_stmts(stmts, &mut assigned);
+        assigned
+    };
 
     for (idx, s) in stmts.iter().enumerate() {
         if try_lower_array_literal_alias_decl_only(ctx, s, &stmts[idx + 1..]) {
@@ -5691,7 +5729,7 @@ fn lower_block_with_vla_scope(ctx: &mut LowerCtx, stmts: &[Stmt]) -> Result<()> 
     }
 
     ctx.restore_scope(snap);
-    invalidate_const_locals(ctx, &assigned);
+    invalidate_const_locals_with(ctx, assigned);
     Ok(())
 }
 
@@ -5786,8 +5824,12 @@ fn is_union_type(ty: &Type, ctx: &LowerCtx) -> bool {
 fn collect_local_struct_defs(stmts: &[Stmt], defs: &mut Vec<(String, Vec<(String, Type)>)>) {
     // A tag a type name defines, in a sizeof, a cast or a compound
     // literal: `sizeof (struct t { int a; })`, then `struct t` after it.
+    // Only the expressions the walk below does not reach again: taking
+    // every expression of every nested body at each level of a nest of
+    // statements took time in the square of its depth, and the last
+    // definition seen of each tag is the same.
     let mut exprs = Vec::new();
-    stmts.iter().for_each(|s| stmt_exprs(s, &mut exprs));
+    stmts.iter().for_each(|s| level_exprs(s, &mut exprs));
     for e in exprs {
         collect_expr_type_defs(e, defs);
     }
@@ -5881,12 +5923,12 @@ fn collect_type_defs(ty: &Type, defs: &mut Vec<(String, Vec<(String, Type)>)>) {
             if !fields.is_empty() {
                 // Replace any existing entry (local shadows file-scope).
                 if let Some(pos) = defs.iter().position(|(dn, _)| dn == n) {
-                    defs[pos].1 = fields.clone();
+                    defs[pos].1 = fields.to_vec();
                 } else {
-                    defs.push((n.clone(), fields.clone()));
+                    defs.push((n.clone(), fields.to_vec()));
                 }
             }
-            for (_, fty) in fields {
+            for (_, fty) in fields.iter() {
                 collect_type_defs(fty, defs);
             }
         }
@@ -6034,13 +6076,13 @@ fn resolve_type_chain(ty: &Type, ctx: &LowerCtx) -> Type {
         };
         let mut next = next;
         if was_restrict && !next.is_restrict() {
-            next = Type::Restrict(Box::new(next));
+            next = Type::Restrict(Arc::new(next));
         }
         if was_volatile && !next.is_volatile() {
-            next = Type::Volatile(Box::new(next));
+            next = Type::Volatile(Arc::new(next));
         }
         if was_const && !next.is_const() {
-            next = Type::Const(Box::new(next));
+            next = Type::Const(Arc::new(next));
         }
         cur = next;
     }
@@ -6262,13 +6304,13 @@ fn materialize_static_type(ty: &Type, ctx: &LowerCtx) -> Type {
 fn materialize_in(ty: &Type, ctx: &LowerCtx, open: &mut Vec<String>) -> Type {
     match ty {
         Type::Unsigned(inner) => {
-            Type::Unsigned(Box::new(materialize_in(inner, ctx, open)))
+            Type::Unsigned(Arc::new(materialize_in(inner, ctx, open)))
         }
         Type::Pointer(inner) => {
-            Type::Pointer(Box::new(materialize_in(inner, ctx, open)))
+            Type::Pointer(Arc::new(materialize_in(inner, ctx, open)))
         }
         Type::Array(elem, n) => {
-            Type::Array(Box::new(materialize_in(elem, ctx, open)), *n)
+            Type::Array(Arc::new(materialize_in(elem, ctx, open)), *n)
         }
         Type::Struct {
             name,
@@ -6284,7 +6326,7 @@ fn materialize_in(ty: &Type, ctx: &LowerCtx, open: &mut Vec<String>) -> Type {
                     .map(|f| f.to_vec())
                     .unwrap_or_default()
             } else {
-                fields.clone()
+                fields.to_vec()
             };
             let resolved_pack = if *packed != 0 {
                 *packed
@@ -6297,7 +6339,8 @@ fn materialize_in(ty: &Type, ctx: &LowerCtx, open: &mut Vec<String>) -> Type {
             let fields = resolved_fields
                 .into_iter()
                 .map(|(n, t)| (n, materialize_in(&t, ctx, open)))
-                .collect();
+                .collect::<Vec<_>>()
+                .into();
             if name.is_some() {
                 open.pop();
             }
@@ -6321,7 +6364,7 @@ fn materialize_in(ty: &Type, ctx: &LowerCtx, open: &mut Vec<String>) -> Type {
                     .map(|f| f.to_vec())
                     .unwrap_or_default()
             } else {
-                fields.clone()
+                fields.to_vec()
             };
             let resolved_pack = if *packed != 0 {
                 *packed
@@ -6334,7 +6377,8 @@ fn materialize_in(ty: &Type, ctx: &LowerCtx, open: &mut Vec<String>) -> Type {
             let fields = resolved_fields
                 .into_iter()
                 .map(|(n, t)| (n, materialize_in(&t, ctx, open)))
-                .collect();
+                .collect::<Vec<_>>()
+                .into();
             if name.is_some() {
                 open.pop();
             }
@@ -6349,12 +6393,12 @@ fn materialize_in(ty: &Type, ctx: &LowerCtx, open: &mut Vec<String>) -> Type {
             .map(|target| materialize_in(target, ctx, open))
             .unwrap_or_else(|| ty.clone()),
         Type::Volatile(inner) => {
-            Type::Volatile(Box::new(materialize_in(inner, ctx, open)))
+            Type::Volatile(Arc::new(materialize_in(inner, ctx, open)))
         }
-        Type::Const(inner) => Type::Const(Box::new(materialize_in(inner, ctx, open))),
-        Type::Restrict(inner) => Type::Restrict(Box::new(materialize_in(inner, ctx, open))),
+        Type::Const(inner) => Type::Const(Arc::new(materialize_in(inner, ctx, open))),
+        Type::Restrict(inner) => Type::Restrict(Arc::new(materialize_in(inner, ctx, open))),
         Type::Bitfield(inner, width) => Type::Bitfield(
-            Box::new(materialize_in(inner, ctx, open)),
+            Arc::new(materialize_in(inner, ctx, open)),
             *width,
         ),
         Type::FunctionPtr {
@@ -6363,7 +6407,7 @@ fn materialize_in(ty: &Type, ctx: &LowerCtx, open: &mut Vec<String>) -> Type {
             variadic,
             void_list,
         } => Type::FunctionPtr {
-            return_type: Box::new(materialize_in(return_type, ctx, open)),
+            return_type: Arc::new(materialize_in(return_type, ctx, open)),
             params: params
                 .iter()
                 .map(|p| materialize_in(p, ctx, open))
@@ -6372,10 +6416,10 @@ fn materialize_in(ty: &Type, ctx: &LowerCtx, open: &mut Vec<String>) -> Type {
             void_list: *void_list,
         },
         Type::Complex(inner) => {
-            Type::Complex(Box::new(materialize_in(inner, ctx, open)))
+            Type::Complex(Arc::new(materialize_in(inner, ctx, open)))
         }
         Type::Imaginary(inner) => {
-            Type::Imaginary(Box::new(materialize_in(inner, ctx, open)))
+            Type::Imaginary(Arc::new(materialize_in(inner, ctx, open)))
         }
         Type::Void
         | Type::Char { .. }
@@ -6953,7 +6997,14 @@ fn lvalue_needs_unaligned_short_access(expr: &Expr, ctx: &LowerCtx) -> bool {
     lvalue_static_byte_offset(expr, ctx).is_some_and(|off| off % 2 != 0)
 }
 
+/// Whether an index in the chain of subscripts, members and arrows `expr`
+/// may leave it off an `align`-byte boundary.  Each base's answer is
+/// kept with it: lowering asks again at every level of a chain, which a
+/// chain of 16000 arrows took time in the square of.
 fn lvalue_indexed_base_can_shift_alignment(expr: &Expr, ctx: &LowerCtx, align: u32) -> bool {
+    let below = |base: &crate::ast::SubExpr| {
+        base.memo_fact(type_stamp(ctx), align.trailing_zeros(), |b| lvalue_indexed_base_can_shift_alignment(b, ctx, align))
+    };
     match expr {
         Expr::Index(base, _) => {
             let indexed_shift = expr_type(base, ctx)
@@ -6963,10 +7014,10 @@ fn lvalue_indexed_base_can_shift_alignment(expr: &Expr, ctx: &LowerCtx, align: u
                         .max(1)
                         .is_multiple_of(align)
                 });
-            indexed_shift || lvalue_indexed_base_can_shift_alignment(base, ctx, align)
+            indexed_shift || below(base)
         }
-        Expr::Member(base, _) => lvalue_indexed_base_can_shift_alignment(base, ctx, align),
-        Expr::Arrow(base, _) => lvalue_indexed_base_can_shift_alignment(base, ctx, align),
+        Expr::Member(base, _) => below(base),
+        Expr::Arrow(base, _) => below(base),
         _ => false,
     }
 }
@@ -7460,10 +7511,10 @@ fn vla_object_row_levels(ctx: &mut LowerCtx, name: &str, ty: &Type, levels: &[VR
         Type::Array(inner, size) if !levels.is_empty() => {
             let inner = vla_object_row_levels(ctx, name, inner, &levels[1..], level + 1);
             match size {
-                Some(n) => Type::Array(Box::new(inner), Some(*n)),
+                Some(n) => Type::Array(Arc::new(inner), Some(*n)),
                 None => {
                     let td = format!("__vmobj_{name}_{level}");
-                    ctx.typedefs.push((td.clone(), Type::Array(Box::new(inner), None)));
+                    ctx.typedefs.push((td.clone(), Type::Array(Arc::new(inner), None)));
                     ctx.vla_typedefs.insert(td.clone(), levels[0]);
                     ctx.vla_typedef_dims.remove(td.as_str());
                     Type::Typedef(td)
@@ -7485,11 +7536,11 @@ fn vla_param_type(ctx: &mut LowerCtx, name: &str, ty: &Type, dims: &[Expr]) -> R
         }
     }
     Ok(match ty {
-        Type::Const(inner) => vla_param_type(ctx, name, inner, dims)?.map(|t| Type::Const(Box::new(t))),
-        Type::Volatile(inner) => vla_param_type(ctx, name, inner, dims)?.map(|t| Type::Volatile(Box::new(t))),
-        Type::Restrict(inner) => vla_param_type(ctx, name, inner, dims)?.map(|t| Type::Restrict(Box::new(t))),
+        Type::Const(inner) => vla_param_type(ctx, name, inner, dims)?.map(|t| Type::Const(Arc::new(t))),
+        Type::Volatile(inner) => vla_param_type(ctx, name, inner, dims)?.map(|t| Type::Volatile(Arc::new(t))),
+        Type::Restrict(inner) => vla_param_type(ctx, name, inner, dims)?.map(|t| Type::Restrict(Arc::new(t))),
         Type::Pointer(row) if !dims.is_empty() && unsized_levels(row) == dims.len() => {
-            Some(Type::Pointer(Box::new(vla_param_levels(ctx, name, row, dims, 0)?)))
+            Some(Type::Pointer(Arc::new(vla_param_levels(ctx, name, row, dims, 0)?)))
         }
         _ => None,
     })
@@ -7501,13 +7552,13 @@ fn vla_param_levels(ctx: &mut LowerCtx, name: &str, ty: &Type, dims: &[Expr], le
             let count = lower_expr(ctx, &dims[0])?;
             let inner = vla_param_levels(ctx, name, inner, &dims[1..], level + 1)?;
             let td = format!("__vmparam_{name}_{level}");
-            ctx.typedefs.push((td.clone(), Type::Array(Box::new(inner), None)));
+            ctx.typedefs.push((td.clone(), Type::Array(Arc::new(inner), None)));
             ctx.vla_typedefs.insert(td.clone(), count);
             ctx.vla_typedef_dims.remove(td.as_str());
             Type::Typedef(td)
         }
         Type::Array(inner, Some(n)) => {
-            Type::Array(Box::new(vla_param_levels(ctx, name, inner, dims, level + 1)?), Some(*n))
+            Type::Array(Arc::new(vla_param_levels(ctx, name, inner, dims, level + 1)?), Some(*n))
         }
         other => other.clone(),
     })
@@ -7681,7 +7732,7 @@ fn array_of_vla_typedef_levels(ctx: &mut LowerCtx, ty: &Type) -> Option<Vec<VReg
     let mut cur = ty.clone();
     while let Type::Array(inner, Some(n)) = cur.unqualified().clone() {
         fixed.push(n);
-        cur = *inner;
+        cur = Arc::unwrap_or_clone(inner);
     }
     let inner = match typedef_vla_dims(ctx, &cur) {
         Some(levels) => levels,
@@ -7695,7 +7746,7 @@ fn array_of_vla_typedef_levels(ctx: &mut LowerCtx, ty: &Type) -> Option<Vec<VReg
                 let v = ctx.alloc_vreg();
                 ctx.emit(IrOp::LoadImm(v, n as i64));
                 levels.push(v);
-                below = *elem;
+                below = Arc::unwrap_or_clone(elem);
             }
             levels
         }
@@ -7867,7 +7918,7 @@ pub(crate) fn int_literal_type(val: i64, suffix: IntSuffix) -> Type {
         }
         IntSuffix::U => {
             if val as u64 <= u32::MAX as u64 {
-                Type::Unsigned(Box::new(Type::Int))
+                Type::Unsigned(Arc::new(Type::Int))
             } else {
                 Type::ULongLong
             }
@@ -7881,14 +7932,14 @@ pub(crate) fn int_literal_type(val: i64, suffix: IntSuffix) -> Type {
             if val >= i32::MIN as i64 && val <= i32::MAX as i64 {
                 Type::Int
             } else if val as u64 <= u32::MAX as u64 {
-                Type::Unsigned(Box::new(Type::Int))
+                Type::Unsigned(Arc::new(Type::Int))
             } else {
                 Type::LongLong
             }
         }
         IntSuffix::UL => {
             if val as u64 <= u32::MAX as u64 {
-                Type::Unsigned(Box::new(Type::Int))
+                Type::Unsigned(Arc::new(Type::Int))
             } else {
                 Type::ULongLong
             }
@@ -7996,11 +8047,11 @@ fn expr_type(expr: &Expr, ctx: &LowerCtx) -> Option<Type> {
     match expr {
         Expr::IntLit(val, suffix) => Some(int_literal_type(*val, *suffix)),
         // size_t (C99 6.5.3.4p4), `unsigned int` as stddef.h has it.
-        Expr::Sizeof(_) => Some(Type::Unsigned(Box::new(Type::Int))),
+        Expr::Sizeof(_) => Some(Type::Unsigned(Arc::new(Type::Int))),
         Expr::CharLit(_) => Some(Type::Int),
         Expr::FloatLit(_) => Some(Type::Float),
         Expr::DoubleLit(_) => Some(Type::Double { long: false }),
-        Expr::ImagLit(_) => Some(Type::Complex(Box::new(Type::Float))),
+        Expr::ImagLit(_) => Some(Type::Complex(Arc::new(Type::Float))),
         // C99 6.4.5: a narrow string literal has type `char[N+1]` where
         // N is the byte length of the encoded sequence; the trailing
         // NUL accounts for the +1. C99 6.5.3.4 then makes
@@ -8008,13 +8059,13 @@ fn expr_type(expr: &Expr, ctx: &LowerCtx) -> Option<Type> {
         // the pointer size that would result from array-to-pointer
         // decay.
         Expr::StringLit(s) => Some(Type::Array(
-            Box::new(Type::Char { signed: false }),
+            Arc::new(Type::Char { signed: false }),
             Some(crate::lex::literal_len(s) + 1),
         )),
         // Wide string literal: `wchar_t[N+1]`. wchar_t is 32-bit on
         // SHARC and we model it as `Int` here (matches the wide-string
         // lowering elsewhere in this file).
-        Expr::WideStringLit(chars) => Some(Type::Array(Box::new(Type::Int), Some(chars.len() + 1))),
+        Expr::WideStringLit(chars) => Some(Type::Array(Arc::new(Type::Int), Some(chars.len() + 1))),
         Expr::Ident(name) => ctx
             .local_types
             .get(name)
@@ -8142,9 +8193,9 @@ fn expr_type(expr: &Expr, ctx: &LowerCtx) -> Option<Type> {
                 // volatile, not what it points at, so only the array
                 // case propagates.
                 Type::Array(elem, _) => {
-                    Some(qualify_member_from_base(&resolved, *elem.clone(), ctx))
+                    Some(qualify_member_from_base(&resolved, (**elem).clone(), ctx))
                 }
-                Type::Pointer(elem) => Some(*elem.clone()),
+                Type::Pointer(elem) => Some((**elem).clone()),
                 _ => None,
             }
         }
@@ -8190,7 +8241,7 @@ fn expr_type(expr: &Expr, ctx: &LowerCtx) -> Option<Type> {
             Expr::Deref(p) if sub_type(p, ctx).is_some_and(|t| matches!(resolve_type(&t, ctx).unqualified(), Type::FunctionPtr { .. })) => {
                 sub_type(p, ctx)
             }
-            _ => sub_type(inner, ctx).map(|t| Type::Pointer(Box::new(t))),
+            _ => sub_type(inner, ctx).map(|t| Type::Pointer(Arc::new(t))),
         },
         Expr::PostInc(inner) | Expr::PostDec(inner) | Expr::PreInc(inner) | Expr::PreDec(inner) => {
             sub_type(inner, ctx)
@@ -8362,8 +8413,7 @@ fn lower_lvalue_addr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
             // pointer / array operand as the base.
             let (base, idx) = canonical_index_operands(a, b, ctx);
             let base_ty = expr_type(base, ctx);
-            let base_addr = lower_expr(ctx, base)?;
-            let index = lower_expr(ctx, idx)?;
+            let (base_addr, index) = lower_unsequenced(ctx, base, idx)?;
             let elem_ty = base_ty
                 .as_ref()
                 .and_then(|t| pointee_type_resolved(t, ctx))
@@ -9287,7 +9337,7 @@ fn lower_expr_inner(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
             // 6.3.1.2): 0.2 stored in a `_Bool : 1` is 1, not truncated
             // to 0.  Another keeps its bits through the store's mask.
             let conv_ty = target_ty.as_ref().map(|t| match resolve_type_chain(t, ctx) {
-                Type::Bitfield(base, _) if matches!(resolve_type_chain(&base, ctx).unqualified(), Type::Bool) => *base,
+                Type::Bitfield(base, _) if matches!(resolve_type_chain(&base, ctx).unqualified(), Type::Bool) => Arc::unwrap_or_clone(base),
                 _ => t.clone(),
             });
 
@@ -9641,8 +9691,7 @@ fn lower_expr_inner(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
                 .as_ref()
                 .and_then(|t| pointee_type_resolved(t, ctx))
                 .cloned();
-            let base_addr = lower_expr(ctx, base)?;
-            let index = lower_expr(ctx, idx)?;
+            let (base_addr, index) = lower_unsequenced(ctx, base, idx)?;
             let scaled = match elem_ty.as_ref() {
                 Some(elem) => scale_index_for_base(ctx, index, base, elem),
                 None => index,
@@ -10524,6 +10573,23 @@ fn lower_complex_binary(
     }
 }
 
+/// The values of two operands whose order of evaluation C leaves open
+/// (C99 6.5p3), `first`'s and `second`'s: `first` is evaluated first
+/// unless `second` nests deeper than `MAX_IN_TURN_DEPTH`, and deeper
+/// than it.  Each value evaluated first stays live all through the
+/// other, so a nest like `p[p[p[...]]]` evaluated base first kept one
+/// value live for each of its levels, and the register allocator took
+/// time and memory in the square of them.
+fn lower_unsequenced(ctx: &mut LowerCtx, first: &Expr, second: &Expr) -> Result<(VReg, VReg)> {
+    let deep = crate::ast::expr_depth(second);
+    if deep > MAX_IN_TURN_DEPTH && deep > crate::ast::expr_depth(first) {
+        let b = lower_expr(ctx, second)?;
+        return Ok((lower_expr(ctx, first)?, b));
+    }
+    let a = lower_expr(ctx, first)?;
+    Ok((a, lower_expr(ctx, second)?))
+}
+
 fn lower_binary(ctx: &mut LowerCtx, op: BinaryOp, lhs: &Expr, rhs: &Expr) -> Result<VReg> {
     // Short-circuit for logical operators.
     match op {
@@ -10554,10 +10620,9 @@ fn lower_binary(ctx: &mut LowerCtx, op: BinaryOp, lhs: &Expr, rhs: &Expr) -> Res
         ctx.copysign_nan_absorbed =
             copysign_meets_its_nan(ctx, lhs, rhs).or_else(|| copysign_meets_its_nan(ctx, rhs, lhs));
     }
-    let l = lower_expr(ctx, lhs);
-    let r = l.is_ok().then(|| lower_expr(ctx, rhs));
+    let both = lower_unsequenced(ctx, lhs, rhs);
     ctx.copysign_nan_absorbed = outer;
-    let (l, r) = (l?, r.expect("lhs lowered")?);
+    let (l, r) = both?;
     // C99 6.3.1.8: with a `double` operand the other converts to double.
     if ctx.is_double_vreg(l) || ctx.is_double_vreg(r) {
         let l = emit_to_double_for(ctx, l, lhs);
@@ -11049,18 +11114,18 @@ fn lower_signed_divmod_64(
 }
 
 fn lower_log_and(ctx: &mut LowerCtx, lhs: &Expr, rhs: &Expr) -> Result<VReg> {
-    if let (Some(lhs), Some(rhs)) = (
-        const_local_i64_expr(ctx, lhs),
-        const_local_i64_expr(ctx, rhs),
-    ) {
+    // The right operand first: the left of a chain of `&&` is the whole
+    // chain before it, which a search for its value walks to its start.
+    if let Some((rhs, lhs)) = const_local_i64_expr(ctx, rhs).and_then(|r| Some((r, const_local_i64_expr(ctx, lhs)?))) {
         let dst = ctx.alloc_vreg();
         ctx.emit(IrOp::LoadImm(dst, i64::from(lhs != 0 && rhs != 0)));
         return Ok(dst);
     }
 
     // Branchless: result = (lhs != 0) & (rhs != 0), when the right operand is
-    // safe to evaluate unconditionally.
-    if speculatable_after(ctx, lhs, rhs) {
+    // safe to evaluate unconditionally and not deeper than a `?:` arm may
+    // be for it.
+    if crate::ast::expr_depth(rhs) <= MAX_SPECULATED_DEPTH && speculatable_after(ctx, lhs, rhs) {
         let l = lower_expr(ctx, lhs)?;
         let lb = if expr_is_boolean(lhs) {
             l
@@ -11112,18 +11177,18 @@ fn lower_log_and(ctx: &mut LowerCtx, lhs: &Expr, rhs: &Expr) -> Result<VReg> {
 }
 
 fn lower_log_or(ctx: &mut LowerCtx, lhs: &Expr, rhs: &Expr) -> Result<VReg> {
-    if let (Some(lhs), Some(rhs)) = (
-        const_local_i64_expr(ctx, lhs),
-        const_local_i64_expr(ctx, rhs),
-    ) {
+    // The right operand first: the left of a chain of `||` is the whole
+    // chain before it, which a search for its value walks to its start.
+    if let Some((rhs, lhs)) = const_local_i64_expr(ctx, rhs).and_then(|r| Some((r, const_local_i64_expr(ctx, lhs)?))) {
         let dst = ctx.alloc_vreg();
         ctx.emit(IrOp::LoadImm(dst, i64::from(lhs != 0 || rhs != 0)));
         return Ok(dst);
     }
 
     // Branchless: result = (lhs != 0) | (rhs != 0), when the right operand is
-    // safe to evaluate unconditionally.
-    if speculatable_after(ctx, lhs, rhs) {
+    // safe to evaluate unconditionally and not deeper than a `?:` arm may
+    // be for it.
+    if crate::ast::expr_depth(rhs) <= MAX_SPECULATED_DEPTH && speculatable_after(ctx, lhs, rhs) {
         let l = lower_expr(ctx, lhs)?;
         let lb = if expr_is_boolean(lhs) {
             l
@@ -12182,6 +12247,9 @@ fn note_derefs(ctx: &mut LowerCtx, expr: &Expr, depth: usize) {
 /// Drop what `exprs` may make stale: the facts about every pointer they
 /// assign, and every fact about memory if they may write it.
 fn forget_derefs(ctx: &mut LowerCtx, exprs: &[&Expr]) {
+    if ctx.deref_facts.is_empty() {
+        return;
+    }
     let mut assigned = HashSet::default();
     for e in exprs {
         collect_assigned_expr(e, &mut assigned);
@@ -12193,6 +12261,20 @@ fn forget_derefs(ctx: &mut LowerCtx, exprs: &[&Expr]) {
     }
     if exprs.iter().any(|e| writes_memory(ctx, e)) {
         ctx.deref_facts.retain(|_, (_, indirect)| !*indirect);
+    }
+}
+
+/// The expressions of `stmt` outside the statement lists it holds (the
+/// bodies of an `if`, a loop, a block or a switch, and a `for`'s first
+/// clause), which a walk over those lists reaches on its own.  A labeled
+/// statement's are all its own.
+pub(crate) fn level_exprs<'a>(stmt: &'a Stmt, out: &mut Vec<&'a Expr>) {
+    match stmt {
+        Stmt::If { cond, .. } | Stmt::While { cond, .. } | Stmt::DoWhile { cond, .. } => out.push(cond),
+        Stmt::For { cond, step, .. } => out.extend(cond.iter().chain(step.iter())),
+        Stmt::Switch { expr, .. } => out.push(expr),
+        Stmt::Block(_) | Stmt::DeclGroup(_) => {}
+        other => stmt_exprs(other, out),
     }
 }
 
@@ -12282,9 +12364,13 @@ fn lower_stmt(ctx: &mut LowerCtx, stmt: &Stmt) -> Result<()> {
         Stmt::VarDecl { init: Some(e), .. } => note_derefs(ctx, e, depth),
         _ => {}
     }
-    let mut exprs = Vec::new();
-    stmt_exprs(stmt, &mut exprs);
-    forget_derefs(ctx, &exprs);
+    // Only with facts to forget: a block's expressions are all of those
+    // of the blocks inside it, which a nest of blocks took at each level.
+    if !ctx.deref_facts.is_empty() {
+        let mut exprs = Vec::new();
+        stmt_exprs(stmt, &mut exprs);
+        forget_derefs(ctx, &exprs);
+    }
     if let Stmt::VarDecl { name, .. } = stmt {
         if let Some((key, _)) = deref_fact_key(ctx, name) {
             ctx.deref_facts.remove(&key);
@@ -12295,7 +12381,19 @@ fn lower_stmt(ctx: &mut LowerCtx, stmt: &Stmt) -> Result<()> {
 
 /// `is_speculatable` for `expr` evaluated only after `guard`, whose
 /// dereferences then vouch for the same pointers in `expr`.
+///
+/// The guard's dereferences only add to the facts, and more facts never
+/// make an operand less safe: one safe without them is safe, and the
+/// guard is not walked.  A guard nested deeper than `MAX_GUARD_DEPTH`
+/// vouches for nothing: a chain of `&&` walked its whole left side again
+/// for each of its operands.
 fn speculatable_after(ctx: &mut LowerCtx, guard: &Expr, expr: &Expr) -> bool {
+    if is_speculatable(ctx, expr) {
+        return true;
+    }
+    if crate::ast::expr_depth(guard) > MAX_GUARD_DEPTH {
+        return false;
+    }
     let saved = ctx.deref_facts.clone();
     if !expr_has_runtime_side_effect(guard) {
         let depth = ctx.loop_stack.len();
@@ -13195,13 +13293,16 @@ fn lower_if(
     then_body: &[Stmt],
     else_body: Option<&[Stmt]>,
 ) -> Result<()> {
-    let mut assigned = assigned_in_stmts(then_body);
-    if let Some(else_stmts) = else_body {
-        assigned.extend(assigned_in_stmts(else_stmts));
-        add_address_taken_roots_in_stmts(else_stmts, &mut assigned);
-    }
-    add_address_taken_roots_expr(cond, &mut assigned);
-    add_address_taken_roots_in_stmts(then_body, &mut assigned);
+    let assigned = || {
+        let mut assigned = assigned_in_stmts(then_body);
+        if let Some(else_stmts) = else_body {
+            assigned.extend(assigned_in_stmts(else_stmts));
+            add_address_taken_roots_in_stmts(else_stmts, &mut assigned);
+        }
+        add_address_taken_roots_expr(cond, &mut assigned);
+        add_address_taken_roots_in_stmts(then_body, &mut assigned);
+        assigned
+    };
     // The constraint check lowers both arms: one never run still has to
     // meet them (C99 5.1.1.3).
     if let (Expr::IntLit(v, _) | Expr::CharLit(v), false) = (cond, ctx.check_constraints) {
@@ -13241,7 +13342,7 @@ fn lower_if(
                 }
                 ctx.restore_scope(snap);
             }
-            invalidate_const_locals(ctx, &assigned);
+            invalidate_const_locals_with(ctx, assigned);
             return Ok(());
         }
     }
@@ -13249,7 +13350,7 @@ fn lower_if(
     if else_body.is_none() {
         if let Some(target) = single_loop_branch_target(ctx, then_body)? {
             lower_branch_if_true(ctx, cond, target)?;
-            invalidate_const_locals(ctx, &assigned);
+            invalidate_const_locals_with(ctx, assigned);
             return Ok(());
         }
     }
@@ -13259,7 +13360,7 @@ fn lower_if(
     // bindings into the enclosing scope.
     if let Some(else_stmts) = else_body {
         if try_lower_shared_comparison_if(ctx, cond, then_body, else_stmts)? {
-            invalidate_const_locals(ctx, &assigned);
+            invalidate_const_locals_with(ctx, assigned);
             return Ok(());
         }
 
@@ -13298,7 +13399,7 @@ fn lower_if(
         ctx.counter_bounds.truncate(outer);
         ctx.emit(IrOp::Label(lbl_end));
     }
-    invalidate_const_locals(ctx, &assigned);
+    invalidate_const_locals_with(ctx, assigned);
     Ok(())
 }
 
@@ -13496,15 +13597,18 @@ fn expr_reusable_for_comparison(expr: &Expr, ctx: &LowerCtx) -> bool {
 fn lower_while(ctx: &mut LowerCtx, cond: &Expr, body: &[Stmt]) -> Result<()> {
     let continue_label = ctx.alloc_label();
     let break_label = ctx.alloc_label();
-    let mut assigned = assigned_in_stmts(body);
-    collect_assigned_expr(cond, &mut assigned);
-    add_address_taken_roots_expr(cond, &mut assigned);
-    add_address_taken_roots_in_stmts(body, &mut assigned);
-    invalidate_const_locals(ctx, &assigned);
+    let assigned = || {
+        let mut assigned = assigned_in_stmts(body);
+        collect_assigned_expr(cond, &mut assigned);
+        add_address_taken_roots_expr(cond, &mut assigned);
+        add_address_taken_roots_in_stmts(body, &mut assigned);
+        assigned
+    };
+    invalidate_const_locals_with(ctx, assigned);
 
     ctx.emit(IrOp::Label(continue_label));
     lower_branch_if_false(ctx, cond, break_label)?;
-    invalidate_const_locals(ctx, &assigned);
+    invalidate_const_locals_with(ctx, assigned);
 
     ctx.loop_stack.push(LoopContext {
         break_label,
@@ -13524,7 +13628,7 @@ fn lower_while(ctx: &mut LowerCtx, cond: &Expr, body: &[Stmt]) -> Result<()> {
 
     ctx.emit(IrOp::Branch(continue_label));
     ctx.emit(IrOp::Label(break_label));
-    invalidate_const_locals(ctx, &assigned);
+    invalidate_const_locals_with(ctx, assigned);
     Ok(())
 }
 
@@ -13546,20 +13650,23 @@ fn lower_for(
     for e in cond.into_iter().chain(step) {
         check_constraints_within(ctx, e)?;
     }
-    let mut assigned = assigned_in_stmts(body);
-    if let Some(step_expr) = step {
-        collect_assigned_expr(step_expr, &mut assigned);
-        add_address_taken_roots_expr(step_expr, &mut assigned);
-    }
-    if let Some(cond_expr) = cond {
-        collect_assigned_expr(cond_expr, &mut assigned);
-        add_address_taken_roots_expr(cond_expr, &mut assigned);
-    }
-    if let Some(init_stmt) = init {
-        add_address_taken_roots_in_stmt(init_stmt, &mut assigned);
-    }
-    add_address_taken_roots_in_stmts(body, &mut assigned);
-    invalidate_const_locals(ctx, &assigned);
+    let assigned = || {
+        let mut assigned = assigned_in_stmts(body);
+        if let Some(step_expr) = step {
+            collect_assigned_expr(step_expr, &mut assigned);
+            add_address_taken_roots_expr(step_expr, &mut assigned);
+        }
+        if let Some(cond_expr) = cond {
+            collect_assigned_expr(cond_expr, &mut assigned);
+            add_address_taken_roots_expr(cond_expr, &mut assigned);
+        }
+        if let Some(init_stmt) = init {
+            add_address_taken_roots_in_stmt(init_stmt, &mut assigned);
+        }
+        add_address_taken_roots_in_stmts(body, &mut assigned);
+        assigned
+    };
+    invalidate_const_locals_with(ctx, assigned);
 
     // C99 6.8.6.2: a `continue` inside a `for` must jump to the
     // post-expression (step), then fall through to the condition test.
@@ -13610,7 +13717,7 @@ fn lower_for(
     ctx.emit(IrOp::Branch(top_label));
     ctx.emit(IrOp::Label(break_label));
     ctx.restore_scope(snap_for);
-    invalidate_const_locals(ctx, &assigned);
+    invalidate_const_locals_with(ctx, assigned);
     Ok(())
 }
 
@@ -14008,11 +14115,14 @@ fn lower_do_while(ctx: &mut LowerCtx, body: &[Stmt], cond: &Expr) -> Result<()> 
     let top_label = ctx.alloc_label();
     let continue_label = ctx.alloc_label();
     let break_label = ctx.alloc_label();
-    let mut assigned = assigned_in_stmts(body);
-    collect_assigned_expr(cond, &mut assigned);
-    add_address_taken_roots_expr(cond, &mut assigned);
-    add_address_taken_roots_in_stmts(body, &mut assigned);
-    invalidate_const_locals(ctx, &assigned);
+    let assigned = || {
+        let mut assigned = assigned_in_stmts(body);
+        collect_assigned_expr(cond, &mut assigned);
+        add_address_taken_roots_expr(cond, &mut assigned);
+        add_address_taken_roots_in_stmts(body, &mut assigned);
+        assigned
+    };
+    invalidate_const_locals_with(ctx, assigned);
 
     ctx.emit(IrOp::Label(top_label));
 
@@ -14032,7 +14142,7 @@ fn lower_do_while(ctx: &mut LowerCtx, body: &[Stmt], cond: &Expr) -> Result<()> 
     ctx.emit(IrOp::Label(continue_label));
     lower_branch_if_true(ctx, cond, top_label)?;
     ctx.emit(IrOp::Label(break_label));
-    invalidate_const_locals(ctx, &assigned);
+    invalidate_const_locals_with(ctx, assigned);
     Ok(())
 }
 
@@ -14942,7 +15052,7 @@ fn lower_compound_assign(
             let addr = lower_lvalue_addr(ctx, target)?;
             let name = format!("\u{1}lvalue{}", ctx.next_vreg);
             ctx.locals.insert(name.clone(), LocalStorage::Reg(addr));
-            ctx.local_types.insert(name.clone(), Type::Pointer(Box::new(tty.clone())));
+            ctx.local_types.insert(name.clone(), Type::Pointer(Arc::new(tty.clone())));
             Expr::Deref(SubExpr::new(Expr::Ident(name)))
         } else {
             target.clone()
@@ -15461,7 +15571,7 @@ fn lower_aggregate_init(
                 return Ok(());
             }
         }
-        if array_needs_byte_stride_flatten(&resolved_ty, ctx) {
+        if crate::types::array_needs_byte_stride_flatten(&resolved_ty, ctx) {
             let base_addr = ctx.alloc_vreg_ptr();
             ctx.emit(IrOp::FrameAddr(
                 base_addr,
@@ -15968,21 +16078,6 @@ fn narrow_array_leaf_bytes(ty: &Type, ctx: &LowerCtx) -> Option<u32> {
                 return None;
             }
         }
-    }
-}
-
-fn array_needs_byte_stride_flatten(ty: &Type, ctx: &LowerCtx) -> bool {
-    match resolve_type(ty, ctx).unqualified().clone() {
-        Type::Array(elem, Some(_)) => {
-            let elem = resolve_type(&elem, ctx);
-            let elem_is_aggregate = matches!(
-                elem.unqualified(),
-                Type::Array(..) | Type::Struct { .. } | Type::Union { .. }
-            );
-            (elem_is_aggregate && !crate::types::size_bytes_ctx(&elem, ctx).is_multiple_of(4))
-                || array_needs_byte_stride_flatten(&elem, ctx)
-        }
-        _ => false,
     }
 }
 
@@ -17052,19 +17147,28 @@ fn lower_compound_literal(ctx: &mut LowerCtx, ty: &Type, items: &[Expr]) -> Resu
     Ok(dst)
 }
 
+/// `resolve_type` without the copy.
+fn resolve_type_ref<'a>(ty: &'a Type, ctx: &'a LowerCtx) -> &'a Type {
+    crate::types::peel(ty, ctx)
+}
+
 /// Resolve a type through typedefs to its underlying type.
 fn resolve_type(ty: &Type, ctx: &LowerCtx) -> Type {
-    match ty {
-        Type::Typedef(name) => {
-            if let Some(td_ty) = ctx.resolve_typedef(name) {
-                return resolve_type(td_ty, ctx);
-            }
-            ty.clone()
-        }
-        Type::Volatile(inner) | Type::Const(inner) | Type::Restrict(inner) => resolve_type(inner, ctx),
-        _ => ty.clone(),
-    }
+    resolve_type_ref(ty, ctx).clone()
 }
+
+/// The deepest arm of a `?:`, or right operand of `&&` or `||`, evaluated
+/// unconditionally (see `lower_ternary`).
+const MAX_SPECULATED_DEPTH: u32 = 32;
+
+/// The deepest operand left to its turn when the order is open
+/// (`lower_unsequenced`): deeper than any the programs selcc is tested
+/// on have, so that their code stays as it was.
+const MAX_IN_TURN_DEPTH: u32 = 256;
+
+/// The deepest guard whose dereferences make an operand safe to evaluate
+/// unconditionally (see `speculatable_after`).
+const MAX_GUARD_DEPTH: u32 = 256;
 
 fn lower_ternary(
     ctx: &mut LowerCtx,
@@ -17072,9 +17176,12 @@ fn lower_ternary(
     then_expr: &Expr,
     else_expr: &Expr,
 ) -> Result<VReg> {
-    let mut branch_assigned = HashSet::default();
-    collect_assigned_expr(then_expr, &mut branch_assigned);
-    collect_assigned_expr(else_expr, &mut branch_assigned);
+    let branch_assigned = || {
+        let mut branch_assigned = HashSet::default();
+        collect_assigned_expr(then_expr, &mut branch_assigned);
+        collect_assigned_expr(else_expr, &mut branch_assigned);
+        branch_assigned
+    };
 
     let result_ty = ternary_scalar_result_type(ctx, then_expr, else_expr);
     let result_is_64 = result_ty.as_ref().is_some_and(|t| ty_is_wide(t, ctx));
@@ -17101,7 +17208,12 @@ fn lower_ternary(
     // picks the right one based on the condition's flags. Removes the two
     // branches a ternary otherwise needs (common in inlined shift guards,
     // and in a float's `a > b ? a : b`, the move a copy of its bits).
+    // Not for an arm nested deeper than `MAX_SPECULATED_DEPTH`: both arms
+    // of every select in it would be live at once, and a chain of a
+    // thousand `?:` held a thousand values, which the allocator's graph
+    // took in the square of.
     if !result_is_64
+        && crate::ast::expr_depth(then_expr).max(crate::ast::expr_depth(else_expr)) <= MAX_SPECULATED_DEPTH
         && speculatable_after(ctx, cond, then_expr)
         && speculatable_after(ctx, cond, else_expr)
     {
@@ -17111,7 +17223,7 @@ fn lower_ternary(
         let c = lower_expr(ctx, cond)?;
         lower_compare_scalar_to_zero(ctx, c);
         ctx.emit(IrOp::CondMove(result, tv, Cond::Ne));
-        invalidate_const_locals(ctx, &branch_assigned);
+        invalidate_const_locals_with(ctx, branch_assigned);
         return Ok(result);
     }
 
@@ -17147,7 +17259,7 @@ fn lower_ternary(
     ctx.const_locals = base_const_locals;
     ctx.const_float_locals = base_const_float_locals;
     ctx.const_bitfield_locals = base_const_bitfield_locals;
-    invalidate_const_locals(ctx, &branch_assigned);
+    invalidate_const_locals_with(ctx, branch_assigned);
 
     Ok(result)
 }
@@ -19804,7 +19916,7 @@ mod tests {
         let unit = parse::parse(src).unwrap();
         let globals: HashMap<String, Type> = vec![(
             "a".to_string(),
-            Type::Array(Box::new(Type::Typedef("uint8_t".to_string())), Some(2)),
+            Type::Array(Arc::new(Type::Typedef("uint8_t".to_string())), Some(2)),
         )]
         .into_iter()
         .collect();
@@ -21780,7 +21892,7 @@ mod tests {
         globals.insert(
             "g".to_string(),
             Type::FunctionPtr {
-                return_type: Box::new(Type::Void),
+                return_type: Arc::new(Type::Void),
                 params: vec![Type::ULongLong],
                 variadic: false,
                 void_list: false,
@@ -21819,7 +21931,7 @@ mod tests {
             "g".to_string(),
             vec![
                 Type::Typedef("uint16_t".to_string()),
-                Type::Unsigned(Box::new(Type::Int)),
+                Type::Unsigned(Arc::new(Type::Int)),
             ],
         )]);
         let unit_ctx = LowerUnitCtx {
@@ -21961,7 +22073,7 @@ mod tests {
             .map(|g| (g.name.clone(), g.ty.clone()))
             .collect();
         let returns = HashMap::from_iter([
-            ("h".to_string(), Type::Unsigned(Box::new(Type::Char { signed: false }))),
+            ("h".to_string(), Type::Unsigned(Arc::new(Type::Char { signed: false }))),
             ("f".to_string(), Type::Int),
         ]);
         let known = HashSet::from_iter(["h".to_string(), "f".to_string()]);

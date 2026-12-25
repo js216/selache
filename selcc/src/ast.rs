@@ -51,14 +51,27 @@ pub struct SubExpr(Box<SubNode>);
 struct SubNode {
     expr: Expr,
     ty: std::cell::Cell<Option<(u64, Option<Type>)>>,
+    /// The type it has as an operand (lowering's `operand_type`): a
+    /// function designator a pointer, an array its element's pointer.
+    operand: std::cell::Cell<Option<(u64, Option<Type>)>>,
     int: std::cell::Cell<Option<Option<i64>>>,
     /// `expr_depth` of the operand, 0 until asked.
     depth: std::cell::Cell<u32>,
+    /// Yes-or-no facts lowering found, under a stamp: bit `2k` says fact
+    /// `k` is known, bit `2k + 1` is its answer (`memo_fact`).
+    facts: std::cell::Cell<(u64, u8)>,
 }
 
 impl SubExpr {
     pub fn new(expr: Expr) -> Self {
-        Self(Box::new(SubNode { expr, ty: std::cell::Cell::new(None), int: std::cell::Cell::new(None), depth: std::cell::Cell::new(0) }))
+        Self(Box::new(SubNode {
+            expr,
+            ty: std::cell::Cell::new(None),
+            operand: std::cell::Cell::new(None),
+            int: std::cell::Cell::new(None),
+            depth: std::cell::Cell::new(0),
+            facts: std::cell::Cell::new((0, 0)),
+        }))
     }
 
     pub fn into_inner(self) -> Expr {
@@ -68,16 +81,45 @@ impl SubExpr {
     /// The operand's type under `stamp`: the one kept if it was found
     /// under the same stamp, else `find`'s, kept for the next query.
     pub fn memo_type(&self, stamp: u64, find: impl FnOnce(&Expr) -> Option<Type>) -> Option<Type> {
-        let kept = self.0.ty.take();
+        Self::memo(&self.0.ty, &self.0.expr, stamp, find)
+    }
+
+    /// The operand's type as an operand under `stamp`, kept as
+    /// `memo_type` keeps its type.
+    pub fn memo_operand_type(&self, stamp: u64, find: impl FnOnce(&Expr) -> Option<Type>) -> Option<Type> {
+        Self::memo(&self.0.operand, &self.0.expr, stamp, find)
+    }
+
+    fn memo(
+        cell: &std::cell::Cell<Option<(u64, Option<Type>)>>,
+        expr: &Expr,
+        stamp: u64,
+        find: impl FnOnce(&Expr) -> Option<Type>,
+    ) -> Option<Type> {
+        let kept = cell.take();
         if let Some((at, ty)) = kept {
             if at == stamp {
-                self.0.ty.set(Some((at, ty.clone())));
+                cell.set(Some((at, ty.clone())));
                 return ty;
             }
         }
-        let ty = find(&self.0.expr);
-        self.0.ty.set(Some((stamp, ty.clone())));
+        let ty = find(expr);
+        cell.set(Some((stamp, ty.clone())));
         ty
+    }
+
+    /// Fact `fact` (0 to 3) of the operand under `stamp`, kept as
+    /// `memo_type` keeps its type.
+    pub fn memo_fact(&self, stamp: u64, fact: u32, find: impl FnOnce(&Expr) -> bool) -> bool {
+        let known = |(at, bits): (u64, u8)| if at == stamp { bits } else { 0 };
+        let bits = known(self.0.facts.get());
+        if bits >> (2 * fact) & 1 == 1 {
+            return bits >> (2 * fact + 1) & 1 == 1;
+        }
+        let answer = find(&self.0.expr);
+        let bits = known(self.0.facts.get()) | 1 << (2 * fact) | u8::from(answer) << (2 * fact + 1);
+        self.0.facts.set((stamp, bits));
+        answer
     }
 
     /// The operand's `expr_depth`: the one kept, else found and kept.
@@ -119,8 +161,10 @@ impl std::ops::Deref for SubExpr {
 impl std::ops::DerefMut for SubExpr {
     fn deref_mut(&mut self) -> &mut Expr {
         *self.0.ty.get_mut() = None;
+        *self.0.operand.get_mut() = None;
         *self.0.int.get_mut() = None;
         *self.0.depth.get_mut() = 0;
+        *self.0.facts.get_mut() = (0, 0);
         &mut self.0.expr
     }
 }

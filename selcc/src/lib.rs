@@ -39,6 +39,7 @@ pub mod types;
 
 use crate::ast::SubExpr;
 use crate::error::Result;
+use std::sync::Arc;
 use crate::det_hash::{HashMap, HashSet};
 
 type UnsignedRangeEnv = HashMap<String, (u64, u64)>;
@@ -96,6 +97,62 @@ pub const COMPILE_STACK: usize = 1 << 30;
 thread_local! {
     /// Whether this thread is one `on_compile_stack` started.
     static ON_COMPILE_STACK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Make this thread, the program's first, the one compiles run on when
+/// its stack may grow to `COMPILE_STACK`: if the limit on it is lower
+/// and may be raised, raise it and start the program again (`args`, the
+/// program's own arguments), the stack's room being set out when a
+/// program starts.  A compile on a thread of its own took about 4 %
+/// longer over the corpus than on the first thread alone; where the
+/// limit cannot be raised, compiles still run on one.  Only for a
+/// program's first thread, before it starts any other.
+pub fn compile_on_first_thread(args: &[std::ffi::OsString]) {
+    #[cfg(target_os = "linux")]
+    {
+        use std::ffi::{c_int, c_ulong};
+        use std::os::unix::process::CommandExt;
+        #[repr(C)]
+        struct Rlimit {
+            cur: c_ulong,
+            max: c_ulong,
+        }
+        extern "C" {
+            fn getrlimit(resource: c_int, rlim: *mut Rlimit) -> c_int;
+            fn setrlimit(resource: c_int, rlim: *const Rlimit) -> c_int;
+        }
+        const RLIMIT_STACK: c_int = 3;
+        const RLIM_INFINITY: c_ulong = c_ulong::MAX;
+        let need = COMPILE_STACK as c_ulong;
+        let mut lim = Rlimit { cur: 0, max: 0 };
+        // SAFETY: `lim` is the `struct rlimit` getrlimit fills.
+        if unsafe { getrlimit(RLIMIT_STACK, &mut lim) } != 0 {
+            return;
+        }
+        if lim.cur == RLIM_INFINITY || lim.cur >= need {
+            ON_COMPILE_STACK.with(|on| on.set(true));
+            return;
+        }
+        if lim.max != RLIM_INFINITY && lim.max < need {
+            return;
+        }
+        let raised = Rlimit { cur: need, max: lim.max };
+        // SAFETY: `raised` is a `struct rlimit`.
+        if unsafe { setrlimit(RLIMIT_STACK, &raised) } != 0 {
+            return;
+        }
+        let mut again = std::process::Command::new("/proc/self/exe");
+        if let Some(name) = std::env::args_os().next() {
+            again.arg0(name);
+        }
+        // Returns only if the program could not be started again: the
+        // limit goes back to what it was, and compiles take a thread.
+        let _ = again.args(args).exec();
+        // SAFETY: `lim` is the `struct rlimit` getrlimit filled.
+        unsafe { setrlimit(RLIMIT_STACK, &lim) };
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = args;
 }
 
 /// `compile` run on a thread of its own with `COMPILE_STACK` of stack,
@@ -201,6 +258,7 @@ fn compile_to_asm_in(
     filename: &str,
     sections: &crate::det_hash::HashMap<String, String>,
 ) -> Result<String> {
+    types::forget_type_facts();
     // Past the line markers, a translation unit has a declaration (C99
     // 6.9p1).
     if !processed.lines().any(|l| !l.trim().is_empty() && !l.trim_start().starts_with('#')) {
@@ -2193,6 +2251,11 @@ impl InitPath {
     /// The designators of `item` and the value they lead to, or None for a
     /// positional item or an index this pass cannot evaluate.
     fn of(item: &ast::Expr, ty: &types::Type, env: &InitTypeEnv) -> Option<(InitPath, ast::Expr)> {
+        // A positional item has no path, and no copy of `ty` made for one:
+        // that costs its whole depth, at each level of a nest of braces.
+        if !is_designator(item) {
+            return None;
+        }
         let mut path = InitPath { steps: Vec::new(), types: vec![ty.clone()] };
         let mut at = item;
         loop {
@@ -2912,8 +2975,9 @@ fn merged_init_value(values: &[&ast::Expr]) -> Option<ast::Expr> {
 /// keeps the positional items after them where they were.
 fn settle_union_members(init: &mut ast::Expr, ty: &types::Type, env: &InitTypeEnv) {
     let ast::Expr::InitList(items) = init else { return };
-    let resolved = env.resolve(ty).clone();
-    match &resolved {
+    // Borrowed: a copy at each level of a nest costs its whole depth.
+    let resolved = env.resolve(ty);
+    match resolved {
         types::Type::Union { .. } => {
             let member = |e: &ast::Expr| match e {
                 ast::Expr::DesignatedInit { field, .. } => Some(field.clone()),
@@ -2940,10 +3004,10 @@ fn settle_union_members(init: &mut ast::Expr, ty: &types::Type, env: &InitTypeEn
             let key = |e: &ast::Expr| -> Option<String> {
                 match e {
                     ast::Expr::DesignatedInit { field, .. } => {
-                        let fty = env.fields(&resolved)?.iter().find(|(n, _)| n == field)?.1.clone();
-                        holds_union(&fty, env, 0).then(|| format!(".{field}"))
+                        let fty = &env.fields(resolved)?.iter().find(|(n, _)| n == field)?.1;
+                        holds_union(fty, env, 0).then(|| format!(".{field}"))
                     }
-                    ast::Expr::ArrayDesignator { index, .. } => match &resolved {
+                    ast::Expr::ArrayDesignator { index, .. } => match resolved {
                         types::Type::Array(elem, _) if holds_union(elem, env, 0) => eval_const_int_expr(index).map(|i| format!("[{i}]")),
                         _ => None,
                     },
@@ -2977,28 +3041,27 @@ fn settle_union_members(init: &mut ast::Expr, ty: &types::Type, env: &InitTypeEn
         _ => return,
     }
     // Each item's value, settled for the subobject it initializes.
-    let positional: Vec<(String, types::Type)> = match &resolved {
+    let positional: Vec<&(String, types::Type)> = match resolved {
         types::Type::Array(..) => Vec::new(),
-        _ => env.positional_members(&resolved).map(|m| m.into_iter().cloned().collect()).unwrap_or_default(),
+        _ => env.positional_members(resolved).unwrap_or_default(),
     };
-    let fields: Vec<(String, types::Type)> = env.fields(&resolved).map(<[_]>::to_vec).unwrap_or_default();
+    let fields: &[(String, types::Type)] = env.fields(resolved).unwrap_or_default();
     let mut cursor = 0usize;
     for item in items.iter_mut() {
         match item {
             ast::Expr::DesignatedInit { field, value } => {
                 if let Some(at) = fields.iter().position(|(n, _)| n == field) {
-                    let fty = fields[at].1.clone();
-                    settle_union_members(value, &fty, env);
+                    settle_union_members(value, &fields[at].1, env);
                     cursor = positional.iter().position(|(n, _)| n == field).map_or(cursor, |p| p + 1);
                 }
             }
             ast::Expr::ArrayDesignator { value, .. } => {
-                if let types::Type::Array(elem, _) = &resolved {
+                if let types::Type::Array(elem, _) = resolved {
                     settle_union_members(value, elem, env);
                 }
             }
             other => {
-                match &resolved {
+                match resolved {
                     types::Type::Array(elem, _) => settle_union_members(other, elem, env),
                     _ => {
                         if let Some((_, t)) = positional.get(cursor) {
@@ -3017,10 +3080,15 @@ fn normalize_elided_init_expr(init: &mut ast::Expr, ty: &types::Type, env: &Init
     let ast::Expr::InitList(items) = init else {
         return Ok(());
     };
-    let (elem, members) = match env.resolve(ty) {
-        types::Type::Array(elem, _) => (Some((**elem).clone()), Vec::new()),
+    // Types are borrowed, not copied, and an item that initializes its
+    // whole subobject is normalized where it is and moved into `out` only
+    // once the list is done: a copy of each costs its whole depth, so a
+    // nest of braces as deep as the parser takes took time and memory in
+    // the square of its depth.
+    let (elem, members): (Option<&types::Type>, Vec<&(String, types::Type)>) = match env.resolve(ty) {
+        types::Type::Array(elem, _) => (Some(elem), Vec::new()),
         types::Type::Struct { .. } | types::Type::Union { .. } => match env.positional_members(ty) {
-            Some(members) => (None, members.into_iter().cloned().collect()),
+            Some(members) => (None, members),
             None => return Ok(()),
         },
         _ => return Ok(()),
@@ -3028,6 +3096,9 @@ fn normalize_elided_init_expr(init: &mut ast::Expr, ty: &types::Type, env: &Init
     let mut out: Vec<ast::Expr> = Vec::with_capacity(items.len());
     // The member or element each item of `out` initializes.
     let mut keys: Vec<Option<InitKey>> = Vec::with_capacity(items.len());
+    // For each item of `out`, the item of `items` whose value it is still
+    // to take (`out` holds a stand-in till then).
+    let mut src: Vec<Option<usize>> = Vec::with_capacity(items.len());
     let mut i = 0usize;
     let mut slot = 0usize;
     // Where the last item went, when a designator took it below this
@@ -3073,12 +3144,12 @@ fn normalize_elided_init_expr(init: &mut ast::Expr, ty: &types::Type, env: &Init
                 if let Some(at) = eval_const_int_expr(index).and_then(|v| usize::try_from(v).ok()) {
                     slot = at;
                 }
-                (elem.clone(), value.as_ref())
+                (*elem, value.as_ref())
             }
             (ast::Expr::DesignatedInit { field, value }, None) => {
                 if let Some(k) = members.iter().position(|(n, _)| n == field) {
                     slot = k;
-                    (members[k].1.clone(), value.as_ref())
+                    (&members[k].1, value.as_ref())
                 } else {
                     // A union's later member, which no positional item
                     // reaches: one after it has no member to go to.  A
@@ -3087,13 +3158,13 @@ fn normalize_elided_init_expr(init: &mut ast::Expr, ty: &types::Type, env: &Init
                         return Ok(());
                     };
                     slot = members.len();
-                    (t.clone(), value.as_ref())
+                    (t, value.as_ref())
                 }
             }
             (item, _) if is_designator(item) => return Ok(()),
-            (item, Some(elem)) => (elem.clone(), item),
+            (item, Some(elem)) => (*elem, item),
             (item, None) => match members.get(slot) {
-                Some((_, t)) => (t.clone(), item),
+                Some((_, t)) => (t, item),
                 None => return Ok(()),
             },
         };
@@ -3102,7 +3173,7 @@ fn normalize_elided_init_expr(init: &mut ast::Expr, ty: &types::Type, env: &Init
         // that brace elision takes into an aggregate sets only its first
         // scalar (C99 6.7.8p20).
         let whole = !is_designator(value)
-            && (matches!(value, ast::Expr::InitList(_)) || !env.is_aggregate(&slot_ty) || env.fills_whole(value, &slot_ty));
+            && (matches!(value, ast::Expr::InitList(_)) || !env.is_aggregate(slot_ty) || env.fills_whole(value, slot_ty));
         let key = match &items[i] {
             ast::Expr::ArrayDesignator { index, .. } => eval_const_int_expr(index).map(InitKey::Index),
             ast::Expr::DesignatedInit { field, .. } => Some(InitKey::Member(field.clone())),
@@ -3117,31 +3188,38 @@ fn normalize_elided_init_expr(init: &mut ast::Expr, ty: &types::Type, env: &Init
                 k += 1;
                 keys[k - 1] == key
             });
+            let mut k = 0;
+            src.retain(|_| {
+                k += 1;
+                keys[k - 1] == key
+            });
             keys.retain(|k| *k == key);
         }
+        let mut pending = None;
         let (value, take) = if is_designator(value) {
             // A designator chain names a subobject further in: `[1].m1 = 5`
             // is `[1] = {.m1 = 5}` with every earlier item for [1] in that
             // list too, so that each backend meets one designator a level.
-            let chars = matches!(env.resolve(&slot_ty), types::Type::Array(e, _) if env.resolve(&e).is_integer());
-            match take_earlier(&mut out, &mut keys, &key, chars) {
+            let chars = matches!(env.resolve(slot_ty), types::Type::Array(e, _) if env.resolve(e).is_integer());
+            match take_earlier(&mut out, &mut keys, &mut src, items, &key, chars) {
                 Some(mut run) => {
                     run.push(value.clone());
                     let mut grouped = ast::Expr::InitList(run);
-                    normalize_elided_init_expr(&mut grouped, &slot_ty, env)?;
+                    normalize_elided_init_expr(&mut grouped, slot_ty, env)?;
                     (grouped, 1)
                 }
                 None => (value.clone(), 1),
             }
-        } else if !env.is_aggregate(&slot_ty) || env.fills_whole(value, &slot_ty) {
+        } else if !env.is_aggregate(slot_ty) || env.fills_whole(value, slot_ty) {
             // Already in the shape the emitter expects; recurse into a
-            // brace list so nested elision is handled too.
-            let mut v = value.clone();
-            normalize_elided_init_expr(&mut v, &slot_ty, env)?;
-            (v, 1)
+            // brace list so nested elision is handled too.  It is
+            // normalized in its place and taken from there at the end.
+            normalize_elided_init_expr(value_of(&mut items[i]), slot_ty, env)?;
+            pending = Some(i);
+            (ast::Expr::InitList(Vec::new()), 1)
         } else {
             let rest = &items[i + 1..];
-            let Some(take) = env.elided_items(&slot_ty, value, rest).filter(|&n| n > 0) else {
+            let Some(take) = env.elided_items(slot_ty, value, rest).filter(|&n| n > 0) else {
                 return Ok(());
             };
             let mut run: Vec<ast::Expr> = std::iter::once(value).chain(&rest[..take - 1]).cloned().collect();
@@ -3151,11 +3229,11 @@ fn normalize_elided_init_expr(init: &mut ast::Expr, ty: &types::Type, env: &Init
             // subobject's first scalar on, become its one list: grouped on
             // its own, the run read as a brace list that sets the whole.
             if key.is_some() && keys.contains(&key) {
-                let Some(first) = env.first_step(&slot_ty) else {
+                let Some(first) = env.first_step(slot_ty) else {
                     return Ok(());
                 };
-                let chars = matches!(env.resolve(&slot_ty), types::Type::Array(e, _) if env.resolve(&e).is_integer());
-                let Some(mut earlier) = take_earlier(&mut out, &mut keys, &key, chars) else {
+                let chars = matches!(env.resolve(slot_ty), types::Type::Array(e, _) if env.resolve(e).is_integer());
+                let Some(mut earlier) = take_earlier(&mut out, &mut keys, &mut src, items, &key, chars) else {
                     return Ok(());
                 };
                 let head = SubExpr::new(run[0].clone());
@@ -3167,7 +3245,7 @@ fn normalize_elided_init_expr(init: &mut ast::Expr, ty: &types::Type, env: &Init
                 run = earlier;
             }
             let mut grouped = ast::Expr::InitList(run);
-            normalize_elided_init_expr(&mut grouped, &slot_ty, env)?;
+            normalize_elided_init_expr(&mut grouped, slot_ty, env)?;
             (grouped, take)
         };
         // An initializer for the whole subobject overrides every earlier
@@ -3180,9 +3258,15 @@ fn normalize_elided_init_expr(init: &mut ast::Expr, ty: &types::Type, env: &Init
                 k += 1;
                 keys[k - 1] != key
             });
+            let mut k = 0;
+            src.retain(|_| {
+                k += 1;
+                keys[k - 1] != key
+            });
             keys.retain(|k| *k != key);
         }
         keys.push(key);
+        src.push(pending);
         out.push(match &items[i] {
             ast::Expr::ArrayDesignator { index, .. } => ast::Expr::ArrayDesignator { index: index.clone(), value: SubExpr::new(value) },
             ast::Expr::DesignatedInit { field, .. } => ast::Expr::DesignatedInit { field: field.clone(), value: SubExpr::new(value) },
@@ -3195,16 +3279,49 @@ fn normalize_elided_init_expr(init: &mut ast::Expr, ty: &types::Type, env: &Init
     // have been regrouped inside even where none was here, as the
     // elements of `struct S a[] = {{1, 2, 3, 4}}` with `struct S { int
     // u[4]; }` are.
+    for (item, from) in out.iter_mut().zip(&src) {
+        if let Some(from) = *from {
+            *value_of(item) = std::mem::replace(value_of(&mut items[from]), ast::Expr::InitList(Vec::new()));
+        }
+    }
     *init = ast::Expr::InitList(out);
     Ok(())
+}
+
+/// The value an initializer item gives: a designator's, or the item.
+fn value_of(item: &mut ast::Expr) -> &mut ast::Expr {
+    match item {
+        ast::Expr::ArrayDesignator { value, .. } | ast::Expr::DesignatedInit { value, .. } => value,
+        other => other,
+    }
 }
 
 /// The items of `out` for the subobject `key` names, taken out as the
 /// items of a list for that subobject, the others left in their places;
 /// none when there is no key, or an earlier one is a value that is no
 /// list (a string, a structure's value), and then `out` is untouched.
-fn take_earlier(out: &mut Vec<ast::Expr>, keys: &mut Vec<Option<InitKey>>, key: &Option<InitKey>, chars: bool) -> Option<Vec<ast::Expr>> {
+fn take_earlier(
+    out: &mut Vec<ast::Expr>,
+    keys: &mut Vec<Option<InitKey>>,
+    src: &mut Vec<Option<usize>>,
+    items: &[ast::Expr],
+    key: &Option<InitKey>,
+    chars: bool,
+) -> Option<Vec<ast::Expr>> {
     key.as_ref()?;
+    // The items for `key` still to be taken from `items` are copied in
+    // first: they are read here, and copied anyway.
+    for ((item, k), from) in out.iter_mut().zip(keys.iter()).zip(src.iter_mut()) {
+        if k == key {
+            if let Some(at) = from.take() {
+                let value = match &items[at] {
+                    ast::Expr::ArrayDesignator { value, .. } | ast::Expr::DesignatedInit { value, .. } => value.as_ref(),
+                    other => other,
+                };
+                *value_of(item) = value.clone();
+            }
+        }
+    }
     let inner = |item: &ast::Expr| match item {
         ast::Expr::ArrayDesignator { value, .. } | ast::Expr::DesignatedInit { value, .. } => value.as_ref().clone(),
         other => other.clone(),
@@ -3242,6 +3359,11 @@ fn take_earlier(out: &mut Vec<ast::Expr>, keys: &mut Vec<Option<InitKey>>, key: 
     designate_positional(out, keys);
     let mut k = 0;
     out.retain(|_| {
+        k += 1;
+        keys[k - 1] != *key
+    });
+    let mut k = 0;
+    src.retain(|_| {
         k += 1;
         keys[k - 1] != *key
     });
@@ -4262,9 +4384,11 @@ fn collect_const_scalar_local_struct_defs(
     defs: &mut HashMap<String, Vec<(String, types::Type)>>,
 ) {
     // The tags type names define inside expressions, `sizeof (struct t {
-    // int a; })`, as `lower::collect_local_struct_defs` takes them.
+    // int a; })`, as `lower::collect_local_struct_defs` takes them: the
+    // expressions of this level only, the walk below reaching the others
+    // (a labeled statement's too, here).
     let mut exprs = Vec::new();
-    stmts.iter().for_each(|s| crate::lower::stmt_exprs(s, &mut exprs));
+    stmts.iter().filter(|s| !matches!(s, ast::Stmt::Label(..))).for_each(|s| crate::lower::level_exprs(s, &mut exprs));
     let mut found = Vec::new();
     for e in exprs {
         crate::lower::collect_expr_type_defs(e, &mut found);
@@ -4332,9 +4456,9 @@ fn collect_const_scalar_type_defs(
             ..
         } => {
             if !fields.is_empty() {
-                defs.insert(name.clone(), fields.clone());
+                defs.insert(name.clone(), fields.to_vec());
             }
-            for (_, field_ty) in fields {
+            for (_, field_ty) in fields.iter() {
                 collect_const_scalar_type_defs(field_ty, defs);
             }
         }
@@ -4571,29 +4695,46 @@ impl types::TypeCtx for ConstScalarCtx<'_> {
     }
 }
 
+/// Whether the one part of the pointer, array or qualified type `ty`
+/// names no typedef, so that resolving typedefs leaves `ty` as it is.
+fn parts_name_no_typedef(ty: &types::Type) -> bool {
+    match ty {
+        types::Type::Array(part, _)
+        | types::Type::Pointer(part)
+        | types::Type::Const(part)
+        | types::Type::Volatile(part)
+        | types::Type::Restrict(part)
+        | types::Type::Unsigned(part) => types::names_no_typedef(part),
+        _ => false,
+    }
+}
+
+/// `part` again, not a copy, when `resolved` is the same type: a type
+/// resolved with nothing to resolve shares its parts with the one it was
+/// resolved from, so it is not made again, a new type of its whole depth
+/// each time it is asked.
+fn share(part: &Arc<types::Type>, resolved: types::Type) -> Arc<types::Type> {
+    if types::same_parts(part, &resolved) {
+        part.clone()
+    } else {
+        Arc::new(resolved)
+    }
+}
+
 fn resolve_const_scalar_typedefs(ty: &types::Type, ctx: &ConstScalarCtx<'_>) -> types::Type {
     match ty {
+        _ if parts_name_no_typedef(ty) => ty.clone(),
         types::Type::Typedef(name) => ctx
             .typedefs
             .get(name)
             .map(|target| resolve_const_scalar_typedefs(target, ctx))
             .unwrap_or_else(|| ty.clone()),
-        types::Type::Const(inner) => {
-            types::Type::Const(Box::new(resolve_const_scalar_typedefs(inner, ctx)))
-        }
-        types::Type::Restrict(inner) => types::Type::Restrict(Box::new(resolve_const_scalar_typedefs(inner, ctx))),
-        types::Type::Volatile(inner) => {
-            types::Type::Volatile(Box::new(resolve_const_scalar_typedefs(inner, ctx)))
-        }
-        types::Type::Unsigned(inner) => {
-            types::Type::Unsigned(Box::new(resolve_const_scalar_typedefs(inner, ctx)))
-        }
-        types::Type::Pointer(inner) => {
-            types::Type::Pointer(Box::new(resolve_const_scalar_typedefs(inner, ctx)))
-        }
-        types::Type::Array(elem, len) => {
-            types::Type::Array(Box::new(resolve_const_scalar_typedefs(elem, ctx)), *len)
-        }
+        types::Type::Const(inner) => types::Type::Const(share(inner, resolve_const_scalar_typedefs(inner, ctx))),
+        types::Type::Restrict(inner) => types::Type::Restrict(share(inner, resolve_const_scalar_typedefs(inner, ctx))),
+        types::Type::Volatile(inner) => types::Type::Volatile(share(inner, resolve_const_scalar_typedefs(inner, ctx))),
+        types::Type::Unsigned(inner) => types::Type::Unsigned(share(inner, resolve_const_scalar_typedefs(inner, ctx))),
+        types::Type::Pointer(inner) => types::Type::Pointer(share(inner, resolve_const_scalar_typedefs(inner, ctx))),
+        types::Type::Array(elem, len) => types::Type::Array(share(elem, resolve_const_scalar_typedefs(elem, ctx)), *len),
         _ => ty.clone(),
     }
 }
@@ -4616,6 +4757,7 @@ fn resolve_scoped_const_type(
     ctx: &ConstScalarCtx<'_>,
 ) -> types::Type {
     match ty {
+        _ if parts_name_no_typedef(ty) => ty.clone(),
         types::Type::Typedef(name) => scoped_const_typedef_type(name, scopes)
             .map(|ty| resolve_scoped_const_type(&ty, scopes, ctx))
             .or_else(|| {
@@ -4624,22 +4766,12 @@ fn resolve_scoped_const_type(
                     .map(|ty| resolve_scoped_const_type(ty, scopes, ctx))
             })
             .unwrap_or_else(|| ty.clone()),
-        types::Type::Const(inner) => {
-            types::Type::Const(Box::new(resolve_scoped_const_type(inner, scopes, ctx)))
-        }
-        types::Type::Restrict(inner) => types::Type::Restrict(Box::new(resolve_scoped_const_type(inner, scopes, ctx))),
-        types::Type::Volatile(inner) => {
-            types::Type::Volatile(Box::new(resolve_scoped_const_type(inner, scopes, ctx)))
-        }
-        types::Type::Unsigned(inner) => {
-            types::Type::Unsigned(Box::new(resolve_scoped_const_type(inner, scopes, ctx)))
-        }
-        types::Type::Pointer(inner) => {
-            types::Type::Pointer(Box::new(resolve_scoped_const_type(inner, scopes, ctx)))
-        }
-        types::Type::Array(elem, len) => {
-            types::Type::Array(Box::new(resolve_scoped_const_type(elem, scopes, ctx)), *len)
-        }
+        types::Type::Const(inner) => types::Type::Const(share(inner, resolve_scoped_const_type(inner, scopes, ctx))),
+        types::Type::Restrict(inner) => types::Type::Restrict(share(inner, resolve_scoped_const_type(inner, scopes, ctx))),
+        types::Type::Volatile(inner) => types::Type::Volatile(share(inner, resolve_scoped_const_type(inner, scopes, ctx))),
+        types::Type::Unsigned(inner) => types::Type::Unsigned(share(inner, resolve_scoped_const_type(inner, scopes, ctx))),
+        types::Type::Pointer(inner) => types::Type::Pointer(share(inner, resolve_scoped_const_type(inner, scopes, ctx))),
+        types::Type::Array(elem, len) => types::Type::Array(share(elem, resolve_scoped_const_type(elem, scopes, ctx)), *len),
         _ => resolve_const_scalar_typedefs(ty, ctx),
     }
 }
@@ -4648,17 +4780,17 @@ fn materialize_first_unsized_array(ty: &types::Type, len: usize) -> types::Type 
     match ty {
         types::Type::Array(elem, None) => types::Type::Array(elem.clone(), Some(len)),
         types::Type::Pointer(inner) => {
-            types::Type::Pointer(Box::new(materialize_first_unsized_array(inner, len)))
+            types::Type::Pointer(Arc::new(materialize_first_unsized_array(inner, len)))
         }
         types::Type::Const(inner) => {
-            types::Type::Const(Box::new(materialize_first_unsized_array(inner, len)))
+            types::Type::Const(Arc::new(materialize_first_unsized_array(inner, len)))
         }
-        types::Type::Restrict(inner) => types::Type::Restrict(Box::new(materialize_first_unsized_array(inner, len))),
+        types::Type::Restrict(inner) => types::Type::Restrict(Arc::new(materialize_first_unsized_array(inner, len))),
         types::Type::Volatile(inner) => {
-            types::Type::Volatile(Box::new(materialize_first_unsized_array(inner, len)))
+            types::Type::Volatile(Arc::new(materialize_first_unsized_array(inner, len)))
         }
         types::Type::Array(elem, array_len) => types::Type::Array(
-            Box::new(materialize_first_unsized_array(elem, len)),
+            Arc::new(materialize_first_unsized_array(elem, len)),
             *array_len,
         ),
         _ => ty.clone(),
@@ -4699,23 +4831,23 @@ fn materialize_unsized_arrays_from_lens(
         types::Type::Array(elem, None) => {
             let len = *lens.next().unwrap_or(&0);
             types::Type::Array(
-                Box::new(materialize_unsized_arrays_from_lens(elem, lens)),
+                Arc::new(materialize_unsized_arrays_from_lens(elem, lens)),
                 Some(len),
             )
         }
         types::Type::Array(elem, len) => types::Type::Array(
-            Box::new(materialize_unsized_arrays_from_lens(elem, lens)),
+            Arc::new(materialize_unsized_arrays_from_lens(elem, lens)),
             *len,
         ),
         types::Type::Pointer(inner) => {
-            types::Type::Pointer(Box::new(materialize_unsized_arrays_from_lens(inner, lens)))
+            types::Type::Pointer(Arc::new(materialize_unsized_arrays_from_lens(inner, lens)))
         }
         types::Type::Const(inner) => {
-            types::Type::Const(Box::new(materialize_unsized_arrays_from_lens(inner, lens)))
+            types::Type::Const(Arc::new(materialize_unsized_arrays_from_lens(inner, lens)))
         }
-        types::Type::Restrict(inner) => types::Type::Restrict(Box::new(materialize_unsized_arrays_from_lens(inner, lens))),
+        types::Type::Restrict(inner) => types::Type::Restrict(Arc::new(materialize_unsized_arrays_from_lens(inner, lens))),
         types::Type::Volatile(inner) => {
-            types::Type::Volatile(Box::new(materialize_unsized_arrays_from_lens(inner, lens)))
+            types::Type::Volatile(Arc::new(materialize_unsized_arrays_from_lens(inner, lens)))
         }
         _ => ty.clone(),
     }
@@ -6027,7 +6159,7 @@ fn eval_scoped_const_array_slot(
             if let ast::Expr::Member(member_base, field) = base.as_ref() {
                 let field_ref = eval_const_member_field(member_base, field, scopes, ctx)?;
                 let elem_ty = match field_ref.field_ty {
-                    types::Type::Array(elem, _) => *elem,
+                    types::Type::Array(elem, _) => Arc::unwrap_or_clone(elem),
                     _ => return None,
                 };
                 let elem_size = types::size_bytes_ctx(&elem_ty, ctx);
@@ -6049,7 +6181,7 @@ fn eval_scoped_const_array_slot(
             if let ast::Expr::Arrow(ptr_base, field) = base.as_ref() {
                 let field_ref = eval_const_pointer_field(ptr_base, field, scopes, ctx)?;
                 let elem_ty = match field_ref.field_ty {
-                    types::Type::Array(elem, _) => *elem,
+                    types::Type::Array(elem, _) => Arc::unwrap_or_clone(elem),
                     _ => return None,
                 };
                 let elem_size = types::size_bytes_ctx(&elem_ty, ctx);
@@ -7054,7 +7186,7 @@ fn scoped_const_int_expr_type(
         ast::Expr::IntLit(value, suffix) => Some(int_literal_type_for_fold(*value, *suffix)),
         ast::Expr::CharLit(_) => Some(types::Type::Int),
         // size_t (C99 6.5.3.4p4), `unsigned int` as stddef.h has it.
-        ast::Expr::Sizeof(_) => Some(types::Type::Unsigned(Box::new(types::Type::Int))),
+        ast::Expr::Sizeof(_) => Some(types::Type::Unsigned(Arc::new(types::Type::Int))),
         ast::Expr::Unary { op, operand } => {
             if *op == ast::UnaryOp::LogNot {
                 Some(types::Type::Int)
@@ -7135,7 +7267,7 @@ fn scoped_const_int_expr_type(
         // strlen a size_t.
         ast::Expr::Call { name, .. } if !ctx.tu_functions.contains(name) => match name.as_str() {
             "memcmp" | "strcmp" | "vsnprintf" => Some(types::Type::Int),
-            "strlen" => Some(types::Type::Unsigned(Box::new(types::Type::Int))),
+            "strlen" => Some(types::Type::Unsigned(Arc::new(types::Type::Int))),
             _ => None,
         },
         ast::Expr::Call { name, .. } => ctx
@@ -7963,7 +8095,7 @@ fn eval_const_struct_init_list_values(
             }
             let dest_array = dest_array?;
             let ptr = eval_scoped_const_pointer_expr(value_expr, scopes, ctx).or_else(|| {
-                eval_const_pointer_init(value_expr, scopes, ctx, Some(*pointee.clone()))
+                eval_const_pointer_init(value_expr, scopes, ctx, Some((**pointee).clone()))
             })?;
             assign_scoped_const_pointer_value(
                 &ConstPointerSlot {
@@ -10687,11 +10819,15 @@ fn substitute_const_string_array_indices_in_stmts(
 ) {
     use ast::Stmt;
     for stmt in stmts {
-        if stmt_contains_call_expr(stmt) {
-            env.clear();
+        // Each of these walks the whole statement, and nested ones again
+        // at each level: only when there is something for them to clear.
+        if !env.is_empty() {
+            if stmt_contains_call_expr(stmt) {
+                env.clear();
+            }
+            clear_changed_string_array_env(env, stmt_address_taken_names(stmt));
+            clear_changed_string_array_env(env, stmt_assigned_names(stmt));
         }
-        clear_changed_string_array_env(env, stmt_address_taken_names(stmt));
-        clear_changed_string_array_env(env, stmt_assigned_names(stmt));
         match stmt {
             Stmt::VarDecl {
                 name,
@@ -11035,13 +11171,17 @@ fn substitute_const_char_pointer_aliases_in_stmts(
 ) {
     use ast::Stmt;
     for stmt in stmts {
-        if stmt_contains_call_expr(stmt) {
-            int_consts.clear();
-            ptrs.clear();
-        }
-        for name in stmt_assigned_names(stmt) {
-            int_consts.remove(&name);
-            ptrs.retain(|ptr_name, alias| ptr_name != &name && alias.base != name);
+        // Walks of the whole statement, nested ones again at each level:
+        // only when there is something for them to forget.
+        if !int_consts.is_empty() || !ptrs.is_empty() {
+            if stmt_contains_call_expr(stmt) {
+                int_consts.clear();
+                ptrs.clear();
+            }
+            for name in stmt_assigned_names(stmt) {
+                int_consts.remove(&name);
+                ptrs.retain(|ptr_name, alias| ptr_name != &name && alias.base != name);
+            }
         }
         match stmt {
             Stmt::VarDecl { name, ty, init, .. } => {
@@ -11350,7 +11490,7 @@ fn simplify_const_local_conditions_in_stmts(
 ) {
     use ast::Stmt;
     for stmt in stmts {
-        clear_changed_const_env(env, stmt_address_taken_names(stmt));
+        clear_changed_const_env(env, || stmt_address_taken_names(stmt));
         match stmt {
             // A static's initializer is applied once, before the program
             // starts, not here: at its declaration it holds whatever the
@@ -11380,7 +11520,7 @@ fn simplify_const_local_conditions_in_stmts(
                         collect_expr_assigned_names(e, &mut assigned);
                     }
                 }
-                clear_changed_const_env(env, assigned);
+                clear_changed_const_env(env, || assigned);
                 if let Some(replacement) = const_local_replacement_expr(ty, init, typedefs) {
                     env.insert(name.clone(), replacement);
                 } else {
@@ -11389,10 +11529,10 @@ fn simplify_const_local_conditions_in_stmts(
             }
             Stmt::VarDecl { .. } => {
                 // The declared name among them.
-                clear_changed_const_env(env, stmt_assigned_names(stmt));
+                clear_changed_const_env(env, || stmt_assigned_names(stmt));
             }
             Stmt::Typedef { vla_dim: Some(_), .. } => {
-                clear_changed_const_env(env, stmt_assigned_names(stmt));
+                clear_changed_const_env(env, || stmt_assigned_names(stmt));
             }
             Stmt::If {
                 cond,
@@ -11403,30 +11543,32 @@ fn simplify_const_local_conditions_in_stmts(
                 // The condition is evaluated before either branch, so any
                 // variable it assigns (e.g. `if ((x = f()) ...)`) no longer
                 // holds its recorded constant inside the branch bodies.
-                clear_changed_const_env(env, expr_assigned_names(cond));
+                clear_changed_const_env(env, || expr_assigned_names(cond));
                 let mut then_env = env.clone();
                 simplify_const_local_conditions_in_stmts(then_body, &mut then_env, typedefs, gotos);
                 if let Some(body) = else_body {
                     let mut else_env = env.clone();
                     simplify_const_local_conditions_in_stmts(body, &mut else_env, typedefs, gotos);
                 }
-                clear_changed_const_env(env, stmt_assigned_names(stmt));
+                clear_changed_const_env(env, || stmt_assigned_names(stmt));
             }
             Stmt::While { cond, body } | Stmt::DoWhile { cond, body } => {
                 let mut cond_env = env.clone();
-                for name in stmt_assigned_names_in_stmts(body) {
-                    cond_env.remove(&name);
+                let mut body_env = env.clone();
+                if !env.is_empty() {
+                    for name in stmt_assigned_names_in_stmts(body) {
+                        cond_env.remove(&name);
+                        body_env.remove(&name);
+                    }
                 }
                 replace_ident_condition_with_const(cond, &cond_env);
-                let mut body_env = env.clone();
-                for name in stmt_assigned_names_in_stmts(body) {
-                    body_env.remove(&name);
-                }
-                for name in expr_assigned_names(cond) {
-                    body_env.remove(&name);
+                if !env.is_empty() {
+                    for name in expr_assigned_names(cond) {
+                        body_env.remove(&name);
+                    }
                 }
                 simplify_const_local_conditions_in_stmts(body, &mut body_env, typedefs, gotos);
-                clear_changed_const_env(env, stmt_assigned_names(stmt));
+                clear_changed_const_env(env, || stmt_assigned_names(stmt));
             }
             Stmt::For {
                 init,
@@ -11434,15 +11576,18 @@ fn simplify_const_local_conditions_in_stmts(
                 step,
                 body,
             } => {
-                let mut loop_changed = stmt_assigned_names_in_stmts(body);
-                if let Some(init) = init {
-                    loop_changed.extend(stmt_assigned_names(init));
-                }
-                if let Some(expr) = step {
-                    loop_changed.extend(expr_assigned_names(expr));
-                }
-                if let Some(expr) = cond {
-                    loop_changed.extend(expr_assigned_names(expr));
+                let mut loop_changed = Vec::new();
+                if !env.is_empty() {
+                    loop_changed = stmt_assigned_names_in_stmts(body);
+                    if let Some(init) = init {
+                        loop_changed.extend(stmt_assigned_names(init));
+                    }
+                    if let Some(expr) = step {
+                        loop_changed.extend(expr_assigned_names(expr));
+                    }
+                    if let Some(expr) = cond {
+                        loop_changed.extend(expr_assigned_names(expr));
+                    }
                 }
                 if let Some(cond) = cond {
                     let mut cond_env = env.clone();
@@ -11456,22 +11601,22 @@ fn simplify_const_local_conditions_in_stmts(
                     body_env.remove(name);
                 }
                 simplify_const_local_conditions_in_stmts(body, &mut body_env, typedefs, gotos);
-                clear_changed_const_env(env, stmt_assigned_names(stmt));
+                clear_changed_const_env(env, || stmt_assigned_names(stmt));
             }
             Stmt::Block(body) => {
                 let mut block_env = env.clone();
                 simplify_const_local_conditions_in_stmts(body, &mut block_env, typedefs, gotos);
-                clear_changed_const_env(env, stmt_assigned_names(stmt));
+                clear_changed_const_env(env, || stmt_assigned_names(stmt));
             }
             Stmt::DeclGroup(body) => {
                 simplify_const_local_conditions_in_stmts(body, env, typedefs, gotos);
             }
             Stmt::Switch { expr, body } => {
                 replace_ident_condition_with_const(expr, env);
-                clear_changed_const_env(env, expr_assigned_names(expr));
+                clear_changed_const_env(env, || expr_assigned_names(expr));
                 let mut body_env = env.clone();
                 simplify_const_local_conditions_in_stmts(body, &mut body_env, typedefs, gotos);
-                clear_changed_const_env(env, stmt_assigned_names(stmt));
+                clear_changed_const_env(env, || stmt_assigned_names(stmt));
             }
             Stmt::Label(_, inner) => {
                 // Control can arrive here from any `goto`, including a
@@ -11488,7 +11633,7 @@ fn simplify_const_local_conditions_in_stmts(
             }
             Stmt::Return(Some(expr)) | Stmt::Expr(expr) | Stmt::CaseLabel(expr) => {
                 replace_ident_condition_with_const(expr, env);
-                clear_changed_const_env(env, stmt_assigned_names(stmt));
+                clear_changed_const_env(env, || stmt_assigned_names(stmt));
             }
             Stmt::Return(None)
             | Stmt::DefaultLabel
@@ -11498,7 +11643,7 @@ fn simplify_const_local_conditions_in_stmts(
             | Stmt::EnumDecl(_)
             | Stmt::Typedef { .. } => {}
         }
-        if !matches!(stmt, Stmt::Label(..)) && label_entered_from_outside(stmt, gotos) {
+        if !env.is_empty() && !matches!(stmt, Stmt::Label(..)) && label_entered_from_outside(stmt, gotos) {
             env.clear();
         }
     }
@@ -11641,8 +11786,14 @@ fn expr_is_prunable_unused_local_init(expr: &ast::Expr, ty: &types::Type) -> boo
     false
 }
 
-fn clear_changed_const_env(env: &mut HashMap<String, ast::Expr>, changed: Vec<String>) {
-    for name in changed {
+/// Drop from `env` the names `changed` gives, asking it only when there
+/// is anything to drop: it walks a whole statement, nested ones again at
+/// each level of a nest.
+fn clear_changed_const_env(env: &mut HashMap<String, ast::Expr>, changed: impl FnOnce() -> Vec<String>) {
+    if env.is_empty() {
+        return;
+    }
+    for name in changed() {
         env.remove(&name);
     }
 }
@@ -11916,7 +12067,17 @@ fn substitute_bool_locals_in_stmts(
 ) {
     use ast::Stmt;
     for stmt in stmts {
-        let changed = stmt_assigned_names(stmt);
+        // What the statement assigns is a walk of all of it, nested
+        // statements again at each level: wanted only with values to
+        // forget.  An empty `env` gains some within the statement only in
+        // a labeled one, and in a `for`'s first clause, which the loop's
+        // own copy is then cleared of; other statements add to copies
+        // that go with them.
+        let changed = if !env.is_empty() || matches!(stmt, Stmt::Label(..) | Stmt::For { init: Some(_), .. }) {
+            stmt_assigned_names(stmt)
+        } else {
+            Vec::new()
+        };
         match stmt {
             // Somewhere control can arrive from elsewhere, with other values.
             Stmt::Label(..) | Stmt::CaseLabel(_) | Stmt::DefaultLabel => env.clear(),
@@ -12040,7 +12201,7 @@ fn substitute_bool_locals_in_stmts(
             }
         }
         invalidate_bool_env(env, &changed);
-        if !matches!(stmt, Stmt::Label(..)) && label_entered_from_outside(stmt, gotos) {
+        if !env.is_empty() && !matches!(stmt, Stmt::Label(..)) && label_entered_from_outside(stmt, gotos) {
             env.clear();
         }
     }
@@ -13167,6 +13328,12 @@ fn single_use_pure_local_candidates(
     // after substituting only the reachable uses would orphan the
     // unreachable read, leaving it to load an uninitialised stack slot.
     let mut unreachable_mentions = crate::det_hash::HashSet::default();
+    // Only an initialized declaration of this level is a candidate: with
+    // none, the facts below (each a walk of every statement, nested ones
+    // again at each level) are not wanted.
+    if !stmts.iter().any(|s| matches!(s, ast::Stmt::VarDecl { init: Some(_), .. })) {
+        return HashMap::default();
+    }
     for stmt in stmts {
         collect_same_level_local_facts(stmt, &mut uses, &mut assigned, &mut address_taken);
         collect_unreachable_mentions(stmt, &mut unreachable_mentions);
@@ -13715,21 +13882,21 @@ fn resolve_optimizer_typedefs(
             .map(|target| resolve_optimizer_typedefs(target, typedefs))
             .unwrap_or_else(|| ty.clone()),
         Type::Unsigned(inner) => {
-            Type::Unsigned(Box::new(resolve_optimizer_typedefs(inner, typedefs)))
+            Type::Unsigned(Arc::new(resolve_optimizer_typedefs(inner, typedefs)))
         }
         Type::Pointer(inner) => {
-            Type::Pointer(Box::new(resolve_optimizer_typedefs(inner, typedefs)))
+            Type::Pointer(Arc::new(resolve_optimizer_typedefs(inner, typedefs)))
         }
         Type::Array(inner, len) => {
-            Type::Array(Box::new(resolve_optimizer_typedefs(inner, typedefs)), *len)
+            Type::Array(Arc::new(resolve_optimizer_typedefs(inner, typedefs)), *len)
         }
-        Type::Const(inner) => Type::Const(Box::new(resolve_optimizer_typedefs(inner, typedefs))),
-        Type::Restrict(inner) => Type::Restrict(Box::new(resolve_optimizer_typedefs(inner, typedefs))),
+        Type::Const(inner) => Type::Const(Arc::new(resolve_optimizer_typedefs(inner, typedefs))),
+        Type::Restrict(inner) => Type::Restrict(Arc::new(resolve_optimizer_typedefs(inner, typedefs))),
         Type::Volatile(inner) => {
-            Type::Volatile(Box::new(resolve_optimizer_typedefs(inner, typedefs)))
+            Type::Volatile(Arc::new(resolve_optimizer_typedefs(inner, typedefs)))
         }
         Type::Bitfield(inner, width) => Type::Bitfield(
-            Box::new(resolve_optimizer_typedefs(inner, typedefs)),
+            Arc::new(resolve_optimizer_typedefs(inner, typedefs)),
             *width,
         ),
         Type::FunctionPtr {
@@ -13738,7 +13905,7 @@ fn resolve_optimizer_typedefs(
             variadic,
             void_list,
         } => Type::FunctionPtr {
-            return_type: Box::new(resolve_optimizer_typedefs(return_type, typedefs)),
+            return_type: Arc::new(resolve_optimizer_typedefs(return_type, typedefs)),
             params: params
                 .iter()
                 .map(|param| resolve_optimizer_typedefs(param, typedefs))
@@ -13747,10 +13914,10 @@ fn resolve_optimizer_typedefs(
             void_list: *void_list,
         },
         Type::Complex(inner) => {
-            Type::Complex(Box::new(resolve_optimizer_typedefs(inner, typedefs)))
+            Type::Complex(Arc::new(resolve_optimizer_typedefs(inner, typedefs)))
         }
         Type::Imaginary(inner) => {
-            Type::Imaginary(Box::new(resolve_optimizer_typedefs(inner, typedefs)))
+            Type::Imaginary(Arc::new(resolve_optimizer_typedefs(inner, typedefs)))
         }
         Type::Struct { .. }
         | Type::Union { .. }
@@ -14393,7 +14560,14 @@ fn simplify_signed_char_unsigned_range_compares_in_stmts(
     function_assigned: &[String],
 ) {
     for stmt in stmts {
-        let stmt_changed = stmt_assigned_names(stmt);
+        // A walk of the whole statement, nested ones again at each level:
+        // only with ranges to forget, which an empty `env` gains within
+        // the statement only from a `for`'s first clause.
+        let stmt_changed = if !env.is_empty() || matches!(stmt, ast::Stmt::For { init: Some(_), .. }) {
+            stmt_assigned_names(stmt)
+        } else {
+            Vec::new()
+        };
         match stmt {
             ast::Stmt::Return(Some(expr)) | ast::Stmt::Expr(expr) | ast::Stmt::CaseLabel(expr) => {
                 simplify_signed_char_unsigned_range_compares_in_full_expr(expr, env);
@@ -16243,7 +16417,7 @@ fn const_int_expr_type(expr: &ast::Expr) -> Option<types::Type> {
         Expr::IntLit(v, suffix) => Some(int_literal_type_for_fold(*v, *suffix)),
         Expr::CharLit(_) => Some(types::Type::Int),
         // size_t (C99 6.5.3.4p4), `unsigned int` as stddef.h has it.
-        Expr::Sizeof(_) => Some(types::Type::Unsigned(Box::new(types::Type::Int))),
+        Expr::Sizeof(_) => Some(types::Type::Unsigned(Arc::new(types::Type::Int))),
         Expr::Unary { op, operand } => {
             if *op == UnaryOp::LogNot {
                 Some(types::Type::Int)
@@ -16318,7 +16492,7 @@ fn int_literal_type_for_fold(val: i64, suffix: crate::token::IntSuffix) -> types
         }
         IntSuffix::U => {
             if val as u64 <= u32::MAX as u64 {
-                Type::Unsigned(Box::new(Type::Int))
+                Type::Unsigned(Arc::new(Type::Int))
             } else {
                 Type::ULongLong
             }
@@ -16327,14 +16501,14 @@ fn int_literal_type_for_fold(val: i64, suffix: crate::token::IntSuffix) -> types
             if val >= i32::MIN as i64 && val <= i32::MAX as i64 {
                 Type::Int
             } else if val as u64 <= u32::MAX as u64 {
-                Type::Unsigned(Box::new(Type::Int))
+                Type::Unsigned(Arc::new(Type::Int))
             } else {
                 Type::LongLong
             }
         }
         IntSuffix::UL => {
             if val as u64 <= u32::MAX as u64 {
-                Type::Unsigned(Box::new(Type::Int))
+                Type::Unsigned(Arc::new(Type::Int))
             } else {
                 Type::ULongLong
             }
@@ -17393,7 +17567,7 @@ fn typedef_names_in_type(ty: &types::Type, out: &mut HashSet<String>) {
             }
         }
         Type::Struct { fields, .. } | Type::Union { fields, .. } => {
-            for (_, t) in fields {
+            for (_, t) in fields.iter() {
                 typedef_names_in_type(t, out);
             }
         }

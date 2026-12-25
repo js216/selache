@@ -442,7 +442,11 @@ struct Alias<'a> {
 /// program stood before any reuse: each block's live-out set, over the
 /// registers live between blocks, and a scan to the block's end.
 struct Live {
-    ops: Vec<IrOp>,
+    /// Where each register is read (true) or written, in order: a read
+    /// and a write by one operation, the read first.  Searched, not
+    /// walked: a walk to the block's end for each load a block held took
+    /// time in the square of the block.
+    touches: HashMap<VReg, Vec<(usize, bool)>>,
     block_of: Vec<usize>,
     ends: Vec<usize>,
     out: Vec<Vec<u64>>,
@@ -534,19 +538,26 @@ impl Live {
                 depth > 0
             })
             .collect();
-        Live { ops: ops.to_vec(), block_of: block_of.to_vec(), ends, out, index, looped }
+        let mut touches: HashMap<VReg, Vec<(usize, bool)>> = HashMap::default();
+        for (i, op) in ops.iter().enumerate() {
+            for v in source_vregs(op) {
+                touches.entry(v).or_default().push((i, true));
+            }
+            for v in dest_vregs(op) {
+                touches.entry(v).or_default().push((i, false));
+            }
+        }
+        Live { touches, block_of: block_of.to_vec(), ends, out, index, looped }
     }
 
     /// Whether the program reads `v` after the operation at `at`, before
     /// writing it again.
     fn after(&self, at: usize, v: VReg) -> bool {
         let b = self.block_of[at];
-        for op in &self.ops[at + 1..self.ends[b]] {
-            if source_vregs(op).contains(&v) {
-                return true;
-            }
-            if dest_vregs(op).contains(&v) {
-                return false;
+        if let Some(touches) = self.touches.get(&v) {
+            let next = touches.partition_point(|&(i, _)| i <= at);
+            if let Some(&(_, read)) = touches.get(next).filter(|&&(i, _)| i < self.ends[b]) {
+                return read;
             }
         }
         self.index.get(&v).is_some_and(|&k| self.out[b][k / 64] >> (k % 64) & 1 == 1)

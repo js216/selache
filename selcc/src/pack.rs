@@ -425,8 +425,8 @@ pub fn pack(
         })
         .filter(|&(d, _)| crate::gra::flags_read_after(instrs, d))
         .collect();
-    let flags_dead =
-        |i: usize| -> bool { !loops_read.iter().any(|&(d, e)| d < i && i < e) && !crate::gra::flags_read_after(instrs, i) };
+    let flags_read = crate::gra::flags_read_after_each(instrs);
+    let flags_dead = |i: usize| -> bool { !loops_read.iter().any(|&(d, e)| d < i && i < e) && !flags_read[i] };
     let follows = |i: usize| instrs.get(wraps.get(&i).copied().unwrap_or(i + 1));
     // `I4 = Rn` (or `I12 = Rn`) and the access through it: the access
     // waits four cycles less one per instruction between (selsim's

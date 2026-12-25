@@ -2,7 +2,15 @@
 // types.rs --- C type system representation
 // Copyright (c) 2026 Jakob Kastelic
 
-#[derive(Debug, Clone, PartialEq)]
+use std::sync::Arc;
+
+/// The types a type is made of are shared, not copied: a copy of a type
+/// is one count more on its parts, whatever its depth.  An array of 4000
+/// dimensions, or a nest of initializer braces as deep, was copied at
+/// every level of every pass that asked about it, in time and memory the
+/// square of the depth.  `Eq` makes comparing a shared part with itself
+/// one pointer comparison.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Type {
     Void,
     /// `signed`: spelled `signed char`, a type apart from plain `char`
@@ -17,12 +25,12 @@ pub enum Type {
     /// `long`: `long double`, a type apart from `double` (C99 6.2.5p10)
     /// though both are binary64 here.
     Double { long: bool },
-    Unsigned(Box<Type>),
-    Pointer(Box<Type>),
-    Array(Box<Type>, Option<usize>),
+    Unsigned(Arc<Type>),
+    Pointer(Arc<Type>),
+    Array(Arc<Type>, Option<usize>),
     Struct {
         name: Option<String>,
-        fields: Vec<(String, Type)>,
+        fields: Arc<Vec<(String, Type)>>,
         /// `#pragma pack(N)` member-alignment cap captured at parse
         /// time.  `0` means natural alignment (default).  Nonzero `N`
         /// caps each field's effective alignment to `min(N,
@@ -36,7 +44,7 @@ pub enum Type {
     },
     Union {
         name: Option<String>,
-        fields: Vec<(String, Type)>,
+        fields: Arc<Vec<(String, Type)>>,
         /// See `Type::Struct::packed`.  Unions normally do not need a
         /// pack cap (each member starts at offset 0) but the field is
         /// kept for symmetry and to propagate the cap to a nested
@@ -47,15 +55,15 @@ pub enum Type {
         name: Option<String>,
     },
     Typedef(String),
-    Volatile(Box<Type>),
-    Const(Box<Type>),
+    Volatile(Arc<Type>),
+    Const(Arc<Type>),
     /// A `restrict`-qualified pointer (C99 6.7.3p7), which only the
     /// conversion constraints read; everything else looks through it.
-    Restrict(Box<Type>),
+    Restrict(Arc<Type>),
     /// Bitfield: base integer type with a specific bit width (C99 6.7.2.1).
-    Bitfield(Box<Type>, u8),
+    Bitfield(Arc<Type>, u8),
     FunctionPtr {
-        return_type: Box<Type>,
+        return_type: Arc<Type>,
         params: Vec<Type>,
         /// True when the declaration ended in `...`.  The variadic call
         /// ABI pushes arguments on the caller's stack instead of passing
@@ -67,8 +75,8 @@ pub enum Type {
         void_list: bool,
     },
     Bool,
-    Complex(Box<Type>),
-    Imaginary(Box<Type>),
+    Complex(Arc<Type>),
+    Imaginary(Arc<Type>),
 }
 
 /// Tag-to-fields resolver for struct/union types declared by tag only.
@@ -119,6 +127,68 @@ pub fn array_bytes_checked(elem: &Type, n: usize, ctx: &dyn TypeCtx) -> Option<u
     u32::try_from(bytes).ok()
 }
 
+/// Whether `a` and `b` are the same type made of the same shared parts:
+/// one level compared, the parts below by identity, so that asking costs
+/// nothing of the depth.  Types of no parts are compared whole.
+pub fn same_parts(a: &Type, b: &Type) -> bool {
+    match (a, b) {
+        (Type::Array(x, n), Type::Array(y, m)) => n == m && Arc::ptr_eq(x, y),
+        (Type::Bitfield(x, n), Type::Bitfield(y, m)) => n == m && Arc::ptr_eq(x, y),
+        (Type::Unsigned(x), Type::Unsigned(y))
+        | (Type::Pointer(x), Type::Pointer(y))
+        | (Type::Volatile(x), Type::Volatile(y))
+        | (Type::Const(x), Type::Const(y))
+        | (Type::Restrict(x), Type::Restrict(y))
+        | (Type::Complex(x), Type::Complex(y))
+        | (Type::Imaginary(x), Type::Imaginary(y)) => Arc::ptr_eq(x, y),
+        _ => a == b,
+    }
+}
+
+/// `ty` with its qualifiers and typedefs looked through.
+pub fn peel<'a>(ty: &'a Type, ctx: &'a dyn TypeCtx) -> &'a Type {
+    match ty {
+        Type::Const(inner) | Type::Volatile(inner) | Type::Restrict(inner) => peel(inner, ctx),
+        Type::Typedef(name) => match ctx.resolve_typedef(name) {
+            Some(t) => peel(t, ctx),
+            None => ty,
+        },
+        _ => ty,
+    }
+}
+
+/// Whether an array, at any level of its dimensions, has elements that
+/// are aggregates of a size no multiple of a word, so that its image has
+/// to be laid out byte by byte.  The sizes are found from the innermost
+/// element out, each once: asking each level for its size again took
+/// time in the square of the dimensions, and as many times over for an
+/// initializer braced at each of them.
+pub fn array_needs_byte_stride_flatten(ty: &Type, ctx: &dyn TypeCtx) -> bool {
+    let mut elems = Vec::new();
+    let mut cur = peel(ty, ctx);
+    while let Type::Array(elem, Some(_)) = cur {
+        elems.push(elem.as_ref());
+        cur = peel(elem, ctx);
+    }
+    let Some(innermost) = elems.last() else {
+        return false;
+    };
+    let mut size = size_bytes_ctx(innermost, ctx);
+    for (i, elem) in elems.iter().enumerate().rev() {
+        let elem = peel(elem, ctx);
+        if i + 1 < elems.len() {
+            if let Type::Array(_, Some(n)) = elem {
+                size *= *n as u32;
+            }
+        }
+        let aggregate = matches!(elem, Type::Array(..) | Type::Struct { .. } | Type::Union { .. });
+        if aggregate && !size.is_multiple_of(4) {
+            return true;
+        }
+    }
+    false
+}
+
 /// The largest object selcc will lay out.  The part has about 1.5 MB of
 /// data memory all told, so nothing anywhere near this can link -- but
 /// fitting a u32 was the only bound before, and the emitter materialises
@@ -142,7 +212,7 @@ pub fn size_bytes_ctx(ty: &Type, ctx: &dyn TypeCtx) -> u32 {
         Type::LongLong | Type::ULongLong | Type::Double { .. } => 8,
         Type::Unsigned(inner) => size_bytes_ctx(inner, ctx),
         Type::Pointer(_) => 4,
-        Type::Array(elem, Some(n)) => size_bytes_ctx(elem, ctx) * (*n as u32),
+        Type::Array(elem, Some(n)) => element_bytes(elem, ctx).0 * (*n as u32),
         Type::Array(_, None) => 0,
         Type::Struct {
             name,
@@ -164,8 +234,15 @@ pub fn size_bytes_ctx(ty: &Type, ctx: &dyn TypeCtx) -> u32 {
                 }
                 0
             } else {
-                struct_size_bytes_ctx(fields, pack, ctx)
+                kept_layout(fields, pack, Layout::StructSize, || struct_size_bytes_ctx(fields, pack, ctx))
             }
+        }
+        Type::Union { name, fields, packed } if !fields.is_empty() => {
+            let pack = if *packed != 0 { *packed } else { name.as_ref().map_or(0, |n| ctx.resolve_tag_pack(n)) };
+            kept_layout(fields, pack, Layout::UnionSize, || {
+                let widest = fields.iter().map(|(_, t)| size_bytes_ctx(t, ctx)).max().unwrap_or(0);
+                align_up(widest, alignment_ctx(ty, ctx))
+            })
         }
         Type::Union { name, fields, .. } => {
             // The widest member decides the size, and like a struct the whole
@@ -207,6 +284,160 @@ pub fn size_bytes_ctx(ty: &Type, ctx: &dyn TypeCtx) -> u32 {
         Type::FunctionPtr { .. } => 4,
         Type::Complex(inner) => 2 * size_bytes_ctx(inner, ctx),
         Type::Imaginary(inner) => size_bytes_ctx(inner, ctx),
+    }
+}
+
+thread_local! {
+    /// The sizes of the arrays `element_bytes` was asked about, by the
+    /// shared type each is (kept here, so that no other type takes its
+    /// place while its size is), those whose size no context can change.
+    static ARRAY_BYTES: std::cell::RefCell<std::collections::HashMap<*const Type, (Arc<Type>, u32)>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+    /// `names_no_typedef` of the shared types it was asked about, kept
+    /// as `ARRAY_BYTES` keeps them.
+    static NO_TYPEDEF: std::cell::RefCell<std::collections::HashMap<*const Type, (Arc<Type>, bool)>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+/// Forget what `element_bytes`, `names_no_typedef` and `kept_layout`
+/// keep: at the start of each compile, whose types are its own.
+pub fn forget_type_facts() {
+    ARRAY_BYTES.with(|kept| kept.borrow_mut().clear());
+    NO_TYPEDEF.with(|kept| kept.borrow_mut().clear());
+    LAYOUTS.with(|kept| kept.borrow_mut().clear());
+    FIXED_FIELDS.with(|kept| kept.borrow_mut().clear());
+}
+
+type Fields = Arc<Vec<(String, Type)>>;
+
+/// What `kept_layout` keeps of a structure or union.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Layout {
+    StructSize,
+    StructAlign,
+    UnionSize,
+    UnionAlign,
+}
+
+thread_local! {
+    /// The sizes and alignments of the structures and unions whose
+    /// members no context changes, by their shared members and pack.
+    static LAYOUTS: std::cell::RefCell<std::collections::HashMap<(*const Vec<(String, Type)>, u8, Layout), (Fields, u32)>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+    /// `fields_fixed` of the members it was asked about.
+    static FIXED_FIELDS: std::cell::RefCell<std::collections::HashMap<*const Vec<(String, Type)>, (Fields, bool)>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+/// `layout`, the size or alignment of the structure or union of members
+/// `fields` under `pack`: found once for members no context changes, as
+/// each nested structure's is asked again for every level around it,
+/// which for a nest of them took time in the square of its depth.
+fn kept_layout(fields: &Fields, pack: u8, layout: Layout, find: impl FnOnce() -> u32) -> u32 {
+    if !fields_fixed(fields) {
+        return find();
+    }
+    let key = (Arc::as_ptr(fields), pack, layout);
+    if let Some(v) = LAYOUTS.with(|kept| kept.borrow().get(&key).map(|(_, v)| *v)) {
+        return v;
+    }
+    let v = find();
+    LAYOUTS.with(|kept| kept.borrow_mut().insert(key, (fields.clone(), v)));
+    v
+}
+
+/// Whether the layout of members `fields` is the same in every context:
+/// no typedef in them, no structure or union named only by its tag or
+/// packed as its tag says, outside what pointers point at.
+fn fields_fixed(fields: &Fields) -> bool {
+    let key = Arc::as_ptr(fields);
+    if let Some(fixed) = FIXED_FIELDS.with(|kept| kept.borrow().get(&key).map(|(_, b)| *b)) {
+        return fixed;
+    }
+    let fixed = fields.iter().all(|(_, t)| layout_fixed(t));
+    FIXED_FIELDS.with(|kept| kept.borrow_mut().insert(key, (fields.clone(), fixed)));
+    fixed
+}
+
+fn layout_fixed(ty: &Type) -> bool {
+    match ty {
+        Type::Typedef(_) => false,
+        Type::Struct { name, fields, packed } | Type::Union { name, fields, packed } => {
+            !fields.is_empty() && (name.is_none() || *packed != 0) && fields_fixed(fields)
+        }
+        Type::Pointer(_) | Type::FunctionPtr { .. } => true,
+        Type::Unsigned(inner)
+        | Type::Array(inner, _)
+        | Type::Volatile(inner)
+        | Type::Const(inner)
+        | Type::Restrict(inner)
+        | Type::Bitfield(inner, _)
+        | Type::Complex(inner)
+        | Type::Imaginary(inner) => layout_fixed(inner),
+        _ => true,
+    }
+}
+
+/// Whether no typedef name is in `part`, through its pointers, arrays,
+/// qualifiers and the like (not inside a structure or a function's
+/// type): a type resolving its typedefs leaves such a part as it is.
+/// Each shared part is asked once, not once for every type it is in.
+pub fn names_no_typedef(part: &Arc<Type>) -> bool {
+    let inner = match part.as_ref() {
+        Type::Typedef(_) => return false,
+        Type::Unsigned(inner)
+        | Type::Pointer(inner)
+        | Type::Array(inner, _)
+        | Type::Volatile(inner)
+        | Type::Const(inner)
+        | Type::Restrict(inner)
+        | Type::Bitfield(inner, _)
+        | Type::Complex(inner)
+        | Type::Imaginary(inner) => inner,
+        _ => return true,
+    };
+    let key = Arc::as_ptr(part);
+    if let Some(kept) = NO_TYPEDEF.with(|kept| kept.borrow().get(&key).map(|(_, b)| *b)) {
+        return kept;
+    }
+    let none = names_no_typedef(inner);
+    NO_TYPEDEF.with(|kept| kept.borrow_mut().insert(key, (part.clone(), none)));
+    none
+}
+
+/// The size of the elements of an array, and whether it is one no
+/// context can change: an array of arrays is asked its size once, and
+/// each array inside it once.  Asked again at each level of an array of
+/// 4000 dimensions, its size took time in the square of them.
+fn element_bytes(elem: &Arc<Type>, ctx: &dyn TypeCtx) -> (u32, bool) {
+    let Type::Array(inner, Some(n)) = elem.as_ref() else {
+        return (size_bytes_ctx(elem, ctx), context_free(elem));
+    };
+    let key = Arc::as_ptr(elem);
+    if let Some(bytes) = ARRAY_BYTES.with(|kept| kept.borrow().get(&key).map(|(_, b)| *b)) {
+        return (bytes, true);
+    }
+    let (each, fixed) = element_bytes(inner, ctx);
+    let bytes = each * (*n as u32);
+    if fixed {
+        ARRAY_BYTES.with(|kept| kept.borrow_mut().insert(key, (elem.clone(), bytes)));
+    }
+    (bytes, fixed)
+}
+
+/// Whether the size of `ty`, no array, is the same in every context: no
+/// typedef, structure or union in it.
+fn context_free(ty: &Type) -> bool {
+    match ty {
+        Type::Typedef(_) | Type::Struct { .. } | Type::Union { .. } | Type::Array(..) => false,
+        Type::Unsigned(inner)
+        | Type::Volatile(inner)
+        | Type::Const(inner)
+        | Type::Restrict(inner)
+        | Type::Bitfield(inner, _)
+        | Type::Complex(inner)
+        | Type::Imaginary(inner) => context_free(inner),
+        _ => true,
     }
 }
 
@@ -333,11 +564,9 @@ pub fn alignment_ctx(ty: &Type, ctx: &dyn TypeCtx) -> u32 {
                 }
                 1
             } else {
-                fields
-                    .iter()
-                    .map(|(_, t)| cap(alignment_ctx(t, ctx)))
-                    .max()
-                    .unwrap_or(1)
+                kept_layout(fields, pack, Layout::StructAlign, || {
+                    fields.iter().map(|(_, t)| cap(alignment_ctx(t, ctx))).max().unwrap_or(1)
+                })
             }
         }
         Type::Union {
@@ -373,11 +602,9 @@ pub fn alignment_ctx(ty: &Type, ctx: &dyn TypeCtx) -> u32 {
                 }
                 1
             } else {
-                fields
-                    .iter()
-                    .map(|(_, t)| cap(alignment_ctx(t, ctx)))
-                    .max()
-                    .unwrap_or(1)
+                kept_layout(fields, pack, Layout::UnionAlign, || {
+                    fields.iter().map(|(_, t)| cap(alignment_ctx(t, ctx))).max().unwrap_or(1)
+                })
             }
         }
         Type::Enum { .. } => 4,
@@ -1011,7 +1238,7 @@ fn signed_integer_can_represent_all_unsigned(signed_ty: &Type, unsigned_ty: &Typ
 fn unsigned_variant_of_signed(signed_ty: &Type) -> Type {
     match signed_ty.unqualified() {
         Type::LongLong => Type::ULongLong,
-        other => Type::Unsigned(Box::new(other.clone())),
+        other => Type::Unsigned(Arc::new(other.clone())),
     }
 }
 
@@ -1034,12 +1261,12 @@ mod tests {
 
     #[test]
     fn size_words_pointer() {
-        assert_eq!(Type::Pointer(Box::new(Type::Int)).size_words(), 1);
+        assert_eq!(Type::Pointer(Arc::new(Type::Int)).size_words(), 1);
     }
 
     #[test]
     fn size_words_array() {
-        let arr = Type::Array(Box::new(Type::Int), Some(10));
+        let arr = Type::Array(Arc::new(Type::Int), Some(10));
         assert_eq!(arr.size_words(), 10);
     }
 
@@ -1047,7 +1274,7 @@ mod tests {
     fn size_words_struct() {
         let s = Type::Struct {
             name: Some("point".into()),
-            fields: vec![("x".into(), Type::Int), ("y".into(), Type::Int)],
+            fields: Arc::new(vec![("x".into(), Type::Int), ("y".into(), Type::Int)]),
             packed: 0,
         };
         assert_eq!(s.size_words(), 2);
@@ -1064,20 +1291,20 @@ mod tests {
     fn is_integer_types() {
         assert!(Type::Int.is_integer());
         assert!(Type::Char { signed: false }.is_integer());
-        assert!(Type::Unsigned(Box::new(Type::Int)).is_integer());
+        assert!(Type::Unsigned(Arc::new(Type::Int)).is_integer());
         assert!(!Type::Float.is_integer());
-        assert!(!Type::Pointer(Box::new(Type::Int)).is_integer());
+        assert!(!Type::Pointer(Arc::new(Type::Int)).is_integer());
     }
 
     #[test]
     fn is_pointer_types() {
-        assert!(Type::Pointer(Box::new(Type::Int)).is_pointer());
+        assert!(Type::Pointer(Arc::new(Type::Int)).is_pointer());
         assert!(!Type::Int.is_pointer());
     }
 
     #[test]
     fn unsigned_size() {
-        let u = Type::Unsigned(Box::new(Type::Int));
+        let u = Type::Unsigned(Arc::new(Type::Int));
         assert_eq!(u.size_words(), 1);
         assert_eq!(u.size_bytes(), 4);
     }
@@ -1088,12 +1315,12 @@ mod tests {
         assert!(Type::Double { long: false }.is_float());
         assert!(!Type::Int.is_float());
         assert!(!Type::Char { signed: false }.is_float());
-        assert!(!Type::Pointer(Box::new(Type::Float)).is_float());
+        assert!(!Type::Pointer(Arc::new(Type::Float)).is_float());
     }
 
     #[test]
     fn is_volatile_types() {
-        let v = Type::Volatile(Box::new(Type::Int));
+        let v = Type::Volatile(Arc::new(Type::Int));
         assert!(v.is_volatile());
         assert!(!Type::Int.is_volatile());
         assert!(!Type::Float.is_volatile());
@@ -1101,7 +1328,7 @@ mod tests {
 
     #[test]
     fn is_const_types() {
-        let c = Type::Const(Box::new(Type::Int));
+        let c = Type::Const(Arc::new(Type::Int));
         assert!(c.is_const());
         assert!(c.is_integer());
         assert!(!Type::Int.is_const());
@@ -1112,12 +1339,12 @@ mod tests {
     #[test]
     fn const_pointer_vs_pointer_to_const() {
         // const int *p  => Pointer(Const(Int))
-        let ptr_to_const = Type::Pointer(Box::new(Type::Const(Box::new(Type::Int))));
+        let ptr_to_const = Type::Pointer(Arc::new(Type::Const(Arc::new(Type::Int))));
         assert!(ptr_to_const.is_pointer());
         assert!(!ptr_to_const.is_const());
 
         // int *const p  => Const(Pointer(Int))
-        let const_ptr = Type::Const(Box::new(Type::Pointer(Box::new(Type::Int))));
+        let const_ptr = Type::Const(Arc::new(Type::Pointer(Arc::new(Type::Int))));
         assert!(const_ptr.is_const());
         assert!(const_ptr.is_pointer());
     }
@@ -1139,20 +1366,20 @@ mod tests {
         // All three fit in one 4-byte storage unit = 4 bytes total.
         let s = Type::Struct {
             name: None,
-            fields: vec![
+            fields: Arc::new(vec![
                 (
                     "x".into(),
-                    Type::Bitfield(Box::new(Type::Unsigned(Box::new(Type::Int))), 3),
+                    Type::Bitfield(Arc::new(Type::Unsigned(Arc::new(Type::Int))), 3),
                 ),
                 (
                     "y".into(),
-                    Type::Bitfield(Box::new(Type::Unsigned(Box::new(Type::Int))), 5),
+                    Type::Bitfield(Arc::new(Type::Unsigned(Arc::new(Type::Int))), 5),
                 ),
                 (
                     "z".into(),
-                    Type::Bitfield(Box::new(Type::Unsigned(Box::new(Type::Int))), 1),
+                    Type::Bitfield(Arc::new(Type::Unsigned(Arc::new(Type::Int))), 1),
                 ),
-            ],
+            ]),
             packed: 0,
         };
         assert_eq!(s.size_bytes(), 4);
@@ -1166,16 +1393,16 @@ mod tests {
         // Total: 4 + 4 = 8 bytes.
         let s = Type::Struct {
             name: None,
-            fields: vec![
+            fields: Arc::new(vec![
                 (
                     "a".into(),
-                    Type::Bitfield(Box::new(Type::Unsigned(Box::new(Type::Int))), 30),
+                    Type::Bitfield(Arc::new(Type::Unsigned(Arc::new(Type::Int))), 30),
                 ),
                 (
                     "b".into(),
-                    Type::Bitfield(Box::new(Type::Unsigned(Box::new(Type::Int))), 10),
+                    Type::Bitfield(Arc::new(Type::Unsigned(Arc::new(Type::Int))), 10),
                 ),
-            ],
+            ]),
             packed: 0,
         };
         assert_eq!(s.size_bytes(), 8);
@@ -1186,11 +1413,11 @@ mod tests {
         let fields = vec![
             (
                 "x".into(),
-                Type::Bitfield(Box::new(Type::Unsigned(Box::new(Type::Int))), 3),
+                Type::Bitfield(Arc::new(Type::Unsigned(Arc::new(Type::Int))), 3),
             ),
             (
                 "y".into(),
-                Type::Bitfield(Box::new(Type::Unsigned(Box::new(Type::Int))), 5),
+                Type::Bitfield(Arc::new(Type::Unsigned(Arc::new(Type::Int))), 5),
             ),
         ];
         let (off, bit, width) = struct_field_layout(&fields, "x").unwrap();
@@ -1206,8 +1433,8 @@ mod tests {
 
     #[test]
     fn bitfield_follows_a_plain_member() {
-        let u = |t: Type| Type::Unsigned(Box::new(t));
-        let bf = |t: Type, w: u8| Type::Bitfield(Box::new(t), w);
+        let u = |t: Type| Type::Unsigned(Arc::new(t));
+        let bf = |t: Type, w: u8| Type::Bitfield(Arc::new(t), w);
 
         // struct A { unsigned char m0; unsigned int m1:8; } -- four bytes,
         // m1 in byte 1.  Aligning the unit up to the base type would make
@@ -1254,7 +1481,7 @@ mod tests {
         let fields = vec![("a".into(), Type::Char { signed: false }), ("b".into(), Type::Int)];
         let s = Type::Struct {
             name: None,
-            fields: fields.clone(),
+            fields: Arc::new(fields.clone()),
             packed: 0,
         };
         assert_eq!(s.size_bytes(), 8);
@@ -1271,7 +1498,7 @@ mod tests {
         // struct { int x; char y; } should be 8 bytes (padded to int alignment).
         let s = Type::Struct {
             name: None,
-            fields: vec![("x".into(), Type::Int), ("y".into(), Type::Char { signed: false })],
+            fields: Arc::new(vec![("x".into(), Type::Int), ("y".into(), Type::Char { signed: false })]),
             packed: 0,
         };
         assert_eq!(s.size_bytes(), 8);
@@ -1282,7 +1509,7 @@ mod tests {
         // struct { int x; int y; } should be 8 bytes (no padding).
         let s = Type::Struct {
             name: None,
-            fields: vec![("x".into(), Type::Int), ("y".into(), Type::Int)],
+            fields: Arc::new(vec![("x".into(), Type::Int), ("y".into(), Type::Int)]),
             packed: 0,
         };
         assert_eq!(s.size_bytes(), 8);
@@ -1294,11 +1521,11 @@ mod tests {
         // a at 0, pad 1, b at 2, c at 4, pad 1 = 6 bytes (aligned to 2).
         let s = Type::Struct {
             name: None,
-            fields: vec![
+            fields: Arc::new(vec![
                 ("a".into(), Type::Char { signed: false }),
                 ("b".into(), Type::Short),
                 ("c".into(), Type::Char { signed: false }),
-            ],
+            ]),
             packed: 0,
         };
         assert_eq!(s.size_bytes(), 6);
@@ -1311,14 +1538,14 @@ mod tests {
         assert_eq!(r, Type::Long);
 
         // int + unsigned int -> unsigned int
-        let uint = Type::Unsigned(Box::new(Type::Int));
+        let uint = Type::Unsigned(Arc::new(Type::Int));
         let r = Type::usual_arithmetic_conversion(&Type::Int, &uint);
         assert_eq!(r, uint);
 
         // long + unsigned int -> unsigned long on SHARC. `long` has higher
         // rank, but it is still 32-bit and cannot represent every uint32_t.
         let r = Type::usual_arithmetic_conversion(&Type::Long, &uint);
-        assert_eq!(r, Type::Unsigned(Box::new(Type::Long)));
+        assert_eq!(r, Type::Unsigned(Arc::new(Type::Long)));
 
         // long long can represent every unsigned int, so it remains signed.
         let r = Type::usual_arithmetic_conversion(&Type::LongLong, &uint);
@@ -1350,13 +1577,13 @@ mod tests {
         assert_eq!(Type::LongLong.integer_promoted(), Type::LongLong);
         // unsigned short -> int (int can hold all unsigned short values)
         assert_eq!(
-            Type::Unsigned(Box::new(Type::Short)).integer_promoted(),
+            Type::Unsigned(Arc::new(Type::Short)).integer_promoted(),
             Type::Int,
         );
         // unsigned int stays unsigned int
         assert_eq!(
-            Type::Unsigned(Box::new(Type::Int)).integer_promoted(),
-            Type::Unsigned(Box::new(Type::Int)),
+            Type::Unsigned(Arc::new(Type::Int)).integer_promoted(),
+            Type::Unsigned(Arc::new(Type::Int)),
         );
     }
 
@@ -1365,13 +1592,13 @@ mod tests {
         assert_eq!(Type::Char { signed: false }.alignment(), 1);
         assert_eq!(Type::Short.alignment(), 2);
         assert_eq!(Type::Int.alignment(), 4);
-        assert_eq!(Type::Pointer(Box::new(Type::Char { signed: false })).alignment(), 4);
+        assert_eq!(Type::Pointer(Arc::new(Type::Char { signed: false })).alignment(), 4);
         assert_eq!(Type::LongLong.alignment(), 4);
     }
 
     #[test]
     fn unqualified_strips_qualifiers() {
-        let cv = Type::Const(Box::new(Type::Volatile(Box::new(Type::Int))));
+        let cv = Type::Const(Arc::new(Type::Volatile(Arc::new(Type::Int))));
         assert_eq!(*cv.unqualified(), Type::Int);
         assert_eq!(*Type::Int.unqualified(), Type::Int);
     }
@@ -1388,7 +1615,7 @@ mod tests {
 
     #[test]
     fn complex_type() {
-        let fc = Type::Complex(Box::new(Type::Float));
+        let fc = Type::Complex(Arc::new(Type::Float));
         assert_eq!(fc.size_bytes(), 8);
         assert_eq!(fc.size_words(), 2);
         assert!(fc.is_complex());
@@ -1399,7 +1626,7 @@ mod tests {
 
     #[test]
     fn imaginary_type() {
-        let fi = Type::Imaginary(Box::new(Type::Float));
+        let fi = Type::Imaginary(Arc::new(Type::Float));
         assert_eq!(fi.size_bytes(), 4);
         assert_eq!(fi.size_words(), 1);
         assert!(fi.is_imaginary());

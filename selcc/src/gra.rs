@@ -2152,60 +2152,80 @@ fn spill(
 /// Whether ALU flags written at `i` can be read before being written
 /// again.  Conservative: anything unusual counts as a read.
 pub(crate) fn flags_read_after(instrs: &[MachInstr], i: usize) -> bool {
-    for mi in &instrs[i + 1..] {
-        // An `asm` statement may test the flags, except for the one
-        // instruction a `double` operation runs as: an unconditional
-        // 64-bit compute, which reads only registers.
-        let double_op = matches!(
-            mi.instr,
-            Instruction::Compute {
-                cond: target::COND_TRUE,
-                compute: ComputeOp::Dfalu(_) | ComputeOp::Dmul(_),
-            }
-        );
-        if mi.is_asm() && !double_op {
-            return true;
-        }
-        match mi.instr {
-            Instruction::Compute { cond, compute } => {
-                if cond != target::COND_TRUE {
-                    return true;
-                }
-                if matches!(compute, ComputeOp::Alu(_) | ComputeOp::Falu(_) | ComputeOp::Dfalu(_)) {
-                    return false;
-                }
-            }
-            Instruction::LoadImm { .. }
-            | Instruction::URegMove { .. }
-            | Instruction::Nop
-            | Instruction::Modify { .. }
-            | Instruction::UregAbsAccess { .. }
-            | Instruction::UregMemAccess { .. }
-            | Instruction::ImmStore { .. } => {}
-            // A shift by an immediate, FDEP among them, reads no ALU flag:
-            // the self-copy before each `Rn = Rn OR FDEP Rx` of an unrolled
-            // bit loop's split accumulators stayed (cctest_perf_unroll_inner,
-            // 23 % slower with early_unroll).
-            Instruction::ImmShift { cond, .. }
-            | Instruction::ComputeLoadStore { compute: None, cond, .. }
-            | Instruction::SubWordMove { cond, .. }
-            | Instruction::UregDagMove { compute: None, cond, .. }
-            | Instruction::UregTransfer { compute: None, cond, .. }
-            | Instruction::DagModify { compute: None, cond, .. } => {
-                if cond != target::COND_TRUE {
-                    return true;
-                }
-            }
-            // A counted loop tests its counter, not the flags; a bit set
-            // or cleared in MODE1 reads none.
-            Instruction::DoLoop { .. } | Instruction::Rframe => {}
-            Instruction::BitOp { op: 0 | 1, sreg: 0x02, .. } => {}
-            // Nothing after a return reads this function's flags.
-            ref r if is_return(r) => return false,
-            _ => return true,
+    instrs[i + 1..].iter().find_map(flags_verdict).unwrap_or(false)
+}
+
+/// `flags_read_after` at each instruction, found in one walk back: asked
+/// at each in turn, a run of instructions that leave the flags alone was
+/// walked to its end from each of them.
+pub(crate) fn flags_read_after_each(instrs: &[MachInstr]) -> Vec<bool> {
+    let mut read = vec![false; instrs.len()];
+    let mut next = false;
+    for (i, mi) in instrs.iter().enumerate().rev() {
+        read[i] = next;
+        if let Some(verdict) = flags_verdict(mi) {
+            next = verdict;
         }
     }
-    false
+    read
+}
+
+/// Whether `mi` reads the ALU flags (true) or sets them, or ends the
+/// function, before anything reads them (false); none if it leaves them
+/// for what comes after it.
+fn flags_verdict(mi: &MachInstr) -> Option<bool> {
+    // An `asm` statement may test the flags, except for the one
+    // instruction a `double` operation runs as: an unconditional
+    // 64-bit compute, which reads only registers.
+    let double_op = matches!(
+        mi.instr,
+        Instruction::Compute {
+            cond: target::COND_TRUE,
+            compute: ComputeOp::Dfalu(_) | ComputeOp::Dmul(_),
+        }
+    );
+    if mi.is_asm() && !double_op {
+        return Some(true);
+    }
+    match mi.instr {
+        Instruction::Compute { cond, compute } => {
+            if cond != target::COND_TRUE {
+                return Some(true);
+            }
+            if matches!(compute, ComputeOp::Alu(_) | ComputeOp::Falu(_) | ComputeOp::Dfalu(_)) {
+                return Some(false);
+            }
+        }
+        Instruction::LoadImm { .. }
+        | Instruction::URegMove { .. }
+        | Instruction::Nop
+        | Instruction::Modify { .. }
+        | Instruction::UregAbsAccess { .. }
+        | Instruction::UregMemAccess { .. }
+        | Instruction::ImmStore { .. } => {}
+        // A shift by an immediate, FDEP among them, reads no ALU flag:
+        // the self-copy before each `Rn = Rn OR FDEP Rx` of an unrolled
+        // bit loop's split accumulators stayed (cctest_perf_unroll_inner,
+        // 23 % slower with early_unroll).
+        Instruction::ImmShift { cond, .. }
+        | Instruction::ComputeLoadStore { compute: None, cond, .. }
+        | Instruction::SubWordMove { cond, .. }
+        | Instruction::UregDagMove { compute: None, cond, .. }
+        | Instruction::UregTransfer { compute: None, cond, .. }
+        | Instruction::DagModify { compute: None, cond, .. } => {
+            if cond != target::COND_TRUE {
+                return Some(true);
+            }
+        }
+        // A counted loop tests its counter, not the flags; a bit set
+        // or cleared in MODE1 reads none.
+        Instruction::DoLoop { .. } | Instruction::Rframe => {}
+        Instruction::BitOp { op: 0 | 1, sreg: 0x02, .. } => {}
+        // Nothing after a return reads this function's flags.
+        ref r if is_return(r) => return Some(false),
+        _ => return Some(true),
+    }
+    None
 }
 
 /// A copy that stands for a load: `avail` found the value the load would

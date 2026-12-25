@@ -3351,17 +3351,54 @@ pub fn conditional_arith(ops: &[IrOp]) -> Vec<IrOp> {
     }
 }
 
+/// Where each vreg is written and read, and how many labels come before
+/// each operation: what `conditional_arith_once` asks of each candidate,
+/// found once, not by a search of the whole function for each.
+struct Sites {
+    defs: HashMap<VReg, Vec<usize>>,
+    reads: HashMap<VReg, Vec<usize>>,
+    labels: Vec<usize>,
+}
+
+impl Sites {
+    fn of(ops: &[IrOp]) -> Self {
+        let (mut defs, mut reads) = (HashMap::<VReg, Vec<usize>>::default(), HashMap::<VReg, Vec<usize>>::default());
+        let mut labels = Vec::with_capacity(ops.len() + 1);
+        let mut n = 0;
+        for (k, op) in ops.iter().enumerate() {
+            labels.push(n);
+            n += usize::from(matches!(op, IrOp::Label(_)));
+            for d in dest_vregs(op) {
+                let at = defs.entry(d).or_default();
+                if at.last() != Some(&k) {
+                    at.push(k);
+                }
+            }
+            for u in source_vregs(op) {
+                let at = reads.entry(u).or_default();
+                if at.last() != Some(&k) {
+                    at.push(k);
+                }
+            }
+        }
+        labels.push(n);
+        Sites { defs, reads, labels }
+    }
+}
+
 fn conditional_arith_once(ops: &[IrOp]) -> Option<Vec<IrOp>> {
     let defs = def_counts(ops);
     let live = flags_live_out(ops);
-    let no_label = |a: usize, b: usize| !(a..b).any(|k| matches!(ops[k], IrOp::Label(_)));
+    let mut sites: Option<Sites> = None;
     for (m, op) in ops.iter().enumerate() {
         let IrOp::CondMove(t, one, cond) = *op else { continue };
         if constant(&defs, one) != Some(1) || defs.get(&t) != Some(&2) {
             continue;
         }
+        let sites = sites.get_or_insert_with(|| Sites::of(ops));
+        let no_label = |a: usize, b: usize| sites.labels[a] == sites.labels[b];
         // The 0 it started from.
-        let Some(i0) = (0..m).rev().find(|&k| dest_vregs(&ops[k]).contains(&t)) else { continue };
+        let Some(i0) = sites.defs.get(&t).and_then(|at| at.iter().rev().copied().find(|&k| k < m)) else { continue };
         let zero = match ops[i0] {
             IrOp::LoadImm(_, 0) => true,
             IrOp::Copy(_, z) => constant(&defs, z) == Some(0),
@@ -3371,9 +3408,7 @@ fn conditional_arith_once(ops: &[IrOp]) -> Option<Vec<IrOp>> {
             continue;
         }
         // Its one reader, the sum.
-        let readers: Vec<usize> = (0..ops.len())
-            .filter(|&k| k != m && source_vregs(&ops[k]).contains(&t))
-            .collect();
+        let readers: Vec<usize> = sites.reads.get(&t).into_iter().flatten().copied().filter(|&k| k != m).collect();
         let [u] = readers[..] else { continue };
         if u <= m || !no_label(m + 1, u + 1) {
             continue;

@@ -9,8 +9,12 @@
 //! globals, a function of 100 000 parameters and a switch of 100 000
 //! cases each over half a minute, a loop body of a few hundred
 //! operations as long for the pipeliner's search, and one expression of
-//! 2000 terms 8 s for the types of its operands.  Each input here has
-//! the shape of one of those; a quadratic step makes it grow about
+//! 2000 terms 8 s for the types of its operands.  Nests as deep as the
+//! parser takes were slower still: 4095 levels of initializer braces
+//! 7 minutes and 1.7 GB, as many nested subscripts 78 s and 2.8 GB,
+//! chains of `&&`, `else if` and `?:` half a minute and more, 16000
+//! arrows 17 s, nested loops and structures 8 s each.  Each input here
+//! has the shape of one of those; a quadratic step makes it grow about
 //! sixteen times.
 
 use selelf::cpu_time::growth;
@@ -152,6 +156,53 @@ fn expression(n: usize) -> String {
     format!("int test_main(int x, unsigned u, signed char c) {{ return {e}; }}\n")
 }
 
+/// An array of `n` dimensions initialized with as many braces.
+fn initializer_braces(n: usize) -> String {
+    format!("int a{} = {}1{};\nint test_main(void) {{ return 0; }}\n", "[1]".repeat(n), "{".repeat(n), "}".repeat(n))
+}
+
+/// An element of a local array of `n` dimensions, `n` subscripts deep.
+fn subscripts(n: usize) -> String {
+    format!("int test_main(int x) {{\n  int a{};\n  return a{};\n}}\n", "[1]".repeat(n), "[0]".repeat(n))
+}
+
+/// `p[p[...p[0]...]]`, `n` subscripts each inside the last.
+fn nested_subscripts(n: usize) -> String {
+    format!("int *p;\nint test_main(void) {{ return {}0{}; }}\n", "p[".repeat(n), "]".repeat(n))
+}
+
+/// `q->n->n...->v`, `n` arrows.
+fn arrows(n: usize) -> String {
+    format!("struct s {{ struct s *n; int v; }} *q;\nint test_main(void) {{ return q{}->v; }}\n", "->n".repeat(n))
+}
+
+/// A structure inside a structure, `n` deep.
+fn member_lists(n: usize) -> String {
+    format!("{}int a; {}}} v;\nint test_main(void) {{ return 0; }}\n", "struct { ".repeat(n), "} m; ".repeat(n - 1))
+}
+
+/// `while (x) while (x) ...`, `n` loops each inside the last.
+fn nested_loops(n: usize) -> String {
+    format!("int test_main(int x) {{ {}x--; return x; }}\n", "while (x) ".repeat(n))
+}
+
+/// `x && x && ...`, `n` operands.
+fn and_chain(n: usize) -> String {
+    format!("int test_main(int x) {{ return {}; }}\n", vec!["x"; n].join(" && "))
+}
+
+/// `if (x == 0) return 0; else if (x == 1) ...`, `n` of them.
+fn else_ifs(n: usize) -> String {
+    let chain: String = (0..n).map(|i| format!("if (x == {i}) return {i};\nelse ")).collect();
+    format!("int test_main(int x) {{\n{chain}return -1;\n}}\n")
+}
+
+/// `x == 0 ? 0 : x == 1 ? 1 : ...`, `n` of them.
+fn conditionals(n: usize) -> String {
+    let chain: String = (0..n).map(|i| format!("x == {i} ? {i} : ")).collect();
+    format!("int test_main(int x) {{ return {chain}-1; }}\n")
+}
+
 #[test]
 fn functions_grow_linearly() {
     check("functions", grows(100, functions));
@@ -195,4 +246,49 @@ fn a_loop_body_grows_linearly() {
 #[test]
 fn an_expression_grows_linearly() {
     check("expression terms", grows(300, expression));
+}
+
+#[test]
+fn initializer_braces_grow_linearly() {
+    check("initializer braces", grows(250, initializer_braces));
+}
+
+#[test]
+fn subscripts_grow_linearly() {
+    check("subscripts", grows(250, subscripts));
+}
+
+#[test]
+fn nested_subscripts_grow_linearly() {
+    check("nested subscripts", grows(500, nested_subscripts));
+}
+
+#[test]
+fn arrows_grow_linearly() {
+    check("arrows", grows(1000, arrows));
+}
+
+#[test]
+fn member_lists_grow_linearly() {
+    check("member lists", grows(250, member_lists));
+}
+
+#[test]
+fn nested_loops_grow_linearly() {
+    check("nested loops", grows(250, nested_loops));
+}
+
+#[test]
+fn an_and_chain_grows_linearly() {
+    check("&& operands", grows(1000, and_chain));
+}
+
+#[test]
+fn else_ifs_grow_linearly() {
+    check("else ifs", grows(250, else_ifs));
+}
+
+#[test]
+fn a_conditional_chain_grows_linearly() {
+    check("?: operands", grows(250, conditionals));
 }
