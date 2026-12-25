@@ -184,6 +184,26 @@
      common tail's end, warm in selsim only because the lookahead ran
      on past the first call's return; what the buffer keeps over a
      return to L1 and a call back is unmeasured.
+   - 2026-12-25, the buffer's size and the return's run-on landed
+     (todo notes, agents 26p and 26q; board probes: an L2 leaf called
+     from L1 or from an L2 caller, then cold calls elsewhere or 1 to 10
+     lines of straight code, then a call into a line past its return;
+     straight code jumping back to its first line): after a return, to
+     L1 or within L2, the fetch has filled the lines up to 47 parcels
+     past it; the buffer holds 8 lines, a run of straight code at most
+     6 of them.  Corpus L2 worst 1.46 -> 1.90 % (printf_float), mean
+     0.093 -> 0.070 %, 31 cases closer and 17 further by more than
+     0.05 pt (all 17 cheaper: float routine callers); fmt sweep +2.25
+     -> +0.71 % mean, worst 3.31 -> 1.97 %; probes 4.75 -> 4.98 %;
+     sets 399 and 400 and long_branch's placements unchanged.
+   - Left: placement 1 is not the dispatch target (the line past a
+     return is warm on the board too): its second call's own case
+     block, moved alone over a line, is 2 to 33 cycles cheap in selsim
+     at every offset, worst at its own (-29), where a costly straddle
+     16 past the cold target costs the board about 14 more; the float
+     cases (-0.2 to -0.4 %, printf_float -1.90 %) keep lines selsim's
+     8 hold that the board drops; a cold call from L1 is 4 too dear
+     (20 cheap when it enters at offset 20).
 
 # New items (from fuzzing)
 
