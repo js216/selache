@@ -1854,6 +1854,10 @@ pub struct Machine<'p> {
     /// The jump being taken goes forward at most L2B_REACH_FWD parcels
     /// past its last parcel from such a segment (L2B_REACH_FWD).
     l2b_near_fwd: bool,
+    /// The jump being taken goes back at least L2B_REACH_LOOP parcels
+    /// from a segment of more than L2B_EXIT_RUN instructions that is not a
+    /// loop's pass (L2B_REACH_FWD's comment).
+    l2b_far_back: bool,
     /// The 64-byte lines the buffer holds, the latest used first, and the
     /// cycle each is ready; the cycle the fill port frees.
     l2b_lines: Vec<(u32, u64)>,
@@ -2391,6 +2395,15 @@ const L2B_TAIL_MISS: u64 = 36;
 /// code).  Probe errors (mean sim - board, cycles a pass and an entry,
 /// over 7 probe sets) 55.2 -> 39.1; sets 399 and 400 4.20 -> 3.89 and
 /// 4.10 -> 3.34 %; the corpus's L2 cases worst 2.27 -> 2.16 %.
+///
+/// The tail ask after a jump forward out of a loop's pass (a segment
+/// of L2B_LOOP_GAP_MISS' kind; a loop's exit test at the end of its body,
+/// taken) finds its straddle costly even when the pass has left its
+/// target's line: L2B_TAIL_NEAR when the jump asked for no unit.  2026-12-24 board probes (eight seeded mixes
+/// of 16-, 32- and 48-bit loop bodies of 38 to 40 parcels, exit test at
+/// the end, at all 32 placements): 15 to 25 cycles an entry at the two
+/// placements whose unit after the exit jump straddles, none where the
+/// exit jump itself asked for a unit (selsim paid none).
 const L2B_TAIL_NEAR: u64 = 20;
 const L2B_REACH_LOOP: u32 = 32;
 const L2B_REACH_FROM: u32 = 14;
@@ -2413,6 +2426,14 @@ const L2B_REACH_MISS: u64 = 20;
 /// 55.1; the corpus, cctest_gcc_dg_long_branch's placements and sets 399
 /// and 400 unchanged.
 const L2B_LOOP_GAP_MISS: u64 = 36;
+/// What a jump within L2 pays for a miss due when it is taken
+/// (L2B_TARGET_MISS' comment).  In a loop's pass (L2B_LOOP_GAP_MISS'
+/// segments) a straddle past the jump's last parcel that the jump asked
+/// for after a single quiet instruction costs its own miss: 2026-12-24
+/// board probes (a 40-parcel loop, its top's exit test followed by a
+/// 16-bit instruction, at all 32 placements, 9 and 36 passes): the unit
+/// 9 past the jump back straddling costs 18 a pass, not 36 (selsim was
+/// 18 a pass dear at those two placements).
 const L2B_JUMP_MISS: u64 = 36;
 /// A jump forward to at most L2B_REACH_FWD parcels past its last parcel,
 /// taken in such a segment (a loop's exit test at the end of its body),
@@ -2428,6 +2449,17 @@ const L2B_JUMP_MISS: u64 = 36;
 /// cctest_gcc_dg_long_branch's placements and sets 399 and 400
 /// unchanged (the same reach for every short jump forward pushed three
 /// corpus cases past -2 %).
+///
+/// A jump back over at least L2B_REACH_LOOP parcels from a segment of
+/// more than L2B_EXIT_RUN instructions that is no loop's pass (an outer
+/// loop's jump back at the end of an inner loop's exit path) finds the
+/// fetch run on as after a long loop's jump back: a unit that straddles
+/// a line L2B_REACH_FROM or L2B_REACH_FROM + 1 parcels past the jump's
+/// last parcel costs L2B_REACH_MISS.  2026-12-24 board probes (a 39-parcel
+/// loop at all 32 placements, its exit path 1 to 4 16-bit instructions
+/// and the outer loop's jump back 66 to 69 parcels): with 3 and 4 the
+/// two placements whose unit 21 past the exit target straddles pay 25 to
+/// 28 an entry (selsim none); shorter paths are L2B_EXIT_MISS'.
 const L2B_REACH_FWD: u32 = 16;
 /// What an instruction costs past its own cycle (sixteenths, by length)
 /// and a refill to the next instruction, by how far the jump went: up to
@@ -2879,6 +2911,7 @@ impl<'p> Machine<'p> {
             l2b_asker_quiet: 0,
             l2b_loop: false,
             l2b_near_fwd: false,
+            l2b_far_back: false,
             l2b_reached: None,
             l2b_past: None,
             l2b_lines: Vec::new(),
@@ -4566,13 +4599,17 @@ impl<'p> Machine<'p> {
     /// `tail` is the ask at a refill within L2 (the instruction after the
     /// last one run before the jump), with whether the jump went back:
     /// its costly straddle costs L2B_TAIL_MISS, and only after a jump back
-    /// or code that stayed in the target's line (L2B_LEAD's comment).
+    /// or code that stayed in the target's line (L2B_LEAD's comment), or
+    /// L2B_TAIL_NEAR after a jump forward out of a loop's pass
+    /// (L2B_TAIL_NEAR's comment).
     fn l2b_ask(&mut self, at: u32, now: u64, tail: Option<bool>) -> u64 {
-        let tail_costly = tail.is_none_or(|back| back || self.l2b_origin / 32 == self.l2b_end / 32);
+        let same_line = self.l2b_origin / 32 == self.l2b_end / 32;
+        let exit_tail = tail == Some(false) && self.l2b_loop && !same_line;
+        let tail_costly = tail.is_none_or(|back| back || same_line) || exit_tail;
         let mut any = false;
         let mut cost = 0;
         let reach = match tail {
-            Some(true) if at.saturating_sub(self.l2b_origin) >= L2B_REACH_LOOP => L2B_REACH_FROM + 1,
+            Some(true) if at.saturating_sub(self.l2b_origin) >= L2B_REACH_LOOP || self.l2b_far_back => L2B_REACH_FROM + 1,
             Some(false) if self.l2b_near_fwd => L2B_REACH_FROM + 1,
             _ => L2B_LEAD + 1,
         };
@@ -4604,6 +4641,7 @@ impl<'p> Machine<'p> {
                 let r = self.l2b_touch(b / 32).unwrap_or(0);
                 cost += match tail {
                     Some(true) if self.l2b_quiet < 2 => L2B_TAIL_NEAR,
+                    Some(_) if exit_tail => L2B_TAIL_NEAR,
                     Some(_) => L2B_TAIL_MISS,
                     None => {
                         self.l2b_reached = Some((a, self.l2b_quiet >= 2));
@@ -10319,10 +10357,11 @@ impl<'p> Machine<'p> {
             if buffered {
                 if from_l2 {
                     let due = std::mem::take(&mut self.l2b_due);
-                    self.cycles += if self.refill && due > 0 { L2B_JUMP_MISS } else { due };
+                    let end = self.l2b_end;
+                    let past = self.l2b_loop && self.l2b_reached.is_some_and(|(a, deep)| a > end && !deep);
+                    self.cycles += if self.refill && due > 0 && !past { L2B_JUMP_MISS } else { due };
                     // A straddle past the jump's last parcel, asked for
                     // before the jump (L2B_TAIL_NEAR's comment).
-                    let end = self.l2b_end;
                     match self.l2b_past.take() {
                         Some((a, more)) if self.refill && a > end && pc <= self.l2_last_pc && (end + 1).saturating_sub(self.l2b_origin) >= L2B_REACH_LOOP => {
                             self.cycles += more
@@ -10340,6 +10379,7 @@ impl<'p> Machine<'p> {
                     let mut extra = 0;
                     if from_l2 {
                         self.l2b_near_fwd = self.l2b_loop && pc > self.l2b_end && pc - self.l2b_end <= L2B_REACH_FWD;
+                        self.l2b_far_back = !self.l2b_loop && self.l2b_end >= pc + L2B_REACH_LOOP && self.l2b_run > L2B_EXIT_RUN;
                         extra += self.l2b_ask(self.l2b_end + 1, now, Some(pc <= self.l2_last_pc));
                         if self.l2b_fwd && self.l2b_run <= L2B_EXIT_RUN {
                             extra += self.l2b_exit_reach(now + extra);
@@ -16436,6 +16476,86 @@ mod tests {
             run(8) - 9 * pass
         };
         assert_eq!(entry(14, 0) - entry(14, 4), L2B_REACH_MISS);
+    }
+
+    /// With the IPORT buffer on, a loop's exit test at the end of its body,
+    /// taken when the test asked for no unit, pays L2B_TAIL_NEAR for the
+    /// straddle of the unit after it though the pass left its target's
+    /// line (L2B_TAIL_NEAR's comment); the same jump out of a segment that
+    /// is no loop's pass pays none.
+    #[test]
+    fn a_loop_exit_forward_pays_its_tail_straddle() {
+        let p = Box::leak(Box::new(program_at(0xb8_0400, &["NOP"])));
+        let tail = |in_loop: bool| {
+            let mut m = zeroed(p);
+            let top = 0xb8_0400 + 17;
+            m.l2b_origin = top;
+            m.l2b_end = top + 34;
+            m.l2b_next = top + 45;
+            m.l2b_idle = true;
+            m.l2b_loop = in_loop;
+            m.l2b_lines = vec![((top + 45) / 32, 0), ((top + 47) / 32, 0)];
+            m.l2b_ask(top + 35, 1000, Some(false))
+        };
+        assert_eq!((tail(true), tail(false)), (L2B_TAIL_NEAR, 0));
+    }
+
+    /// With the IPORT buffer on, an outer loop's jump back at the end of an
+    /// inner loop's exit path of more than L2B_EXIT_RUN instructions finds
+    /// the fetch run on (L2B_REACH_FWD's comment): the unit 15 parcels
+    /// past the jump's last parcel straddling costs L2B_REACH_MISS; after a
+    /// short jump back it is not asked for.
+    #[test]
+    fn a_far_jump_back_from_an_exit_path_pays_the_straddle_its_fetch_reached() {
+        let p = Box::leak(Box::new(program_at(0xb8_0400, &["NOP"])));
+        let tail = |far: bool| {
+            let mut m = zeroed(p);
+            let exit = 0xb8_0400 + 9;
+            m.l2b_origin = exit;
+            m.l2b_end = exit + 6;
+            m.l2b_next = exit + 18;
+            m.l2b_idle = true;
+            m.l2b_far_back = far;
+            m.l2b_lines = vec![((exit + 18) / 32, 0), ((exit + 23) / 32, 0)];
+            m.l2b_ask(exit + 7, 1000, Some(true))
+        };
+        assert_eq!((tail(true), tail(false)), (L2B_REACH_MISS, 0));
+    }
+
+    /// With the IPORT buffer on, a loop's jump back that asks for a
+    /// straddle past its last parcel after one quiet instruction pays that
+    /// miss, not L2B_JUMP_MISS (L2B_JUMP_MISS' comment): a 40-parcel loop
+    /// whose top's exit test is followed by a 16-bit instruction.
+    #[test]
+    fn a_loop_jump_back_pays_its_own_miss_past_it() {
+        let pass = |top: u32| {
+            let run = |n: u32| {
+                let count = format!("R10 = {n}");
+                let pre = [count.as_str(), "R13 = 0", "R9 = 1"];
+                let mut body = vec!["COMP (R10,R13)", "IF LT JUMP (PC, 0)", "R11 = PASS R11"];
+                body.extend(["R11 = 0x12345678"; 10]);
+                body.extend(["R11 = PASS R11", "R10 = R10 - R9", "JUMP (PC, 0)"]);
+                let len = |b: &[&str]| b.iter().map(|s| laid_out_len(s)).sum::<u32>();
+                let to_exit = format!("IF LT JUMP (PC, {})", len(&body[1..]));
+                let back = format!("JUMP (PC, -{})", len(&body[..body.len() - 1]));
+                body[1] = to_exit.as_str();
+                let last = body.len() - 1;
+                body[last] = back.as_str();
+                let start = 0xb8_0400 + top - len(&pre);
+                let src: Vec<&str> = pre.iter().chain(body.iter()).copied().collect();
+                let jump = format!("I12 = {start:#x}");
+                let mut p = program_at(0x12_0000, &["M13 = 0", jump.as_str(), "NOP", "NOP", "JUMP (M13, I12)"]);
+                p.code.remove(&0x12_0005);
+                p.code.extend(program_laid_out(start, &src).code);
+                let p = Box::leak(Box::new(p));
+                let mut m = zeroed(p);
+                m.mmr.insert(SYSCTL, 1 << 13);
+                assert!(matches!(m.run(100_000), Stop::Halted));
+                m.cycles
+            };
+            (run(35) - run(8)) / 27
+        };
+        assert_eq!(pass(14) - pass(11), L2B_MISS);
     }
 
     /// With the IPORT buffer on, a 3-parcel unit that straddles a 64-byte
