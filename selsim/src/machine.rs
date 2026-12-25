@@ -1874,6 +1874,10 @@ pub struct Machine<'p> {
     /// from a segment of more than L2B_EXIT_RUN instructions that is not a
     /// loop's pass (L2B_REACH_FWD's comment).
     l2b_far_back: bool,
+    /// The cycle the latest line fill started, and the cycle of the
+    /// latest refill (L2B_RUNON_HOLD).
+    l2b_fill_start: u64,
+    l2b_seg_start: u64,
     /// L2B_TOP_WORD's charge due at the next L2 instruction, and the
     /// target it goes with.
     l2b_top_word: (u64, u32),
@@ -2490,6 +2494,24 @@ const L2B_JUMP_MISS: u64 = 36;
 /// two placements whose unit 21 past the exit target straddles pay 25 to
 /// 28 an entry (selsim none); shorter paths are L2B_EXIT_MISS'.
 const L2B_REACH_FWD: u32 = 16;
+/// A jump over more than L2B_FAR parcels out of a segment of at most
+/// L2B_EXIT_RUN instructions, entered by any refill (a jump or a return
+/// from L1), finds the fetch run on to the segment's target +
+/// L2B_EXIT_REACH, as a loop's exit path does: a line up to there the
+/// buffer does not hold is filled, and when a fill started since the
+/// segment's refill, the jump's target fill starts no sooner than
+/// L2B_RUNON_HOLD after the latest one (the fetch cannot leave a burst
+/// it has started).  2026-12-24 board probes (cctest_gcc_dg_long_branch's
+/// own function with each case's path alone at all 32 offsets of a line,
+/// cut to a jump at the case's target, at its first call's return and
+/// at its second's, 64 cases a build): a jump at the target's offset 12
+/// to 29 costs 30 to 34 more than at 0 to 11, the same at the return
+/// targets' offsets 12 to 20 (selsim flat): probe errors (mean |sim -
+/// board| a trial) 14.2 -> 5.6, 9.5 -> 5.9 and 12.2 -> 7.1; the corpus,
+/// the case's placements and sets 399 and 400 unchanged.  A near jump
+/// out of such a segment does not wait (lacc_c89_liveness_pointer's
+/// 48-parcel jump from a return target to a cold line: +2.0 % with it).
+const L2B_RUNON_HOLD: u64 = 34;
 /// What an instruction costs past its own cycle (sixteenths, by length)
 /// and a refill to the next instruction, by how far the jump went: up to
 /// L2B_FAR parcels L2B_REFILL, further L2B_REFILL_FAR
@@ -2970,6 +2992,8 @@ impl<'p> Machine<'p> {
             l2b_loop: false,
             l2b_near_fwd: false,
             l2b_far_back: false,
+            l2b_fill_start: 0,
+            l2b_seg_start: 0,
             l2b_top_word: (0, 0),
             l2b_asker_len: 0,
             l2b_reached: None,
@@ -4756,6 +4780,7 @@ impl<'p> Machine<'p> {
     /// Start filling `line` at `t` or when the port frees; the wait.
     fn l2b_fill(&mut self, line: u32, t: u64, lat: u64) -> u64 {
         let start = t.max(self.l2b_port);
+        self.l2b_fill_start = start;
         self.l2b_port = start + L2B_PORT;
         self.l2b_lines.retain(|&(l, _)| l != line);
         self.l2b_lines.insert(0, (line, start + lat));
@@ -10543,6 +10568,14 @@ impl<'p> Machine<'p> {
                         if self.l2b_fwd && self.l2b_run <= L2B_EXIT_RUN {
                             extra += self.l2b_exit_reach(now + extra);
                         }
+                        if self.l2b_run <= L2B_EXIT_RUN && u64::from(pc.abs_diff(self.l2b_end)) > L2B_FAR {
+                            let upto = self.l2b_origin + L2B_EXIT_REACH + L2B_UNIT - 1;
+                            for line in self.l2b_end / 32..=upto / 32 {
+                                if !self.l2b_lines.iter().any(|&(l, _)| l == line) {
+                                    extra += self.l2b_fill(line, now + extra, L2B_FILL_AHEAD);
+                                }
+                            }
+                        }
                         let [p1, p2, p3] = self.l2b_mix;
                         if self.l2b_missed && 2 * p1 >= p1 + p2 + p3 {
                             extra += L2B_MISS;
@@ -10555,6 +10588,10 @@ impl<'p> Machine<'p> {
                     let (cold, ready) = match self.l2b_touch(line) {
                         Some(r) => (false, r),
                         None => {
+                            let far = u64::from(pc.abs_diff(self.l2b_end)) > L2B_FAR;
+                            if from_l2 && self.refill && far && self.l2b_run <= L2B_EXIT_RUN && self.l2b_fill_start >= self.l2b_seg_start {
+                                extra = extra.max((self.l2b_fill_start + L2B_RUNON_HOLD).saturating_sub(now));
+                            }
                             extra += self.l2b_fill(line, now + extra, L2B_FILL_DEMAND);
                             (true, self.l2b_touch(line).unwrap_or(0))
                         }
@@ -10565,6 +10602,7 @@ impl<'p> Machine<'p> {
                         (false, false) if back_rts => L2B_BACK_RTS,
                         _ => 0,
                     };
+                    self.l2b_seg_start = now;
                     self.l2b_origin = pc;
                     self.l2b_next = pc;
                     self.l2b_idle = false;
@@ -16732,6 +16770,28 @@ mod tests {
             (run(36) - run(9)) / 27
         };
         assert_eq!(pass(4) - pass(6), L2B_TOP_WORD[0]);
+    }
+
+    /// With the IPORT buffer on, a far jump right at a cold L2 target waits
+    /// for the line its fetch ran on to (L2B_RUNON_HOLD's comment): at the
+    /// target's offset 16 of its line the unit at the target + 18 is in
+    /// the next line, at offset 4 it is not.
+    #[test]
+    fn a_far_jump_at_a_cold_target_waits_for_the_run_on_fill() {
+        let at = |o: u32| {
+            let x = 0xb8_0400 + o;
+            let jump = format!("I12 = {x:#x}");
+            let mut p = program_at(0x12_0000, &["M13 = 0", jump.as_str(), "NOP", "NOP", "JUMP (M13, I12)"]);
+            p.code.remove(&0x12_0005);
+            p.code.extend(program_laid_out(x, &["JUMP (PC, 0x2000)"]).code);
+            p.code.extend(program_laid_out(x + 0x2000, &["NOP"]).code);
+            let p = Box::leak(Box::new(p));
+            let mut m = zeroed(p);
+            m.mmr.insert(SYSCTL, 1 << 13);
+            assert!(matches!(m.run(100_000), Stop::Halted));
+            m.cycles
+        };
+        assert!(at(16) >= at(4) + L2B_RUNON_HOLD / 2, "{} {}", at(16), at(4));
     }
 
     /// With the IPORT buffer on, a loop's exit test at the end of its body
