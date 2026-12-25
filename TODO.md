@@ -189,3 +189,14 @@
 
 # New items (other)
 
+
+96. [perf] Deep forms selcc now accepts up to its limits (item 94,
+   8f52df1ac) still take super-linear time or memory there (release):
+   4095 nested initializer braces 7 minutes and 1.7 GB, 4094 nested
+   subscripts 78 s and 2.8 GB (in gra colour), long && chains 94 s,
+   else-if chains 36 s, ?: chains 33 s; scripts in item 94's scratch
+   notes.  Make each near linear and add the shapes to
+   selcc/tests/scaling.rs.  Also measure whether the whole corpus
+   compile really got about 4 % slower with 8f52df1ac (700 to 728 s
+   user), and if so find and remove the cost.  Generated code stays
+   byte-identical over the corpus.
