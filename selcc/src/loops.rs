@@ -2186,8 +2186,18 @@ pub fn merge_arm_heads(ops: &[IrOp]) -> Vec<IrOp> {
                 let (d2a, d2b) = (dest_vregs(a2), dest_vregs(b2));
                 // Not a second copy: the pair only moves (cctest_perf_
                 // volatile_names, a PASS more in one arm).
+                // And what follows reads the copy: an op the arms make
+                // alike without it, such as the 4 of va_arg's `ap + 4`
+                // ahead of the add that reads the copy, gains nothing
+                // from it, and the copy made before the branch keeps
+                // its own register where each arm's had been coalesced
+                // away (libsel's format.c, every printing case slower).
                 let same = match (d2a.as_slice(), d2b.as_slice()) {
-                    (&[x], &[y]) => !matches!(a2, IrOp::Copy(..)) && crate::ir::map_vregs(b2, &|v| if v == db { da } else if v == y { x } else { v }) == *a2,
+                    (&[x], &[y]) => {
+                        !matches!(a2, IrOp::Copy(..))
+                            && source_vregs(a2).contains(&da)
+                            && crate::ir::map_vregs(b2, &|v| if v == db { da } else if v == y { x } else { v }) == *a2
+                    }
                     _ => false,
                 };
                 if !same {
@@ -8867,6 +8877,36 @@ mod tests {
             IrOp::Ret(Some(10)),
         ];
         assert_eq!(merge_arm_heads(&looped), looped);
+    }
+
+    /// A copy both arms start with goes before the compare only where
+    /// the op after it in each arm reads it: va_arg's `t = ap; 4;
+    /// ap = t + 4` in both arms of format.c's length switch is left, its
+    /// 4 alike without the copy.
+    #[test]
+    fn a_copy_both_arms_start_with_goes_first_only_for_its_reader() {
+        let arms = |second: [IrOp; 2], third: [IrOp; 2]| {
+            vec![
+                IrOp::Test(5),
+                IrOp::BranchCond(Cond::Eq, 3),
+                IrOp::Copy(7, 13),
+                second[0].clone(),
+                third[0].clone(),
+                IrOp::Branch(4),
+                IrOp::Label(3),
+                IrOp::Copy(10, 13),
+                second[1].clone(),
+                third[1].clone(),
+                IrOp::Label(4),
+                IrOp::Ret(Some(13)),
+            ]
+        };
+        let shifts = arms([IrOp::Shl(8, 7, 6), IrOp::Shl(11, 10, 6)], [IrOp::Copy(13, 8), IrOp::Copy(13, 11)]);
+        let out = merge_arm_heads(&shifts);
+        assert_eq!(out[0], IrOp::Copy(7, 13), "{out:?}");
+        assert!(out.contains(&IrOp::Copy(10, 7)), "{out:?}");
+        let steps = arms([IrOp::LoadImm(8, 4), IrOp::LoadImm(11, 4)], [IrOp::Add(13, 7, 8), IrOp::Add(13, 10, 11)]);
+        assert_eq!(merge_arm_heads(&steps), steps);
     }
 
     /// The AND both arms end with, on the XOR's result in one and the
