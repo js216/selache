@@ -1838,6 +1838,10 @@ pub struct Machine<'p> {
     landed: bool,
     /// A CJUMP from L2 code to L1 has not come back to L2 yet.
     cjumped_out_of_l2: bool,
+    /// The last branch run in L2 was a return (L2B_RETURN_RUNON).
+    l2b_ret: bool,
+    /// The lines of the current run (L2B_RUN_LINES), oldest first.
+    l2b_run_lines: Vec<u32>,
     /// A call from L2 code ran since the last refill in L2: leaving L2
     /// for L1, the return comes back as from a CJUMP (L2B_BACK).
     l2_call_push: bool,
@@ -2653,11 +2657,13 @@ const L2B_FAR: u64 = 1024;
 /// returns from a call or CJUMP that left L2 for L1.  The board, in
 /// probes: a small L2 function called from L1 stays warm with two other
 /// small L2 functions or 40 parcels of other L2 code run between its
-/// calls and goes cold with three, or with 56 parcels (six lines give
-/// both steps; eight kept it warm up to four functions and 128 parcels,
-/// five went cold a step early); straight code that runs five lines
-/// and comes back to its first finds it warm; a cold costly straddle
-/// costs about 55 cycles, a warm one 19; a call from L2 into L1 and
+/// calls and goes cold with three, or with 56 parcels (six lines gave
+/// both steps before the return's run-on, L2B_RETURN_RUNON, was
+/// modelled; with it eight do, but 2 lines between, where the board
+/// pays about half the cold cost, are 23 % cheap); straight code that
+/// runs five lines and comes back to its first finds it warm; a cold
+/// costly straddle costs about 55 cycles, a warm one 19; a call from L2
+/// into L1 and
 /// back costs 8 to 11 more than a jump; lb's first segment copied 24
 /// parcels into a line takes 150 cycles cold and 82 warm, 108 and 66
 /// when its code crosses a 4 KB boundary
@@ -2667,7 +2673,35 @@ const L2B_FAR: u64 = 1024;
 /// cases that run L2 code (all within 1.6 %).  A cold call of the small
 /// function costs 114 cycles more than a warm one where the board takes
 /// 76: still open.
-const L2B_LINES: usize = 6;
+/// 2026-12-25 board probes (an L2 leaf called from L1, its return's
+/// run-on lines (L2B_RETURN_RUNON) then 0 to 7 cold calls of other L2
+/// leaves, each filling its own line and one or two run-on lines, then
+/// a call into one of the leaf's run-on lines): that line stays warm
+/// with 7 newer lines in the buffer and goes cold with 8, whether the
+/// other calls fill 2 or 3 lines each.
+const L2B_LINES: usize = 8;
+/// A fill of the line after the last one filled, with no jump to
+/// another line in between, continues a run; a run of more than
+/// L2B_RUN_LINES lines gives up its own first line rather than the
+/// buffer's oldest.  2026-12-25 board probes: straight code that leaves
+/// its first line, runs on through five more lines and jumps back finds
+/// that first line cold (four more: warm); a line of another place,
+/// called once or never run, stays warm through 1 to 10 lines of
+/// straight code elsewhere (the buffer's 8 alone would drop it after
+/// 6); 16 lines of straight code drop everything older.
+const L2B_RUN_LINES: usize = 6;
+/// After a return (a delayed indirect jump or an RTS), to L1 or within
+/// L2, the fetch has run on L2B_RETURN_RUNON parcels past the return's
+/// last parcel: the lines up to there are filled, without delaying the
+/// next fill, and the ones the buffer holds are made most recent (so
+/// 16 lines of straight code, run after a call and its run-on, drop the
+/// call's line, as on the board).  2026-12-25 board probes (an L2 leaf
+/// returning to L1 or to an L2 caller at every offset of its line, then
+/// a call into the line after or the one after that): the second is
+/// warm exactly when the
+/// return's last parcel + 47 or 48 reaches it, the third never; a cold
+/// entry right after costs no more for those fills.
+const L2B_RETURN_RUNON: u32 = 47;
 const L2B_PORT: u64 = 12;
 const L2B_FILL_AHEAD: u64 = 19;
 const L2B_FILL_DEMAND: u64 = 36;
@@ -3058,6 +3092,8 @@ impl<'p> Machine<'p> {
             prev_in_l2: false,
             landed: false,
             cjumped_out_of_l2: false,
+            l2b_ret: false,
+            l2b_run_lines: Vec::new(),
             l2_call_push: false,
             l2_last_pc: 0,
             l2b_origin: 0,
@@ -4886,6 +4922,20 @@ impl<'p> Machine<'p> {
         wait
     }
 
+    /// After a return the fetch has filled the lines up to
+    /// L2B_RETURN_RUNON past its last parcel (that constant's comment),
+    /// leaving the port as it was.
+    fn l2b_return_runon(&mut self, now: u64) {
+        let port = self.l2b_port;
+        let end = self.l2b_end;
+        for line in end / 32..=(end + L2B_RETURN_RUNON) / 32 {
+            if self.l2b_touch(line).is_none() {
+                self.l2b_fill(line, now, L2B_FILL_AHEAD);
+            }
+        }
+        self.l2b_port = port;
+    }
+
     /// The ready cycle of `line` if the buffer holds it, made most recent.
     fn l2b_touch(&mut self, line: u32) -> Option<u64> {
         let k = self.l2b_lines.iter().position(|&(l, _)| l == line)?;
@@ -4906,6 +4956,15 @@ impl<'p> Machine<'p> {
         self.l2b_fill_line = line;
         self.l2b_port = start + hold;
         self.l2b_lines.retain(|&(l, _)| l != line);
+        if self.l2b_run_lines.last().is_some_and(|&l| l + 1 == line) {
+            self.l2b_run_lines.push(line);
+            if self.l2b_run_lines.len() > L2B_RUN_LINES {
+                let first = self.l2b_run_lines.remove(0);
+                self.l2b_lines.retain(|&(l, _)| l != first);
+            }
+        } else {
+            self.l2b_run_lines = vec![line];
+        }
         self.l2b_lines.insert(0, (line, start + lat));
         self.l2b_lines.truncate(L2B_LINES);
         start - t
@@ -10673,6 +10732,9 @@ impl<'p> Machine<'p> {
             }
             let now = self.cycles + std::mem::take(&mut self.l2b_due);
             self.cycles = now + self.l2b_ask(self.l2b_end + 1, now, None);
+            if std::mem::take(&mut self.l2b_ret) {
+                self.l2b_return_runon(self.cycles);
+            }
         }
         if is_l2_code(pc) {
             if self.refill {
@@ -10686,6 +10748,7 @@ impl<'p> Machine<'p> {
                 // starts empty, the fetch from the running instruction,
                 // whose lines the fetch without the buffer brought.
                 self.l2b_lines.clear();
+                self.l2b_run_lines.clear();
                 if from_l2 && !self.refill {
                     let now = self.cycles;
                     self.l2b_lines.push((pc / 32, now));
@@ -10730,6 +10793,12 @@ impl<'p> Machine<'p> {
                 if self.refill || !from_l2 {
                     let now = self.cycles;
                     let mut extra = 0;
+                    if from_l2 && std::mem::take(&mut self.l2b_ret) {
+                        self.l2b_return_runon(now);
+                    }
+                    if self.l2b_run_lines.last() != Some(&(pc / 32)) {
+                        self.l2b_run_lines.clear();
+                    }
                     if from_l2 {
                         self.l2b_near_fwd = self.l2b_loop && pc > self.l2b_end && pc - self.l2b_end <= L2B_REACH_FWD;
                         self.l2b_far_back = !self.l2b_loop && self.l2b_end >= pc + L2B_REACH_LOOP && self.l2b_run > L2B_EXIT_RUN;
@@ -10816,6 +10885,9 @@ impl<'p> Machine<'p> {
                 self.l2b_end = pc + dec.len - 1;
                 self.l2b_cond_branch = dec.instr.as_ref().is_ok_and(|i| Self::is_branch_instr(i) && Self::instr_cond(i).is_some_and(|c| c != 31));
                 self.l2b_indirect = matches!(dec.instr, Ok(Instruction::IndirectBranch { .. }));
+                if dec.instr.as_ref().is_ok_and(Self::is_branch_instr) {
+                    self.l2b_ret = matches!(dec.instr, Ok(Instruction::IndirectBranch { call: false, delayed: true, .. } | Instruction::Return { .. }));
+                }
                 if (1..=L2B_TOP_WORD_RUN).contains(&self.l2b_run) && dec.instr.as_ref().is_ok_and(Self::is_branch_instr) {
                     self.l2b_top_word = (L2B_TOP_WORD[(self.l2b_origin % 4) as usize], self.l2b_origin);
                 }
@@ -17097,6 +17169,44 @@ mod tests {
         assert!(entry(30, 1) < entry(28, 1) + L2B_TARGET_MISS, "{} {}", entry(30, 1), entry(28, 1));
         let warm = |o: u32| entry(o, 9) - entry(o, 1);
         assert!(warm(30) >= warm(28) + 8 * L2B_TARGET_MISS, "{} {}", warm(30), warm(28));
+    }
+
+    /// A run of straight code longer than L2B_RUN_LINES gives up its own
+    /// first line, not an older line of another place.
+    #[test]
+    fn a_long_run_gives_up_its_own_first_line() {
+        let p = Box::leak(Box::new(program_laid_out(0xb8_0400, &["NOP"])));
+        let mut m = zeroed(p);
+        let other = 0xb8_1000 / 32;
+        let first = 0xb8_0400 / 32;
+        m.l2b_fill(other, 0, L2B_FILL_DEMAND);
+        for k in 0..=L2B_RUN_LINES as u32 {
+            m.l2b_fill(first + k, 100 * u64::from(k) + 100, L2B_FILL_AHEAD);
+        }
+        let held = |m: &Machine<'_>, l: u32| m.l2b_lines.iter().any(|&(x, _)| x == l);
+        assert!(!held(&m, first));
+        assert!(held(&m, first + 1));
+        assert!(held(&m, other));
+    }
+
+    /// After a return the fetch has filled the lines up to
+    /// L2B_RETURN_RUNON past its last parcel, without taking the port.
+    #[test]
+    fn a_return_finds_the_fetch_run_on() {
+        let at = |off: u32| {
+            let line = 0xb8_0400;
+            let p = Box::leak(Box::new(program_laid_out(line, &["NOP"])));
+            let mut m = zeroed(p);
+            m.l2b_end = line + off;
+            m.l2b_port = 5000;
+            m.l2b_return_runon(1000);
+            assert_eq!(m.l2b_port, 5000);
+            let mut lines: Vec<u32> = m.l2b_lines.iter().map(|&(l, _)| l * 32 - line).collect();
+            lines.sort();
+            lines
+        };
+        assert_eq!(at(31 - L2B_RETURN_RUNON % 32), vec![0, 32]);
+        assert_eq!(at(32 - L2B_RETURN_RUNON % 32), vec![0, 32, 64]);
     }
 
     /// The fetch's run-on past a taken conditional or indirect jump
