@@ -166,6 +166,24 @@
      4 cases 0.06 to 0.15 pt dearer; sets, fmt sweep unchanged).
      Left: placement 14 (-2.8 %): the far run-on fixes it only with the
      prologue, dispatch and tail terms fixed together.
+   - 2026-12-25, the fetch's run-on past taken jumps landed (todo
+     notes, agents 26m to 26o): after a taken conditional jump, near or
+     far, out of a segment of more than three instructions the fetch has
+     run on to 10 past the start of the third instruction after it and
+     fills the lines up to there, each fill holding the port 34 (and a
+     lookahead fill 5 or more past the jump holds it too); after an
+     indirect jump (a switch's dispatch) to 16 past it, holding 22; a
+     cold target's straddle costs no target miss; a far refill costs
+     what a near one does.  Corpus L2 worst 1.79 -> 1.46 %, mean 0.193
+     -> 0.093 %, 53 cases closer and 6 further by more than 0.05 pt;
+     long_branch's placements worst 2.77 -> 2.56 %, over 2 % 3 -> 1;
+     sets 399 and 400 3.51 -> 3.55 % and 3.34 -> 3.36 %; fmt sweep
+     +2.31 -> +2.25 % mean, worst 3.38 -> 3.31 %.
+   - Left: placement 1 (and its copies 17 and 33), -0.9 -> -2.6 %:
+     its second call's dispatch target is the line just past the
+     common tail's end, warm in selsim only because the lookahead ran
+     on past the first call's return; what the buffer keeps over a
+     return to L1 and a call back is unmeasured.
 
 # New items (from fuzzing)
 
