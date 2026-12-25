@@ -1319,6 +1319,33 @@ impl Producer {
     }
 }
 
+/// A compute's results a broadcast load beside it wrote over
+/// (`Machine::over_by_load`).
+#[derive(Debug, Clone, Copy)]
+struct OverLoad {
+    /// Instruction count of the compute and load.
+    at: u64,
+    /// The registers.
+    mask: u16,
+    /// The compute's values.
+    made: [u64; 16],
+    /// The load's values.
+    loaded: [u64; 16],
+    /// The load went through PM (I9).
+    pm: bool,
+    /// A float ALU or multiplier result (`Producer::late_for_move`).
+    late: bool,
+    /// The instruction running reads the compute's values from the file
+    /// (`over_begin`).
+    swapped: bool,
+    /// The cycle count after the compute and load.
+    c0: u64,
+    /// The cycles from there to the instruction running's compute's
+    /// reading of its operands, but for a wait for the registers written
+    /// over (`over_begin`).
+    e: u64,
+}
+
 /// `Machine::watch`, which a copy of the machine does not take.
 pub struct Watch<'p>(pub Option<Box<dyn FnMut(u32, u64) + 'p>>);
 
@@ -2003,6 +2030,19 @@ pub struct Machine<'p> {
     /// A copy of the machine running such an instruction as if its
     /// condition held: (instruction, PEy).
     fwd_force: Option<(u64, bool)>,
+    /// What the compute of the instruction running wrote, out of SIMD
+    /// (`compute`): (instruction, registers, values, whether a move out
+    /// of the PE waits for them, `late_for_move`).
+    made: (u64, u16, [u64; 16], bool, [Producer; 16]),
+    /// The instruction running wrote a broadcast load's complement data
+    /// register (`load_via_bus`, `lw_broadcast_y`), through PM or not.
+    bcast_at: (u64, bool),
+    /// A compute's results that a broadcast load beside it wrote over,
+    /// for the readers the board still gives them to (`over_by_load`):
+    /// (instruction, registers, the compute's values, the load's through
+    /// PM, the results late for a move, the load's values while the
+    /// instruction after runs on the compute's).
+    over: Option<OverLoad>,
     /// Cycle count at the same, and at the same before the running
     /// instruction.
     flags_cycle: [u64; 5],
@@ -3038,6 +3078,9 @@ impl<'p> Machine<'p> {
             dues_added: (u64::MAX, Vec::new()),
             fwd_stale: [None, None],
             fwd_force: None,
+            made: (u64::MAX, 0, [0; 16], false, [Producer::default(); 16]),
+            bcast_at: (u64::MAX, false),
+            over: None,
             flags_cycle: [0; 5],
             flags_before: [0; 5],
             rs_pre: ([0; 16], [0; 16]),
@@ -4746,6 +4789,30 @@ impl<'p> Machine<'p> {
 
     /// Register-to-register transfer: data registers move all 40 bits.
     fn transfer(&mut self, dst: u32, src: u32) -> Result<(), String> {
+        let out = self.over_move_out(dst, src);
+        let res = self.transfer_now(dst, src);
+        self.over_move_back(out);
+        res
+    }
+
+    /// A move out of the data registers reads a broadcast load's word
+    /// where `over_begin` put a compute's (the board, 2026-12-25: `S10 =
+    /// R3`, `USTAT1 = R3`, `PX1 = R3`, `I3 = R3`): the register to put
+    /// back (`over_move_back`).
+    fn over_move_out(&mut self, dst: u32, src: u32) -> Option<usize> {
+        let o = self.over.filter(|o| o.swapped && (src >> 4) & 0xF == 0 && (dst >> 4) & 0xF != 0 && o.mask & 1 << (src & 15) != 0)?;
+        let k = (src & 15) as usize;
+        self.r[k] = o.loaded[k];
+        Some(k)
+    }
+
+    fn over_move_back(&mut self, out: Option<usize>) {
+        if let (Some(k), Some(o)) = (out, self.over) {
+            self.r[k] = o.made[k];
+        }
+    }
+
+    fn transfer_now(&mut self, dst: u32, src: u32) -> Result<(), String> {
         // Between PX and a data register 40 bits move, PX's upper 40
         // (Programming Reference, PX to Data Register Transfers; the
         // board, 2026-12-08: `PX = R11` with R11's low eight bits 0xE0
@@ -7341,6 +7408,7 @@ impl<'p> Machine<'p> {
         self.set_ureg(ureg, w)?;
         if !self.simd {
             self.set_ureg(complement(ureg), w)?;
+            self.bcast_at = (self.instret, n >= 8);
         }
         Ok(())
     }
@@ -7362,6 +7430,9 @@ impl<'p> Machine<'p> {
             let a = lw_base(addr);
             (self.read32(a)?, self.read32(a + if is_byte_space(a) { 4 } else { 1 })?)
         };
+        if !self.simd {
+            self.bcast_at = (self.instret, n >= 8);
+        }
         self.set_ureg(complement(ureg), w)?;
         self.set_ureg(complement(ureg ^ 1), w2)
     }
@@ -9452,12 +9523,183 @@ impl<'p> Machine<'p> {
         if Self::is_fifo_op(op) {
             self.fifo_ran[usize::from(self.pey)] = self.instret;
         }
-        self.fwd_read(&Self::compute_writes(op), &Self::compute_reads(op), matches!(op, ComputeOp::Shift(_)), |m| m.compute_op(op))
+        let mul = matches!(op, ComputeOp::Mul(_) | ComputeOp::Dmul(_));
+        self.fwd_read(&Self::compute_writes(op), &Self::compute_reads(op), matches!(op, ComputeOp::Shift(_)), mul, |m| m.compute_op(op))
     }
 
     /// Run `f`, a compute reading `reads` and writing `writes`, on the
     /// operands `fwd_stale` gives it.
-    fn fwd_read(&mut self, writes: &[u32], reads: &[u32], shifter: bool, f: impl FnOnce(&mut Self) -> Result<(), String>) -> Result<(), String> {
+    fn fwd_read(&mut self, writes: &[u32], reads: &[u32], shifter: bool, mul: bool, f: impl FnOnce(&mut Self) -> Result<(), String>) -> Result<(), String> {
+        let over = self.over_reads(reads, mul);
+        let real = self.r;
+        for &(k, v) in &over {
+            self.r[k] = v;
+        }
+        let res = self.fwd_read_stale(writes, reads, shifter, f);
+        for &(k, _) in &over {
+            if !writes.contains(&(k as u32)) {
+                self.r[k] = real[k];
+            }
+        }
+        self.note_made(writes);
+        res
+    }
+
+    /// What a compute reading `reads` (by a multiply alone, `mul`) takes
+    /// in place of the file's values after a broadcast load wrote over a
+    /// compute's results (`over_by_load`): (register, value).  Out of
+    /// SIMD the board gives the compute's results to a compute reading
+    /// them up to two cycles after a load through I1, one after a load
+    /// through I9, and not then for a float ALU or multiplier result; a
+    /// multiply of the register by itself reads the load's word (the
+    /// board, 2026-12-25, grids g2 to g7: `R3 = R1 + R2`, `F3 = RSQRTS
+    /// F1`, `R3 = R1 * R2 (SSI)`, `R3 = SAT MRB (UF)`, `R3 = LSHIFT R1 BY
+    /// R4`, a multifunction's product or difference, under a condition or
+    /// not, beside `S3 = DM(I1, M1)`, `S3 = PM(I9, M8)` or the long word
+    /// `S3 = DM(I1, M1) (LW)` with R2's compute, BDCST1 and BDCST9 set;
+    /// then, at once or after a NOP, `R11 = PASS R3`, `F11 = F3 + F3`,
+    /// `R11 = LSHIFT R3 BY 1`, `R11 = FEXT R3 BY 1:25`, a dual add, `R11
+    /// = R3 * R7 (SSI)`, `R11 = R7 * R3 (SSI)`, `MRF = MRF + R3 * R7
+    /// (SSF)`, `F11 = F3 * F7` and a multifunction's multiply read R3 as
+    /// the compute made it, `R11 = R3 * R3 (SSI)`, `MRF = R3 * R3 (SSF)`
+    /// and `F11 = F3 * F3` as loaded; a product or a float result made
+    /// between, or a dual store in one block, which take the cycle
+    /// more, leave the read the loaded word; insn_fuzz seed 1798049104,
+    /// block 94, and the OVER_SHARE group's seeds 1798049100-6).
+    fn over_reads(&self, reads: &[u32], mul: bool) -> Vec<(usize, u64)> {
+        let Some(o) = self.over.filter(|_| !self.simd && !self.pey) else {
+            return Vec::new();
+        };
+        let regs = reads.iter().map(|&r| r as usize).filter(|&k| k < 16 && o.mask & 1 << k != 0);
+        // A multiply of the register by itself reads the load's word.
+        let squared = |k: usize| mul && reads.iter().filter(|&&r| r as usize == k).count() > 1;
+        if o.swapped {
+            // The file holds the compute's values.
+            return regs.filter(|&k| squared(k)).map(|k| (k, o.loaded[k])).collect();
+        }
+        let seen = if o.pm { o.e <= 1 && !o.late } else { o.e <= 2 };
+        if seen {
+            regs.filter(|&k| !squared(k)).map(|k| (k, o.made[k])).collect()
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// The registers a compute of the instruction running wrote, with
+    /// their values (`over_by_load`).
+    fn note_made(&mut self, writes: &[u32]) {
+        if self.simd || self.pey {
+            return;
+        }
+        if self.made.0 != self.instret {
+            self.made = (self.instret, 0, [0; 16], false, [Producer::default(); 16]);
+        }
+        for &w in writes {
+            let k = (w & 15) as usize;
+            if w < 16 {
+                self.made.1 |= 1 << k;
+                self.made.2[k] = self.r[k];
+                self.made.3 |= self.producers[k].late_for_move();
+                self.made.4[k] = self.producers[k];
+            }
+        }
+    }
+
+    /// After an instruction: out of SIMD a broadcast load beside a
+    /// compute writing the complement of the register loaded, or the
+    /// other of its long word's pair, leaves the load's word in the
+    /// register, but the next instructions read the compute's for a
+    /// while (the board, 2026-12-25: `F3 = RSQRTS F1, S3 = DM(I1, M1)
+    /// (LW)` with BDCST1 then `DM(I1, M1) = R8, PM(I8, M9) = R3` stores
+    /// RSQRTS's NaN; insn_fuzz seed 1798049104, block 94; `over_reads`,
+    /// `over_begin`).  Then the readers' window ends (`over_end`).
+    fn over_by_load(&mut self) {
+        let now = self.instret;
+        if self.simd || self.made.0 != now || self.bcast_at.0 != now {
+            return;
+        }
+        let (_, written, made, late, prod) = self.made;
+        let mask = (0..16).filter(|&k| written & 1 << k != 0 && self.r[k] != made[k]).fold(0u16, |m, k| m | 1 << k);
+        // The readers wait for the compute's result as if no load had
+        // written over it (the board, 2026-12-25, grid g5: after `R3 = R1
+        // * R2 (SSI), S3 = DM(I1, M0)`, `R11 = PASS R3, DM(I0, M0) = R3`
+        // stores the loaded word, waiting for the product, where `DM(I0,
+        // M0) = R3` alone stores the product).
+        for k in (0..16).filter(|&k| mask & 1 << k != 0) {
+            self.producers[k] = prod[k];
+        }
+        if mask != 0 {
+            self.over = Some(OverLoad { at: now, mask, made, loaded: self.r, pm: self.bcast_at.1, late, swapped: false, c0: self.cycles, e: 0 });
+        }
+    }
+
+    /// Before each instruction after a broadcast load wrote over a
+    /// compute's results (`over_by_load`): the cycles from the load to
+    /// the instruction's reading its operands, its wait for them counted
+    /// (`OverLoad::e`).  One cycle on, after a load through I1, it stores,
+    /// and moves to another data register, the compute's values, as its
+    /// computes read them (the board, 2026-12-25, grids g2 to g7: after
+    /// `R3 = R1 + R2, S3 = DM(I1, M1)`, `DM(I0, M0) = R3`, the same as a
+    /// long or short word, `PM(I8, M8) = R3`, `DM(I0, M0) = R3, PM(I8,
+    /// M8) = R5`, `R11 = PASS R3, DM(I0, M0) = R3` and `R10 = R3` take
+    /// the compute's R3, `S10 = R3`, `USTAT1 = R3`, `PX1 = R3` and `I3 =
+    /// R3` the load's, and with a NOP between, or after `R3 = R1 * R2
+    /// (SSI), S3 = DM(I1, M0)` with `R11 = PASS R3` waiting for the
+    /// product, all the load's; after a load through I9 all the load's).
+    /// So the file holds the compute's values while it runs, and a move
+    /// out of the data registers reads the load's (`over_reads`,
+    /// `over_move_out`).
+    fn over_begin(&mut self, instr: &Instruction) {
+        let Some(o) = self.over else { return };
+        if self.simd {
+            return;
+        }
+        // The compute's wait for its operands, and for those but the
+        // registers written over, whose wait ends with the compute's
+        // values there.
+        let op = Self::instr_compute(instr);
+        let stall = op.map_or(0, |op| self.operand_wait(&op));
+        let kept = self.producers;
+        for k in (0..16).filter(|&k| o.mask & 1 << k != 0) {
+            self.producers[k] = Producer::default();
+        }
+        let other = op.map_or(0, |op| self.operand_wait(&op));
+        self.producers = kept;
+        let base = self.cycles.wrapping_sub(o.c0);
+        let Some(o) = self.over.as_mut() else { return };
+        o.e = base + other;
+        if o.pm || base + stall > 1 {
+            return;
+        }
+        o.swapped = true;
+        for k in (0..16).filter(|&k| o.mask & 1 << k != 0) {
+            self.r[k] = o.made[k];
+        }
+    }
+
+    /// After an instruction `over_begin` ran on the compute's values: a
+    /// register it did not write takes the load's back; and once the
+    /// readers' window has closed, the record goes.
+    fn over_end(&mut self) {
+        let Some(mut o) = self.over else { return };
+        let d = self.instret.wrapping_sub(o.at);
+        if d == 0 {
+            return;
+        }
+        let mask = o.mask;
+        for k in (0..16).filter(|&k| mask & 1 << k != 0) {
+            let now = if o.swapped { o.made[k] } else { o.loaded[k] };
+            if self.r[k] == now {
+                self.r[k] = o.loaded[k];
+            } else {
+                o.mask &= !(1 << k);
+            }
+        }
+        o.swapped = false;
+        self.over = (d < 2 && o.mask != 0).then_some(o);
+    }
+
+    fn fwd_read_stale(&mut self, writes: &[u32], reads: &[u32], shifter: bool, f: impl FnOnce(&mut Self) -> Result<(), String>) -> Result<(), String> {
         let pe = usize::from(self.pey);
         let Some((at, alt, mask, to_shift, hold)) = self.fwd_stale[pe] else {
             return f(self);
@@ -11384,7 +11626,10 @@ impl<'p> Machine<'p> {
             }
             _ => Vec::new(),
         };
+        self.over_begin(&instr);
         let halted = self.exec(&instr, pc, next, in_delay);
+        self.over_end();
+        self.over_by_load();
         self.dp_mul_skipped(&instr);
         let now = self.instret;
         // Taken, not delayed, the instruction after the branch in memory
@@ -14289,6 +14534,7 @@ impl<'p> Machine<'p> {
                     let data = (dst_ureg >> 4) & 0xF == 0 && (src_ureg >> 4) & 0xF == 0;
                     // R or S: 40 bits (`is_data40`).
                     let data40 = is_data40(dst_ureg) && is_data40(src_ureg);
+                    let out = self.over_move_out(dst_ureg, src_ureg);
                     let v40 = self.d40(src_ureg);
                     self.frame_read_wait(src_ureg);
                     if !data {
@@ -14308,6 +14554,7 @@ impl<'p> Machine<'p> {
                     } else {
                         None
                     };
+                    self.over_move_back(out);
                     let latch = self.alu_latch;
                     if let Some(c) = compute {
                         self.compute(&c)?;
@@ -14415,7 +14662,7 @@ impl<'p> Machine<'p> {
                         self.cycles += 1;
                         self.compute_held += 1;
                     }
-                    self.fwd_read(&Self::imm_shift_writes(shift_type, sub_op, rn), &Self::imm_shift_reads(shift_type, sub_op, rn, rx), true, |m| m.imm_shift(shift_type, sub_op, imm, rn, rx, data_hi))?;
+                    self.fwd_read(&Self::imm_shift_writes(shift_type, sub_op, rn), &Self::imm_shift_reads(shift_type, sub_op, rn, rx), true, false, |m| m.imm_shift(shift_type, sub_op, imm, rn, rx, data_hi))?;
                     self.set_flags(&[FLAGS_SHIFT]);
                     if late {
                         self.mark_cond_late();
@@ -14472,7 +14719,7 @@ impl<'p> Machine<'p> {
                         self.cycles += 1;
                         self.compute_held += 1;
                     }
-                    self.fwd_read(&Self::imm_shift_writes(shift_type, sub_op, rn), &Self::imm_shift_reads(shift_type, sub_op, rn, rx), true, |m| m.imm_shift(shift_type, sub_op, imm, rn, rx, len_hi))?;
+                    self.fwd_read(&Self::imm_shift_writes(shift_type, sub_op, rn), &Self::imm_shift_reads(shift_type, sub_op, rn, rx), true, false, |m| m.imm_shift(shift_type, sub_op, imm, rn, rx, len_hi))?;
                     self.set_flags(&[FLAGS_SHIFT]);
                     match stored {
                         Some(v) => self.write32(self.simd_word_addr(addr), v)?,
@@ -22164,6 +22411,62 @@ mod tests {
         assert_eq!(with("BIT SET MODE1 0xA00000"), 0x11);
         assert_eq!(with("BIT SET MODE1 0x200000"), 0x22);
         assert_eq!(with("NOP"), 0);
+    }
+
+    /// Out of SIMD a broadcast load beside a compute writing the load's
+    /// complement leaves the loaded word, but after a load through I1
+    /// the next instruction's compute, store and move to a data register
+    /// take the compute's result, and so does the compute of the one
+    /// after; after one through I9 the next compute alone, not for a
+    /// product (the board, 2026-12-25; insn_fuzz seed 1798049104, block
+    /// 94, where a dual store after `F3 = RSQRTS F1, S3 = DM(I1, M1)
+    /// (LW)` stored RSQRTS's NaN).
+    #[test]
+    fn a_broadcast_load_over_a_compute_leaves_its_result_a_while() {
+        let at = |rest: &[&str]| {
+            let mut v = vec![
+                "R1 = 0x11", "I0 = 0x2C0000", "M4 = 0", "DM(I0, M4) = R1", "I1 = 0x2C0000", "M5 = 0", "I9 = 0x2C0000",
+                "M13 = 0", "I2 = 0x2C0010", "M6 = 0", "R2 = 0x100", "R4 = 0x200", "BIT SET MODE1 0xC00000", "NOP", "NOP",
+            ];
+            v.extend(rest);
+            run(&v)
+        };
+        let dm = "R3 = R2 + R4, S3 = DM(I1, M5)";
+        let mut m = at(&[dm, "R10 = PASS R3, DM(I2, M6) = R3", "R11 = PASS R3", "R13 = PASS R3"]);
+        assert_eq!((m.rf(3), m.rf(10), m.read32(0x2C0010).unwrap(), m.rf(11), m.rf(13)), (0x11, 0x300, 0x300, 0x300, 0x11));
+        let m = at(&[dm, "R10 = R3", "R11 = R3"]);
+        assert_eq!((m.rf(10), m.rf(11)), (0x300, 0x11));
+        // A multiply of the register by itself reads the load's word,
+        // of it and another the compute's.
+        let m = at(&[dm, "R10 = R3 * R3 (SSI)"]);
+        assert_eq!(m.rf(10), 0x121);
+        let m = at(&[dm, "R11 = R3 * R2 (SSI)"]);
+        assert_eq!(m.rf(11), 0x30000);
+        // A cycle more before the read: the load's word.
+        let m = at(&[dm, "R9 = R2 * R4 (SSI)", "R10 = R3 + R9"]);
+        assert_eq!(m.rf(10), 0x20011);
+        // A product: the next instruction's compute waits for it, and so
+        // its store reads the load's word; a store alone the product.
+        let mul = "R3 = R2 * R4 (SSI), S3 = DM(I1, M5)";
+        let mut m = at(&[mul, "R10 = PASS R3, DM(I2, M6) = R3"]);
+        assert_eq!((m.rf(10), m.read32(0x2C0010).unwrap()), (0x20000, 0x11));
+        let mut m = at(&[mul, "DM(I2, M6) = R3"]);
+        assert_eq!(m.read32(0x2C0010).unwrap(), 0x20000);
+        let m = at(&[dm, "USTAT1 = R3", "R11 = PASS R3"]);
+        assert_eq!((m.ureg(0x70).unwrap(), m.rf(11)), (0x11, 0x300));
+        let mut m = at(&[dm, "NOP", "DM(I2, M6) = R3"]);
+        assert_eq!(m.read32(0x2C0010).unwrap(), 0x11);
+        // A long word's pair: R2's complement S2 is the other of S3's.
+        let m = at(&["R2 = R2 + R4, S3 = DM(I1, M5) (LW)", "R10 = PASS R2"]);
+        assert_eq!(m.rf(10), 0x300);
+        let pm = "R3 = R2 + R4, S3 = PM(I9, M13)";
+        let mut m = at(&[pm, "R10 = PASS R3, DM(I2, M6) = R3", "R11 = PASS R3"]);
+        assert_eq!((m.rf(3), m.rf(10), m.read32(0x2C0010).unwrap(), m.rf(11)), (0x11, 0x300, 0x11, 0x11));
+        let m = at(&["R3 = R2 * R4 (SSI), S3 = PM(I9, M13)", "R10 = PASS R3"]);
+        assert_eq!(m.rf(10), 0x11);
+        // Not in SIMD, where the load wins at once.
+        let m = at(&["BIT SET MODE1 0x200000", "NOP", "NOP", dm, "R10 = PASS R3"]);
+        assert_eq!(m.rf(10), 0x11);
     }
 
     /// A product made beside a dual move in one block is ready for the

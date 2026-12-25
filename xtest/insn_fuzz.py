@@ -26,7 +26,9 @@ with its slots and labels.  A block in ISA code (ISA_SHARE) has Type 10a
 besides.  A share of the blocks (STALE_SHARE) has one group more: a
 write of ASTATx, a float ALU compute under a condition that does not
 see it yet, and an add with carry or EXP (EX) reading the compute's
-result.
+result.  A share (OVER_SHARE) has a group setting BDCST1 and BDCST9 with
+a compute beside a broadcast load of its result's complement, then
+readers of the register.
 Then it stores R0-R15, S0-S15, ASTATx/y, STKYx/y, USTAT1-2, PX, MRF,
 MRB, the index registers and the bit FIFO; the C driver hashes them with
 the buffer and the words PX's 48-bit accesses reach (PXM; buf[64] on in
@@ -145,6 +147,14 @@ STALE_SHARE = 0.15
 # generator of its own (`block`).
 SFDAG_SHARE = 0.15
 
+# Of the blocks with a group that sets BDCST1 and BDCST9, then runs a
+# compute writing a data register beside a load through I1 or I9 of its
+# complement (or of the other of a long word's pair), the load writing
+# over the compute's result in SISD, then zero to two fillers and two
+# readers of that register: a compute, a store or a move (selsim's
+# over_by_load).  From a generator of its own (`block`).
+OVER_SHARE = 0.12
+
 
 # The IF table's codes (asm_fuzz.COND, Table 4-20), for raw words.
 from asm_fuzz import COND as COND_CODE  # noqa: E402
@@ -256,6 +266,38 @@ class Gen:
             return self.sfdag_in(r)
         finally:
             self.r = own
+
+    def over(self, r):
+        """BDCST1 and BDCST9 set, a compute beside a broadcast load writing
+        over its result, fillers and readers of the register, drawn from r
+        (`OVER_SHARE`)."""
+        own, self.r = self.r, r
+        try:
+            return self.over_in(r)
+        finally:
+            self.r = own
+
+    def over_in(self, r):
+        while True:
+            c = self.comp()
+            w = re.match(r"[RF](\d+) =", c)
+            if w:
+                break
+        n = int(w.group(1))
+        lw = r.random() < 0.3
+        s = n ^ (r.randrange(2) if lw else 0)
+        acc = r.choice(["DM(I1, M0)", "DM(I1, M1)", "PM(I9, M8)", "PM(I9, M9)"])
+        if r.random() < 0.2:
+            c = f"IF {self.cond()} {c}"
+        g = [f"BIT SET MODE1 0x{BDCST1 | BDCST9:X}", "NOP", f"{c}, S{s} = {acc}{' (LW)' if lw else ''}"]
+        x, y = self.reg(), self.reg()
+        rd = [f"R{x} = PASS R{n}", f"F{x} = F{n} + F{y}", f"R{x} = R{n} * R{y} (SSI)", f"R{x} = LSHIFT R{n} BY {r.randrange(-8, 9)}",
+              f"R{x} = R{n}", f"S{x} = R{n}", f"USTAT1 = R{n}", f"PX1 = R{n}", f"DM(I0, M0) = R{n}", f"PM(I8, M8) = R{n}",
+              f"DM(I0, M0) = R{n}, PM(I8, M8) = R{y}", f"DM(I0, M0) = R{n} (LW)", f"R{x} = PASS R{n}, DM(I0, M0) = R{n}",
+              f"R{x} = R{n} * R{4 + y % 4} (SSFR), R{y} = R{8 + x % 4} + R{12 + n % 4}" if n < 4 and x != y else f"R{x} = R{n} + R{y}"]
+        for _ in range(2):
+            g += [self.comp() if r.random() < 0.3 else "NOP" for _ in range(r.randrange(3))] + [r.choice(rd)]
+        return [t for t in g if not twice(t)]
 
     def sfdag_in(self, r):
         n, x, y = self.R(), self.R(), self.R()
@@ -862,6 +904,9 @@ def block(r, k, length):
     rf = random.Random(st["BFF0"] * 23 + st["BFF1"] * 29 + st["I9"] * 31)
     if rf.random() < SFDAG_SHARE:
         body.insert(rf.randrange(len(body) + 1), g.sfdag(rf))
+    ro = random.Random(st["BFF0"] * 37 + st["BFF1"] * 41 + st["I9"] * 43 + 1)
+    if ro.random() < OVER_SHARE:
+        body.insert(ro.randrange(len(body) + 1), g.over(ro))
     return st, body
 
 
