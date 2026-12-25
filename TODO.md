@@ -178,6 +178,15 @@
    register (DM and PM, Type-15 and the other forms, with and
    without modify), make selsim match, and add a regression test.
 
+92. [sim] Bit FIFO SF view, insn_fuzz after f98d69a4e (SFDAG_SHARE
+   group): seeds 1798048695 b49 (a regression of 217e28007: the wait
+   of a Type 15 store after a conditional store holds in VISA code
+   only), 1798048699 b130, 1798048722 b3, 1798048749 b111,
+   1798048753 b73 and 1798048763 b3 (older: an access or jump under
+   SF after two pointer changes close together, or in ISA code
+   after BITEXT from pointer 0).  Board grids by ISA/VISA, every
+   condition, regression tests, corpus A/B.
+
 # New items (other)
 
 94. [crash] selcc dies of a stack overflow on one expression of about
