@@ -178,3 +178,15 @@
    (every BITEXT/BITDEP/BFFWRP order and NU form).
 
 # New items (other)
+
+94. [crash] selcc dies of a stack overflow on one expression of about
+   7000 terms (6000 compiles; found by item 93, script
+   mixexpr.py in its scratch notes), before and after 16e44607d.  A
+   valid program must never crash the compiler.  Find every pass
+   that recurses on expression or statement depth (parser, lowering,
+   constant folding, type queries, emit, deep nesting of blocks,
+   parentheses, initialisers and declarators) and make each either
+   iterative or bounded with a clean error naming the limit, well
+   above what the C standard requires.  Add tests at and past each
+   limit; generated code stays byte-identical over the corpus.  Also
+   check selas and seld for the same on deep inputs.
