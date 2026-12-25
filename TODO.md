@@ -1,17 +1,3 @@
-89. [correctness] libsel's hand-written assembly puts mode-sensitive
-   instructions in the slot right after BIT SET/CLR MODE1 PEYEN, the
-   slot item 86 found the board sometimes runs in the new mode.  A
-   user's build counted 12 places in libsel/src/fft/*.s, for example
-   last_nat_lw.s:247 (R14 = R14 - 1 after BIT SET) and r4.s (R0 = 0
-   after a switch).  They may be harmless in either mode (a dead S
-   register, the same flags), but nothing tested it, and selcc's
-   new slot check covers only compiled code.  Find every MODE1 PEYEN
-   switch in all hand-written .s of the repo, decide each slot from
-   what both lanes do there, fix any that can differ, and add a
-   guard so hand-written assembly can't put such an instruction
-   there again (selas or a test over libsel, as selcc's check).
-   Check each changed routine on the board.
-
 78. [correctness] Our objects through the reference linker, the one
    direction of the interop fuzz still open.  xtest/obj_fuzz.py
    (26ecf7e3c, afef37496) runs forever without the reference tools;
