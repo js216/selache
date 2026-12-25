@@ -140,6 +140,18 @@
      is not this one: the per-entry errors of its test_and_branch
      calls are balanced, mean -0.4 cycles, by EMUCLK at each);
      s7 and s24 first passes at tops 12 and 13; the gap at 15 (s26).
+   - 2026-12-24 probes (todo notes, agent 26k): long_branch's per-call
+     error is the sum of a term by the case path's offset in its line
+     and one by the place of the function's prologue and common tail
+     (residual 2.3 cycles); both reproduce with each case's path alone
+     at chosen offsets.  Landed: a far jump out of a short segment waits
+     for the fill its fetch ran on to (probe errors 14.2 -> 5.6, 9.5 ->
+     5.9, 12.2 -> 7.1; corpus, placements, sets, fmt sweep unchanged).
+     Found, not landed: a run-on fill past a far conditional jump's end
+     takes placement 14 to -0.8 %, but the function's first, cold call
+     does not pay it on the board, so placements 3 and 4 go to +2.6 and
+     +2.3 %; that first-call difference and the prologue and tail term
+     (placement 15) are open.
 
 # New items (from fuzzing)
 
