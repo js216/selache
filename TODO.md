@@ -187,6 +187,17 @@
 
 # New items (from fuzzing)
 
+97. [sim] Adjacent PM accesses in VISA code (item 95, cfe1ee68a):
+   about 1 pair in 7 that selsim's unit rule lets share one conflict
+   miss pays two misses on the board.  A given image repeats exactly
+   (g3 rerun 0 of 168 changed), but the same code placed elsewhere
+   differs, and no address bit, cache set or pair kind explains it
+   yet; also g4's phase-1 16-then-32-bit bucket (6 of 12 one slow).
+   Grids and scripts in item 95's scratch notes.  One cycle each,
+   but a cycle can flip a later SF-timed jump, so insn_fuzz will keep
+   finding it.  Find the placement it depends on (code address, the
+   fetch's line, what the cache holds), model it, and rerun the grids.
+
 92. [sim] Bit FIFO SF view, insn_fuzz after f98d69a4e (SFDAG_SHARE
    group): seeds 1798048695 b49 (a regression of 217e28007: the wait
    of a Type 15 store after a conditional store holds in VISA code
