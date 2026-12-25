@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0xb341433f */
-/* @exp_ticks 0x6e75b */
-/* @sim_err 72391 */
+/* @exp_ticks 0x6e746 */
+/* @sim_err 72388 */
 
 /* A loop whose passes j and j + 1 may run at once on PEx and PEy, run
    with every count from 0 to 9 and with its pointers into one array at
