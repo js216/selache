@@ -10,7 +10,7 @@ use selelf::elf::{
 };
 
 use crate::error::Result;
-use crate::layout::{sw_pm_address, symbol_value, Layout, PlacedSection};
+use crate::layout::{sw_pm_address, symbol_value, Layout, PlacedIndex, PlacedSection};
 use crate::ldf_ast::SectionQualifier;
 use crate::resolve::{InputObject, SymbolTable, SHN_ABS};
 
@@ -143,6 +143,7 @@ pub fn generate(
         // Global symbols (sorted for deterministic output)
         let mut sorted_syms: Vec<_> = symtab.symbols.iter().collect();
         sorted_syms.sort_by_key(|(name, _)| name.as_str());
+        let index = PlacedIndex::new(&layout.placed);
         for (name, resolved) in sorted_syms {
             let name_off = sym_strtab.len() as u32;
             sym_strtab.extend_from_slice(name.as_bytes());
@@ -150,7 +151,7 @@ pub fn generate(
 
             // Its value and section: an absolute symbol is SHN_ABS, a
             // placed one is in the output section holding its input.
-            let (sym_value, shndx) = match symbol_value(&layout.placed, resolved) {
+            let (sym_value, shndx) = match symbol_value(&layout.placed, &index, resolved) {
                 Some((addr, Some(pi))) => {
                     let out = &layout.placed[pi].output_name;
                     let i = output_sections.iter().position(|s| &s.name == out).unwrap_or(0);

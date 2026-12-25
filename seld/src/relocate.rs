@@ -12,7 +12,7 @@ use selelf::elf::{
 use selinstr::seq::SeqAddr;
 
 use crate::error::{Error, Result};
-use crate::layout::{symbol_value, PlacedSection, SymAddr};
+use crate::layout::{symbol_value, PlacedIndex, PlacedSection, SymAddr};
 use crate::ldf_ast::SectionQualifier;
 use crate::resolve::{InputObject, SymbolTable};
 
@@ -340,6 +340,8 @@ pub fn apply_relocations(
     symtab: &SymbolTable,
     placed: &mut [PlacedSection],
 ) -> Result<()> {
+    // Patching changes the sections' bytes, not which is where.
+    let index = PlacedIndex::new(placed);
     for (obj_idx, obj) in objects.iter().enumerate() {
         let rela_groups = collect_relas(obj);
         let syms = crate::resolve::read_symbols(obj);
@@ -352,12 +354,9 @@ pub fn apply_relocations(
             // symbols whose own defining sections are also dead.
             // The previous hard error here assumed every section
             // flowed through layout, which is no longer true.
-            let home_placed = placed
-                .iter()
-                .any(|ps| ps.object_idx == obj_idx && ps.input_section_idx == *target_sec_idx);
-            if !home_placed {
+            let Some(site_ps_idx) = index.get(obj_idx, *target_sec_idx) else {
                 continue;
-            }
+            };
             let mut stack: Vec<u32> = Vec::new();
             for rela in relas {
                 let sym_idx = (rela.r_info >> 8) as usize;
@@ -397,7 +396,7 @@ pub fn apply_relocations(
                                 .find_map(|a| symtab.symbols.get(&a))
                         })
                         .ok_or_else(|| Error::UnresolvedSymbol(sym_name.clone()))?;
-                    symbol_value(placed, resolved)
+                    symbol_value(placed, &index, resolved)
                         .map(|(a, _)| a)
                         .ok_or_else(|| {
                             Error::Relocation(format!(
@@ -411,23 +410,9 @@ pub fn apply_relocations(
                 } else {
                     // A local symbol: its own section in this object.
                     let sec_idx = sym.st_shndx as usize;
-                    find_symbol_address(obj_idx, sec_idx, sym.st_value, placed).ok_or_else(
+                    find_symbol_address(obj_idx, sec_idx, sym.st_value, placed, &index).ok_or_else(
                         || Error::Relocation(format!("symbol `{sym_name}` section not placed")),
                     )?
-                };
-
-                // Find the placed section containing the relocation site
-                let site_ps_idx = placed.iter().position(|ps| {
-                    ps.object_idx == obj_idx && ps.input_section_idx == *target_sec_idx
-                });
-                let site_ps_idx = match site_ps_idx {
-                    Some(i) => i,
-                    None => {
-                        return Err(Error::Relocation(format!(
-                            "relocation in `{}` targets section index {target_sec_idx} which is not placed",
-                            obj.path
-                        )));
-                    }
                 };
 
                 // A branch site and its target use the same address space.
@@ -526,11 +511,9 @@ fn find_symbol_address(
     section_idx: usize,
     st_value: u32,
     placed: &[PlacedSection],
+    index: &PlacedIndex,
 ) -> Option<SymAddr> {
-    placed
-        .iter()
-        .find(|ps| ps.object_idx == object_idx && ps.input_section_idx == section_idx)
-        .map(|ps| ps.symbol_address(st_value))
+    index.get(object_idx, section_idx).map(|i| placed[i].symbol_address(st_value))
 }
 
 /// Whether a relocation type patches a field of an instruction rather

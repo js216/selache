@@ -116,14 +116,37 @@ impl PlacedSection {
 /// `None` when its section was not placed.  The one rule for a symbol's
 /// value, for relocations, the image's symbol table, the map and the
 /// entry point alike.
-pub fn symbol_value(placed: &[PlacedSection], sym: &crate::resolve::ResolvedSymbol) -> Option<(SymAddr, Option<usize>)> {
+pub fn symbol_value(
+    placed: &[PlacedSection],
+    index: &PlacedIndex,
+    sym: &crate::resolve::ResolvedSymbol,
+) -> Option<(SymAddr, Option<usize>)> {
     if sym.section_idx == crate::resolve::SHN_ABS {
         return Some((SymAddr::absolute(sym.value), None));
     }
-    placed
-        .iter()
-        .position(|ps| ps.object_idx == sym.object_idx && ps.input_section_idx == sym.section_idx as usize)
+    index
+        .get(sym.object_idx, sym.section_idx as usize)
         .map(|i| (placed[i].symbol_address(sym.value), Some(i)))
+}
+
+/// Where each input section was placed: (object, its section index) to
+/// the index in `placed` (the first, were one placed twice).  Every
+/// symbol and relocation asks it; a scan of `placed` for each made a
+/// link quadratic in its sections (80 000 took a minute).
+pub struct PlacedIndex(BTreeMap<(usize, usize), usize>);
+
+impl PlacedIndex {
+    pub fn new(placed: &[PlacedSection]) -> Self {
+        let mut map = BTreeMap::new();
+        for (i, ps) in placed.iter().enumerate() {
+            map.entry((ps.object_idx, ps.input_section_idx)).or_insert(i);
+        }
+        PlacedIndex(map)
+    }
+
+    pub fn get(&self, object_idx: usize, section_idx: usize) -> Option<usize> {
+        self.0.get(&(object_idx, section_idx)).copied()
+    }
 }
 
 /// The executable's bytes for one address unit of a memory whose units
@@ -400,8 +423,8 @@ pub fn layout_by_heat(
     // that section. Without this, a wildcarded `$OBJS_LIBS(seg_pmco)`
     // spec placed in several output sections would duplicate every
     // library member's `seg_pmco` into each of them, overflowing the
-    // destination memory segments.
-    let mut claimed: std::collections::BTreeSet<(usize, usize)> = std::collections::BTreeSet::new();
+    // destination memory segments.  Each maps to its index in `placed`.
+    let mut claimed: BTreeMap<(usize, usize), usize> = BTreeMap::new();
 
     // Reserve allocations. Keyed by reserve base name; the value is a
     // mutable (start, length) pair in byte units. Each entry is
@@ -485,7 +508,7 @@ pub fn layout_by_heat(
     // needs, which is a real LDF gap.
     for (obj_idx, obj) in objects.iter().enumerate() {
         for (sec_idx, sec_name) in obj.section_names.iter().enumerate() {
-            if claimed.contains(&(obj_idx, sec_idx)) {
+            if claimed.contains_key(&(obj_idx, sec_idx)) {
                 continue;
             }
             if !live_sections.is_live(obj_idx, sec_idx) {
@@ -614,15 +637,16 @@ fn allocate_reserve(
 /// What a code section's function pays a run in each memory: its pinned
 /// accesses (`place::pinned`), the stack's in its block, the data's where
 /// an earlier rule put it.
-fn costs_by_memory(reads: &BTreeMap<crate::place::Target, f64>, placed: &[PlacedSection]) -> BTreeMap<String, f64> {
+fn costs_by_memory(
+    reads: &BTreeMap<crate::place::Target, f64>,
+    placed: &[PlacedSection],
+    claimed: &BTreeMap<(usize, usize), usize>,
+) -> BTreeMap<String, f64> {
     let mut cost: BTreeMap<String, f64> = BTreeMap::new();
     for (t, n) in reads {
         let mem = match t {
             crate::place::Target::Stack => Some(crate::place::STACK_MEMORY.to_string()),
-            crate::place::Target::Data(o, sct) => placed
-                .iter()
-                .find(|p| p.object_idx == *o && p.input_section_idx == *sct)
-                .map(|p| p.target_memory.clone()),
+            crate::place::Target::Data(o, sct) => claimed.get(&(*o, *sct)).map(|&i| placed[i].target_memory.clone()),
         };
         if let Some(m) = mem {
             *cost.entry(m).or_insert(0.0) += n;
@@ -668,11 +692,12 @@ fn held_for_later(
     memory: &str,
     objects: &[InputObject],
     variables: &BTreeMap<String, Vec<String>>,
-    claimed: &std::collections::BTreeSet<(usize, usize)>,
+    claimed: &BTreeMap<(usize, usize), usize>,
     live_sections: &LiveSections,
     stride: u32,
 ) -> Vec<((usize, usize), u32, bool)> {
     let mut held = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
     for (i, o) in later.iter().enumerate().filter(|(_, o)| o.target_memory == memory) {
         for spec in o.input_sections.iter().filter(|s| !s.sections.iter().any(|p| p.contains('*'))) {
             let refs = resolve_object_refs(&spec.objects, variables);
@@ -683,10 +708,10 @@ fn held_for_later(
                 for (si, name) in obj.section_names.iter().enumerate() {
                     let sec = &obj.sections[si];
                     if !spec.sections.iter().any(|p| section_matches(p, name))
-                        || claimed.contains(&(oi, si))
+                        || claimed.contains_key(&(oi, si))
                         || !live_sections.is_live(oi, si)
                         || (sec.sh_type != SHT_PROGBITS && sec.sh_type != SHT_NOBITS)
-                        || held.iter().any(|(k, _, _)| *k == (oi, si))
+                        || seen.contains(&(oi, si))
                         || later_memories(&later[..i], &obj.path, name, variables).iter().any(|m| m != memory)
                     {
                         continue;
@@ -694,6 +719,7 @@ fn held_for_later(
                     let Ok((bytes, in_align, _)) = footprint(sec, obj.kind(si), stride, o.qualifier) else { continue };
                     let align = o.alignment.unwrap_or(1).max(in_align).max(1);
                     let can_spill = named_later(&later[i + 1..], &obj.path, name, variables);
+                    seen.insert((oi, si));
                     held.push(((oi, si), bytes.div_ceil(stride.max(1)) + align - 1, can_spill));
                 }
             }
@@ -709,7 +735,7 @@ fn place_output_section(
     variables: &BTreeMap<String, Vec<String>>,
     cursors: &mut BTreeMap<String, SegmentCursor>,
     placed: &mut Vec<PlacedSection>,
-    claimed: &mut std::collections::BTreeSet<(usize, usize)>,
+    claimed: &mut BTreeMap<(usize, usize), usize>,
     live_sections: &LiveSections,
     density: &Density,
     pinned: &Pinned,
@@ -742,6 +768,13 @@ fn place_output_section(
         live_sections,
         cursor.byte_stride,
     );
+    // The units held in all and for the inputs that cannot spill, and
+    // each input's own (summing `held` again for each input placed made
+    // a rule quadratic in its inputs).
+    let held_all: u32 = held.iter().map(|(_, u, _)| u).sum();
+    let held_fixed: u32 = held.iter().filter(|(_, _, can_spill)| !can_spill).map(|(_, u, _)| u).sum();
+    let held_own: BTreeMap<(usize, usize), (u32, bool)> =
+        held.iter().map(|&(k, u, can_spill)| (k, (u, can_spill))).collect();
 
     for input_spec in &out_sec.input_sections {
         // Resolve which objects this spec refers to
@@ -773,7 +806,7 @@ fn place_output_section(
                 // once, by the first output-section rule that claims
                 // it. Subsequent rules that happen to match the same
                 // (object, section) through a wildcard are skipped.
-                if claimed.contains(&(obj_idx, sec_idx)) {
+                if claimed.contains_key(&(obj_idx, sec_idx)) {
                     continue;
                 }
                 // Dead sections (unreachable from any GC root) are
@@ -793,7 +826,7 @@ fn place_output_section(
                 if let Some(reads) = pinned.get(&(obj_idx, sec_idx)).filter(|_| std::env::var_os("SELD_NO_PINNED").is_none()) {
                     // Where each target is: the stack's block, or where an
                     // earlier rule put the data (the LDF places data first).
-                    let cost = costs_by_memory(reads, placed);
+                    let cost = costs_by_memory(reads, placed, claimed);
                     let here = cost.get(&out_sec.target_memory).copied().unwrap_or(0.0);
                     // Among the L1 blocks: L2 code costs far more than any conflict.
                     let l1 = |m: &String| m.starts_with("mem_l1_block");
@@ -851,10 +884,11 @@ fn place_output_section(
                 // A section with nowhere else to go may take the room
                 // held for a later one that can spill.
                 let held_units = |all: bool| {
-                    held.iter()
-                        .filter(|(k, _, can_spill)| *k != (obj_idx, sec_idx) && (all || !can_spill))
-                        .map(|(_, u, _)| u)
-                        .sum()
+                    let total = if all { held_all } else { held_fixed };
+                    match held_own.get(&(obj_idx, sec_idx)) {
+                        Some(&(units, can_spill)) if all || !can_spill => total - units,
+                        _ => total,
+                    }
                 };
                 let spills = named_later(later, &obj.path, sec_name, variables);
                 let addr = match cursor.allocate(alloc_size, effective_align, held_units(true), &out_sec.name) {
@@ -898,7 +932,7 @@ fn place_output_section(
                     unit_bytes: unit_bytes_for_stride(stride),
                     word,
                 });
-                claimed.insert((obj_idx, sec_idx));
+                claimed.insert((obj_idx, sec_idx), placed.len() - 1);
             }
         }
     }

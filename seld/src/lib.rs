@@ -363,7 +363,10 @@ pub fn link(opts: &cli::Options) -> error::Result<LinkOutput> {
             .get(name)
             .or_else(|| resolve::name_aliases(name).iter().find_map(|a| symtab.symbols.get(a)));
         link_layout.entry_address = sym
-            .and_then(|s| layout::symbol_value(&link_layout.placed, s))
+            .and_then(|s| {
+                let index = layout::PlacedIndex::new(&link_layout.placed);
+                layout::symbol_value(&link_layout.placed, &index, s)
+            })
             .map(|(a, _)| a.get());
     }
 
@@ -482,9 +485,10 @@ fn generate_map(
     out.push_str("\nGlobal Symbols:\n");
     let mut syms: Vec<_> = symtab.symbols.iter().collect();
     syms.sort_by_key(|(name, _)| name.to_string());
+    let index = layout::PlacedIndex::new(&link_layout.placed);
     for (name, resolved) in syms {
         // A symbol whose section was dropped names no address.
-        if let Some((addr, _)) = layout::symbol_value(&link_layout.placed, resolved) {
+        if let Some((addr, _)) = layout::symbol_value(&link_layout.placed, &index, resolved) {
             out.push_str(&format!("  {:<32} 0x{:08x}\n", name, addr.get()));
         }
     }

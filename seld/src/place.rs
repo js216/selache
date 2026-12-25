@@ -217,23 +217,33 @@ pub fn pinned(objects: &[InputObject]) -> Pinned {
                 .collect()
         })
         .collect();
+    // Each name's first definition in each object that is not weak, and
+    // the first strong and first weak one of all objects (in object and
+    // symbol order), looked up by name: a search of every symbol for each
+    // fact made a link quadratic in its symbols.
+    let mut own: Vec<BTreeMap<&str, usize>> = vec![BTreeMap::new(); symbols.len()];
+    let mut strong: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
+    let mut weak: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
+    for (o, l) in symbols.iter().enumerate() {
+        for (n, sec, b) in l {
+            if *b != STB_WEAK {
+                own[o].entry(n.as_str()).or_insert(*sec);
+            }
+            match *b {
+                STB_GLOBAL => strong.entry(n.as_str()).or_insert((o, *sec)),
+                STB_WEAK => weak.entry(n.as_str()).or_insert((o, *sec)),
+                _ => continue,
+            };
+        }
+    }
     // A name the unit does not define is another unit's global, never
     // another unit's static of that name: the strong definition, or the
     // first weak one if none is strong.
-    let global_def = |sym: &str| {
-        let def = |want: u8| {
-            symbols.iter().enumerate().find_map(|(o, l)| l.iter().find(|(n, _, b)| *b == want && n == sym).map(|&(_, s, _)| (o, s)))
-        };
-        def(STB_GLOBAL).or_else(|| def(STB_WEAK))
-    };
+    let global_def = |sym: &str| strong.get(sym).or_else(|| weak.get(sym)).copied();
     let block_of = |obj: usize, sym: &str| -> Option<Target> {
         // its own definition, unless a weak one, which the link may
         // have bound to another unit's
-        let def = symbols[obj]
-            .iter()
-            .find(|(n, _, b)| n == sym && *b != STB_WEAK)
-            .map(|&(_, s, _)| (obj, s))
-            .or_else(|| global_def(sym))?;
+        let def = own[obj].get(sym).map(|&s| (obj, s)).or_else(|| global_def(sym))?;
         // A `use` of code is a call or an address taken, not a data read:
         // no access shares the data's block with the fetch
         // (cctest_gcc_arith_rand: calls to ___div32 and ___mod32, in block
@@ -244,9 +254,20 @@ pub fn pinned(objects: &[InputObject]) -> Pinned {
         }
         Some(Target::Data(def.0, def.1))
     };
+    // Each object's sections by name, the first of a name.
+    let section_at: Vec<BTreeMap<&str, usize>> = objects
+        .iter()
+        .map(|o| {
+            let mut m = BTreeMap::new();
+            for (i, n) in o.section_names.iter().enumerate() {
+                m.entry(n.as_str()).or_insert(i);
+            }
+            m
+        })
+        .collect();
     let code_of = |obj: usize, func: &str| -> Option<(usize, usize)> {
         let code = format!("{}{func}", AUTO_PREFIXES[0]);
-        objects[obj].section_names.iter().position(|n| *n == code).map(|s| (obj, s))
+        section_at[obj].get(code.as_str()).map(|&s| (obj, s))
     };
     // Calls per caller run, to make a `pass` (per run of the caller) one
     // per run of the callee.
@@ -420,6 +441,15 @@ fn defined_symbols(objects: &[InputObject]) -> Vec<BTreeMap<String, bool>> {
 /// relocation names.
 fn foreign_references(objects: &[InputObject]) -> std::collections::BTreeSet<(usize, String)> {
     let defs = defined_symbols(objects);
+    // The first object defining each name globally.
+    let mut first_global: BTreeMap<&str, usize> = BTreeMap::new();
+    for (o, d) in defs.iter().enumerate() {
+        for (name, &global) in d {
+            if global {
+                first_global.entry(name.as_str()).or_insert(o);
+            }
+        }
+    }
     let mut out = std::collections::BTreeSet::new();
     for obj in objects {
         let syms = crate::resolve::read_symbols(obj);
@@ -437,7 +467,7 @@ fn foreign_references(objects: &[InputObject]) -> std::collections::BTreeSet<(us
                 if rela.r_info & 0xff == 0 || (sym.st_shndx != SHN_UNDEF && sym.bind() != STB_WEAK) {
                     continue;
                 }
-                if let Some(o) = defs.iter().position(|d| d.get(name.as_str()) == Some(&true)) {
+                if let Some(&o) = first_global.get(name.as_str()) {
                     out.insert((o, name.clone()));
                 }
             }
