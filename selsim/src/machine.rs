@@ -1891,6 +1891,11 @@ pub struct Machine<'p> {
     /// instruction was a conditional branch (L2B_RUNON_NEAR).
     l2b_fill_line: u32,
     l2b_cond_branch: bool,
+    /// The first unit the last L2 instruction's ask (or the tail ask
+    /// after it) found straddling into a line the buffer did not hold,
+    /// asked after an instruction that asked for none
+    /// (L2B_PAST_JUMP_MISS).
+    l2b_quiet_straddle: Option<u32>,
     /// The last L2 instruction was an indirect jump or call
     /// (L2B_RUNON_INDIRECT).
     l2b_indirect: bool,
@@ -2551,6 +2556,26 @@ const L2B_RUNON_HOLD: u64 = 34;
 /// of the board.  A far jump (lacc_c89_liveness_pointer's, 764 parcels
 /// from such a place) does not wait.
 const L2B_RUNON_NEAR: u64 = 128;
+/// A direct jump forward over more than L2B_RUNON_NEAR parcels, taken
+/// out of a segment of more than L2B_EXIT_RUN instructions, pays
+/// L2B_PAST_JUMP_MISS more, past its target's fill, when a unit past its
+/// last parcel that its own ask or the tail ask after it found
+/// straddling into a line the buffer did not hold, at least L2B_HIDE
+/// parcels past the segment's target, was asked after an instruction
+/// that asked for none.  2026-12-25 board probes (2-parcel code, a COMP
+/// and a taken IF EQ JUMP ending at every offset of its line, the
+/// segment's target at three unit phases, the jump's target cold 160
+/// parcels on or far; cctest_gcc_dg_long_branch's own function with one
+/// case block moved over all 32 offsets of a line, timed in four
+/// segments): such a straddle 8 to 11 parcels past the jump costs 12
+/// more than selsim had with its jump miss or none; one asked right
+/// after an asking instruction, at the same place, costs nothing more,
+/// nor does one past a jump 62 parcels on into the line after the
+/// straddle's, or past an indirect jump (the dispatch at those
+/// offsets).  cctest_gcc_dg_long_branch's placement 1 (that case
+/// block's straddle 8 past its jump to the common tail) -2.6 -> -1.7 %
+/// of the board.
+const L2B_PAST_JUMP_MISS: u64 = 12;
 /// After a taken conditional jump within L2 out of a segment of more
 /// than L2B_EXIT_RUN instructions, near or far, the fetch has run on
 /// into the fall-through code before the condition was known: it reaches
@@ -3113,6 +3138,7 @@ impl<'p> Machine<'p> {
             l2b_fill_start: 0,
             l2b_seg_start: 0,
             l2b_fill_line: 0,
+            l2b_quiet_straddle: None,
             l2b_cond_branch: false,
             l2b_indirect: false,
             l2b_top_word: (0, 0),
@@ -4834,8 +4860,12 @@ impl<'p> Machine<'p> {
             }
             let a = self.l2b_next;
             let b = a + L2B_UNIT - 1;
-            let costly = self.l2b_idle && a - self.l2b_origin >= L2B_HIDE && l2b_straddles(a) && tail_costly;
+            let quiet = self.l2b_idle && a - self.l2b_origin >= L2B_HIDE && l2b_straddles(a);
+            let costly = quiet && tail_costly;
             let lines = [a / 32, b / 32];
+            if quiet && tail != Some(true) && self.l2b_quiet_straddle.is_none() && !self.l2b_lines.iter().any(|&(l, _)| l == b / 32) {
+                self.l2b_quiet_straddle = Some(a);
+            }
             for &line in &lines[..if a / 32 != b / 32 { 2 } else { 1 }] {
                 if self.l2b_touch(line).is_none() {
                     let lat = if costly && line == b / 32 { L2B_FILL_DEMAND } else { L2B_FILL_AHEAD };
@@ -4934,6 +4964,18 @@ impl<'p> Machine<'p> {
             }
         }
         self.l2b_port = port;
+    }
+
+    /// What a taken jump to `pc` pays for a quiet straddle past its last
+    /// parcel (L2B_PAST_JUMP_MISS), past its target's fill.
+    fn l2b_past_jump_miss(&self, pc: u32) -> u64 {
+        let end = self.l2b_end;
+        let far_fwd = pc > end && u64::from(pc - end) > L2B_RUNON_NEAR;
+        if far_fwd && !self.l2b_indirect && self.l2b_run > L2B_EXIT_RUN && self.l2b_quiet_straddle.is_some_and(|u| u > end) {
+            L2B_PAST_JUMP_MISS
+        } else {
+            0
+        }
     }
 
     /// The ready cycle of `line` if the buffer holds it, made most recent.
@@ -10822,6 +10864,7 @@ impl<'p> Machine<'p> {
                             extra += L2B_MISS;
                         }
                     }
+                    let past = if from_l2 && self.refill { self.l2b_past_jump_miss(pc) } else { 0 };
                     if l2b_straddles(pc) && self.l2b_lines.iter().any(|&(l, _)| l == pc / 32) {
                         extra += L2B_TARGET_MISS;
                     }
@@ -10868,10 +10911,11 @@ impl<'p> Machine<'p> {
                     self.l2b_past = None;
                     self.l2b_fwd = from_l2 && self.refill && pc > self.l2_last_pc;
                     if self.refill {
-                        self.cycles += extra + if from_l2 { L2B_REFILL } else { 0 };
+                        self.cycles += extra + past + if from_l2 { L2B_REFILL } else { 0 };
                     }
                 }
                 self.l2b_asker_len = dec.len;
+                self.l2b_quiet_straddle = None;
                 let miss = self.l2b_ask(pc, self.cycles, None);
                 if miss > 0 {
                     self.l2b_due = miss;
@@ -17285,6 +17329,40 @@ mod tests {
         assert_eq!(port(L2B_RUNON_HOLD_FROM, false), 990 + L2B_RUNON_HOLD);
         assert_eq!(port(L2B_RUNON_HOLD_FROM - 1, false), 1002);
         assert_eq!(port(L2B_RUNON_HOLD_FROM, true), 1002);
+    }
+
+    /// A unit past a far direct jump's last parcel, asked after a quiet
+    /// instruction, straddling into a line the buffer does not hold, costs
+    /// L2B_PAST_JUMP_MISS at the jump's target (L2B_PAST_JUMP_MISS); a
+    /// near or indirect jump, or a straddle the jump ran past, does not.
+    #[test]
+    fn a_quiet_straddle_past_a_far_jump_costs_more() {
+        let line = 0xb8_0400;
+        let p = Box::leak(Box::new(program_laid_out(line, &["NOP"])));
+        let ask = |held: bool| {
+            let mut m = zeroed(p);
+            m.l2b_origin = line;
+            m.l2b_next = line + 51;
+            m.l2b_idle = true;
+            if held {
+                m.l2b_lines = vec![(line / 32 + 2, 0)];
+            }
+            m.l2b_ask(line + 52, 1000, None);
+            m.l2b_quiet_straddle
+        };
+        assert_eq!(ask(false), Some(line + 63));
+        assert_eq!(ask(true), None);
+        let mut m = zeroed(p);
+        m.l2b_end = line + 54;
+        m.l2b_run = 20;
+        m.l2b_quiet_straddle = Some(line + 63);
+        assert_eq!(m.l2b_past_jump_miss(line + 0x1000), L2B_PAST_JUMP_MISS);
+        assert_eq!(m.l2b_past_jump_miss(line + 54 + 62), 0);
+        m.l2b_indirect = true;
+        assert_eq!(m.l2b_past_jump_miss(line + 0x1000), 0);
+        m.l2b_indirect = false;
+        m.l2b_quiet_straddle = Some(line + 51);
+        assert_eq!(m.l2b_past_jump_miss(line + 0x1000), 0);
     }
 
     /// With the IPORT buffer on, a loop's exit test at the end of its body
