@@ -1878,6 +1878,10 @@ pub struct Machine<'p> {
     /// latest refill (L2B_RUNON_HOLD).
     l2b_fill_start: u64,
     l2b_seg_start: u64,
+    /// The line the latest fill was for, and whether the last L2
+    /// instruction was a conditional branch (L2B_RUNON_NEAR).
+    l2b_fill_line: u32,
+    l2b_cond_branch: bool,
     /// L2B_TOP_WORD's charge due at the next L2 instruction, and the
     /// target it goes with.
     l2b_top_word: (u64, u32),
@@ -2512,6 +2516,19 @@ const L2B_REACH_FWD: u32 = 16;
 /// out of such a segment does not wait (lacc_c89_liveness_pointer's
 /// 48-parcel jump from a return target to a cold line: +2.0 % with it).
 const L2B_RUNON_HOLD: u64 = 34;
+/// A taken conditional jump over at most L2B_RUNON_NEAR parcels whose
+/// last parcel is at most L2B_UNIT parcels before a line the fetch
+/// started filling in the jump's segment (the fetch runs on into that
+/// line before the condition is known): a cold target's fill starts no
+/// sooner than L2B_RUNON_HOLD after that fill.  2026-12-25 board probes
+/// (cctest_gcc_dg_long_branch's own function with its prologue moved
+/// alone over all 32 offsets of a line, its dispatch block and common
+/// tail fixed): the prologue's IF LE JUMP over 62 to 94 parcels ending
+/// 1 to 3 parcels before a line costs 10 to 30 more than selsim had;
+/// at the case's placement 15 the prologue sits there, -2.6 -> -1.7 %
+/// of the board.  A far jump (lacc_c89_liveness_pointer's, 764 parcels
+/// from such a place) does not wait.
+const L2B_RUNON_NEAR: u64 = 128;
 /// What an instruction costs past its own cycle (sixteenths, by length)
 /// and a refill to the next instruction, by how far the jump went: up to
 /// L2B_FAR parcels L2B_REFILL, further L2B_REFILL_FAR
@@ -2994,6 +3011,8 @@ impl<'p> Machine<'p> {
             l2b_far_back: false,
             l2b_fill_start: 0,
             l2b_seg_start: 0,
+            l2b_fill_line: 0,
+            l2b_cond_branch: false,
             l2b_top_word: (0, 0),
             l2b_asker_len: 0,
             l2b_reached: None,
@@ -4781,6 +4800,7 @@ impl<'p> Machine<'p> {
     fn l2b_fill(&mut self, line: u32, t: u64, lat: u64) -> u64 {
         let start = t.max(self.l2b_port);
         self.l2b_fill_start = start;
+        self.l2b_fill_line = line;
         self.l2b_port = start + L2B_PORT;
         self.l2b_lines.retain(|&(l, _)| l != line);
         self.l2b_lines.insert(0, (line, start + lat));
@@ -10589,6 +10609,17 @@ impl<'p> Machine<'p> {
                         Some(r) => (false, r),
                         None => {
                             let far = u64::from(pc.abs_diff(self.l2b_end)) > L2B_FAR;
+                            let run_on = self.l2b_fill_line * 32;
+                            if from_l2
+                                && self.refill
+                                && self.l2b_cond_branch
+                                && u64::from(pc.abs_diff(self.l2b_end)) <= L2B_RUNON_NEAR
+                                && self.l2b_fill_start >= self.l2b_seg_start
+                                && run_on > self.l2b_end
+                                && run_on - self.l2b_end <= L2B_UNIT
+                            {
+                                extra = extra.max((self.l2b_fill_start + L2B_RUNON_HOLD).saturating_sub(now));
+                            }
                             if from_l2 && self.refill && far && self.l2b_run <= L2B_EXIT_RUN && self.l2b_fill_start >= self.l2b_seg_start {
                                 extra = extra.max((self.l2b_fill_start + L2B_RUNON_HOLD).saturating_sub(now));
                             }
@@ -10635,6 +10666,7 @@ impl<'p> Machine<'p> {
                     }
                 }
                 self.l2b_end = pc + dec.len - 1;
+                self.l2b_cond_branch = dec.instr.as_ref().is_ok_and(|i| Self::is_branch_instr(i) && Self::instr_cond(i).is_some_and(|c| c != 31));
                 if (1..=L2B_TOP_WORD_RUN).contains(&self.l2b_run) && dec.instr.as_ref().is_ok_and(Self::is_branch_instr) {
                     self.l2b_top_word = (L2B_TOP_WORD[(self.l2b_origin % 4) as usize], self.l2b_origin);
                 }
@@ -16792,6 +16824,38 @@ mod tests {
             m.cycles
         };
         assert!(at(16) >= at(4) + L2B_RUNON_HOLD / 2, "{} {}", at(16), at(4));
+    }
+
+    /// With the IPORT buffer on, a taken conditional jump within
+    /// L2B_RUNON_NEAR whose last parcel is just before a line the fetch
+    /// has started filling holds a cold target's fill (L2B_RUNON_NEAR's
+    /// comment; here the line's fill started 28 cycles before the jump);
+    /// the same jump taken always does not.
+    #[test]
+    fn a_near_conditional_jump_at_a_line_end_waits_for_the_run_on() {
+        let at = |cond: &str| {
+            let body = ["R0 = 0", "COMP (R0, R0)", "NOP", "NOP", "NOP", "NOP", "NOP", "NOP"];
+            let probe = program_laid_out(0xb8_0400, &body);
+            let len: u32 = probe.code.values().filter(|d| d.text != "IDLE").map(|d| d.len).sum();
+            // The jump's last parcel at offset 30 of the line at 0xb8_0440.
+            let x = 0xb8_0440 + 28 - len;
+            let target = 0xb8_04a0;
+            let jump = format!("{cond}JUMP (PC, {:#x})", target - (x + len));
+            let mut lines = body.to_vec();
+            lines.push(jump.as_str());
+            let entry = format!("I12 = {x:#x}");
+            let mut p = program_at(0x12_0000, &["M13 = 0", entry.as_str(), "NOP", "NOP", "JUMP (M13, I12)"]);
+            p.code.remove(&0x12_0005);
+            p.code.extend(program_laid_out(x, &lines).code);
+            assert_eq!(p.code[&(x + len)].len, 3);
+            p.code.extend(program_laid_out(target, &["NOP"]).code);
+            let p = Box::leak(Box::new(p));
+            let mut m = zeroed(p);
+            m.mmr.insert(SYSCTL, 1 << 13);
+            assert!(matches!(m.run(100_000), Stop::Halted));
+            m.cycles
+        };
+        assert!(at("IF EQ ") > at("") + 4, "{} {}", at("IF EQ "), at(""));
     }
 
     /// With the IPORT buffer on, a loop's exit test at the end of its body
