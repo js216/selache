@@ -4,6 +4,7 @@
 
 pub mod archive;
 pub mod attributes;
+pub mod cpu_time;
 pub mod elf;
 pub mod elf_write;
 pub mod error;

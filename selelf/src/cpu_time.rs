@@ -1,5 +1,10 @@
+// SPDX-License-Identifier: GPL-3.0
+// cpu_time.rs --- CPU time of a piece of work, for tests that bound it
+// Copyright (c) 2026 Jakob Kastelic
+
 //! How long a piece of work takes in this thread's CPU time, for the
-//! tests that bound a pass's cost.  The wall clock counts the time the
+//! tests that bound a pass's cost (selcc's passes, selas and seld on
+//! big inputs).  The wall clock counts the time the
 //! thread waits for a CPU too, so other tests and other load on the
 //! machine could fail such a test; CPU time grows only with the work,
 //! and a pass that turns quadratic still fails it.
@@ -25,7 +30,7 @@ fn thread_cpu() -> Option<Duration> {
 
 /// Run `work` and give its result with the CPU time it took in this
 /// thread; the wall clock stands in only where CPU time cannot be read.
-pub(crate) fn timed<R>(work: impl FnOnce() -> R) -> (R, Duration) {
+pub fn timed<R>(work: impl FnOnce() -> R) -> (R, Duration) {
     let (wall, cpu) = (Instant::now(), thread_cpu());
     let r = work();
     let took = match (cpu, thread_cpu()) {
@@ -33,6 +38,42 @@ pub(crate) fn timed<R>(work: impl FnOnce() -> R) -> (R, Duration) {
         _ => wall.elapsed(),
     };
     (r, took)
+}
+
+/// How many times the CPU time of `work(4 * n)` is that of `work(n)`,
+/// for a test that the work grows linearly with its input: about 4
+/// then, and 16 for work that grows with the square of it.  A fixed
+/// cost only brings it nearer 1.  Each is the least of three runs, a
+/// run calling the work again until it has taken 50 ms (the thread's
+/// CPU time may move only at the scheduler's tick, every few ms).
+pub fn growth(n: usize, mut work: impl FnMut(usize)) -> f64 {
+    let mut least = |n: usize| {
+        (0..3)
+            .map(|_| {
+                let mut calls = 0u32;
+                let ((), took) = timed(|| {
+                    let (wall, cpu) = (Instant::now(), thread_cpu());
+                    loop {
+                        work(n);
+                        calls += 1;
+                        let spent = match (cpu, thread_cpu()) {
+                            (Some(a), Some(b)) => b.saturating_sub(a),
+                            _ => wall.elapsed(),
+                        };
+                        if spent >= Duration::from_millis(50) {
+                            break;
+                        }
+                    }
+                });
+                took / calls
+            })
+            .min()
+            .unwrap_or_default()
+            .max(Duration::from_nanos(1))
+    };
+    let small = least(n);
+    let big = least(4 * n);
+    big.as_secs_f64() / small.as_secs_f64()
 }
 
 #[cfg(test)]
@@ -59,5 +100,22 @@ mod tests {
             }
         });
         assert!(took >= std::time::Duration::from_millis(40), "{took:?}");
+    }
+
+    /// Work linear in its input grows about four times, and work
+    /// quadratic in it about sixteen.
+    #[test]
+    fn growth_tells_linear_from_quadratic() {
+        let spin = |units: usize| {
+            let mut x = 0u64;
+            for i in 0..units as u64 * 20_000 {
+                x = std::hint::black_box(x.wrapping_mul(31).wrapping_add(i));
+            }
+            std::hint::black_box(x);
+        };
+        let linear = super::growth(20, spin);
+        assert!((2.0..8.0).contains(&linear), "linear work grew {linear:.1} times");
+        let quadratic = super::growth(20, |n| spin(n * n / 4));
+        assert!(quadratic > 10.0, "quadratic work grew only {quadratic:.1} times");
     }
 }

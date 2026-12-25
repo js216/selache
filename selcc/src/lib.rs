@@ -32,7 +32,7 @@ pub mod switches;
 pub mod avail;
 pub mod ccp;
 #[cfg(test)]
-mod cpu_time;
+use selelf::cpu_time;
 pub mod target;
 pub mod token;
 pub mod types;
