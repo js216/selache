@@ -187,15 +187,6 @@
 
 # New items (from fuzzing)
 
-95. [sim] A PM store followed by a Type-15 PM access through the
-   same I register takes one cycle more in selsim than on the board
-   (item 92's grids: 3 blocks in its s8 and about 10 in s7, also
-   without any SF condition; grids and notes in item 92's scratch
-   folder).  Values all match; only the cycle count is off.  Measure
-   the rule on the board over every store/access pair through one I
-   register (DM and PM, Type-15 and the other forms, with and
-   without modify), make selsim match, and add a regression test.
-
 92. [sim] Bit FIFO SF view, insn_fuzz after f98d69a4e (SFDAG_SHARE
    group): seeds 1798048695 b49 (a regression of 217e28007: the wait
    of a Type 15 store after a conditional store holds in VISA code
