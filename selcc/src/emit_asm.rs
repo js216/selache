@@ -6629,7 +6629,28 @@ fn emit_function_with(
     ir = if graph && !off("number_constants") { dead(crate::loops::number_constants(&ir)) } else { ir };
     // SELCC_NO=simd_edges: sums of lanes after a SIMD region stay after it.
     ir = if graph && !off("simd_edges") { dead(crate::simd::reduce_in_regions(&ir)) } else { ir };
-    ir = if graph { crate::loops::unroll_inner_loops(&ir) } else { ir };
+    // Inner loops of a few passes unrolled; where the copies access bytes,
+    // each access the base plus a constant, as the early unrolling folds
+    // them: left as an add and an I-register set an access,
+    // csmith_07ce365a's five byte stores made the late compilation look
+    // the dearer.  Word copies are left to walk the base by a modify
+    // register, a store then packed with an add (folded to offsets,
+    // cctest_shared_temps_lifetimes 13 % slower).
+    // SELCC_NO=late_folds: the copies as they are.
+    ir = if graph && !off("unroll_inner") {
+        let (u, unrolled) = crate::loops::unroll_inner_within_passes(&ir, crate::loops::UNROLLED_OPS, &|_, _| true);
+        let bytes: Vec<(usize, usize)> = unrolled
+            .into_iter()
+            .filter(|&(a, b)| u[a..b].iter().any(|op| matches!(op, crate::ir::IrOp::LoadSub(..) | crate::ir::IrOp::StoreSub(..))))
+            .collect();
+        if bytes.is_empty() || off("late_folds") {
+            u
+        } else {
+            dead(fwd(crate::loops::chain_offsets_in(&u, &bytes, dying, false)))
+        }
+    } else {
+        ir
+    };
 
     // Replace unsigned division/modulo by a constant divisor with a
     // magic-number multiply sequence (avoids the slow software divide).

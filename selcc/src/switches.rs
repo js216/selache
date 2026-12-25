@@ -12,7 +12,7 @@ use crate::det_hash::HashSet;
 use std::sync::OnceLock;
 
 /// Every switch, with what turning it off leaves.
-pub const SWITCHES: [(&str, &str); 173] = [
+pub const SWITCHES: [(&str, &str); 174] = [
     ("add_chains", "a run of constant adds whose intermediate sums nothing else reads stays one add per step"),
     ("address_regs", "a load or store through an address a loop computes or keeps goes by way of I4, set right before it"),
     ("all_late", "a loop pipelined in a SIMD region places only its loads as late as their readers let them"),
@@ -115,6 +115,7 @@ pub const SWITCHES: [(&str, &str); 173] = [
     ("known_count_test", "a pipelined loop whose count is known but whose stride is tested tests its count too"),
     ("known_counts", "loop_cost charges a loop counted in a register ten passes, even one the code before loads with a constant"),
     ("late_estimate", "the trials between compilations of a function estimate its cycles before the loop-end and loop-top padding, not after"),
+    ("late_folds", "the byte accesses of an inner loop unrolled late keep each its own address add, not the base plus a constant"),
     ("late_loads", "a modulo-scheduled load stays as early as it can go, its register held past ii"),
     ("live_labels", "loop_cost takes every label for a place code can come in at, one no jump or loop names too"),
     ("load_remat", "a load whose value a dead register holds is a copy of that register, never loaded again where holding it costs a spill or a register saved for the caller"),

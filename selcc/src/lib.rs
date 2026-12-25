@@ -26254,6 +26254,31 @@ mod tests {
     /// offset (cctest_st_0850496a 33 % faster); a dot product that becomes
     /// a walk of a dual load stays a loop (cctest_embench_matmult_int,
     /// 44 % slower unrolled).  SELCC_NO=early_unroll: neither unrolled.
+    /// An inner loop of byte stores unrolled late, as the early
+    /// unrolling would: each copy's store the base plus its offset, not an
+    /// add and an I4 set of its own (cctest_csmith_07ce365a, where those
+    /// adds made the late compilation look the dearer).
+    /// SELCC_NO=late_folds: an I4 set a store.
+    #[test]
+    fn late_unrolled_byte_stores_ride_one_base() {
+        let src = "void g(unsigned char *p);
+                   void f(int n, int c) {
+                      for (int k = 0; k < n; k++) {
+                         unsigned char a[5];
+                         if (c) {
+                            for (int i = 0; i < 5; i++)
+                               a[i] = 248;
+                            g(a);
+                         }
+                      }
+                   }";
+        let sets = |asm: &str| asm.lines().filter(|l| l.trim_start().starts_with("I4=")).count();
+        let asm = crate::switches::with_off("early_unroll", || asm_of(src));
+        assert!(asm.contains("DM (0x4,I4)=") && sets(&asm) == 1, "{asm}");
+        let asm = crate::switches::with_off("late_folds", || crate::switches::with_off("early_unroll", || asm_of(src)));
+        assert_eq!(sets(&asm), 5, "{asm}");
+    }
+
     #[test]
     fn early_unroll_takes_an_indexed_loop_and_keeps_a_walk() {
         let indexed = "static unsigned char b0[40], b1[40], b2[40];

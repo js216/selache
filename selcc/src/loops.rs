@@ -3351,7 +3351,7 @@ pub fn select_computes(ops: &[IrOp]) -> Vec<IrOp> {
 /// (unroll_inner_loops): each is an instruction, about a word of code,
 /// against the 12 cycles the DO's set-up and exit cost every time the
 /// loop is entered.
-const UNROLLED_OPS: usize = 64;
+pub const UNROLLED_OPS: usize = 64;
 
 /// Whether an unrolled body may hold `op`: an operation of one
 /// instruction, or of none.  A call, a division, a 64-bit or `double`
