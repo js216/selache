@@ -243,8 +243,10 @@ __sel_fft_last_nat_lw_core.:
       R0 = R0 + R9;
       I9 = R0;
 .__sel_fft_last_nat_lw_st:
-      BIT SET MODE1 0x200000;
+      // The slot after the switch runs in either mode on the board: the
+      // loop's set-up, which does the same in both, fills it.
       R14 = R14 - 1;
+      BIT SET MODE1 0x200000;
       LCNTR = 4, DO .__sel_fft_last_nat_lw_rows UNTIL LCE (F);
             R4 = DM(I1, M5), R6 = PM(I8, M13);
             R0 = DM(I0, M5), R2 = PM(I9, M13);

@@ -174,7 +174,9 @@ __sel_fft_dif_last2_lw.:
       DM(I3, M1) = R4, PM(I11, M11) = R0;
 .__sel_fft_last2_lw_done:
       BIT CLR MODE1 0x200000;
-.__sel_fft_last2_ret:
+      // The board runs the slot after the switch in either mode: a load
+      // there would load S15 too, or not.
+      NOP;
       R15 = DM(1, I7);
       R14 = DM(2, I7);
       R13 = DM(3, I7);

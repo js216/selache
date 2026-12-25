@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x55 */
-/* @exp_ticks 0x47162 */
+/* @exp_ticks 0x47163 */
 /* @sim_err 46588 */
 /* @board_only */
 

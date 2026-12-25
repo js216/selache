@@ -283,10 +283,10 @@ __sel_fft_r4_core.:
             F1 = F10 + F14, DM(I2, M1) = F0;
             PM(I10, M9) = F1;
       BIT CLR MODE1 0x200000;
-      R0 = 0;
+      L1 = 0;
       RTS (DB);
-      L1 = R0;
-      L9 = R0;
+      L9 = 0;
+      R0 = 0;
 .__sel_fft_r4_single:
             F8 = DM(I0, M0);
             F5 = DM(I0, M0);
@@ -363,10 +363,10 @@ __sel_fft_r4_core.:
             F1 = F10 + F14, DM(I2, M1) = F0;
             PM(I10, M9) = F1;
       BIT CLR MODE1 0x200000;
-      R0 = 0;
+      L1 = 0;
       RTS (DB);
-      L1 = R0;
-      L9 = R0;
+      L9 = 0;
+      R0 = 0;
 .__sel_fft_r4_g:
       R11 = R0 + R0, M1 = R0;
       R11 = R11 + R11, M9 = R0;
@@ -586,10 +586,10 @@ __sel_fft_r4_pair2_core.:
             F1 = F10 + F14, DM(I2, M1) = F0;
             PM(I10, M9) = F1;
       BIT CLR MODE1 0x200000;
-      R0 = 0;
+      L1 = 0;
       RTS (DB);
-      L1 = R0;
-      L9 = R0;
+      L9 = 0;
+      R0 = 0;
 .__sel_fft_r4_p2g:
       M0 = R0;
       M8 = R0;
@@ -764,8 +764,8 @@ __sel_fft_r4t_core.:
             F1 = F10 + F14, DM(I2, M1) = F0;
             PM(I13, M9) = F1;
       BIT CLR MODE1 0x200000;
+      L4 = 0;
       R0 = R0 - R0, B2 = USTAT4;
-      L4 = R0;
       L12 = R0;
       RTS (DB);
       L2 = R0;
