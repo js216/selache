@@ -10960,9 +10960,17 @@ impl<'p> Machine<'p> {
         // same with a compute or through I0, or `IF NOT SF PM(I9, M8) =
         // R5`, then `DM(1, I1) = R5`, `DM(-1, I1) = R5` or `DM(1, I0) =
         // R5` a cycle more than after `DM(I1, M0) = R5`; insn_fuzz seed
-        // 1113732113's grids).
+        // 1113732113's grids).  Not in a counter loop's body, where it
+        // costs what it does after a plain store, on every pass, the
+        // store first in the body or not (the board, 2026-12-25, grid
+        // g8: `IF NOT SF DM(I1, M0) = R5`, the same not run, or `IF NOT
+        // SF PM(I9, M8) = R5`, then `DM(1, I1) = R4` or `DM(1, I0) =
+        // R4`, in loops of one and three passes; a load there still
+        // waits, and in a jump loop the store too).
+        let in_counter_loop = self.loops.last().is_some_and(|lp| lp.term == 15 && (lp.start..=lp.end).contains(&pc));
         let store_store = self.cond_store_at != 0
             && self.cond_store_at + 1 == self.instret
+            && !in_counter_loop
             && matches!(instr, Instruction::UregMemAccess { pm: false, write: true, .. });
         if store_read || store_store {
             self.cycles += 1;
@@ -11791,18 +11799,25 @@ impl<'p> Machine<'p> {
             };
             // Two PM accesses to L1 in straight VISA code, the second
             // right after the first, put off one fetch, the second's
-            // miss the first's, unless the second ends at the end of a
-            // unit of the fetch's grid or is 48 bits long (grid g57y,
-            // and 60 corpus cases the board pays both in); with an
-            // instruction or more between, or in ISA code, where each fetch is one
-            // instruction, they put off two, each its own key (the board,
-            // 2026-12-14, grids g65b, g65c and g58p: loads and stores, 32-
-            // and 48-bit, 0 to 2 NOPs between, at every phase of 16-bit
-            // NOPs or 32-bit computes before; 21 of 600 cases still
-            // off, each an adjacent pair the board pays two for at
-            // another phase, near a block's start or after 32-bit code).
-            // So the second counts no miss of its own toward the clock
-            // (`board_cycles`).
+            // miss the first's, when the instructions after the second
+            // fill the rest of the fetch grid's unit the second ends in
+            // to its end, none of them running on into the next unit; a
+            // second that ends at a unit's end, or one an instruction
+            // after which crosses the unit's end, pays its own, a 48-bit
+            // one as a 32-bit one (the board, 2026-12-25, grids g2 and
+            // g4: loads and stores, 32- and 48-bit, Type 15, pre- and
+            // post-modify, the same I register or the other DAG2 one, at
+            // every phase, 16- to 48-bit instructions after; grid g3:
+            // about one in seven of the shared pairs pays two in one run
+            // and not the next).  With an instruction or more between,
+            // or in ISA code, where each fetch is one instruction, they
+            // put off two, each its own key (2026-12-14, grids g65b,
+            // g65c and g58p).  So the second counts no miss of its own
+            // toward the clock (`board_cycles`).  One that does not share
+            // puts off a unit past the one before's, never one an access
+            // earlier in the run put off: in a run of three to five each
+            // pays (the board, 2026-12-25, grid g9; selsim had a third
+            // whose key was the first's hit on its entry).
             let mut shared = false;
             let key = match key {
                 Some(k) if !in_loop && l1 && self.mode2 & MODE2_CADIS == 0 => {
@@ -11811,11 +11826,16 @@ impl<'p> Machine<'p> {
                     let len = self.prog.code.get(&pc).map_or(1, |d| d.len.max(1));
                     let end = pc + len;
                     let phase = (end + 3 - self.fetch_addr % 3) % 3;
+                    let unit_end = end + (3 - phase) % 3;
+                    let mut a = end;
+                    while a < unit_end {
+                        a += self.prog.code.get(&a).map_or(1, |d| d.len.max(1));
+                    }
                     if let Some((at, prev, _)) = self.straight_pm.filter(|p| p.2 == self.flushes && self.instret - p.0 <= 5) {
-                        if at + 1 == self.instret && !isa && len < 3 && phase != 0 {
+                        if at + 1 == self.instret && !isa && phase != 0 && a == unit_end {
                             k = prev;
                             shared = true;
-                        } else if k == prev {
+                        } else if k <= prev {
                             k = prev + 3;
                         }
                     }
@@ -21105,26 +21125,35 @@ mod tests {
     }
 
     /// A jump loop of PM reads meets fetches the engine makes after the
-    /// jump, F1's address the cycle after each read, so they miss each
-    /// pass about every third read: on the board 16 passes of 32 reads
-    /// take 48 cycles more than of 32 NOPs where the unit five
-    /// instructions on had 22 (xtest/simcal_mb.py set 28, cc_pm1_32).
+    /// jump, F1's address the cycle after each read, so they miss where
+    /// the cache does not hold those: on the board 16 passes of 1 to 64
+    /// reads take 8 to 64 cycles more than as many NOPs up to 48 reads,
+    /// 504 for 64, which no longer fit (xtest/simcal_mb.py set 28,
+    /// cc_pm1_N against cc_nop_N; SCLK0 ticks, so each figure is good to
+    /// about 16 cycles).  Within 32 cycles of each, 100 in all (before
+    /// the shared pairs of 2026-12-25 363 in all, 265 at 64 reads).
     #[test]
     fn a_jump_loop_of_pm_reads_misses_where_its_fetches_do() {
-        let run = |ins: &str| {
+        let run = |ins: &str, n: u32| {
             let mut src = vec!["I8 = 0x2c0000".to_owned(), "M13 = 0".to_owned(), "R2 = 16".to_owned()];
-            src.extend((0..32).map(|_| ins.to_owned()));
+            src.extend((0..n).map(|_| ins.to_owned()));
             src.push("R2 = R2 - 1".to_owned());
-            let back = format!("IF NE JUMP (PC, -{})", 32 * laid_out_len(ins) + laid_out_len("R2 = R2 - 1"));
+            let back = format!("IF NE JUMP (PC, -{})", n * laid_out_len(ins) + laid_out_len("R2 = R2 - 1"));
             src.push(back);
             let src: Vec<&str> = src.iter().map(String::as_str).collect();
             let p = Box::leak(Box::new(program_laid_out(0x12_0000, &src)));
             let mut m = zeroed(p);
-            assert!(matches!(m.run(10000), Stop::Halted));
+            assert!(matches!(m.run(100_000), Stop::Halted));
             m.cycles
         };
-        let extra = run("R0 = PM (I8, M13)") - run("NOP");
-        assert!((45..=51).contains(&extra), "{extra}");
+        let board = [(1, 8), (2, 32), (4, 40), (8, 16), (12, 16), (16, 24), (20, 32), (24, 32), (28, 40), (32, 48), (40, 56), (48, 64), (64, 504)];
+        let mut off = 0;
+        for (n, want) in board {
+            let extra = run("R0 = PM (I8, M13)", n) - run("NOP", n);
+            assert!(extra.abs_diff(want) <= 32, "{n} reads: {extra} for {want}");
+            off += extra.abs_diff(want);
+        }
+        assert!(off <= 100, "{off}");
     }
 
     /// In a delayed branch's slots a data access meets the fetch of the
@@ -23319,10 +23348,10 @@ mod tests {
     }
 
     /// Two PM accesses in straight VISA code, the second right after the
-    /// first, share one miss unless the second starts at the second
-    /// short word of a unit of the fetch's grid or is 48 bits long; with
-    /// a NOP between, or in ISA code, they pay two (the board,
-    /// 2026-12-14, grids g65b, g65c and g57y).
+    /// first, share one miss unless the second ends at the end of a
+    /// unit of the fetch's grid, 32- and 48-bit seconds alike; with a
+    /// NOP between, or in ISA code, they pay two (the board, 2026-12-14,
+    /// grids g65b and g65c; 2026-12-25, grid g2).
     #[test]
     fn adjacent_pm_accesses_share_a_miss_by_fetch_phase() {
         let t = |isa: bool, pad: usize, pair: &[&str]| {
@@ -23351,17 +23380,145 @@ mod tests {
             }
         }
         assert_eq!(phases, [true; 3]);
-        // A 48-bit second pays its own at every phase (grid g57y).
+        // A 48-bit second, Type 15, by the phase it ends at as a 32-bit
+        // one (grid g2): it ends at the phase it starts at.
         for pad in 0..6 {
-            let (two, _) = t(false, pad, &[st, "R6 = PM(1, I8)"]);
-            let (one, _) = t(false, pad, &[dm, "R6 = PM(1, I8)"]);
-            assert_eq!(two, one + 1, "pad {pad} 48-bit second");
+            for pair in [[st, "R6 = PM(1, I8)"], [ld, "PM(1, I8) = R1"], ["PM(1, I8) = R1", "R6 = PM(1, I8)"]] {
+                let (two, at) = t(false, pad, &pair);
+                let (one, _) = t(false, pad, &[dm, pair[1]]);
+                assert_eq!(two, one + u64::from(at % 3 == 0), "pad {pad} {pair:?} 48-bit second");
+            }
         }
         for pad in 0..3 {
             let (two, _) = t(true, pad, &[ld, ld]);
             let (one, _) = t(true, pad, &[dm, ld]);
             assert_eq!(two, one + 1, "ISA pad {pad}");
         }
+    }
+
+    /// A Type 15 DM store right after a conditional store waits a cycle
+    /// in straight code, not in a counter loop's body (the board,
+    /// 2026-12-25, grid g8); a load there waits in both.
+    #[test]
+    fn a_type_15_store_after_a_conditional_store_waits_outside_counter_loops() {
+        let t = |first: &str, second: &str, looped: bool| {
+            let mut v = vec!["I1 = 0x2C0080", "M0 = 1", "I0 = 0x2C00C0", "I9 = 0x2C0100", "M8 = 1", "R4 = 4", "R5 = 5"];
+            let body = ["NOP", first, second, "NOP", "NOP"];
+            if looped {
+                v.push("LCNTR = 3, DO (PC, 5) UNTIL LCE");
+                v.extend(body);
+            } else {
+                for _ in 0..3 {
+                    v.extend(body);
+                }
+            }
+            v.extend(["NOP", "NOP"]);
+            cycles(&v)
+        };
+        for first in ["IF NOT SF DM(I1, M0) = R5", "IF SF DM(I1, M0) = R5", "IF NOT SF PM(I9, M8) = R5"] {
+            let plain = if first.contains("PM") { "PM(I9, M8) = R5" } else { "DM(I1, M0) = R5" };
+            for second in ["DM(1, I1) = R4", "DM(1, I0) = R4"] {
+                assert_eq!(t(first, second, false), t(plain, second, false) + 3, "{first} {second}");
+                assert_eq!(t(first, second, true), t(plain, second, true), "{first} {second} looped");
+            }
+            assert_eq!(t(first, "R7 = DM(1, I1)", true), t(plain, "R7 = DM(1, I1)", true) + 3, "{first} load looped");
+        }
+    }
+
+    /// A run of PM accesses back to back pays a miss for each but the
+    /// ones that share the one before's by the unit they end in (rule
+    /// as `an_adjacent_pm_pair_shares_by_the_unit_the_second_ends_in`):
+    /// the fetches the others put off are units of their own, never one
+    /// an access before the one before put off (the board, 2026-12-25,
+    /// grid g9: runs of three to five loads or stores, 32- and 48-bit in
+    /// every order, at every phase, a 16- or 32-bit instruction after;
+    /// selsim had a third whose key was the first's hit on it, two
+    /// misses for three).
+    #[test]
+    fn a_run_of_pm_accesses_pays_a_miss_for_each_not_shared() {
+        let t = |pad: usize, lens: &[u32], after: &str, pm: bool| {
+            let mut v = vec!["I8 = 0x2C0010", "M8 = 0", "M9 = 0", "I9 = 0x2C0020", "I0 = 0x2C2AF8", "M0 = 0"];
+            v.extend(std::iter::repeat_n("NOP", pad));
+            for &l in lens {
+                v.push(match (pm, l) {
+                    (true, 2) => "R6 = PM(I9, M8)",
+                    (true, _) => "R6 = PM(1, I9)",
+                    (false, 2) => "R6 = DM(I0, M0)",
+                    _ => "R6 = DM(1, I0)",
+                });
+            }
+            v.push(after);
+            v.extend(std::iter::repeat_n("NOP", 8));
+            let start: u32 = v[..6 + pad].iter().map(|s| laid_out_len(s)).sum();
+            let p = Box::leak(Box::new(program_laid_out(0x12_0000, &v)));
+            let mut m = zeroed(p);
+            assert!(matches!(m.run(1000), Stop::Halted));
+            (m.cycles, start)
+        };
+        for n in 2..=5usize {
+            for pat in 0..1u32 << n {
+                let lens: Vec<u32> = (0..n).map(|j| 2 + (pat >> j & 1)).collect();
+                for pad in 0..3 {
+                    for after in ["NOP", "R8 = EMUCLK"] {
+                        let (pm, start) = t(pad, &lens, after, true);
+                        let (dm, _) = t(pad, &lens, after, false);
+                        // Where each access ends, from the restart; what
+                        // follows it, to the unit's end.
+                        let mut all = lens.clone();
+                        all.extend([laid_out_len(after), 1, 1]);
+                        let (mut end, mut shares) = (start, 0);
+                        for i in 0..n {
+                            end += lens[i];
+                            let phase = end % 3;
+                            let (mut a, mut j) = (end, i + 1);
+                            while a < end + (3 - phase) % 3 {
+                                a += all[j];
+                                j += 1;
+                            }
+                            shares += usize::from(i > 0 && phase != 0 && a == end + (3 - phase) % 3);
+                        }
+                        assert_eq!(pm - dm, (n - shares) as u64, "pad {pad} {lens:?} {after}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// The second of two adjacent PM accesses shares the first's miss
+    /// only when the instructions after it end at the end of the unit
+    /// of the fetch's grid it ends in: one running on past that end
+    /// makes it pay its own (the board, 2026-12-25, grid g4; item 92's
+    /// grid s8: `PM(I9, M8) = R5; R7 = PM(1, I9); R11 = EMUCLK`, one
+    /// miss on the board where selsim had two).
+    #[test]
+    fn an_adjacent_pm_pair_shares_by_the_unit_the_second_ends_in() {
+        let t = |pad: usize, pair: &[&str], after: &[&str]| {
+            let mut v = vec!["I8 = 0x2C0010", "M8 = 0", "M9 = 0", "I9 = 0x2C0020", "I0 = 0x2C2AF8", "M0 = 0"];
+            v.extend(std::iter::repeat_n("NOP", pad));
+            v.extend_from_slice(pair);
+            v.extend_from_slice(after);
+            v.extend(std::iter::repeat_n("NOP", 8));
+            let p = Box::leak(Box::new(program_laid_out(0x12_0000, &v)));
+            let end: u32 = v[..v.len() - 8 - after.len()].iter().map(|s| laid_out_len(s)).sum();
+            let mut m = zeroed(p);
+            assert!(matches!(m.run(1000), Stop::Halted));
+            (m.cycles, end % 3)
+        };
+        let dm = "R6 = DM(I0, M0)";
+        let mut seen = [[false; 3]; 3];
+        for pad in 0..3 {
+            for pair in [["PM(I9, M8) = R5", "R7 = PM(1, I9)"], ["R6 = PM(I9, M8)", "PM(I8, M8) = R4"], ["PM(1, I9) = R5", "R7 = PM(1, I8)"]] {
+                for (k, after) in [&["NOP", "NOP"][..], &["R8 = EMUCLK", "NOP"], &["R8 = 0x12345678", "NOP"]].iter().enumerate() {
+                    let (two, end) = t(pad, &pair, after);
+                    let (one, _) = t(pad, &[dm, pair[1]], after);
+                    let len = laid_out_len(after[0]);
+                    let fills = end != 0 && (end + len == 3 || end + len + 1 == 3);
+                    assert_eq!(two, one + u64::from(!fills), "pad {pad} {pair:?} {after:?}");
+                    seen[k][end as usize] = true;
+                }
+            }
+        }
+        assert_eq!(seen, [[true; 3]; 3]);
     }
 
     /// A BFFWRP write under a condition the instruction before set still
