@@ -169,6 +169,15 @@
 
 # New items (from fuzzing)
 
+95. [sim] A PM store followed by a Type-15 PM access through the
+   same I register takes one cycle more in selsim than on the board
+   (item 92's grids: 3 blocks in its s8 and about 10 in s7, also
+   without any SF condition; grids and notes in item 92's scratch
+   folder).  Values all match; only the cycle count is off.  Measure
+   the rule on the board over every store/access pair through one I
+   register (DM and PM, Type-15 and the other forms, with and
+   without modify), make selsim match, and add a regression test.
+
 # New items (other)
 
 94. [crash] selcc dies of a stack overflow on one expression of about
