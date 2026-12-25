@@ -120,6 +120,26 @@
      selsim does not model (likely the same as placements 14 and 15):
      find it first.  Also open: s7 and s24 first passes at tops 12 and
      13 (-20 to -25), the gap at exactly 15 past the target (s26).
+   - 2026-12-24, the DO loop's top cost and the loop-top word cost
+     landed.  The missing - side cost was a hardware loop's pass in L2,
+     which selsim charged nothing for (board probes s29-s31: DO loops of
+     4 to 14 3-parcel instructions, a mixed body, one with a jump inside
+     and libsel's %f digit copy loop verbatim, all at 32 top placements;
+     lp and li variants of libsel's %f with the loop counts changed): a
+     top whose unit straddles a line costs 16 a pass, a top at word
+     offset 2 is 4 cheaper than at the others.  With it the loop-top
+     word cost (4, 2, 0, 0 by the target's word offset, at a branch
+     second or third after it) and stalls hiding 14/16: corpus L2 worst
+     2.16 -> 1.79 %, none over 2 %, mean 0.233 -> 0.189 %, 29 faster
+     and 28 slower by more than 0.05 pt, total ticks 0.015 % closer to
+     the board; probe errors 60.9 -> 44.2; sets 399 and 400 3.48 ->
+     3.51 % and 3.24 -> 3.34 %; fmt sweep +2.12 -> +2.31 % mean but
+     worst 4.22 -> 3.38 %.
+   - Left: long_branch placements 14 and 15 one tick worse (-2.4 and
+     -2.1 -> -2.8 and -2.6 %; long_branch has no DO loops, so its cost
+     is not this one: the per-entry errors of its test_and_branch
+     calls are balanced, mean -0.4 cycles, by EMUCLK at each);
+     s7 and s24 first passes at tops 12 and 13; the gap at 15 (s26).
 
 # New items (from fuzzing)
 
