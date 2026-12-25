@@ -1874,6 +1874,9 @@ pub struct Machine<'p> {
     /// from a segment of more than L2B_EXIT_RUN instructions that is not a
     /// loop's pass (L2B_REACH_FWD's comment).
     l2b_far_back: bool,
+    /// L2B_TOP_WORD's charge due at the next L2 instruction, and the
+    /// target it goes with.
+    l2b_top_word: (u64, u32),
     /// The parcels of the instruction asking (L2B_LOOP_GAP_MISS).
     l2b_asker_len: u32,
     /// The 64-byte lines the buffer holds, the latest used first, and the
@@ -2499,10 +2502,39 @@ const L2B_FETCH_16THS: [u64; 4] = [0, 28, 24, 20];
 /// code costs in L1 plus a constant, not plus the per-instruction charge;
 /// a jump loop that waits as long a pass costs 8 more than in L1 for one
 /// to four such waits).  The charge not hidden at a taken jump's target
-/// is paid there in full: the refill cannot overlap it.  12 of 16 keeps
-/// both the straight code of the corpus's %g and integer-to-float cases
-/// and its %f digit loops within 2 %; all 16 leaves the loops 2.4 % short.
-const L2B_HIDDEN_16THS: u64 = 12;
+/// is paid there in full: the refill cannot overlap it.  14 of 16 with
+/// L2B_DO_TOP_MISS and L2B_TOP_WORD: the corpus's L2 cases' worst
+/// 2.16 -> 1.79 % (12 had fit them only while selsim's %f digit loops
+/// lacked their DO loops' costs).
+const L2B_HIDDEN_16THS: u64 = 14;
+/// A branch run as the second or third instruction after a jump's target
+/// in L2 costs L2B_TOP_WORD more by the target's offset in its 64-bit
+/// word, paid at the instruction after it, unless that is the target
+/// again (a jump loop of two or three instructions).  2026-12-23 board
+/// probes (top-test, bottom-test and mid-test jump loops at all 32
+/// placements of their top, 9 and 36 passes): a pass costs 2 to 5 more
+/// with its top at word offset 0 or 1 than at 2 or 3, where selsim was
+/// flat; a loop's top test or a short exit path's jump comes second or
+/// third after the top.  Probe errors 61.0 -> 44.2 (cycles a pass and an
+/// entry, 12 probe sets); sets 399 and 400 unchanged.
+const L2B_TOP_WORD: [u64; 4] = [4, 2, 0, 0];
+const L2B_TOP_WORD_RUN: u32 = 2;
+/// A hardware loop's pass in L2 goes back to the top with no refill:
+/// the sequencer fetches the top again after the end with no break, as
+/// in L1.  But the top's place in the fetch still shows (2026-12-24 board
+/// probes: DO loops of 4 to 14 3-parcel instructions, a mixed 20-parcel
+/// body, a body with a taken jump forward inside and libsel's own %f
+/// digit copy loop verbatim, each at all 32 placements of its top in a
+/// line, 9 and 36 passes): a top whose 3-parcel unit straddles a 64-byte
+/// line costs L2B_DO_TOP_MISS a pass (16 to 19 on the board), and a top
+/// at offset 2 of its 64-bit word makes a pass L2B_DO_TOP_EARLY cheaper
+/// than at the other three (3 to 5; the pass's fetch charges as selsim
+/// has them fit the other three).  libsel's %f conversion runs two such
+/// loops nine passes a chunk of nine digits: the fraction's, at offset 30
+/// of its line, 70 cycles a pass on the board where selsim had 58, and
+/// the integer part's, at offset 10, 3 to 5 a pass under selsim's.
+const L2B_DO_TOP_MISS: u64 = 16;
+const L2B_DO_TOP_EARLY: u64 = 4;
 const L2B_REFILL: u64 = 6;
 const L2B_REFILL_FAR: u64 = 12;
 const L2B_FAR: u64 = 1024;
@@ -2938,6 +2970,7 @@ impl<'p> Machine<'p> {
             l2b_loop: false,
             l2b_near_fwd: false,
             l2b_far_back: false,
+            l2b_top_word: (0, 0),
             l2b_asker_len: 0,
             l2b_reached: None,
             l2b_past: None,
@@ -10472,6 +10505,10 @@ impl<'p> Machine<'p> {
                 }
             }
             self.l2b_on = buffered;
+            let (word, target) = std::mem::take(&mut self.l2b_top_word);
+            if !(self.refill && pc == target) {
+                self.cycles += word;
+            }
             if buffered {
                 if from_l2 {
                     let due = std::mem::take(&mut self.l2b_due);
@@ -10560,6 +10597,9 @@ impl<'p> Machine<'p> {
                     }
                 }
                 self.l2b_end = pc + dec.len - 1;
+                if (1..=L2B_TOP_WORD_RUN).contains(&self.l2b_run) && dec.instr.as_ref().is_ok_and(Self::is_branch_instr) {
+                    self.l2b_top_word = (L2B_TOP_WORD[(self.l2b_origin % 4) as usize], self.l2b_origin);
+                }
                 self.l2b_run += 1;
                 self.l2b_mix[(dec.len as usize).clamp(1, 3) - 1] += dec.len;
                 let charge = L2B_FETCH_16THS[(dec.len as usize).min(3)];
@@ -12188,6 +12228,20 @@ impl<'p> Machine<'p> {
                         }
                     }
                 } else {
+                    if self.l2b_on && is_l2_code(lp.start) {
+                        // The top's place in the fetch (L2B_DO_TOP_MISS'
+                        // comment): the next pass may start sooner, so the
+                        // last instruction's hidden fetch charge too.
+                        if lp.start % 4 == 2 {
+                            self.cycles = self.cycles.saturating_sub(L2B_DO_TOP_EARLY);
+                            if let Some((ready, charge)) = self.l2b_pending {
+                                self.l2b_pending = Some((ready.saturating_sub(16 * L2B_DO_TOP_EARLY), charge));
+                            }
+                        }
+                        if l2b_straddles(lp.start) {
+                            self.cycles += L2B_DO_TOP_MISS;
+                        }
+                    }
                     self.pc = SeqAddr::new(lp.start);
                     // The sequencer fetches the top again after the end
                     // with no break: the fetch goes on a body back.
@@ -16560,7 +16614,8 @@ mod tests {
         let base = pass(10);
         assert_eq!(pass(14) - base, L2B_TAIL_MISS);
         assert_eq!(pass(11) - base, L2B_TAIL_NEAR);
-        assert_eq!(pass(8) - base, L2B_REACH_MISS);
+        // At word offset 0 the loop's top test also pays L2B_TOP_WORD.
+        assert_eq!(pass(8) - base, L2B_REACH_MISS + L2B_TOP_WORD[0] - L2B_TOP_WORD[2]);
     }
 
     /// With the IPORT buffer on, a loop's costly straddle asked after two
@@ -16604,6 +16659,79 @@ mod tests {
             (run(35) - run(8)) / 27
         };
         assert_eq!(pass(32) - pass(3), L2B_LOOP_GAP_MISS);
+    }
+
+    /// With the IPORT buffer on, a DO loop's pass in L2 pays for its top's
+    /// place (L2B_DO_TOP_MISS' comment): a body of four 3-parcel
+    /// instructions with its top at line offset 26 (word offset 2) pays
+    /// L2B_DO_TOP_EARLY a pass less than at 28 (word offset 0), and one at
+    /// 30 (word offset 2, its unit straddling) L2B_DO_TOP_MISS more than at
+    /// 26.
+    #[test]
+    fn a_do_loop_in_l2_pays_for_its_top_place_each_pass() {
+        let pass = |top: u32| {
+            let run = |n: u32| {
+                let count = format!("R11 = {n}");
+                let body = ["R2 = 0x12345678"; 4];
+                let len = |b: &[&str]| b.iter().map(|s| laid_out_len(s)).sum::<u32>();
+                let lp = format!("LCNTR = R11, DO (PC, {}) UNTIL LCE", 3 + len(&body[..3]));
+                let pre = [count.as_str(), lp.as_str()];
+                let start = 0xb8_0400 + top - len(&pre);
+                let src: Vec<&str> = pre.iter().chain(body.iter()).copied().chain(["R3 = 1"]).collect();
+                let jump = format!("I12 = {start:#x}");
+                let mut p = program_at(0x12_0000, &["M13 = 0", jump.as_str(), "NOP", "NOP", "JUMP (M13, I12)"]);
+                p.code.remove(&0x12_0005);
+                p.code.extend(program_laid_out(start, &src).code);
+                let p = Box::leak(Box::new(p));
+                let mut m = zeroed(p);
+                m.mmr.insert(SYSCTL, 1 << 13);
+                assert!(matches!(m.run(100_000), Stop::Halted));
+                assert_eq!(m.rf(3), 1);
+                m.cycles
+            };
+            (run(36) - run(9)) / 27
+        };
+        assert_eq!(pass(28) - pass(26), L2B_DO_TOP_EARLY);
+        // The straddle's wait overlaps the last instruction's hidden fetch
+        // charge (L2B_HIDDEN_16THS), up to two cycles of it.
+        let straddle = pass(30) - pass(26);
+        assert!((L2B_DO_TOP_MISS - 2..=L2B_DO_TOP_MISS).contains(&straddle), "{straddle}");
+    }
+
+    /// With the IPORT buffer on, a jump loop's top test pays for its top's
+    /// place in its 64-bit word (L2B_TOP_WORD's comment): a loop whose top
+    /// is at word offset 0 costs L2B_TOP_WORD[0] a pass more than one at 2.
+    #[test]
+    fn a_jump_loop_pays_for_its_top_word_offset() {
+        let pass = |top: u32| {
+            let run = |n: u32| {
+                let count = format!("R10 = {n}");
+                let pre = [count.as_str(), "R13 = 0", "R9 = 1"];
+                let mut body = vec!["COMP (R10,R13)", "IF LT JUMP (PC, 0)"];
+                body.extend(["R11 = 0x12345678"; 4]);
+                body.extend(["R10 = R10 - R9", "JUMP (PC, 0)"]);
+                let len = |b: &[&str]| b.iter().map(|s| laid_out_len(s)).sum::<u32>();
+                let to_exit = format!("IF LT JUMP (PC, {})", len(&body[1..]));
+                let back = format!("JUMP (PC, -{})", len(&body[..body.len() - 1]));
+                body[1] = to_exit.as_str();
+                let last = body.len() - 1;
+                body[last] = back.as_str();
+                body.push("NOP");
+                let start = 0xb8_0400 + top - len(&pre);
+                let src: Vec<&str> = pre.iter().chain(body.iter()).copied().collect();
+                let jump = format!("I12 = {start:#x}");
+                let mut p = program_at(0x12_0000, &["M13 = 0", jump.as_str(), "NOP", "NOP", "JUMP (M13, I12)"]);
+                p.code.remove(&0x12_0005);
+                p.code.extend(program_laid_out(start, &src).code);
+                let p = Box::leak(Box::new(p));
+                let mut m = zeroed(p);
+                m.mmr.insert(SYSCTL, 1 << 13);
+                assert!(matches!(m.run(100_000), Stop::Halted));
+                m.cycles
+            };
+            (run(36) - run(9)) / 27
+        };
+        assert_eq!(pass(4) - pass(6), L2B_TOP_WORD[0]);
     }
 
     /// With the IPORT buffer on, a loop's exit test at the end of its body
