@@ -152,6 +152,20 @@
      does not pay it on the board, so placements 3 and 4 go to +2.6 and
      +2.3 %; that first-call difference and the prologue and tail term
      (placement 15) are open.
+   - 2026-12-25 probes (todo notes, agent 26l): no first-call effect
+     (a first call pays the run-on like any later one); placements 3
+     and 4 have a + prologue and tail term where 14 has a - one.  Each
+     block of the function moved alone over a line (32 builds each):
+     the tail's last block is right, its first block and the prologue
+     are 15 to 40 cheap at most places, hidden at the case's own
+     layout by a straddle past the prologue's jump that selsim charges
+     54 where the board pays 36, and by the dispatch block, 13 to 18
+     dear when it crosses a line.  Landed: a near conditional jump
+     ending at most three parcels before a line the fetch filled waits
+     for that fill (placement 15 -2.6 -> -1.7 %; corpus worst 1.79 %,
+     4 cases 0.06 to 0.15 pt dearer; sets, fmt sweep unchanged).
+     Left: placement 14 (-2.8 %): the far run-on fixes it only with the
+     prologue, dispatch and tail terms fixed together.
 
 # New items (from fuzzing)
 
