@@ -144,3 +144,12 @@
 # New items (from fuzzing)
 
 # New items (other)
+
+91. [perf] selcc may be superlinear in its input: item 90 saw it
+   take about 2 minutes on a generated 4000-function C file (scripts
+   in the scratch notes of item 90).  Measure how selcc's CPU time
+   grows with functions, globals, statements per function and
+   string literals, fix every pass that grows faster than linearly
+   (or n log n where unavoidable), and add a scaling test like
+   selas/tests/scaling.rs.  Generated code must stay byte-identical
+   over the whole corpus.
