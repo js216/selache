@@ -6158,8 +6158,17 @@ fn split_statements(src: &str) -> Result<Vec<(u32, String)>> {
     let mut braces = 0u32;
     let mut it = src.chars().peekable();
     let mut at_line_start = true;
+    // Whitespace before a statement is not kept, so `cur` is blank only
+    // when it is empty, and asking that costs nothing: a run of blank
+    // lines (each `#define` leaves one) used to grow it a space a line
+    // and trim the whole of it at each, quadratic in the run.
+    let space = |cur: &mut String| {
+        if !cur.is_empty() {
+            cur.push(' ');
+        }
+    };
     while let Some(c) = it.next() {
-        if at_line_start && cur.trim().is_empty() && c == '#' {
+        if c == '#' && at_line_start && cur.trim().is_empty() {
             // `#line N "file"` from the preprocessor; any other `#` text
             // is the statement's own (and no instruction).
             let mut rest = String::new();
@@ -6189,11 +6198,11 @@ fn split_statements(src: &str) -> Result<Vec<(u32, String)>> {
         if c == '\n' {
             line = line.wrapping_add(1);
             at_line_start = true;
-            cur.push(' ');
+            space(&mut cur);
             continue;
         }
         if c.is_whitespace() {
-            cur.push(' ');
+            space(&mut cur);
             continue;
         }
         at_line_start = false;
@@ -6219,7 +6228,7 @@ fn split_statements(src: &str) -> Result<Vec<(u32, String)>> {
                     }
                 }
             }
-            cur.push(' ');
+            space(&mut cur);
             continue;
         }
         if cur.trim().is_empty() {
@@ -6249,7 +6258,9 @@ fn split_statements(src: &str) -> Result<Vec<(u32, String)>> {
             continue;
         }
         match c {
-            '{' if braces > 0 || cur.trim_start().to_ascii_uppercase().starts_with(".STRUCT") => braces += 1,
+            '{' if braces > 0 || cur.trim_start().get(..7).is_some_and(|w| w.eq_ignore_ascii_case(".STRUCT")) => {
+                braces += 1
+            }
             '}' if braces > 0 => braces -= 1,
             ';' if braces == 0 => {
                 out.push((start, cur.trim().to_string()));

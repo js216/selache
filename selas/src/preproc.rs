@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 use crate::error::{Error, Result};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 /// A macro definition: either a simple text substitution or a parameterized
@@ -28,6 +28,10 @@ struct IfState {
 
 pub struct Preprocessor {
     defines: HashMap<String, MacroDef>,
+    /// The names in `defines` that are not one identifier (a `-D` name
+    /// can be anything): a line is searched for each of them, and for
+    /// the others only its own identifiers are looked up.
+    odd_names: HashSet<String>,
     if_stack: Vec<IfState>,
     include_dirs: Vec<PathBuf>,
     /// Guard against infinite include recursion.
@@ -47,6 +51,7 @@ impl Preprocessor {
     ) -> Self {
         let mut pp = Preprocessor {
             defines: HashMap::new(),
+            odd_names: HashSet::new(),
             if_stack: Vec::new(),
             include_dirs: include_dirs.iter().map(PathBuf::from).collect(),
             include_depth: 0,
@@ -55,7 +60,7 @@ impl Preprocessor {
 
         // User-supplied -D defines
         for (name, value) in defines {
-            pp.defines.insert(
+            pp.define(
                 name.clone(),
                 MacroDef {
                     params: None,
@@ -86,8 +91,7 @@ impl Preprocessor {
 
         // __ADSP21569__ for "ADSP-21569".
         let chip_upper = chip.to_uppercase();
-        self.defines
-            .insert(format!("__ADSP{chip_upper}__"), simple("1"));
+        self.define(format!("__ADSP{chip_upper}__"), simple("1"));
     }
 
     /// Preprocess input source, returning the fully-expanded text.
@@ -282,6 +286,7 @@ impl Preprocessor {
             "UNDEF" if self.is_active() => {
                 let sym = one_name(rest)?;
                 self.defines.remove(&sym);
+                self.odd_names.remove(&sym);
                 output.push('\n');
             }
             "INCLUDE" if self.is_active() => {
@@ -489,7 +494,7 @@ impl Preprocessor {
                     .filter(|s| !s.is_empty())
                     .collect();
                 let body = after_name[close + 1..].trim().to_string();
-                self.defines.insert(
+                self.define(
                     name.to_string(),
                     MacroDef {
                         params: Some(params),
@@ -500,8 +505,7 @@ impl Preprocessor {
         } else {
             // Simple macro: #define NAME value
             let body = after_name.trim().to_string();
-            self.defines
-                .insert(name.to_string(), MacroDef { params: None, body });
+            self.define(name.to_string(), MacroDef { params: None, body });
         }
     }
 
@@ -595,6 +599,16 @@ impl Preprocessor {
     }
 
     /// Expand macros in a line of text.
+    /// Define (or redefine) a macro.
+    fn define(&mut self, name: String, def: MacroDef) {
+        if name.is_empty() || !name.bytes().all(is_ident_char) {
+            self.odd_names.insert(name.clone());
+        } else {
+            self.odd_names.remove(&name);
+        }
+        self.defines.insert(name, def);
+    }
+
     fn expand_macros(&self, line: &str) -> String {
         self.expand_macros_depth(line, 0)
     }
@@ -612,8 +626,18 @@ impl Preprocessor {
             changed = false;
             iterations += 1;
 
-            // Try each defined macro
-            for (name, def) in &self.defines {
+            // Try each defined macro the line can name: one whose name
+            // is an identifier of the line, or one whose name is not an
+            // identifier at all.  (Trying every macro on every line made
+            // a file with many `#define`s quadratic.)
+            let mut seen = HashSet::new();
+            let named: Vec<(&String, &MacroDef)> = result
+                .split(|c: char| !c.is_ascii() || !is_ident_char(c as u8))
+                .filter(|t| !t.is_empty() && seen.insert(*t))
+                .filter_map(|t| self.defines.get_key_value(t))
+                .chain(self.odd_names.iter().filter_map(|n| self.defines.get_key_value(n)))
+                .collect();
+            for (name, def) in named {
                 if !result.contains(name.as_str()) {
                     continue;
                 }

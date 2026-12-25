@@ -5,7 +5,7 @@
 //! Multi-section assembler orchestrator: reads .s files, parses, encodes, and
 //! emits .doj ELF objects with per-section code and relocation support.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 
 use crate::asmparse::{AsmParser, Directive, ParsedLine};
@@ -299,24 +299,102 @@ fn preprocess(src: &str) -> String {
     out
 }
 
+/// The sections in the order they were opened, with an index by name.
+/// A `.SECTION` used to look its name up by scanning the list, which
+/// made a file of one section per variable (as selcc writes) quadratic:
+/// 100 000 of them took minutes.
+#[derive(Default)]
+struct Sections {
+    list: Vec<(String, SectionData)>,
+    index: HashMap<String, usize>,
+}
+
+impl Sections {
+    fn position(&self, name: &str) -> Option<usize> {
+        self.index.get(name).copied()
+    }
+}
+
+impl std::ops::Deref for Sections {
+    type Target = [(String, SectionData)];
+    fn deref(&self) -> &Self::Target {
+        &self.list
+    }
+}
+
+impl std::ops::DerefMut for Sections {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.list
+    }
+}
+
+/// Names in the order first given, each once, with a hash index for
+/// the membership test every directive and reference makes (a scan of
+/// the list made that quadratic in the number of symbols).
+#[derive(Default)]
+struct NameList {
+    list: Vec<String>,
+    set: HashSet<String>,
+}
+
+impl NameList {
+    fn contains(&self, name: &str) -> bool {
+        self.set.contains(name)
+    }
+
+    /// Add `name` at the end unless it is already in.
+    fn insert(&mut self, name: &str) {
+        if !self.set.contains(name) {
+            self.set.insert(name.to_string());
+            self.list.push(name.to_string());
+        }
+    }
+
+    fn retain(&mut self, mut keep: impl FnMut(&str) -> bool) {
+        let set = &mut self.set;
+        self.list.retain(|n| keep(n) || !set.remove(n.as_str()));
+    }
+}
+
+impl std::ops::Deref for NameList {
+    type Target = [String];
+    fn deref(&self) -> &Self::Target {
+        &self.list
+    }
+}
+
+/// The labels of this file that relocations name, as (name, section,
+/// offset) in the order first named, each once.
+#[derive(Default)]
+struct LocalRefs {
+    list: Vec<(String, usize, u32)>,
+    set: HashSet<String>,
+}
+
+impl LocalRefs {
+    /// Add `name` at the end unless it is already in.
+    fn insert(&mut self, name: &str, sec_idx: usize, offset: u32) {
+        if !self.set.contains(name) {
+            self.set.insert(name.to_string());
+            self.list.push((name.to_string(), sec_idx, offset));
+        }
+    }
+}
+
 /// Ensure the named section exists in the section list, and return its index.
-fn ensure_section(
-    sections: &mut Vec<(String, SectionData)>,
-    name: &str,
-    is_pm: bool,
-    visa: bool,
-) -> usize {
-    if let Some(idx) = sections.iter().position(|(n, _)| n == name) {
+fn ensure_section(sections: &mut Sections, name: &str, is_pm: bool, visa: bool) -> usize {
+    if let Some(idx) = sections.position(name) {
         return idx;
     }
-    sections.push((name.to_string(), SectionData::new(is_pm, visa)));
-    sections.len() - 1
+    sections.index.insert(name.to_string(), sections.list.len());
+    sections.list.push((name.to_string(), SectionData::new(is_pm, visa)));
+    sections.list.len() - 1
 }
 
 /// Return the current section index, creating a default `.text` PM section if
 /// none has been set yet.
 fn current_or_default(
-    sections: &mut Vec<(String, SectionData)>,
+    sections: &mut Sections,
     current: &mut Option<usize>,
     default_name: &str,
     default_pm: bool,
@@ -685,10 +763,10 @@ fn assemble_source_inner(raw_src: &str, visa: bool, proc: Option<&str>) -> Resul
     let mut parser = AsmParser::for_proc(&src, proc);
     let lines = parser.parse_all()?;
 
-    let mut sections: Vec<(String, SectionData)> = Vec::new();
-    let mut globals: Vec<String> = Vec::new();
-    let mut weaks: Vec<String> = Vec::new();
-    let mut externs: Vec<String> = Vec::new();
+    let mut sections = Sections::default();
+    let mut globals = NameList::default();
+    let mut weaks = NameList::default();
+    let mut externs = NameList::default();
     let mut aliases: HashMap<String, String> = HashMap::new();
     let mut current_section_idx: Option<usize> = None;
     let mut pending: Vec<PendingInstr> = Vec::new();
@@ -915,9 +993,11 @@ fn assemble_source_inner(raw_src: &str, visa: bool, proc: Option<&str>) -> Resul
     // into the symbol table so the linker can resolve them against the
     // in-file definition.
     let mut relocs: Vec<PendingReloc> = Vec::new();
-    let mut local_refs: Vec<(String, usize, u32)> = Vec::new();
+    let mut local_refs = LocalRefs::default();
+    // Every name is defined once (checked above), so this map says
+    // which section has a name, for each of the lookups below.
+    let label_map = build_label_map(&sections);
     if !pending.is_empty() {
-        let label_map = build_label_map(&sections);
         for pi in &pending {
             if let Some(e) = six_bit_label(&pi.instr, &pi.label_ref, &label_map, pi.section_idx, pi.word_offset) {
                 return Err(e);
@@ -953,15 +1033,9 @@ fn assemble_source_inner(raw_src: &str, visa: bool, proc: Option<&str>) -> Resul
                 None => {
                     match label_map.get(&pi.label_ref) {
                         Some(&(sec_idx, word_offset)) => {
-                            if !local_refs.iter().any(|(n, _, _)| n == &pi.label_ref) {
-                                local_refs.push((pi.label_ref.clone(), sec_idx, word_offset));
-                            }
+                            local_refs.insert(&pi.label_ref, sec_idx, word_offset);
                         }
-                        None => {
-                            if !externs.contains(&pi.label_ref) {
-                                externs.push(pi.label_ref.clone());
-                            }
-                        }
+                        None => externs.insert(&pi.label_ref),
                     }
                     // Local branch labels (.L_branch_*, .L_doloop_*)
                     // should have been resolved above by resolve_labels
@@ -1075,8 +1149,8 @@ fn assemble_source_inner(raw_src: &str, visa: bool, proc: Option<&str>) -> Resul
                     });
                     if has_extras {
                         for (extra_sym, sign) in &pi.extra_label_refs {
-                            if !externs.contains(extra_sym) && !label_map.contains_key(extra_sym) {
-                                externs.push(extra_sym.clone());
+                            if !label_map.contains_key(extra_sym) {
+                                externs.insert(extra_sym);
                             }
                             relocs.push(PendingReloc {
                                 section_idx: pi.section_idx,
@@ -1104,9 +1178,7 @@ fn assemble_source_inner(raw_src: &str, visa: bool, proc: Option<&str>) -> Resul
                             rela_type: reloc_type_for(&pi.instr),
                             addend: 0,
                         });
-                        if !local_refs.iter().any(|(n, _, _)| n == OPERATOR) {
-                            local_refs.push((OPERATOR.to_string(), pi.section_idx, pi.word_offset));
-                        }
+                        local_refs.insert(OPERATOR, pi.section_idx, pi.word_offset);
                     }
                 }
             }
@@ -1121,12 +1193,7 @@ fn assemble_source_inner(raw_src: &str, visa: bool, proc: Option<&str>) -> Resul
     // four bytes at the relocation's byte offset whatever its alignment.
     for (sec_idx, place, target) in &addr32 {
         let (base, offset) = parse_sym_plus_offset(place);
-        let base_off = sections[*sec_idx]
-            .1
-            .symbols
-            .iter()
-            .find(|(n, _)| *n == base)
-            .map(|(_, off)| *off);
+        let base_off = label_map.get(&base).filter(|(s, _)| s == sec_idx).map(|(_, off)| *off);
         // The four bytes are the section's: `.ADDR32 a + 100, t` in an
         // eight-byte section used to put the relocation past its end.
         let len = sections[*sec_idx].1.code.len() as i64;
@@ -1160,21 +1227,10 @@ fn assemble_source_inner(raw_src: &str, visa: bool, proc: Option<&str>) -> Resul
     // in this file (recorded as a local symbol so the linker resolves
     // it locally) or an external symbol (added to the externs list
     // so the linker resolves it at link time).
-    {
-        let label_map = build_label_map(&sections);
-        for vr in &var_relocs {
-            match label_map.get(&vr.symbol) {
-                Some(&(sec_idx, word_offset)) => {
-                    if !local_refs.iter().any(|(n, _, _)| n == &vr.symbol) {
-                        local_refs.push((vr.symbol.clone(), sec_idx, word_offset));
-                    }
-                }
-                None => {
-                    if !externs.contains(&vr.symbol) {
-                        externs.push(vr.symbol.clone());
-                    }
-                }
-            }
+    for vr in &var_relocs {
+        match label_map.get(&vr.symbol) {
+            Some(&(sec_idx, word_offset)) => local_refs.insert(&vr.symbol, sec_idx, word_offset),
+            None => externs.insert(&vr.symbol),
         }
     }
     relocs.extend(var_relocs);
@@ -1191,40 +1247,41 @@ fn assemble_source_inner(raw_src: &str, visa: bool, proc: Option<&str>) -> Resul
             r.addend = r.addend.wrapping_add(*addend as i32);
         }
     }
-    let is_abs = |n: &str| absolute.iter().any(|(a, _)| a == n);
+    let absolute_names: HashSet<&str> = absolute.iter().map(|(n, _)| n.as_str()).collect();
+    let is_abs = |n: &str| absolute_names.contains(n);
     externs.retain(|e| !external_aliases.contains_key(e) && !is_abs(e));
     // Every relocation names a symbol the table will have: a label of
     // this file gets its local symbol, whatever made the relocation (the
     // second symbol of `R0 = ext + lab` had none, and the relocation went
     // against symbol 0), and anything else is an external.
-    {
-        let label_map = build_label_map(&sections);
-        for r in &relocs {
-            if r.symbol == OPERATOR || is_abs(&r.symbol) {
-                continue;
-            }
-            match label_map.get(&r.symbol) {
-                Some(&(sec_idx, off)) => {
-                    if !local_refs.iter().any(|(n, _, _)| *n == r.symbol) {
-                        local_refs.push((r.symbol.clone(), sec_idx, off));
-                    }
-                }
-                None => {
-                    if !externs.contains(&r.symbol) {
-                        externs.push(r.symbol.clone());
-                    }
-                }
-            }
+    for r in &relocs {
+        if r.symbol == OPERATOR || is_abs(&r.symbol) {
+            continue;
+        }
+        match label_map.get(&r.symbol) {
+            Some(&(sec_idx, off)) => local_refs.insert(&r.symbol, sec_idx, off),
+            None => externs.insert(&r.symbol),
         }
     }
+    let reloc_names: HashSet<&str> = relocs.iter().map(|r| r.symbol.as_str()).collect();
     let abs_refs: Vec<(String, u32)> = absolute
         .iter()
-        .filter(|(n, _)| relocs.iter().any(|r| r.symbol == *n) || globals.contains(n) || weaks.contains(n))
+        .filter(|(n, _)| reloc_names.contains(n.as_str()) || globals.contains(n) || weaks.contains(n))
         .cloned()
         .collect();
 
-    check_symbols(&sections, &globals, &weaks, &types, &absolute)?;
+    check_symbols(&sections, &label_map, &globals, &weaks, &types, &absolute_names)?;
     check_peyen_slots(&sections)?;
+    // Whether each one is a symbol of its own section (a `.VAR`'s in
+    // data), not the expression operator's placeholder.
+    let local_refs: Vec<(String, usize, u32, bool)> = local_refs
+        .list
+        .into_iter()
+        .map(|(n, sec, off)| {
+            let from_var = label_map.get(&n).is_some_and(|&(s, _)| s == sec);
+            (n, sec, off, from_var)
+        })
+        .collect();
     Ok(emit_elf_bytes(
         &sections,
         &globals,
@@ -1331,17 +1388,18 @@ fn check_peyen_slots(sections: &[(String, SectionData)]) -> Result<()> {
 /// STT_FUNC or in data for STT_OBJECT, as the symbol table will have it.
 fn check_symbols(
     sections: &[(String, SectionData)],
-    globals: &[String],
-    weaks: &[String],
+    label_map: &HashMap<String, (usize, u32)>,
+    globals: &NameList,
+    weaks: &NameList,
     types: &[(String, bool)],
-    absolute: &[(String, u32)],
+    absolute: &HashSet<&str>,
 ) -> Result<()> {
-    let home = |name: &str| sections.iter().find(|(_, sd)| sd.symbols.iter().any(|(n, _)| n == name));
-    for g in globals.iter().chain(weaks) {
+    let home = |name: &str| label_map.get(name).map(|&(sec, _)| &sections[sec]);
+    for g in globals.iter().chain(weaks.iter()) {
         if weaks.contains(g) && globals.contains(g) {
             return Err(crate::error::Error::Assemble(format!("{g} is declared both .GLOBAL and .WEAK")));
         }
-        if home(g).is_none() && !absolute.iter().any(|(n, _)| n == g) {
+        if home(g).is_none() && !absolute.contains(g.as_str()) {
             return Err(crate::error::Error::Assemble(format!("{g} is declared global but never defined")));
         }
     }
@@ -1367,10 +1425,10 @@ fn check_symbols(
 /// `sections`, `globals`, `externs`, `aliases`, and `var_relocs`
 /// while advancing `current_section_idx`.
 struct DirectiveState<'a> {
-    sections: &'a mut Vec<(String, SectionData)>,
-    globals: &'a mut Vec<String>,
-    weaks: &'a mut Vec<String>,
-    externs: &'a mut Vec<String>,
+    sections: &'a mut Sections,
+    globals: &'a mut NameList,
+    weaks: &'a mut NameList,
+    externs: &'a mut NameList,
     aliases: &'a mut HashMap<String, String>,
     current_section_idx: &'a mut Option<usize>,
     /// Link-time relocations produced by `.VAR sym = other_symbol;`
@@ -1402,7 +1460,7 @@ fn process_directives(line: &ParsedLine, state: &mut DirectiveState<'_>) -> Resu
             }
             let (name, is_pm, force_nw) = parse_section_name(raw_name);
             let visa_for_section = state.visa && !force_nw;
-            let fresh = !state.sections.iter().any(|(n, _)| *n == name);
+            let fresh = state.sections.position(&name).is_none();
             let idx = ensure_section(state.sections, &name, is_pm, visa_for_section);
             // `/NW` on a data section makes it word-addressed.
             let word = force_nw && !is_pm;
@@ -1440,23 +1498,17 @@ fn process_directives(line: &ParsedLine, state: &mut DirectiveState<'_>) -> Resu
         }
         Directive::Global(names) => {
             for name in names {
-                if !state.globals.contains(name) {
-                    state.globals.push(name.clone());
-                }
+                state.globals.insert(name);
             }
         }
         Directive::Weak(names) => {
             for name in names {
-                if !state.weaks.contains(name) {
-                    state.weaks.push(name.clone());
-                }
+                state.weaks.insert(name);
             }
         }
         Directive::Extern(names) => {
             for name in names {
-                if !state.externs.contains(name) {
-                    state.externs.push(name.clone());
-                }
+                state.externs.insert(name);
             }
         }
         Directive::Addr32 { place, target } => {
@@ -1719,7 +1771,7 @@ fn resolve_aliases(
     }
     fn walk(
         name: &str,
-        sections: &[(String, SectionData)],
+        label_map: &HashMap<String, (usize, u32)>,
         aliases: &HashMap<String, String>,
         done: &mut HashMap<String, Val>,
         path: &mut Vec<String>,
@@ -1728,12 +1780,10 @@ fn resolve_aliases(
             return Ok(v.clone());
         }
         let Some(value) = aliases.get(name) else {
-            for (idx, (_, sd)) in sections.iter().enumerate() {
-                if let Some((_, off)) = sd.symbols.iter().find(|(n, _)| n == name) {
-                    return Ok(Val::Place(idx, i64::from(*off)));
-                }
-            }
-            return Ok(Val::Extern(name.to_string(), 0));
+            return Ok(match label_map.get(name) {
+                Some(&(idx, off)) => Val::Place(idx, i64::from(off)),
+                None => Val::Extern(name.to_string(), 0),
+            });
         };
         if path.iter().any(|p| p == name) {
             return Err(crate::error::Error::Assemble(format!(".SET {name}: it is defined through itself")));
@@ -1743,7 +1793,7 @@ fn resolve_aliases(
             Val::Abs(i64::from(num))
         } else {
             let (base, addend) = parse_sym_plus_offset(value);
-            match walk(&base, sections, aliases, done, path)? {
+            match walk(&base, label_map, aliases, done, path)? {
                 Val::Place(sec, off) => Val::Place(sec, off + addend),
                 Val::Abs(v) => Val::Abs(v + addend),
                 Val::Extern(b, a) => Val::Extern(b, a + addend),
@@ -1755,12 +1805,15 @@ fn resolve_aliases(
     }
     let mut names: Vec<&String> = aliases.keys().collect();
     names.sort();
+    // Every name is defined once (the caller checked), so the map says
+    // where each label is.
+    let label_map = build_label_map(sections);
     let mut done = HashMap::new();
     let mut external = HashMap::new();
     let mut absolute = Vec::new();
     let mut places = Vec::new();
     for name in names {
-        match walk(name, sections, aliases, &mut done, &mut Vec::new())? {
+        match walk(name, &label_map, aliases, &mut done, &mut Vec::new())? {
             Val::Place(sec, off) => match u32::try_from(off) {
                 Ok(off) => places.push((sec, name.clone(), off)),
                 Err(_) => {
@@ -1820,10 +1873,10 @@ fn parse_sym_plus_offset(value: &str) -> (String, i64) {
 /// Serialize the accumulated sections and symbols to ELF .doj bytes.
 fn emit_elf_bytes(
     sections: &[(String, SectionData)],
-    globals: &[String],
-    weaks: &[String],
-    externs: &[String],
-    local_refs: &[(String, usize, u32)],
+    globals: &NameList,
+    weaks: &NameList,
+    externs: &NameList,
+    local_refs: &[(String, usize, u32, bool)],
     absolute: &[(String, u32)],
     relocs: &[PendingReloc],
 ) -> Vec<u8> {
@@ -1868,7 +1921,7 @@ fn emit_elf_bytes(
     // /4 multiplier; in BW memory it leaves printf reading the
     // padding byte 0x00 instead of the real first character of the
     // format string).
-    for (name, sec_idx, word_offset) in local_refs {
+    for (name, sec_idx, word_offset, from_var) in local_refs {
         // Skip names that are already declared `.GLOBAL` — those will
         // be emitted as STT_FUNC/STT_OBJECT globals later in this
         // function. Adding a duplicate STB_LOCAL entry for the same
@@ -1879,19 +1932,15 @@ fn emit_elf_bytes(
         // word-granular label, so byte-addressed data references
         // (and even some PM cjumps) resolve to the wrong runtime
         // value.
-        if globals.iter().any(|g| g == name) || weaks.iter().any(|g| g == name) {
+        if globals.contains(name) || weaks.contains(name) {
             continue;
         }
         let elf_idx = elf_indices[*sec_idx];
-        let from_var = sections
-            .get(*sec_idx)
-            .map(|(_, sd)| sd.symbols.iter().any(|(n, _)| n == name))
-            .unwrap_or(false);
         let is_data_sec = sections
             .get(*sec_idx)
             .map(|(_, sd)| !sd.is_pm)
             .unwrap_or(false);
-        if from_var && is_data_sec {
+        if *from_var && is_data_sec {
             writer.add_local_object(name, elf_idx, *word_offset, 0);
         } else {
             writer.add_local(name, elf_idx, *word_offset);
@@ -1912,7 +1961,7 @@ fn emit_elf_bytes(
         .chain(globals.iter().map(|s| s.as_str()))
         .chain(weaks.iter().map(|s| s.as_str()))
         .collect();
-    for ext in externs {
+    for ext in externs.iter() {
         if defined_in_file.contains(ext.as_str()) {
             continue;
         }
@@ -1923,8 +1972,8 @@ fn emit_elf_bytes(
     for (sec_idx, (_, sec_data)) in sections.iter().enumerate() {
         let elf_idx = elf_indices[sec_idx];
         for (sym_name, word_off) in &sec_data.symbols {
-            let is_global = globals.iter().any(|g| g == sym_name);
-            let is_weak = weaks.iter().any(|g| g == sym_name);
+            let is_global = globals.contains(sym_name);
+            let is_weak = weaks.contains(sym_name);
             if is_global || is_weak {
                 if sec_data.is_pm {
                     if is_weak {
