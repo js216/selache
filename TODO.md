@@ -135,17 +135,6 @@
 
 # New items (from fuzzing)
 
-87. [sim] insn_fuzz seed 1813917210 (10:46 on 2026-12-24, main
-   f07859966), block 145: R0 is 0x13939794 on the board and 0x13939795
-   in selsim, one in the last bit; the full dumps differ too.  The
-   block writes R0 last by F0 = FLOAT R10, with MODE1 0x100a... at the
-   start and a BIT TGL ASTATX and PUSH STS between, so the rounding of
-   FLOAT (or a mode bit's timing) is the suspect.  Reproduce with
-   insn_fuzz --round SEED, cut the block down on the board, find the
-   rule from the Programming Reference and the board, fix selsim for
-   the whole class (every conversion and rounding mode), and have
-   insn_fuzz cover it.
-
 88. [perf] 131 corpus cases run over their tick budgets on the board at
    main c8707d4eb itself (found by item 27's board run of 437 changed
    cases; the same ticks with and without item 27), most by one or two
