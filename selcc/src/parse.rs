@@ -3966,8 +3966,12 @@ impl<'a> Parser<'a> {
                     }
                     self.expect(&Token::RParen)?;
                 }
-        for (k, (name, _)) in params.iter().enumerate() {
-            if !name.starts_with("__param") && params[..k].iter().any(|(n, _)| n == name) {
+        // The first name seen twice, as a search of those before each
+        // found, but in one pass: that search took the square of a long
+        // parameter list.
+        let mut named: crate::det_hash::HashSet<&str> = crate::det_hash::HashSet::default();
+        for (name, _) in &params {
+            if !name.starts_with("__param") && !named.insert(name.as_str()) {
                 return Err(self.err(format!("parameter `{name}` declared twice (C99 6.7p3)")));
             }
         }

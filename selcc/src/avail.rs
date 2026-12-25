@@ -112,8 +112,11 @@ struct Facts {
     consts: HashMap<VReg, Vec<usize>>,
     /// The facts a write to a register ends.
     touching: HashMap<VReg, Vec<usize>>,
-    /// The facts a write to memory ends.
+    /// The facts a write to memory ends, and the same as a mask of a
+    /// state's words: clearing each in turn at every store took stores
+    /// times those facts.
     memory: Vec<usize>,
+    memory_mask: Vec<u64>,
 }
 
 impl Facts {
@@ -151,6 +154,10 @@ impl Facts {
                 }
                 if k.memory() {
                     self.memory.push(i);
+                    if self.memory_mask.len() <= i / 64 {
+                        self.memory_mask.resize(i / 64 + 1, 0);
+                    }
+                    self.memory_mask[i / 64] |= 1 << (i % 64);
                 }
                 self.have.entry(k.clone()).or_default().push(i);
             }
@@ -263,8 +270,8 @@ impl State {
     }
 
     fn kill_memory(&mut self, cx: &Facts) {
-        for &i in &cx.memory {
-            self.clear(i);
+        for (w, m) in self.bits.iter_mut().zip(&cx.memory_mask) {
+            *w &= !m;
         }
     }
 

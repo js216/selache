@@ -1476,14 +1476,6 @@ pub fn remove_dead(ops: &[IrOp]) -> Vec<IrOp> {
         let k = *id_of.get(&v)?;
         live_in[b].binary_search(&k).ok().map(|x| &inn[b][x])
     };
-    // Whether site k of v reaches block b's entry.  Of a vreg reached by
-    // all its sites, one in b itself reaches only round a loop, which the
-    // reader settles.
-    let reaches_site = |b: usize, v: VReg, k: usize| match inn_of(b, v) {
-        Some(Reach::All) => block_of[sites[k]] != b,
-        Some(Reach::Sites(ks)) => ks.binary_search(&k).is_ok(),
-        _ => false,
-    };
     // Mark from what is observable back through the definitions each
     // read can see.
     // Reading an S or I register back has no effect but its result.  A
@@ -1592,6 +1584,7 @@ pub fn remove_dead(ops: &[IrOp]) -> Vec<IrOp> {
         })
     };
     local_at.push(locals.len());
+    let mut unmarked: HashMap<VReg, Vec<usize>> = HashMap::default();
     let mut stack: Vec<usize> = (0..n).filter(|&i| live[i]).collect();
     while let Some(i) = stack.pop() {
         let b = block_of[i];
@@ -1611,11 +1604,32 @@ pub fn remove_dead(ops: &[IrOp]) -> Vec<IrOp> {
                         reach(j, &mut live, &mut stack);
                     }
                 }
-                for &k in sites_of_vreg.get(&v).map(|x| x.as_slice()).unwrap_or(&[]) {
-                    let all = matches!(inn_of(b, v), Some(Reach::All));
-                    if reaches_site(b, v, k) || (all && block_of[sites[k]] == b && reaches(b, b)) {
-                        reach(sites[k], &mut live, &mut stack);
+                // The sites of v reaching block b's entry.  Of a vreg
+                // reached by all its sites, one in b itself reaches only
+                // round a loop.  Those are all of v's sites not yet
+                // marked: asking each site of v at each read cost reads
+                // times definitions.
+                match inn_of(b, v) {
+                    Some(Reach::Sites(ks)) => {
+                        for &k in ks {
+                            reach(sites[k], &mut live, &mut stack);
+                        }
                     }
+                    Some(Reach::All) => {
+                        let left = unmarked.entry(v).or_insert_with(|| sites_of_vreg[&v].clone());
+                        let round = left.iter().any(|&k| block_of[sites[k]] == b) && reaches(b, b);
+                        left.retain(|&k| {
+                            if live[sites[k]] {
+                                return false;
+                            }
+                            if block_of[sites[k]] != b || round {
+                                reach(sites[k], &mut live, &mut stack);
+                                return false;
+                            }
+                            true
+                        });
+                    }
+                    _ => {}
                 }
             }
         }
@@ -1703,27 +1717,53 @@ pub fn sink_inits(ops: &[IrOp]) -> Vec<IrOp> {
             _ => None,
         }
     };
-    let reaches = |from: &[usize], to: usize| -> bool {
-        let mut seen = vec![false; nb];
-        let mut todo: Vec<usize> = from.iter().flat_map(|&b| bsucc[b].iter().copied()).collect();
-        while let Some(b) = todo.pop() {
-            if b == to {
-                return true;
-            }
-            if !std::mem::replace(&mut seen[b], true) {
-                todo.extend(bsucc[b].iter().copied());
-            }
+    // Which blocks lie on a cycle, and which share one: a block reaches
+    // itself by one edge or more only on a cycle, and one it dominates
+    // reaches it only round a cycle through both.  A search of the
+    // blocks for each value and each block asked took the square of the
+    // blocks, and more.
+    let (scc, on_cycle) = cycles(&bsucc);
+    // Whether a block before `x` (from block 1) lies on a cycle.
+    let mut cycle_below = vec![false; nb + 1];
+    for b in 1..nb {
+        cycle_below[b + 1] = cycle_below[b] || on_cycle[b];
+    }
+    // Pre- and postorder numbers of the dominator tree: a dominates b
+    // when b's interval lies in a's.
+    let mut kids: Vec<Vec<usize>> = vec![Vec::new(); nb];
+    for (b, d) in idom.iter().enumerate().skip(1) {
+        if let Some(p) = d.filter(|&p| p != b) {
+            kids[p].push(b);
         }
-        false
-    };
+    }
+    let (mut pre, mut post) = (vec![usize::MAX; nb], vec![0usize; nb]);
+    let mut clock = 0;
+    let mut walk: Vec<(usize, usize)> = vec![(0, 0)];
+    pre[0] = 0;
+    while let Some((b, k)) = walk.pop() {
+        if k < kids[b].len() {
+            walk.push((b, k + 1));
+            let c = kids[b][k];
+            clock += 1;
+            pre[c] = clock;
+            walk.push((c, 0));
+        } else {
+            clock += 1;
+            post[b] = clock;
+        }
+    }
+    let in_tree = |b: usize| pre[b] != usize::MAX;
+    let dominates = |a: usize, b: usize| in_tree(a) && in_tree(b) && pre[a] <= pre[b] && post[b] <= post[a];
+    // The nearest dominator of `a` (or `a`) that also dominates `b`; of a
+    // block the entry does not reach, only itself.
     let common = |mut a: usize, b: usize| -> Option<usize> {
-        let chain: HashSet<usize> = std::iter::successors(Some(b), |&x| idom[x].filter(|&p| p != x)).collect();
-        loop {
-            if chain.contains(&a) {
-                return Some(a);
-            }
+        if !in_tree(a) || !in_tree(b) {
+            return (a == b).then_some(a);
+        }
+        while !dominates(a, b) {
             a = idom[a].filter(|&p| p != a)?;
         }
+        Some(a)
     };
     let mut drop: HashSet<usize> = HashSet::default();
     let mut put: HashMap<usize, Vec<IrOp>> = HashMap::default();
@@ -1752,7 +1792,21 @@ pub fn sink_inits(ops: &[IrOp]) -> Vec<IrOp> {
             continue;
         }
         let Some(mut x) = rest[1..].iter().try_fold(rest[0], |a, &b| common(a, b)) else { continue };
-        while x != 0 && reaches(&rest, x) {
+        // Whether control goes from a block of `rest` to `x` by one edge or
+        // more.  `x` dominates them all (or is the one block they are in,
+        // one the entry does not reach), so one other than `x` gets there
+        // only on a cycle with it, and `x` itself only on one through it.
+        let mut in_scc: HashMap<usize, usize> = HashMap::default();
+        let mut in_block: HashMap<usize, usize> = HashMap::default();
+        for &b in &rest {
+            *in_scc.entry(scc[b]).or_default() += 1;
+            *in_block.entry(b).or_default() += 1;
+        }
+        let reached = |x: usize| {
+            let here = in_block.get(&x).copied().unwrap_or(0);
+            in_scc.get(&scc[x]).copied().unwrap_or(0) > here || (here > 0 && on_cycle[x])
+        };
+        while x != 0 && reached(x) {
             match idom[x] {
                 Some(p) if p != x => x = p,
                 _ => break,
@@ -1764,14 +1818,21 @@ pub fn sink_inits(ops: &[IrOp]) -> Vec<IrOp> {
         // straight code the move gains nothing and can cost the copy it
         // made, coalesced at the top (cctest_llvm_bench_stanford_towers,
         // `R9 = 0` again each call, +0.33 %).
-        if x == 0 || reaches(&rest, x) || reaches(&[x], x) || !(1..x).any(|b| reaches(&[b], b)) {
+        if x == 0 || reached(x) || on_cycle[x] || !cycle_below[x] {
             continue;
         }
         // And only past code that makes many values, where registers run
         // short: past a short loop the constant moved apart from another
         // the allocator would share a register with, set twice
         // (cctest_gcc_dg_graphite_pr83277, +8 cycles).
-        let made: HashSet<VReg> = (d + 1..starts[x]).flat_map(|i| dest_vregs(&ops[i])).collect();
+        // Counted only as far as it matters.
+        let mut made: HashSet<VReg> = HashSet::default();
+        for v in (d + 1..starts[x]).flat_map(|i| dest_vregs(&ops[i])) {
+            made.insert(v);
+            if made.len() >= 32 {
+                break;
+            }
+        }
         if made.len() < 32 {
             continue;
         }
@@ -1798,6 +1859,64 @@ pub fn sink_inits(ops: &[IrOp]) -> Vec<IrOp> {
         }
     }
     out
+}
+
+/// The strongly connected component of each block, numbered, and whether
+/// each lies on a cycle: control gets from it back to it by one edge or
+/// more.  Kosaraju's two searches, without recursion.
+fn cycles(succ: &[Vec<usize>]) -> (Vec<usize>, Vec<bool>) {
+    let nb = succ.len();
+    let mut pred: Vec<Vec<usize>> = vec![Vec::new(); nb];
+    for (b, ss) in succ.iter().enumerate() {
+        for &t in ss {
+            pred[t].push(b);
+        }
+    }
+    // Blocks by the end of their search, last finished last.
+    let mut finished: Vec<usize> = Vec::with_capacity(nb);
+    let mut seen = vec![false; nb];
+    for root in 0..nb {
+        if seen[root] {
+            continue;
+        }
+        seen[root] = true;
+        let mut stack: Vec<(usize, usize)> = vec![(root, 0)];
+        while let Some((b, k)) = stack.pop() {
+            if let Some(&t) = succ[b].get(k) {
+                stack.push((b, k + 1));
+                if !seen[t] {
+                    seen[t] = true;
+                    stack.push((t, 0));
+                }
+            } else {
+                finished.push(b);
+            }
+        }
+    }
+    let mut scc = vec![usize::MAX; nb];
+    let mut count = 0;
+    for &root in finished.iter().rev() {
+        if scc[root] != usize::MAX {
+            continue;
+        }
+        scc[root] = count;
+        let mut stack = vec![root];
+        while let Some(b) = stack.pop() {
+            for &p in &pred[b] {
+                if scc[p] == usize::MAX {
+                    scc[p] = count;
+                    stack.push(p);
+                }
+            }
+        }
+        count += 1;
+    }
+    let mut size = vec![0usize; count];
+    for &c in &scc {
+        size[c] += 1;
+    }
+    let on_cycle = (0..nb).map(|b| size[scc[b]] > 1 || succ[b].contains(&b)).collect();
+    (scc, on_cycle)
 }
 
 fn immediate_dominators(nb: usize, succ: &[Vec<usize>], pred: &[Vec<usize>]) -> Vec<Option<usize>> {
@@ -2496,13 +2615,30 @@ fn copies_held(ops: &[IrOp], held: &[(usize, VReg, VReg)], to: &HashMap<VReg, VR
             preds[block_of[t]].push(b);
         }
     }
-    let writes = |range: std::ops::Range<usize>, s: VReg| ops[range].iter().any(|op| dest_vregs(op).contains(&s));
+    // Where each vreg is read and written, in order: a range of operations
+    // is then asked about with a binary search, not a scan, as the copies
+    // and their reads each asking about a whole block took time growing
+    // with the square of the function's length.
     let mut reads: HashMap<VReg, Vec<usize>> = HashMap::default();
+    let mut wrote: HashMap<VReg, Vec<usize>> = HashMap::default();
     for (i, op) in ops.iter().enumerate() {
-        for v in source_vregs(op) {
-            reads.entry(v).or_default().push(i);
+        for (m, vs) in [(&mut reads, source_vregs(op)), (&mut wrote, dest_vregs(op))] {
+            for v in vs {
+                let at = m.entry(v).or_default();
+                if at.last() != Some(&i) {
+                    at.push(i);
+                }
+            }
         }
     }
+    fn at_of(m: &HashMap<VReg, Vec<usize>>, s: VReg) -> &[usize] {
+        m.get(&s).map(Vec::as_slice).unwrap_or(&[])
+    }
+    // The first position in `range` of `pos`, sorted.
+    let first_in = |pos: &[usize], range: std::ops::Range<usize>| -> Option<usize> {
+        let k = pos.partition_point(|&p| p < range.start);
+        pos.get(k).copied().filter(|&p| p < range.end)
+    };
     // The vregs read for each copy's destination: those `to` forwards to it.
     let mut named: HashMap<VReg, Vec<VReg>> = HashMap::default();
     for &v in to.keys() {
@@ -2513,57 +2649,69 @@ fn copies_held(ops: &[IrOp], held: &[(usize, VReg, VReg)], to: &HashMap<VReg, VR
         named.entry(r).or_default().push(v);
     }
     let bsucc: Vec<Vec<usize>> = (0..nb).map(|b| succ[end(b) - 1].iter().filter(|&&t| t < n).map(|&t| block_of[t]).collect()).collect();
-    // Whether `s` is read again after `u` before it is written, on some
-    // path: forwarding a copy read only where `s` is live anyway adds
-    // nothing to `s`'s range.  Where `s` is dead after the copy's read,
-    // the copy carried the value alone: forwarded, `s` would live on
-    // across what came between (a call: cctest_abi_93bcd4dd's `acc`, then
-    // saved and no longer in the return register).
-    let live_after = |u: usize, s: VReg, live_in: &[bool]| -> bool {
-        let b = block_of[u];
-        for op in &ops[u + 1..end(b)] {
-            if source_vregs(op).contains(&s) {
-                return true;
-            }
-            if dest_vregs(op).contains(&s) {
-                return false;
-            }
+    // Whether `s`, read at `sr` and written at `sw`, is read first in
+    // `range` (Some(true)), written first (false), or neither; an
+    // operation that reads and writes it reads it first.
+    let first_access = |sr: &[usize], sw: &[usize], range: std::ops::Range<usize>| -> Option<bool> {
+        match (first_in(sr, range.clone()), first_in(sw, range)) {
+            (Some(r), Some(w)) => Some(r <= w),
+            (Some(_), None) => Some(true),
+            (None, Some(_)) => Some(false),
+            (None, None) => None,
         }
-        bsucc[b].iter().any(|&t| live_in[t])
     };
-    let live_in_of = |s: VReg| -> Vec<bool> {
-        let first: Vec<Option<bool>> = (0..nb)
-            .map(|b| {
-                ops[starts[b]..end(b)].iter().find_map(|op| {
-                    if source_vregs(op).contains(&s) {
-                        Some(true)
-                    } else if dest_vregs(op).contains(&s) {
-                        Some(false)
-                    } else {
-                        None
+    // Per-block marks, each pass a new stamp: clearing a list of every
+    // block for each copy grew with the square of the function too.  The
+    // copies go by source, so the blocks where it is live are found once
+    // for all the copies of one source.
+    let mut seen = vec![0u32; nb];
+    let mut live = vec![0u32; nb];
+    let (mut stamp, mut live_stamp) = (0u32, 0u32);
+    let mut order: Vec<usize> = (0..held.len()).collect();
+    order.sort_by_key(|&h| held[h].2);
+    let mut holds = vec![false; held.len()];
+    let mut live_for: Option<VReg> = None;
+    for &h in &order {
+        let (at, d, s) = held[h];
+        let (sr, sw) = (at_of(&reads, s), at_of(&wrote, s));
+        let writes = |range: std::ops::Range<usize>| first_in(sw, range).is_some();
+        stamp += 1;
+        // Where `s` is live on entry: the blocks reading it before any
+        // write, and back from them through blocks not touching it.
+        if live_for != Some(s) {
+            live_for = Some(s);
+            live_stamp += 1;
+            let mut work: Vec<usize> = Vec::new();
+            for &r in sr {
+                let b = block_of[r];
+                if live[b] != live_stamp && first_access(sr, sw, starts[b]..end(b)) == Some(true) {
+                    live[b] = live_stamp;
+                    work.push(b);
+                }
+            }
+            while let Some(b) = work.pop() {
+                for &p in &preds[b] {
+                    if live[p] != live_stamp && first_access(sr, sw, starts[p]..end(p)).is_none() {
+                        live[p] = live_stamp;
+                        work.push(p);
                     }
-                })
-            })
-            .collect();
-        let mut live: Vec<bool> = first.iter().map(|f| *f == Some(true)).collect();
-        let mut changed = true;
-        while changed {
-            changed = false;
-            for b in (0..nb).rev() {
-                if !live[b] && first[b].is_none() && bsucc[b].iter().any(|&t| live[t]) {
-                    live[b] = true;
-                    changed = true;
                 }
             }
         }
-        live
-    };
-    let mut found = Vec::new();
-    let mut seen = vec![false; nb];
-    for &(at, d, s) in held {
-        let s_live = live_in_of(s);
+        // Whether `s` is read again after `u` before it is written, on some
+        // path: forwarding a copy read only where `s` is live anyway adds
+        // nothing to `s`'s range.  Where `s` is dead after the copy's read,
+        // the copy carried the value alone: forwarded, `s` would live on
+        // across what came between (a call: cctest_abi_93bcd4dd's `acc`, then
+        // saved and no longer in the return register).
+        let live_after = |u: usize| -> bool {
+            let b = block_of[u];
+            match first_access(sr, sw, u + 1..end(b)) {
+                Some(r) => r,
+                None => bsucc[b].iter().any(|&t| live[t] == live_stamp),
+            }
+        };
         let home = block_of[at];
-        seen.iter_mut().for_each(|x| *x = false);
         let mut stack: Vec<usize> = Vec::new();
         let mut ok = true;
         // Read only in the copy's own block, the copy is a short range
@@ -2574,30 +2722,30 @@ fn copies_held(ops: &[IrOp], held: &[(usize, VReg, VReg)], to: &HashMap<VReg, VR
         let names = std::iter::once(d).chain(named.get(&d).into_iter().flatten().copied());
         'reads: for v in names {
             for &u in reads.get(&v).map(Vec::as_slice).unwrap_or(&[]) {
-                if !live_after(u, s, &s_live) {
+                if !live_after(u) {
                     ok = false;
                     break 'reads;
                 }
                 let b = block_of[u];
                 across |= b != home || u < at;
                 if b == home && at < u {
-                    if writes(at + 1..u, s) {
+                    if writes(at + 1..u) {
                         ok = false;
                         break 'reads;
                     }
                     continue;
                 }
-                if writes(starts[b]..u, s) || b == 0 {
+                if writes(starts[b]..u) || b == 0 {
                     ok = false;
                     break 'reads;
                 }
                 stack.extend(&preds[b]);
                 while let Some(p) = stack.pop() {
-                    if seen[p] {
+                    if seen[p] == stamp {
                         continue;
                     }
-                    seen[p] = true;
-                    let blocked = if p == home { writes(at + 1..end(p), s) } else { p == 0 || writes(starts[p]..end(p), s) };
+                    seen[p] = stamp;
+                    let blocked = if p == home { writes(at + 1..end(p)) } else { p == 0 || writes(starts[p]..end(p)) };
                     if blocked {
                         ok = false;
                         break 'reads;
@@ -2608,11 +2756,9 @@ fn copies_held(ops: &[IrOp], held: &[(usize, VReg, VReg)], to: &HashMap<VReg, VR
                 }
             }
         }
-        if ok && across {
-            found.push((d, s));
-        }
+        holds[h] = ok && across;
     }
-    found
+    held.iter().zip(holds).filter(|(_, ok)| *ok).map(|(&(_, d, s), _)| (d, s)).collect()
 }
 
 /// The vregs of `watched`, each written once, read where the write does
@@ -5604,6 +5750,16 @@ pub fn fold_address_offsets(ops: &[IrOp]) -> Vec<IrOp> {
         .iter()
         .filter_map(|&(_, _, base, _, fixed)| fixed.filter(|_| one_instruction(base).is_some()).map(|m| (m, base)))
         .collect();
+    // The loops each base is made again before, in order: searched back
+    // from each access through every operation before it, they took the
+    // square of the function.
+    let mut remade_at: HashMap<VReg, Vec<usize>> = HashMap::default();
+    for &(m, base) in &remade {
+        remade_at.entry(base).or_default().push(m);
+    }
+    for ms in remade_at.values_mut() {
+        ms.sort_unstable();
+    }
     let mut out = ops.to_vec();
     let mut next = fresh_vreg(ops);
     let mut copies: Vec<(usize, IrOp)> = Vec::new();
@@ -5611,7 +5767,7 @@ pub fn fold_address_offsets(ops: &[IrOp]) -> Vec<IrOp> {
     for (j, i, base, total, _) in folds {
         // The innermost loop about the access that its base is made again
         // before.
-        let around = (0..j).rev().find(|&m| ends[m].is_some_and(|e| e > j) && remade.contains(&(m, base)));
+        let around = remade_at.get(&base).and_then(|ms| ms[..ms.partition_point(|&m| m < j)].iter().rev().copied().find(|&m| ends[m].is_some_and(|e| e > j)));
         let base = if let Some(m) = around {
             *remakes.entry((m, base)).or_insert_with(|| {
                 let t = next;
@@ -6259,10 +6415,12 @@ fn schedule_body(ops: &[IrOp], lo: usize, hi: usize) -> Option<Vec<IrOp>> {
     };
     // Predecessors, each with the cycles the successor waits.
     let mut preds: Vec<Vec<(usize, u32)>> = vec![Vec::new(); n];
+    let dests: Vec<Vec<VReg>> = body.iter().map(|op| dest_vregs(op)).collect();
+    let srcs: Vec<Vec<VReg>> = body.iter().map(|op| source_vregs(op)).collect();
     for j in 0..n {
-        let (dj, sj) = (dest_vregs(body[j]), source_vregs(body[j]));
+        let (dj, sj) = (&dests[j], &srcs[j]);
         for i in 0..j {
-            let (di, si) = (dest_vregs(body[i]), source_vregs(body[i]));
+            let (di, si) = (&dests[i], &srcs[i]);
             let raw = di.iter().any(|v| sj.contains(v));
             let other = di.iter().any(|v| dj.contains(v))
                 || si.iter().any(|v| dj.contains(v))
@@ -6284,32 +6442,44 @@ fn schedule_body(ops: &[IrOp], lo: usize, hi: usize) -> Option<Vec<IrOp>> {
             }
         }
     }
-    // Priority: the longest wait from each operation to the end.
+    // Priority: the longest wait from each operation to the end, each
+    // operation's from those after it (each predecessor is listed once).
     let mut height = vec![0u32; n];
-    for i in (0..n).rev() {
-        for j in i + 1..n {
-            if let Some(&(_, w)) = preds[j].iter().find(|(p, _)| *p == i) {
-                height[i] = height[i].max(height[j] + w);
-            }
+    for j in (0..n).rev() {
+        for &(i, w) in &preds[j] {
+            height[i] = height[i].max(height[j] + w);
         }
     }
+    // When each operation may go, kept as its predecessors are placed:
+    // the cycle it waits for and how many are still to place.  Asking
+    // every predecessor of every operation at each step took the cube of
+    // a long body.
+    let mut succs: Vec<Vec<(usize, u32)>> = vec![Vec::new(); n];
+    for (j, ps) in preds.iter().enumerate() {
+        for &(i, w) in ps {
+            succs[i].push((j, w));
+        }
+    }
+    let mut waits: Vec<usize> = preds.iter().map(Vec::len).collect();
+    let mut ready_at = vec![0u32; n];
     let mut placed_at: Vec<Option<u32>> = vec![None; n];
+    let place = |j: usize, at: u32, placed_at: &mut Vec<Option<u32>>, waits: &mut Vec<usize>, ready_at: &mut Vec<u32>| {
+        placed_at[j] = Some(at);
+        for &(s, w) in &succs[j] {
+            waits[s] -= 1;
+            ready_at[s] = ready_at[s].max(at + w);
+        }
+    };
     let mut order = Vec::with_capacity(n);
     let mut cycle = 0u32;
     while order.len() < n {
-        let ready = |j: usize, placed_at: &Vec<Option<u32>>| -> Option<u32> {
-            let mut t = 0;
-            for &(p, w) in &preds[j] {
-                t = t.max(placed_at[p]? + w);
-            }
-            Some(t)
-        };
+        let ready = |j: usize, waits: &[usize], ready_at: &[u32]| (waits[j] == 0).then_some(ready_at[j]);
         let pick = (0..n)
             .filter(|&j| placed_at[j].is_none())
-            .filter_map(|j| ready(j, &placed_at).map(|t| (j, t)))
+            .filter_map(|j| ready(j, &waits, &ready_at).map(|t| (j, t)))
             .min_by_key(|&(j, t)| (t.max(cycle), std::cmp::Reverse(height[j]), j))?;
         let at = pick.1.max(cycle);
-        placed_at[pick.0] = Some(at);
+        place(pick.0, at, &mut placed_at, &mut waits, &mut ready_at);
         order.push(pick.0);
         // An add and a subtract of the same two floats go together: the
         // packer makes them one dual add/subtract (cctest_perf_adec_mix7,
@@ -6322,9 +6492,9 @@ fn schedule_body(ops: &[IrOp], lo: usize, hi: usize) -> Option<Vec<IrOp>> {
                 _ => false,
             };
             if let Some(j) = (0..n).find(|&j| {
-                placed_at[j].is_none() && pair(body[pick.0], body[j]) && ready(j, &placed_at).is_some_and(|t| t <= at)
+                placed_at[j].is_none() && pair(body[pick.0], body[j]) && ready(j, &waits, &ready_at).is_some_and(|t| t <= at)
             }) {
-                placed_at[j] = Some(at);
+                place(j, at, &mut placed_at, &mut waits, &mut ready_at);
                 order.push(j);
                 DUAL_PAIRED.with(|d| d.set(true));
             }

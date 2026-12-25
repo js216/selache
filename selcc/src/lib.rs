@@ -18974,12 +18974,18 @@ fn expr_may_access_volatile(
 }
 
 fn expr_mentions_name(expr: &ast::Expr, name: &str) -> bool {
+    expr_names_any(expr, &mut |n| n == name)
+}
+
+/// Whether `f` holds for any name `expr` mentions, as `expr_mentions_name`
+/// counts them; each is offered in turn until one does.
+fn expr_names_any(expr: &ast::Expr, f: &mut dyn FnMut(&str) -> bool) -> bool {
     use ast::Expr::*;
     match expr {
-        Ident(n) => n == name,
-        Call { name: n, args } => n == name || args.iter().any(|a| expr_mentions_name(a, name)),
+        Ident(n) => f(n),
+        Call { name: n, args } => f(n) || args.iter().any(|a| expr_names_any(a, f)),
         CallIndirect { func_expr, args } => {
-            expr_mentions_name(func_expr, name) || args.iter().any(|a| expr_mentions_name(a, name))
+            expr_names_any(func_expr, f) || args.iter().any(|a| expr_names_any(a, f))
         }
         Unary { operand, .. }
         | Deref(operand)
@@ -18988,31 +18994,31 @@ fn expr_mentions_name(expr: &ast::Expr, name: &str) -> bool {
         | PreInc(operand)
         | PreDec(operand)
         | PostInc(operand)
-        | PostDec(operand) => expr_mentions_name(operand, name),
+        | PostDec(operand) => expr_names_any(operand, f),
         Binary { lhs, rhs, .. }
         | Assign {
             target: lhs,
             value: rhs,
         }
         | Index(lhs, rhs)
-        | Comma(lhs, rhs) => expr_mentions_name(lhs, name) || expr_mentions_name(rhs, name),
+        | Comma(lhs, rhs) => expr_names_any(lhs, f) || expr_names_any(rhs, f),
         CompoundAssign { target, value, .. } => {
-            expr_mentions_name(target, name) || expr_mentions_name(value, name)
+            expr_names_any(target, f) || expr_names_any(value, f)
         }
-        Member(base, _) | Arrow(base, _) => expr_mentions_name(base, name),
+        Member(base, _) | Arrow(base, _) => expr_names_any(base, f),
         Ternary {
             cond,
             then_expr,
             else_expr,
         } => {
-            expr_mentions_name(cond, name)
-                || expr_mentions_name(then_expr, name)
-                || expr_mentions_name(else_expr, name)
+            expr_names_any(cond, f)
+                || expr_names_any(then_expr, f)
+                || expr_names_any(else_expr, f)
         }
-        InitList(items) => items.iter().any(|e| expr_mentions_name(e, name)),
-        DesignatedInit { value, .. } => expr_mentions_name(value, name),
+        InitList(items) => items.iter().any(|e| expr_names_any(e, f)),
+        DesignatedInit { value, .. } => expr_names_any(value, f),
         ArrayDesignator { index, value } => {
-            expr_mentions_name(index, name) || expr_mentions_name(value, name)
+            expr_names_any(index, f) || expr_names_any(value, f)
         }
         Sizeof(_) => false,
         IntLit(..) | FloatLit(_) | DoubleLit(_) | ImagLit(_) | StringLit(_) | WideStringLit(_) | CharLit(_) => {
@@ -19022,13 +19028,18 @@ fn expr_mentions_name(expr: &ast::Expr, name: &str) -> bool {
 }
 
 fn stmts_mention_name(stmts: &[ast::Stmt], name: &str) -> bool {
-    stmts.iter().any(|stmt| stmt_mentions_name(stmt, name))
+    stmts_names_any(stmts, &mut |n| n == name)
 }
 
-fn stmt_mentions_name(stmt: &ast::Stmt, name: &str) -> bool {
+/// `expr_names_any` over statements, as `stmts_mention_name` counts them.
+fn stmts_names_any(stmts: &[ast::Stmt], f: &mut dyn FnMut(&str) -> bool) -> bool {
+    stmts.iter().any(|stmt| stmt_names_any(stmt, f))
+}
+
+fn stmt_names_any(stmt: &ast::Stmt, f: &mut dyn FnMut(&str) -> bool) -> bool {
     use ast::Stmt::*;
     match stmt {
-        Return(Some(e)) | Expr(e) | CaseLabel(e) => expr_mentions_name(e, name),
+        Return(Some(e)) | Expr(e) | CaseLabel(e) => expr_names_any(e, f),
         Return(None)
         | DefaultLabel
         | Break
@@ -19037,22 +19048,22 @@ fn stmt_mentions_name(stmt: &ast::Stmt, name: &str) -> bool {
         | EnumDecl(_)
         | Typedef { .. } => false,
         VarDecl { init, vla_dim, .. } => {
-            init.as_ref().is_some_and(|e| expr_mentions_name(e, name))
-                || vla_dim.as_ref().is_some_and(|vd| vd.exprs().any(|e| expr_mentions_name(e, name)))
+            init.as_ref().is_some_and(|e| expr_names_any(e, f))
+                || vla_dim.as_ref().is_some_and(|vd| vd.exprs().any(|e| expr_names_any(e, f)))
         }
         If {
             cond,
             then_body,
             else_body,
         } => {
-            expr_mentions_name(cond, name)
-                || stmts_mention_name(then_body, name)
+            expr_names_any(cond, f)
+                || stmts_names_any(then_body, f)
                 || else_body
                     .as_ref()
-                    .is_some_and(|body| stmts_mention_name(body, name))
+                    .is_some_and(|body| stmts_names_any(body, f))
         }
         While { cond, body } | DoWhile { cond, body } => {
-            expr_mentions_name(cond, name) || stmts_mention_name(body, name)
+            expr_names_any(cond, f) || stmts_names_any(body, f)
         }
         For {
             init,
@@ -19060,14 +19071,14 @@ fn stmt_mentions_name(stmt: &ast::Stmt, name: &str) -> bool {
             step,
             body,
         } => {
-            init.as_ref().is_some_and(|s| stmt_mentions_name(s, name))
-                || cond.as_ref().is_some_and(|e| expr_mentions_name(e, name))
-                || step.as_ref().is_some_and(|e| expr_mentions_name(e, name))
-                || stmts_mention_name(body, name)
+            init.as_ref().is_some_and(|s| stmt_names_any(s, f))
+                || cond.as_ref().is_some_and(|e| expr_names_any(e, f))
+                || step.as_ref().is_some_and(|e| expr_names_any(e, f))
+                || stmts_names_any(body, f)
         }
-        Block(body) | DeclGroup(body) => stmts_mention_name(body, name),
-        Switch { expr, body } => expr_mentions_name(expr, name) || stmts_mention_name(body, name),
-        Label(_, inner) => stmt_mentions_name(inner, name),
+        Block(body) | DeclGroup(body) => stmts_names_any(body, f),
+        Switch { expr, body } => expr_names_any(expr, f) || stmts_names_any(body, f),
+        Label(_, inner) => stmt_names_any(inner, f),
     }
 }
 
@@ -19088,20 +19099,42 @@ fn prune_write_only_statics(unit: &mut ast::TranslationUnit) {
         .filter(|g| g.is_static && !g.is_extern && !type_is_volatile(&g.ty, &typedefs))
         .map(|g| g.name.clone())
         .collect();
+    // What every candidate is asked about, found once: the names the
+    // globals' initializers mention, those a function declares or takes
+    // as a parameter, and the functions mentioning each name.  Asking
+    // the whole unit for each candidate, and copying every body for it,
+    // took candidates times the unit (4000 statics, each read by one
+    // function: minutes).  Dropping writes only takes mentions away, so
+    // a function not listed for a name never mentions it.
+    let mut in_inits: HashSet<String> = HashSet::default();
+    for e in unit.globals.iter().filter_map(|g| g.init.as_ref()) {
+        expr_names_any(e, &mut |n| {
+            in_inits.insert(n.to_owned());
+            false
+        });
+    }
+    let mut declared: HashSet<String> = HashSet::default();
+    let mut mentioned_in: HashMap<String, Vec<usize>> = HashMap::default();
+    for (k, f) in unit.functions.iter().enumerate() {
+        declared.extend(f.params.iter().map(|(p, _)| p.clone()));
+        stmts_declared_any(&f.body, &mut |n| {
+            declared.insert(n.to_owned());
+            false
+        });
+        stmts_names_any(&f.body, &mut |n| {
+            let at = mentioned_in.entry(n.to_owned()).or_default();
+            if at.last() != Some(&k) {
+                at.push(k);
+            }
+            false
+        });
+    }
     for name in candidates {
-        if unit
-            .globals
-            .iter()
-            .any(|g| g.init.as_ref().is_some_and(|e| expr_mentions_name(e, &name)))
-        {
+        if in_inits.contains(&name) || declared.contains(&name) {
             continue;
         }
-        if unit.functions.iter().any(|f| {
-            f.params.iter().any(|(p, _)| *p == name) || stmts_declare_name(&f.body, &name)
-        }) {
-            continue;
-        }
-        let mut bodies: Vec<Vec<ast::Stmt>> = unit.functions.iter().map(|f| f.body.clone()).collect();
+        let at: &[usize] = mentioned_in.get(&name).map_or(&[], Vec::as_slice);
+        let mut bodies: Vec<Vec<ast::Stmt>> = at.iter().map(|&k| unit.functions[k].body.clone()).collect();
         let mut removed = 0usize;
         for body in &mut bodies {
             removed += drop_writes_to(body, &name);
@@ -19109,8 +19142,8 @@ fn prune_write_only_statics(unit: &mut ast::TranslationUnit) {
         if removed == 0 || bodies.iter().any(|b| stmts_mention_name(b, &name)) {
             continue;
         }
-        for (f, body) in unit.functions.iter_mut().zip(bodies) {
-            f.body = body;
+        for (&k, body) in at.iter().zip(bodies) {
+            unit.functions[k].body = body;
         }
     }
 }
@@ -19458,28 +19491,29 @@ fn dead_effects_only(
     })
 }
 
-/// Whether any statement in `stmts`, at any depth, declares `name`.
-fn stmts_declare_name(stmts: &[ast::Stmt], name: &str) -> bool {
+/// Whether `f` holds for any name a statement in `stmts` declares, at
+/// any depth.
+fn stmts_declared_any(stmts: &[ast::Stmt], f: &mut dyn FnMut(&str) -> bool) -> bool {
     use ast::Stmt::*;
     stmts.iter().any(|stmt| match stmt {
-        VarDecl { name: n, .. } | Typedef { name: n, .. } => n == name,
-        EnumDecl(items) => items.iter().any(|(n, _)| n == name),
+        VarDecl { name: n, .. } | Typedef { name: n, .. } => f(n),
+        EnumDecl(items) => items.iter().any(|(n, _)| f(n)),
         If {
             then_body,
             else_body,
             ..
         } => {
-            stmts_declare_name(then_body, name)
-                || else_body.as_ref().is_some_and(|b| stmts_declare_name(b, name))
+            stmts_declared_any(then_body, f)
+                || else_body.as_ref().is_some_and(|b| stmts_declared_any(b, f))
         }
         While { body, .. } | DoWhile { body, .. } | Block(body) | DeclGroup(body) | Switch { body, .. } => {
-            stmts_declare_name(body, name)
+            stmts_declared_any(body, f)
         }
         For { init, body, .. } => {
-            init.as_ref().is_some_and(|s| stmts_declare_name(std::slice::from_ref(s.as_ref()), name))
-                || stmts_declare_name(body, name)
+            init.as_ref().is_some_and(|s| stmts_declared_any(std::slice::from_ref(s.as_ref()), f))
+                || stmts_declared_any(body, f)
         }
-        Label(_, inner) => stmts_declare_name(std::slice::from_ref(inner.as_ref()), name),
+        Label(_, inner) => stmts_declared_any(std::slice::from_ref(inner.as_ref()), f),
         _ => false,
     })
 }
@@ -19579,20 +19613,21 @@ fn prune_unused_static_fns(unit: &mut ast::TranslationUnit) {
             collect_expr_refs(init, &fn_names, &mut reachable);
         }
     }
+    // Each function goes through once, when first reached: going through
+    // every reached one again each time one reached more, and searching
+    // the list for each, took the square of the functions.
     let mut worklist: Vec<String> = reachable.iter().cloned().collect();
     while let Some(name) = worklist.pop() {
         let Some(f) = by_name.get(name.as_str()) else {
             continue;
         };
-        let before = reachable.len();
+        let mut named: HashSet<String> = HashSet::default();
         for stmt in &f.body {
-            collect_stmt_refs(stmt, &fn_names, &mut reachable);
+            collect_stmt_refs(stmt, &fn_names, &mut named);
         }
-        if reachable.len() > before {
-            for n in reachable.iter().cloned().collect::<Vec<_>>() {
-                if !worklist.contains(&n) {
-                    worklist.push(n);
-                }
+        for n in named {
+            if reachable.insert(n.clone()) {
+                worklist.push(n);
             }
         }
     }

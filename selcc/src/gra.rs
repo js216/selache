@@ -1395,34 +1395,93 @@ fn colour(
     }
     pairs.sort_by(|x, y| y.0.partial_cmp(&x.0).unwrap_or(std::cmp::Ordering::Equal));
     let k_all = ALLOCATABLE.len();
+    // While merging, a node's neighbours are kept in a slot, and the sets
+    // name slots, not nodes: a merge moves the smaller of the two sets
+    // into the larger, which then becomes the merged node's slot.
+    // Moving the second's neighbours into the first, whatever the sizes,
+    // grew with the square of the function where a chain of copies of
+    // one value living across it all merged into each next copy in turn.
+    // Each slot also keeps its neighbours of significant degree (k_all
+    // or more) as the merges change the degrees, for Briggs's test,
+    // which counted them over the union of two neighbour lists.
+    let mut adj: Vec<BTreeSet<usize>> = std::mem::take(&mut g.adj);
+    // The hints as well, the merged node's those of the first and then
+    // the second, each merge moving the shorter list onto the longer.
+    let mut hints: Vec<std::collections::VecDeque<Slot>> = std::mem::take(&mut g.hints).into_iter().map(Into::into).collect();
+    let mut loops: Vec<std::collections::VecDeque<Slot>> = loop_hints.into_iter().map(Into::into).collect();
+    fn append(lists: &mut [std::collections::VecDeque<Slot>], a: usize, b: usize) {
+        let second = std::mem::take(&mut lists[b]);
+        if lists[a].len() >= second.len() {
+            lists[a].extend(second);
+        } else {
+            let first = std::mem::replace(&mut lists[a], second);
+            for x in first.into_iter().rev() {
+                lists[a].push_front(x);
+            }
+        }
+    }
+    let mut slot_of: Vec<usize> = (0..nv).collect();
+    let mut node_of: Vec<usize> = (0..nv).collect();
+    let mut sig: Vec<BTreeSet<usize>> =
+        (0..nv).map(|v| adj[v].iter().copied().filter(|&x| adj[x].len() >= k_all).collect()).collect();
+    // Slot `x` gained or lost a neighbour: its significance may change.
+    fn resized(adj: &[BTreeSet<usize>], sig: &mut [BTreeSet<usize>], x: usize, before: usize, k: usize) {
+        let after = adj[x].len();
+        if before < k && after >= k {
+            for &m in &adj[x] {
+                sig[m].insert(x);
+            }
+        } else if before >= k && after < k {
+            for &m in &adj[x] {
+                sig[m].remove(&x);
+            }
+        }
+    }
     for &(_, a, b, reload) in &pairs {
         let (ra, rb) = (find(&mut rep, a), find(&mut rep, b));
-        if ra == rb || g.adj[ra].contains(&rb) {
+        if ra == rb || adj[slot_of[ra]].contains(&slot_of[rb]) {
             continue;
         }
         let merged_forbid = g.forbid[ra] | g.forbid[rb];
         let allowed = ALLOCATABLE.iter().filter(|&&r| merged_forbid & (1 << r) == 0).count();
         // Counted only as far as it matters: up to `allowed`, and not at
         // all for a load's copy.
-        if allowed == 0 || (!reload && g.adj[ra].union(&g.adj[rb]).filter(|&&n| g.adj[n].len() >= k_all).take(allowed).count() >= allowed) {
+        if allowed == 0 || (!reload && sig[slot_of[ra]].union(&sig[slot_of[rb]]).take(allowed).count() >= allowed) {
             continue;
         }
         // Merge rb into ra.
         rep[rb] = ra;
-        for n in std::mem::take(&mut g.adj[rb]) {
-            g.adj[n].remove(&rb);
-            if n != ra {
-                g.adj[n].insert(ra);
-                g.adj[ra].insert(n);
+        if adj[slot_of[rb]].len() > adj[slot_of[ra]].len() {
+            slot_of.swap(ra, rb);
+            node_of[slot_of[ra]] = ra;
+            node_of[slot_of[rb]] = rb;
+        }
+        let (big, small) = (slot_of[ra], slot_of[rb]);
+        for n in std::mem::take(&mut adj[small]) {
+            sig[n].remove(&small);
+            sig[small].remove(&n);
+            let before = adj[n].len();
+            adj[n].remove(&small);
+            adj[n].insert(big);
+            let big_before = adj[big].len();
+            adj[big].insert(n);
+            if adj[n].len() >= k_all {
+                sig[big].insert(n);
             }
+            if adj[big].len() >= k_all {
+                sig[n].insert(big);
+            }
+            resized(&adj, &mut sig, big, big_before, k_all);
+            resized(&adj, &mut sig, n, before, k_all);
         }
         g.forbid[ra] = merged_forbid;
-        let h = std::mem::take(&mut g.hints[rb]);
-        g.hints[ra].extend(h);
-        let h = std::mem::take(&mut loop_hints[rb]);
-        loop_hints[ra].extend(h);
+        append(&mut hints, ra, rb);
+        append(&mut loops, ra, rb);
         cost[ra] += cost[rb];
     }
+    g.adj = (0..nv).map(|v| adj[slot_of[v]].iter().map(|&t| node_of[t]).collect()).collect();
+    g.hints = hints.into_iter().map(Vec::from).collect();
+    let loop_hints: Vec<Vec<Slot>> = loops.into_iter().map(Vec::from).collect();
     let rep: Vec<usize> = (0..nv).map(|v| find(&mut rep, v)).collect();
     let members: Vec<Vec<usize>> = {
         let mut m = vec![Vec::new(); nv];

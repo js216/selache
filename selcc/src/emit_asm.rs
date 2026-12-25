@@ -369,6 +369,10 @@ pub fn emit_module_sections(
     let mut all_static_locals: Vec<lower::StaticLocal> = Vec::new();
     let mut all_strings: Vec<String> = Vec::new();
     let mut all_wide_strings: Vec<Vec<u32>> = Vec::new();
+    // Where each is in those lists: a search of the list for each literal
+    // took the square of their number.
+    let mut string_index: HashMap<String, usize> = HashMap::default();
+    let mut wide_string_index: HashMap<Vec<u32>, usize> = HashMap::default();
 
     let mut compiled: Vec<CompiledFunction> = Vec::new();
     let mut skipped_functions: Vec<String> = Vec::new();
@@ -578,21 +582,20 @@ pub fn emit_module_sections(
         // `.str0.` (and walk the wrong string payload).
         let mut str_remap: Vec<usize> = Vec::with_capacity(fr.strings.len());
         for s in fr.strings {
-            let idx = all_strings.iter().position(|e| e == &s).unwrap_or_else(|| {
+            let next = all_strings.len();
+            let idx = *string_index.entry(s.clone()).or_insert(next);
+            if idx == next {
                 all_strings.push(s);
-                all_strings.len() - 1
-            });
+            }
             str_remap.push(idx);
         }
         let mut wstr_remap: Vec<usize> = Vec::with_capacity(fr.wide_strings.len());
         for ws in fr.wide_strings {
-            let idx = all_wide_strings
-                .iter()
-                .position(|e| e == &ws)
-                .unwrap_or_else(|| {
-                    all_wide_strings.push(ws);
-                    all_wide_strings.len() - 1
-                });
+            let next = all_wide_strings.len();
+            let idx = *wide_string_index.entry(ws.clone()).or_insert(next);
+            if idx == next {
+                all_wide_strings.push(ws);
+            }
             wstr_remap.push(idx);
         }
         let mut instrs = fr.instrs;
@@ -701,6 +704,7 @@ pub fn emit_module_sections(
         .collect();
 
     let mut externs: Vec<String> = Vec::new();
+    let mut extern_seen: HashSet<String> = HashSet::default();
     for cf in &compiled {
         for mi in &cf.instrs {
             if let Some(r) = &mi.reloc {
@@ -718,7 +722,7 @@ pub fn emit_module_sections(
                     continue;
                 }
                 let sym = with_abi_suffix(&r.symbol);
-                if !defined_syms.contains(&r.symbol) && !externs.contains(&sym) {
+                if !defined_syms.contains(&r.symbol) && extern_seen.insert(sym.clone()) {
                     externs.push(sym);
                 }
             }
@@ -1000,11 +1004,16 @@ pub fn emit_module_sections(
     // Word-aligned interior labels (`byte_in_word == 0`) own a slot via
     // `.VAR`; sub-word interior labels are aliased to the containing
     // word's slot owner via `.SET label = owner + byte_in_word;`.
+    // By name, the first entry of each, as a search from the start found;
+    // and the labels each entry has, so a label goes on it once.
+    let mut entry_at: HashMap<String, usize> = HashMap::default();
+    for (i, e) in data_entries.iter().enumerate() {
+        entry_at.entry(e.name.clone()).or_insert(i);
+    }
+    let mut planted: HashSet<(usize, usize, u32, String)> = HashSet::default();
     for req in &interior_reqs {
-        if let Some(entry) = data_entries
-            .iter_mut()
-            .find(|e| e.name == req.target_global)
-        {
+        if let Some(&at) = entry_at.get(&req.target_global) {
+            let entry = &mut data_entries[at];
             // Pad the entry's word vector if the requested offset is
             // past the materialised initialisers (e.g. trailing zero
             // tail of a sized array). The bytes were going to be zero
@@ -1012,11 +1021,7 @@ pub fn emit_module_sections(
             if req.word_offset >= entry.values.len() {
                 entry.values.resize(req.word_offset + 1, InitWord::Num(0));
             }
-            if !entry
-                .interior
-                .iter()
-                .any(|(o, b, l)| *o == req.word_offset && *b == req.byte_in_word && l == &req.label)
-            {
+            if planted.insert((at, req.word_offset, req.byte_in_word, req.label.clone())) {
                 entry
                     .interior
                     .push((req.word_offset, req.byte_in_word, req.label.clone()));
@@ -1222,22 +1227,9 @@ pub fn emit_module_sections(
     let literal_sections: Vec<String> = bss_sections.split_off(bss_entries.len());
     let data_sections: Vec<String> = sections;
 
-    let mut data_used: Vec<String> = data_sections.clone();
-    data_used.sort();
-    data_used.dedup();
-
-    for section in &data_used {
-        let section_entries: Vec<&DataEntry> = data_entries
-            .iter()
-            .zip(&data_sections)
-            .filter(|(_, assigned)| *assigned == section)
-            .map(|(e, _)| e)
-            .collect();
-        if section_entries.is_empty() {
-            continue;
-        }
+    for (section, at) in by_section(&data_sections) {
         let _ = writeln!(out, ".SECTION/DOUBLE32 {section};");
-        for e in section_entries {
+        for e in at.into_iter().map(|i| &data_entries[i]) {
             let sym = with_abi_suffix(&e.name);
             if !e.is_static {
                 let _ = writeln!(out, ".GLOBAL {sym};");
@@ -1263,7 +1255,7 @@ pub fn emit_module_sections(
         let mut extern_decls: HashSet<String> = externs.iter().cloned().collect();
         let mut emitted_aliases: HashSet<String> = HashSet::default();
         for req in &interior_reqs {
-            if data_entries.iter().any(|e| e.name == req.target_global)
+            if entry_at.contains_key(&req.target_global)
                 || bss_names.contains(req.target_global.as_str())
             {
                 continue;
@@ -1308,22 +1300,14 @@ pub fn emit_module_sections(
     }
 
 
-    let mut bss_used: Vec<String> = bss_sections.clone();
-    bss_used.sort();
-    bss_used.dedup();
-
-    for section in &bss_used {
-        let section_entries: Vec<&(String, u32, bool)> = bss_entries
-            .iter()
-            .zip(&bss_sections)
-            .filter(|(_, assigned)| *assigned == section)
-            .map(|(e, _)| e)
-            .collect();
-        if section_entries.is_empty() {
-            continue;
-        }
+    // The interior labels on each zero-filled object, in request order.
+    let mut interior_of: HashMap<&str, Vec<(usize, u32, String)>> = HashMap::default();
+    for req in &interior_reqs {
+        interior_of.entry(req.target_global.as_str()).or_default().push((req.word_offset, req.byte_in_word, req.label.clone()));
+    }
+    for (section, at) in by_section(&bss_sections) {
         let _ = writeln!(out, ".SECTION/DOUBLE32 {section};");
-        for (name, sz, is_static) in section_entries {
+        for (name, sz, is_static) in at.into_iter().map(|i| &bss_entries[i]) {
             let sym = with_abi_suffix(name);
             if !is_static {
                 let _ = writeln!(out, ".GLOBAL {sym};");
@@ -1336,11 +1320,7 @@ pub fn emit_module_sections(
             // reaches entries that carry initialisers, so `&small[2]`
             // on an uninitialised array emitted a reference nothing
             // declared and the link failed on it.
-            let interior: Vec<(usize, u32, String)> = interior_reqs
-                .iter()
-                .filter(|req| &req.target_global == name)
-                .map(|req| (req.word_offset, req.byte_in_word, req.label.clone()))
-                .collect();
+            let interior: Vec<(usize, u32, String)> = interior_of.get(name.as_str()).cloned().unwrap_or_default();
             for (word_offset, _, _) in &interior {
                 if *word_offset >= zero.len() {
                     zero.resize(word_offset + 1, InitWord::Num(0));
@@ -1365,11 +1345,7 @@ pub fn emit_module_sections(
     // are already 32-bit per character and remain unpacked.
     //
     if !literals.is_empty() {
-        let sections = &literal_sections;
-        let mut used: Vec<&String> = sections.iter().collect();
-        used.sort();
-        used.dedup();
-        for section in used {
+        for (section, at) in by_section(&literal_sections) {
             let _ = writeln!(out, ".SECTION/DOUBLE32 {section};");
             // C99 6.4.5: string literals have static storage duration, but no
             // external linkage — they are anonymous and private to the
@@ -1377,10 +1353,7 @@ pub fn emit_module_sections(
             // and produce "multiply defined symbol" errors at link time when
             // two object files each contain a `.str0.`. Internal references
             // within the same .s file resolve fine without `.GLOBAL`.
-            for ((name, words), assigned) in literals.iter().zip(sections.iter()) {
-                if assigned != section {
-                    continue;
-                }
+            for (name, words) in at.into_iter().map(|i| &literals[i]) {
                 emit_var_bytes(&mut out, name, words, &[], &[]);
             }
             out.push_str(".ENDSEG;\n");
@@ -1406,6 +1379,18 @@ pub fn emit_module_sections(
     }
 
     Ok(AsmModule { text: out })
+}
+
+/// The objects of each section, by the section's name in order, each
+/// section's in their own order: one pass, where picking each section's
+/// out of the whole list took sections times objects (a section of its
+/// own for each object).
+fn by_section(sections: &[String]) -> std::collections::BTreeMap<&str, Vec<usize>> {
+    let mut by: std::collections::BTreeMap<&str, Vec<usize>> = std::collections::BTreeMap::new();
+    for (i, s) in sections.iter().enumerate() {
+        by.entry(s.as_str()).or_default().push(i);
+    }
+    by
 }
 
 /// Byte span of `mem_l1_block0` in `libsel/link.ldf`
@@ -1991,21 +1976,19 @@ fn emit_var_bytes(
     // (`p = f.unbuf` and `.buf = f.unbuf` each asked for one, and the
     // second became `.SET l = l`, a name defined twice).
     let mut seen: HashSet<&str> = HashSet::default();
-    let interior: Vec<&(usize, u32, String)> = interior.iter().filter(|(_, _, l)| seen.insert(l.as_str())).collect();
+    // Each word's labels, in their order: picking them out of the whole
+    // list for each word took words times labels.
+    let mut at_word: HashMap<usize, Vec<(u32, &String)>> = HashMap::default();
+    for (i, b, l) in interior.iter().filter(|(_, _, l)| seen.insert(l.as_str())) {
+        at_word.entry(*i).or_default().push((*b, l));
+    }
     let render_word = |out: &mut String, idx: usize, val: &InitWord| {
         // Word-aligned interior labels (byte_in_word == 0) own or alias
         // the slot for word `idx`; sub-word interior labels in this
         // word are aliased to whichever symbol ends up owning the slot.
-        let word_aligned: Vec<&String> = interior
-            .iter()
-            .filter(|(i, b, _)| *i == idx && *b == 0)
-            .map(|(_, _, l)| l)
-            .collect();
-        let sub_word: Vec<(u32, &String)> = interior
-            .iter()
-            .filter(|(i, b, _)| *i == idx && *b != 0)
-            .map(|(_, b, l)| (*b, l))
-            .collect();
+        let here = at_word.get(&idx).map(Vec::as_slice).unwrap_or(&[]);
+        let word_aligned: Vec<&String> = here.iter().filter(|(b, _)| *b == 0).map(|(_, l)| *l).collect();
+        let sub_word: Vec<(u32, &String)> = here.iter().filter(|(b, _)| *b != 0).copied().collect();
         let v = match val {
             InitWord::Num(n) => format!("0x{n:08X}"),
             // A local label, a jump table's word, has no C name to dress.
@@ -12774,12 +12757,16 @@ fn resolve_branches(
     // whatever unit (words or parcels) the output mode needs, and suppresses
     // VISA compression inside the loop body.
     let mut label_insertions: HashMap<usize, Vec<String>> = HashMap::default();
+    // The names put at each place, so each goes there once: searching the
+    // place's list took the square of a switch's cases, all at one place.
+    let mut named: HashSet<(usize, String)> = HashSet::default();
     for (i, mi) in instrs.iter().enumerate() {
         // An `asm` statement's labels, and its jumps and loops to them,
         // are its own.
         if mi.is_asm() {
             for (at, names) in [(i, mi.asm_labels_before()), (i + 1, mi.asm_labels_after())] {
                 for name in names {
+                    named.insert((prologue_len + at, name.to_string()));
                     label_insertions.entry(prologue_len + at).or_default().push(name.to_string());
                 }
             }
@@ -12795,9 +12782,8 @@ fn resolve_branches(
                     continue;
                 };
                 let name = format!(".L_branch_{func_name}_{label}");
-                let slot = label_insertions.entry(at + prologue_len).or_default();
-                if !slot.contains(&name) {
-                    slot.push(name);
+                if named.insert((at + prologue_len, name.clone())) {
+                    label_insertions.entry(at + prologue_len).or_default().push(name);
                 }
             }
             out.push(mi.clone());
@@ -12836,9 +12822,8 @@ fn resolve_branches(
                 };
                 let target_pc = target_body_idx + prologue_len;
                 let name = format!(".L_branch_{func_name}_{label}");
-                let slot = label_insertions.entry(target_pc).or_default();
-                if !slot.contains(&name) {
-                    slot.push(name.clone());
+                if named.insert((target_pc, name.clone())) {
+                    label_insertions.entry(target_pc).or_default().push(name.clone());
                 }
                 (
                     Instruction::Branch {
@@ -12877,9 +12862,8 @@ fn resolve_branches(
                 let target_pc = target_body_idx + prologue_len;
                 let last_body_pc = if target_pc > 0 { target_pc - 1 } else { 0 };
                 let name = format!(".L_doloop_end_{func_name}_{label}");
-                let slot = label_insertions.entry(last_body_pc).or_default();
-                if !slot.contains(&name) {
-                    slot.push(name.clone());
+                if named.insert((last_body_pc, name.clone())) {
+                    label_insertions.entry(last_body_pc).or_default().push(name.clone());
                 }
                 (
                     Instruction::DoLoop { counter, end_pc: 0 },

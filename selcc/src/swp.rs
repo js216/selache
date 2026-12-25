@@ -1250,20 +1250,29 @@ fn edges(
 fn cycles_alone(body: &[IrOp], es: &[Edge], busy: &[i64; 4]) -> Option<i64> {
     if crate::switches::off("alone_schedule") {
         let mut t = vec![0i64; body.len()];
+        // Until nothing changes, as all the rounds come to.
         for _ in 0..body.len() {
+            let mut changed = false;
             for e in es.iter().filter(|e| e.dist == 0 && e.from != e.to) {
                 let lat = if matches!(body[e.from], IrOp::Dag(DagOp::Load { .. })) { e.lat.min(1) } else { e.lat };
-                t[e.to] = t[e.to].max(t[e.from] + lat);
+                if t[e.from] + lat > t[e.to] {
+                    t[e.to] = t[e.from] + lat;
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
             }
         }
         return Some((t.iter().max().copied().unwrap_or(0) + 1).max(busy[MUL].max(busy[ALU])));
     }
     let res: Vec<Vec<usize>> = body.iter().map(slots).collect::<Option<_>>()?;
+    let into = same_pass_into(body.len(), es);
     let mut t = vec![0i64; body.len()];
     let mut table: Vec<[bool; 4]> = Vec::new();
     for k in 0..body.len() {
         let mut at = 0;
-        for e in es.iter().filter(|e| e.dist == 0 && e.to == k && e.from != k) {
+        for e in &into[k] {
             let lat = if matches!(body[e.from], IrOp::Dag(DagOp::Load { .. })) { e.lat.min(1) } else { e.lat };
             at = at.max(t[e.from] + lat);
         }
@@ -1281,15 +1290,28 @@ fn cycles_alone(body: &[IrOp], es: &[Edge], busy: &[i64; 4]) -> Option<i64> {
     Some(t.iter().max().copied().unwrap_or(0) + 1)
 }
 
+/// The edges of one pass into each of `n` operations, from another: the
+/// lists the cycle counts below go through, where going through every
+/// edge for each operation took operations times edges.  Each sum they
+/// take is a max, so the order is the edges' own.
+fn same_pass_into(n: usize, es: &[Edge]) -> Vec<Vec<&Edge>> {
+    let mut into: Vec<Vec<&Edge>> = vec![Vec::new(); n];
+    for e in es.iter().filter(|e| e.dist == 0 && e.from != e.to) {
+        into[e.to].push(e);
+    }
+    into
+}
+
 /// The cycles one iteration takes run in `order`, an operation a cycle,
 /// each after what it reads by the edges' latencies: the stalls the order
 /// leaves, counted as they fall.
 fn in_order(es: &[Edge], order: &[usize]) -> i64 {
     let mut at = vec![0i64; order.len()];
+    let into = same_pass_into(order.len(), es);
     let mut t = -1;
     for &k in order {
         t += 1;
-        for e in es.iter().filter(|e| e.dist == 0 && e.to == k && e.from != k) {
+        for e in &into[k] {
             t = t.max(at[e.from] + e.lat);
         }
         at[k] = t;
@@ -1311,11 +1333,12 @@ fn in_order(es: &[Edge], order: &[usize]) -> i64 {
 /// slower on the board.
 fn packed(body: &[IrOp], es: &[Edge], order: &[usize]) -> Option<i64> {
     let res: Vec<Vec<usize>> = body.iter().map(slots).collect::<Option<_>>()?;
+    let into = same_pass_into(body.len(), es);
     let mut at = vec![0i64; body.len()];
     let mut table: Vec<[bool; 4]> = Vec::new();
     let mut t = 0;
     for &k in order {
-        for e in es.iter().filter(|e| e.dist == 0 && e.to == k && e.from != k) {
+        for e in &into[k] {
             t = t.max(at[e.from] + e.lat);
         }
         while table.get(t as usize).is_some_and(|row| res[k].iter().any(|&r| row[r])) {
@@ -1470,8 +1493,32 @@ fn dual_partners(body: &[IrOp]) -> Vec<Option<usize>> {
     partner
 }
 
-fn schedule(body: &[IrOp], es: &[Edge], ii: i64, late_loads: bool) -> Option<Schedule> {
-    schedule_as(body, es, ii, if late_loads { Late::Loads } else { Late::None })
+fn schedule(body: &[IrOp], deps: &Deps, ii: i64, late_loads: bool) -> Option<Schedule> {
+    schedule_as(body, deps, ii, if late_loads { Late::Loads } else { Late::None })
+}
+
+/// A body's edges with what each schedule of them asks first, found once
+/// for all the lengths tried: the priorities (`heights`) and the edges at
+/// each operation.  Found for each, they took operations times edges for
+/// each length, and going through every edge for each operation as many
+/// again.
+struct Deps<'a> {
+    es: &'a [Edge],
+    height: Vec<i64>,
+    inc: Vec<Vec<usize>>,
+}
+
+impl<'a> Deps<'a> {
+    fn new(n: usize, es: &'a [Edge]) -> Deps<'a> {
+        let mut inc: Vec<Vec<usize>> = vec![Vec::new(); n];
+        for (x, e) in es.iter().enumerate() {
+            inc[e.from].push(x);
+            if e.to != e.from {
+                inc[e.to].push(x);
+            }
+        }
+        Deps { es, height: heights(n, es), inc }
+    }
 }
 
 /// Which operations a schedule places as late as their readers let them
@@ -1486,7 +1533,53 @@ enum Late {
     All,
 }
 
-fn schedule_as(body: &[IrOp], es: &[Edge], ii: i64, mode: Late) -> Option<Schedule> {
+/// Each operation's priority: the longest same-iteration path from it to
+/// the end, by the edges of distance 0, or what `n` rounds of relaxing
+/// them give where they make a cycle.  Without one, the longest paths
+/// are what the rounds come to, found in one pass in topological order:
+/// the rounds took operations times edges.
+fn heights(n: usize, es: &[Edge]) -> Vec<i64> {
+    let same: Vec<&Edge> = es.iter().filter(|e| e.dist == 0 && e.from != e.to).collect();
+    let mut height = vec![0i64; n];
+    let mut readers = vec![0usize; n];
+    let mut into: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for (x, e) in same.iter().enumerate() {
+        readers[e.from] += 1;
+        into[e.to].push(x);
+    }
+    let mut ready: Vec<usize> = (0..n).filter(|&k| readers[k] == 0).collect();
+    let mut done = 0;
+    while let Some(k) = ready.pop() {
+        done += 1;
+        for &x in &into[k] {
+            let e = same[x];
+            height[e.from] = height[e.from].max(height[k] + e.lat);
+            readers[e.from] -= 1;
+            if readers[e.from] == 0 {
+                ready.push(e.from);
+            }
+        }
+    }
+    if done < n {
+        height = vec![0i64; n];
+        for _ in 0..n {
+            let mut changed = false;
+            for e in &same {
+                if height[e.to] + e.lat > height[e.from] {
+                    height[e.from] = height[e.to] + e.lat;
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+    }
+    height
+}
+
+fn schedule_as(body: &[IrOp], deps: &Deps, ii: i64, mode: Late) -> Option<Schedule> {
+    let (es, height, inc) = (deps.es, &deps.height, &deps.inc);
     let late_loads = mode != Late::None;
     let n = body.len();
     let mut res: Vec<Vec<usize>> = body.iter().map(slots).collect::<Option<_>>()?;
@@ -1495,13 +1588,6 @@ fn schedule_as(body: &[IrOp], es: &[Edge], ii: i64, mode: Late) -> Option<Schedu
     for k in 0..n {
         if partner[k].is_some() && matches!(body[k], IrOp::FSub(..)) {
             res[k].clear();
-        }
-    }
-    // Priority: the longest same-iteration path to the end.
-    let mut height = vec![0i64; n];
-    for _ in 0..n {
-        for e in es.iter().filter(|e| e.dist == 0 && e.from != e.to) {
-            height[e.from] = height[e.from].max(height[e.to] + e.lat);
         }
     }
     // With `late_loads` the rest first, then each load (and the MODIFYs of
@@ -1533,6 +1619,8 @@ fn schedule_as(body: &[IrOp], es: &[Edge], ii: i64, mode: Late) -> Option<Schedu
     order.sort_by_key(|&k| (-height[k], k));
     order.extend((0..n).rev().filter(|&k| load(k)));
     let mut t: Vec<Option<i64>> = vec![None; n];
+    // The latest cycle placed so far.
+    let mut latest: Option<i64> = None;
     let mut table = vec![[false; 4]; ii as usize];
     // A copy the allocator cannot drop is an ALU pass, which sets the
     // flags: none between a compare and its conditional copy.  In a
@@ -1560,7 +1648,9 @@ fn schedule_as(body: &[IrOp], es: &[Edge], ii: i64, mode: Late) -> Option<Schedu
         // A dual add/subtract's two halves take one cycle, within both's
         // bounds.
         let twin = partner[k].filter(|&p| t[p].is_none());
-        for e in es {
+        // In any order: the bounds are a max and a min, and a refused
+        // edge refuses whichever comes first.
+        for e in std::iter::once(k).chain(twin).flat_map(|j| &inc[j]).map(|&x| &es[x]) {
             let pair = |v: usize| v == k || Some(v) == twin;
             if pair(e.from) && pair(e.to) && e.from != e.to {
                 continue;
@@ -1594,7 +1684,7 @@ fn schedule_as(body: &[IrOp], es: &[Edge], ii: i64, mode: Late) -> Option<Schedu
                 && glued(k).is_none_or(|g| fits(g, c + 1) && (c + 1).rem_euclid(ii) != c.rem_euclid(ii))
         };
         // One with no reader placed yet as late as the rest go.
-        let late = if load(k) && late == i64::MAX { t.iter().flatten().copied().max().unwrap_or(0) } else { late };
+        let late = if load(k) && late == i64::MAX { latest.unwrap_or(0) } else { late };
         let slot = if load(k) {
             (early.max(late - ii + 1)..=late).rev().find(free)
         } else {
@@ -1614,6 +1704,7 @@ fn schedule_as(body: &[IrOp], es: &[Edge], ii: i64, mode: Late) -> Option<Schedu
                 copies[at].push((slot, k));
             }
             t[k] = Some(slot);
+            latest = latest.max(Some(slot));
         }
     }
     let t: Vec<i64> = t.into_iter().collect::<Option<_>>()?;
@@ -1826,8 +1917,9 @@ fn pipeline_loop(ops: &[IrOp], facts: &dyn Facts, h: usize, e: usize, end: Label
     let orders: &[bool] = if crate::switches::off("late_loads") { &[false] } else { &[true, false] };
     // In a SIMD region all late first: a spill there is refused.
     // SELCC_NO=all_late.
-    let lats: &[&[Edge]] = if crate::switches::off("near_loads") { &[&es] } else { &[&es, &near] };
-    let find = |lats: &[&[Edge]]| {
+    let (es_d, near_d) = (Deps::new(n, &es), Deps::new(n, &near));
+    let lats: &[&Deps] = if crate::switches::off("near_loads") { &[&es_d] } else { &[&es_d, &near_d] };
+    let find = |lats: &[&Deps]| {
         (mii..plain)
             .flat_map(|ii| lats.iter().flat_map(move |&l| orders.iter().map(move |&late| (ii, l, late))))
             .find_map(|(ii, l, late)| {
@@ -1857,7 +1949,8 @@ fn pipeline_loop(ops: &[IrOp], facts: &dyn Facts, h: usize, e: usize, end: Label
     } else {
         let es_x = edges(&body, &alias, true, &spread)?;
         let near_x = edges(&body, &alias, false, &spread)?;
-        let lats_x: &[&[Edge]] = if crate::switches::off("near_loads") { &[&es_x] } else { &[&es_x, &near_x] };
+        let (es_xd, near_xd) = (Deps::new(n, &es_x), Deps::new(n, &near_x));
+        let lats_x: &[&Deps] = if crate::switches::off("near_loads") { &[&es_xd] } else { &[&es_xd, &near_xd] };
         find(lats_x).filter(|x| base.as_ref().is_none_or(|b| x.ii < b.ii))
     };
     let (sched, unroll, names) = match spread_sched {

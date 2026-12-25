@@ -96,8 +96,9 @@ struct Pairing<'a> {
     /// First half to second half, and back.
     twin: HashMap<VReg, VReg>,
     first: HashMap<VReg, VReg>,
-    /// Paired operations: first-half op to second-half op.
+    /// Paired operations: first-half op to second-half op, and back.
     op_twin: HashMap<usize, usize>,
+    op_first: HashMap<usize, usize>,
     in_pair: HashSet<usize>,
     /// Values used alike by both halves, invariant in the loop.
     broadcast: HashSet<VReg>,
@@ -107,15 +108,62 @@ struct Pairing<'a> {
     work: Vec<(VReg, VReg)>,
     /// The halves are known not to meet in memory.
     independent: bool,
+    /// Where the body sets and reads each vreg, in order, and the address
+    /// of each access asked about: a search of the body each time took
+    /// the square of its length, and more.
+    def_at: HashMap<VReg, Vec<usize>>,
+    use_at: HashMap<VReg, Vec<usize>>,
+    addresses: std::cell::RefCell<HashMap<usize, Option<Address>>>,
+}
+
+/// An access's address as [`Pairing::address`] gives it.
+type Address = ((String, i64), i64);
+
+/// Where `ops[lo..hi]` sets and reads each vreg, in order.
+fn body_index(ops: &[IrOp], lo: usize, hi: usize) -> (HashMap<VReg, Vec<usize>>, HashMap<VReg, Vec<usize>>) {
+    let (mut defs, mut uses): (HashMap<VReg, Vec<usize>>, HashMap<VReg, Vec<usize>>) = Default::default();
+    for (k, op) in ops.iter().enumerate().take(hi).skip(lo) {
+        for (m, vs) in [(&mut defs, dest_vregs(op)), (&mut uses, source_vregs(op))] {
+            for v in vs {
+                let at = m.entry(v).or_default();
+                if at.last() != Some(&k) {
+                    at.push(k);
+                }
+            }
+        }
+    }
+    (defs, uses)
 }
 
 impl Pairing<'_> {
+    fn new<'a>(ops: &'a [IrOp], facts: &'a LoopFacts, lo: usize, hi: usize, independent: bool) -> Pairing<'a> {
+        let (def_at, use_at) = body_index(ops, lo, hi);
+        Pairing {
+            ops,
+            facts,
+            lo,
+            hi,
+            twin: HashMap::default(),
+            first: HashMap::default(),
+            op_twin: HashMap::default(),
+            op_first: HashMap::default(),
+            in_pair: HashSet::default(),
+            broadcast: HashSet::default(),
+            loaded: HashMap::default(),
+            work: Vec::new(),
+            independent,
+            def_at,
+            use_at,
+            addresses: Default::default(),
+        }
+    }
+
     fn defs(&self, v: VReg) -> Vec<usize> {
-        (self.lo..self.hi).filter(|&k| dest_vregs(&self.ops[k]).contains(&v)).collect()
+        self.def_at.get(&v).cloned().unwrap_or_default()
     }
 
     fn users(&self, v: VReg) -> Vec<usize> {
-        (self.lo..self.hi).filter(|&k| source_vregs(&self.ops[k]).contains(&v)).collect()
+        self.use_at.get(&v).cloned().unwrap_or_default()
     }
 
     /// The address of a load or store at `k`: what it is an offset from
@@ -126,7 +174,16 @@ impl Pairing<'_> {
     /// body steps once by a constant after the access, set once before
     /// the loop.  Two pointers made alike before the loop, or set from one
     /// another, are then known a word apart however they were made.
-    fn address(&self, k: usize) -> Option<((String, i64), i64)> {
+    fn address(&self, k: usize) -> Option<Address> {
+        if let Some(a) = self.addresses.borrow().get(&k) {
+            return a.clone();
+        }
+        let a = self.address_of(k);
+        self.addresses.borrow_mut().insert(k, a.clone());
+        a
+    }
+
+    fn address_of(&self, k: usize) -> Option<Address> {
         let (mut v, mut off) = match self.ops[k] {
             IrOp::Load(_, b, o) | IrOp::Store(_, b, o) => (b, o as i64),
             _ => return None,
@@ -136,7 +193,8 @@ impl Pairing<'_> {
         }
         let mut at = k;
         loop {
-            let Some(d) = (self.lo..at).rev().find(|&j| dest_vregs(&self.ops[j]).contains(&v)) else {
+            let last = self.def_at.get(&v).and_then(|ds| ds[..ds.partition_point(|&j| j < at)].last().copied());
+            let Some(d) = last else {
                 if let Some((root, from, step)) = self.walk(v) {
                     return Some(((root, step), off + from));
                 }
@@ -359,7 +417,7 @@ impl Pairing<'_> {
                 let store = matches!(oa, IrOp::Store(..));
                 // A second half already paired with a first half before
                 // this pair runs there, not between.
-                let moved_before = |k: usize| self.op_twin.iter().any(|(&a, &b)| b == k && a < ia.min(ib));
+                let moved_before = |k: usize| self.op_first.get(&k).is_some_and(|&a| a < ia.min(ib));
                 let meets = |k: usize| !moved_before(k) && match self.ops[k] {
                     IrOp::Store(..) | IrOp::Load(..) => {
                         let other_store = matches!(self.ops[k], IrOp::Store(..));
@@ -372,6 +430,7 @@ impl Pairing<'_> {
                 }
                 let (da, db) = (*da, *db);
                 self.op_twin.insert(ia, ib);
+                self.op_first.insert(ib, ia);
                 self.in_pair.insert(ia);
                 self.in_pair.insert(ib);
                 self.pair(da, db)
@@ -387,6 +446,7 @@ impl Pairing<'_> {
                     return false;
                 }
                 self.op_twin.insert(ia, ib);
+                self.op_first.insert(ib, ia);
                 self.in_pair.insert(ia);
                 self.in_pair.insert(ib);
                 for (x, y) in da.into_iter().zip(db) {
@@ -458,41 +518,37 @@ fn pair_loop(ops: &[IrOp], facts: &LoopFacts, h: usize, e: usize, end: Label, in
     if hi <= lo || !straight_body(ops, lo, hi) {
         return None;
     }
-    let mut p = Pairing {
-        ops,
-        facts,
-        lo,
-        hi,
-        twin: HashMap::default(),
-        first: HashMap::default(),
-        op_twin: HashMap::default(),
-        in_pair: HashSet::default(),
-        broadcast: HashSet::default(),
-        loaded: HashMap::default(),
-        work: Vec::new(),
-        independent,
-    };
+    let mut p = Pairing::new(ops, facts, lo, hi, independent);
     // Seeds: loads of neighbouring words.
     let loads: Vec<usize> = (lo..hi).filter(|&k| matches!(ops[k], IrOp::Load(..))).collect();
+    // The loads at each address, in order, for the seeds' partners.
+    let mut at_address: HashMap<Address, Vec<usize>> = HashMap::default();
+    for &j in &loads {
+        if let Some(a) = p.address(j) {
+            at_address.entry(a).or_default().push(j);
+        }
+    }
     let mut seeded = false;
     for &i in &loads {
         if p.in_pair.contains(&i) {
             continue;
         }
         let Some((ri, xi)) = p.address(i) else { continue };
-        let Some(&j) = loads
-            .iter()
-            .find(|&&j| j != i && !p.in_pair.contains(&j) && p.address(j) == Some((ri.clone(), xi + 4)))
+        let Some(&j) = at_address
+            .get(&(ri.clone(), xi + 4))
+            .into_iter()
+            .flatten()
+            .find(|&&j| j != i && !p.in_pair.contains(&j))
         else {
             continue;
         };
         // Try the seed and all it leads to; undo it if that fails.
         let saved =
-            (p.twin.clone(), p.first.clone(), p.op_twin.clone(), p.in_pair.clone(), p.broadcast.clone(), p.loaded.clone());
+            (p.twin.clone(), p.first.clone(), (p.op_twin.clone(), p.op_first.clone()), p.in_pair.clone(), p.broadcast.clone(), p.loaded.clone());
         if p.match_ops(i, j) && p.grow() {
             seeded = true;
         } else {
-            (p.twin, p.first, p.op_twin, p.in_pair, p.broadcast, p.loaded) = saved;
+            (p.twin, p.first, (p.op_twin, p.op_first), p.in_pair, p.broadcast, p.loaded) = saved;
             p.work.clear();
         }
     }
@@ -1784,20 +1840,7 @@ fn pair_passes_of(ops: &[IrOp], facts: &LoopFacts, h: usize, e: usize) -> Option
     // settled here: no test where they cannot meet, no pairing where they
     // do (a recurrence on the pass before, `b[i - 1]` beside `b[i]`).
     let start = {
-        let p = Pairing {
-            ops,
-            facts,
-            lo,
-            hi,
-            twin: HashMap::default(),
-            first: HashMap::default(),
-            op_twin: HashMap::default(),
-            in_pair: HashSet::default(),
-            broadcast: HashSet::default(),
-            loaded: HashMap::default(),
-            work: Vec::new(),
-            independent: false,
-        };
+        let p = Pairing::new(ops, facts, lo, hi, false);
         let starts: HashMap<VReg, (String, i64)> =
             walks.keys().filter_map(|&w| p.walk(w).map(|(root, from, _)| (w, (root, from)))).collect();
         starts
