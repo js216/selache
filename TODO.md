@@ -124,3 +124,11 @@
 # New items (from fuzzing)
 
 # New items (other)
+
+90. [perf] selas takes over 5 minutes of CPU on the 9.5 MB
+   xtest/cases/gcc/cctest_gcc_compile_limits_externalid.s (found by
+   item 89's corpus sweep).  The file has no PEYEN switch, so it is
+   not the new slot check; it looks like a linear search somewhere in
+   assemble_source_inner.  Profile it, fix the cause so assembly time
+   grows linearly with the input, and sweep the class (other
+   per-symbol or per-line searches in selas and seld).
