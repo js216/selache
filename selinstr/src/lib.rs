@@ -4,6 +4,7 @@
 
 pub mod disasm;
 pub mod encode;
+pub mod peyen;
 pub mod seq;
 pub mod visa;
 pub mod visa_encode;

@@ -31,6 +31,11 @@ struct SectionData {
     /// five bytes, a 40-bit word most significant byte first, its
     /// symbols counting words.
     is_word: bool,
+    /// Each instruction of a code section in order: its address in the
+    /// section's units (as `symbols` counts them), the instruction as
+    /// pass 1 encoded it, and the label it names, for
+    /// [`check_peyen_slots`].
+    instrs: Vec<(u32, selinstr::encode::Instruction, Option<String>)>,
 }
 
 impl SectionData {
@@ -43,6 +48,7 @@ impl SectionData {
             parcel_count: 0,
             align: 0,
             is_word: false,
+            instrs: Vec::new(),
         }
     }
 
@@ -846,6 +852,7 @@ fn assemble_source_inner(raw_src: &str, visa: bool, proc: Option<&str>) -> Resul
                 sec.code.extend_from_slice(&bytes);
             }
             let byte_len = sec.code.len() - byte_offset;
+            sec.instrs.push((word_offset, *instr, line.label_ref.clone()));
             if let Some(ref label_ref) = line.label_ref {
                 pending.push(PendingInstr {
                     section_idx: idx,
@@ -1217,6 +1224,7 @@ fn assemble_source_inner(raw_src: &str, visa: bool, proc: Option<&str>) -> Resul
         .collect();
 
     check_symbols(&sections, &globals, &weaks, &types, &absolute)?;
+    check_peyen_slots(&sections)?;
     Ok(emit_elf_bytes(
         &sections,
         &globals,
@@ -1226,6 +1234,96 @@ fn assemble_source_inner(raw_src: &str, visa: bool, proc: Option<&str>) -> Resul
         &abs_refs,
         &relocs,
     ))
+}
+
+/// The instruction run right after each switch of MODE1.PEYEN (`BIT SET`,
+/// `BIT CLR` or `BIT TGL MODE1` with PEYEN) does the same in SISD and in
+/// SIMD mode: the board runs it in either (see [`selinstr::peyen`]).  The
+/// one run next is the one after the switch, or for a switch in a
+/// delayed branch's last slot the one at the branch target (and after the
+/// slot too, for a conditional branch), or for one that ends a loop body
+/// the loop's first too.  A switch in a branch's last slot whose target
+/// is not a label of its section is refused: what runs next is not known
+/// here.  A switch that ends its section is let stand.
+fn check_peyen_slots(sections: &[(String, SectionData)]) -> Result<()> {
+    use selinstr::encode::Instruction as I;
+    let delayed = |i: &I| {
+        matches!(
+            i,
+            I::Branch { delayed: true, .. }
+                | I::BranchCompute { delayed: true, .. }
+                | I::Return { delayed: true, .. }
+                | I::IndirectBranch { delayed: true, .. }
+                | I::CJump { delayed: true, .. }
+        )
+    };
+    for (name, sec) in sections {
+        let v = &sec.instrs;
+        if !v.iter().any(|(_, i, _)| selinstr::peyen::switch(i).is_some()) {
+            continue;
+        }
+        let index: std::collections::HashMap<u32, usize> = v.iter().enumerate().map(|(k, (o, _, _))| (*o, k)).collect();
+        let labels: std::collections::HashMap<&str, u32> = sec.symbols.iter().map(|(n, o)| (n.as_str(), *o)).collect();
+        let at = |label: &Option<String>| index.get(labels.get(label.as_deref()?)?).copied();
+        // The first instruction of each loop whose body ends at an index.
+        let mut tops: std::collections::HashMap<usize, Vec<usize>> = std::collections::HashMap::new();
+        for (d, (_, i, label)) in v.iter().enumerate() {
+            if let (I::DoLoop { .. } | I::DoUntil { .. }, Some(end)) = (i, at(label)) {
+                tops.entry(end).or_default().push(d + 1);
+            }
+        }
+        let text = |k: usize| {
+            let w = selinstr::encode::encode(&v[k].1)
+                .map(|b| b.iter().fold(0u64, |w, &x| w << 8 | u64::from(x)))
+                .map(selinstr::disasm::decode_instruction)
+                .unwrap_or_else(|_| format!("{:?}", v[k].1));
+            let place = sec
+                .symbols
+                .iter()
+                .filter(|(_, o)| *o <= v[k].0)
+                .max_by_key(|(_, o)| *o)
+                .map_or_else(|| format!("{name} + {}", v[k].0), |(n, o)| format!("{n} + {}", v[k].0 - o));
+            format!("`{}` ({place})", w.trim_end_matches(';'))
+        };
+        for (k, (_, instr, _)) in v.iter().enumerate() {
+            let Some(sw) = selinstr::peyen::switch(instr) else { continue };
+            let mut next = Vec::new();
+            if k >= 2 && !delayed(&v[k - 1].1) && delayed(&v[k - 2].1) {
+                let (b, ref label) = (&v[k - 2].1, &v[k - 2].2);
+                let (taken, cond) = match *b {
+                    I::Branch { cond, .. } | I::BranchCompute { cond, .. } => (at(label), cond),
+                    I::Return { cond, .. } | I::IndirectBranch { cond, .. } => (None, cond),
+                    _ => (None, 31),
+                };
+                let Some(t) = taken else {
+                    return Err(crate::error::Error::Assemble(format!(
+                        "{} in the last slot of {}: the instruction run after it is not known here, and the \
+                         board runs that one in SISD or in SIMD by its timing; switch PEYEN outside the slots",
+                        text(k),
+                        text(k - 2)
+                    )));
+                };
+                next.push(t);
+                if cond != 31 {
+                    next.push(k + 1);
+                }
+            } else {
+                next.push(k + 1);
+            }
+            next.extend(tops.get(&k).into_iter().flatten());
+            for n in next {
+                if n < v.len() && !selinstr::peyen::mode_blind(&v[n].1, sw) {
+                    return Err(crate::error::Error::Assemble(format!(
+                        "{} right after {}: the board runs it in SISD or in SIMD by its timing, and it does not \
+                         do the same in both; put a NOP, a DAG register write, a jump or a loop set-up there",
+                        text(n),
+                        text(k)
+                    )));
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// What the directives say of symbols holds: a `.GLOBAL` or `.WEAK`
@@ -1955,6 +2053,56 @@ mod tests {
             for tail in [" zz", ", zz", " 1"] {
                 assert!(assemble_source(&src(tail), false).is_err(), "{ins}{tail} was taken");
             }
+        }
+    }
+
+    /// The instruction run right after a switch of MODE1.PEYEN does the
+    /// same in SISD and in SIMD, wherever it is: the one after the
+    /// switch, the target of a branch whose last slot switches, a loop's
+    /// first after a switch that ends its body.
+    #[test]
+    fn a_peyen_switch_takes_a_mode_blind_slot() {
+        let src = |body: &str| format!(".SECTION/PM seg_pmco;\n{body}\n");
+        let set = "BIT SET MODE1 0x200000;";
+        let clr = "BIT CLR MODE1 0x200000;";
+        for vis in [false, true] {
+            let ok = |body: &str| {
+                if let Err(e) = assemble_source(&src(body), vis) {
+                    panic!("{body}: {e}");
+                }
+            };
+            let bad = |body: &str| {
+                let e = assemble_source(&src(body), vis).expect_err(body).to_string();
+                assert!(e.contains("by its timing"), "{body}: {e}");
+            };
+            for slot in ["NOP;", "I5 = R9;", "L1 = 0;", "MODIFY (I0, M1);", "JUMP l (DB); NOP; NOP; l: NOP;",
+                         "LCNTR = 4, DO e UNTIL LCE; R0 = DM(I0, M6); e: NOP;", "RTS;"] {
+                for sw in [set, clr] {
+                    ok(&format!("{sw} {slot} R0 = R0 + 1;"));
+                }
+            }
+            // After `BIT CLR` a move into R is fine, its S twin dead.
+            ok(&format!("{clr} R4 = S4; NOP;"));
+            ok(&format!("NOP; {set}"));
+            for slot in ["R14 = R14 - 1;", "S4 = R4;", "R4 = S4;", "R0 = DM(I0, M6);", "DM(I0, M6) = R0;",
+                         "R0 = 0;", "R3 = USTAT2;", "CALL l; l: NOP;", "IF EQ JUMP l; l: NOP;"] {
+                bad(&format!("{set} {slot} NOP;"));
+            }
+            for slot in ["R14 = R14 - 1;", "S4 = R4;", "R0 = DM(1, I7);", "R0 = 0;"] {
+                bad(&format!("{clr} {slot} NOP;"));
+            }
+            bad("BIT TGL MODE1 0x200000; R4 = S4; NOP;");
+            // In a branch's last slot: the target runs next, and the one
+            // after the slot too for a conditional branch.
+            ok(&format!("JUMP t (DB); NOP; {clr} R0 = DM(I0, M6); t: NOP;"));
+            bad(&format!("JUMP t (DB); NOP; {clr} NOP; t: R0 = DM(I0, M6);"));
+            bad(&format!("IF EQ JUMP t (DB); NOP; {clr} R0 = DM(I0, M6); t: NOP;"));
+            bad(&format!("RTS (DB); NOP; {clr}"));
+            // In the first slot, the second slot runs next.
+            ok(&format!("JUMP t (DB); {set} NOP; t: R0 = R0 + 1;"));
+            bad(&format!("JUMP t (DB); {set} R0 = R0 + 1; t: NOP;"));
+            // At a loop's end: its first instruction runs next too.
+            bad(&format!("LCNTR = 4, DO e UNTIL LCE; R0 = R0 + 1; e: {clr} NOP;"));
         }
     }
 

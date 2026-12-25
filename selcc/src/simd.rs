@@ -1466,26 +1466,21 @@ fn reduce_once(ops: &[IrOp]) -> Option<Vec<IrOp>> {
 
 /// Mode after a Type 18 write to PEYEN. TST and XOR only compare.
 pub(crate) fn peyen_write(instr: &selinstr::encode::Instruction, on: bool) -> Option<bool> {
-    use selinstr::encode::Instruction;
-    match *instr {
-        Instruction::BitOp { op, sreg: 0x02, data } if data & crate::target::MODE1_PEYEN != 0 => match op {
-            0 => Some(true),
-            1 => Some(false),
-            4 => Some(!on),
-            _ => None,
-        },
-        _ => None,
-    }
+    use selinstr::peyen::Switch;
+    Some(match selinstr::peyen::switch(instr)? {
+        Switch::Set => true,
+        Switch::Clr => false,
+        Switch::Tgl => !on,
+    })
 }
 
-/// The I, M, L and B registers: one copy each, in SISD and SIMD alike.
-fn dag_reg(r: u32) -> bool {
-    (0x10..0x50).contains(&r)
-}
+use selinstr::peyen::dag_reg;
 
-/// An instruction that does the same in SISD and in SIMD mode: it touches
-/// no data register, no flag and no memory, or it jumps as it is told
-/// (an unconditional jump with no delay slots, a loop's set-up).
+/// An instruction [`fill_mode_slots`] may move into the slot after
+/// `BIT SET`: one that does the same in SISD and in SIMD mode (it touches
+/// no data register, no flag and no memory, or it jumps as it is told: an
+/// unconditional jump with no delay slots, a loop's set-up).  A narrower
+/// set than [`selinstr::peyen::mode_blind`], which checks the slot.
 fn mode_blind(mi: &crate::mach::MachInstr) -> bool {
     use selinstr::encode::Instruction as I;
     if mi.is_asm() {
@@ -1508,23 +1503,17 @@ fn mode_blind(mi: &crate::mach::MachInstr) -> bool {
 
 /// Where `instrs` puts an instruction that could run in either mode right
 /// after a switch of MODE1.PEYEN (see [`fill_mode_slots`]): what it is,
-/// for an internal error.  Right after `BIT CLR` a move into an R register
-/// may stand, as there.
+/// for an internal error.  The rule is selas's for all assembly,
+/// [`selinstr::peyen::mode_blind`].
 pub fn mode_slot_fault(instrs: &[crate::mach::MachInstr]) -> Option<String> {
-    use selinstr::encode::Instruction as I;
-    let data = |r: u32| r < 0x10 || (0x50..0x60).contains(&r);
     for (k, mi) in instrs.iter().enumerate() {
-        let I::BitOp { op: op @ (0 | 1), sreg: 0x02, data: bits } = mi.instr else { continue };
-        // A user's asm switches as it pleases.
-        if bits & crate::target::MODE1_PEYEN == 0 || mi.is_asm() {
+        let Some(sw) = selinstr::peyen::switch(&mi.instr) else { continue };
+        // A user's asm switches as it pleases; selas checks it.
+        if mi.is_asm() {
             continue;
         }
         let Some(next) = instrs.get(k + 1) else { continue };
-        let ok = mode_blind(next)
-            || (op == 1
-                && next.reloc.is_none()
-                && matches!(next.instr, I::URegMove { dest, src } | I::UregTransfer { dst_ureg: dest, src_ureg: src, .. } if dest < 0x10 && data(src)));
-        if !ok {
+        if next.is_asm() || !selinstr::peyen::mode_blind(&next.instr, sw) {
             return Some(format!("{:?} right after a PEYEN switch runs in either mode", next.instr));
         }
     }

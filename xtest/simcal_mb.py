@@ -3251,23 +3251,31 @@ def set123():
     # region longer on the board than in selsim.  A region's switch on
     # and off with PEYEN alone, with BDCST9 too and BDCST9 alone, empty,
     # with a PM load through I9 (the stack) in it, and a NOP or a move
-    # of an S register in the slot after the switch; code in block 0 or 1.
+    # of an S register in the slot after the switch; code in block 0 or
+    # 1.  After a switch of PEYEN the board runs that slot in either
+    # mode, and selas takes only what does the same in both there: the
+    # move of an S register, and a compute (or the loop's count) right
+    # after BIT CLR, are timed after BDCST9 alone.
     for sec, tag in ((B0, "c0"), (B1, "c1")):
         for bits, bt in (("0x200000", "y"), ("0x600000", "yb"), ("0x400000", "b")):
             on, off = f"BIT SET MODE1 {bits}; ", f"BIT CLR MODE1 {bits}; "
             v(f"bc_{tag}_{bt}_empty", sec, "j", on + N + off + N)
-            v(f"bc_{tag}_{bt}_s", sec, "j", on + "S9 = R0; " + off + N + "R0 = S9;")
+            peyen = bt != "b"
+            if not peyen:
+                v(f"bc_{tag}_{bt}_s", sec, "j", on + "S9 = R0; " + off + N + "R0 = S9;")
             v(f"bc_{tag}_{bt}_ld", sec, "j", on + N + "R0 = PM(I9, M13); " + off + N)
             v(f"bc_{tag}_{bt}_ld2", sec, "j", on + N + "R0 = PM(I9, M13); R1 = R0 + R1; " + off + N)
             v(f"bc_{tag}_{bt}_cld", sec, "j", on + N + "R1 = R0 + R1, R0 = PM(I9, M13); " + off + N)
             # A second set, or clear, that changes nothing.
             v(f"bc_{tag}_{bt}_set2", sec, "j", on + N + on + N + off + N)
             v(f"bc_{tag}_{bt}_clr2", sec, "j", on + N + off + N + off + N)
-            v(f"bc_{tag}_{bt}_nonop", sec, "j", on + off)
+            if not peyen:
+                v(f"bc_{tag}_{bt}_nonop", sec, "j", on + off)
             v(f"bc_{tag}_{bt}_n3", sec, "j", on + N + N + N + off + N + N + N)
             # Writes in a row, a NOP or a compute after each run.
             v(f"bc_{tag}_{bt}_pair_n", sec, "j", on + off + N)
-            v(f"bc_{tag}_{bt}_pair_a", sec, "j", on + off + A)
+            if not peyen:
+                v(f"bc_{tag}_{bt}_pair_a", sec, "j", on + off + A)
             v(f"bc_{tag}_{bt}_three_n", sec, "j", on + on + off + N)
             v(f"bc_{tag}_{bt}_four_n", sec, "j", on + off + on + off + N)
         # One switch with BDCST9 among PEYEN-only ones: which edge waits.

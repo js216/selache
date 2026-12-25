@@ -1376,7 +1376,12 @@ class Gen:
                              bad("IF EQ " + text, "NEG:T18a:cond"), bad(f"BIT {op} {sreg}", "NEG:T18a:nodata"),
                              bad(f"BIT {op} {sreg} ext.", "NEG:T18a:label"), bad(f"BIT {op} {sreg}, {lit}", "NEG:T18a:comma"),
                              bad(text + " (LW)", "NEG:T18a:suffix")])
-        return Case(text, [((0x14 << 40) | (ops[op] << 37) | (SYSREG[sreg] << 32) | (v & M32), FULL)], [], keys)
+        # A switch of MODE1.PEYEN goes in a file of its own: selas refuses
+        # most instructions in the slot after it (the board runs that slot
+        # in either mode), and the statement after it in a batch is any.
+        peyen = sreg == "MODE1" and op in ("SET", "CLR", "TGL") and v & (1 << 21)
+        return Case(text, [((0x14 << 40) | (ops[op] << 37) | (SYSREG[sreg] << 32) | (v & M32), FULL)], [], keys,
+                    single=bool(peyen))
 
     def t19a(self):
         """Type 19a: MODIFY by an immediate (Figure 17-2: 000101 sc w g
@@ -2176,7 +2181,8 @@ def check(items, visa, d, seed, cov):
     got = words(items, visa, d)
     back = [(c, w[2]) for (c, _), w in zip(items, got) if isinstance(w, tuple) and not c.data and not c.reloc
             and "lab." not in c.text]
-    again = iter(words([(Case(t, [(0, 0)], [(2, 0, 0)], isa_sec=c.isa_sec), t) for c, t in back], visa, d))
+    again = iter(words([(Case(t, [(0, 0)], [(2, 0, 0)], isa_sec=c.isa_sec, single=c.single), t) for c, t in back],
+                       visa, d))
     diffs = []
     mode = "VISA" if visa else "ISA"
     widths = Counter()
