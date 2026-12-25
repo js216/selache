@@ -1785,6 +1785,11 @@ pub struct Machine<'p> {
     wrp_late_at: u64,
     /// The last Type 10a whose ELSE stored, not jumping (`reads_memory`).
     else_store_at: u64,
+    /// The last conditional store, run or not (`cond_access`).
+    cond_store_at: u64,
+    /// The last instruction held a cycle after a store (`store_read`)
+    /// before its DAG read its registers (`sf_dag_read`).
+    store_held_at: u64,
     /// Per I register, the instruction that loaded it from memory with a
     /// PM store among the two before it.
     pm_store_load: [u64; 16],
@@ -1974,6 +1979,10 @@ pub struct Machine<'p> {
     /// (instruction, value read, the register's own value, condition,
     /// whether that pointer has it hold).
     sf_dag: [Option<(u64, u32, u32, u8, bool)>; 64],
+    /// The misses the last instruction to add to `due_early` added:
+    /// (that instruction, when they fall due), which do not hold the
+    /// next instruction's DAG back (`sf_dag_read`).
+    dues_added: (u64, Vec<u64>),
     /// What the compute of the instruction after such a one reads, for
     /// PEx and PEy: (that instruction, values, registers taken, whether
     /// a shift reads them as written, registers whose reading takes
@@ -2914,6 +2923,7 @@ impl<'p> Machine<'p> {
             fwd_miss: std::cell::Cell::new([None, None]),
             sf_tested: std::cell::Cell::new([None, None]),
             sf_dag: [None; 64],
+            dues_added: (u64::MAX, Vec::new()),
             fwd_stale: [None, None],
             fwd_force: None,
             flags_cycle: [0; 5],
@@ -2976,6 +2986,8 @@ impl<'p> Machine<'p> {
             wrp_pushed_at: 0,
             wrp_late_at: u64::MAX - 1,
             else_store_at: 0,
+            cond_store_at: 0,
+            store_held_at: 0,
             pm_store_load: [0; 16],
             i_late_dues: None,
             addr_ready: 0,
@@ -5304,7 +5316,14 @@ impl<'p> Machine<'p> {
             if let Some(v) = self.sf_dag_read(k, read == Some(k)) {
                 put.push((k, v, self.dag_reg(k)));
                 self.set_dag_reg(k, v);
-            } else if self.sf_dag[k].is_some_and(|e| e.0 < self.instret) {
+            } else if self.sf_dag[k].is_some_and(|e| e.0 < self.instret) && (read != Some(k) || self.sf_dag_read(k, false).is_none()) {
+                // A read as a register past its shorter window leaves
+                // the DAG's value for the accesses after it (the board,
+                // 2026-12-24: `R4 = BITEXT R5` from 0, `IF SF R14 =
+                // MAX(R5, R8), R8 = PM(I8, M9)` run, `R12 = I8` reading I8
+                // as stepped, a NOP or none, then `PM(-1, I8) = R1` or PX
+                // stores by I8 as not stepped; insn_fuzz seed 1113732114,
+                // block 19).
                 self.sf_dag[k] = None;
             }
         }
@@ -5336,6 +5355,8 @@ impl<'p> Machine<'p> {
             return None;
         }
         let then = self.branch_now().saturating_sub(1) + if as_reg { 4 } else { 0 };
+        let then = if as_reg { then } else { then.saturating_sub(self.dues_just_added()) }
+            + u64::from(self.store_held_at == self.instret);
         let mut seen = self.sf_early(c, then);
         if self.simd {
             let y = &self.fifo_y;
@@ -5343,6 +5364,27 @@ impl<'p> Machine<'p> {
             seen |= (Self::wrp_at(y.bffwrp, hist, then) >= 32) == (c == 14);
         }
         (seen == early).then_some(v)
+    }
+
+    /// The conflict misses the instruction just before added that are
+    /// still to fall due.  On the board such a miss stalls the
+    /// instructions behind the access after the next one has read its
+    /// DAG registers: that one's address does not wait for it, a read
+    /// of the register as a register does, and so do the instructions
+    /// after (the board, 2026-12-24: `BFFWRP = 1` from 105 or 40, BITEXT
+    /// 39 from 40, or `BFFWRP = 105` or 40 from 1, two to four NOPs,
+    /// then `IF SF USTAT2 = PM(I9, M8)`, `IF SF PM(I9, M8) = R5` or `IF
+    /// NOT SF` not run and missing in the conflict cache, then `PM(1,
+    /// I9) = R5` stores at I9 as stepped as a DM access in their place
+    /// would, up to six instructions after the change; with a NOP or a
+    /// PM load between, five; `R6 = I9` reads I9 as it was; insn_fuzz
+    /// seed 1113732113).
+    fn dues_just_added(&self) -> u64 {
+        let (by, dues) = &self.dues_added;
+        if by.wrapping_add(1) != self.instret {
+            return 0;
+        }
+        dues.iter().filter(|&&d| d >= self.instret).count() as u64
     }
 
     /// A cycle a dual move's halves take in one block before PEy's change
@@ -9250,12 +9292,20 @@ impl<'p> Machine<'p> {
         // = R14` right after the flags were set, then the BFFWRP write and
         // `IF SF R1 = R10 + R13`, `R2 = PASS R1, DM(I0, M0) = R12` or `MRB
         // = R0 * R1 (UUF), R12 = DM(I0, M0)` reads R1 as made, with I1 as
-        // it was).
+        // it was).  So does one held by a conflict miss of a PM access
+        // in the instruction before (`dues_just_added`; the board,
+        // 2026-12-24: `BFFWRP = 31` from 75, `IF SF R3 = R10 - R7, PM(I8,
+        // M8) = R14`, `R5 = PM(I8, M8)` or through I9, not run, or
+        // `BFFWRP = 40` from 1 and the same run, then `R15 = R3 - R4`
+        // reads R3 as it is, in ISA and VISA code alike; with a DM access
+        // or none beside as before the change; insn_fuzz seed 1113732111,
+        // block 146).
         if to_shift && shifter
             || reads.iter().any(|&r| r < 16 && hold & 1 << r != 0)
             || self.cond_wait > 0
             || self.flag_held > 0
             || self.dag_held > 0
+            || self.dues_just_added() > 0
         {
             return f(self);
         }
@@ -9329,7 +9379,15 @@ impl<'p> Machine<'p> {
         // waited for a DAG register count against it
         // (cctest_const_array: a product read beside a load through I1
         // set three instructions before, one cycle a pass on the board).
-        let stall = self.operand_wait(op).saturating_sub(self.dag_held + self.flag_held);
+        // PEy's half waits no more than PEx's did (`as_pey`): its wait is
+        // the instruction's, so a FIFO operation's change in PEy comes
+        // when PEx's does (the board, 2026-12-25: in SIMD `R10 = RND MRB
+        // (SF)`, `R0 = SAT MRF (SI)`, `R5 = BITEXT R10` waiting for R10 and
+        // S10, PEy's pointer from 32 to 5, then five instructions on `IF
+        // SF JUMP (M13, I13), ELSE DM(I0, M1) = R4` sees PEy's change and
+        // does not jump; insn_fuzz seed 1246309881, block 83).
+        let held = self.dag_held + self.flag_held + if self.pey { self.compute_held } else { 0 };
+        let stall = self.operand_wait(op).saturating_sub(held);
         // A multiply's one-cycle wait for its operands two instructions
         // after a PM access hides the access's miss, as a flag wait
         // does (the board, 2026-12-14, grids g68c to g68e: `R13 =
@@ -10804,8 +10862,28 @@ impl<'p> Machine<'p> {
         // insn_fuzz seed 1362951955's probes).  A wait of the read's own
         // DAG register covers it.
         let store_read = self.else_store_at != 0 && self.else_store_at + 1 == self.instret && Self::reads_memory(&instr);
-        if store_read {
+        // A DM store by a 32-bit offset (Type 15) right after a
+        // conditional store, run or not, waits a cycle too; one with a
+        // compute beside it (Type 4), by an M register, or to PM not (the
+        // board, 2026-12-24, by EMUCLK: `IF NOT SF DM(I1, M0) = R5`, the
+        // same with a compute or through I0, or `IF NOT SF PM(I9, M8) =
+        // R5`, then `DM(1, I1) = R5`, `DM(-1, I1) = R5` or `DM(1, I0) =
+        // R5` a cycle more than after `DM(I1, M0) = R5`; insn_fuzz seed
+        // 1113732113's grids).
+        let store_store = self.cond_store_at != 0
+            && self.cond_store_at + 1 == self.instret
+            && matches!(instr, Instruction::UregMemAccess { pm: false, write: true, .. });
+        if store_read || store_store {
             self.cycles += 1;
+            // Before the access's DAG reads its registers: the window in
+            // which it sees a step under SF that the pointer a branch
+            // sees decided otherwise is a cycle shorter (the board: `IF
+            // SF DM(I1, M0) = R5` or `IF SF PM(I9, M8) = R5` not run, four
+            // instructions after `BFFWRP = 1` from 105, then `R7 = DM(1,
+            // I1)`, `R7 = PM(1, I9)` or `DM(1, I1) = R5` reads or stores
+            // at I1 or I9 as not stepped, a DM load in the store's place
+            // as stepped).
+            self.store_held_at = self.instret;
         }
         // So after any conditional store, run or not: Types 3, 4 and 6
         // with or without a compute, DM or PM, a register, PX or a DAG
@@ -10816,6 +10894,7 @@ impl<'p> Machine<'p> {
         let cond_access = Self::cond_access(&instr);
         if let Some((_, true, _)) = cond_access {
             self.else_store_at = self.instret;
+            self.cond_store_at = self.instret;
         }
         let cond_access_late = cond_access.is_some_and(|(c, ..)| self.cond_set_just_before(c));
         let prev = std::mem::replace(&mut self.ex_prev, ExPrev::Other);
@@ -11729,6 +11808,10 @@ impl<'p> Machine<'p> {
                 if let (false, false, Some(k)) = (in_loop, shared, key) {
                     if self.mode2 & MODE2_CADIS != 0 || !self.conflict_cache.holds(k) {
                         self.due_early.push(self.instret + u64::from(due));
+                        if self.dues_added.0 != self.instret {
+                            self.dues_added = (self.instret, Vec::new());
+                        }
+                        self.dues_added.1.push(self.instret + u64::from(due));
                     }
                 }
             }
@@ -23127,6 +23210,111 @@ mod tests {
         assert_eq!(r("SF", st, 0, 0, "DM(I0, M1) = R6").0, 0x2C0078);
         assert_eq!(r("SF", st, 0, 5, "DM(I0, M1) = R6").0, 0x2C0070);
         assert_eq!(r("SF", st, 0, 0, "NOP").0, 0x2C0078);
+    }
+
+    /// A DAG step under SF that the pointer a branch sees decided
+    /// otherwise reaches an access one instruction later than a DM one
+    /// would when the access under SF is a PM access that misses in the
+    /// conflict cache (its stall comes after the next instruction's DAG
+    /// read), and one instruction sooner when the access after it waits
+    /// a cycle behind a conditional store (insn_fuzz seed 1113732113,
+    /// block 42: `PM(1, I9) = R5` stored a word before the board's).
+    #[test]
+    fn an_sf_step_reaches_an_access_by_the_stalls_before_its_dag() {
+        let r = |first: &str, g: usize, mid: &str, second: &str| {
+            let mut p = vec!["BFFWRP = 105", "NOP", "NOP", "NOP", "NOP", "NOP", "NOP", "NOP", "NOP", "I0 = 0x2C0080", "M0 = 1",
+                             "I8 = 0x2C00C0", "M8 = 1", "R5 = 5", "R7 = 7", "BFFWRP = 1"];
+            p.extend(std::iter::repeat_n("NOP", g));
+            p.push(first);
+            if !mid.is_empty() {
+                p.push(mid);
+            }
+            p.extend([second, "NOP", "NOP"]);
+            let mut m = run(&p);
+            (m.i[0], m.i[8], m.read32(0x2C0088).unwrap())
+        };
+        // A PM load under SF, not run, missing in the conflict cache:
+        // a PM access right after it steps from I8 as stepped up to four
+        // NOPs after the change, as a DM access after a DM load does.
+        for g in 0..=4 {
+            assert_eq!(r("IF SF R6 = PM(I8, M8)", g, "", "PM(I8, M8) = R5").1, 0x2C00C8, "g {g}");
+            assert_eq!(r("IF SF R6 = DM(I0, M0)", g, "", "DM(I0, M0) = R5").0, 0x2C0088, "g {g}");
+        }
+        assert_eq!(r("IF SF R6 = PM(I8, M8)", 5, "", "PM(I8, M8) = R5").1, 0x2C00C4);
+        // With an instruction between, the miss holds the access back.
+        assert_eq!(r("IF SF R6 = PM(I8, M8)", 2, "NOP", "PM(I8, M8) = R5").1, 0x2C00C8);
+        assert_eq!(r("IF SF R6 = PM(I8, M8)", 3, "NOP", "PM(I8, M8) = R5").1, 0x2C00C4);
+        assert_eq!(r("IF SF R6 = DM(I0, M0)", 3, "NOP", "DM(I0, M0) = R5").0, 0x2C0088);
+        // A load, or a store by a 32-bit offset, after a conditional
+        // store waits a cycle before its DAG reads I0.
+        assert_eq!(r("IF SF DM(I0, M0) = R7", 3, "", "R6 = DM(I0, M0)").0, 0x2C0088);
+        assert_eq!(r("IF SF DM(I0, M0) = R7", 4, "", "R6 = DM(I0, M0)").0, 0x2C0084);
+        assert_eq!(r("IF SF DM(I0, M0) = R7", 3, "", "DM(1, I0) = R5").2, 5);
+        assert_ne!(r("IF SF DM(I0, M0) = R7", 4, "", "DM(1, I0) = R5").2, 5);
+    }
+
+    /// After a step under SF that the pointer a branch sees decided
+    /// otherwise, a read of the I register as a register past its own
+    /// window leaves the DAG's value for an access after it (insn_fuzz
+    /// seed 1113732114, block 19).
+    #[test]
+    fn a_register_read_leaves_the_sf_step_for_a_later_access() {
+        let r = |mid: &str| {
+            let mut p = vec!["BFFWRP = 0", "NOP", "NOP", "NOP", "NOP", "NOP", "NOP", "NOP", "NOP", "I0 = 0x2C0080", "M0 = 1",
+                             "R4 = 8", "R5 = 5", "R4 = BITEXT R4", "NOP", "IF SF R6 = DM(I0, M0)", "R12 = I0"];
+            if !mid.is_empty() {
+                p.push(mid);
+            }
+            p.extend(["DM(-1, I0) = R5", "NOP", "NOP"]);
+            let mut m = run(&p);
+            (m.rf(12), m.read32(0x2C007C).unwrap(), m.read32(0x2C0080).unwrap())
+        };
+        for mid in ["", "NOP"] {
+            let (i0, before, at) = r(mid);
+            assert_eq!(i0, 0x2C0084, "{mid}");
+            assert_eq!(before, 5, "{mid}");
+            assert_ne!(at, 5, "{mid}");
+        }
+    }
+
+    /// A conflict miss of a PM access beside a compute under SF right
+    /// after a change of the pointer holds the next compute, which then
+    /// reads the result as it is, not as the old pointer would have it
+    /// (insn_fuzz seed 1113732111, block 146).
+    #[test]
+    fn a_pm_miss_beside_an_sf_compute_ends_its_stale_read() {
+        let r = |beside: &str| {
+            let f = format!("IF SF R3 = R10 - R7{beside}");
+            let p = ["BFFWRP = 75", "NOP", "NOP", "NOP", "NOP", "NOP", "NOP", "NOP", "NOP", "I0 = 0x2C0080", "M0 = 1",
+                     "I8 = 0x2C00C0", "M8 = 1", "R3 = 1", "R4 = 0", "R10 = 9", "R7 = 2", "BFFWRP = 31", &f, "R15 = R3 - R4", "NOP"];
+            run(&p).rf(15)
+        };
+        assert_eq!(r(""), 7);
+        assert_eq!(r(", DM(I0, M0) = R14"), 7);
+        assert_eq!(r(", PM(I8, M8) = R14"), 1);
+        assert_eq!(r(", R5 = PM(I8, M8)"), 1);
+    }
+
+    /// In SIMD PEy's half of a FIFO operation that waits for its operand
+    /// changes PEy's pointer when PEx's changes, not a cycle later
+    /// (insn_fuzz seed 1246309881, block 83).
+    #[test]
+    fn pey_changes_its_pointer_when_pex_does() {
+        let r = |n: usize| {
+            let mut p = vec!["BFFWRP = 40", "R11 = 3", "R12 = 2", "S11 = 3", "S12 = 9", "BIT SET MODE1 0x200000", "NOP", "NOP",
+                             "BFFWRP = 40", "R9 = 0", "MRB = R11 * R12 (SSI)", "NOP", "NOP", "NOP", "NOP", "NOP", "NOP",
+                             "R10 = SAT MRB (SI)", "R0 = SAT MRF (SI)", "R5 = BITEXT R10"];
+            p.extend(std::iter::repeat_n("NOP", n));
+            p.extend(["IF SF JUMP (PC, 2)", "R9 = 2", "NOP", "NOP"]);
+            let m = run(&p);
+            (m.rf(9), m.bffwrp, m.fifo_y.bffwrp)
+        };
+        assert_eq!(r(0), (0, 34, 13));
+        // Jumps while the branch sees PEy's pointer as 40, up to four
+        // instructions after BITEXT, as PEx's would be (the board's
+        // grid of the seed, by SAT, a product or an add before it).
+        let jumps: Vec<u32> = (0..6).map(|n| r(n).0).collect();
+        assert_eq!(jumps, [0, 0, 0, 0, 0, 2]);
     }
 
     /// A multifunction `MRF = MRF +/- Rx * Ry` after a compute under SF

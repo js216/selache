@@ -4,7 +4,7 @@
 # Copyright (c) 2026 Jakob Kastelic
 
 """usage: insn_fuzz.py [-s SEED] [-n IMAGES] [-b BLOCKS] [-k LEN] [--forever] [--sim]
-                    [--directed] [--detail N] [-l LOG] [--keep DIR]
+                    [--directed] [--detail N] [-l LOG] [--keep DIR] [--selftest]
 
 Random instruction sequences, not C, run on the board and in selsim; the
 machine state each ends in must be equal.  Each block starts from a
@@ -45,7 +45,8 @@ SEED+i.  --forever keeps going, one line per image to LOG (default
 build/insn_fuzz.log).  --sim checks only that selsim runs the image to
 the end.  --directed puts blocks of chosen operands ahead of the random
 ones (float CLIP over NaN, zeros, infinities and denormals; ROT by an
-immediate at the count's bounds).  $BOARD as for board.py.
+immediate at the count's bounds).  --selftest checks the reports'
+naming of what differs.  $BOARD as for board.py.
 """
 
 import argparse
@@ -136,6 +137,13 @@ UNAL_SHARE = 0.2
 # writes (or now and then not): the flags a compute so skipped leaves
 # (selsim's ac_other).  From a generator of its own (`block`).
 STALE_SHARE = 0.15
+# Of the blocks with a group that changes the bit FIFO's pointer, runs
+# an access, a MODIFY or a compute with an access under SF or NOT SF
+# zero to five instructions on, then within three more an access by
+# the same I register or a read of it: the DAG's step under a condition
+# the pointer a branch sees decides otherwise (selsim's sf_dag).  From a
+# generator of its own (`block`).
+SFDAG_SHARE = 0.15
 
 
 # The IF table's codes (asm_fuzz.COND, Table 4-20), for raw words.
@@ -236,6 +244,39 @@ class Gen:
         if r.random() < 0.25:
             use = f"IF {r.choice(CONDS)} {use}"
         return [w, f"IF {r.choice(CONDS)} {f}", use]
+
+    def sfdag(self, r):
+        """A change of the bit FIFO's pointer (or, at times, an operation
+        that keeps it), zero to five fillers, an access, MODIFY or compute
+        with an access by I0 or I8 under SF or NOT SF, zero to two
+        fillers, then an access by that I register or a read of it,
+        drawn from r (`stale`)."""
+        own, self.r = self.r, r
+        try:
+            return self.sfdag_in(r)
+        finally:
+            self.r = own
+
+    def sfdag_in(self, r):
+        n, x, y = self.R(), self.R(), self.R()
+        c = r.randrange(1, 48)
+        change = r.choice([f"BFFWRP = {r.randrange(128)}", f"BFFWRP = {y}", f"{n} = BITEXT {c}",
+                           f"{n} = BITEXT {y}", f"BITDEP {x} BY {c}", f"BITDEP {x} BY {y}",
+                           f"{n} = BITEXT {c} (NU)"])
+        fill = lambda k: [r.choice(["NOP", self.alu()]) for _ in range(k)]
+        dm = r.random() < 0.5
+        # I0 only up (M0), as the block's DM(I0, M1) may have taken it
+        # down near the buffer's start already.
+        i, m = ("I0", "M0") if dm else ("I8", f"M{r.randrange(8, 10)}")
+        acc = f"{'DM' if dm else 'PM'}({i}, {m})"
+        d, e = self.R(), self.R()
+        cond = r.choice(["SF", "NOT SF"])
+        mid = r.choice([f"{d} = {acc}", f"{acc} = {d}", f"USTAT2 = {acc}", f"MODIFY ({i}, {m})",
+                        f"{self.alu()}, {d} = {acc}", f"{self.alu()}, {acc} = {d}"])
+        o = r.randrange(-3, 4)
+        use = r.choice([f"{e} = {acc}", f"{acc} = {e}", f"{e} = {'DM' if dm else 'PM'}({o}, {i})",
+                        f"{'DM' if dm else 'PM'}({o}, {i}) = {e}", f"MODIFY ({i}, {m})", f"{e} = {i}"])
+        return [change] + fill(r.randrange(6)) + [f"IF {cond} {mid}"] + fill(r.randrange(3)) + [use]
 
     def mul(self):
         r, n, x, y = self.r, self.R(), self.R(), self.R()
@@ -818,6 +859,9 @@ def block(r, k, length):
         n = rs.randrange(length + 1)
         t = [re.sub(r"%L(\d)", lambda m: f"%L{10 * length + int(m.group(1))}", x) for x in g.stale(rs)]
         body.insert(n, t)
+    rf = random.Random(st["BFF0"] * 23 + st["BFF1"] * 29 + st["I9"] * 31)
+    if rf.random() < SFDAG_SHARE:
+        body.insert(rf.randrange(len(body) + 1), g.sfdag(rf))
     return st, body
 
 
@@ -1134,15 +1178,46 @@ def dumps(text):
     return {int(m.group(1)): m.group(2).split() for m in LINE.finditer(text)}
 
 
+def describe_words(a, b):
+    """The differences between the board's full dump a and selsim's b:
+    the state words by name, then the buffer words (`INDEX:VALUE`) by
+    index.  A dump whose state words are not len(OUT) of them before its
+    buffer words (a driver that printed it short) is named so, its
+    words not paired with names they are not."""
+    def split(d):
+        n = next((i for i, w in enumerate(d) if ":" in w), len(d))
+        return d[:n], dict(w.split(":", 1) for w in d[n:] if ":" in w)
+    (sa, ba), (sb, bb) = split(a), split(b)
+    diffs = [f"{who}'s dump has {len(x)} state words, not {len(OUT)}" for who, x in (("the board", sa), ("selsim", sb))
+             if len(x) != len(OUT)]
+    if not diffs:
+        diffs = [f"{x} board {u} selsim {v}" for x, u, v in zip(OUT, sa, sb) if u != v]
+    diffs += [f"buf[{i}] board {ba.get(i, '-')} selsim {bb.get(i, '-')}"
+              for i in sorted(set(ba) | set(bb), key=int) if ba.get(i) != bb.get(i)]
+    return diffs
+
+
+def selftest():
+    """describe_words on made-up dumps: whole ones, and ones short of
+    their state words, as a stale driver printed them (insn_fuzz seeds
+    1113732113 and 1246309881, a buffer word named R1)."""
+    st = ["%x" % i for i in range(len(OUT))]
+    other = list(st)
+    other[OUT.index("R1")] = "99"
+    ok = [describe_words(st + ["3:5"], other + ["3:5", "4:6"]) == ["R1 board 1 selsim 99", "buf[4] board - selsim 6"],
+          describe_words(st, st) == [],
+          describe_words(["ffffffff", "37:1"], ["ffffffff", "38:2"]) == [
+              f"the board's dump has 1 state words, not {len(OUT)}", f"selsim's dump has 1 state words, not {len(OUT)}",
+              "buf[37] board 1 selsim -", "buf[38] board - selsim 2"]]
+    print("selftest " + ("PASS" if all(ok) else f"FAIL {ok}"))
+    return 0 if all(ok) else 1
+
+
 def describe(k, blocks, a, b):
     """What differs in block k between the board's full dump a and
     selsim's b: the state words, then the buffer words either changed."""
     st, body = blocks[k]
-    diffs = [f"{x} board {u} selsim {v}" for x, u, v in zip(OUT, a, b) if u != v]
-    ba = dict(w.split(":") for w in a[len(OUT):])
-    bb = dict(w.split(":") for w in b[len(OUT):])
-    diffs += [f"buf[{i}] board {ba.get(i, '-')} selsim {bb.get(i, '-')}"
-              for i in sorted(set(ba) | set(bb), key=int) if ba.get(i) != bb.get(i)]
+    diffs = describe_words(a, b)
     s = [f"block {k}{' (ISA)' if st.get('ISA') else ''}: " + "; ".join(diffs[:8]),
          "  start: " + " ".join("%s=%x" % (x, st[x]) for x in IN)] + ["  " + t for t in body]
     return "\n".join(s)
@@ -1254,11 +1329,14 @@ def main(argv):
     ap.add_argument("--keep", default=None)
     ap.add_argument("--directed", action="store_true")
     ap.add_argument("--detail", type=int, default=4)
+    ap.add_argument("--selftest", action="store_true")
     ap.add_argument("-h", "--help", action="store_true")
     args = ap.parse_args(argv)
     if args.help:
         print(__doc__)
         return 0
+    if args.selftest:
+        return selftest()
     seed = args.s if args.s is not None else random.randrange(1 << 31)
     print(f"seed {seed}", flush=True)
     brd = None
