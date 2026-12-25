@@ -67,7 +67,8 @@ impl Preproc {
     ) -> Result<()> {
         if depth > self.max_depth {
             return Err(Error::Parse(format!(
-                "{display_name}: #include nesting too deep"
+                "{display_name}: #include nested more than {} levels deep",
+                self.max_depth
             )));
         }
 
@@ -265,7 +266,7 @@ impl Preproc {
     }
 
     fn eval_if(&self, expr: &str) -> std::result::Result<bool, String> {
-        Ok(eval_expr(&strip_line_comments(expr), &self.defines, 0)? != 0)
+        Ok(eval_expr(&strip_line_comments(expr), &self.defines, 0, 0)? != 0)
     }
 }
 
@@ -427,11 +428,11 @@ fn directive_name(arg: &str) -> std::result::Result<String, String> {
 /// Evaluate an `#if` expression: C's integer operators down to `||`, `defined`,
 /// numbers and macro names (0 if not defined). Anything left unread, an
 /// operand missing, a `)` missing, or a division by zero is an error.
-fn eval_expr(expr: &str, defines: &BTreeMap<String, Macro>, depth: usize) -> std::result::Result<i64, String> {
-    if depth > 32 {
-        return Err(format!("macro nesting too deep in `#if {expr}`"));
+fn eval_expr(expr: &str, defines: &BTreeMap<String, Macro>, depth: usize, nest: usize) -> std::result::Result<i64, String> {
+    if depth > MAX_MACRO_DEPTH {
+        return Err(format!("macros nested more than {MAX_MACRO_DEPTH} levels deep in `#if {expr}`"));
     }
-    let mut ev = ExprEval { chars: expr.chars().collect(), pos: 0, defines, depth };
+    let mut ev = ExprEval { chars: expr.chars().collect(), pos: 0, defines, depth, nest };
     let v = ev.parse_or()?;
     ev.skip_ws();
     if ev.pos < ev.chars.len() {
@@ -449,7 +450,17 @@ struct ExprEval<'a> {
     pos: usize,
     defines: &'a BTreeMap<String, Macro>,
     depth: usize,
+    /// Parentheses and prefix operators open at this point, those of the
+    /// expressions whose macros led here included: see `nested`.
+    nest: usize,
 }
+
+/// How deeply macros may nest, one standing for the next.
+const MAX_MACRO_DEPTH: usize = 32;
+
+/// How deeply an `#if` may nest parentheses and prefix operators, which
+/// its evaluator recurses on.
+const MAX_IF_NESTING: usize = 256;
 
 impl<'a> ExprEval<'a> {
     fn peek(&self) -> Option<char> {
@@ -484,8 +495,8 @@ impl<'a> ExprEval<'a> {
     /// `op` but not the start of `longer` (`<` and `<<`, `&` and `&&`).
     fn match_op(&mut self, op: &str, longer: &[&str]) -> bool {
         self.skip_ws();
-        let rest: String = self.chars[self.pos..].iter().collect();
-        if longer.iter().any(|l| rest.starts_with(l)) {
+        let rest = &self.chars[self.pos..];
+        if longer.iter().any(|l| l.chars().count() <= rest.len() && l.chars().zip(rest).all(|(a, b)| a == *b)) {
             return false;
         }
         self.match_str(op)
@@ -574,13 +585,24 @@ impl<'a> ExprEval<'a> {
         }
     }
 
+    /// `parse` one level further in, within `MAX_IF_NESTING`.
+    fn nested(&mut self, parse: impl FnOnce(&mut Self) -> Ev) -> Ev {
+        if self.nest >= MAX_IF_NESTING {
+            return Err(format!("more than {MAX_IF_NESTING} levels of nested parentheses or operators in #if"));
+        }
+        self.nest += 1;
+        let v = parse(self);
+        self.nest -= 1;
+        v
+    }
+
     fn parse_unary(&mut self) -> Ev {
         if self.match_op("!", &["!="]) {
-            Ok((self.parse_unary()? == 0) as i64)
+            Ok((self.nested(Self::parse_unary)? == 0) as i64)
         } else if self.match_str("-") {
-            Ok(self.parse_unary()?.wrapping_neg())
+            Ok(self.nested(Self::parse_unary)?.wrapping_neg())
         } else if self.match_str("+") {
-            self.parse_unary()
+            self.nested(Self::parse_unary)
         } else {
             self.parse_primary()
         }
@@ -589,7 +611,7 @@ impl<'a> ExprEval<'a> {
     fn parse_primary(&mut self) -> Ev {
         self.skip_ws();
         if self.match_str("(") {
-            let v = self.parse_or()?;
+            let v = self.nested(Self::parse_or)?;
             if !self.match_str(")") {
                 return Err("`)` missing in #if".into());
             }
@@ -614,7 +636,7 @@ impl<'a> ExprEval<'a> {
                 let name = self.read_ident();
                 match self.defines.get(&name) {
                     Some(m) if m.params.is_some() => Err(format!("function-like macro {name} in #if")),
-                    Some(m) => eval_expr(&m.body, self.defines, self.depth + 1),
+                    Some(m) => eval_expr(&m.body, self.defines, self.depth + 1, self.nest),
                     // An identifier no macro names is 0, as in C.
                     None => Ok(0),
                 }
@@ -717,8 +739,8 @@ fn expand_macros(line: &str, defines: &BTreeMap<String, Macro>) -> std::result::
 /// the wrong number of arguments or no `)`, and nesting past 32 levels,
 /// are errors.
 fn expand_str(line: &str, defines: &BTreeMap<String, Macro>, depth: usize) -> std::result::Result<String, String> {
-    if depth > 32 {
-        return Err(format!("macro nesting too deep expanding `{}`", line.trim()));
+    if depth > MAX_MACRO_DEPTH {
+        return Err(format!("macros nested more than {MAX_MACRO_DEPTH} levels deep expanding `{}`", line.trim()));
     }
     let chars: Vec<char> = line.chars().collect();
     let mut out = String::with_capacity(line.len());
@@ -1011,5 +1033,36 @@ mod tests {
         let out = pp_with("#if X + 1 == 3 && (X * 2) == 4\nYES\n#endif\n#warning fine\n", &[("X", "2")]);
         assert!(out.contains("YES"));
         assert!(pp("#define F() f\nF()\n").contains('f'));
+    }
+
+    /// An `#if` nests parentheses and prefix operators down to
+    /// `MAX_IF_NESTING` and no further, a clean error past it, and a
+    /// macro standing for another down to `MAX_MACRO_DEPTH`.
+    #[test]
+    fn if_nesting_has_a_limit() {
+        // On a stack of the 8 MiB a program's main thread has, as seld's.
+        std::thread::Builder::new().stack_size(8 << 20).spawn(if_nesting_limit).unwrap().join().unwrap();
+    }
+
+    fn if_nesting_limit() {
+        let run = |src: String| Preproc::new().preprocess(&src, Path::new("."), "<test>");
+        let parens = |n: usize| format!("#if {}1{}\nYES\n#endif\n", "(".repeat(n), ")".repeat(n));
+        assert!(run(parens(MAX_IF_NESTING)).unwrap().contains("YES"));
+        let e = run(parens(MAX_IF_NESTING + 1)).unwrap_err().to_string();
+        assert!(e.contains(&format!("more than {MAX_IF_NESTING} levels")), "{e}");
+        let nots = |n: usize| format!("#if {}1\nYES\n#endif\n", "!".repeat(n));
+        assert!(run(nots(MAX_IF_NESTING)).unwrap().contains("YES"));
+        let e = run(nots(MAX_IF_NESTING + 2)).unwrap_err().to_string();
+        assert!(e.contains(&format!("more than {MAX_IF_NESTING} levels")), "{e}");
+        let chain = |n: usize| {
+            let mut s = "#define M0 1\n".to_string();
+            for i in 1..=n {
+                s += &format!("#define M{i} M{}\n", i - 1);
+            }
+            s + &format!("#if M{n}\nYES\n#endif\n")
+        };
+        assert!(run(chain(MAX_MACRO_DEPTH - 1)).unwrap().contains("YES"));
+        let e = run(chain(MAX_MACRO_DEPTH)).unwrap_err().to_string();
+        assert!(e.contains(&format!("more than {MAX_MACRO_DEPTH} levels")), "{e}");
     }
 }

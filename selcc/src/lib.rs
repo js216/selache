@@ -80,8 +80,51 @@ pub const FEATURES: &[&str] = &[
 ];
 
 pub fn preprocess_only(src: &str, filename: &str, opts: &cli::Options) -> Result<String> {
-    let mut pp = make_preprocessor(opts);
-    pp.process(src, filename)
+    on_compile_stack(|| {
+        let mut pp = make_preprocessor(opts);
+        pp.process(src, filename)
+    })
+}
+
+/// The stack the compile runs on.  The passes recurse on the source's
+/// nesting, which the preprocessor and parser bound (`MAX_NESTING`,
+/// `MAX_EXPR_DEPTH` and the preprocessor's own limits); this is room for
+/// every pass at those limits, with a margin.  Only the part a compile
+/// touches takes memory.
+pub const COMPILE_STACK: usize = 1 << 30;
+
+thread_local! {
+    /// Whether this thread is one `on_compile_stack` started.
+    static ON_COMPILE_STACK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// `compile` run on a thread of its own with `COMPILE_STACK` of stack,
+/// or on this one if it is such a thread already.  Every compile goes
+/// through here; a caller that times compiles by its own thread's CPU
+/// time (tests/scaling.rs) runs its timing in here too, so the compiles
+/// stay on its thread.
+pub fn on_compile_stack<T: Send>(compile: impl FnOnce() -> Result<T> + Send) -> Result<T> {
+    if ON_COMPILE_STACK.with(|on| on.get()) {
+        return compile();
+    }
+    // A test's switches, which it turns off on its own thread, hold on
+    // the compile's too.
+    #[cfg(test)]
+    let offs = switches::test_offs();
+    let compile = move || {
+        ON_COMPILE_STACK.with(|on| on.set(true));
+        #[cfg(test)]
+        switches::set_test_offs(offs);
+        compile()
+    };
+    std::thread::scope(|s| {
+        let thread = std::thread::Builder::new()
+            .name("selcc".to_string())
+            .stack_size(COMPILE_STACK)
+            .spawn_scoped(s, compile)
+            .map_err(|e| crate::error::Error::Compile { msg: format!("cannot start the compiler's thread: {e}") })?;
+        thread.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    })
 }
 
 /// Preprocess, parse, and lower the given C source to SHARC+ assembly text.
@@ -91,6 +134,14 @@ pub fn compile_to_asm(src: &str, filename: &str, opts: &cli::Options) -> Result<
 
 /// The same, also reporting every header opened, for a make dependency file.
 pub fn compile_to_asm_deps(
+    src: &str,
+    filename: &str,
+    opts: &cli::Options,
+) -> Result<(String, Vec<String>)> {
+    on_compile_stack(|| compile_to_asm_deps_here(src, filename, opts))
+}
+
+fn compile_to_asm_deps_here(
     src: &str,
     filename: &str,
     opts: &cli::Options,
@@ -20815,7 +20866,7 @@ mod tests {
             src.push_str(&format!("  {{ int t{i} = g(a + {i}); if (t{i} == {}) r += t{i}; else sink = t{i}; }}\n", i * 7));
         }
         src.push_str("  return r; }\n");
-        let (asm, used) = crate::cpu_time::timed(|| crate::compile_to_asm(&src, "t.c", &Default::default()));
+        let (asm, used) = crate::on_compile_stack(|| Ok(crate::cpu_time::timed(|| crate::compile_to_asm(&src, "t.c", &Default::default())))).unwrap();
         asm.expect("compiles");
         assert!(used < std::time::Duration::from_secs(30), "{used:?}");
     }

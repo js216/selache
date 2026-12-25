@@ -125,6 +125,22 @@ enum Storage {
     Extern,
 }
 
+/// How deeply the parse may nest: see `Parser::nested`.
+pub const MAX_NESTING: u32 = 4096;
+
+/// How deep an expression may be, counting each operator from a leaf
+/// up: see `Parser::check_depth`.
+pub const MAX_EXPR_DEPTH: u32 = 16384;
+
+/// How many types one declarator may derive, each a pointer to or an
+/// array of the next: see `Parser::check_derivations`.  GCC's torture
+/// tests declare a pointer of 10000 levels.
+pub const MAX_DERIVATIONS: u32 = 65536;
+
+/// How deep the type a typedef name stands for may be: see
+/// `Parser::check_typedef_depth`.
+pub const MAX_TYPE_DEPTH: u32 = 65536;
+
 const VARIABLE_COMPOUND_LITERAL: &str = "a compound literal of variable-length array type (C99 6.5.2.5p1)";
 
 /// What a file-scope ordinary identifier names.
@@ -474,6 +490,12 @@ struct Parser<'a> {
     /// [`Stmt::EnumDecl`] rather than leaking into the flat
     /// translation-unit [`Parser::enum_constants`] list.
     block_depth: u32,
+    /// Levels of the parse nested inside one another at this point: see
+    /// `nested`.
+    nesting: u32,
+    /// How deep the type each typedef name stands for is: see
+    /// `check_typedef_depth`.
+    typedef_depths: crate::det_hash::HashMap<String, u32>,
     /// Loops and switches around the statement at hand: where `break`
     /// and `continue` may appear (C99 6.8.6.2p1, 6.8.6.3p1).
     loop_depth: u32,
@@ -690,6 +712,8 @@ impl<'a> Parser<'a> {
             typedef_types: crate::det_hash::HashMap::default(),
             enum_constants: Vec::new(),
             block_depth: 0,
+            nesting: 0,
+            typedef_depths: crate::det_hash::HashMap::default(),
             loop_depth: 0,
             switch_depth: 0,
             type_storage: None,
@@ -762,6 +786,37 @@ impl<'a> Parser<'a> {
             packs_below_word: false,
             pack_stack: Vec::new(),
         })
+    }
+
+    /// `parse` one level further in: a parenthesized expression, a call's
+    /// argument or a subscript, an operand of a prefix operator, cast or
+    /// sizeof, the right of an assignment or conditional, a statement, a
+    /// brace of an initializer, a member list or a declarator.  Every
+    /// pass after the parser recurses on these, so their nesting is
+    /// bounded, by `MAX_NESTING`, far past the 63 and 127 levels C99
+    /// 5.2.4.1 asks for.
+    fn nested<T>(&mut self, parse: impl FnOnce(&mut Self) -> Result<T, Error>) -> Result<T, Error> {
+        if self.nesting >= MAX_NESTING {
+            return Err(self.err(format!(
+                "more than {MAX_NESTING} levels of nested parentheses, operators, statements, braces or declarators"
+            )));
+        }
+        self.nesting += 1;
+        let r = parse(self);
+        self.nesting -= 1;
+        r
+    }
+
+    /// `e`, an expression the parser has just built by one operator more,
+    /// is no deeper than `MAX_EXPR_DEPTH`.  A long chain of operators, a
+    /// sum of many terms, is built in a loop rather than by nested parses,
+    /// so `nested` does not see it; every pass after the parser recurses
+    /// on it all the same.
+    fn check_depth(&self, e: &Expr) -> Result<(), Error> {
+        if crate::ast::expr_depth(e) > MAX_EXPR_DEPTH {
+            return Err(self.err(format!("an expression nested more than {MAX_EXPR_DEPTH} operators deep")));
+        }
+        Ok(())
     }
 
     fn err(&self, msg: String) -> Error {
@@ -1407,11 +1462,18 @@ impl<'a> Parser<'a> {
     /// size does not fit the 32-bit size computation the rest of the
     /// compiler uses.  Each dimension is within `array_dim_from_const`'s
     /// limit on its own, so only the product tells `int a[65536][65536]`
-    /// from an ordinary array.
-    fn array_of(&self, ty: Type, size: Option<usize>) -> Result<Type, Error> {
+    /// from an ordinary array.  `elem_bytes` is `ty`'s size if known, the
+    /// array's size after: a declarator of many dimensions wraps one
+    /// array in the next, and finding each element's size afresh made it
+    /// quadratic in them.
+    fn array_of(&self, ty: Type, size: Option<usize>, elem_bytes: &mut Option<u32>) -> Result<Type, Error> {
+        let known = elem_bytes.take();
         if let Some(n) = size {
-            let Some(bytes) = crate::types::array_bytes_checked(&ty, n, &self.type_ctx())
-            else {
+            let bytes = match known {
+                Some(elem) => u32::try_from(u64::from(elem) * n as u64).ok(),
+                None => crate::types::array_bytes_checked(&ty, n, &self.type_ctx()),
+            };
+            let Some(bytes) = bytes else {
                 return Err(self.err(format!(
                     "array of {n} elements is too large to address"
                 )));
@@ -1423,6 +1485,7 @@ impl<'a> Parser<'a> {
                      {limit} byte object limit"
                 )));
             }
+            *elem_bytes = Some(bytes);
         }
         Ok(Type::Array(Box::new(ty), size))
     }
@@ -2022,7 +2085,7 @@ impl<'a> Parser<'a> {
     fn parse_typedef_list(&mut self, ty: Type) -> Result<Vec<(String, Type, Option<VlaDims>)>, Error> {
         let mut out = Vec::new();
         loop {
-            let base = self.parse_pointer_type(ty.clone());
+            let base = self.parse_pointer_type(ty.clone())?;
             let mut function = false;
             let (alias, alias_ty, vla_dim) = if self.current == Token::LParen && self.is_fnptr_declarator() {
                 self.advance()?; // (
@@ -2082,6 +2145,7 @@ impl<'a> Parser<'a> {
             } else {
                 self.vla_typedef_names.remove(&key);
             }
+            self.check_typedef_depth(&key, &alias_ty)?;
             self.typedef_types.insert(key.clone(), alias_ty.clone());
             out.push((key, alias_ty, vla_dim));
             if self.current != Token::Comma {
@@ -2293,14 +2357,16 @@ impl<'a> Parser<'a> {
                 Ok(())
             }
             // Every item braced: each one initializes one element, with
-            // no elision to look through.
-            (Type::Array(elem, Some(n)), Expr::InitList(items))
-                if !scalar(elem) && !items.is_empty() && items.iter().all(|i| matches!(i, Expr::InitList(_))) =>
+            // no elision to look through.  `check_designators` has
+            // checked each item against the element type already; a
+            // second walk here would double at every level of a nest.
+            (Type::Array(_, Some(n)), Expr::InitList(items))
+                if !items.is_empty() && items.iter().all(|i| matches!(i, Expr::InitList(_))) =>
             {
                 if items.len() > *n {
                     return Err(self.err(format!("{} initializers for {name}, of {n} elements (C99 6.7.8p2)", items.len())));
                 }
-                items.iter().try_for_each(|item| self.check_initializer(name, elem, item))
+                Ok(())
             }
             _ => Ok(()),
         }
@@ -2762,7 +2828,7 @@ impl<'a> Parser<'a> {
                 (is_static, is_extern, ty.clone(), ty)
             };
             // Handle pointer types at top level.
-            let ty = self.parse_pointer_type(ty);
+            let ty = self.parse_pointer_type(ty)?;
 
             if let Some(w) = self.fn_spec().filter(|_| self.current == Token::Semicolon) {
                 return Err(self.err(format!("{w} in a declaration of no function (C99 6.7.4p1)")));
@@ -3340,6 +3406,10 @@ impl<'a> Parser<'a> {
 
     /// Parse struct or union type after the `struct`/`union` keyword.
     fn parse_struct_or_union(&mut self, is_struct: bool) -> Result<Type, Error> {
+        self.nested(|p| p.parse_struct_or_union_in(is_struct))
+    }
+
+    fn parse_struct_or_union_in(&mut self, is_struct: bool) -> Result<Type, Error> {
         let outer_aligned = std::mem::take(&mut self.pending_aligned);
         self.skip_attributes()?;
         let name = if let Token::Ident(_) = &self.current {
@@ -3426,7 +3496,7 @@ impl<'a> Parser<'a> {
                 }
                 self.type_storage = outer_storage;
                 self.restore_fn_specs(outer_specs);
-                let field_ty = self.parse_pointer_type(base_ty.clone());
+                let field_ty = self.parse_pointer_type(base_ty.clone())?;
                 if self.current == Token::Semicolon {
                     return Err(self.err(
                         "a member declaration declares no member: C99 has no anonymous structs or unions (6.7.2.1p1)"
@@ -3470,7 +3540,7 @@ impl<'a> Parser<'a> {
                         }
                         break;
                     }
-                    let mut decl_ty = self.parse_pointer_type(declarator_base);
+                    let mut decl_ty = self.parse_pointer_type(declarator_base)?;
                     declarator_base = base_ty.clone();
                     let field_name = self.expect_declarator_name()?;
                     let (arr_ty, vla) = self.parse_array_dimensions(decl_ty)?;
@@ -3600,14 +3670,17 @@ impl<'a> Parser<'a> {
     }
 
     /// Consume `*` tokens to build a pointer type.
-    fn parse_pointer_type(&mut self, base: Type) -> Type {
+    fn parse_pointer_type(&mut self, base: Type) -> Result<Type, Error> {
         let mut ty = base;
+        let mut stars = 0;
         // Skip qualifiers that may appear between type and *
         self.skip_qualifiers_and_attrs()
             .expect("qualifier skipping should not fail");
         self.pointer_restrict = false;
         while self.current == Token::Star {
             self.advance().expect("star already matched");
+            stars += 1;
+            self.check_derivations(stars)?;
             // Track const/volatile after * (these qualify the pointer itself)
             let mut ptr_const = false;
             let mut ptr_volatile = false;
@@ -3642,7 +3715,56 @@ impl<'a> Parser<'a> {
             }
         }
         self.drop_grouping_parens();
-        ty
+        Ok(ty)
+    }
+
+    /// A declarator derives no more than `MAX_DERIVATIONS` types, pointers
+    /// or arrays, one from the other: `count` is how many it has so far.
+    /// Every pass that reads a type recurses on these.
+    fn check_derivations(&self, count: usize) -> Result<(), Error> {
+        if count > MAX_DERIVATIONS as usize {
+            return Err(self.err(format!("more than {MAX_DERIVATIONS} pointer or array levels in one declarator")));
+        }
+        Ok(())
+    }
+
+    /// `ty`, the type a typedef name is declared to stand for, is no
+    /// deeper than `MAX_TYPE_DEPTH`, counting what each typedef name in it
+    /// stands for: a chain of typedefs each deriving from the last builds
+    /// a type deeper than any one declarator.  The depth is kept by name
+    /// for the typedefs to come.
+    fn check_typedef_depth(&mut self, name: &str, ty: &Type) -> Result<(), Error> {
+        let mut deepest = 0u32;
+        let mut work = vec![(ty, 1u32)];
+        while let Some((t, d)) = work.pop() {
+            let d = match t {
+                Type::Typedef(n) => d.saturating_add(self.typedef_depths.get(n).copied().unwrap_or(0)),
+                _ => d,
+            };
+            deepest = deepest.max(d);
+            match t {
+                Type::Unsigned(t)
+                | Type::Pointer(t)
+                | Type::Array(t, _)
+                | Type::Volatile(t)
+                | Type::Const(t)
+                | Type::Restrict(t)
+                | Type::Bitfield(t, _)
+                | Type::Complex(t)
+                | Type::Imaginary(t) => work.push((t, d + 1)),
+                Type::Struct { fields, .. } | Type::Union { fields, .. } => work.extend(fields.iter().map(|(_, t)| (t, d + 1))),
+                Type::FunctionPtr { return_type, params, .. } => {
+                    work.push((return_type, d + 1));
+                    work.extend(params.iter().map(|t| (t, d + 1)));
+                }
+                _ => {}
+            }
+        }
+        if deepest > MAX_TYPE_DEPTH {
+            return Err(self.err(format!("typedef `{name}` stands for a type more than {MAX_TYPE_DEPTH} levels deep")));
+        }
+        self.typedef_depths.insert(name.to_string(), deepest);
+        Ok(())
     }
 
     /// The parentheses of `( D )` around a whole declarator D that is
@@ -3676,6 +3798,10 @@ impl<'a> Parser<'a> {
     /// A function declarator's parameter list, after its `(` and up to
     /// and including its `)`: prototype or K&R identifier list.
     fn parse_param_list(&mut self) -> Result<ParamList, Error> {
+        self.nested(Self::parse_param_list_nested)
+    }
+
+    fn parse_param_list_nested(&mut self) -> Result<ParamList, Error> {
         self.param_depth += 1;
         let outer = self.params_before.replace(Vec::new());
         self.proto_enums.push(Vec::new());
@@ -3738,7 +3864,7 @@ impl<'a> Parser<'a> {
                         // `int a, *b;`: the specifiers once, each declarator
                         // its own pointers.
                         loop {
-                            let kr_ty = self.parse_pointer_type(kr_base.clone());
+                            let kr_ty = self.parse_pointer_type(kr_base.clone())?;
                             // `void *(*f)();` and `char s[];` as in a
                             // prototype, the array decaying (C99 6.9.1p10).
                             let mut kr_vla = None;
@@ -3825,7 +3951,7 @@ impl<'a> Parser<'a> {
                             if self.type_storage.take().is_some_and(|c| c != Token::Register) {
                                 return Err(self.err("a parameter's only storage class is register (C99 6.7.5.3p2)".to_string()));
                             }
-                            let pty = self.parse_pointer_type(pty);
+                            let pty = self.parse_pointer_type(pty)?;
                             let restrict = self.pointer_restrict;
                             // C89/C99 6.7.5.3/10: `(void)` as the sole
                             // parameter list means "no arguments", not
@@ -4169,6 +4295,7 @@ impl<'a> Parser<'a> {
                 self.advance()?;
             }
             stars.push((is_const, is_volatile, is_restrict));
+            self.check_derivations(stars.len())?;
         }
         Ok(stars)
     }
@@ -4185,6 +4312,10 @@ impl<'a> Parser<'a> {
     /// Returns (the stars with their qualifiers, name, has_array_brackets,
     /// optional_array_size).
     fn parse_paren_ptr_decl(&mut self) -> Result<(Stars, String, bool, Option<Expr>), Error> {
+        self.nested(Self::parse_paren_ptr_decl_in)
+    }
+
+    fn parse_paren_ptr_decl_in(&mut self) -> Result<(Stars, String, bool, Option<Expr>), Error> {
         let mut extra_parens = 0;
         while self.current == Token::LParen {
             self.advance()?;
@@ -4248,6 +4379,10 @@ impl<'a> Parser<'a> {
     /// parse at all.  `finish_paren_ptr_type` already makes this
     /// decision for the named declarator `int (*p)[3]`.
     fn parse_paren_abstract_declarator(&mut self, base_ty: Type) -> Result<Type, Error> {
+        self.nested(|p| p.parse_paren_abstract_declarator_in(base_ty))
+    }
+
+    fn parse_paren_abstract_declarator_in(&mut self, base_ty: Type) -> Result<Type, Error> {
         self.advance()?; // (
         let mut stars = self.parse_qualified_stars()?;
         // `(*(*)(void))`, the abstract form of `int (*(*f)(void))[3]`: a
@@ -4455,7 +4590,7 @@ impl<'a> Parser<'a> {
                 if let Some(w) = self.restore_fn_specs(outer_specs) {
                     return Err(self.err(format!("{w} on a parameter (C99 6.7.4p1)")));
                 }
-                let pty = self.parse_pointer_type(pty);
+                let pty = self.parse_pointer_type(pty)?;
                 if matches!(self.resolve_typedefs(&pty).unqualified(), Type::Void) {
                     // `(void)` as the list says there are none; a void
                     // parameter is none to have (C99 6.7.5.3p10).
@@ -4541,6 +4676,7 @@ impl<'a> Parser<'a> {
         let mut dims: Vec<(Option<usize>, Option<Expr>)> = Vec::new();
         while self.current == Token::LBracket {
             self.advance()?;
+            self.check_derivations(dims.len() + 1)?;
             // Only a parameter's bound may hold static or a qualifier
             // (C99 6.7.5.2p1); `parse_param_array_decay` reads those.
             if matches!(self.current, Token::Static | Token::Const | Token::Volatile)
@@ -4592,8 +4728,9 @@ impl<'a> Parser<'a> {
             dims: runtime,
         });
         let mut ty = base;
+        let mut bytes = None;
         for (size, _) in dims.into_iter().rev() {
-            ty = self.array_of(ty, size)?;
+            ty = self.array_of(ty, size, &mut bytes)?;
         }
         Ok((ty, vla_dim))
     }
@@ -4692,6 +4829,7 @@ impl<'a> Parser<'a> {
         self.check_element_complete(&base)?;
         while self.current == Token::LBracket {
             self.advance()?;
+            self.check_derivations(dims.len() + 1)?;
             while matches!(self.current, Token::Static | Token::Const | Token::Volatile)
                 || Self::is_restrict_ident_token(&self.current)
             {
@@ -4758,8 +4896,9 @@ impl<'a> Parser<'a> {
             })
             .map(|total| VlaDims { total, dims: runtime });
         let mut elem_ty = base;
+        let mut bytes = None;
         for (size, _) in dims.into_iter().skip(1).rev() {
-            elem_ty = self.array_of(elem_ty, size)?;
+            elem_ty = self.array_of(elem_ty, size, &mut bytes)?;
         }
         Ok((Self::qualify_pointer(Type::Pointer(Box::new(elem_ty)), quals), vla_dim))
     }
@@ -5433,6 +5572,10 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_stmt(&mut self) -> Result<Stmt, Error> {
+        self.nested(Self::parse_stmt_nested)
+    }
+
+    fn parse_stmt_nested(&mut self) -> Result<Stmt, Error> {
         let outer_aligned = std::mem::take(&mut self.pending_aligned);
         // A statement inside this one, an if's arm, takes only its own
         // typedefs: the ones this statement's controlling expression
@@ -5645,7 +5788,7 @@ impl<'a> Parser<'a> {
             return Ok(Stmt::DeclGroup(objects));
         }
         loop {
-            let ret_ty = self.parse_pointer_type(base_ty.clone());
+            let ret_ty = self.parse_pointer_type(base_ty.clone())?;
             let name = self.expect_declarator_name()?;
             if self.current == Token::LParen {
                 self.parse_block_fn_declarator(name, ret_ty)?;
@@ -5724,7 +5867,7 @@ impl<'a> Parser<'a> {
         } else {
             decl_base_ty
         };
-        let base_ty = self.parse_pointer_type(decl_base_ty.clone());
+        let base_ty = self.parse_pointer_type(decl_base_ty.clone())?;
 
         let mut stmts = Vec::new();
 
@@ -5784,7 +5927,7 @@ impl<'a> Parser<'a> {
         // qualifiers), not to the first declarator's type.
         while self.current == Token::Comma {
             self.advance()?;
-            let ptr_ty = self.parse_pointer_type(decl_base_ty.clone());
+            let ptr_ty = self.parse_pointer_type(decl_base_ty.clone())?;
             stmts.extend(self.parse_local_declarator(ptr_ty, is_static)?);
         }
 
@@ -5912,6 +6055,10 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_init_list(&mut self) -> Result<Expr, Error> {
+        self.nested(Self::parse_init_list_in)
+    }
+
+    fn parse_init_list_in(&mut self) -> Result<Expr, Error> {
         self.expect(&Token::LBrace)?;
         if self.current == Token::RBrace {
             return Err(self.err("an empty initializer list (C99 6.7.8p1)".to_string()));
@@ -5988,6 +6135,7 @@ impl<'a> Parser<'a> {
                     value: SubExpr::new(value),
                 },
             };
+            self.check_depth(&value)?;
         }
         Ok(value)
     }
@@ -6245,11 +6393,16 @@ impl<'a> Parser<'a> {
             self.advance()?;
             let rhs = self.parse_assign()?;
             expr = Expr::Comma(SubExpr::new(expr), SubExpr::new(rhs));
+            self.check_depth(&expr)?;
         }
         Ok(expr)
     }
 
     fn parse_assign(&mut self) -> Result<Expr, Error> {
+        self.nested(Self::parse_assign_in)
+    }
+
+    fn parse_assign_in(&mut self) -> Result<Expr, Error> {
         let expr = self.parse_ternary()?;
 
         // Check for assignment: expr = expr
@@ -6296,7 +6449,7 @@ impl<'a> Parser<'a> {
             self.advance()?;
             let then_expr = self.parse_expr()?;
             self.expect(&Token::Colon)?;
-            let else_expr = self.parse_ternary()?;
+            let else_expr = self.nested(Self::parse_ternary)?;
             Ok(Expr::Ternary {
                 cond: SubExpr::new(cond),
                 then_expr: SubExpr::new(then_expr),
@@ -6344,6 +6497,7 @@ impl<'a> Parser<'a> {
                 lhs: SubExpr::new(lhs),
                 rhs: SubExpr::new(rhs),
             };
+            self.check_depth(&lhs)?;
         }
 
         Ok(lhs)
@@ -6353,7 +6507,7 @@ impl<'a> Parser<'a> {
         match &self.current {
             Token::Plus => {
                 self.advance()?;
-                let operand = self.parse_unary()?;
+                let operand = self.nested(Self::parse_unary)?;
                 Ok(Expr::Unary {
                     op: UnaryOp::Plus,
                     operand: SubExpr::new(operand),
@@ -6361,7 +6515,7 @@ impl<'a> Parser<'a> {
             }
             Token::Minus => {
                 self.advance()?;
-                let operand = self.parse_unary()?;
+                let operand = self.nested(Self::parse_unary)?;
                 Ok(Expr::Unary {
                     op: UnaryOp::Neg,
                     operand: SubExpr::new(operand),
@@ -6369,7 +6523,7 @@ impl<'a> Parser<'a> {
             }
             Token::Tilde => {
                 self.advance()?;
-                let operand = self.parse_unary()?;
+                let operand = self.nested(Self::parse_unary)?;
                 Ok(Expr::Unary {
                     op: UnaryOp::BitNot,
                     operand: SubExpr::new(operand),
@@ -6377,7 +6531,7 @@ impl<'a> Parser<'a> {
             }
             Token::Bang => {
                 self.advance()?;
-                let operand = self.parse_unary()?;
+                let operand = self.nested(Self::parse_unary)?;
                 Ok(Expr::Unary {
                     op: UnaryOp::LogNot,
                     operand: SubExpr::new(operand),
@@ -6385,12 +6539,12 @@ impl<'a> Parser<'a> {
             }
             Token::Star => {
                 self.advance()?;
-                let operand = self.parse_unary()?;
+                let operand = self.nested(Self::parse_unary)?;
                 Ok(Expr::Deref(SubExpr::new(operand)))
             }
             Token::Amp => {
                 self.advance()?;
-                let operand = self.parse_unary()?;
+                let operand = self.nested(Self::parse_unary)?;
                 // The object itself or a member of it, however deep.
                 let mut base = &operand;
                 while let Expr::Member(inner, _) = base {
@@ -6412,12 +6566,12 @@ impl<'a> Parser<'a> {
             }
             Token::PlusPlus => {
                 self.advance()?;
-                let operand = self.parse_unary()?;
+                let operand = self.nested(Self::parse_unary)?;
                 Ok(Expr::PreInc(SubExpr::new(operand)))
             }
             Token::MinusMinus => {
                 self.advance()?;
-                let operand = self.parse_unary()?;
+                let operand = self.nested(Self::parse_unary)?;
                 Ok(Expr::PreDec(SubExpr::new(operand)))
             }
             _ => self.parse_postfix(),
@@ -6493,6 +6647,7 @@ impl<'a> Parser<'a> {
                 }
                 _ => break,
             }
+            self.check_depth(&expr)?;
         }
         Ok(expr)
     }
@@ -6625,7 +6780,7 @@ impl<'a> Parser<'a> {
                         if self.current == Token::RParen && self.is_function_type(&ty) {
                             return Err(self.err("sizeof of a function type (C99 6.5.3.4p1)".to_string()));
                         }
-                        let ty = self.parse_pointer_type(ty);
+                        let ty = self.parse_pointer_type(ty)?;
                         // Function pointer type: sizeof(rettype (*)(params))
                         let ty = if self.current == Token::LParen && self.is_fnptr_declarator() {
                             self.parse_paren_abstract_declarator(ty)?
@@ -6689,7 +6844,7 @@ impl<'a> Parser<'a> {
                 } else {
                     // sizeof without parens: sizeof unary-expression
                     self.sizeof_operand = Some(false);
-                    let expr = self.parse_unary();
+                    let expr = self.nested(Self::parse_unary);
                     self.sizeof_operand = None;
                     let expr = expr?;
                     self.check_sizeof_operand(&expr)?;
@@ -6707,7 +6862,7 @@ impl<'a> Parser<'a> {
                     self.type_name_depth += 1;
                     let ty = self.parse_type()?;
                     self.check_type_name_specifiers()?;
-                    let ty = self.parse_pointer_type(ty);
+                    let ty = self.parse_pointer_type(ty)?;
                     // Function pointer type cast: (rettype (*)(params))
                     let ty = if self.current == Token::LParen && self.is_fnptr_declarator() {
                         self.parse_paren_abstract_declarator(ty)?
@@ -6745,7 +6900,7 @@ impl<'a> Parser<'a> {
                         }
                         Ok(Expr::Cast(ty, SubExpr::new(init)))
                     } else {
-                        let operand = self.parse_unary()?;
+                        let operand = self.nested(Self::parse_unary)?;
                         // A cast names a scalar type or void (C99 6.5.4p2);
                         // GCC's cast to a union is not taken.
                         if matches!(
@@ -7251,6 +7406,81 @@ mod tests {
     use crate::ast::*;
     use crate::token::IntSuffix;
     use crate::types::Type;
+
+    /// The deep and long forms `nesting_limits` checks: each one's name,
+    /// how deep it may go, and its source `n` deep.
+    pub(crate) fn deep_forms() -> Vec<(&'static str, usize, Box<dyn Fn(usize) -> String>)> {
+        let body = |b: String| format!("int g(int); int *p; struct s {{ struct s *n; int v; }} *q;\nint f(int x) {{ {b} }}\n");
+        let r = |n: usize, open: &str, leaf: &str, close: &str| format!("return {}{leaf}{};", open.repeat(n), close.repeat(n));
+        let (nest, depth) = (MAX_NESTING as usize, MAX_EXPR_DEPTH as usize);
+        // A function's statement and the expression it returns are two
+        // levels themselves.
+        vec![
+            ("parentheses", nest - 2, Box::new(move |n| body(r(n, "(", "x", ")")))),
+            ("prefix operators", nest - 2, Box::new(move |n| body(r(n, "- ", "x", "")))),
+            ("casts", nest - 2, Box::new(move |n| body(r(n, "(int)", "x", "")))),
+            ("sizeof", nest - 2, Box::new(move |n| body(r(n, "sizeof ", "x", "")))),
+            ("conditionals", nest - 2, Box::new(move |n| body(r(n, "x ? x : ", "x", "")))),
+            ("assignments", nest - 2, Box::new(move |n| body(r(n, "x = ", "x", "")))),
+            ("calls", nest - 2, Box::new(move |n| body(r(n, "g(", "x", ")")))),
+            ("subscripts", nest - 2, Box::new(move |n| body(r(n, "p[", "0", "]")))),
+            ("blocks", nest, Box::new(move |n| body(format!("{}{} return x;", "{".repeat(n), "}".repeat(n))))),
+            ("ifs", nest - 2, Box::new(move |n| body(format!("{}x++; return x;", "if (x) ".repeat(n))))),
+            ("else ifs", nest - 2, Box::new(move |n| body(format!("{}x++; return x;", "if (x) x++; else ".repeat(n))))),
+            ("loops", nest - 2, Box::new(move |n| body(format!("{}x--; return x;", "while (x) ".repeat(n))))),
+            ("labels", nest - 2, Box::new(move |n| body((0..n).map(|i| format!("l{i}: ")).collect::<String>() + "x++; return x;"))),
+            ("initializer braces", nest - 1, Box::new(|n| format!("int a{} = {}1{};\n", "[1]".repeat(n), "{".repeat(n), "}".repeat(n)))),
+            ("member lists", nest, Box::new(|n| format!("{}int a; {}}} v;\n", "struct { ".repeat(n), "} m; ".repeat(n - 1)))),
+            ("parameter lists", nest - 1, Box::new(|n| format!("int h({}int{});\n", "int (*)(".repeat(n), ")".repeat(n)))),
+            ("pointers", MAX_DERIVATIONS as usize, Box::new(|n| format!("int {}p;\n", "*".repeat(n)))),
+            ("array dimensions", MAX_DERIVATIONS as usize, Box::new(|n| format!("int a{};\n", "[1]".repeat(n)))),
+            ("typedefs", MAX_TYPE_DEPTH as usize / 2, Box::new(|n| (1..n).fold("typedef int *t0;\n".to_string(), |s, i| s + &format!("typedef t{} *t{i};\n", i - 1)))),
+            ("sums", depth - 1, Box::new(move |n| body(r(n, "x + ", "x", "")))),
+            ("commas", depth - 1, Box::new(move |n| body(format!("return ({}x);", "x, ".repeat(n))))),
+            ("members", depth - 2, Box::new(move |n| body(format!("return q{}->v;", "->n".repeat(n))))),
+        ]
+    }
+
+    /// Whether `src` parses, on the stack the compiler runs on.
+    fn parses_deep(src: String) -> Result<(), String> {
+        crate::on_compile_stack(move || parse(&src).map(|_| ())).map_err(|e| e.to_string())
+    }
+
+    /// Each form of nesting parses as deep as its limit goes, and one
+    /// level more is an error that names the limit, never an overflow of
+    /// the stack.
+    #[test]
+    fn nesting_limits() {
+        for (name, max, form) in deep_forms() {
+            if let Err(e) = parses_deep(form(max)) {
+                panic!("{name} {max} deep: {e}");
+            }
+            let e = parses_deep(form(max + 1)).expect_err(name);
+            let limit = match name {
+                "pointers" | "array dimensions" => format!("more than {MAX_DERIVATIONS} pointer or array levels"),
+                "typedefs" => format!("more than {MAX_TYPE_DEPTH} levels deep"),
+                "sums" | "commas" | "members" => format!("more than {MAX_EXPR_DEPTH} operators deep"),
+                _ => format!("more than {MAX_NESTING} levels of nested"),
+            };
+            assert!(e.contains(&limit), "{name} {} deep: {e}", max + 1);
+        }
+    }
+
+    /// The whole compiler takes the forms at their limits, and the ones
+    /// past them are errors there too.  The forms its passes take longest
+    /// over at the limit (long chains of conditionals and nests of loops,
+    /// braces and members: seconds to minutes) are checked by
+    /// `nesting_limits` only.
+    #[test]
+    fn nesting_limits_compile() {
+        let quick = ["parentheses", "prefix operators", "sizeof", "calls", "labels", "commas", "pointers", "array dimensions"];
+        for (name, max, form) in deep_forms().into_iter().filter(|(n, _, _)| quick.contains(n)) {
+            if let Err(e) = crate::compile_to_asm(&form(max), "deep.c", &Default::default()) {
+                panic!("{name} {max} deep: {e}");
+            }
+            assert!(crate::compile_to_asm(&form(max + 1), "deep.c", &Default::default()).is_err(), "{name}");
+        }
+    }
 
     /// The declaration that completes a structure or union redeclares an
     /// object of it declared while it was incomplete; another tag, or a

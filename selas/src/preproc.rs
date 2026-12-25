@@ -43,6 +43,10 @@ pub struct Preprocessor {
 
 const MAX_INCLUDE_DEPTH: u32 = 64;
 
+/// How many levels of macros a line may expand through: see
+/// `expand_macros`.
+const MAX_EXPANSIONS: u32 = 1024;
+
 impl Preprocessor {
     pub fn new(
         proc_type: Option<&str>,
@@ -154,7 +158,7 @@ impl Preprocessor {
                 self.handle_directive(directive_body, filename, line_num, output)?;
             } else if self.is_active() {
                 // Regular line: expand macros and emit
-                let expanded = self.expand_macros(raw_line);
+                let expanded = self.expand_macros(raw_line).map_err(|msg| Error::Parse { line: line_num as u32, msg: format!("{filename}: {msg}") })?;
                 // Strip // line comments
                 let without_comment = strip_line_comment(&expanded);
                 output.push_str(without_comment);
@@ -341,6 +345,10 @@ impl Preprocessor {
         if !parent_active {
             return false;
         }
+        if let Err(why) = crate::asmparse::check_nesting(expr) {
+            self.eval_error.borrow_mut().get_or_insert(why);
+            return false;
+        }
         self.eval_expr(expr.trim())
     }
 
@@ -348,42 +356,52 @@ impl Preprocessor {
     /// Supports: DEFINED(sym), !DEFINED(sym), defined(sym), &&, ||, !,
     /// integer literals, comparisons.
     fn eval_expr(&self, expr: &str) -> bool {
-        let expr = expr.trim();
-        if expr.is_empty() {
-            return false;
-        }
-
-        // Handle parenthesised expression at the top level
-        if expr.starts_with('(') {
-            if let Some(close) = find_matching_paren(expr, 0) {
-                if close == expr.len() - 1 {
-                    return self.eval_expr(&expr[1..close]);
-                }
-                // There's stuff after the closing paren - handle as binary op
-                let rest = expr[close + 1..].trim();
-                if let Some(stripped) = rest.strip_prefix("&&") {
-                    return self.eval_expr(&expr[..=close]) && self.eval_expr(stripped);
-                }
-                if let Some(stripped) = rest.strip_prefix("||") {
-                    return self.eval_expr(&expr[..=close]) || self.eval_expr(stripped);
-                }
+        // The right of `&&` and `||`, and the inside of parentheses round
+        // the whole, are taken in this loop rather than by recursion: a
+        // chain of a thousand `||` is no deeper than one.  What is left
+        // to recurse on nests only as deep as the parentheses and `!`
+        // do, which `check_nesting` bounds.
+        let mut expr = expr.trim();
+        // Whether `expr` is known to have no `||` outside parentheses: the
+        // rest after a top-level `&&` of such an expression has none either.
+        let mut no_or = false;
+        loop {
+            if expr.is_empty() {
+                return false;
             }
+            if expr.starts_with('(') && find_matching_paren(expr, 0) == Some(expr.len() - 1) {
+                expr = expr[1..expr.len() - 1].trim();
+                no_or = false;
+                continue;
+            }
+            // Split on || (lowest precedence).  `(a) && b || c` is
+            // `((a) && b) || c` too: a parenthesized left operand is no
+            // reason to split on its `&&` first.
+            if !no_or {
+                if let Some(pos) = find_top_level_op(expr, "||") {
+                    if self.eval_expr(&expr[..pos]) {
+                        return true;
+                    }
+                    expr = expr[pos + 2..].trim();
+                    continue;
+                }
+                no_or = true;
+            }
+            // Split on && (next precedence)
+            if let Some(pos) = find_top_level_op(expr, "&&") {
+                if !self.eval_expr(&expr[..pos]) {
+                    return false;
+                }
+                expr = expr[pos + 2..].trim();
+                continue;
+            }
+            return self.eval_simple(expr);
         }
+    }
 
-        // Split on || (lowest precedence)
-        if let Some(pos) = find_top_level_op(expr, "||") {
-            let left = &expr[..pos];
-            let right = &expr[pos + 2..];
-            return self.eval_expr(left) || self.eval_expr(right);
-        }
-
-        // Split on && (next precedence)
-        if let Some(pos) = find_top_level_op(expr, "&&") {
-            let left = &expr[..pos];
-            let right = &expr[pos + 2..];
-            return self.eval_expr(left) && self.eval_expr(right);
-        }
-
+    /// `eval_expr` of an expression with no `&&` or `||` outside
+    /// parentheses.
+    fn eval_simple(&self, expr: &str) -> bool {
         // Handle logical NOT (higher precedence than && / ||)
         if let Some(inner) = expr.strip_prefix('!') {
             let inner = inner.trim();
@@ -431,8 +449,18 @@ impl Preprocessor {
         let expr = expr.trim();
 
         // Expand macros in the expression, then evaluate.
-        let expanded = self.expand_macros(expr);
+        let expanded = match self.expand_macros(expr) {
+            Ok(e) => e,
+            Err(why) => {
+                self.eval_error.borrow_mut().get_or_insert(why);
+                return 0;
+            }
+        };
         let expanded = expanded.trim();
+        if let Err(why) = crate::asmparse::check_nesting(expanded) {
+            self.eval_error.borrow_mut().get_or_insert(why);
+            return 0;
+        }
 
         // Hex literal
         if let Some(hex) = expanded
@@ -543,7 +571,7 @@ impl Preprocessor {
                 if self.include_depth >= MAX_INCLUDE_DEPTH {
                     return Err(Error::Parse {
                         line: 0,
-                        msg: format!("include depth exceeded for {inc_file}"),
+                        msg: format!("include nested more than {MAX_INCLUDE_DEPTH} levels deep at {inc_file}"),
                     });
                 }
                 let content = std::fs::read_to_string(&path).map_err(|e| Error::Parse {
@@ -609,20 +637,20 @@ impl Preprocessor {
         self.defines.insert(name, def);
     }
 
-    fn expand_macros(&self, line: &str) -> String {
-        self.expand_macros_depth(line, 0)
-    }
-
-    fn expand_macros_depth(&self, line: &str, depth: u32) -> String {
-        if depth > 32 {
-            return line.to_string();
-        }
-
+    /// `line` with its macros expanded, each name in it as often as it
+    /// takes: a macro may stand for one that stands for another, down
+    /// `MAX_EXPANSIONS` levels.  A line still changing past that, a chain
+    /// deeper or a macro whose body holds its own name with more beside
+    /// it, is an error rather than left half expanded.
+    fn expand_macros(&self, line: &str) -> std::result::Result<String, String> {
         let mut result = line.to_string();
         let mut changed = true;
         let mut iterations = 0;
 
-        while changed && iterations < 64 {
+        while changed {
+            if iterations > MAX_EXPANSIONS {
+                return Err(format!("macros expanded more than {MAX_EXPANSIONS} levels deep"));
+            }
             changed = false;
             iterations += 1;
 
@@ -659,7 +687,7 @@ impl Preprocessor {
             result = new;
         }
 
-        result
+        Ok(result)
     }
 
     fn try_expand_macro(&self, name: &str, def: &MacroDef, text: &str) -> Option<String> {
@@ -1249,5 +1277,42 @@ mod tests {
         let input = "#if defined(A) && defined(B)\nyes\n#endif\n";
         let out = pp.process(input, "test.asm").unwrap();
         assert!(out.contains("yes"));
+    }
+
+    /// `&&` and `||` chain without recursion and in linear time, `||`
+    /// binds looser than `&&` after a parenthesized operand too, and the
+    /// nesting of parentheses, `!` and macros has a limit, a clean error
+    /// past it.
+    #[test]
+    fn long_and_deep_conditions() {
+        std::thread::Builder::new().stack_size(8 << 20).spawn(long_and_deep).unwrap().join().unwrap();
+    }
+
+    fn long_and_deep() {
+        use crate::asmparse::MAX_NESTING;
+        let run = |src: &str| Preprocessor::new(None, &[], &[]).process(src, "t.s");
+        let taken = |cond: &str| run(&format!("#if {cond}\nYES\n#endif\n")).unwrap().contains("YES");
+        let n = 200_000;
+        assert!(taken(&(vec!["0"; n].join(" || ") + " || 1")));
+        assert!(taken(&vec!["1"; n].join(" && ")));
+        assert!(!taken(&(vec!["1"; n].join(" && ") + " && 0")));
+        assert!(taken("(0) && 0 || 1"));
+        assert!(!taken("(0) && (0 || 1)"));
+        assert!(taken(&format!("{}1{}", "(".repeat(MAX_NESTING), ")".repeat(MAX_NESTING))));
+        assert!(taken(&("!".repeat(MAX_NESTING) + "1")));
+        for deep in [format!("{}1{}", "(".repeat(MAX_NESTING + 1), ")".repeat(MAX_NESTING + 1)), "!".repeat(MAX_NESTING + 1) + "1"] {
+            let e = run(&format!("#if {deep}\nYES\n#endif\n")).unwrap_err().to_string();
+            assert!(e.contains(&format!("more than {MAX_NESTING} levels")), "{e}");
+        }
+        let chain = |n: u32| {
+            let mut s = "#define M0 1\n".to_string();
+            for i in 1..n {
+                s += &format!("#define M{i} M{}\n", i - 1);
+            }
+            s + &format!("R0 = M{};\n", n - 1)
+        };
+        assert!(run(&chain(MAX_EXPANSIONS)).unwrap().contains("R0 = 1;"));
+        let e = run(&chain(MAX_EXPANSIONS + 1)).unwrap_err().to_string();
+        assert!(e.contains(&format!("more than {MAX_EXPANSIONS} levels")), "{e}");
     }
 }

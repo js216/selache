@@ -1265,7 +1265,7 @@ impl Preprocessor {
             return Err(Error::Preprocess {
                 file: filename.to_string(),
                 line: line_num,
-                msg: "macro expansion depth limit exceeded".to_string(),
+                msg: format!("macros expanded more than {MAX_EXPANSION_DEPTH} levels deep"),
             });
         }
 
@@ -3096,6 +3096,28 @@ thread_local! {
     /// the far side of `||` or `&&` the left decides, the branch of `?:`
     /// not taken (C99 6.5.13-15).  A division by zero there is no error.
     static PP_UNEVALUATED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    /// How deep the `#if` expression at hand nests: see `pp_nested`.
+    static PP_NESTING: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// How deeply an `#if` expression may nest parentheses, prefix operators
+/// and conditionals, far past the 63 levels of parentheses C99 5.2.4.1
+/// asks for: the evaluator recurses on them.
+pub const MAX_IF_NESTING: u32 = 4096;
+
+/// `parse` one level further into an `#if` expression.
+fn pp_nested(filename: &str, line: u32, parse: impl FnOnce() -> Result<PpVal>) -> Result<PpVal> {
+    if PP_NESTING.with(|d| d.get()) >= MAX_IF_NESTING {
+        return Err(pp_err(
+            filename,
+            line,
+            format!("more than {MAX_IF_NESTING} levels of nested parentheses, operators or conditionals in #if"),
+        ));
+    }
+    PP_NESTING.with(|d| d.set(d.get() + 1));
+    let out = parse();
+    PP_NESTING.with(|d| d.set(d.get() - 1));
+    out
 }
 
 /// `parse` run on an operand that is not evaluated if `skip`.
@@ -3143,7 +3165,7 @@ fn parse_conditional(
         return Ok(cond);
     }
     *pos += 1;
-    let then_val = pp_maybe_unevaluated(!cond.truthy(), || parse_conditional(tokens, pos, filename, line))?;
+    let then_val = pp_maybe_unevaluated(!cond.truthy(), || pp_nested(filename, line, || parse_conditional(tokens, pos, filename, line)))?;
     if !peek_op(tokens, *pos, ":") {
         return Err(pp_err(
             filename,
@@ -3152,7 +3174,7 @@ fn parse_conditional(
         ));
     }
     *pos += 1;
-    let else_val = pp_maybe_unevaluated(cond.truthy(), || parse_conditional(tokens, pos, filename, line))?;
+    let else_val = pp_maybe_unevaluated(cond.truthy(), || pp_nested(filename, line, || parse_conditional(tokens, pos, filename, line)))?;
     // The result has the type both operands convert to (C99 6.5.15p5):
     // `1 ? -1 : 0u` is unsigned, so not below 0.
     let uns = then_val.uns || else_val.uns;
@@ -3373,12 +3395,12 @@ fn parse_multiplicative(
 fn parse_unary(tokens: &[ExprToken], pos: &mut usize, filename: &str, line: u32) -> Result<PpVal> {
     if peek_op(tokens, *pos, "!") {
         *pos += 1;
-        let val = parse_unary(tokens, pos, filename, line)?;
+        let val = pp_nested(filename, line, || parse_unary(tokens, pos, filename, line))?;
         return Ok(PpVal::flag(!val.truthy()));
     }
     if peek_op(tokens, *pos, "-") {
         *pos += 1;
-        let val = parse_unary(tokens, pos, filename, line)?;
+        let val = pp_nested(filename, line, || parse_unary(tokens, pos, filename, line))?;
         if !val.uns && val.v == i64::MIN && pp_evaluated() {
             return Err(pp_overflow(filename, line));
         }
@@ -3389,11 +3411,11 @@ fn parse_unary(tokens: &[ExprToken], pos: &mut usize, filename: &str, line: u32)
     }
     if peek_op(tokens, *pos, "+") {
         *pos += 1;
-        return parse_unary(tokens, pos, filename, line);
+        return pp_nested(filename, line, || parse_unary(tokens, pos, filename, line));
     }
     if peek_op(tokens, *pos, "~") {
         *pos += 1;
-        let val = parse_unary(tokens, pos, filename, line)?;
+        let val = pp_nested(filename, line, || parse_unary(tokens, pos, filename, line))?;
         return Ok(PpVal {
             v: !val.v,
             uns: val.uns,
@@ -3421,7 +3443,7 @@ fn parse_primary(tokens: &[ExprToken], pos: &mut usize, filename: &str, line: u3
         )),
         Some(ExprToken::LParen) => {
             *pos += 1;
-            let val = parse_comma(tokens, pos, filename, line)?;
+            let val = pp_nested(filename, line, || parse_comma(tokens, pos, filename, line))?;
             if !matches!(tokens.get(*pos), Some(ExprToken::RParen)) {
                 return Err(pp_err(
                     filename,
@@ -4188,6 +4210,48 @@ mod tests {
         let src = "#include <stddef.h>\nsize_t n;\n";
         let result = pp.process(src, "test.c").unwrap();
         assert!(result.contains("size_t") || result.contains("unsigned int"));
+    }
+
+    /// The deep forms `pp_nesting_limits` checks: each one's name, how
+    /// deep it may go, and its source `n` deep.
+    pub(crate) fn pp_deep_forms() -> Vec<(&'static str, usize, Box<dyn Fn(usize) -> String>)> {
+        let cond = |e: String| format!("#if {e}\nint yes;\n#endif\n");
+        let (nest, macros) = (MAX_IF_NESTING as usize, MAX_EXPANSION_DEPTH as usize);
+        vec![
+            ("#if parentheses", nest, Box::new(move |n| cond(format!("{}1{}", "(".repeat(n), ")".repeat(n))))),
+            ("#if prefix operators", nest, Box::new(move |n| cond(format!("{}1", "- ".repeat(n))))),
+            ("#if conditionals", nest, Box::new(move |n| cond(format!("{}1", "0 ? 0 : ".repeat(n))))),
+            ("macro arguments", macros, Box::new(|n| format!("#define F(a) (a)\nint yes = {}1{};\n", "F(".repeat(n), ")".repeat(n)))),
+            ("macro chains", macros, Box::new(|n| (1..n).fold("#define M0 1\n".to_string(), |s, i| s + &format!("#define M{i} M{}\n", i - 1)) + &format!("int yes = M{};\n", n - 1))),
+        ]
+    }
+
+    fn pp_deep(src: String) -> Result<()> {
+        crate::on_compile_stack(move || Preprocessor::new().process(&src, "deep.c").map(|_| ()))
+    }
+
+    /// Each form of nesting the preprocessor recurses on goes as deep as
+    /// its limit, and one level more is an error that names the limit.
+    #[test]
+    fn pp_nesting_limits() {
+        for (name, max, form) in pp_deep_forms() {
+            if let Err(e) = pp_deep(form(max)) {
+                panic!("{name} {max} deep: {e}");
+            }
+            let e = pp_deep(form(max + 1)).expect_err(name).to_string();
+            let limit = if name.starts_with("#if") { MAX_IF_NESTING } else { MAX_EXPANSION_DEPTH };
+            assert!(e.contains(&format!("more than {limit} levels")), "{name} {} deep: {e}", max + 1);
+        }
+    }
+
+    /// The whole compiler takes them at their limits too.
+    #[test]
+    fn pp_nesting_limits_compile() {
+        for (name, max, form) in pp_deep_forms() {
+            if let Err(e) = crate::compile_to_asm(&form(max), "deep.c", &Default::default()) {
+                panic!("{name} {max} deep: {e}");
+            }
+        }
     }
 
     #[test]

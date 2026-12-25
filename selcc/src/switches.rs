@@ -230,6 +230,19 @@ fn test_off(_: &str) -> bool {
     false
 }
 
+/// What `with_off` has turned off on this thread, for a thread the
+/// compile goes on to take with it (`on_compile_stack`).
+#[cfg(test)]
+pub fn test_offs() -> HashSet<String> {
+    TEST_OFF.with_borrow(|s| s.clone())
+}
+
+/// Turn off on this thread what `test_offs` found on another.
+#[cfg(test)]
+pub fn set_test_offs(offs: HashSet<String>) {
+    TEST_OFF.with_borrow_mut(|s| *s = offs);
+}
+
 /// Run `f` with `name` off, as SELCC_NO would, on this thread only: for a
 /// test of what the compiler does without an optimization.
 #[cfg(test)]

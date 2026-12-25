@@ -1821,6 +1821,10 @@ fn escape_points(
         direct: HashSet<String>,
         leaked: HashSet<String>,
         edges: Vec<(String, String)>,
+        /// Walking a loop's body for what it lets out all through the
+        /// loop: no snapshot is kept, so a loop inside is walked once,
+        /// not twice at every level of a nest.
+        whole: bool,
     }
     // Whether `ty` is or holds an array; an unknown type counts as one.
     fn holds_array(ty: &Type, ctx: &LowerCtx, w: &Walk, depth: u32) -> bool {
@@ -2071,9 +2075,12 @@ fn escape_points(
     // (`mark_escapes`).  A loop's whole body, back edge included, counts
     // from the loop's start and all through it.
     fn stmt(s: &Stmt, w: &mut Walk) {
-        if matches!(s, Stmt::While { .. } | Stmt::DoWhile { .. } | Stmt::For { .. }) {
+        if w.whole {
+            body_of(s, w);
+        } else if matches!(s, Stmt::While { .. } | Stmt::DoWhile { .. } | Stmt::For { .. }) {
             let mut whole = w.clone();
             whole.snaps.clear();
+            whole.whole = true;
             body_of(s, &mut whole);
             let saved = w.floor.clone();
             // A local declared in the body is a new object each pass

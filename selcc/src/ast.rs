@@ -52,11 +52,13 @@ struct SubNode {
     expr: Expr,
     ty: std::cell::Cell<Option<(u64, Option<Type>)>>,
     int: std::cell::Cell<Option<Option<i64>>>,
+    /// `expr_depth` of the operand, 0 until asked.
+    depth: std::cell::Cell<u32>,
 }
 
 impl SubExpr {
     pub fn new(expr: Expr) -> Self {
-        Self(Box::new(SubNode { expr, ty: std::cell::Cell::new(None), int: std::cell::Cell::new(None) }))
+        Self(Box::new(SubNode { expr, ty: std::cell::Cell::new(None), int: std::cell::Cell::new(None), depth: std::cell::Cell::new(0) }))
     }
 
     pub fn into_inner(self) -> Expr {
@@ -76,6 +78,17 @@ impl SubExpr {
         let ty = find(&self.0.expr);
         self.0.ty.set(Some((stamp, ty.clone())));
         ty
+    }
+
+    /// The operand's `expr_depth`: the one kept, else found and kept.
+    pub fn depth(&self) -> u32 {
+        let kept = self.0.depth.get();
+        if kept != 0 {
+            return kept;
+        }
+        let d = expr_depth(&self.0.expr);
+        self.0.depth.set(d);
+        d
     }
 
     /// The operand's value as an integer constant expression: the one
@@ -107,6 +120,7 @@ impl std::ops::DerefMut for SubExpr {
     fn deref_mut(&mut self) -> &mut Expr {
         *self.0.ty.get_mut() = None;
         *self.0.int.get_mut() = None;
+        *self.0.depth.get_mut() = 0;
         &mut self.0.expr
     }
 }
@@ -212,6 +226,53 @@ pub enum Expr {
         index: SubExpr,
         value: SubExpr,
     },
+}
+
+/// How deep `e` nests: 1 for a leaf, one more than its deepest operand
+/// for an operator.  Every pass after the parser recurses on this, so
+/// the parser bounds it (`MAX_EXPR_DEPTH`).  An operand in a box keeps
+/// its depth, so asking again after wrapping an expression in one more
+/// operator costs only that operator; operands that are not in a box
+/// (arguments, initializer items) come from nested parses, which the
+/// parser's own nesting limit bounds.
+pub fn expr_depth(e: &Expr) -> u32 {
+    let list = |items: &[Expr]| items.iter().map(expr_depth).max().unwrap_or(0);
+    let below = match e {
+        Expr::IntLit(..)
+        | Expr::FloatLit(_)
+        | Expr::DoubleLit(_)
+        | Expr::ImagLit(_)
+        | Expr::StringLit(_)
+        | Expr::WideStringLit(_)
+        | Expr::CharLit(_)
+        | Expr::Ident(_) => 0,
+        Expr::Unary { operand: a, .. }
+        | Expr::Deref(a)
+        | Expr::AddrOf(a)
+        | Expr::Member(a, _)
+        | Expr::Arrow(a, _)
+        | Expr::Cast(_, a)
+        | Expr::PreInc(a)
+        | Expr::PreDec(a)
+        | Expr::PostInc(a)
+        | Expr::PostDec(a)
+        | Expr::DesignatedInit { value: a, .. } => a.depth(),
+        Expr::Binary { lhs: a, rhs: b, .. }
+        | Expr::Assign { target: a, value: b }
+        | Expr::CompoundAssign { target: a, value: b, .. }
+        | Expr::Index(a, b)
+        | Expr::Comma(a, b)
+        | Expr::ArrayDesignator { index: a, value: b } => a.depth().max(b.depth()),
+        Expr::Ternary { cond, then_expr, else_expr } => cond.depth().max(then_expr.depth()).max(else_expr.depth()),
+        Expr::Call { args, .. } => list(args),
+        Expr::CallIndirect { func_expr, args } => func_expr.depth().max(list(args)),
+        Expr::InitList(items) => list(items),
+        Expr::Sizeof(arg) => match arg.as_ref() {
+            SizeofArg::Expr(e) => expr_depth(e),
+            SizeofArg::Type(_) => 0,
+        },
+    };
+    below.saturating_add(1)
 }
 
 /// The elements an initializer list gives an array of unknown size, each

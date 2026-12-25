@@ -122,6 +122,7 @@ impl<'a> AsmParser<'a> {
     fn parse_line(&self, raw: &str) -> Result<ParsedLine> {
         // One statement of split_statements, without its `;`.
         let line = raw.trim();
+        check_nesting(line).map_err(|msg| Error::Parse { line: self.line, msg })?;
         if line.is_empty() {
             return Ok(ParsedLine {
                 label: None,
@@ -6610,6 +6611,39 @@ fn imm32f(s: &str, line: u32) -> Result<Option<u32>> {
 }
 
 /// Public entry point for the constant expression evaluator (used by preproc).
+/// How deeply an operand may nest parentheses and prefix operators, which
+/// the expression readers recurse on.
+pub const MAX_NESTING: usize = 1024;
+
+/// `text` nests parentheses, and runs prefix operators one into the
+/// next, no deeper than `MAX_NESTING`; quoted text does not count.
+pub fn check_nesting(text: &str) -> std::result::Result<(), String> {
+    let (mut parens, mut run, mut quote) = (0usize, 0usize, None);
+    for c in text.bytes() {
+        if let Some(q) = quote {
+            if c == q {
+                quote = None;
+            }
+            continue;
+        }
+        match c {
+            b'"' | b'\'' => quote = Some(c),
+            b'(' => parens += 1,
+            b')' => parens = parens.saturating_sub(1),
+            _ => {}
+        }
+        match c {
+            b'+' | b'-' | b'~' | b'!' => run += 1,
+            b' ' | b'\t' | b'(' => {}
+            _ => run = 0,
+        }
+        if parens > MAX_NESTING || run > MAX_NESTING {
+            return Err(format!("more than {MAX_NESTING} levels of nested parentheses or prefix operators"));
+        }
+    }
+    Ok(())
+}
+
 pub fn eval_const_expr_pub(s: &str) -> Option<i64> {
     eval_const_expr(s)
 }

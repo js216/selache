@@ -21,9 +21,14 @@ fn compile(src: &str) {
 
 /// How many times longer `source(4 * n)` takes to compile than
 /// `source(n)`.
-fn grows(n: usize, source: impl Fn(usize) -> String) -> f64 {
-    let (small, big) = (source(n), source(4 * n));
-    growth(n, |k| compile(if k == n { &small } else { &big }))
+/// Timed on the compiler's own thread (`on_compile_stack`): the time is
+/// that thread's CPU time, and the compiles run there.
+fn grows(n: usize, source: impl Fn(usize) -> String + Send) -> f64 {
+    selcc::on_compile_stack(move || {
+        let (small, big) = (source(n), source(4 * n));
+        Ok(growth(n, |k| compile(if k == n { &small } else { &big })))
+    })
+    .expect("runs")
 }
 
 fn check(what: &str, g: f64) {

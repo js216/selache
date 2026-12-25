@@ -1769,38 +1769,50 @@ fn resolve_aliases(
         Abs(i64),
         Extern(String, i64),
     }
+    // Along the chain of names each `.SET` onto the next, to the first
+    // one known (a label, a constant, a name defined nowhere or one done
+    // already), then back, each name its own addend on.  A loop, not a
+    // recursion: a chain of a million names is as good as one of two.
     fn walk(
         name: &str,
         label_map: &HashMap<String, (usize, u32)>,
         aliases: &HashMap<String, String>,
         done: &mut HashMap<String, Val>,
-        path: &mut Vec<String>,
     ) -> Result<Val> {
-        if let Some(v) = done.get(name) {
-            return Ok(v.clone());
-        }
-        let Some(value) = aliases.get(name) else {
-            return Ok(match label_map.get(name) {
-                Some(&(idx, off)) => Val::Place(idx, i64::from(off)),
-                None => Val::Extern(name.to_string(), 0),
-            });
-        };
-        if path.iter().any(|p| p == name) {
-            return Err(crate::error::Error::Assemble(format!(".SET {name}: it is defined through itself")));
-        }
-        path.push(name.to_string());
-        let v = if let Some(num) = parse_u32_literal(value) {
-            Val::Abs(i64::from(num))
-        } else {
-            let (base, addend) = parse_sym_plus_offset(value);
-            match walk(&base, label_map, aliases, done, path)? {
-                Val::Place(sec, off) => Val::Place(sec, off + addend),
-                Val::Abs(v) => Val::Abs(v + addend),
-                Val::Extern(b, a) => Val::Extern(b, a + addend),
+        let mut chain: Vec<(String, i64)> = Vec::new();
+        let mut on_chain: HashSet<String> = HashSet::new();
+        let mut cur = name.to_string();
+        let mut v = loop {
+            if let Some(v) = done.get(&cur) {
+                break v.clone();
             }
+            let Some(value) = aliases.get(&cur) else {
+                break match label_map.get(&cur) {
+                    Some(&(idx, off)) => Val::Place(idx, i64::from(off)),
+                    None => Val::Extern(cur, 0),
+                };
+            };
+            if !on_chain.insert(cur.clone()) {
+                return Err(crate::error::Error::Assemble(format!(".SET {cur}: it is defined through itself")));
+            }
+            if let Some(num) = parse_u32_literal(value) {
+                chain.push((cur, 0));
+                break Val::Abs(i64::from(num));
+            }
+            let (base, addend) = parse_sym_plus_offset(value);
+            chain.push((cur, addend));
+            cur = base;
         };
-        path.pop();
-        done.insert(name.to_string(), v.clone());
+        // The literal's own name takes its value with no addend: the
+        // last link pushed 0 for it.
+        while let Some((n, addend)) = chain.pop() {
+            v = match v {
+                Val::Place(sec, off) => Val::Place(sec, off + addend),
+                Val::Abs(x) => Val::Abs(x + addend),
+                Val::Extern(b, a) => Val::Extern(b, a + addend),
+            };
+            done.insert(n, v.clone());
+        }
         Ok(v)
     }
     let mut names: Vec<&String> = aliases.keys().collect();
@@ -1813,7 +1825,7 @@ fn resolve_aliases(
     let mut absolute = Vec::new();
     let mut places = Vec::new();
     for name in names {
-        match walk(name, &label_map, aliases, &mut done, &mut Vec::new())? {
+        match walk(name, &label_map, aliases, &mut done)? {
             Val::Place(sec, off) => match u32::try_from(off) {
                 Ok(off) => places.push((sec, name.clone(), off)),
                 Err(_) => {
@@ -3731,5 +3743,36 @@ mod tests {
             let src = format!(".SECTION/PM c;\n{ins};\n");
             assert!(assemble_source(&src, false).is_err(), "{src}");
         }
+    }
+
+    /// An operand nests parentheses and prefix operators down to
+    /// `MAX_NESTING` and no further, a clean error past it; a chain of
+    /// `.SET` names each onto the next resolves however long it is.
+    #[test]
+    fn deep_and_long_operands() {
+        // On a stack of the 8 MiB a program's main thread has, as selas's.
+        std::thread::Builder::new().stack_size(8 << 20).spawn(deep_and_long).unwrap().join().unwrap();
+    }
+
+    fn deep_and_long() {
+        use crate::asmparse::MAX_NESTING;
+        let head = ".SECTION/SW seg_swco;\n.GLOBAL f.;\nf.:\n";
+        let parens = |n: usize| format!("{head}R0 = {}1{};\n", "(".repeat(n), ")".repeat(n));
+        let negs = |n: usize| format!("{head}R0 = {}1;\n", "- ~ ".repeat(n / 2));
+        for (ok, bad) in [(parens(MAX_NESTING), parens(MAX_NESTING + 2)), (negs(MAX_NESTING), negs(MAX_NESTING + 2))] {
+            assert!(assemble_source(&ok, false).is_ok());
+            let e = assemble_source(&bad, false).unwrap_err().to_string();
+            assert!(e.contains(&format!("more than {MAX_NESTING} levels")), "{e}");
+        }
+        let n = 100_000;
+        let mut src = format!("{head}NOP;\n.SET a0, f.;\n");
+        for i in 1..n {
+            src += &format!(".SET a{i}, a{} + 1;\n", i - 1);
+        }
+        src += &format!(".GLOBAL a{};\n", n - 1);
+        assert!(assemble_source(&src, false).is_ok());
+        let looped = format!("{head}NOP;\n.SET a, b + 1;\n.SET b, c + 1;\n.SET c, a + 1;\n.GLOBAL a;\n");
+        let e = assemble_source(&looped, false).unwrap_err().to_string();
+        assert!(e.contains("defined through itself"), "{e}");
     }
 }

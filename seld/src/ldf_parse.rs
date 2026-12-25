@@ -11,7 +11,7 @@ use crate::ldf_lex::{self, Spanned, Token};
 /// Parse an LDF source string into an AST.
 pub fn parse(src: &str, defines: &BTreeMap<String, String>) -> Result<Ldf> {
     let tokens = ldf_lex::tokenize(src, defines).map_err(Error::Parse)?;
-    let mut p = Parser { tokens, pos: 0 };
+    let mut p = Parser { tokens, pos: 0, expr_level: 0, expr_size: 0 };
     let ldf = p.parse_ldf()?;
     check(&ldf)?;
     Ok(ldf)
@@ -34,9 +34,14 @@ fn check(ldf: &Ldf) -> Result<()> {
     if let Some(v) = ldf.variables.iter().find(|v| ldf.variables.iter().filter(|w| w.name == v.name).count() > 1) {
         return Err(Error::Parse(format!("{} is given a value twice", v.name)));
     }
-    fn walk(name: &str, vars: &BTreeMap<&str, &Vec<String>>, path: &mut Vec<String>) -> Result<()> {
+    // How many variables deep `name` goes, itself one, each kept in
+    // `heights` once known: a variable named many times is walked once.
+    fn walk(name: &str, vars: &BTreeMap<&str, &Vec<String>>, path: &mut Vec<String>, heights: &mut BTreeMap<String, usize>) -> Result<usize> {
         if name == "$COMMAND_LINE_OBJECTS" || name == "$COMMAND_LINE_OUTPUT_FILE" {
-            return Ok(());
+            return Ok(0);
+        }
+        if let Some(&h) = heights.get(name) {
+            return Ok(h);
         }
         if path.iter().any(|p| p == name) {
             return Err(Error::Parse(format!("{name} is defined through itself")));
@@ -45,12 +50,20 @@ fn check(ldf: &Ldf) -> Result<()> {
             return Err(Error::Parse(format!("{name} is used but never given a value")));
         };
         path.push(name.to_string());
+        let mut below = 0;
         for v in values.iter().filter(|v| v.starts_with('$')) {
-            walk(v, vars, path)?;
+            below = below.max(walk(v, vars, path, heights)?);
+            if below >= MAX_VARIABLE_DEPTH {
+                return Err(Error::Parse(format!(
+                    "{name}: a chain of more than {MAX_VARIABLE_DEPTH} variables, each defined through the next"
+                )));
+            }
         }
         path.pop();
-        Ok(())
+        heights.insert(name.to_string(), below + 1);
+        Ok(below + 1)
     }
+    let mut heights = BTreeMap::new();
     let used = ldf.variables.iter().map(|v| v.name.as_str()).chain(
         ldf.processors
             .iter()
@@ -60,14 +73,26 @@ fn check(ldf: &Ldf) -> Result<()> {
             .filter(|o| o.starts_with('$')),
     );
     for name in used {
-        walk(name, &vars, &mut Vec::new())?;
+        walk(name, &vars, &mut Vec::new(), &mut heights)?;
     }
     Ok(())
 }
 
+/// How long a chain of variables, each defined through the next, may be:
+/// the linker follows `$OBJECTS` and the like down that many.
+pub const MAX_VARIABLE_DEPTH: usize = 33;
+
+/// How large one expression may be, its operators, calls and
+/// parentheses counted: evaluating it recurses on them.
+pub const MAX_EXPR_SIZE: usize = 256;
+
 struct Parser {
     tokens: Vec<Spanned>,
     pos: usize,
+    /// `parse_expr`s open at this point, and how large the outermost
+    /// one's expression is so far: see `grow`.
+    expr_level: usize,
+    expr_size: usize,
 }
 
 impl Parser {
@@ -832,7 +857,23 @@ impl Parser {
     /// this project needs to parse uses them, and adding them would
     /// expand the surface area with no corresponding benefit.
     fn parse_expr(&mut self) -> Result<Expr> {
-        self.parse_bitor()
+        if self.expr_level == 0 {
+            self.expr_size = 0;
+        }
+        self.expr_level += 1;
+        let e = self.parse_bitor();
+        self.expr_level -= 1;
+        e
+    }
+
+    /// One operator, call or pair of parentheses more in the expression at
+    /// hand, which is to stay within `MAX_EXPR_SIZE`.
+    fn grow(&mut self) -> Result<()> {
+        self.expr_size += 1;
+        if self.expr_size > MAX_EXPR_SIZE {
+            return Err(self.err(format!("an expression of more than {MAX_EXPR_SIZE} operators, calls and parentheses")));
+        }
+        Ok(())
     }
 
     fn parse_bitor(&mut self) -> Result<Expr> {
@@ -840,6 +881,7 @@ impl Parser {
         while matches!(self.peek(), Token::Pipe) {
             self.advance();
             let rhs = self.parse_bitxor()?;
+            self.grow()?;
             lhs = Expr::Binary(BinOp::Or, Box::new(lhs), Box::new(rhs));
         }
         Ok(lhs)
@@ -850,6 +892,7 @@ impl Parser {
         while matches!(self.peek(), Token::Caret) {
             self.advance();
             let rhs = self.parse_bitand()?;
+            self.grow()?;
             lhs = Expr::Binary(BinOp::Xor, Box::new(lhs), Box::new(rhs));
         }
         Ok(lhs)
@@ -860,6 +903,7 @@ impl Parser {
         while matches!(self.peek(), Token::Amp) {
             self.advance();
             let rhs = self.parse_shift()?;
+            self.grow()?;
             lhs = Expr::Binary(BinOp::And, Box::new(lhs), Box::new(rhs));
         }
         Ok(lhs)
@@ -875,6 +919,7 @@ impl Parser {
             };
             self.advance();
             let rhs = self.parse_addsub()?;
+            self.grow()?;
             lhs = Expr::Binary(op, Box::new(lhs), Box::new(rhs));
         }
         Ok(lhs)
@@ -890,6 +935,7 @@ impl Parser {
             };
             self.advance();
             let rhs = self.parse_muldiv()?;
+            self.grow()?;
             lhs = Expr::Binary(op, Box::new(lhs), Box::new(rhs));
         }
         Ok(lhs)
@@ -906,6 +952,7 @@ impl Parser {
             };
             self.advance();
             let rhs = self.parse_unary()?;
+            self.grow()?;
             lhs = Expr::Binary(op, Box::new(lhs), Box::new(rhs));
         }
         Ok(lhs)
@@ -915,16 +962,19 @@ impl Parser {
         match self.peek() {
             Token::Minus => {
                 self.advance();
+                self.grow()?;
                 let inner = self.parse_unary()?;
                 Ok(Expr::Unary(UnOp::Neg, Box::new(inner)))
             }
             Token::Tilde => {
                 self.advance();
+                self.grow()?;
                 let inner = self.parse_unary()?;
                 Ok(Expr::Unary(UnOp::Not, Box::new(inner)))
             }
             Token::Plus => {
                 self.advance();
+                self.grow()?;
                 self.parse_unary()
             }
             _ => self.parse_primary(),
@@ -945,6 +995,7 @@ impl Parser {
             }
             Token::LParen => {
                 self.advance();
+                self.grow()?;
                 let inner = self.parse_expr()?;
                 self.expect(&Token::RParen)?;
                 Ok(inner)
@@ -953,6 +1004,7 @@ impl Parser {
                 let name = self.parse_script_ident()?;
                 if matches!(self.peek(), Token::LParen) {
                     self.advance();
+                    self.grow()?;
                     let mut args = Vec::new();
                     if !matches!(self.peek(), Token::RParen) {
                         loop {
@@ -1566,5 +1618,48 @@ PROCESSOR 21569_p0 {
             },
             other => panic!("expected Add at top, got {other:?}"),
         }
+    }
+
+    /// A script expression up to `MAX_EXPR_SIZE` operators and
+    /// parentheses parses; one more is a clean error.
+    #[test]
+    fn expression_size_has_a_limit() {
+        // On a stack of the 8 MiB a program's main thread has, as seld's.
+        std::thread::Builder::new().stack_size(8 << 20).spawn(expression_size_limit).unwrap().join().unwrap();
+    }
+
+    fn expression_size_limit() {
+        let ldf = |e: String| parse(&format!("PROCESSOR p {{ SECTIONS {{ a = {e}; }} }}"), &BTreeMap::new());
+        let sum = |n: usize| vec!["1"; n + 1].join(" + ");
+        let parens = |n: usize| format!("{}1{}", "(".repeat(n), ")".repeat(n));
+        let negs = |n: usize| format!("{}1", "- ".repeat(n));
+        for shape in [sum, parens, negs] {
+            assert!(ldf(shape(MAX_EXPR_SIZE)).is_ok());
+            let e = ldf(shape(MAX_EXPR_SIZE + 1)).unwrap_err().to_string();
+            assert!(e.contains(&format!("more than {MAX_EXPR_SIZE} operators")), "{e}");
+        }
+    }
+
+    /// A chain of variables, each defined through the next, is good down
+    /// to `MAX_VARIABLE_DEPTH` (as far as the linker follows them) and
+    /// an error past it; a variable named many times over is walked once.
+    #[test]
+    fn variable_chains_have_a_limit() {
+        let chain = |n: usize| {
+            let mut s = String::new();
+            for i in 0..n - 1 {
+                s += &format!("$V{i} = $V{};\n", i + 1);
+            }
+            s + &format!("$V{} = a.doj;\nPROCESSOR p {{ SECTIONS {{ s PM {{ INPUT_SECTIONS( $V0(x) ) }} > m }} }}", n - 1)
+        };
+        assert!(parse(&chain(MAX_VARIABLE_DEPTH), &BTreeMap::new()).is_ok());
+        let e = parse(&chain(MAX_VARIABLE_DEPTH + 1), &BTreeMap::new()).unwrap_err().to_string();
+        assert!(e.contains(&format!("more than {MAX_VARIABLE_DEPTH} variables")), "{e}");
+        let mut diamond = String::new();
+        for i in 0..MAX_VARIABLE_DEPTH - 1 {
+            diamond += &format!("$V{i} = $V{0}, $V{0};\n", i + 1);
+        }
+        diamond += &format!("$V{} = a.doj;\nPROCESSOR p {{ SECTIONS {{ s PM {{ INPUT_SECTIONS( $V0(x) ) }} > m }} }}", MAX_VARIABLE_DEPTH - 1);
+        assert!(parse(&diamond, &BTreeMap::new()).is_ok());
     }
 }
