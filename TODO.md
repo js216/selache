@@ -207,6 +207,20 @@
 
 # New items (from fuzzing)
 
+99. [sim] selsim's conflict cache holds different code than the
+   board's after ordinary code runs (item 97, d0995914a): every case
+   left in item 95's grids g1-g9 and 20 of 24 in item 97's e-grids
+   are blocks right after the harness's C code, where the two cache
+   footprints differ both ways (g3: the board's first visit to a set
+   pays where selsim's set is full; seven sets pay again on a third
+   visit).  Also a PM pair right after another pair (e12, e13): the
+   board's first pair fills only its own set two units on, selsim
+   another (a key change for it broke g9's runs, 21 -> 189).  Grids
+   and scripts in items 95 and 97's scratch notes.  Measure which
+   instructions enter the cache and under which key (the fetch
+   address the conflict is charged to), and the replacement; make
+   selsim match, rerun all their grids (none worse), A/B the corpus.
+
 98. [sim] insn_fuzz seed 1798049104 (2026-12-25, main 509d707ea),
    block 94: stored data differs, buf[34] board ffffff00 selsim
    a1eac600, buf[35] board dff889ff selsim dff889af.  Not timing: no
