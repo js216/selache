@@ -187,6 +187,18 @@
 
 # New items (from fuzzing)
 
+98. [sim] insn_fuzz seed 1798049104 (2026-12-25, main 509d707ea),
+   block 94: stored data differs, buf[34] board ffffff00 selsim
+   a1eac600, buf[35] board dff889ff selsim dff889af.  Not timing: no
+   EMUCLK read or SF-timed jump in the block, and it is the same with
+   selsim before items 92 and 95.  Suspects: a short-word sign-extend
+   load through I9=0x7f, the immediate store PM(I8, M8) = 0x1F with
+   I8=0x85, and the dual store DM(I1, M1) = R8, PM(I8, M9) = R3 into
+   a buffer of narrow words.  Reduce it on the board, find which
+   store writes other bytes in selsim, and sweep the class (every
+   store width, immediate and dual-store form into short- and
+   byte-word memory, at every address phase).
+
 97. [sim] Adjacent PM accesses in VISA code (item 95, cfe1ee68a):
    about 1 pair in 7 that selsim's unit rule lets share one conflict
    miss pays two misses on the board.  A given image repeats exactly
