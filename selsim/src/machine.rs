@@ -6034,6 +6034,49 @@ impl<'p> Machine<'p> {
         }
     }
 
+    /// What an instruction right after a switch of MODE1.PEYEN does
+    /// differently in SISD and in SIMD mode, where that differs in the R
+    /// registers, in the S registers a SIMD region reads, or in memory.
+    /// The board runs that instruction in the old mode as a rule but in
+    /// the new one where the core reaches it late (2026-12-24: `S4 = R4`
+    /// after `BIT SET` in L2 code, before a loop's `LCNTR = 2, DO`, ran
+    /// in SIMD on a first pass, swapping R4 and S4, and in SISD on a
+    /// second).  So: a move with an S register on either side, which in
+    /// SIMD swaps or copies the pair, but after `BIT CLR` a move into an R
+    /// register, whose S twin holds nothing past the region; and a data
+    /// access, which in SIMD moves a second word, but after `BIT CLR` a
+    /// load into R registers.  A compute there writes
+    /// its result's S twin in SIMD too, which only a region reading that
+    /// twin unset would see; it is let run.
+    fn peyen_slot_fault(instr: &Instruction, entering: bool) -> Option<&'static str> {
+        use Instruction::*;
+        let s_reg = |r: u32| (0x50..0x60).contains(&r);
+        let data = |r: u32| r < 0x10 || s_reg(r);
+        if Self::data_access(instr).is_some() || Self::reads_memory(instr) {
+            // After `BIT CLR` a load into R registers alone: in SIMD it
+            // loads their S twins too, which hold nothing past the region.
+            let r_load = match *instr {
+                UregDagMove { write: false, ureg, .. }
+                | UregAbsAccess { write: false, ureg, lw: false, .. }
+                | UregMemAccess { write: false, ureg, lw: false, .. }
+                | SubWordMove { write: false, ureg, .. } => !s_reg(ureg),
+                ComputeLoadStore { access, dreg, .. } => !access.write && !s_reg(dreg),
+                DualMove { dm, pm, .. } => !dm.write && !pm.write,
+                _ => false,
+            };
+            return (entering || !r_load).then_some("a data access");
+        }
+        match *instr {
+            URegMove { dest, src } | UregTransfer { dst_ureg: dest, src_ureg: src, .. }
+                if data(dest) && data(src) && (s_reg(dest) || s_reg(src)) =>
+            {
+                (entering || s_reg(dest)).then_some("a move between R and S registers")
+            }
+            RegisterSwap { .. } => Some("a register swap"),
+            _ => None,
+        }
+    }
+
     /// Whether the instruction loads or stores data memory: `Some(true)`
     /// for a store.
     /// Whether an instruction reads data memory (`else_store_at`).
@@ -10582,6 +10625,20 @@ impl<'p> Machine<'p> {
         self.y_hist = [y, self.y_hist[0], self.y_hist[1]];
         let mut before = self.i;
         let simd = self.peyen_lag;
+        // The instruction right after a switch of PEYEN: run here in the
+        // old mode, as on the board as a rule, but on the board in the
+        // new one at times (see `peyen_slot_fault`).
+        let entering = self.mode1 & MODE1_PEYEN != 0;
+        if entering != simd {
+            if let Some(what) = Self::peyen_slot_fault(&instr, entering) {
+                return Err(Self::stop(format!(
+                    "{what} right after `BIT {} MODE1 PEYEN` at 0x{pc:x} ({}): {}: the board runs it in SISD or in SIMD by its timing",
+                    if entering { "SET" } else { "CLR" },
+                    self.prog.locate(pc),
+                    dec.text
+                )));
+            }
+        }
         self.simd = simd;
         if simd {
             self.rs_pre = (self.r, self.s);
@@ -15351,6 +15408,31 @@ mod tests {
         let p = Box::leak(Box::new(program(lines)));
         let mut m = zeroed(p);
         m.run(1000)
+    }
+
+    /// The instruction right after a switch of PEYEN runs in SISD or in
+    /// SIMD by the board's timing: one that differs between the two there
+    /// stops the run (the board, 2026-12-24: `S4 = R4` after `BIT SET`
+    /// swapped R4 and S4 on a first pass and not on a second).
+    #[test]
+    fn a_mode_sensitive_instruction_after_a_peyen_switch_stops_the_run() {
+        let stop = |lines: &[&str]| stop_of(lines);
+        let faults = |lines: &[&str]| matches!(&stop(lines), Stop::Fault(f) if f.contains("by its timing"));
+        assert!(faults(&["R4 = 1", "BIT SET MODE1 0x200000", "S4 = R4", "BIT CLR MODE1 0x200000", "NOP"]));
+        assert!(faults(&["R4 = 1", "BIT SET MODE1 0x200000", "R4 = S4", "BIT CLR MODE1 0x200000", "NOP"]));
+        assert!(faults(&["BIT SET MODE1 0x200000", "R4 = DM(I4, M6)", "BIT CLR MODE1 0x200000", "NOP"]));
+        assert!(faults(&["BIT SET MODE1 0x200000", "NOP", "BIT CLR MODE1 0x200000", "S4 = R4", "NOP"]));
+        assert!(faults(&["BIT SET MODE1 0x200000", "NOP", "BIT CLR MODE1 0x200000", "DM(I4, M6) = R4", "NOP"]));
+        // The same in both modes, or a difference only in the S registers
+        // after the region: run.
+        for ok in [
+            &["BIT SET MODE1 0x200000", "NOP", "BIT CLR MODE1 0x200000", "R4 = DM(I4, M6)", "NOP"][..],
+            &["R4 = 1", "S4 = R4", "BIT SET MODE1 0x200000", "NOP", "BIT CLR MODE1 0x200000", "NOP"],
+            &["BIT SET MODE1 0x200000", "I5 = R9", "R4 = R4 + 1", "BIT CLR MODE1 0x200000", "R4 = S4", "NOP"],
+            &["BIT SET MODE1 0x200000", "R4 = R4 + 1", "BIT CLR MODE1 0x200000", "R0 = 0", "NOP"],
+        ] {
+            assert!(matches!(stop(ok), Stop::Halted), "{ok:?}: {:?}", stop(ok));
+        }
     }
 
     /// A store to an MMR selsim does not model stops the run, as a load
