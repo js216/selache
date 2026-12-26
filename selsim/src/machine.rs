@@ -1067,6 +1067,12 @@ struct FirstPass {
     cycles_at_do: u64,
 }
 
+/// Whether a code address is in ISA code (48-bit words at normal-word
+/// addresses), not VISA.
+fn isa_pc(pc: u32) -> bool {
+    (0x0008_0000..0x0010_0000).contains(&pc)
+}
+
 /// The instruction-conflict cache (Programming Reference, Instruction-
 /// Conflict Cache Control): 32 entries, two ways in each of 16 sets by
 /// the low four bits of the address, the least recently used one
@@ -1078,6 +1084,11 @@ struct ConflictCache {
     sets: [[Option<u32>; 2]; 16],
     /// The way each set replaces next.
     lru: [u8; 16],
+    /// The access's instruction count, when each set last took a unit,
+    /// and whether the access is in a hardware loop.
+    clock: u64,
+    filled_at: [u64; 16],
+    dup_ok: bool,
 }
 
 impl ConflictCache {
@@ -1123,11 +1134,23 @@ impl ConflictCache {
         let k = Self::set(unit);
         if let Some(w) = self.sets[k].iter().position(|&e| e == Some(unit)) {
             self.lru[k] = 1 - w as u8;
+            // A hit in a hardware loop's later pass fills a free way of
+            // its set with the unit again (`dup_ok`; the board,
+            // 2026-12-25, item 99's grids c7 and c8: from FLUSH CACHE a
+            // loop of a PM store, 2 to 32 passes, leaves its set full for
+            // an adjacent pair's sharing, one pass or a single straight
+            // store does not; after 32 PM loads filling every set, the
+            // same loop leaves one new entry, grids x1 and x5).
+            if self.dup_ok && self.sets[k][1 - w].is_none() && self.clock >= self.filled_at[k] + 2 {
+                self.sets[k][1 - w] = Some(unit);
+                self.lru[k] = w as u8;
+            }
             return true;
         }
         let w = self.lru[k] as usize;
         self.sets[k][w] = Some(unit);
         self.lru[k] = 1 - w as u8;
+        self.filled_at[k] = self.clock;
         false
     }
 }
@@ -1624,7 +1647,7 @@ pub struct Machine<'p> {
     /// taken branches counted when the access ran (none to match in a
     /// hardware loop).
     conflict_cache: ConflictCache,
-    cache_due: Vec<(u64, Option<u32>, u64)>,
+    cache_due: Vec<(u64, Option<u32>, u64, u32)>,
     /// The last PM access to L1 in straight code: its instruction count,
     /// its key and the taken branches counted then.
     straight_pm: Option<(u64, u32, u64)>,
@@ -11581,21 +11604,23 @@ impl<'p> Machine<'p> {
         // yarpgen_0001af1d's in a full one hits); a key in the code
         // jumped over still hits on a full set (csmith_7aafc219,
         // _95a80f5f).
-        let flushed_near = |d: &(u64, Option<u32>, u64), flushes: u64, branch_at: u64| {
+        let flushed_near = |d: &(u64, Option<u32>, u64, u32), flushes: u64, branch_at: u64| {
             d.2 != u64::MAX && d.2 != flushes && branch_at <= d.0 - 5 + 3
         };
         let (flushes, branch_at) = (self.flushes, self.branch_at);
-        let due = |d: &(u64, Option<u32>, u64)| d.0 == now || restart && d.0 > now && flushed_near(d, flushes, branch_at);
-        let keys: Vec<(u32, bool, bool, u64)> = self
+        let due = |d: &(u64, Option<u32>, u64, u32)| d.0 == now || restart && d.0 > now && flushed_near(d, flushes, branch_at);
+        let keys: Vec<(u32, bool, bool, u64, bool)> = self
             .cache_due
             .iter()
             .filter(|d| due(d))
-            .map(|d| (d.1.unwrap_or(pc), d.2 == flushes, d.2 != u64::MAX && branch_at <= d.0 - 5 + 3, d.0 - 5))
+            .map(|d| (d.1.unwrap_or(pc), d.2 == flushes, d.2 != u64::MAX && branch_at <= d.0 - 5 + 3, d.0 - 5, d.2 == u64::MAX))
             .collect();
         self.cache_due.retain(|d| !due(d));
         self.due_early.retain(|&d| d > now);
         let mut missed_in_line = 0;
-        for (key, in_line, near_branch, access) in keys {
+        for (key, in_line, near_branch, access, looped) in keys {
+            self.conflict_cache.clock = access;
+            self.conflict_cache.dup_ok = looped;
             // The access two to four instructions before a conditional
             // branch that waited for flags set before the access.
             let hidden = self.flag_branch.is_some_and(|(at, dist)| at.checked_sub(access).is_some_and(|d| (2..=4).contains(&d) && dist > d));
@@ -12295,11 +12320,12 @@ impl<'p> Machine<'p> {
             // the loop are what its PM accesses put off there.
             let f1_last = self.loops.last().is_some_and(|lp| lp.f1) && self.curlcntr.last() == Some(&1);
             let last = wrap.is_some_and(|(_, end)| pc == end) && self.curlcntr.last() == Some(&1) && !f1_last;
-            if last && self.loops.last().and_then(|lp| lp.first.as_ref()).is_some_and(waited) {
+            let last_waited = last && self.loops.last().and_then(|lp| lp.first.as_ref()).is_some_and(waited);
+            if last_waited {
                 self.cycles += 1;
                 self.conflict_misses += 1;
             }
-            let key = match wrap {
+            let old_key = match wrap {
                 Some((start, end)) => {
                     // The unit of the fetch stream that holds the short
                     // word before the instruction six on: units run from
@@ -12335,6 +12361,58 @@ impl<'p> Machine<'p> {
                 // the next fetch's unit for the key).
                 None => Some(self.straight_unit(pc)),
             };
+            // The key is the fetch the access meets, F1's address less
+            // three units as the board's cache takes it (item 99's grids,
+            // 2026-12-25, after FLUSH CACHE and 32 PM loads filling every
+            // set, which set an access then evicts).  In a counter loop's
+            // body of 48-bit instructions it is the address of the
+            // instruction six on in loop order, less 9, on every pass and
+            // whatever the code before or after the loop (bodies of 1 to
+            // 12, every place, 1 to 64 passes, loads and stores); one
+            // whose instruction six on is still in the pass, not gone
+            // back to the top, meets one fetch more in its first pass,
+            // keyed as in straight code (two entries).  In straight code
+            // it is the unit holding the short word five past the
+            // instruction two on (16-, 32- and 48-bit instructions before
+            // and after, at every phase).
+            let simple = self.loops.last().filter(|lp| {
+                lp.term == 15 && (lp.start..=lp.end).contains(&pc) && !isa_pc(pc) && l1 && self.body_simple(lp.start, lp.end)
+            });
+            // In the first pass the straight key is the one that costs
+            // its miss, the loop's then costs in the second (16 to 64
+            // passes of bodies of 8 to 12: a cycle more than with one
+            // entry from two passes on, none for one pass); a loop of one
+            // pass leaves the loop's entry too, as the last place of a
+            // last pass leaves its own, at no cost (grids x2 and x5).
+            let mut silent = None;
+            let key = match simple {
+                // An F1-active loop's last pass puts off the fetch past
+                // its end (`past_unit`).
+                Some(lp) if f1_last && self.loop_ahead(lp.start, lp.end, pc, 6) <= pc => old_key,
+                Some(lp) => {
+                    let (start, end) = (lp.start, lp.end);
+                    let loop_key = self.loop_ahead(start, end, pc, 6) - 9;
+                    let last_pass = self.curlcntr.last() == Some(&1);
+                    if lp.first.is_some() && self.ahead_of(pc, 6) <= end {
+                        if last_pass {
+                            silent = Some(loop_key);
+                        }
+                        Some(self.straight_key(pc))
+                    } else {
+                        if last && !last_waited {
+                            silent = Some(loop_key);
+                        }
+                        Some(loop_key)
+                    }
+                }
+                None if !in_loop && !isa_pc(pc) => Some(self.straight_key(pc)),
+                None => old_key,
+            };
+            if let Some(k) = silent.filter(|_| self.mode2 & MODE2_CADIS == 0) {
+                self.conflict_cache.clock = self.instret;
+                self.conflict_cache.dup_ok = true;
+                self.conflict_cache.fetch(k);
+            }
             // Two PM accesses to L1 in straight VISA code, the second
             // right after the first, put off one fetch, the second's
             // miss the first's, when the instruction after the second
@@ -12365,6 +12443,7 @@ impl<'p> Machine<'p> {
             let key = match key {
                 Some(k) if !in_loop && l1 && self.mode2 & MODE2_CADIS == 0 => {
                     let mut k = k;
+                    let mut virt = None;
                     let isa = (0x0008_0000..0x0010_0000).contains(&pc);
                     let len = self.prog.code.get(&pc).map_or(1, |d| d.len.max(1));
                     let end = pc + len;
@@ -12377,10 +12456,20 @@ impl<'p> Machine<'p> {
                             shared = true;
                         } else if k <= prev {
                             k = prev + 3;
+                            // The second of a pair that does not share
+                            // fills its first's set, not the next one: an
+                            // entry that no fetch matches (the board,
+                            // 2026-12-25, item 97's grids e12, e13 and
+                            // e1n; grid c3); not in a jump loop over the
+                            // pair (item 97's e10: flushed, every pass
+                            // of `R0 = PM; R0 = PM` pays both).
+                            if at + 1 == self.instret && !isa && !self.loops_back_soon(pc) {
+                                virt = Some(prev | 0x8000_0000);
+                            }
                         }
                     }
                     self.straight_pm = Some((self.instret, k, self.flushes));
-                    Some(k)
+                    Some(virt.unwrap_or(k))
                 }
                 k => k,
             };
@@ -12394,7 +12483,14 @@ impl<'p> Machine<'p> {
                     Some((start, end)) => (1..=5).find(|&n| self.loop_ahead(start, end, pc, n) == start && self.loop_ahead(start, end, pc, n - 1) == end).unwrap_or(5),
                     None => 5,
                 };
-                self.cache_due.push((self.instret + u64::from(due), key, if in_loop { u64::MAX } else { self.flushes }));
+                // Paid at the loop's exit if not due by then
+                // (`misses_at_exit`): the start of the loop it belongs to.
+                let exit_of = self
+                    .loops
+                    .last()
+                    .filter(|lp| in_loop && old_key.is_some_and(|k| (lp.start - 2..=lp.end).contains(&k)))
+                    .map_or(u32::MAX, |lp| lp.start);
+                self.cache_due.push((self.instret + u64::from(due), key, if in_loop { u64::MAX } else { self.flushes }, exit_of));
                 let k = key.or_else(|| self.loops.last().map(|lp| self.loop_ahead(lp.start, lp.end, pc, due)));
                 if !shared && k.is_some_and(|k| self.mode2 & MODE2_CADIS != 0 || !self.conflict_cache.holds(k)) {
                     let pm_l2 = if dual { self.dual_pm_l2 } else { self.data_blocks & DATA_L2_READ != 0 };
@@ -12883,7 +12979,7 @@ impl<'p> Machine<'p> {
                     self.l2_no_fill.clear();
                     let exit_from = self.cycles;
                     if lp.term == 15 && self.body_in_order(lp.start, lp.end) {
-                        self.misses_at_exit((lp.start, lp.end));
+                        self.misses_at_exit(lp.start);
                     }
                     self.cycles += lp.exit.cost(blocked && last_of_loop);
                     self.cycles = self.cycles.wrapping_add_signed(lp.exit.dp);
@@ -15327,6 +15423,26 @@ impl<'p> Machine<'p> {
         b - (b + 3 - self.fetch_addr % 3) % 3
     }
 
+    /// The key of a PM access in straight VISA code: the unit holding
+    /// the short word five past the instruction two on, on the grid the
+    /// fetch runs on (`key`'s comment in the PM access path).
+    fn straight_key(&self, pc: u32) -> u32 {
+        let b = self.ahead_of(pc, 2) + 5;
+        b - (b + 3 - self.fetch_addr % 3) % 3
+    }
+
+    /// Whether a loop body from `start` to `end` is straight code alone:
+    /// no branch, IDLE or loop inside.
+    fn body_simple(&self, start: u32, end: u32) -> bool {
+        self.loop_body(start, end).is_ok_and(|b| {
+            b.iter().all(|&a| {
+                self.prog.code.get(&a).is_some_and(|d| {
+                    !matches!(d.instr, Ok(Instruction::DoLoop { .. } | Instruction::DoUntil { .. })) && !self.changes_flow(a)
+                })
+            })
+        })
+    }
+
     fn loop_ahead(&self, start: u32, end: u32, pc: u32, n: u32) -> u32 {
         let mut a = pc;
         for _ in 0..n {
@@ -15337,16 +15453,18 @@ impl<'p> Machine<'p> {
 
     /// At an E2-active counter loop's exit, the misses its PM accesses put
     /// off and not yet due are paid there.
-    fn misses_at_exit(&mut self, (start, end): (u32, u32)) {
-        let keys: Vec<u32> = self
+    fn misses_at_exit(&mut self, start: u32) {
+        let keys: Vec<(u32, u64)> = self
             .cache_due
             .iter()
-            .filter(|d| d.2 == u64::MAX && d.1.is_some_and(|k| (start - 2..=end).contains(&k)))
+            .filter(|d| d.2 == u64::MAX && d.3 == start)
             .filter(|d| !self.paid_at_bubble.contains(&d.0))
-            .filter_map(|d| d.1)
+            .filter_map(|d| d.1.map(|k| (k, d.0 - 5)))
             .collect();
-        self.cache_due.retain(|d| !(d.2 == u64::MAX && d.1.is_some_and(|k| (start - 2..=end).contains(&k))));
-        for key in keys {
+        self.cache_due.retain(|d| !(d.2 == u64::MAX && d.3 == start));
+        for (key, access) in keys {
+            self.conflict_cache.clock = access;
+            self.conflict_cache.dup_ok = true;
             if self.mode2 & MODE2_CADIS != 0 || !self.conflict_cache.fetch(key) {
                 self.cycles += 1;
                 self.conflict_misses += 1;
@@ -15414,6 +15532,16 @@ impl<'p> Machine<'p> {
     }
 
     /// Whether the instruction at `a` changes the flow or idles.
+    /// Whether a jump back to the instruction or to one at most eight
+    /// before it lies in the five instructions from it.
+    fn loops_back_soon(&self, pc: u32) -> bool {
+        (0..5).any(|n| {
+            let a = self.ahead_of(pc, n);
+            matches!(self.prog.code.get(&a).and_then(|d| d.instr.as_ref().ok()),
+                Some(Instruction::Branch { call: false, target, .. }) if { let t = Self::resolve(a, *target).get(); t <= pc && self.ahead_of(t, 8) > pc })
+        })
+    }
+
     fn changes_flow(&self, a: u32) -> bool {
         matches!(
             self.prog.code.get(&a).map(|d| &d.instr),
@@ -25634,5 +25762,186 @@ mod tests {
         // left it.
         assert_eq!(r("NOT SF", 0, 0), 0x2C0078);
         assert_eq!(r("SF", 0, 0), 0x2C0080);
+    }
+
+    /// `program_laid_out` with every instruction `len(index, text)` short
+    /// words long, or as long as its VISA encoding where that is None.
+    fn program_lens(base: u32, lines: &[&str], len: impl Fn(usize, &str) -> Option<u32>) -> Program {
+        let mut p = program_laid_out(base, lines);
+        let mut old: Vec<(u32, Decoded)> = std::mem::take(&mut p.code).into_iter().collect();
+        old.sort_unstable_by_key(|e| e.0);
+        let mut at = base;
+        for (k, (_, mut d)) in old.into_iter().enumerate() {
+            d.len = len(k, &d.text).unwrap_or(d.len);
+            let n = d.len;
+            p.code.insert(at, d);
+            at += n;
+        }
+        p
+    }
+
+    /// The conflict cache's entries but `fill_conflict_cache`'s.
+    fn cache_keys(m: &Machine) -> Vec<u32> {
+        let mut v: Vec<u32> = m.conflict_cache.sets.iter().flatten().flatten().copied().filter(|k| !(0x1F_0000..0x1F_0020).contains(k)).collect();
+        v.sort_unstable();
+        v
+    }
+
+    /// A PM access in straight VISA code puts off the fetch of the unit
+    /// holding the short word five past the instruction two on, on the
+    /// grid from the restart (item 99's grid x4 on the board: after FLUSH
+    /// CACHE and 32 PM loads filling every set, the set one store then
+    /// evicts, with 16-, 32- or 48-bit instructions after it, at the three
+    /// phases of the fetch grid; selsim had the unit holding the short
+    /// word before the instruction six on).
+    #[test]
+    fn a_straight_pm_access_keys_the_unit_past_the_instruction_two_on() {
+        // The key less the store's address on the board, by phase.
+        for (fol, offs) in [("NOP", [6, 8, 7]), ("R6 = R4 + R5", [9, 8, 7]), ("R4 = 0x12345", [9, 8, 10])] {
+            for phase in 0..3u32 {
+                let mut src = vec!["I8 = 0x2C0000", "M8 = 1"];
+                let lens = |v: &[&str]| v.iter().map(|t| laid_out_len(t)).sum::<u32>();
+                while lens(&src) % 3 != phase {
+                    src.push("NOP");
+                }
+                src.extend(["NOP"; 6]);
+                let at = 0x12_0000 + lens(&src);
+                src.push("PM (I8, M8) = R2");
+                src.extend([fol; 8]);
+                src.extend(["NOP"; 4]);
+                let p = Box::leak(Box::new(program_laid_out(0x12_0000, &src)));
+                let mut m = zeroed(p);
+                assert!(matches!(m.run(1000), Stop::Halted));
+                assert_eq!(cache_keys(&m), [at + offs[phase as usize]], "{fol} at phase {phase}");
+            }
+        }
+    }
+
+    /// A counter loop of m 48-bit instructions and a PM store at place q:
+    /// the conflict cache's entries after `passes`, as offsets from the
+    /// store's address modulo 16 (the set), the loop's top one short word
+    /// past the fetch grid from the restart, as on the board.
+    fn loop_entries(m: usize, q: usize, passes: u32) -> Vec<u32> {
+        let mut src: Vec<String> = ["I8 = 0x2C0000", "M8 = 1"].map(String::from).to_vec();
+        let lens = |v: &[String]| v.iter().map(|t| laid_out_len(t)).sum::<u32>();
+        src.extend(["NOP"; 6].map(String::from));
+        while (lens(&src) + 3) % 3 != 1 {
+            src.push("NOP".to_owned());
+        }
+        let do_at = src.len();
+        src.push(format!("LCNTR = {passes} , DO (PC, {}) UNTIL LCE", 3 + 3 * (m as u32 - 1)));
+        for k in 0..m {
+            src.push(if k == q { "PM (I8, M8) = R2" } else { "R3 = R3 + 1" }.to_owned());
+        }
+        src.extend(["NOP"; 10].map(String::from));
+        let refs: Vec<&str> = src.iter().map(String::as_str).collect();
+        let p = Box::leak(Box::new(program_lens(0x12_0000, &refs, |k, _| (do_at..=do_at + m).contains(&k).then_some(3))));
+        let at = 0x12_0000 + lens(&src[..do_at].to_vec()) + 3 + 3 * q as u32;
+        let mut m = zeroed(p);
+        fill_conflict_cache(&mut m);
+        assert!(matches!(m.run(10_000), Stop::Halted));
+        let mut v: Vec<u32> = cache_keys(&m).iter().map(|k| k.wrapping_sub(at) % 16).collect();
+        v.sort_unstable();
+        v
+    }
+
+    /// A PM access in a counter loop's body of 48-bit instructions leaves
+    /// one entry, the same on every pass: the address of the instruction
+    /// six on in loop order, less 9 (item 99's grids x2 and x3 on the
+    /// board, the set each evicts after every set was filled: bodies of 1
+    /// to 12, the store at every place, 1 to 64 passes; selsim had one
+    /// entry for each of the first few passes, in other sets).  One whose
+    /// instruction six on is still in its pass leaves the straight key
+    /// too; the last place of a single pass leaves its own as well.
+    #[test]
+    fn a_loop_pm_access_keys_the_instruction_six_on_in_loop_order() {
+        // (m, the board's set offsets for each place)
+        let board: [(usize, &[&[u32]]); 8] = [
+            (1, &[&[7]]),
+            (2, &[&[7], &[7]]),
+            (3, &[&[7], &[7], &[7]]),
+            (4, &[&[13], &[13], &[1], &[1]]),
+            (5, &[&[10], &[10], &[10], &[10], &[11]]),
+            (6, &[&[7], &[7], &[7], &[7], &[7], &[7]]),
+            (7, &[&[9, 11], &[4], &[4], &[4], &[4], &[4], &[4]]),
+            (8, &[&[9, 11], &[9, 11], &[1], &[1], &[1], &[1], &[1], &[1]]),
+        ];
+        for (m, places) in board {
+            for (q, &want) in places.iter().enumerate() {
+                for passes in [1, 3, 32] {
+                    assert_eq!(loop_entries(m, q, passes), want, "body of {m}, place {q}, {passes} passes");
+                }
+            }
+        }
+    }
+
+    /// A PM access in a long loop whose instruction six on is still in
+    /// the pass misses on its straight key in the first pass and on the
+    /// loop's in the second, a cycle more than one that has gone back to
+    /// the top from two passes on, none for one pass (item 99's grid x5:
+    /// bodies of 8, 10 and 12, the store first or second against six
+    /// from the end, 1 to 3 passes, every set full before).
+    #[test]
+    fn a_loop_pm_access_still_in_its_pass_misses_again_in_the_second() {
+        let cycles = |q: usize, passes: u32| {
+            let mut src: Vec<String> = ["I8 = 0x2C0000", "M8 = 1"].map(String::from).to_vec();
+            src.push(format!("LCNTR = {passes} , DO (PC, 24) UNTIL LCE"));
+            src.extend((0..8).map(|k| if k == q { "PM (I8, M8) = R2" } else { "R3 = R3 + 1" }.to_owned()));
+            src.extend(["NOP"; 10].map(String::from));
+            let refs: Vec<&str> = src.iter().map(String::as_str).collect();
+            let p = Box::leak(Box::new(program_lens(0x12_0000, &refs, |k, _| (2..=10).contains(&k).then_some(3))));
+            let mut m = zeroed(p);
+            fill_conflict_cache(&mut m);
+            assert!(matches!(m.run(10_000), Stop::Halted));
+            m.cycles
+        };
+        let extra: Vec<u64> = [1, 2, 3].iter().map(|&n| cycles(0, n) - cycles(2, n)).collect();
+        assert_eq!(extra, [0, 1, 1]);
+    }
+
+    /// A pair of PM accesses that does not share fills its first's set
+    /// alone, both ways, as a straight access run fills sets one after
+    /// another (item 99's grid c3 on the board and item 97's e12 and
+    /// e13: after a pair pays both, the next pair whose set is that one
+    /// shares, one placed in the set two units on does not; selsim had
+    /// put the second's unit in the next set, which item 97's grid e1n
+    /// then found full where the board's was not).
+    #[test]
+    fn a_pm_pair_that_does_not_share_fills_its_own_set_alone() {
+        // The two placements where both accesses' own keys are one unit
+        // (at the third each has its own).
+        for pad in 0..2 {
+            let mut src = vec!["I8 = 0x2C0000", "M8 = 1", "I9 = 0x2C0040", "M9 = 1", "FLUSH CACHE"];
+            src.extend(std::iter::repeat_n("NOP", 8 + pad));
+            src.extend(["R6 = PM(I8, M8)", "R7 = PM(I9, M9)"]);
+            src.extend(["NOP"; 12]);
+            let p = Box::leak(Box::new(program_laid_out(0x12_0000, &src)));
+            let mut m = zeroed(p);
+            assert!(matches!(m.run(1000), Stop::Halted));
+            let sets: Vec<usize> = m.conflict_cache.sets.iter().enumerate().flat_map(|(k, s)| s.iter().flatten().map(move |_| k)).collect();
+            assert_eq!(sets.len(), 2, "pad {pad}: {sets:?}");
+            assert_eq!(sets[0], sets[1], "pad {pad}");
+        }
+    }
+
+    /// From an empty cache a loop's PM store fills both ways of its set
+    /// from the second pass, one pass only one (item 99's grids c7 and
+    /// c8 on the board: a pair whose set two units on is that loop's
+    /// shares after 2 to 32 passes, not after one or a single store).
+    #[test]
+    fn a_loop_pm_access_hit_fills_the_free_way_of_its_set() {
+        for (passes, full) in [(1, false), (2, true), (32, true)] {
+            let mut src = vec!["I8 = 0x2C0000".to_owned(), "M8 = 1".to_owned(), "FLUSH CACHE".to_owned()];
+            src.push(format!("LCNTR = {passes} , DO (PC, 6) UNTIL LCE"));
+            src.extend(["R3 = R3 + 1", "PM (I8, M8) = R2"].map(String::from));
+            src.extend(["NOP"; 10].map(String::from));
+            let refs: Vec<&str> = src.iter().map(String::as_str).collect();
+            let p = Box::leak(Box::new(program_lens(0x12_0000, &refs, |k, _| (3..=5).contains(&k).then_some(3))));
+            let mut m = zeroed(p);
+            assert!(matches!(m.run(10_000), Stop::Halted));
+            let keys = cache_keys(&m);
+            assert!(!keys.is_empty(), "{passes} passes");
+            assert_eq!(m.conflict_cache.set_full(keys[0]), full, "{passes} passes: {keys:x?}");
+        }
     }
 }
