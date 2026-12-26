@@ -309,13 +309,9 @@ fn collect_sections(elf_data: &[u8], header: &elf::Elf32Header) -> Result<Vec<Lo
             .map(|st| elf::read_string_at(st, shdr.sh_name))
             .unwrap_or("");
 
-        // Choose the word-width encoding from the section's L1-alias
-        // range. An sh_addralign of 1 for the IVT and 2 for SW PM, and a
-        // name suffix `_bw` for byte data, are honoured
-        // when present, but seld currently emits a uniform sh_addralign
-        // of 4 and section names without `_bw`, so
-        // fall back to the SHARC+ memory-map ranges to classify a
-        // section that the linker did not annotate.
+        // The core's code address range determines the word width.
+        // CCES can set sh_addralign to 1 for both short-word code and
+        // 48-bit code. Use alignment only outside the known ranges.
         let in_pm_nw = L1_NW.contains(&shdr.sh_addr);
         let in_pm_sw = L1_SW.contains(&shdr.sh_addr);
         // SW code placed in byte-addressed L2 is reported through the
@@ -332,8 +328,7 @@ fn collect_sections(elf_data: &[u8], header: &elf::Elf32Header) -> Result<Vec<Lo
         // corrupting initialised L2 data at boot.
         let in_bw_l2 = (0x2000_0000..0x2010_0000).contains(&shdr.sh_addr);
         let width = if is_code {
-            if shdr.sh_addralign <= 1
-                || name == "ivt"
+            if name == "ivt"
                 || name == "iv_code"
                 || name.starts_with("iv_")
                 || in_pm_nw
@@ -1308,6 +1303,26 @@ mod tests {
              would reorder/drop bytes"
         );
     }
+    #[test]
+    fn code_alignment_one_preserves_the_addressed_word_width() {
+        let data = [0x16, 0x04, 0xff, 0xff, 0xff, 0xf8];
+        let short = [0x04, 0x16, 0xff, 0xff, 0xf8, 0xff];
+        let classic = [0xf8, 0xff, 0xff, 0xff, 0x04, 0x16];
+        for (addr, target, expected) in [
+            (0x0018_0000, 0x2830_0000, short),
+            (0x00b8_0200, 0x2000_0400, short),
+            (0x0009_0008, 0x2824_0030, classic),
+        ] {
+            let elf = make_elf(&[Sec { addr, data: &data, exec: true, align: 1 }], addr);
+            let blocks = generate_boot_stream(&elf, &default_opts()).unwrap();
+            let (mem, start) = boot(&serialize_blocks(&blocks));
+            assert_eq!(start, addr);
+            for (i, byte) in expected.iter().enumerate() {
+                assert_eq!(mem.get(&(target + i as u32)), Some(byte), "code at {addr:#x}");
+            }
+        }
+    }
+
     #[test]
     fn test_l2_sw_code_alias_loads_to_l2_byte_address() {
         // SW code linked into L2 uses the core PM short-word alias

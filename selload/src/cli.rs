@@ -76,10 +76,10 @@ pub enum OutputFormat {
 impl OutputFormat {
     fn from_str(s: &str) -> std::result::Result<Self, String> {
         match s {
-            "binary" => Ok(OutputFormat::Binary),
-            "hex" => Ok(OutputFormat::Hex),
-            "ascii" => Ok(OutputFormat::Ascii),
-            "include" => Ok(OutputFormat::Include),
+            "binary" | "BINARY" => Ok(OutputFormat::Binary),
+            "hex" | "HEX" => Ok(OutputFormat::Hex),
+            "ascii" | "ASCII" => Ok(OutputFormat::Ascii),
+            "include" | "INCLUDE" => Ok(OutputFormat::Include),
             _ => Err(format!("unknown output format: {s}")),
         }
     }
@@ -323,6 +323,20 @@ mod tests {
 
     fn args(strs: &[&str]) -> Vec<String> {
         strs.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn cces_output_format_names() {
+        for (arg, format) in [
+            ("BINARY", OutputFormat::Binary),
+            ("ASCII", OutputFormat::Ascii),
+            ("HEX", OutputFormat::Hex),
+            ("INCLUDE", OutputFormat::Include),
+        ] {
+            let opts = parse_args(&args(&["-proc", "ADSP-21565", "-f", arg, "input.dxe"])).unwrap();
+            assert_eq!(opts.format, format);
+        }
+        assert!(parse_args(&args(&["-proc", "ADSP-21565", "-f", "RAW", "input.dxe"])).is_err());
     }
 
     #[test]
