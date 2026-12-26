@@ -1523,6 +1523,9 @@ struct OverLoad {
     /// The instruction running's compute's wait for the registers written
     /// over (`over_begin`).
     own: u64,
+    /// A PM access other than a dual move's in the instruction after a
+    /// load through I1 closed the readers' window (`over_closed_by_pm`).
+    closed: bool,
 }
 
 /// `Machine::watch`, which a copy of the machine does not take.
@@ -9989,7 +9992,7 @@ impl<'p> Machine<'p> {
     /// more, leave the read the loaded word; insn_fuzz seed 1798049104,
     /// block 94, and the OVER_SHARE group's seeds 1798049100-6).
     fn over_reads(&self, reads: &[u32], mul: bool) -> Vec<(usize, u64)> {
-        let Some(o) = self.over.filter(|_| !self.simd && !self.pey) else {
+        let Some(o) = self.over.filter(|o| !self.simd && !self.pey && !o.closed) else {
             return Vec::new();
         };
         let regs = reads.iter().map(|&r| r as usize).filter(|&k| k < 16 && o.mask & 1 << k != 0);
@@ -10051,7 +10054,7 @@ impl<'p> Machine<'p> {
             self.producers[k] = prod[k];
         }
         if mask != 0 {
-            self.over = Some(OverLoad { at: now, mask, made, loaded: self.r, pm: self.bcast_at.1, late, swapped: false, c0: self.cycles, e: 0, own: 0 });
+            self.over = Some(OverLoad { at: now, mask, made, loaded: self.r, pm: self.bcast_at.1, late, swapped: false, c0: self.cycles, e: 0, own: 0, closed: false });
         }
     }
 
@@ -10073,7 +10076,7 @@ impl<'p> Machine<'p> {
     /// `over_move_out`).
     fn over_begin(&mut self, instr: &Instruction) {
         let Some(o) = self.over else { return };
-        if self.simd {
+        if self.simd || o.closed {
             return;
         }
         // The compute's wait for its operands, and for those but the
@@ -10118,6 +10121,28 @@ impl<'p> Machine<'p> {
     fn dag_regs_wait(&self, instr: &Instruction) -> u64 {
         let regs = u32::from(i_regs_addressed(instr)) | u32::from(m_regs_addressed(instr)) << 16;
         (0..32).filter(|&k| regs & 1 << k != 0).map(|k| self.dag_ready[k].saturating_sub(self.cycles)).max().unwrap_or(0)
+    }
+
+    /// After the instruction right after a broadcast load through I1
+    /// over a compute's result: a PM access there, a load or a store of a
+    /// register or an immediate, beside a compute or not, but not a dual
+    /// move's, closes the readers' window, so the instructions after it
+    /// read the loaded word (the board, 2026-12-26, grid g6: after `R3 =
+    /// R9 + CI - 1, S3 = DM(I1, M0)` or `F3 = F1 COPYSIGN F2, S3 = DM(I1,
+    /// M1) (LW)`, `PM(I8, M8) = R3`, `PM(I8, M8) = R5`, `R6 = PM(I8, M8)`,
+    /// `PM(I8, M8) = 0x1234` or `R14 = PASS R3, PM(I8, M8) = R5`, then
+    /// `R10 = LSHIFT R3 BY -1` and `R10 = R3 * R4 (SSFR)` read the loaded
+    /// R3, in ISA and VISA code, from a flushed cache or not; with `DM(I0,
+    /// M0) = R3`, a NOP or `R12 = DM(I0, M0), R6 = PM(I8, M8)` there the
+    /// compute's; insn_fuzz seeds 1480163733, block 65, and 1575886412,
+    /// block 129).  The PM access itself reads as without it.
+    fn over_closed_by_pm(&mut self, instr: &Instruction) {
+        let now = self.instret;
+        if let Some(o) = self.over.as_mut().filter(|o| !o.pm && o.at + 1 == now) {
+            if Self::uses_pm_bus(instr) && !matches!(instr, Instruction::DualMove { .. }) {
+                o.closed = true;
+            }
+        }
     }
 
     /// After an instruction `over_begin` ran on the compute's values: a
@@ -11963,6 +11988,20 @@ impl<'p> Machine<'p> {
                 for f in self.flags_cycle.iter_mut().chain(self.flags_before.iter_mut()) {
                     *f += 1;
                 }
+                // So does a broadcast load over a compute's result: its
+                // readers' window is as long in cycles after the miss as
+                // without it (the board, 2026-12-25: a PM load or a PM
+                // store of a register or an immediate, post- or
+                // pre-modify, alone, beside a compute or in a dual move,
+                // one to five instructions before `R3 = R9 + CI - 1, S3
+                // = DM(I1, M0)` or `S3 = PM(I9, M8)` there, the miss
+                // falling due at any of the readers; then moves, stores,
+                // ALU operations and multiplies read R3 as with a DM
+                // store for the PM access, in ISA and VISA code alike;
+                // insn_fuzz seed 1798049117, block 73).
+                if let Some(o) = self.over.as_mut() {
+                    o.c0 += 1;
+                }
                 // So do DAG registers written and not ready yet: the
                 // wait for one is as long after the miss as without it
                 // (grid g63g; the board, 2026-12-14, grid g68h: an I or M
@@ -12129,6 +12168,7 @@ impl<'p> Machine<'p> {
         self.over_begin(&instr);
         let else_fifo = Self::else_fifo_op(&instr).filter(|_| simd).map(|op| (op, self.fifo_pair()));
         let halted = self.exec(&instr, pc, next, in_delay);
+        self.over_closed_by_pm(&instr);
         self.over_end();
         self.over_by_load();
         self.dp_mul_skipped(&instr);
@@ -23255,6 +23295,57 @@ mod tests {
                 assert_eq!(c(false, &first, rd), c(false, &first, other) + 1, "{first}; {rd}");
                 assert_eq!(c(true, &first, rd), c(true, &first, other), "{first}; {rd}, a NOP between");
             }
+        }
+    }
+
+    /// A PM access's conflict miss falling due among the readers of a
+    /// broadcast load over a compute's result does not shorten their
+    /// window: they read the compute's result as after a DM access (the
+    /// board, 2026-12-25; insn_fuzz seed 1798049117, block 73).
+    #[test]
+    fn a_conflict_miss_does_not_close_a_broadcast_load_s_window() {
+        let at = |pre: &str, gap: usize, rest: &[&str]| {
+            let mut v = vec![
+                "R1 = 0x11", "I0 = 0x2C0000", "M4 = 0", "DM(I0, M4) = R1", "I1 = 0x2C0000", "M5 = 0", "I8 = 0x2C0020",
+                "M8 = 1", "R2 = 0x100", "R4 = 0x200", "BIT SET MODE1 0xC00000", "NOP", "NOP", pre,
+            ];
+            v.extend(std::iter::repeat_n("NOP", gap));
+            v.push("R3 = R2 + R4, S3 = DM(I1, M5)");
+            v.extend(rest);
+            run(&v)
+        };
+        let probe = ["R14 = R3", "R9 = PASS R3", "R11 = PASS R3"];
+        for pre in ["PM(I8, M8) = 0x5A5A", "PM(I8, M8) = R1", "R6 = PM(I8, M8)", "DM(I0, M4) = R1, PM(I8, M8) = R1"] {
+            for gap in 0..4 {
+                let m = at(pre, gap, &probe);
+                assert_eq!(m.conflict_misses, 1, "{pre}, {gap} NOPs: the miss is paid");
+                assert_eq!((m.rf(3), m.rf(14), m.rf(9), m.rf(11)), (0x11, 0x300, 0x300, 0x11), "{pre}, {gap} NOPs");
+            }
+        }
+    }
+
+    /// A PM access, but a dual move's, right after a broadcast load
+    /// through I1 over a compute's result closes the readers' window: the
+    /// next instruction's compute reads the loaded word (the board,
+    /// 2026-12-26; insn_fuzz seeds 1480163733, block 65, and 1575886412,
+    /// block 129).
+    #[test]
+    fn a_pm_access_after_a_broadcast_load_closes_its_window() {
+        let at = |n0: &str| {
+            run(&[
+                "R1 = 0x11", "I0 = 0x2C0000", "M4 = 0", "DM(I0, M4) = R1", "I1 = 0x2C0000", "M5 = 0", "I8 = 0x2C0020",
+                "M8 = 1", "R2 = 0x100", "R4 = 0x200", "BIT SET MODE1 0xC00000", "NOP", "NOP",
+                "R3 = R2 + R4, S3 = DM(I1, M5)", n0, "R10 = PASS R3", "R11 = R3 * R2 (SSI)",
+            ])
+        };
+        for n0 in ["PM(I8, M8) = R3", "PM(I8, M8) = 0x5A5A", "R6 = PM(I8, M8)", "R14 = PASS R3, PM(I8, M8) = R1"] {
+            let m = at(n0);
+            assert_eq!((m.rf(10), m.rf(11)), (0x11, 0x1100), "{n0}");
+        }
+        // The compute beside it still reads the compute's.
+        assert_eq!(at("R14 = PASS R3, PM(I8, M8) = R1").rf(14), 0x300);
+        for n0 in ["DM(I0, M4) = R3", "NOP"] {
+            assert_eq!(at(n0).rf(10), 0x300, "{n0}");
         }
     }
 
