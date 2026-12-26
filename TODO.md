@@ -25,5 +25,18 @@
    notes.  Perhaps item 99's cache footprint; find where the board
    pays the store and move selsim's wait there.
 
+101. [sim] Item 99 (fcb8ba1a0) left three conflict cache cases where
+   selsim and the board differ.  Grid s7 rows 45 and 126: a PM pair
+   whose set two units on holds one entry from an earlier pair with
+   different keys; the board treats that set as full, selsim as
+   having a free way (s7 now 4 mismatches, 3 before item 99).  Grid
+   e10: 31 cases, 30 before (total error 284 -> 229 cycles).  A pair
+   run a second time from the startup state, its two keys differing
+   and one in set 2, 6 or 7 (grid c3): the board pays one miss,
+   selsim none.  Grids and scripts in item 99's scratch notes, e10
+   from item 97's.  Measure each on the board, make selsim match,
+   rerun every grid of items 95, 97 and 99 (none worse), A/B the
+   corpus.
+
 # New items (other)
 
