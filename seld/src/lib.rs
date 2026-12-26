@@ -192,8 +192,8 @@ pub fn link(opts: &cli::Options) -> error::Result<LinkOutput> {
         .entry
         .clone()
         .or_else(|| ldf.processors.first().and_then(|p| p.entry.clone()));
-    let symtab = loop {
-        let tab = resolve::resolve(&objects)?;
+    let (symtab, resolved_entry) = loop {
+        let (tab, entry) = resolve::resolve_with_entry(&objects, entry_root.as_deref())?;
         // An `UNDEF global` declaration that no relocation anywhere
         // actually points at is an unused extern: an object may
         // declare externs that none of its `.rela.*` entries refer
@@ -225,16 +225,12 @@ pub fn link(opts: &cli::Options) -> error::Result<LinkOutput> {
         // archive. Include it explicitly the first time it is
         // missing.
         if let Some(ref e) = entry_root {
-            let defined = tab.symbols.contains_key(e)
-                || resolve::name_aliases(e)
-                    .iter()
-                    .any(|a| tab.symbols.contains_key(a));
-            if !defined && !live_undef.iter().any(|s| s == e) {
+            if entry.is_none() && !live_undef.iter().any(|s| s == e) {
                 live_undef.push(e.clone());
             }
         }
         if live_undef.is_empty() {
-            break tab;
+            break (tab, entry);
         }
         // Try to pull archive members that define any of the
         // remaining undefined symbols. This is the primary path
@@ -302,10 +298,7 @@ pub fn link(opts: &cli::Options) -> error::Result<LinkOutput> {
     // KEEP directives) so that layout never sees sections the
     // program cannot reach. Without this pass, an unreachable
     // section that no LDF rule places would orphan the link.
-    let entry_name = opts
-        .entry
-        .as_deref()
-        .or(ldf.processors.first().and_then(|p| p.entry.as_deref()));
+    let entry_name = resolved_entry.as_deref();
     if opts.verbose {
         eprintln!("Computing section liveness...");
     }

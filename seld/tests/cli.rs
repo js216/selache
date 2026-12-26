@@ -576,6 +576,45 @@ fn entry_in_48_bit_code_is_its_instruction_address() {
 }
 
 #[test]
+fn a_data_alias_does_not_shadow_the_startup_archive_member() {
+    let work = make_workdir("entry_archive");
+    let data = make_doj(
+        &[DojSection { name: "seg_dmda", data: &[0; 4], sh_type: 1, sh_flags: 0x3 }],
+        &[DojSymbol { name: "start.", section_index_1based: 1, value: 0, bind: 1, stype: 1 }],
+    );
+    let startup = make_doj(
+        &[DojSection { name: "seg_pmco", data: &[0; 24], sh_type: 1, sh_flags: 0x6 }],
+        &[DojSymbol { name: "start", section_index_1based: 1, value: 1, bind: 1, stype: 2 }],
+    );
+    write_file(&work, "data.doj", &data);
+    write_file(&work, "crt.dlb", &selelf::testutil::make_archive_bytes(&[("startup.doj", &startup)]));
+    let ldf = LDF_CODE_AND_DATA
+        .replace("ENTRY(_main)", "ENTRY(start)")
+        .replace("TYPE(DM RAM)", "TYPE(BW RAM)")
+        .replace("WIDTH(32)", "WIDTH(8)");
+    write_text(&work, "test.ldf", &ldf);
+
+    let (rc, _, err) = run_seld(&["-T", "test.ldf", "-o", "out.dxe", "data.doj"], &work);
+    assert_ne!(rc, 0);
+    assert!(err.contains("unresolved symbol: start"), "{err}");
+    let (rc, _, err) = run_seld(&["-T", "test.ldf", "-o", "out.dxe", "data.doj", "crt.dlb"], &work);
+    assert_eq!(rc, 0, "{err}");
+    let dxe = std::fs::read(work.join("out.dxe")).unwrap();
+    assert_eq!(read_u32(&dxe, 24), 0x0009_0001);
+}
+
+#[test]
+fn an_executable_entry_alias_uses_the_definitions_address() {
+    let work = make_workdir("entry_alias");
+    write_main_doj(&work, &[0; 24]);
+    write_text(&work, "test.ldf", &LDF_SINGLE_CODE.replace("ENTRY(_main)", "ENTRY(main.)"));
+    let (rc, _, err) = run_seld(&["-T", "test.ldf", "-o", "out.dxe", "main.doj"], &work);
+    assert_eq!(rc, 0, "{err}");
+    let dxe = std::fs::read(work.join("out.dxe")).unwrap();
+    assert_eq!(read_u32(&dxe, 24), 0x0009_0000);
+}
+
+#[test]
 fn basic_link_single_object() {
     let work = make_workdir("basic_link");
     let code: Vec<u8> = (0u8..48).collect();

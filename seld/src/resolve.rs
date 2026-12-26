@@ -311,6 +311,16 @@ pub(crate) fn aliases(
 
 /// Resolve symbols across all input objects. Build a global symbol table.
 pub fn resolve(objects: &[InputObject]) -> Result<SymbolTable> {
+    resolve_with_entry(objects, None).map(|(table, _)| table)
+}
+
+/// Resolve the entry before expanding aliases. A C variable named
+/// `start.` must not prevent ENTRY(start) from pulling startup.doj.
+/// Layout needs the actual spelling of an aliased function symbol.
+pub(crate) fn resolve_with_entry(
+    objects: &[InputObject],
+    entry: Option<&str>,
+) -> Result<(SymbolTable, Option<String>)> {
     let mut global: BTreeMap<String, ResolvedSymbol> = BTreeMap::new();
     let mut all_undefined: Vec<(String, usize)> = Vec::new();
 
@@ -358,6 +368,20 @@ pub fn resolve(objects: &[InputObject]) -> Result<SymbolTable> {
         }
     }
 
+    let entry = entry.and_then(|name| {
+        if global.contains_key(name) {
+            return Some(name.to_string());
+        }
+        name_aliases(name).into_iter().find(|alias| {
+            global.get(alias).is_some_and(|sym| {
+                objects[sym.object_idx]
+                    .sections
+                    .get(sym.section_idx as usize)
+                    .is_some_and(|sec| sec.sh_flags & elf::SHF_EXECINSTR != 0)
+            })
+        })
+    });
+
     global.extend(aliases(&global));
 
     // Check for unresolved symbols. A reference counts as resolved if
@@ -378,10 +402,7 @@ pub fn resolve(objects: &[InputObject]) -> Result<SymbolTable> {
         }
     }
 
-    Ok(SymbolTable {
-        symbols: global,
-        undefined,
-    })
+    Ok((SymbolTable { symbols: global, undefined }, entry))
 }
 
 #[cfg(test)]
