@@ -1304,6 +1304,10 @@ struct Producer {
     /// multiply: late for a move out of the PE, not for a compute
     /// (`multi`).
     multi_alu: bool,
+    /// A compute's result a data-register move carried here, as when and
+    /// after how many compute waits the compute made it, for a multiply's
+    /// wait for two near results (`operand_wait`).
+    carried: Option<(u64, u64)>,
 }
 
 impl Producer {
@@ -5169,6 +5173,11 @@ impl<'p> Machine<'p> {
             let p = self.producers[(src & 15) as usize];
             if p.late_for_move() && self.late_pending(src) {
                 self.cycles += 1;
+                // Results go on being made in it, as in a compute's wait
+                // (`operand_wait`; the board, 2026-12-25, by EMUCLK: `F3 =
+                // F1 * F4`, `S14 = R3`, which waits a cycle, then `R11 =
+                // R3 * R14 (SSI)` none).
+                self.compute_waits += 1;
             }
         }
     }
@@ -7746,6 +7755,7 @@ impl<'p> Machine<'p> {
             compute: true,
             dp_late: false,
             multi_alu: false,
+            carried: None,
         };
     }
 
@@ -7963,6 +7973,7 @@ impl<'p> Machine<'p> {
             compute: true,
             dp_late: false,
             multi_alu: false,
+            carried: None,
         };
     }
 
@@ -8021,6 +8032,7 @@ impl<'p> Machine<'p> {
             compute: true,
             dp_late: false,
             multi_alu: false,
+            carried: None,
         };
     }
 
@@ -8254,6 +8266,7 @@ impl<'p> Machine<'p> {
                     compute: true,
                     dp_late: false,
                     multi_alu: false,
+                    carried: None,
                 };
             }
             Float { rn, rx } | FloatBy { rn, rx, .. } => {
@@ -8294,6 +8307,7 @@ impl<'p> Machine<'p> {
                     compute: true,
                     dp_late: false,
                     multi_alu: false,
+                    carried: None,
                 };
             }
             Copysign { rn, rx, ry } => {
@@ -8407,6 +8421,7 @@ impl<'p> Machine<'p> {
             compute: true,
             dp_late: false,
             multi_alu: false,
+            carried: None,
         };
     }
 
@@ -8456,6 +8471,7 @@ impl<'p> Machine<'p> {
                     compute: true,
                     dp_late: false,
                     multi_alu: false,
+                    carried: None,
                 };
             }
             Fix { dst, acc, m, rx, ry } => {
@@ -8567,6 +8583,7 @@ impl<'p> Machine<'p> {
             compute: true,
             dp_late: false,
             multi_alu: false,
+            carried: None,
         };
     }
 
@@ -9655,13 +9672,17 @@ impl<'p> Machine<'p> {
             return;
         }
         // The compute's wait for its operands, and for those but the
-        // registers written over, whose wait ends with the compute's
-        // values there.
+        // late results of the registers written over, whose wait ends
+        // with the compute's values there.  A multiply's wait for two
+        // near results counts, theirs too (the board, 2026-12-25: `F3 =
+        // ABS (F1 + F4), S3 = DM(I1, M1)`, `R14 = R3`, then `R14 = R3 *
+        // R14 (SSI)`, which waits a cycle, reads the loaded R3).
         let op = Self::instr_compute(instr);
         let stall = op.map_or(0, |op| self.operand_wait(&op));
         let kept = self.producers;
         for k in (0..16).filter(|&k| o.mask & 1 << k != 0) {
-            self.producers[k] = Producer::default();
+            let p = kept[k];
+            self.producers[k] = Producer { at: p.at, compute: p.compute, carried: p.carried, ..Producer::default() };
         }
         let other = op.map_or(0, |op| self.operand_wait(&op));
         self.producers = kept;
@@ -9891,8 +9912,10 @@ impl<'p> Machine<'p> {
             }
         }
         if let Some((x, y)) = Self::mul_operands(op) {
-            let (px, py) = (self.producers[(x & 15) as usize], self.producers[(y & 15) as usize]);
-            if px.compute && py.compute {
+            // A register a move filled with a compute's result counts as
+            // made by that compute, and so does one whose S register a
+            // move filled (`made_by_compute`).
+            if let (Some(px), Some(py)) = (self.made_by_compute(x), self.made_by_compute(y)) {
                 // How near: the instructions between, and the operand waits
                 // among them, in which results go on being made (board:
                 // `F10 = F2 * F2` waits a cycle for F2 made two
@@ -9900,14 +9923,19 @@ impl<'p> Machine<'p> {
                 // two back, then none), not other waits, which hold them
                 // too (cctest_csmith_47ae4a88: `R0 = R1 * R0 (SSI)`, R1 two
                 // back across a wait for a stack load, waits a cycle).
-                let near = |r: u32, p: Producer| {
-                    let by_instructions = self.instret - p.at.min(self.instret);
+                // A wait for the register itself does not count: it is
+                // still being made (the board, 2026-12-25, by EMUCLK: `F3 =
+                // F1 * F4`, `R14 = PASS R3`, which waits a cycle for it,
+                // then `R11 = R3 * R14 (SSI)` waits a cycle more;
+                // `produced_waits`).
+                let near = |(at, waits): (u64, u64)| {
+                    let by_instructions = self.instret - at.min(self.instret);
                     if by_instructions == 0 {
                         return 0;
                     }
-                    by_instructions + self.compute_waits.saturating_sub(self.produced_waits[(r & 15) as usize])
+                    by_instructions + self.compute_waits.saturating_sub(waits)
                 };
-                match (near(x, px), near(y, py)) {
+                match (near(px), near(py)) {
                     (1, 1) => stall = stall.max(2),
                     (a, b) if a <= 2 && b <= 2 => stall = stall.max(1),
                     _ => {}
@@ -9915,6 +9943,24 @@ impl<'p> Machine<'p> {
             }
         }
         stall
+    }
+
+    /// When, and after how many compute waits, a compute made what data
+    /// register `r` holds, if one did: itself, or through a move of its
+    /// result (the board, 2026-12-25, by EMUCLK: `R3 = R1 + R4`, a float
+    /// add, a product or a float product, then `R14 = R3` or `S14 = R3`
+    /// in SISD, then `R11 = R3 * R14 (SSI)`, `R11 = R14 * R14 (SSI)` or
+    /// `F11 = F3 * F14` waits a cycle, `R11 = R14 * R7 (SSI)` and `R11 =
+    /// R3 * R7 (SSI)` none; after `R3 = R5` or a load into R3 none; in
+    /// SIMD alike).
+    fn made_by_compute(&self, r: u32) -> Option<(u64, u64)> {
+        let k = (r & 15) as usize;
+        let p = self.producers[k];
+        let own = p.compute.then_some((p.at, self.produced_waits[k]));
+        match (own, p.carried) {
+            (Some(a), Some(b)) => Some(if b.0 > a.0 { b } else { a }),
+            (a, b) => a.or(b),
+        }
     }
 
     /// Whether a compute is an ALU operation of one operand, whose
@@ -11938,6 +11984,19 @@ impl<'p> Machine<'p> {
             self.cycles += missed_in_line;
         }
         self.compute_waits += self.compute_held;
+        // A compute's wait for a late result made just before does not
+        // count for that register's nearness (`operand_wait`).
+        if self.compute_held > 0 {
+            if let Some(op) = Self::instr_compute(&instr) {
+                for r in Self::compute_reads(&op) {
+                    let k = (r & 15) as usize;
+                    let p = self.producers[k];
+                    if p.at + 1 == self.instret && p.late_for_compute() {
+                        self.produced_waits[k] += self.compute_held;
+                    }
+                }
+            }
+        }
         for (r, p) in self.producers.iter().enumerate() {
             if p.at == self.instret {
                 self.produced_cycle[r] = self.cycles;
@@ -14571,13 +14630,22 @@ impl<'p> Machine<'p> {
                         self.px = x;
                     } else if data {
                         let src = self.producers[(src_ureg & 15) as usize];
+                        let carried = self.made_by_compute(src_ureg);
                         self.set_r40(dst_ureg, v40);
                         self.producers[(dst_ureg & 15) as usize] = Producer {
                             at: self.instret,
                             dp_late: src.compute && src.at + 1 == self.instret,
+                            carried,
                             ..Producer::default()
                         };
                     } else if data40 {
+                        // An S register's move counts for its R
+                        // register's multiply, in SIMD too
+                        // (`made_by_compute`).
+                        if (src_ureg >> 4) & 0xF == 0 && (dst_ureg >> 4) & 0xF == 5 {
+                            let carried = self.made_by_compute(src_ureg);
+                            self.producers[(dst_ureg & 15) as usize].carried = carried;
+                        }
                         self.set_d40(dst_ureg, v40);
                     } else {
                         self.set_ureg(dst_ureg, v)?;
@@ -22467,6 +22535,28 @@ mod tests {
         // Not in SIMD, where the load wins at once.
         let m = at(&["BIT SET MODE1 0x200000", "NOP", "NOP", dm, "R10 = PASS R3"]);
         assert_eq!(m.rf(10), 0x11);
+        // A multiply's wait for two near results takes the read past
+        // the compute's (`a_move_of_a_result_is_near_for_a_multiply`).
+        let m = at(&[dm, "R14 = R3", "R11 = R3 * R14 (SSI)"]);
+        assert_eq!((m.rf(14), m.rf(11)), (0x300, 0x3300));
+    }
+
+    /// A move of a compute's result, into R14 or into S14, lets a
+    /// multiply of it and the result wait as for two near results; a wait
+    /// of a compute for the register itself does not take it further, one
+    /// of the move does (the board, 2026-12-25, by EMUCLK).
+    #[test]
+    fn a_move_of_a_result_is_near_for_a_multiply() {
+        let c = |first: &str, mv: &str, mul: &str| cycles(&["R1 = 3", "R4 = 5", "R5 = 7", first, mv, mul]);
+        let base = |mv: &str, mul: &str| c("NOP", mv, mul);
+        let mul = "R11 = R3 * R14 (SSI)";
+        assert_eq!(c("R3 = R1 + R4", "R14 = R3", mul), base("R14 = R3", mul) + 1);
+        assert_eq!(c("R3 = R1 + R4", "R14 = R3", "R11 = R14 * R14 (SSI)"), base("R14 = R3", "R11 = R14 * R14 (SSI)") + 1);
+        assert_eq!(c("R3 = R1 + R4", "S14 = R3", mul), base("S14 = R3", mul) + 1);
+        assert_eq!(c("R3 = R1 + R4", "R14 = R3", "R11 = R14 * R7 (SSI)"), base("R14 = R3", "R11 = R14 * R7 (SSI)"));
+        assert_eq!(c("R3 = R5", "R14 = R3", mul), base("R14 = R3", mul));
+        assert_eq!(c("F3 = F1 * F4", "R14 = PASS R3", mul), base("R14 = PASS R3", mul) + 2);
+        assert_eq!(c("F3 = F1 * F4", "S14 = R3", mul), base("S14 = R3", mul) + 1);
     }
 
     /// A product made beside a dual move in one block is ready for the
