@@ -52,19 +52,6 @@
    the two agree.  Measure the window (5 NOPs, other instructions
    between, BITDEP) and give SIMD branches its view.
 
-103. [sim] Item 98's broadcast load over a compute's result puts the
-   loaded word back into a register that the next instruction wrote
-   with the compute's value again.  Seed 1575886367 block 132: `BIT
-   SET MODE1 0xC00000`, NOP, `R11 = R11 OR LSHIFT R7 BY R9, S11 =
-   DM(I1, M0)`, `R11 = PASS R11`, `R11 = PASS R11, DM(I0, M0) = R11`:
-   the first PASS reads the compute's R11 and writes it; the board
-   keeps it (stored and in R11 after), selsim ends the window with
-   the loaded word in R11, as `over_end` takes an unchanged value
-   for no write.  With `R11 = R11 + 1` or `R12 = PASS R11` there the
-   two agree.  Also seed 161905846 block 13 (BDCST1 from the start):
-   `R1 = MAX(R12, R9), S0 = DM(I1, M1) (LW)`, then `R1 = PASS R1,
-   DM(I0, M0) = R1`: R1 after.
-
 104. [sim] A PM access near item 98's broadcast load window moves it
    on the board, not in selsim: item 100's case, but for PM loads
    and for PM accesses after the load too.  Each passes with the PM
@@ -116,17 +103,6 @@
    DM(I1, M0) (LW)`, `IF SF R11 = ASHIFT R3 BY R2, DM(I1, M1) = R8`:
    I1 after (the board 0x77, selsim 0x83); perhaps item 102's late
    SIMD view.
-
-106. [sim] Item 98's broadcast load window for a conditional compute
-   whose reader accesses through I1.  Seed 161905868 block 123
-   (BDCST1 from the start): `R13 = R8 + CI - 1, DM(I0, M0) = R1`,
-   `IF NE R12 = SAT MRB (SI), S12 = DM(I1, M1)` (NE holds), then
-   `IF NOT SF COMPU(R15, R12), DM(I1, M1) = USTAT2 (LW)`: the board's
-   COMPU reads the loaded word (CACC bit 31 set, AN clear), selsim
-   SAT's 0x7FFFFFFF (AN set).  Grid: a reader at once with a DM load
-   or store through I1 beside it, of any width and register, reads
-   the loaded word on the board; through I0 or PM, with no access,
-   or after an unconditional compute, the compute's, as in selsim.
 
 # New items (other)
 
