@@ -27,17 +27,17 @@
    address the conflict is charged to), and the replacement; make
    selsim match, rerun all their grids (none worse), A/B the corpus.
 
-98. [sim] insn_fuzz seed 1798049104 (2026-12-25, main 509d707ea),
-   block 94: stored data differs, buf[34] board ffffff00 selsim
-   a1eac600, buf[35] board dff889ff selsim dff889af.  Not timing: no
-   EMUCLK read or SF-timed jump in the block, and it is the same with
-   selsim before items 92 and 95.  Suspects: a short-word sign-extend
-   load through I9=0x7f, the immediate store PM(I8, M8) = 0x1F with
-   I8=0x85, and the dual store DM(I1, M1) = R8, PM(I8, M9) = R3 into
-   a buffer of narrow words.  Reduce it on the board, find which
-   store writes other bytes in selsim, and sweep the class (every
-   store width, immediate and dual-store form into short- and
-   byte-word memory, at every address phase).
+100. [sim] insn_fuzz seed 1798049117 block 73 (ISA; item 98's
+   OVER_SHARE group): R3 and R10 differ after `PM(I8, M8) =
+   0xDB4F9383`, then BIT SET MODE1, NOP and `R3 = R9 + CI - 1, S3 =
+   DM(I1, M0)` beside a broadcast load, `S10 = R3` and `R10 = R3 *
+   R8 (SSI)`.  The cycles between EMUCLK reads agree, but selsim
+   charges the PM store's cost on `R9 = PASS R3` two instructions on,
+   the board before the load: the read then gets the compute's R3 on
+   the board and the loaded word in selsim.  Without the PM store, or
+   with a NOP for it, it passes.  Grids g8-g10 in item 98's scratch
+   notes.  Perhaps item 99's cache footprint; find where the board
+   pays the store and move selsim's wait there.
 
 92. [sim] Bit FIFO SF view, insn_fuzz after f98d69a4e (SFDAG_SHARE
    group): seeds 1798048695 b49 (a regression of 217e28007: the wait
@@ -45,7 +45,9 @@
    only), 1798048699 b130, 1798048722 b3, 1798048749 b111,
    1798048753 b73 and 1798048763 b3 (older: an access or jump under
    SF after two pointer changes close together, or in ISA code
-   after BITEXT from pointer 0).  Board grids by ISA/VISA, every
+   after BITEXT from pointer 0); also 1798049112 b11 (SIMD, `IF NOT
+   SF R13 = DM(I0, M0)`: I0 board 68 selsim 6c, the same before item
+   98).  Board grids by ISA/VISA, every
    condition, regression tests, corpus A/B.
 
 # New items (other)
