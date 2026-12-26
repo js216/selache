@@ -25,18 +25,20 @@
    notes.  Perhaps item 99's cache footprint; find where the board
    pays the store and move selsim's wait there.
 
-101. [sim] Item 99 (fcb8ba1a0) left three conflict cache cases where
-   selsim and the board differ.  Grid s7 rows 45 and 126: a PM pair
-   whose set two units on holds one entry from an earlier pair with
-   different keys; the board treats that set as full, selsim as
-   having a free way (s7 now 4 mismatches, 3 before item 99).  Grid
-   e10: 31 cases, 30 before (total error 284 -> 229 cycles).  A pair
-   run a second time from the startup state, its two keys differing
-   and one in set 2, 6 or 7 (grid c3): the board pays one miss,
-   selsim none.  Grids and scripts in item 99's scratch notes, e10
-   from item 97's.  Measure each on the board, make selsim match,
-   rerun every grid of items 95, 97 and 99 (none worse), A/B the
-   corpus.
+101. [sim] Conflict cache leftovers after 75b4ec42a (grid c3 and
+   the corpus slowdowns fixed there).  Grid s7 rows 45 and 126 (4
+   off): the pair's set two units on holds one entry in selsim, the
+   board shares as if full; the same pair forms alone match (item
+   101's grids c14-c16), and cutting PM accesses from any earlier
+   block makes the board pay too.  Grid e10 (31 off, 224 cycles): f1
+   R0 n24 and n32, a jump loop of 24 or 32 PM reads after FLUSH
+   CACHE, 16 and 22 cycles slow since item 99's virtual entries
+   (exact without them, the grid's total 254).  Grid c17 NP and TP:
+   one pass of a loop of three or four from FLUSH CACHE leaves its
+   set full for a pair, two runs of it do not.  Corpus, against the
+   board: cctest_tinycc_115_bound_setjmp 4 cycles slow,
+   cctest_tsvc_vpvtv 2, cctest_csmith_9e6f5cea 1 fast.  Grids and
+   scripts in item 101's scratch notes.
 
 104. [sim] A PM access near item 98's broadcast load window moves it
    on the board, not in selsim: item 100's case, but for PM loads
