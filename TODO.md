@@ -38,20 +38,6 @@
    rerun every grid of items 95, 97 and 99 (none worse), A/B the
    corpus.
 
-102. [sim] A branch on SF in SIMD tests the bit FIFO pointers late.
-   insn_fuzz seed 1480163719 block 129 (SIMD), from BFFWRP 62 and
-   PEy's 0: `R14 = BITEXT (1), PM(I8, M9) = R1`, then `IF SF JUMP
-   (PC, L), ELSE R6 = BITEXT R15`.  The board does not branch and
-   runs the ELSE BITEXT in both PEs (pointers 21 and 77); selsim
-   branches (61 and 127).  Grids: after `BFFWRP = 62` (from 0 or 62
-   in either PE), `BFFWRP = 0` or `BITEXT 1`, with 0 to 4 NOPs
-   before the branch the board still tests the old pointers, with 6
-   or more the new ones; selsim the new ones at once.  In SISD, and
-   with no change before the branch (60 states and forms: either
-   pointer, ASTAT's SF bit, IF SF or IF NOT SF, with ELSE or not),
-   the two agree.  Measure the window (5 NOPs, other instructions
-   between, BITDEP) and give SIMD branches its view.
-
 104. [sim] A PM access near item 98's broadcast load window moves it
    on the board, not in selsim: item 100's case, but for PM loads
    and for PM accesses after the load too.  Each passes with the PM
@@ -77,32 +63,6 @@
    access is a raw word (an exclusive half-word load, Type 3d, or
    `PM(n, I8)`, Type 4b) and which pass with it as a NOP.  Start
    from item 100's finding and check these after it.
-
-105. [sim] Item 92's view of the bit FIFO pointer for a conditional
-   DAG access misses after a pointer write close before it.  Seed
-   1575886402 block 11, from BFFWRP 0: `BFFWRP = 110`, `BITDEP R7 BY
-   26` (110 to 136, which wraps to 8), `R14 = MAX(R8, R3)`, `IF NOT
-   SF R2 = CLIP R6 BY R1, R8 = DM(I0, M0)`, `R9 = DM(0, I0)`, `F4 =
-   F3 * F7, R1 = FIX F11 BY R15`, `R1 = MR0B, R11 = DM(I0, M1)`: the
-   board leaves I0 unstepped by the conditional access (R11 and I0
-   from it), selsim steps it.  Grid: the same from 0 to 40 or 64 by
-   the write, BITDEP by 10 or 30 or a NOP for it: the board does not
-   step, selsim does; a write to 20, BITDEP alone (0 to 26) or a
-   start at 110 agree; with the access one later (a NOP more) the
-   board steps and selsim not; one earlier, both step; without the
-   `R9 = DM(0, I0)` or the FIX after, they agree.  Also seed
-   161905909 block 65, from BFFWRP 82: `BFFWRP = R14` (127), `BITDEP
-   R12 BY 12` (wraps to 11), NOP, `IF SF COMP(R3, R6), DM(I0, M0) =
-   R10`, NOP, `R1 = I0`, `F0 = F15 + F12`, `F0 = RSQRTS F0, R6 =
-   DM(I0, M0), PM(I8, M9) = R7`: I0 and R6 (the board steps I0 once,
-   selsim twice).  Seed 161905944 block 45, from 64: `BFFWRP = 2`,
-   `IF NOT SF R11 = R11 OR LSHIFT R12 BY -23`, `R13 = BITEXT R3`,
-   NOP, `IF NOT SF DM(I0, M0) = R6`, `R7 = DM(3, I0)`: R7 from
-   another word.  In SIMD, seed 161905946 block 35 (ISA), from 64
-   in both PEs: `BFFWRP = R13` (0), `IF NOT SF F11 = PASS F12, PX =
-   DM(I1, M0) (LW)`, `IF SF R11 = ASHIFT R3 BY R2, DM(I1, M1) = R8`:
-   I1 after (the board 0x77, selsim 0x83); perhaps item 102's late
-   SIMD view.
 
 # New items (other)
 
