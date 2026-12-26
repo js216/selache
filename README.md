@@ -37,6 +37,14 @@ Example workflow:
     seld -proc ADSP-21569 -T app.ldf -o app.dxe main.doj start.doj
     selload -proc ADSP-21569 -o app.ldr app.dxe
 
+Use `selcc -include config.h` to read a header before each C source.
+Repeat the option for more headers in order. The search starts in the
+working directory, then checks `-I` directories and built-in headers.
+Quoted includes inside a header start beside that header. With `-c -MMD`,
+the dependency file lists the headers opened on disk. Check for
+`preinclude` in the output of `selcc -features` before using this option
+with older builds.
+
 ### Calling convention
 
 selcc and libsel use the registers as the SHARC+ C run-time model does,

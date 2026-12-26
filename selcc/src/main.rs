@@ -29,6 +29,7 @@ fn print_usage() {
     eprintln!("  -o <file>           output file (- is stdout with -E and -S)");
     eprintln!("  -proc <name>        processor to compile, assemble and link for");
     eprintln!("  -I <dir>            directory searched for headers (repeatable)");
+    eprintln!("  -include <file>     read a header before each C input (repeatable)");
     eprintln!("  -D <name>[=<val>]   define a macro");
     eprintln!("  -U <name>           undefine a macro");
     eprintln!("  -no-std-inc         do not use the built-in headers");
@@ -227,6 +228,27 @@ fn drive_link(opts: &cli::Options) -> error::Result<()> {
     Ok(())
 }
 
+/// Keep a file name one word in a make rule. A user-supplied -MT is
+/// already make syntax and goes into the rule verbatim.
+fn make_path(path: &str) -> String {
+    let mut text = String::new();
+    let mut slashes = 0;
+    for c in path.chars() {
+        match c {
+            ' ' | '\t' | '#' | ':' => {
+                for _ in 0..=slashes {
+                    text.push('\\');
+                }
+            }
+            '$' => text.push('$'),
+            _ => {}
+        }
+        text.push(c);
+        slashes = if c == '\\' { slashes + 1 } else { 0 };
+    }
+    text
+}
+
 /// Write a make dependency file for -MMD: the object depends on the source
 /// and on every header that was opened.  With -MP each header also gets an
 /// empty target of its own, so deleting a header does not wedge the build
@@ -245,13 +267,13 @@ fn write_depfile(
         .dep_output
         .clone()
         .unwrap_or_else(|| replace_ext(object, "d"));
-    let target = opts.dep_target.clone().unwrap_or_else(|| object.to_string());
+    let target = opts.dep_target.clone().unwrap_or_else(|| make_path(object));
 
-    let mut text = format!("{target}: {input}");
+    let mut text = format!("{target}: {}", make_path(input));
 
     for d in deps {
         text.push_str(" \\\n  ");
-        text.push_str(d);
+        text.push_str(&make_path(d));
     }
 
     text.push('\n');
@@ -259,7 +281,7 @@ fn write_depfile(
     if opts.dep_phony {
         for d in deps {
             text.push('\n');
-            text.push_str(d);
+            text.push_str(&make_path(d));
             text.push_str(":\n");
         }
     }

@@ -191,7 +191,31 @@ impl Preprocessor {
     /// Process source text, resolving all preprocessor directives.
     /// Returns the processed source text.
     pub fn process(&mut self, source: &str, filename: &str) -> Result<String> {
-        Ok(self.process_inner(source, filename, 0)?.replace(UCN, ""))
+        self.process_with_includes(source, filename, &[])
+    }
+
+    pub(crate) fn process_with_includes(
+        &mut self,
+        source: &str,
+        filename: &str,
+        headers: &[String],
+    ) -> Result<String> {
+        if headers.is_empty() {
+            return Ok(self.process_inner(source, filename, 0)?.replace(UCN, ""));
+        }
+        // A command-line header starts its quoted search in the working
+        // directory. Its own includes then start beside that header.
+        let mut text = String::new();
+        for name in headers {
+            let header = self.read_include(name, true, "<command line>", 0, 0)?;
+            text.push_str(&header);
+            if !header.ends_with('\n') {
+                text.push('\n');
+            }
+        }
+        text.push_str(&line_marker(1, filename));
+        text.push_str(&self.process_inner(source, filename, 0)?);
+        Ok(text.replace(UCN, ""))
     }
 
     fn process_inner(&mut self, source: &str, filename: &str, depth: u32) -> Result<String> {
@@ -948,6 +972,17 @@ impl Preprocessor {
             }
         };
 
+        self.read_include(&inc_file, search_local, filename, line, depth)
+    }
+
+    fn read_include(
+        &mut self,
+        inc_file: &str,
+        search_local: bool,
+        filename: &str,
+        line: u32,
+        depth: u32,
+    ) -> Result<String> {
         // Normalize backslash paths (Windows-style) to forward slashes.
         let inc_file = inc_file.replace('\\', "/");
 
