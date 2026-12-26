@@ -257,10 +257,11 @@ class Gen:
 
     def sfdag(self, r):
         """A change of the bit FIFO's pointer (or, at times, an operation
-        that keeps it), zero to five fillers, an access, MODIFY or compute
-        with an access by I0 or I8 under SF or NOT SF, zero to two
-        fillers, then an access by that I register or a read of it,
-        drawn from r (`stale`)."""
+        that keeps it), at times a second close behind, zero to five
+        fillers, an access, MODIFY or compute with an access by I0 or I8
+        under SF or NOT SF, zero to two fillers (or, at times, an ALU
+        compute and a Type 10a ELSE access by I0), then an access by that
+        I register or a read of it, drawn from r (`stale`)."""
         own, self.r = self.r, r
         try:
             return self.sfdag_in(r)
@@ -318,7 +319,22 @@ class Gen:
         o = r.randrange(-3, 4)
         use = r.choice([f"{e} = {acc}", f"{acc} = {e}", f"{e} = {'DM' if dm else 'PM'}({o}, {i})",
                         f"{'DM' if dm else 'PM'}({o}, {i}) = {e}", f"MODIFY ({i}, {m})", f"{e} = {i}"])
-        return [change] + fill(r.randrange(6)) + [f"IF {cond} {mid}"] + fill(r.randrange(3)) + [use]
+        out = [change] + fill(r.randrange(6)) + [f"IF {cond} {mid}"] + fill(r.randrange(3)) + [use]
+        # Drawn after the rest, so that the blocks of earlier seeds keep
+        # what they had: now and then a second change close behind the
+        # first (a use may see the pointer between them), and in ISA
+        # code a Type 10a ELSE access by I0 after an ALU compute that
+        # sets the flags it tests (its read after the wait for them).
+        if r.random() < 0.3:
+            second = r.choice([f"BFFWRP = {r.randrange(128)}", f"{self.R()} = BITEXT {r.randrange(1, 48)}",
+                               f"BITDEP {self.R()} BY {r.randrange(1, 33)}"])
+            out[1:1] = fill(r.randrange(3)) + [second]
+        if dm and self.isa and r.random() < 0.3:
+            k = out.index(f"IF {cond} {mid}") + 1
+            ec = r.choice(["EQ", "NE", "GT", "LT", "GE", "LE"])
+            out[k:] = [self.alu()] + fill(r.randrange(2)) + [f"IF {ec} JUMP (PC, %L1), ELSE {r.choice([f'{e} = {acc}', f'{acc} = {e}'])}",
+                                                             self.comp(), "%L1:", use]
+        return out
 
     def mul(self):
         r, n, x, y = self.r, self.R(), self.R(), self.R()
@@ -903,7 +919,8 @@ def block(r, k, length):
         body.insert(n, t)
     rf = random.Random(st["BFF0"] * 23 + st["BFF1"] * 29 + st["I9"] * 31)
     if rf.random() < SFDAG_SHARE:
-        body.insert(rf.randrange(len(body) + 1), g.sfdag(rf))
+        t = [re.sub(r"%L(\d)", lambda m: f"%L{10 * (length + 1) + int(m.group(1))}", x) for x in g.sfdag(rf)]
+        body.insert(rf.randrange(len(body) + 1), t)
     ro = random.Random(st["BFF0"] * 37 + st["BFF1"] * 41 + st["I9"] * 43 + 1)
     if ro.random() < OVER_SHARE:
         body.insert(ro.randrange(len(body) + 1), g.over(ro))
