@@ -39,9 +39,9 @@ ENV_STAMP := $(BUILD)/sel/selcc_env
 $(shell mkdir -p $(BUILD)/sel; [ "$$(cat $(ENV_STAMP) 2>/dev/null)" = '$(SELCC_ENV)' ] || printf '%s' '$(SELCC_ENV)' > $(ENV_STAMP))
 MAKEFILE_DEPS += $(ENV_STAMP)
 
-LIBSEL_SUBS   := $(notdir $(patsubst %/,%,$(dir $(wildcard $(LIBSEL_SRC)/*/.))))
-LIBSEL_C_SRCS := $(filter-out $(LIBSEL_SRC)/support/exit.c,$(foreach s,$(LIBSEL_SUBS),$(wildcard $(LIBSEL_SRC)/$(s)/*.c)))
-LIBSEL_S_SRCS := $(foreach s,$(LIBSEL_SUBS),$(wildcard $(LIBSEL_SRC)/$(s)/*.s))
+LIBSEL_SUBS   := $(sort $(notdir $(patsubst %/,%,$(dir $(wildcard $(LIBSEL_SRC)/*/.)))))
+LIBSEL_C_SRCS := $(sort $(filter-out $(LIBSEL_SRC)/support/exit.c,$(foreach s,$(LIBSEL_SUBS),$(wildcard $(LIBSEL_SRC)/$(s)/*.c))))
+LIBSEL_S_SRCS := $(sort $(foreach s,$(LIBSEL_SUBS),$(wildcard $(LIBSEL_SRC)/$(s)/*.s)))
 
 libsel_obj = lib_$(notdir $(patsubst %/,%,$(dir $(1))))_$(basename $(notdir $(1))).doj
 
