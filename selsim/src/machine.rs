@@ -2067,6 +2067,12 @@ pub struct Machine<'p> {
     sf_dag: [Option<(u64, u32, u32, u8, bool)>; 64],
     /// The `sf_dag` entries a read as a register does not see.
     sf_dag_acc_only: u64,
+    /// In SIMD, a branch with an ELSE compute: (instruction, whether
+    /// it jumps), for `else_fifo_both`.
+    else_fifo: Option<(u64, bool)>,
+    /// The I registers `sf_dag_restore` put back to their own values
+    /// after PEx's half: (instruction, mask), for PEy's (`simd_y`).
+    sf_restored: (u64, u16),
     /// The misses the last instruction to add to `due_early` added:
     /// (that instruction, when they fall due), which do not hold the
     /// next instruction's DAG back (`sf_dag_read`).
@@ -3129,6 +3135,8 @@ impl<'p> Machine<'p> {
             sf_tested: std::cell::Cell::new([None, None]),
             sf_dag: [None; 64],
             sf_dag_acc_only: 0,
+            else_fifo: None,
+            sf_restored: (u64::MAX, 0),
             dues_added: (u64::MAX, Vec::new()),
             fwd_stale: [None, None],
             fwd_force: None,
@@ -5623,7 +5631,16 @@ impl<'p> Machine<'p> {
         let alt = if real {
             dag_before
         } else {
+            // From the DAG registers as the instruction read them, an
+            // earlier entry's value in place (the board, 2026-12-26, grid
+            // c2: from 64 `BFFWRP = 0`, `IF NOT SF R4 = DM(I1, M0)` run,
+            // `IF SF DM(I1, M1) = R8` not run, then `R5 = DM(0, I1)` loads
+            // from I1 plus M1 alone, the first's step not seen and the
+            // second's seen; insn_fuzz seed 161905946, block 35).
             let mut sh = self.clone();
+            for (k, &v) in dag_before.iter().enumerate() {
+                sh.set_dag_reg(k, v);
+            }
             sh.fwd_force = Some((now, false));
             sh.trace = false;
             if sh.exec(instr, pc, next, in_delay).is_err() {
@@ -5688,7 +5705,7 @@ impl<'p> Machine<'p> {
             _ => [usize::MAX; 2],
         };
         for k in 0..64 {
-            let extra = if else_dag.contains(&k) { self.flag_held } else { 0 };
+            let extra = if else_dag.contains(&k) { self.flag_held.saturating_sub(self.cond_wait) } else { 0 };
             if let Some(v) = self.sf_dag_read(k, read == Some(k), extra) {
                 put.push((k, v, self.dag_reg(k)));
                 self.set_dag_reg(k, v);
@@ -5727,9 +5744,13 @@ impl<'p> Machine<'p> {
     /// After it: the registers it did not write back to their own
     /// values; one it wrote keeps what it wrote, from the value read.
     fn sf_dag_restore(&mut self, put: Vec<(usize, u32, u32)>) {
+        self.sf_restored = (self.instret, 0);
         for (k, v, own) in put {
             if self.dag_reg(k) == v {
                 self.set_dag_reg(k, own);
+                if k < 16 {
+                    self.sf_restored.1 |= 1 << k;
+                }
             } else {
                 self.sf_dag[k] = None;
             }
@@ -5739,11 +5760,18 @@ impl<'p> Machine<'p> {
     /// The cycle whose pointer a DAG register's use sees, by the one a
     /// branch sees: four later for a read as a register, earlier by the
     /// conflict misses just added for one by the DAG, a cycle later
-    /// where a store waits.
+    /// where a store waits, and after the wait of the instruction's
+    /// compute for its operands (the board, 2026-12-26, grids c1 and c3:
+    /// from 0 `BFFWRP = 110`, a NOP, `IF NOT SF R8 = DM(I0, M0)` not run,
+    /// up to three NOPs, then a multiply, a float add or a fixed-point
+    /// product and `R11 = DM(I0, M1)` beside a compute waiting a cycle for
+    /// it steps from I0 as stepped one instruction less long than beside
+    /// one that does not wait; insn_fuzz seeds 1575886402, block 11, and
+    /// 161905909, block 65).
     fn sf_dag_then(&self, as_reg: bool) -> u64 {
         let then = self.branch_now().saturating_sub(1);
         let then = if as_reg { then + 4 } else { then.saturating_sub(self.dues_just_added()) };
-        then + u64::from(self.store_held_at == self.instret)
+        then + u64::from(self.store_held_at == self.instret) + self.cond_wait
     }
 
     /// The value DAG register `k` (`dag_reg`) reads (`sf_dag_after`),
@@ -9490,6 +9518,18 @@ impl<'p> Machine<'p> {
         // insn_fuzz seed 1159243076).
         if cond != 31 && late {
             self.late_cond_shift = (self.instret, writes.iter().map(|r| r & 15).collect());
+        } else if matches!(cond, 14 | 30) && self.fifo_ran.iter().any(|&at| at.wrapping_add(1) == self.instret) {
+            // Under SF or NOT SF right after a bit FIFO operation, the
+            // next shift waits a cycle, one reading its result too (the
+            // board, 2026-12-26, grid t1, by EMUCLK: from pointer 64
+            // `BFFWRP = 2`, `BFFWRP = R4`, BITEXT 4 or BITDEP by 4, then
+            // `IF NOT SF R11 = R11 OR LSHIFT R12 BY -23`, `IF SF R11 =
+            // LSHIFT R12 BY -23` or by a register, run or not, then
+            // BITEXT, `R13 = LSHIFT R3 BY 2` or `R13 = LSHIFT R11 BY 2`
+            // waits; an add there, an add under SF before it, or the
+            // shift unconditional or after a NOP, none; insn_fuzz seed
+            // 161905944, block 45).
+            self.late_cond_shift = (self.instret, Vec::new());
         }
     }
 
@@ -9533,6 +9573,58 @@ impl<'p> Machine<'p> {
         let res = self.compute(op);
         (self.bff, self.bffwrp, self.bffwrp_hist) = fifo;
         res
+    }
+
+    /// In SIMD a branch's ELSE compute that is a bit FIFO operation moves
+    /// both elements' FIFOs when the branch does not jump and neither
+    /// when it does, whichever element's own test ran it, as out of SIMD
+    /// (`branch_compute`, `fifo_beside_skipped_else`): the jump tests SF
+    /// six cycles late, the ELSE at once, and right after a change of a
+    /// pointer the two disagree (the board, 2026-12-26, grid b1: from
+    /// pointers 62 and 0, `BFFWRP = 62` or `R14 = BITEXT 1`, up to four
+    /// NOPs, then `IF SF JUMP (PC, L), ELSE R6 = BITEXT R15` does not jump
+    /// and moves both pointers, though both elements' ELSE tests skip it;
+    /// from 62 and 62, `BFFWRP = 0` there jumps and moves neither, though
+    /// both run it; insn_fuzz seed 1480163719, block 129).
+    fn note_else_fifo(&mut self, taken: bool) {
+        if self.simd && !self.pey {
+            self.else_fifo = Some((self.instret, taken));
+        }
+    }
+
+    /// A branch's ELSE compute that is a bit FIFO operation (`else_fifo`).
+    fn else_fifo_op(instr: &Instruction) -> Option<ComputeOp> {
+        let op = match *instr {
+            Instruction::BranchCompute { compute: c, .. } | Instruction::IndirectBranch { compute: Some(c), .. } if c.els => c.op,
+            Instruction::Return { compute: Some(op), els: true, .. } | Instruction::JumpElseMove { compute: Some(op), .. } => op,
+            _ => return None,
+        };
+        Self::is_fifo_op(&op).then_some(op)
+    }
+
+    /// The two FIFOs' bits, pointers and pointer histories.
+    fn fifo_pair(&self) -> FifoPair {
+        let y = &*self.fifo_y;
+        ((self.bff, self.bffwrp, self.bffwrp_hist.clone()), (y.bff, y.bffwrp, y.hist.clone()))
+    }
+
+    /// After both elements' halves: `note_else_fifo`'s rule, from the
+    /// FIFOs as they were before the instruction (`fifo_pair`).
+    fn else_fifo_both(&mut self, op: &ComputeOp, before: FifoPair) -> Result<(), String> {
+        let Some((at, taken)) = self.else_fifo.take() else { return Ok(()) };
+        if at != self.instret {
+            return Ok(());
+        }
+        if taken {
+            let ((b, w, h), (by, wy, hy)) = before;
+            (self.bff, self.bffwrp, self.bffwrp_hist) = (b, w, h);
+            let y = &mut *self.fifo_y;
+            (y.bff, y.bffwrp, y.hist) = (by, wy, hy);
+        } else if self.fifo_ran.iter().all(|&r| r != self.instret) {
+            self.fifo_beside_skipped_else(op)?;
+            self.as_pey(|m| m.fifo_beside_skipped_else(op))?;
+        }
+        Ok(())
     }
 
     /// The other way round: an ELSE compute that SF's test skips beside
@@ -11889,6 +11981,7 @@ impl<'p> Machine<'p> {
             _ => Vec::new(),
         };
         self.over_begin(&instr);
+        let else_fifo = Self::else_fifo_op(&instr).filter(|_| simd).map(|op| (op, self.fifo_pair()));
         let halted = self.exec(&instr, pc, next, in_delay);
         self.over_end();
         self.over_by_load();
@@ -12256,6 +12349,10 @@ impl<'p> Machine<'p> {
             let ran = self.fifo_ran.map(|at| at == self.instret);
             if ran[0] != ran[1] {
                 self.fifo_shadow(&instr, ran[0])
+                    .map_err(|e| Self::stop(format!("{e} at 0x{pc:x} ({}): {}", self.prog.locate(pc), dec.text)))?;
+            }
+            if let Some((op, before)) = else_fifo {
+                self.else_fifo_both(&op, before)
                     .map_err(|e| Self::stop(format!("{e} at 0x{pc:x} ({}): {}", self.prog.locate(pc), dec.text)))?;
             }
             let _ = self.as_pey(|m| {
@@ -13530,7 +13627,19 @@ impl<'p> Machine<'p> {
         // either element's condition holds (the board, 2026-12-07: `IF EQ
         // R6 = DM(I2, M3)`, `IF EQ DM(I2, M3) = R6`, `IF EQ R6 = DM(I2,
         // 1)` and `IF EQ MODIFY (I2, M3)` with EQ in PEy alone).
+        // One PEx's half left as `sf_dag` had it read, put back to its own
+        // value, PEy's half moves from the value read, for good (the
+        // board, 2026-12-26, grid c2: in SIMD from pointers 64 and 64,
+        // `BFFWRP = R13` to 0 and 123, then `IF NOT SF R4 = DM(I1, M0)`
+        // run by PEx, then `IF SF DM(I1, M1) = R8` run by PEy steps I1
+        // from I1 as not stepped by the first; insn_fuzz seed 161905946,
+        // block 35).
+        let (at, restored) = self.sf_restored;
         for k in (0..16).filter(|&k| after[k] != before[k]) {
+            if at == self.instret && restored & 1 << k != 0 && self.i[k] != before[k] {
+                self.sf_dag[k] = None;
+                continue;
+            }
             self.i[k] = after[k];
         }
         res.map(|_| ())
@@ -13655,6 +13764,9 @@ impl<'p> Machine<'p> {
                 // `R13 = TRUNC F12` reads R12 as it was, `R13 = R12` as
                 // made; with `IF NOT SF` or a NOP between, as made;
                 // insn_fuzz seed 272940853).
+                if els && compute.is_some() {
+                    self.note_else_fifo(taken);
+                }
                 let fwd_alt = compute.and_then(|c| self.sf_fwd_alt(cond, els, &c, els != x_cond));
                 if let Some(c) = compute.filter(|_| els != x_cond) {
                     self.branch_compute(&c, els && taken, cond)?;
@@ -13791,6 +13903,9 @@ impl<'p> Machine<'p> {
                 // register as it is), as a compute under SF does
                 // (`fwd_after`).
                 let runs = compute.els != x_cond;
+                if compute.els {
+                    self.note_else_fifo(taken);
+                }
                 let fwd_alt = self.sf_fwd_alt(cond, compute.els, &compute.op, runs);
                 if runs {
                     self.branch_compute(&compute.op, compute.els && taken, cond)?;
@@ -14179,6 +14294,9 @@ impl<'p> Machine<'p> {
                     // (M8, I13), R12 = R6 - R8` and its ELSE form, then `R13
                     // = PASS R12` or `R13 = R12 + R6`; insn_fuzz seed
                     // 272940853's probes).
+                    if c.els {
+                        self.note_else_fifo(taken);
+                    }
                     let fwd_alt = self.sf_fwd_alt(cond, c.els, &c.op, c.els != x_cond);
                     if c.els != x_cond {
                         self.branch_compute(&c.op, c.els && taken, cond)?;
@@ -14274,6 +14392,9 @@ impl<'p> Machine<'p> {
                     self.cond_both(cond, false)?
                 };
                 self.jump_x = jump;
+                if compute.is_some() {
+                    self.note_else_fifo(jump);
+                }
                 self.else_dag_end = 0;
                 if !jump && dm.write {
                     self.else_store_at = self.instret;
@@ -15752,6 +15873,9 @@ fn round_to_float_bits(m: f64) -> f64 {
     let ulp = f64::from_bits(((e - 23 + 1023) as u64) << 52);
     (m / ulp).round_ties_even() * ulp
 }
+
+/// Both bit FIFOs, PEx's and PEy's: (bits, pointer, pointer history).
+type FifoPair = ((u64, u32, Vec<(u64, u32)>), (u64, u32, Vec<(u64, u32)>));
 
 #[cfg(test)]
 mod tests {
@@ -26116,6 +26240,164 @@ mod tests {
             let keys = cache_keys(&m);
             assert!(!keys.is_empty(), "{passes} passes");
             assert_eq!(m.conflict_cache.set_full(keys[0]), full, "{passes} passes: {keys:x?}");
+        }
+    }
+
+    /// A conditional access under SF that the pointer a branch sees
+    /// skips and one that it runs, after the first has stepped: the
+    /// second's DAG moves from the register as the first left it for the
+    /// DAG, not stepped; in SIMD, run by PEy, for good (insn_fuzz seed
+    /// 161905946, block 35).
+    #[test]
+    fn an_sf_dag_step_after_a_hidden_one_moves_from_the_value_read() {
+        let r = |simd: bool, a: &str, b: &str, rd: &str| {
+            let mut l = vec!["I1 = 0x2C0080", "M0 = 1", "M1 = -2"];
+            l.extend(["NOP"; 8]);
+            l.extend(["BFFWRP = R13", a, b, rd]);
+            let p = Box::leak(Box::new(program(&l)));
+            let mut m = zeroed(p);
+            m.mode1 = MODE1_CBUFEN | MODE1_RND32 | if simd { MODE1_PEYEN } else { 0 };
+            m.peyen_lag = simd;
+            m.bffwrp = 64;
+            m.fifo_y.bffwrp = 64;
+            // PEy's pointer from S13 to 123, PEx's from R13 to 0.
+            m.s[13] = 123 << 8;
+            for a in (0x2C0074..0x2C008C).step_by(4) {
+                m.write32(a, a).unwrap();
+            }
+            assert_eq!(m.run(1000), Stop::Halted);
+            (m.rf(5), m.i[1])
+        };
+        for a in ["IF NOT SF R4 = DM(I1, M0)", "IF NOT SF F11 = PASS F12, PX = DM(I1, M0) (LW)"] {
+            for b in ["IF SF DM(I1, M1) = R8", "IF SF R11 = ASHIFT R3 BY R2, DM(I1, M1) = R8"] {
+                // SIMD: PEx runs the first, PEy the second, from I1 as not
+                // stepped by the first.
+                assert_eq!(r(true, a, b, "R5 = I1"), (0x2C0078, 0x2C0078), "{a} {b}");
+                // SISD: a read as a register sees I1 as stepped by the first
+                // alone, an access right after as the DAG has both.
+                assert_eq!(r(false, a, b, "R5 = I1"), (0x2C0084, 0x2C0084), "{a} {b}");
+                assert_eq!(r(false, a, b, "R5 = DM(0, I1)"), (0x2C0078, 0x2C0084), "{a} {b}");
+            }
+        }
+    }
+
+    /// A shift under SF right after a bit FIFO operation leaves the next
+    /// shift a cycle to wait (insn_fuzz seed 161905944, block 45).
+    #[test]
+    fn a_shift_after_a_shift_under_sf_set_just_before_waits() {
+        let r = |ch: &str, f: &str, n: &str| {
+            let mut l = vec!["BFFWRP = 64", "R4 = 2", "R1 = 3"];
+            l.extend(["NOP"; 8]);
+            l.extend(["R10 = EMUCLK", ch, f, n, "R5 = EMUCLK", "R5 = R5 - R10"]);
+            let p = Box::leak(Box::new(program(&l)));
+            let mut m = zeroed(p);
+            m.mode1 = MODE1_CBUFEN | MODE1_RND32;
+            assert_eq!(m.run(1000), Stop::Halted);
+            m.rf(5)
+        };
+        let fs = ["IF NOT SF R11 = R11 OR LSHIFT R12 BY -23", "IF SF R11 = LSHIFT R12 BY -23", "IF NOT SF R11 = LSHIFT R12 BY R1",
+                  "IF NOT SF R11 = R12 + 1", "R11 = LSHIFT R12 BY 3"];
+        let ns = ["R13 = BITEXT R3", "R13 = LSHIFT R3 BY 2", "R13 = LSHIFT R11 BY 2", "R13 = R3 + 1", "NOP"];
+        for ch in ["BFFWRP = 2", "BFFWRP = R4", "R13 = BITEXT 4", "BITDEP R3 BY 4"] {
+            for (a, f) in fs.iter().enumerate() {
+                for (b, n) in ns.iter().enumerate() {
+                    let wait = u32::from(a < 3 && b < 3);
+                    assert_eq!(r(ch, f, n), r("NOP", f, n) + wait, "[{ch}] [{f}] [{n}]");
+                }
+            }
+        }
+    }
+
+    /// A DAG register's use sees the pointer a branch sees after its
+    /// own compute's wait for operands: a step under SF it would still
+    /// read where it does not wait it reads as not made, and the other
+    /// way (insn_fuzz seeds 1575886402, block 11, and 161905909, block
+    /// 65).
+    #[test]
+    fn a_sf_dag_use_sees_the_pointer_after_its_compute_s_wait() {
+        let r = |body: &[&str]| {
+            let mut l = vec!["I0 = 0x2C0080", "M0 = 1", "M1 = -2", "R7 = 0x12345", "BFFWRP = 0"];
+            l.extend(["NOP"; 8]);
+            l.extend(body);
+            let p = Box::leak(Box::new(program(&l)));
+            let mut m = zeroed(p);
+            m.mode1 = MODE1_CBUFEN | MODE1_RND32;
+            assert_eq!(m.run(1000), Stop::Halted);
+            m.i[0]
+        };
+        // From 0 to 110 to 8, `IF NOT SF` run: the last access, waiting a
+        // cycle for MR0B after the multiply, sees 110 and I0 as not
+        // stepped; one sooner (no R9) it sees 0, one later (a NOP before
+        // the access) 8, without the wait (no multiply) 0: as stepped.
+        let a = "IF NOT SF R2 = CLIP R6 BY R1, R8 = DM(I0, M0)";
+        let f = "F4 = F3 * F7, R1 = FIX F11 BY R15";
+        let z = "R1 = MR0B, R11 = DM(I0, M1)";
+        let pre = ["BFFWRP = 110", "BITDEP R7 BY 26", "R14 = MAX(R8, R3)"];
+        for (n, mid, i0) in [("waits", vec![a, "R9 = DM(0, I0)", f, z], 0x2C0078), ("sooner", vec![a, f, z], 0x2C007C),
+                             ("later", vec!["NOP", a, "R9 = DM(0, I0)", f, z], 0x2C007C),
+                             ("no wait", vec![a, "R9 = DM(0, I0)", "NOP", z], 0x2C007C)] {
+            let b: Vec<&str> = pre.iter().copied().chain(mid).collect();
+            assert_eq!(r(&b), i0, "{n}");
+        }
+        // From 82 to 127 to 11, `IF SF` not run: the load waiting for F0
+        // sees 11 and I0 as not stepped, without the add before it 127.
+        let a = "IF SF COMP(R3, R6), DM(I0, M0) = R10";
+        let z = "F0 = RSQRTS F0, R6 = DM(I0, M0)";
+        for (add, i0) in [("F0 = F15 + F12", 0x2C0084), ("NOP", 0x2C0088)] {
+            let b = ["BFFWRP = 82", "NOP", "NOP", "NOP", "NOP", "NOP", "NOP", "NOP", "R14 = 127", "R12 = 0x12345", "BFFWRP = R14",
+                     "BITDEP R12 BY 12", "NOP", a, "NOP", "R1 = I0", add, z];
+            assert_eq!(r(&b), i0, "{add}");
+        }
+    }
+
+    /// In SIMD a branch's ELSE BITEXT moves both elements' bit FIFOs
+    /// when the branch does not jump and neither when it does, by the
+    /// pointers the branch sees, five cycles late (insn_fuzz seed
+    /// 1480163719, block 129).
+    #[test]
+    fn a_simd_branch_s_else_fifo_op_goes_by_the_jump() {
+        let r = |x: u32, y: u32, ch: &str, k: usize, form: &str| {
+            let mut l: Vec<String> = ["R15 = 40", "I0 = 0x2C0080", "M1 = 1", "I13 = 0", "M13 = 0"].map(str::to_owned).to_vec();
+            l.extend(std::iter::repeat_n("NOP".to_owned(), 8));
+            let mut sub = vec![ch.to_owned()];
+            sub.extend(std::iter::repeat_n("NOP".to_owned(), k));
+            if form.contains("RTS") {
+                // A CALL over a jump to the end, then the change and the
+                // return, R1 + 1 where it does not return.
+                l.extend(["CALL (PC, 2)".to_owned(), format!("JUMP (PC, {})", sub.len() + 4)]);
+                l.extend(sub);
+                l.extend([form.to_owned(), "R1 = R1 + 1".to_owned(), "RTS".to_owned()]);
+            } else {
+                l.extend(sub);
+                l.extend([form.to_owned(), "R1 = R1 + 1".to_owned()]);
+                // The indirect jump's target, past R1 + 1.
+                l[3] = format!("I13 = 0x{:x}", 0x100 + l.len());
+            }
+            l.push("NOP".to_owned());
+            let p = Box::leak(Box::new(program(&l.iter().map(String::as_str).collect::<Vec<_>>())));
+            let mut m = zeroed(p);
+            m.mode1 = MODE1_CBUFEN | MODE1_RND32 | MODE1_PEYEN;
+            m.peyen_lag = true;
+            m.bffwrp = x;
+            m.fifo_y.bffwrp = y;
+            assert_eq!(m.run(1000), Stop::Halted);
+            (m.rf(1), m.bffwrp, m.fifo_y.bffwrp)
+        };
+        for form in ["IF SF JUMP (PC, 2), ELSE R6 = BITEXT R15", "IF SF JUMP (PC, 2), ELSE R6 = BITEXT R15, R11 = DM(I0, M1)",
+                     "IF SF JUMP (M13, I13), ELSE R6 = BITEXT R15", "IF SF RTS, ELSE R6 = BITEXT R15"] {
+            for k in [0, 4, 5, 6] {
+                let late = k < 5;
+                // From 62 and 0 (or 0 and 62) to 62: not taken while the
+                // branch sees PEy's (PEx's) old pointer, both moved by 40.
+                for (x, y, ch) in [(62, 0, "BFFWRP = 62"), (0, 62, "BFFWRP = 62")] {
+                    let want = if late { (1, 22, 22) } else { (0, 62, 62) };
+                    assert_eq!(r(x, y, ch, k, form), want, "{form} {x} {y} [{ch}] k{k}");
+                }
+                assert_eq!(r(62, 0, "R14 = BITEXT 1", k, form), if late { (1, 21, 87) } else { (0, 61, 127) }, "{form} BITEXT k{k}");
+                // From 62 and 62 to 0: taken while it sees the old ones,
+                // neither moved.
+                assert_eq!(r(62, 62, "BFFWRP = 0", k, form), if late { (0, 0, 0) } else { (1, 88, 88) }, "{form} to 0 k{k}");
+            }
         }
     }
 }
