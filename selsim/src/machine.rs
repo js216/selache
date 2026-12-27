@@ -11942,6 +11942,7 @@ impl<'p> Machine<'p> {
         let now = self.instret;
         let restart = pc != self.seq_next;
         let forward = restart && pc > self.seq_next;
+        let after_branch = self.seq_next;
         if restart {
             self.restart_at = pc;
         }
@@ -11989,7 +11990,13 @@ impl<'p> Machine<'p> {
         // csmith_8095d996's held key in a set not full misses,
         // yarpgen_0001af1d's in a full one hits); a key in the code
         // jumped over still hits on a full set (csmith_7aafc219,
-        // _95a80f5f).
+        // _95a80f5f), but not one in the jump itself or at the first
+        // address after it, as past the target (the board, 2026-12-26,
+        // item 107's grids g1, g2 and g5: `JUMP L` or `JUMP (M13, I13)`
+        // over one NOP, a PM load, 32- or 48-bit, plain or EX, one or
+        // two instructions before it, its key there, pays the miss with
+        // its set full; with the key four on from the jump, skipping
+        // twelve, it hits).
         let flushed_near = |d: &(u64, Option<u32>, u64, u32, u64, u8, u8), flushes: u64, branch_at: u64| {
             d.2 != u64::MAX && d.2 != flushes && branch_at <= d.0 - 5 + 3
         };
@@ -12033,7 +12040,7 @@ impl<'p> Machine<'p> {
             let hidden = self
                 .flag_branch
                 .is_some_and(|(at, dist)| at.checked_sub(access).is_some_and(|d| (2..=4).contains(&d) && (dist > d || dist == d && self.ex_flags_at == access)));
-            let hit = if !in_line && near_branch && forward && key > pc {
+            let hit = if !in_line && near_branch && forward && (key > pc || key <= after_branch) {
                 let full = self.conflict_cache.lookup_full(key);
                 self.conflict_cache.fetch(key) && full
             } else if !in_line && near_branch && !(forward && key == pc) {
@@ -24704,6 +24711,32 @@ mod tests {
         let (pm, dm) = ("R6 = PM(I8, M8)", "R6 = DM(I0, M0)");
         assert_eq!(t(pm, 1), t(dm, 1) + 1);
         assert_eq!(t(pm, 12), t(dm, 12));
+    }
+
+    /// A forward jump's flushed lookup of a unit in the jump itself or
+    /// at the first address after it misses as one past its target,
+    /// every set full (the board, 2026-12-26, item 107's grids g1, g2
+    /// and g5: a PM load, NOPs, `JUMP L` over one NOP, the key there).
+    #[test]
+    fn a_forward_jump_s_lookup_in_the_jump_misses_with_full_sets() {
+        let t = |acc: &str, k: usize| {
+            let j = format!("JUMP (PC, {})", laid_out_len("JUMP (PC, 9)") + laid_out_len("NOP"));
+            let mut v = vec!["I8 = 0x2C0010", "M8 = 0", "I0 = 0x2C2AF8", "M0 = 0", "NOP", "NOP", acc];
+            v.extend(std::iter::repeat_n("NOP", k));
+            v.push(j.as_str());
+            v.extend(std::iter::repeat_n("NOP", 11));
+            let p = Box::leak(Box::new(program_laid_out(0x12_0000, &v)));
+            let mut m = zeroed(p);
+            for (i, set) in m.conflict_cache.sets.iter_mut().enumerate() {
+                *set = [Some(0x1A_0000 + i as u32), Some(0x1A_0100 + i as u32)];
+            }
+            assert!(matches!(m.run(1000), Stop::Halted));
+            m.cycles
+        };
+        let (pm, dm) = ("R6 = PM(I8, M8)", "R6 = DM(I0, M0)");
+        for k in 0..=3 {
+            assert_eq!(t(pm, k), t(dm, k) + 1, "k {k}");
+        }
     }
 
     /// A jump loop pays a PM access's miss every pass from an empty
