@@ -1,18 +1,3 @@
-111. [github] PR #20 by Leomayoral (branch pr/seld-entry-data-alias,
-   opened 2026-12-27): a C data symbol whose name differs from the
-   entry symbol only by the name-variant suffix installs an alias for
-   the entry name.  That alias satisfies the link's ENTRY before the
-   archives are searched, so seld never pulls in the startup object.
-   Also, an entry that resolves only through an alias needs the
-   definition's real spelling for section GC and e_entry.  The PR
-   resolves the entry before it installs the aliases, accepts an alias
-   match only for a symbol in an executable section, and passes the
-   resolved spelling to liveness and layout; with two CLI tests.  Check
-   it on main first.  Class guard: sweep every other lookup that runs
-   before the aliases are complete or that matches a code reference to
-   a data symbol through an alias.  Credit as in items 9/10: Fixes #20;
-   Leomayoral as commit author if his code is used, else Co-authored-by.
-
 78. [correctness] Our objects through the reference linker, the one
    direction of the interop fuzz still open.  xtest/obj_fuzz.py
    (26ecf7e3c, afef37496) runs forever without the reference tools;
