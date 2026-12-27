@@ -13,21 +13,6 @@
    a data symbol through an alias.  Credit as in items 9/10: Fixes #20;
    Leomayoral as commit author if his code is used, else Co-authored-by.
 
-113. [github] PR #19 by Leomayoral (branch pr/selcc-preinclude, opened
-   2026-12-27): adds a repeatable -include FILE to selcc, which reads
-   the headers before each C translation unit, in command-line order.
-   The search starts in the working directory, then the -I directories
-   and the built-in headers; quoted includes inside a preincluded
-   header search relative to that header.  Preincluded headers join
-   dependency tracking, and Make dependency files quote special
-   characters (-MT stays verbatim).  It also lists preinclude in selcc
-   -features and documents -include in README.md; with CLI tests.
-   Check it on main first: the search order, dependency output and
-   error locations against the C standard and GCC's documented -include
-   behaviour.  Make sure the dependency-file quoting fix also covers
-   ordinary includes.  Credit as in items 9/10: Fixes #19; Leomayoral as
-   commit author if his code is used, else Co-authored-by.
-
 78. [correctness] Our objects through the reference linker, the one
    direction of the interop fuzz still open.  xtest/obj_fuzz.py
    (26ecf7e3c, afef37496) runs forever without the reference tools;
