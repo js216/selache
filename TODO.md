@@ -35,35 +35,6 @@
    same loop alone from FLUSH CACHE matches (grid c29).  Grids and
    scripts in item 101's scratch notes.
 
-107. [sim] A taken branch between a PM access and its postponed
-   fetch's lookup: the board pays the conflict miss in the branch's
-   refill, selsim five instructions after the access, at the target
-   code.  insn_fuzz seed 1675500589 block 95 (ISA): `IF AV R11 =
-   PM(M9, I8)` (any PM access, its condition false too; the seed's
-   is an exclusive one, `%RAW 404905b60000`), `I13 = L`, `IF SV JUMP
-   (M9, I13), ELSE R4 = DM(I0, M0)` to the next instruction (`JUMP
-   (M9, I13)` and `IF SV JUMP (M9, I13)` alike), `R10 = FIX F9 BY
-   R9`, `BITDEP R8 BY R5` (pointer 12 to 44), three computes, `I13
-   = L2`, `IF SF JUMP (M9, I13), ELSE F2 = -F14, DM(I0, M1) = R3`.
-   By EMUCLK the board has paid the miss before BITDEP, selsim after
-   it (the same total); so the second branch is five cycles after
-   BITDEP on the board, which sees the old pointer, does not jump and
-   stores R3 (I0 0x5C, buf[25]), and six in selsim, which jumps (I0
-   0x64, buf[27]).  With the access a DM one, a NOP, or no jump
-   between, the two agree.  Grids t3-t8 in the triage-2 scratch
-   notes.
-
-108. [sim] A taken branch right after an exclusive access (Type 3d,
-   in L1) costs five cycles more on the board, its condition true or
-   false, DM or PM; selsim charges none.  Seed 1675500589 block 95's
-   group as in item 107: `IF AV R11 = PM(M9, I8) (EX)` or `IF AV R11
-   = DM(M1, I0) (EX)`, `I13 = L`, `IF SV JUMP (M9, I13), ELSE ...`
-   (taken), `R10 = FIX F9 BY R9`: by EMUCLK 16 cycles on the board
-   to BITDEP, 11 with the plain DM access or a NOP there, 12 with the
-   plain PM one; selsim 11 for all.  With the jump made a NOP the
-   exclusive access costs as the plain one on both.  Measure the
-   distance to the branch and VISA code.
-
 109. [sim] Item 98's broadcast load window: a write of an MR register
    from a data register (`MR0B = R9`, `MR1F = R9`) reads like a
    compute on the board, as a move out of the data registers in
