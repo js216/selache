@@ -1,20 +1,3 @@
-110. [github] PR #18 by Leomayoral (branch pr/selload-sw-code-aliases,
-   opened 2026-12-27): selload picks the instruction word width from
-   sh_addralign before looking at the code address ranges.  The reference
-   linker gives both short-word and 48-bit code an alignment of 1, so
-   short-word code in L1 (from 0x00180000) and L2 (from 0x00b80000) is
-   taken as 48-bit code and the boot stream comes out in the wrong byte
-   order.  The PR tries the known L1 and L2 code ranges first and uses
-   the alignment only outside them, and selload -f also accepts output
-   format names in upper case; with unit tests.  Check it on main first
-   and on the board with a short-word program in L1 and in L2.  Derive
-   the address ranges, and any format names to accept, from the
-   Programming Reference or the board.
-   Class guard: every selload and seld decision on the word width of a
-   section must come from one place that the address map defines.
-   Credit as in items 9/10: Fixes #18; Leomayoral as commit author if
-   his code is used, else Co-authored-by.
-
 111. [github] PR #20 by Leomayoral (branch pr/seld-entry-data-alias,
    opened 2026-12-27): a C data symbol whose name differs from the
    entry symbol only by the name-variant suffix installs an alias for
