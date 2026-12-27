@@ -1118,17 +1118,26 @@ struct ConflictCache {
     /// body's last instruction.
     tiny: bool,
     last_pass: bool,
+    /// Whether the access is at its loop body's last instruction, at its
+    /// first, and in a loop of one pass (its first pass and its last).
+    at_end: bool,
+    at_start: bool,
+    one_pass: bool,
     /// The length of the body of the loop the access is in (0 for
     /// none), and whether each set's last fill went into a set with both
-    /// ways free.
+    /// ways free, and into a free way.
     body: u8,
     fill_cold: [bool; 16],
+    fill_free: [bool; 16],
     /// Each entry a later run of the loop that filled it has hit
     /// (`lookup_full`).
     reused: [[bool; 2]; 16],
     /// The way of each set last hit or filled in place of another entry.
     mru: [Option<u8>; 16],
 }
+
+/// The mark of a loop's virtual entry (`ConflictCache::fetch`).
+const LOOP_VIRTUAL: u32 = 0x4000_0000;
 
 impl ConflictCache {
     /// The set an address or unit falls in.
@@ -1182,6 +1191,14 @@ impl ConflictCache {
         }
     }
 
+    /// Takes the access's place in its loop (`Machine::loop_place`).
+    fn set_place(&mut self, place: u8) {
+        self.last_pass = place & 1 != 0;
+        self.at_end = place & 2 != 0;
+        self.at_start = place & 4 != 0;
+        self.one_pass = place & 8 != 0;
+    }
+
     /// Whether the unit is cached, leaving the cache as it is.
     fn holds(&self, unit: u32) -> bool {
         self.sets[Self::set(unit)].contains(&Some(unit))
@@ -1206,6 +1223,10 @@ impl ConflictCache {
             let cold = one && same_run && self.fill_cold[k];
             if cold && matches!(self.clock.wrapping_sub(self.filled_at[k]), 1 | 3 | 4) {
                 return false;
+            }
+            // A hit drops the entry's loop virtual one (see below).
+            if self.sets[k][1 - w] == Some(unit | LOOP_VIRTUAL) {
+                self.sets[k][1 - w] = None;
             }
             self.lru[k] = 1 - w as u8;
             self.mru[k] = Some(w as u8);
@@ -1249,8 +1270,12 @@ impl ConflictCache {
             // again with no way free as well (grid c27: after a straight
             // store in its set a loop of 3 or 32 passes pays two misses,
             // as from FLUSH CACHE; of two passes, the store last, one; of
-            // four instructions, one).
-            if self.dup_ok && same_run && self.body == 3 && self.sets[k][1 - w].is_some_and(|e| e != unit) && self.clock == self.filled_at[k] + 3 && !self.last_pass {
+            // four instructions, one).  Only where the fill took a free
+            // way: one in place of another entry hits there (grid c32:
+            // cctest_tsvc_vpvtv's loop of three PM accesses, the sets of
+            // the first two each filled by two straight stores before,
+            // pays one miss less a set than with one there).
+            if self.dup_ok && same_run && self.body == 3 && self.fill_free[k] && self.sets[k][1 - w].is_some_and(|e| e != unit) && self.clock == self.filled_at[k] + 3 && !self.last_pass {
                 return false;
             }
             return true;
@@ -1272,9 +1297,14 @@ impl ConflictCache {
         // once, the first then takes the free way and both stay;
         // cctest_tinycc_115_bound_setjmp, 32 cycles slow before; grids
         // c18 to c23: after one run of a loop, or a straight store, the
-        // next loop in the set evicts it).
+        // next loop in the set evicts it).  In a loop of one pass only
+        // from the body's last instruction (the board, 2026-12-26, item
+        // 101's grid c36: after a straight store one pass of `PM store;
+        // R3 = R3 + 1` leaves the set full for a same-key pair's
+        // sharing, of `DM load; PM store` not; grid c28: of two passes
+        // the store first evicts it, its second pass paying the dup).
         let mut w = self.lru[k] as usize;
-        if self.dup_ok && self.tiny && self.fill_epoch[k] != self.epoch {
+        if self.dup_ok && self.tiny && (self.at_end || !self.one_pass) && self.fill_epoch[k] != self.epoch {
             if let [Some(_), None] | [None, Some(_)] = self.sets[k] {
                 let one = usize::from(self.sets[k][0].is_none());
                 w = if self.mru[k] == Some(one as u8) { 1 - one } else { one };
@@ -1284,6 +1314,7 @@ impl ConflictCache {
             self.mru[k] = Some(w as u8);
         }
         self.fill_cold[k] = self.sets[k] == [None, None];
+        self.fill_free[k] = self.sets[k][w].is_none();
         self.sets[k][w] = Some(unit);
         self.reused[k][w] = false;
         self.lru[k] = 1 - w as u8;
@@ -1297,6 +1328,19 @@ impl ConflictCache {
         // order as filled).
         if unit & 0x8000_0000 != 0 && self.run_end {
             self.lru[k] = w as u8;
+        }
+        // One pass of a loop of three instructions, its access not the
+        // body's first, leaves a second entry in the free way, one no
+        // fetch matches and the next fill in the set replaces; a later
+        // run's hit on the first drops it (the board, 2026-12-26, item
+        // 101's grids c17 and c36: from FLUSH CACHE one pass of `DM load;
+        // R3 = R3 + 1; PM store`, or with the last two swapped, leaves its
+        // set full for a same-key pair's sharing, two runs of it or the
+        // store first not, nor loops of 2, 4, 5 or 6 instructions).
+        if self.dup_ok && self.one_pass && self.body == 3 && !self.at_start && self.sets[k][1 - w].is_none() {
+            self.sets[k][1 - w] = Some(unit | LOOP_VIRTUAL);
+            self.reused[k][1 - w] = false;
+            self.lru[k] = 1 - w as u8;
         }
         self.filled_at[k] = self.clock;
         self.fill_epoch[k] = self.epoch;
@@ -1800,9 +1844,9 @@ pub struct Machine<'p> {
     /// The instruction-conflict cache, and the instruction counts at which
     /// a PM-bus access's postponed fetch is looked up in it, with the
     /// taken branches counted when the access ran (none to match in a
-    /// hardware loop).
+    /// hardware loop) and its place there (`Machine::loop_place`).
     conflict_cache: ConflictCache,
-    cache_due: Vec<(u64, Option<u32>, u64, u32, u64, u8, bool)>,
+    cache_due: Vec<(u64, Option<u32>, u64, u32, u64, u8, u8)>,
     /// The last PM access to L1 in straight code: its instruction count,
     /// its key and the taken branches counted then.
     straight_pm: Option<(u64, u32, u64)>,
@@ -11946,7 +11990,7 @@ impl<'p> Machine<'p> {
         // yarpgen_0001af1d's in a full one hits); a key in the code
         // jumped over still hits on a full set (csmith_7aafc219,
         // _95a80f5f).
-        let flushed_near = |d: &(u64, Option<u32>, u64, u32, u64, u8, bool), flushes: u64, branch_at: u64| {
+        let flushed_near = |d: &(u64, Option<u32>, u64, u32, u64, u8, u8), flushes: u64, branch_at: u64| {
             d.2 != u64::MAX && d.2 != flushes && branch_at <= d.0 - 5 + 3
         };
         let (flushes, branch_at) = (self.flushes, self.branch_at);
@@ -11961,8 +12005,8 @@ impl<'p> Machine<'p> {
         // `BITDEP` at the target set as the board's does; insn_fuzz seed
         // 1675500589, block 95).
         let refill = restart || self.branch_lands == now;
-        let due = |d: &(u64, Option<u32>, u64, u32, u64, u8, bool)| d.0 == now || refill && d.0 > now && flushed_near(d, flushes, branch_at);
-        let keys: Vec<(u32, bool, bool, u64, bool, u64, u8, bool)> = self
+        let due = |d: &(u64, Option<u32>, u64, u32, u64, u8, u8)| d.0 == now || refill && d.0 > now && flushed_near(d, flushes, branch_at);
+        let keys: Vec<(u32, bool, bool, u64, bool, u64, u8, u8)> = self
             .cache_due
             .iter()
             .filter(|d| due(d))
@@ -11972,14 +12016,14 @@ impl<'p> Machine<'p> {
         self.due_early.retain(|&d| d > now);
         let mut missed_in_line = 0;
         let run_end = !self.cache_due.iter().any(|d| d.0 == now + 1 && d.2 != u64::MAX);
-        for (key, in_line, near_branch, access, looped, run, tiny, last_pass) in keys {
+        for (key, in_line, near_branch, access, looped, run, tiny, place) in keys {
             self.conflict_cache.run_end = run_end;
             self.conflict_cache.clock = access;
             self.conflict_cache.dup_ok = looped;
             self.conflict_cache.epoch = run;
             self.conflict_cache.tiny = matches!(tiny, 1 | 2);
             self.conflict_cache.body = tiny;
-            self.conflict_cache.last_pass = last_pass;
+            self.conflict_cache.set_place(place);
             // The access two to four instructions before a conditional
             // branch that waited for flags set before the access.
             // An exclusive access whose own flags the branch waited for
@@ -12830,13 +12874,15 @@ impl<'p> Machine<'p> {
                         // grids c11 and c13: a copy loop of one pass costs
                         // nothing, cold or not, and still evicts in its
                         // set; item 99's x5, after 32 PM loads, the same;
-                        // grid c17: a loop of three pays its miss).
+                        // grid c17: a loop of three pays its miss), and of
+                        // four or five (grid c36: the store last, one cycle
+                        // less than earlier in the body; three and six not).
                         // Not after a PM access before it in the body (grid
                         // c28: a loop of two PM stores, one pass, pays two
                         // misses from FLUSH CACHE, cctest_csmith_9e6f5cea's
                         // one cycle more).
                         let pm_before = start != end && self.prog.code.get(&start).and_then(|d| d.instr.as_ref().ok()).is_some_and(Self::uses_pm_bus);
-                        let short_last = pc == end && lp.first.is_some() && last_pass && matches!(self.tiny_loop, 1 | 2) && !pm_before;
+                        let short_last = pc == end && lp.first.is_some() && last_pass && (matches!(self.tiny_loop, 1 | 2) || matches!(self.tiny_loop, 4 | 5)) && !pm_before;
                         if last && !last_waited || short_last {
                             silent = Some(loop_key);
                         }
@@ -12852,6 +12898,8 @@ impl<'p> Machine<'p> {
                 self.conflict_cache.epoch = self.loops.last().map_or(0, |l| l.run + 1);
                 self.conflict_cache.tiny = matches!(self.tiny_loop, 1 | 2);
                 self.conflict_cache.body = self.tiny_loop;
+                let place = self.loop_place(pc, true);
+                self.conflict_cache.set_place(place);
                 self.conflict_cache.last_pass = self.curlcntr.last() == Some(&1);
                 self.conflict_cache.fetch(k);
             }
@@ -12934,8 +12982,8 @@ impl<'p> Machine<'p> {
                     .map_or(u32::MAX, |lp| lp.start);
                 // The loop run the access is in, for `ConflictCache::epoch`.
                 let run = self.loops.last().filter(|_| in_loop).map_or(0, |l| l.run + 1);
-                let last_pass = in_loop && self.curlcntr.last() == Some(&1) && self.loops.last().is_some_and(|lp| pc == lp.end);
-                self.cache_due.push((self.instret + u64::from(due), key, if in_loop { u64::MAX } else { self.flushes }, exit_of, run, if in_loop { self.tiny_loop } else { 0 }, last_pass));
+                let place = self.loop_place(pc, in_loop);
+                self.cache_due.push((self.instret + u64::from(due), key, if in_loop { u64::MAX } else { self.flushes }, exit_of, run, if in_loop { self.tiny_loop } else { 0 }, place));
                 let k = key.or_else(|| self.loops.last().map(|lp| self.loop_ahead(lp.start, lp.end, pc, due)));
                 if !shared && k.is_some_and(|k| self.mode2 & MODE2_CADIS != 0 || !self.conflict_cache.holds(k)) {
                     let pm_l2 = if dual { self.dual_pm_l2 } else { self.data_blocks & DATA_L2_READ != 0 };
@@ -15922,10 +15970,23 @@ impl<'p> Machine<'p> {
         a
     }
 
+    /// Where a PM access at `pc` is in the hardware loop it is in, for
+    /// `ConflictCache::set_place`: 1 its last pass at the body's last
+    /// instruction (`ConflictCache::last_pass`), 2 at that instruction,
+    /// 4 at the body's first, 8 a loop of one pass; 0 outside a loop.
+    fn loop_place(&self, pc: u32, in_loop: bool) -> u8 {
+        let Some(lp) = self.loops.last().filter(|_| in_loop) else { return 0 };
+        let last = self.curlcntr.last() == Some(&1);
+        u8::from(last && pc == lp.end)
+            | if pc == lp.end { 2 } else { 0 }
+            | if pc == lp.start { 4 } else { 0 }
+            | if last && lp.first.is_some() { 8 } else { 0 }
+    }
+
     /// At an E2-active counter loop's exit, the misses its PM accesses put
     /// off and not yet due are paid there.
     fn misses_at_exit(&mut self, start: u32) {
-        let keys: Vec<(u32, u64, u64, u8, bool)> = self
+        let keys: Vec<(u32, u64, u64, u8, u8)> = self
             .cache_due
             .iter()
             .filter(|d| d.2 == u64::MAX && d.3 == start)
@@ -15933,13 +15994,13 @@ impl<'p> Machine<'p> {
             .filter_map(|d| d.1.map(|k| (k, d.0 - 5, d.4, d.5, d.6)))
             .collect();
         self.cache_due.retain(|d| !(d.2 == u64::MAX && d.3 == start));
-        for (key, access, run, tiny, last_pass) in keys {
+        for (key, access, run, tiny, place) in keys {
             self.conflict_cache.clock = access;
             self.conflict_cache.dup_ok = true;
             self.conflict_cache.epoch = run;
             self.conflict_cache.tiny = matches!(tiny, 1 | 2);
             self.conflict_cache.body = tiny;
-            self.conflict_cache.last_pass = last_pass;
+            self.conflict_cache.set_place(place);
             if self.mode2 & MODE2_CADIS != 0 || !self.conflict_cache.fetch(key) {
                 self.cycles += 1;
                 self.conflict_misses += 1;
@@ -26885,6 +26946,29 @@ mod tests {
         }
     }
 
+    /// Not where the loop's fill took the place of another entry: with
+    /// both ways of its set holding code from before, the second pass
+    /// hits (the board, 2026-12-26, item 101's grid c32: cctest_tsvc_
+    /// vpvtv's loop of three PM accesses, the sets of the first two
+    /// each filled by two straight stores, pays one miss less a set).
+    #[test]
+    fn a_three_instruction_loop_s_fill_over_an_entry_hits_next_pass() {
+        let (a, b, l) = (0x12_0032, 0x12_0042, 0x12_0062);
+        let mut c = ConflictCache::default();
+        assert!(!c.fetch(a));
+        assert!(!c.fetch(b));
+        c.dup_ok = true;
+        c.body = 3;
+        c.epoch = 7;
+        c.clock = 100;
+        assert!(!c.fetch(l));
+        assert!(!c.holds(a) && c.holds(b));
+        c.clock = 103;
+        assert!(c.fetch(l));
+        c.clock = 106;
+        assert!(c.fetch(l));
+    }
+
     /// A loop's hit in a later run marks its entry: a lookup right after
     /// a branch then finds the set full, though one way is free (the
     /// board: cctest_pair_passes_overlap, item 101's A/B).
@@ -26958,6 +27042,70 @@ mod tests {
             let mut m = zeroed(p);
             assert!(matches!(m.run(10_000), Stop::Halted));
             assert_eq!(m.conflict_misses, misses, "first {first}");
+        }
+    }
+
+    /// The PM store at the last place of a one-pass loop of four or five
+    /// instructions costs nothing, as in a loop of one or two; of three
+    /// it pays (the board, 2026-12-26, item 101's grid c36: from FLUSH
+    /// CACHE a DM load, fillers and the store last, one pass: 4 and 5
+    /// one cycle less than with the store earlier, 3 and 6 not).
+    #[test]
+    fn a_one_pass_loop_of_four_or_five_takes_its_last_store_free() {
+        for (body, misses) in [(3, 1), (4, 0), (5, 0)] {
+            let mut src = vec!["I8 = 0x2C0000", "M8 = 1", "FLUSH CACHE"];
+            let lp = format!("LCNTR = 1 , DO (PC, {}) UNTIL LCE", 3 * body);
+            src.push(&lp);
+            src.extend(vec!["R3 = R3 + 1"; body - 1]);
+            src.push("PM (I8, M8) = R2");
+            src.extend(["NOP"; 10]);
+            let p = Box::leak(Box::new(program_lens(0x12_0000, &src, |k, _| (3..=3 + body).contains(&k).then_some(3))));
+            let mut m = zeroed(p);
+            assert!(matches!(m.run(10_000), Stop::Halted));
+            assert_eq!(m.conflict_misses, misses, "body {body}");
+        }
+    }
+
+    /// One pass of a loop of three instructions whose PM access is not
+    /// the body's first leaves a second entry in its set, one no fetch
+    /// matches, gone once a later run hits the first; with the access
+    /// first, or a way taken, it does not (the board, 2026-12-26, item
+    /// 101's grid c36: from FLUSH CACHE one pass of such a loop leaves
+    /// the set full for a same-key pair's sharing, two runs of it not).
+    #[test]
+    fn a_one_pass_loop_of_three_fills_its_set_until_run_again() {
+        let l = 0x12_0062;
+        for (at_start, full) in [(false, true), (true, false)] {
+            let mut c = ConflictCache { dup_ok: true, body: 3, epoch: 7, clock: 100, ..ConflictCache::default() };
+            c.set_place(2 | 8 | 1 | if at_start { 4 } else { 0 });
+            assert!(!c.fetch(l));
+            assert_eq!(c.set_full(l), full, "at start {at_start}");
+            c.epoch = 8;
+            c.clock = 200;
+            assert!(c.fetch(l));
+            assert!(!c.set_full(l));
+        }
+    }
+
+    /// A loop of one or two instructions replaces its set's one entry
+    /// only from the body's last instruction; its access before that
+    /// takes the free way (the board, 2026-12-26, item 101's grid c36:
+    /// after a straight store, one pass of `PM store; R3 = R3 + 1` leaves
+    /// the set full for a pair, of `DM load; PM store` not).
+    #[test]
+    fn a_tiny_loop_s_access_before_its_end_takes_the_free_way() {
+        let (a, l) = (0x12_0032, 0x12_0062);
+        for (at_end, kept) in [(false, true), (true, false)] {
+            let mut c = ConflictCache::default();
+            assert!(!c.fetch(a));
+            c.dup_ok = true;
+            c.tiny = true;
+            c.body = 2;
+            c.epoch = 7;
+            c.clock = 100;
+            c.set_place(8 | if at_end { 2 | 1 } else { 4 });
+            assert!(!c.fetch(l));
+            assert_eq!(c.holds(a), kept, "at end {at_end}");
         }
     }
 
