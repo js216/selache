@@ -2255,8 +2255,9 @@ pub struct Machine<'p> {
     /// for a while after an instruction under SF or NOT SF that the
     /// pointer a branch sees runs the other way (`sf_dag_after`):
     /// (instruction, value read, the register's own value, condition,
-    /// whether that pointer has it hold).
-    sf_dag: [Option<(u64, u32, u32, u8, bool)>; 64],
+    /// whether that pointer has it hold, the cycle from which a branch
+    /// sees every change still to come then).
+    sf_dag: [Option<(u64, u32, u32, u8, bool, u64)>; 64],
     /// The `sf_dag` entries a read as a register does not see.
     sf_dag_acc_only: u64,
     /// In SIMD, a branch with an ELSE compute: (instruction, whether
@@ -5579,25 +5580,17 @@ impl<'p> Machine<'p> {
         // change the instruction before made (the board, 2026-12-07:
         // `BFFWRP = 40; IF SF R14 = R9; R5 = PASS R14` writes R14 and
         // passes the old one; a NOP before the condition or after it,
-        // and both see the new).  Not when ASTATx, ASTATy, STKYx or STKYy was
-        // written right before the change, as a register or by BIT (the
-        // board, 2026-12-09: `ASTATX = R10; BFFWRP = R7; IF SF R15 = R9;
-        // R5 = PASS R15` passes R9; with USTAT1, an add or a NOP there,
-        // the old R15; insn_fuzz seed 367570130; BIT SET, CLR and TGL alike,
-        // BIT TST not: seed 367570825).
-        let status_before = |m: &Self| {
-            let ch = m.bffwrp_changed.0;
-            m.astat_written.is_some_and(|(at, ..)| at.wrapping_add(1) == ch) || m.stky_written_at.wrapping_add(1) == ch
-        };
-        let just_changed = self.bffwrp_changed.0.wrapping_add(1) == self.instret && !status_before(self);
+        // and both see the new), unless a status register write came
+        // right before the change (`wrp_before_change`).
+        let old_wrp = self.wrp_before_change();
         if matches!(c, 14 | 30) {
-            let before = if just_changed { (self.bffwrp_changed.1 >= 32) == (c == 14) } else { taken };
+            let before = if let Some(w) = old_wrp { (w >= 32) == (c == 14) } else { taken };
             let mut t = self.sf_tested.get();
             t[usize::from(self.pey)] = Some((self.instret, c, taken, self.sf_early(c, self.branch_now()), before));
             self.sf_tested.set(t);
         }
-        if matches!(c, 14 | 30) && just_changed {
-            let fwd = (self.bffwrp_changed.1 >= 32) == (c == 14);
+        if let Some(w) = old_wrp.filter(|_| matches!(c, 14 | 30)) {
+            let fwd = (w >= 32) == (c == 14);
             if fwd != taken {
                 let mut m = self.fwd_miss.get();
                 m[usize::from(self.pey)] = Some((self.instret, taken, self.r, true));
@@ -5745,6 +5738,12 @@ impl<'p> Machine<'p> {
         if self.bffwrp_hist_raw.0.wrapping_add(1) == self.instret { &self.bffwrp_hist_raw.1 } else { &self.bffwrp_hist }
     }
 
+    /// PEy's (`wrp_hist`).
+    fn wrp_hist_y(&self) -> &[(u64, u32)] {
+        let y = &self.fifo_y;
+        if y.hist_raw.0.wrapping_add(1) == self.instret { &y.hist_raw.1 } else { &y.hist }
+    }
+
     /// The pointer `w` as it was at cycle `now`, by its changes `hist`.
     fn wrp_at(w: u32, hist: &[(u64, u32)], now: u64) -> u32 {
         let mut w = w;
@@ -5823,9 +5822,16 @@ impl<'p> Machine<'p> {
         // between each, then `IF SF DM(I0, M0) = R2` and `DM(I0, M0) = R2`
         // steps from I0 as by 20 or 50 from six instructions after the first
         // change; insn_fuzz seeds 1798049202, block 42, and 1798049229, block
-        // 62).
+        // 62).  In SIMD where either element's pointer changes so (the
+        // board, 2026-12-27: from PEx's 0 and PEy's 64, `BFFWRP = R11`
+        // taking PEy's to 0, two instructions, `R11 = BITEXT 26` taking
+        // both to 102, `COMP(R6, R3)`, then `IF SF USTAT2 = DM(I0, M0)`,
+        // run by both, two instructions, and `DM(I0, M0) = R6` stores by
+        // I0 as not stepped, PEy's pointer seen 0; insn_fuzz seed
+        // 1891012644, block 46).
         let bn = self.branch_now();
-        let twice = self.wrp_hist().iter().filter(|h| h.0 > bn).count() >= 2;
+        let pending = |h: &[(u64, u32)]| h.iter().filter(|h| h.0 > bn).count();
+        let twice = pending(self.wrp_hist()) >= 2 || self.simd && pending(self.wrp_hist_y()) >= 2;
         let seen_so = early != real;
         if !seen_so && !twice {
             return;
@@ -5853,10 +5859,11 @@ impl<'p> Machine<'p> {
             sh.dag_regs()
         };
         let own = self.dag_regs();
+        let catch = self.wrp_hist().iter().chain(if self.simd { self.wrp_hist_y() } else { &[] }).map(|h| h.0).fold(bn, u64::max);
         for k in 0..64 {
             let moved = if real { own[k] != dag_before[k] } else { alt[k] != own[k] };
             if moved {
-                self.sf_dag[k] = Some((now, alt[k], own[k], c, early));
+                self.sf_dag[k] = Some((now, alt[k], own[k], c, early, catch));
                 let bit = 1u64 << k;
                 self.sf_dag_acc_only = if acc_only && k & 15 >= 8 { self.sf_dag_acc_only | bit } else { self.sf_dag_acc_only & !bit };
             }
@@ -5910,6 +5917,18 @@ impl<'p> Machine<'p> {
         };
         for k in 0..64 {
             let extra = if else_dag.contains(&k) { self.flag_held.saturating_sub(self.cond_wait) } else { 0 };
+            // Once a branch sees every change of the pointer that was
+            // still to come when the entry was made, the register reads
+            // its own value for good, whatever changes come after (the
+            // board, 2026-12-27: `R4 = BITEXT R3` from 32 to 20, `IF NOT SF
+            // DM(I0, M0) = R0` run, `R13 = I0`, `BITDEP R6 BY R8` to 61,
+            // five instructions, a jump taken among them, then `IF NOT SF
+            // JUMP (M8, I13), ELSE ..., DM(I0, M1) = R12` not taken stores
+            // by I0 as stepped; insn_fuzz seed 1136943711, block 18).
+            if self.sf_dag[k].is_some_and(|e| e.0 < self.instret && self.sf_dag_then(false) >= e.5) {
+                self.sf_dag[k] = None;
+                continue;
+            }
             if let Some(v) = self.sf_dag_read(k, read == Some(k), extra) {
                 put.push((k, v, self.dag_reg(k)));
                 self.set_dag_reg(k, v);
@@ -5942,12 +5961,27 @@ impl<'p> Machine<'p> {
     /// run, a NOP, then `PM(I8, M9) = R9` steps from I8 as stepped).
     fn sf_view_may_turn(&self) -> bool {
         let then = self.sf_dag_then(false);
-        self.wrp_hist().iter().filter(|h| h.0 > then).count() >= 2
+        let turns = |h: &[(u64, u32)]| h.iter().filter(|h| h.0 > then).count() >= 2;
+        turns(self.wrp_hist()) || self.simd && turns(self.wrp_hist_y())
     }
 
     /// After it: the registers it did not write back to their own
     /// values; one it wrote keeps what it wrote, from the value read.
-    fn sf_dag_restore(&mut self, put: Vec<(usize, u32, u32)>) {
+    /// A register it wrote otherwise reads its own value from then on,
+    /// even where a later write brings it back to the value the entry was
+    /// made with (the board, 2026-12-27, grid g4: `BITDEP R8 BY R13` from
+    /// 27 to 37, `R5 = BITEXT 34` to 3, `IF NOT SF USTAT2 = PM(I8, M8)`
+    /// run, then `R9 = PM(I8, M8)` and `PM(I8, M9) = R15`, stepping I8
+    /// there and back, then `PM(I8, M8) = R5` or `PM(0, I8) = R5` stores
+    /// by I8 as stepped; with the two made `PM(0, I8)` accesses, which
+    /// write no I8, or NOPs and a NOP more, by I8 as not stepped;
+    /// insn_fuzz seed 1136943728, block 4).
+    fn sf_dag_restore(&mut self, put: Vec<(usize, u32, u32)>, dag_before: &[u32; 64]) {
+        for k in 0..64 {
+            if self.sf_dag[k].is_some() && !put.iter().any(|e| e.0 == k) && self.dag_reg(k) != dag_before[k] {
+                self.sf_dag[k] = None;
+            }
+        }
         self.sf_restored = (self.instret, 0);
         for (k, v, own) in put {
             if self.dag_reg(k) == v {
@@ -5987,16 +6021,17 @@ impl<'p> Machine<'p> {
     /// R5` as the DAG did up to k + m = 4; insn_fuzz seed 256360210).
     /// `extra` cycles later still where the read waits for more.
     fn sf_dag_read(&self, k: usize, as_reg: bool, extra: u64) -> Option<u32> {
-        let (at, v, own, c, early) = self.sf_dag[k]?;
+        let (at, v, own, c, early, catch) = self.sf_dag[k]?;
         if at >= self.instret || self.instret - at > 8 || self.dag_reg(k) != own || (as_reg && self.sf_dag_acc_only >> k & 1 != 0) {
             return None;
         }
         let then = self.sf_dag_then(as_reg) + extra;
+        if then >= catch {
+            return None;
+        }
         let mut seen = self.sf_early(c, then);
         if self.simd {
-            let y = &self.fifo_y;
-            let hist = if y.hist_raw.0.wrapping_add(1) == self.instret { &y.hist_raw.1 } else { &y.hist };
-            seen |= (Self::wrp_at(y.bffwrp, hist, then) >= 32) == (c == 14);
+            seen |= (Self::wrp_at(self.fifo_y.bffwrp, self.wrp_hist_y(), then) >= 32) == (c == 14);
         }
         (seen == early).then_some(v)
     }
@@ -9879,16 +9914,39 @@ impl<'p> Machine<'p> {
         }
     }
 
+    /// The pointer before a change the instruction just before made, as
+    /// the operands and the conditions of the instruction running see
+    /// it, or None where they see the pointer as it is.  Not where ASTATx,
+    /// ASTATy, STKYx or STKYy was written right before the change, as a
+    /// register or by BIT, whatever reads it: a compute's condition (the
+    /// board, 2026-12-09: `ASTATX = R10; BFFWRP = R7; IF SF R15 = R9; R5
+    /// = PASS R15` passes R9; with USTAT1, an add or a NOP there, the old
+    /// R15; insn_fuzz seed 367570130; BIT SET, CLR and TGL alike, BIT TST
+    /// not: seed 367570825), and the compute or ELSE compute of a branch
+    /// (`sf_fwd_alt`, `else_fwd_set`; the board, 2026-12-27: `BIT CLR
+    /// ASTATX 0x1908`, `IF NOT AC R6 = BITEXT 30` from 53, then `IF NOT
+    /// SF JUMP (PC, L), ELSE R11 = R14 + R9 + CI` not taken and its ELSE
+    /// not run, `F5 = (F11 + F3)/2` reads R11 as it is, so after `ASTATX =
+    /// R0`, `BIT CLR ASTATY 0x0` or `BIT CLR STKYX 0x0`, in SIMD and SISD;
+    /// after a NOP, `BIT TST ASTATX 0x0`, `BIT CLR MODE1 0x0`, `USTAT1 =
+    /// R0` or `R13 = PASS R13` as the ELSE would leave it; insn_fuzz seed
+    /// 1136943701, block 65).
+    fn wrp_before_change(&self) -> Option<u32> {
+        let (ch, w) = self.bffwrp_changed;
+        let status = self.astat_written.is_some_and(|(at, ..)| at.wrapping_add(1) == ch) || self.stky_written_at.wrapping_add(1) == ch;
+        (ch.wrapping_add(1) == self.instret && !status).then_some(w)
+    }
+
     /// What the next compute's operands see after a branch's compute or
     /// ELSE compute under SF right after a change of the FIFO's pointer
     /// that the old pointer would run the other way: the registers as
     /// they were if it runs, as it would leave them if not (Type 9's
     /// rule, `sf_fwd_set` completing it), or None.
     fn sf_fwd_alt(&self, cond: u8, els: bool, op: &ComputeOp, runs: bool) -> Option<[u64; 16]> {
+        let old = self.wrp_before_change()?;
         if (self.simd && self.simd_old_sf_jump(cond))
             || !matches!(cond, 14 | 30)
-            || self.bffwrp_changed.0.wrapping_add(1) != self.instret
-            || (els != ((self.bffwrp_changed.1 >= 32) == (cond == 14))) == runs
+            || (els != ((old >= 32) == (cond == 14))) == runs
             || matches!(op, ComputeOp::Mul(_) | ComputeOp::Falu(_) | ComputeOp::Dfalu(_))
             || matches!(op, ComputeOp::Shift(_)) && self.wrp_late_at.wrapping_add(1) == self.instret
         {
@@ -12529,7 +12587,7 @@ impl<'p> Machine<'p> {
         if let Some((k, real)) = glitch_m {
             self.m[k] = real;
         }
-        self.sf_dag_restore(sf_put);
+        self.sf_dag_restore(sf_put, &dag_before);
         let halted = halted.map_err(|e| Self::stop(format!("{e} at 0x{pc:x} ({}): {}", self.prog.locate(pc), dec.text)))?;
         self.glitch_track(&instr, latch, self.flushes != flushes_before);
         // A change of ALUSAT reaches a branch's LT an instruction late.
@@ -14755,8 +14813,7 @@ impl<'p> Machine<'p> {
                 let fwd_before = (!(self.simd && self.simd_old_sf_jump(cond))
                     && !jump
                     && matches!(cond, 14 | 30)
-                    && self.bffwrp_changed.0.wrapping_add(1) == self.instret
-                    && ((self.bffwrp_changed.1 >= 32) == (cond == 14)) != own)
+                    && self.wrp_before_change().is_some_and(|w| ((w >= 32) == (cond == 14)) != own))
                     .then(|| (self.i[(dm.i_reg & 7) as usize], self.r));
                 if self.pey {
                     // PEy's half: astat and astat_y are swapped, so `own`
@@ -27241,4 +27298,91 @@ mod tests {
             assert!(!cache_keys(&m).is_empty());
         }
     }
+
+    /// A write of ASTATx, ASTATy, STKYx or STKYy right before a change of
+    /// the bit FIFO's pointer leaves no old pointer for the operands of
+    /// the compute after a branch's compute or ELSE compute under SF,
+    /// by BIT or as a register, whatever the change and the branch;
+    /// other writes and reads do (item 114; insn_fuzz seed 1136943701,
+    /// block 65, and its grids g1, v1 and v2).
+    #[test]
+    fn a_status_write_before_a_fifo_change_ends_the_old_view() {
+        let r = |simd: bool, a: &str, ch: &str, br: &str| {
+            let mut l = vec!["I0 = 0x2C0080", "M0 = 1", "R7 = 30", "R9 = 5", "R11 = 0x10", "R14 = 0x10", "S11 = 0x10", "S14 = 0x10", "S9 = 5"];
+            l.push(if ch.contains("BITDEP") || ch.contains("40") { "BFFWRP = 20" } else { "BFFWRP = 53" });
+            l.extend(["NOP"; 8]);
+            l.extend([a, ch, br, "R5 = PASS R11", "NOP"]);
+            let p = Box::leak(Box::new(program(&l)));
+            let mut m = zeroed(p);
+            m.mode1 = MODE1_CBUFEN | MODE1_RND32 | if simd { MODE1_PEYEN } else { 0 };
+            m.peyen_lag = simd;
+            assert_eq!(m.run(1000), Stop::Halted);
+            m.rf(5)
+        };
+        let status = ["BIT CLR ASTATX 0x0", "BIT SET ASTATY 0x0", "BIT TGL STKYX 0x0", "BIT SET STKYY 0x0", "ASTATX = R13", "ASTATY = R13", "STKYX = R13", "STKYY = R13"];
+        let other = ["NOP", "BIT TST ASTATX 0x0", "R13 = ASTATX", "BIT CLR MODE1 0x0", "USTAT1 = R13", "R13 = PASS R13"];
+        for (ch, c) in [("R6 = BITEXT 30", "NOT SF"), ("R6 = BITEXT R7", "NOT SF"), ("BFFWRP = 23", "NOT SF"), ("BITDEP R8 BY 20", "SF"), ("BFFWRP = 40", "SF")] {
+            for br in [format!("IF {c} JUMP (PC, 2), ELSE R11 = R14 + R9"), format!("IF {c} JUMP (PC, 2), ELSE R11 = R14 + R9, DM(I0, M0) = R2")] {
+                for simd in [false, true] {
+                    for a in status {
+                        assert_eq!(r(simd, a, ch, &br), 0x10, "{simd} [{a}] [{ch}] [{br}]");
+                    }
+                    for a in other {
+                        assert_eq!(r(simd, a, ch, &br), 0x15, "{simd} [{a}] [{ch}] [{br}]");
+                    }
+                }
+            }
+        }
+    }
+
+    /// A step under SF that a later use of the register does not see
+    /// stays unseen only until a branch sees every change of the
+    /// pointer still to come at the step, and until the register is
+    /// written (item 115; insn_fuzz seeds 1136943711, block 18, and
+    /// 1136943728, block 4, grids g4 and g6).
+    #[test]
+    fn a_hidden_sf_step_ends_once_seen_or_written() {
+        let r = |from: &str, body: &[&str]| {
+            let mut l = vec!["I0 = 0x2C0080", "M0 = 1", "M1 = -2", "I8 = 0x2C0080", "M8 = 1", "M9 = -1", "R13 = 10", from];
+            l.extend(["NOP"; 8]);
+            l.extend(body);
+            let p = Box::leak(Box::new(program(&l)));
+            let mut m = zeroed(p);
+            m.mode1 = MODE1_CBUFEN | MODE1_RND32;
+            assert_eq!(m.run(1000), Stop::Halted);
+            (m.i[0], m.i[8])
+        };
+        // From 32 to 20, `IF NOT SF` run, to 61 two on: the first change
+        // seen while a jump's flush runs, the access after reads I0 as
+        // stepped, though the pointer it sees is 61.
+        let jmp = ["R4 = BITEXT 12", "IF NOT SF DM(I0, M0) = R0", "R13 = I0", "BFFWRP = 61", "JUMP (PC, 3)", "NOP", "NOP", "NOP", "DM(I0, M1) = R12"];
+        assert_eq!(r("BFFWRP = 32", &jmp).0, 0x2C0080 + 4 - 8);
+        // From 27 to 37 to 3, `IF NOT SF` run: an access right after sees
+        // 27 and steps from I8 as stepped; I8 stepped there and back, an
+        // access seeing 37 does too.
+        let a = "IF NOT SF USTAT2 = PM(I8, M8)";
+        let back = ["BITDEP R8 BY R13", "R5 = BITEXT 34", a, "R9 = PM(I8, M8)", "R10 = R6 - 1, PM(I8, M9) = R15", "PM(I8, M8) = R5"];
+        assert_eq!(r("BFFWRP = 27", &back).1, 0x2C0080 + 8);
+    }
+
+    /// In SIMD a step under SF stays unseen where either element's
+    /// pointer changes twice before a branch sees the first change, the
+    /// later uses seeing the pointer between (item 115; insn_fuzz seed
+    /// 1891012644, block 46, grid g5).
+    #[test]
+    fn a_hidden_sf_step_in_simd_by_pey_s_two_changes() {
+        let p = Box::leak(Box::new(program(&[
+            "I0 = 0x2C0080", "M0 = 1", "R11 = 0", "S11 = 0", "NOP", "NOP", "NOP", "NOP", "NOP", "NOP", "NOP", "NOP",
+            "BFFWRP = R11", "R2 = R9 + R7", "NOP", "R11 = BITEXT 26", "COMP(R6, R3)", "IF SF USTAT2 = DM(I0, M0)", "R14 = ABS R15",
+            "R5 = R12 + CI", "DM(I0, M0) = R6", "DM(I0, M0) = R7", "NOP",
+        ])));
+        let mut m = zeroed(p);
+        m.mode1 = MODE1_CBUFEN | MODE1_RND32 | MODE1_PEYEN;
+        m.peyen_lag = true;
+        // PEx's pointer from 0 to 102, PEy's from 64 to 0 to 102.
+        m.fifo_y.bffwrp = 64;
+        assert_eq!(m.run(1000), Stop::Halted);
+        assert_eq!(m.i[0], 0x2C0080 + 8);
+    }
 }
+
