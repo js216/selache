@@ -221,19 +221,14 @@ struct LoadableSection {
     data: Vec<u8>,
 }
 
-/// The core's views of L1 blocks 0 to 3, per the ADSP-2156x data sheet
-/// (Table 2, L1 addressing memory map): normal word and 48-bit ISA code
-/// from block 0 at 0x00090000 to block 3 ending at 0x000E7FFF, VISA short
-/// words from 0x00120000 to 0x001CFFFF, bytes from 0x00240000 to
-/// 0x0039FFFF.  Each block starts on a multiple of 0x10000 in the normal
-/// word and 48-bit views, both of which start at the same address.
+/// The core's word views of L1 blocks 0 to 3, per the ADSP-2156x data
+/// sheet (Table 2, L1 addressing memory map): normal words and 48-bit
+/// words from block 0 at 0x00090000 to block 3 ending at 0x000E7FFF,
+/// short words from 0x00120000 to 0x001CFFFF, bytes from 0x00240000 to
+/// 0x0039FFFF.  Where code lies in them is selelf memmap.rs, CODE_SPACE.
 const L1_NW: std::ops::Range<u32> = 0x0008_0000..0x000E_8000;
 const L1_SW: std::ops::Range<u32> = 0x0010_0000..0x001D_0000;
 const L1_BW: std::ops::Range<u32> = 0x0024_0000..0x003A_0000;
-
-/// L2 SRAM's ISA (48-bit) code view, 0x005C0000 to 0x005EAAAA over the
-/// bytes from 0x20000000 (data sheet, Table 3).
-const L2_ISA: std::ops::Range<u32> = 0x005C_0000..0x005E_AAAB;
 
 /// Collect loadable sections from an ELF executable.
 ///
@@ -302,17 +297,14 @@ fn collect_sections(elf_data: &[u8], header: &elf::Elf32Header) -> Result<Vec<Lo
 
         let in_pm_nw = L1_NW.contains(&shdr.sh_addr);
         let in_pm_sw = L1_SW.contains(&shdr.sh_addr);
-        // SW code placed in byte-addressed L2 is reported through the
-        // core's PM short-word alias: on ADSP-21569, L2 byte address
-        // 0x2000_0000 is encoded as PM SW address 0x00b8_0000. The
-        // boot stream still has to target the byte/fabric address.
-        let in_pm_sw_l2_alias = (0x00b8_0000..0x00c0_0000).contains(&shdr.sh_addr);
         let in_bw_l1 = L1_BW.contains(&shdr.sh_addr);
-        // How the section holds what it loads, by the executable's own
-        // marking (selelf memmap.rs, section_layout), as the simulator
-        // reads it too.  Guessing it from the address gave byte data
-        // outside L1 and L2 (external memory) the conversion of normal
-        // words, which took one byte in five out.
+        // How the section holds what it loads (selelf memmap.rs,
+        // section_layout): code by the fetch space its address is in,
+        // whatever its alignment says, as the simulator reads it too;
+        // data by the executable's own marking.  Guessing data's from
+        // the address gave byte data outside L1 and L2 (external memory)
+        // the conversion of normal words, which took one byte in five
+        // out.
         let width = match selelf::memmap::section_layout(&shdr) {
             SectionLayout::VisaCode => WordWidth::SwCode,
             SectionLayout::IsaCode => WordWidth::IvCode,
@@ -330,23 +322,12 @@ fn collect_sections(elf_data: &[u8], header: &elf::Elf32Header) -> Result<Vec<Lo
             }
         };
         // Translate the linker's per-section sh_addr into the byte
-        // address the boot ROM's DMA engine uses (data sheet, Tables 2
-        // to 4):
-        //
-        //   L1 normal word and 48-bit views (L1_NW) -- a block's normal
-        //     words and its 48-bit words both start at the block's base
-        //     B; normal word B+k is at byte offset 4k, 48-bit word B+k at
-        //     byte offset 6k (Programming Reference, the base normal word
-        //     / 48-bit address of an internal memory block).  Code here
-        //     is 48-bit ISA code, data normal words.
-        //   L1 short-word view (L1_SW) -- 2 bytes per address, VISA code.
-        //   L1 byte view (L1_BW).
-        //   L2 VISA view (0x00B80000..0x00BFFFFF) and ISA view
-        //     (0x005C0000..0x005EAAAA) -- 2 and 6 bytes per address over
-        //     L2 SRAM's bytes from 0x20000000 (Table 3).
+        // address the boot ROM's DMA engine uses: code through the fetch
+        // space its address is in (selelf memmap.rs, CODE_SPACE), words
+        // through the normal-word and 48-bit views, bytes as they are.
         //
         // The boot ROM's DMA sees L1 through the system fabric at its
-        // byte address plus 0x28000000 (Table 4: block 0 at
+        // byte address plus 0x28000000 (data sheet, Table 4: block 0 at
         // 0x28240000).  L2 (0x20000000 on) is already a fabric address;
         // very small synthetic test addresses pass through unchanged.
         const SYS_FABRIC_OFFSET: u32 = 0x2800_0000;
@@ -363,19 +344,13 @@ fn collect_sections(elf_data: &[u8], header: &elf::Elf32Header) -> Result<Vec<Lo
             })?),
             _ => None,
         };
-        let translated = if let Some(b) = word_data {
+        let code = if is_code {
+            selelf::memmap::code_to_byte(a).map(|(_, b)| fabric(b))
+        } else {
+            None
+        };
+        let translated = if let Some(b) = word_data.or(code) {
             b
-        } else if in_pm_nw && matches!(width, WordWidth::IvCode) {
-            let base = a & !0xFFFF;
-            base * 4 + (a - base) * 6 + SYS_FABRIC_OFFSET
-        } else if in_pm_nw {
-            a * 4 + SYS_FABRIC_OFFSET
-        } else if in_pm_sw {
-            a * 2 + SYS_FABRIC_OFFSET
-        } else if in_pm_sw_l2_alias {
-            0x2000_0000 + (a - 0x00b8_0000) * 2
-        } else if is_code && L2_ISA.contains(&a) {
-            0x2000_0000 + (a - L2_ISA.start) * 6
         } else if in_bw_l1 {
             a + SYS_FABRIC_OFFSET
         } else {
@@ -1286,6 +1261,32 @@ mod tests {
              would reorder/drop bytes"
         );
     }
+    #[test]
+    fn code_alignment_one_preserves_the_addressed_word_width() {
+        // An executable may give short-word and 48-bit code the same
+        // alignment of 1: the fetch space of the address alone says
+        // which it is.
+        let data = [0x16, 0x04, 0xff, 0xff, 0xff, 0xf8];
+        let short = [0x04, 0x16, 0xff, 0xff, 0xf8, 0xff];
+        let classic = [0xf8, 0xff, 0xff, 0xff, 0x04, 0x16];
+        for entsize in [0, 1] {
+            for (addr, target, expected) in [
+                (0x0018_0000, 0x2830_0000, short),
+                (0x00b8_0200, 0x2000_0400, short),
+                (0x0009_0008, 0x2824_0030, classic),
+                (0x005c_0002, 0x2000_000c, classic),
+            ] {
+                let elf = make_elf(&[Sec { addr, data: &data, exec: true, align: 1, entsize }], addr);
+                let blocks = generate_boot_stream(&elf, &default_opts()).unwrap();
+                let (mem, start) = boot(&serialize_blocks(&blocks));
+                assert_eq!(start, addr);
+                for (i, byte) in expected.iter().enumerate() {
+                    assert_eq!(mem.get(&(target + i as u32)), Some(byte), "code at {addr:#x}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn test_l2_sw_code_alias_loads_to_l2_byte_address() {
         // SW code linked into L2 uses the core PM short-word alias

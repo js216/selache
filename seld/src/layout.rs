@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 
 use selelf::attributes::MemKind as SecKind;
 use selelf::elf::{Elf32Shdr, SHF_EXECINSTR, SHT_NOBITS, SHT_PROGBITS};
+use selelf::memmap::CodeKind;
 
 use crate::error::{Error, Result};
 use crate::gc::LiveSections;
@@ -13,22 +14,15 @@ use crate::ldf_ast::{Ldf, MemorySegment, OutputSection, SectionQualifier};
 use crate::place::{Density, Pinned};
 use crate::resolve::InputObject;
 
-const L2_BW_START: u32 = 0x2000_0000;
-const L2_BW_END: u32 = 0x2010_0000;
-const L2_SW_ALIAS_START: u32 = 0x00b8_0000;
-
 /// Convert a byte-addressed RAM location that holds SW/VISA code into
-/// the PM short-word address used by relocations and ELF section headers.
-///
-/// L1 SW code follows the simple `byte / 2` mapping. L2 is different on
-/// ADSP-21569: the executable 16-bit alias starts at 0x00b80000, while
-/// the byte/fabric address starts at 0x20000000.
+/// the short-word address the core fetches it at, as relocations and
+/// ELF section headers give it (selelf memmap.rs, CODE_SPACE): in L1
+/// half the byte address, in L2 from the executable alias at 0x00b80000
+/// for the bytes from 0x20000000.  Bytes no VISA fetch address reaches
+/// keep half their address; `check_code_spaces` refuses code placed
+/// there.
 pub(crate) fn sw_pm_address(byte_addr: u32) -> u32 {
-    if (L2_BW_START..L2_BW_END).contains(&byte_addr) {
-        L2_SW_ALIAS_START + (byte_addr - L2_BW_START) / 2
-    } else {
-        byte_addr / 2
-    }
+    selelf::memmap::byte_to_code(CodeKind::Visa, byte_addr).unwrap_or(byte_addr / 2)
 }
 
 /// A section that has been placed at a final address.
@@ -532,6 +526,8 @@ pub fn layout_by_heat(
         }
     }
 
+    check_code_spaces(&placed, objects)?;
+
     Ok(Layout {
         placed,
         entry_address: None,
@@ -539,6 +535,46 @@ pub fn layout_by_heat(
         memory_regions,
         reserves,
     })
+}
+
+/// Refuse code placed where the core does not fetch it as the code it
+/// is: every VISA (SW) section's first and last parcel, and every 48-bit
+/// (PM) section's first and last instruction, must lie in one fetch
+/// space of that kind (selelf memmap.rs, CODE_SPACE).  The loader and
+/// the simulator tell the two kinds apart by that table alone, so code
+/// outside it, or in the other kind's space, would be read wrongly.
+fn check_code_spaces(placed: &[PlacedSection], objects: &[InputObject]) -> Result<()> {
+    for ps in placed {
+        let kind = match ps.qualifier {
+            SectionQualifier::Sw => CodeKind::Visa,
+            SectionQualifier::Pm => CodeKind::Isa,
+            _ => continue,
+        };
+        let bytes = ps.units * ps.unit_bytes;
+        if bytes == 0 {
+            continue;
+        }
+        let first = ps.symbol_address(0).get();
+        let last = first + (bytes - 1) / kind.unit_bytes();
+        let at = |a: u32| selelf::memmap::code_to_byte(a).filter(|&(k, _)| k == kind).map(|(_, b)| b);
+        let fits = match (at(first), at(last)) {
+            (Some(b0), Some(b1)) => b1 - b0 == (last - first) * kind.unit_bytes(),
+            _ => false,
+        };
+        if !fits {
+            let obj = &objects[ps.object_idx];
+            let what = match kind {
+                CodeKind::Visa => "VISA code",
+                CodeKind::Isa => "48-bit code",
+            };
+            return Err(Error::Parse(format!(
+                "section `{}` of {} in output section `{}` (memory `{}`): {what} at 0x{first:08x} to \
+                 0x{last:08x}, where the core does not fetch {what}",
+                obj.section_names[ps.input_section_idx], obj.path, ps.output_name, ps.target_memory
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// Allocate a RESERVE directive inside an output section. The
@@ -1186,9 +1222,9 @@ mod tests {
         let ldf = |fill: u32| {
             format!(
                 "ARCHITECTURE(ADSP-21569)\n$OBJECTS = $COMMAND_LINE_OBJECTS;\n\
-                 MEMORY {{ mem_l1_block0 {{ TYPE(BW RAM) START(0x1000) END(0x100F) WIDTH(8) }}\n\
-                 mem_l1_block1 {{ TYPE(BW RAM) START(0x2000) END(0x200F) WIDTH(8) }}\n\
-                 mem_l2 {{ TYPE(BW RAM) START(0x3000) END(0x3FFF) WIDTH(8) }} }}\n\
+                 MEMORY {{ mem_l1_block0 {{ TYPE(BW RAM) START(0x240000) END(0x24000F) WIDTH(8) }}\n\
+                 mem_l1_block1 {{ TYPE(BW RAM) START(0x2C0000) END(0x2C000F) WIDTH(8) }}\n\
+                 mem_l2 {{ TYPE(BW RAM) START(0x20000000) END(0x20000FFF) WIDTH(8) }} }}\n\
                  PROCESSOR p0 {{ OUTPUT($COMMAND_LINE_OUTPUT_FILE) SECTIONS {{\n\
                  fill BW {{ RESERVE(f, f_len = {fill}, 1) }} > mem_l1_block1\n\
                  b0 SW {{ INPUT_SECTIONS( $OBJECTS(seg_auto_swco.*) ) }} > mem_l1_block0\n\
@@ -1228,6 +1264,74 @@ mod tests {
         };
         assert_eq!(place(4), ["b1"]);
         assert_eq!(place(12), ["b0"]);
+    }
+
+    /// Code goes only where the core fetches code of its kind (selelf
+    /// memmap.rs, CODE_SPACE): VISA code in byte memory no short-word
+    /// address reaches, or running past the end of the one it starts
+    /// in, and 48-bit code at an address that holds VISA code, are
+    /// refused; the same code at fetch addresses of its kind links.
+    #[test]
+    fn code_goes_only_where_the_core_fetches_its_kind() {
+        let objects = vec![InputObject {
+            path: "a.doj".into(),
+            data: vec![0; 12],
+            sections: vec![
+                selelf::elf::Elf32Shdr {
+                    sh_name: 0,
+                    sh_type: 0,
+                    sh_flags: 0,
+                    sh_addr: 0,
+                    sh_offset: 0,
+                    sh_size: 0,
+                    sh_link: 0,
+                    sh_info: 0,
+                    sh_addralign: 0,
+                    sh_entsize: 0,
+                },
+                selelf::elf::Elf32Shdr {
+                    sh_name: 0,
+                    sh_type: SHT_PROGBITS,
+                    sh_flags: 6,
+                    sh_addr: 0,
+                    sh_offset: 0,
+                    sh_size: 12,
+                    sh_link: 0,
+                    sh_info: 0,
+                    sh_addralign: 1,
+                    sh_entsize: 0,
+                },
+            ],
+            section_names: vec![String::new(), "seg_code".into()],
+            endian: selelf::elf::Endian::Little,
+            kinds: Vec::new(),
+        }];
+        let live = LiveSections::all(&objects);
+        let mut vars = BTreeMap::new();
+        vars.insert("$OBJECTS".to_string(), vec!["*".to_string()]);
+        let place = |qual: &str, start: u32, end: u32, width: u32| {
+            let text = format!(
+                "ARCHITECTURE(ADSP-21569)\n$OBJECTS = $COMMAND_LINE_OBJECTS;\n\
+                 MEMORY {{ m {{ TYPE(PM RAM) START(0x{start:x}) END(0x{end:x}) WIDTH({width}) }} }}\n\
+                 PROCESSOR p0 {{ OUTPUT($COMMAND_LINE_OUTPUT_FILE) SECTIONS {{\n\
+                 c {qual} {{ INPUT_SECTIONS( $OBJECTS(seg_code) ) }} > m }} }}\n"
+            );
+            let l = crate::ldf_parse::parse(&text, &BTreeMap::new()).unwrap();
+            layout(&l, &objects, &vars, &live).map(|l| l.placed[0].symbol_address(0).get()).map_err(|e| e.to_string())
+        };
+        // L1 block 2's and L2's bytes, as short-word code.
+        assert_eq!(place("SW", 0x30_0000, 0x30_00ff, 8), Ok(0x18_0000));
+        assert_eq!(place("SW", 0x2000_0400, 0x2000_04ff, 8), Ok(0xb8_0200));
+        // Between L1 blocks 0 and 1, and the last parcel past block 2.
+        let e = place("SW", 0x28_0000, 0x28_00ff, 8).unwrap_err();
+        assert!(e.contains("where the core does not fetch VISA code"), "{e}");
+        assert!(place("SW", 0x31_fffa, 0x31_ffff, 8).is_err());
+        assert!(place("SW", 0x31_fffa, 0x32_00ff, 8).is_err());
+        // 48-bit code at block 0's 48-bit addresses, and at addresses of
+        // short-word code.
+        assert_eq!(place("PM", 0x9_0000, 0x9_00ff, 48), Ok(0x9_0000));
+        let e = place("PM", 0x12_0000, 0x12_00ff, 48).unwrap_err();
+        assert!(e.contains("where the core does not fetch 48-bit code"), "{e}");
     }
 
     /// Heat-placed `seg_auto_data.*` against a 12-byte segment that a later

@@ -52,15 +52,18 @@ impl BootMode {
     }
 
     fn from_str(s: &str) -> std::result::Result<Self, String> {
-        match s {
-            "SPI" => Ok(BootMode::Spi),
-            "SPIHOST" => Ok(BootMode::SpiHost),
-            "LPHOST" => Ok(BootMode::LpHost),
-            "UARTHOST" => Ok(BootMode::UartHost),
-            "OSPI" => Ok(BootMode::Ospi),
-            "eMMC" => Ok(BootMode::Emmc),
-            _ => Err(format!("unknown boot mode: {s}")),
-        }
+        named(
+            s,
+            &[
+                ("SPI", BootMode::Spi),
+                ("SPIHOST", BootMode::SpiHost),
+                ("LPHOST", BootMode::LpHost),
+                ("UARTHOST", BootMode::UartHost),
+                ("OSPI", BootMode::Ospi),
+                ("eMMC", BootMode::Emmc),
+            ],
+        )
+        .ok_or_else(|| format!("unknown boot mode: {s}"))
     }
 }
 
@@ -75,14 +78,23 @@ pub enum OutputFormat {
 
 impl OutputFormat {
     fn from_str(s: &str) -> std::result::Result<Self, String> {
-        match s {
-            "binary" => Ok(OutputFormat::Binary),
-            "hex" => Ok(OutputFormat::Hex),
-            "ascii" => Ok(OutputFormat::Ascii),
-            "include" => Ok(OutputFormat::Include),
-            _ => Err(format!("unknown output format: {s}")),
-        }
+        named(
+            s,
+            &[
+                ("binary", OutputFormat::Binary),
+                ("hex", OutputFormat::Hex),
+                ("ascii", OutputFormat::Ascii),
+                ("include", OutputFormat::Include),
+            ],
+        )
+        .ok_or_else(|| format!("unknown output format: {s}"))
     }
+}
+
+/// The value an option's argument names, in any letter case: `-f HEX`
+/// is `-f hex`, `-b emmc` is `-b eMMC`.
+fn named<T: Copy>(s: &str, names: &[(&str, T)]) -> Option<T> {
+    names.iter().find(|(n, _)| n.eq_ignore_ascii_case(s)).map(|&(_, v)| v)
 }
 
 /// Parsed command-line options.
@@ -323,6 +335,26 @@ mod tests {
 
     fn args(strs: &[&str]) -> Vec<String> {
         strs.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn format_and_boot_mode_names_in_any_case() {
+        for (arg, format) in [
+            ("BINARY", OutputFormat::Binary),
+            ("Ascii", OutputFormat::Ascii),
+            ("HEX", OutputFormat::Hex),
+            ("INCLUDE", OutputFormat::Include),
+            ("include", OutputFormat::Include),
+        ] {
+            let opts = parse_args(&args(&["-proc", "ADSP-21565", "-f", arg, "input.dxe"])).unwrap();
+            assert_eq!(opts.format, format);
+        }
+        assert!(parse_args(&args(&["-proc", "ADSP-21565", "-f", "RAW", "input.dxe"])).is_err());
+        for (arg, mode) in [("spi", BootMode::Spi), ("EMMC", BootMode::Emmc), ("UartHost", BootMode::UartHost)] {
+            let opts = parse_args(&args(&["-proc", "ADSP-21565", "-b", arg, "input.dxe"])).unwrap();
+            assert_eq!(opts.boot_mode, mode);
+        }
+        assert!(parse_args(&args(&["-proc", "ADSP-21565", "-b", "SPIX", "input.dxe"])).is_err());
     }
 
     #[test]

@@ -106,14 +106,14 @@ fn is_visa(sec: &Elf32Shdr) -> bool {
     selelf::memmap::section_layout(sec) == SectionLayout::VisaCode
 }
 
-/// The byte address a VISA code address names: L2's executable alias at
-/// 0x00b80000 is L2 at 0x20000000, and L1 code is at twice its address
-/// (seld layout.rs, sw_pm_address).
+/// The byte address a VISA code address names, through the fetch space
+/// it is in (selelf memmap.rs, CODE_SPACE): L2's executable alias at
+/// 0x00b80000 is L2 at 0x20000000, and L1 code is at twice its address.
+/// An address in no VISA fetch space is taken at twice its value.
 pub(crate) fn visa_byte_address(addr: u32) -> u32 {
-    if (0x00b8_0000..0x00c0_0000).contains(&addr) {
-        0x2000_0000 + (addr - 0x00b8_0000) * 2
-    } else {
-        addr * 2
+    match selelf::memmap::code_to_byte(addr) {
+        Some((selelf::memmap::CodeKind::Visa, b)) => b,
+        _ => addr.wrapping_mul(2),
     }
 }
 
