@@ -21,6 +21,8 @@
 # hardware-loop spill bug in one command, which had taken a 1700-line case
 # and a two-stage reduction to corner.
 set -u
+# Globs list in the locale's collation order: name order, whatever it is.
+export LC_ALL=C
 
 HERE=$(cd "$(dirname "$0")" && pwd)
 cd "$HERE" || exit 1

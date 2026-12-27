@@ -3,9 +3,9 @@
 # Copyright (c) 2026 Jakob Kastelic
 CFLAGS  ?= -std=c99 -Wall -Wextra -Werror -pedantic -fno-builtin -Wno-unknown-pragmas
 BUILD    = build
-SRCS     = $(wildcard src/*/*.c)
+SRCS     = $(sort $(wildcard src/*/*.c))
 OBJS     = $(patsubst src/%.c,$(BUILD)/%.o,$(SRCS))
-TESTS    = $(wildcard test/test_*.c)
+TESTS    = $(sort $(wildcard test/test_*.c))
 TBINS    = $(patsubst test/%.c,$(BUILD)/%,$(TESTS))
 
 .PHONY: all test clean

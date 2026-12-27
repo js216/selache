@@ -31,6 +31,8 @@
 # Only cases whose two builds differ are worth running; a case the pass
 # leaves alone proves nothing and is counted apart.
 set -u
+# Globs list in the locale's collation order: name order, whatever it is.
+export LC_ALL=C
 
 SRC=${1:?usage: optcheck.sh <dir-of-cases> [what]}
 WHAT=${2:-peepholes}
