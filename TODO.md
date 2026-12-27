@@ -93,5 +93,26 @@
    BITEXT and the branch neither does.  EMUCLK cycles agree in all.
    Grids v1 and v2 in the triage-2 scratch notes.
 
+115. [sim] Item 92's DAG view of the bit FIFO pointer hides the step
+   of a conditional access under SF right after a FIFO operation from
+   a later access of the same I register, where the board steps from
+   it.  insn_fuzz seed 1136943728 block 4 (VISA; needs the seed's own
+   buffer): from BFFWRP 27, `BITDEP R8 BY R13` (by 10, to 37), `R5 =
+   BITEXT 34` (to 3), `IF NOT SF USTAT2 = PM(I8, M8)` (runs on both),
+   `R9 = PM(I8, M8)`, `R10 = R6 - 1, PM(I8, M9) = R15`, `MRF = R5 *
+   R0 (SSI), R3 = DM(I0, M1), PM(I8, M8) = R5`: the board ends with
+   I8 0x70 and R5 in buf[27], selsim moves the second access from I8
+   as not stepped (I8 0x6C, buf[26]).  Seed 1136943711 block 18
+   (ISA), from 32: `R4 = BITEXT R3` (by 12, to 20), `IF NOT SF DM(I0,
+   M0) = R0` (runs on both), `R13 = I0`, `BITDEP R6 BY R8` (to 61),
+   five instructions, `IF NOT SF JUMP (M8, I13), ELSE F11 = F13 * F9,
+   DM(I0, M1) = R12` (not taken, the ELSE run): the board stores R12
+   in buf[27] and ends with I0 0x64, selsim stores it over R0's word
+   in buf[26] (I0 0x60).  Each passes with a NOP between the FIFO
+   operation and the conditional access, or with that access made a
+   NOP (1136943728 also with it unconditional, 1136943711 without its
+   BITDEP).  The same in todo-107's selsim (items 107 and 108).
+   Grids x1-x4 in the triage-2 scratch notes.
+
 # New items (other)
 
