@@ -13,19 +13,6 @@
    a data symbol through an alias.  Credit as in items 9/10: Fixes #20;
    Leomayoral as commit author if his code is used, else Co-authored-by.
 
-112. [github] PR #17 by Leomayoral (branch pr/xtest-sort-archive, opened
-   2026-12-26): xtest/Makefile builds its source lists with
-   $(wildcard ...), which follows the locale's collation order, so the
-   members of the xtest libsel archive come out in a different order under a
-   UTF-8 locale than under LC_ALL=C (five pairs such as
-   lib_fft_window/lib_fft_window_apply).  The PR wraps LIBSEL_SUBS,
-   LIBSEL_C_SRCS and LIBSEL_S_SRCS in $(sort ...).  Check it on main
-   first.  Class guard: sweep every Makefile and script in the repo for
-   lists that depend on the locale or on file system order, and add a
-   check that builds the libraries under two locales and compares the
-   bytes.  Credit as in items 9/10: Fixes #17; Leomayoral as commit
-   author if his code is used, else Co-authored-by.
-
 113. [github] PR #19 by Leomayoral (branch pr/selcc-preinclude, opened
    2026-12-27): adds a repeatable -include FILE to selcc, which reads
    the headers before each C translation unit, in command-line order.
