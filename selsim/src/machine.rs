@@ -5066,10 +5066,19 @@ impl<'p> Machine<'p> {
     /// R3`, `USTAT1 = R3`, `PX1 = R3`, `I3 = R3`): the register to put
     /// back (`over_move_back`).
     fn over_move_out(&mut self, dst: u32, src: u32) -> Option<usize> {
-        let o = self.over.filter(|o| o.swapped && (src >> 4) & 0xF == 0 && (dst >> 4) & 0xF != 0 && o.mask & 1 << (src & 15) != 0)?;
+        if (src >> 4) & 0xF != 0 || (dst >> 4) & 0xF == 0 {
+            return None;
+        }
         let k = (src & 15) as usize;
-        self.r[k] = o.loaded[k];
+        self.r[k] = self.over_loaded(k)?;
         Some(k)
+    }
+
+    /// The broadcast load's word in data register `k` while the file
+    /// holds the compute's (`over_begin`), for a move out of the data
+    /// registers (`over_move_out`, a register swap's).
+    fn over_loaded(&self, k: usize) -> Option<u64> {
+        self.over.filter(|o| o.swapped && o.mask & 1 << k != 0).map(|o| o.loaded[k])
     }
 
     fn over_move_back(&mut self, out: Option<usize>) {
@@ -10002,13 +10011,21 @@ impl<'p> Machine<'p> {
             self.fifo_ran[usize::from(self.pey)] = self.instret;
         }
         let mul = matches!(op, ComputeOp::Mul(_) | ComputeOp::Dmul(_));
-        self.fwd_read(&Self::compute_writes(op), &Self::compute_reads(op), matches!(op, ComputeOp::Shift(_)), mul, |m| m.compute_op(op))
+        let reads = Self::compute_reads(op);
+        // A write of an MR register reads its data register as an
+        // operand of the multiplier, as a compute does (`over_reads`).
+        let mut seen = reads.clone();
+        if let ComputeOp::Mul(m) = op {
+            seen.extend(m.source_reg());
+        }
+        self.fwd_read(&Self::compute_writes(op), &reads, &seen, matches!(op, ComputeOp::Shift(_)), mul, |m| m.compute_op(op))
     }
 
     /// Run `f`, a compute reading `reads` and writing `writes`, on the
-    /// operands `fwd_stale` gives it.
-    fn fwd_read(&mut self, writes: &[u32], reads: &[u32], shifter: bool, mul: bool, f: impl FnOnce(&mut Self) -> Result<(), String>) -> Result<(), String> {
-        let over = self.over_reads(reads, mul);
+    /// operands `fwd_stale` gives it, and on the compute's results a
+    /// broadcast load wrote over where it reads `seen` (`over_reads`).
+    fn fwd_read(&mut self, writes: &[u32], reads: &[u32], seen: &[u32], shifter: bool, mul: bool, f: impl FnOnce(&mut Self) -> Result<(), String>) -> Result<(), String> {
+        let over = self.over_reads(seen, mul);
         let real = self.r;
         for &(k, v) in &over {
             self.r[k] = v;
@@ -15293,8 +15310,13 @@ impl<'p> Machine<'p> {
                 let cy = if simd { self.as_pey(|m| m.cond(cond))? } else { cx };
                 if cx || cy {
                     // Each element's compute reads its registers before
-                    // the swap writes them.
-                    let (x, y) = (self.r40(dreg), self.s[(cdreg & 15) as usize]);
+                    // the swap writes them.  The S register takes a
+                    // broadcast load's word as a move out of the data
+                    // registers does (the board, 2026-12-27: after `R9 =
+                    // R1 XOR R2, S9 = DM(I1, M1)`, `R9 <-> S10` leaves the
+                    // loaded word in S10, `MR0F = R9` takes the XOR).
+                    let x = self.over_loaded((dreg & 15) as usize).unwrap_or_else(|| self.r40(dreg));
+                    let y = self.s[(cdreg & 15) as usize];
                     if let Some(c) = compute {
                         if cx {
                             self.compute(&c)?;
@@ -15470,7 +15492,8 @@ impl<'p> Machine<'p> {
                         self.cycles += 1;
                         self.compute_held += 1;
                     }
-                    self.fwd_read(&Self::imm_shift_writes(shift_type, sub_op, rn), &Self::imm_shift_reads(shift_type, sub_op, rn, rx), true, false, |m| m.imm_shift(shift_type, sub_op, imm, rn, rx, data_hi))?;
+                    let reads = Self::imm_shift_reads(shift_type, sub_op, rn, rx);
+                    self.fwd_read(&Self::imm_shift_writes(shift_type, sub_op, rn), &reads, &reads, true, false, |m| m.imm_shift(shift_type, sub_op, imm, rn, rx, data_hi))?;
                     self.set_flags(&[FLAGS_SHIFT]);
                     if late {
                         self.mark_cond_late();
@@ -15527,7 +15550,8 @@ impl<'p> Machine<'p> {
                         self.cycles += 1;
                         self.compute_held += 1;
                     }
-                    self.fwd_read(&Self::imm_shift_writes(shift_type, sub_op, rn), &Self::imm_shift_reads(shift_type, sub_op, rn, rx), true, false, |m| m.imm_shift(shift_type, sub_op, imm, rn, rx, len_hi))?;
+                    let reads = Self::imm_shift_reads(shift_type, sub_op, rn, rx);
+                    self.fwd_read(&Self::imm_shift_writes(shift_type, sub_op, rn), &reads, &reads, true, false, |m| m.imm_shift(shift_type, sub_op, imm, rn, rx, len_hi))?;
                     self.set_flags(&[FLAGS_SHIFT]);
                     match stored {
                         Some(v) => self.write32(self.simd_word_addr(addr), v)?,
@@ -23391,6 +23415,40 @@ mod tests {
         let pm = "IF NE R3 = R2 + R4, S3 = PM(I9, M13)";
         assert_eq!(over_run(&["R0 = PASS R2", pm, "R10 = PASS R3"]).rf(10), 0x11);
         assert_eq!(over_run(&["R0 = PASS R2", "NOP", pm, "R10 = PASS R3"]).rf(10), 0x300);
+    }
+
+    /// A write of an MR register from a data register a broadcast load
+    /// wrote over reads it as a compute does: the compute's value at once
+    /// and after one instruction after a load through I1, at once after
+    /// one through I9, then the loaded word (the board, 2026-12-27;
+    /// insn_fuzz seed 1675500986, block 3).
+    #[test]
+    fn an_mr_write_after_a_broadcast_load_reads_as_a_compute() {
+        let mr = |load: &str, gap: usize, w: &str| {
+            let mut v = vec![load];
+            v.extend(std::iter::repeat_n("NOP", gap));
+            v.push(w);
+            over_run(&v)
+        };
+        let dm = "R3 = R2 + R4, S3 = DM(I1, M5)";
+        let pm = "R3 = R2 + R4, S3 = PM(I9, M13)";
+        for (load, gap, want) in [(dm, 0, 0x300), (dm, 1, 0x300), (dm, 2, 0x11), (pm, 0, 0x300), (pm, 1, 0x11)] {
+            let m = mr(load, gap, "MR0F = R3");
+            assert_eq!(m.mrf & 0xFFFF_FFFF, want, "{load} {gap} MR0F");
+            let m = mr(load, gap, "MR1B = R3");
+            assert_eq!((m.mrb >> 32) & 0xFFFF_FFFF, want, "{load} {gap} MR1B");
+        }
+        // A conditional compute's result alike, into MR2 too (insn_fuzz
+        // seed 1158679604, block 148: `IF LE R11 = R4 + R0 + CI, S11 =
+        // PM(I9, M8)`, `MR2B = R11`).
+        let m = mr("IF GE R3 = R2 + R4, S3 = PM(I9, M13)", 0, "MR2B = R3");
+        assert_eq!(m.mrb >> 64, 0x300);
+        // A move out of the data registers reads the load's word, and
+        // so does a swap's into the S register.
+        let m = mr(dm, 0, "USTAT1 = R3");
+        assert_eq!(m.ureg(0x70).unwrap(), 0x11);
+        let m = mr(dm, 0, "R3 <-> S10");
+        assert_eq!(m.s[10] >> 8, 0x11);
     }
 
     /// A compute beside an access of any register, a transfer or a
