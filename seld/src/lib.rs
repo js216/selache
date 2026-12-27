@@ -193,7 +193,7 @@ pub fn link(opts: &cli::Options) -> error::Result<LinkOutput> {
         .clone()
         .or_else(|| ldf.processors.first().and_then(|p| p.entry.clone()));
     let symtab = loop {
-        let tab = resolve::resolve(&objects)?;
+        let tab = resolve::resolve(&objects, entry_root.as_deref())?;
         // An `UNDEF global` declaration that no relocation anywhere
         // actually points at is an unused extern: an object may
         // declare externs that none of its `.rela.*` entries refer
@@ -225,11 +225,7 @@ pub fn link(opts: &cli::Options) -> error::Result<LinkOutput> {
         // archive. Include it explicitly the first time it is
         // missing.
         if let Some(ref e) = entry_root {
-            let defined = tab.symbols.contains_key(e)
-                || resolve::name_aliases(e)
-                    .iter()
-                    .any(|a| tab.symbols.contains_key(a));
-            if !defined && !live_undef.iter().any(|s| s == e) {
+            if tab.lookup(e).is_none() && !live_undef.iter().any(|s| s == e) {
                 live_undef.push(e.clone());
             }
         }
@@ -242,7 +238,7 @@ pub fn link(opts: &cli::Options) -> error::Result<LinkOutput> {
         // is a hard link error.
         let mut pulled_this_pass = 0usize;
         for sym in &live_undef {
-            if let Some(obj) = libs::pull_member_for_symbol(&mut archives, sym) {
+            if let Some(obj) = libs::pull_member_for_symbol(&mut archives, sym, tab.is_code(sym)) {
                 if opts.trace || opts.trace_full {
                     eprintln!("  {}", obj.path);
                 }
@@ -272,7 +268,7 @@ pub fn link(opts: &cli::Options) -> error::Result<LinkOutput> {
     };
 
     if opts.verbose {
-        eprintln!("Resolved {} global symbols", symtab.symbols.len());
+        eprintln!("Resolved {} global symbols", symtab.len());
     }
 
     // Build variable table from LDF. `$COMMAND_LINE_OBJECTS` is
@@ -349,7 +345,7 @@ pub fn link(opts: &cli::Options) -> error::Result<LinkOutput> {
         names.sort();
         names.dedup();
         for n in names {
-            if let Some(sym) = symtab.symbols.get(n) {
+            if let Some(sym) = symtab.lookup(n) {
                 eprintln!("  script symbol {n} = 0x{:08x}", sym.value);
             }
         }
@@ -358,10 +354,7 @@ pub fn link(opts: &cli::Options) -> error::Result<LinkOutput> {
     // The entry point: the symbol the entry names as any reference to it
     // resolves (a strong definition over a weak one, then its aliases).
     if let Some(name) = entry_name {
-        let sym = symtab
-            .symbols
-            .get(name)
-            .or_else(|| resolve::name_aliases(name).iter().find_map(|a| symtab.symbols.get(a)));
+        let sym = symtab.lookup(name);
         link_layout.entry_address = sym
             .and_then(|s| {
                 let index = layout::PlacedIndex::new(&link_layout.placed);
@@ -421,26 +414,11 @@ fn install_script_symbols(
             section_idx: resolve::SHN_ABS,
             info: (selelf::elf::STB_GLOBAL << 4) | selelf::elf::STT_OBJECT,
             is_weak: false,
+            data: false,
         };
         script.insert(name.clone(), sym);
     }
-    // Script definitions override existing names, but their aliases
-    // only fill names that are still missing.
-    let aliases = resolve::aliases(&script);
-    symtab.symbols.extend(script);
-    for (name, sym) in aliases {
-        symtab.symbols.entry(name).or_insert(sym);
-    }
-    // Drop any remaining undefined-symbol entries that the newly
-    // installed script symbols satisfy. The resolve pass built
-    // `symtab.undefined` from references in input objects; those
-    // references can now be answered.
-    symtab.undefined.retain(|name| {
-        !symtab.symbols.contains_key(name)
-            && !resolve::name_aliases(name)
-                .iter()
-                .any(|a| symtab.symbols.contains_key(a))
-    });
+    symtab.install_script(script);
     Ok(())
 }
 
@@ -483,7 +461,7 @@ fn generate_map(
     }
 
     out.push_str("\nGlobal Symbols:\n");
-    let mut syms: Vec<_> = symtab.symbols.iter().collect();
+    let mut syms: Vec<_> = symtab.iter().collect();
     syms.sort_by_key(|(name, _)| name.to_string());
     let index = layout::PlacedIndex::new(&link_layout.placed);
     for (name, resolved) in syms {

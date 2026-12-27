@@ -141,7 +141,7 @@ pub fn generate(
         first_global = sym_entries.len();
 
         // Global symbols (sorted for deterministic output)
-        let mut sorted_syms: Vec<_> = symtab.symbols.iter().collect();
+        let mut sorted_syms: Vec<_> = symtab.iter().collect();
         sorted_syms.sort_by_key(|(name, _)| name.as_str());
         let index = PlacedIndex::new(&layout.placed);
         for (name, resolved) in sorted_syms {

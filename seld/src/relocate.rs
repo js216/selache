@@ -388,13 +388,7 @@ pub fn apply_relocations(
                     // `_foo` reference bind to a `foo.` definition and
                     // vice versa.
                     let resolved = symtab
-                        .symbols
-                        .get(sym_name)
-                        .or_else(|| {
-                            crate::resolve::name_aliases(sym_name)
-                                .into_iter()
-                                .find_map(|a| symtab.symbols.get(&a))
-                        })
+                        .lookup(sym_name)
                         .ok_or_else(|| Error::UnresolvedSymbol(sym_name.clone()))?;
                     symbol_value(placed, &index, resolved)
                         .map(|(a, _)| a)
@@ -884,7 +878,7 @@ mod tests {
         let data =
             selelf::testutil::make_elf_object(0x85, selelf::elf::ELFDATA2LSB, &[("_target", true)]);
         let obj = crate::resolve::load_object("test.doj", data).unwrap();
-        let symtab = crate::resolve::resolve(std::slice::from_ref(&obj)).unwrap();
+        let symtab = crate::resolve::resolve(std::slice::from_ref(&obj), None).unwrap();
 
         // The test object has no .rela sections, so apply_relocations
         // should succeed without modifying any data.

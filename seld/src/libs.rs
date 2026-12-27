@@ -176,8 +176,10 @@ pub fn load_crt_objects(
 /// convention: a reference in assembler form (`_foo`) will match a
 /// definition in compiler form (`foo.`) and vice versa. Marks the
 /// pulled member as pulled so a later symbol that happens to share
-/// the same object does not re-pull it.
-pub fn pull_member_for_symbol(archives: &mut [LoadedArchive], symbol: &str) -> Option<InputObject> {
+/// the same object does not re-pull it.  A `code` reference (see
+/// [`resolve::SymbolTable::lookup`]) takes no member whose definition
+/// under another spelling is a variable: that would not satisfy it.
+pub fn pull_member_for_symbol(archives: &mut [LoadedArchive], symbol: &str, code: bool) -> Option<InputObject> {
     // Build the list of name variants once per request. The same
     // archive scan then checks each variant against each archive in
     // declaration order.
@@ -190,28 +192,29 @@ pub fn pull_member_for_symbol(archives: &mut [LoadedArchive], symbol: &str) -> O
     }
 
     for ar in archives.iter_mut() {
-        let mut matched: Option<usize> = None;
         for candidate in &candidates {
-            if let Some(&(_, member_idx)) = ar
+            let Some(&(_, member_idx)) = ar
                 .archive
                 .symbol_index
                 .iter()
                 .find(|(name, _)| name == candidate)
-            {
-                if member_idx < ar.pulled.len() && !ar.pulled[member_idx] {
-                    matched = Some(member_idx);
-                    break;
-                }
+            else {
+                continue;
+            };
+            if member_idx >= ar.pulled.len() || ar.pulled[member_idx] {
+                continue;
             }
-        }
-        if let Some(member_idx) = matched {
-            ar.pulled[member_idx] = true;
             let member = &ar.archive.members[member_idx];
             let synthetic_path = format!("{}({})", ar.path.to_string_lossy(), member.name);
-            let data = member.data.clone();
-            if let Ok(obj) = resolve::load_object(&synthetic_path, data) {
-                return Some(obj);
+            let Ok(obj) = resolve::load_object(&synthetic_path, member.data.clone()) else {
+                ar.pulled[member_idx] = true;
+                break;
+            };
+            if code && candidate != symbol && resolve::defines_data(&obj, candidate) {
+                continue;
             }
+            ar.pulled[member_idx] = true;
+            return Some(obj);
         }
     }
     None

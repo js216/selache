@@ -5,7 +5,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use selelf::elf::{
-    self, Elf32Shdr, Elf32Sym, SHF_EXECINSTR, SHN_UNDEF, SHT_RELA, SHT_STRTAB, SHT_SYMTAB, STB_GLOBAL, STB_WEAK,
+    self, Elf32Shdr, Elf32Sym, R_SHARC_EXPR_ADD, R_SHARC_EXPR_CONST, R_SHARC_EXPR_PUSH, R_SHARC_EXPR_SUB,
+    R_SHARC_PM24, R_SHARC_PM_LOOP16, R_SHARC_PM_PCREL24, R_SHARC_PM_PCREL6, SHF_EXECINSTR, SHN_UNDEF,
+    SHT_RELA, SHT_STRTAB, SHT_SYMTAB, STB_GLOBAL, STB_WEAK,
 };
 
 use selelf::attributes::{section_mem_kinds, MemKind, SHT_ATTRIBUTES};
@@ -46,13 +48,75 @@ pub struct ResolvedSymbol {
     pub section_idx: u32,
     pub info: u8,
     pub is_weak: bool,
+    /// Defined in a section of the object that holds no instructions:
+    /// a variable, which a branch, call or entry may not reach through
+    /// an alias.  False for an absolute symbol, which has no section.
+    pub data: bool,
 }
 
-/// The global symbol table after resolution.
-#[derive(Debug)]
+/// The global symbol table after resolution.  Every lookup of a name
+/// goes through [`SymbolTable::lookup`], so that each name binds the
+/// same way everywhere: the table itself is private.
+#[derive(Debug, Default)]
 pub struct SymbolTable {
-    pub symbols: BTreeMap<String, ResolvedSymbol>,
+    symbols: BTreeMap<String, ResolvedSymbol>,
+    /// Names that a branch, call or loop end refers to, and the entry:
+    /// an alias binds them only to a definition that is not data.
+    code: BTreeSet<String>,
     pub undefined: Vec<String>,
+}
+
+impl SymbolTable {
+    /// A table of the given definitions and no aliases.
+    #[cfg(test)]
+    pub(crate) fn of(symbols: BTreeMap<String, ResolvedSymbol>) -> Self {
+        SymbolTable { symbols, ..Default::default() }
+    }
+
+    /// The definition a reference to `name` binds to: its own, else the
+    /// one its aliases find first.  A code reference never binds to a
+    /// variable through an alias: a C variable `start.` is no `start`.
+    pub fn lookup(&self, name: &str) -> Option<&ResolvedSymbol> {
+        self.symbols.get(name).or_else(|| {
+            let code = self.code.contains(name);
+            name_aliases(name)
+                .iter()
+                .find_map(|a| self.symbols.get(a).filter(|s| !code || !s.data))
+        })
+    }
+
+    /// Whether code refers to `name` (or it is the entry).
+    pub fn is_code(&self, name: &str) -> bool {
+        self.code.contains(name)
+    }
+
+    /// Every name in the table with its definition, in name order.
+    pub fn iter(&self) -> impl Iterator<Item = (&String, &ResolvedSymbol)> {
+        self.symbols.iter()
+    }
+
+    pub fn len(&self) -> usize {
+        self.symbols.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.symbols.is_empty()
+    }
+
+    /// Install the linker script's constants.  They override existing
+    /// names, but their aliases only fill names that are still missing;
+    /// then the references they answer are no longer undefined.
+    pub fn install_script(&mut self, script: BTreeMap<String, ResolvedSymbol>) {
+        let aliases = aliases(&script);
+        self.symbols.extend(script);
+        for (name, sym) in aliases {
+            if !(sym.data && self.code.contains(&name)) {
+                self.symbols.entry(name).or_insert(sym);
+            }
+        }
+        let undefined = std::mem::take(&mut self.undefined);
+        self.undefined = undefined.into_iter().filter(|n| self.lookup(n).is_none()).collect();
+    }
 }
 
 /// Load an ELF relocatable object from raw bytes.
@@ -188,15 +252,17 @@ fn symbols(obj: &InputObject) -> selelf::error::Result<Vec<(Elf32Sym, String)>> 
     Ok(result)
 }
 
-/// Collect the set of symbol names referenced by at least one
-/// relocation across all input objects. Used to distinguish
-/// "extern declaration that some code actually calls" from
-/// "extern declaration that no code currently uses". An object may
-/// declare externs as `UNDEF global` that no relocation refers to.
-/// Such unused externs are silently ignored: a symbol that no
-/// `.rela.*` entry points at is not load-bearing by definition.
-pub fn relocation_referenced_symbols(objects: &[InputObject]) -> BTreeSet<String> {
-    let mut referenced: BTreeSet<String> = BTreeSet::new();
+/// Whether a relocation of type `r_type` fills a field that execution
+/// goes to: a branch or call target, or a loop end.
+pub fn is_code_field(r_type: u32) -> bool {
+    matches!(r_type, R_SHARC_PM24 | R_SHARC_PM_PCREL24 | R_SHARC_PM_PCREL6 | R_SHARC_PM_LOOP16)
+}
+
+/// Every relocation's symbol in `objects`, with whether the field it
+/// goes into is code ([`is_code_field`]).  An operand of a relocation
+/// expression goes into the field of the relocation that stores the
+/// expression's value.
+fn relocation_symbols(objects: &[InputObject], mut each: impl FnMut(&Elf32Sym, &str, bool)) {
     for obj in objects {
         // Build an index of this object's symbol table so the
         // `r_info >> 8` index inside a relocation entry can be
@@ -217,6 +283,7 @@ pub fn relocation_referenced_symbols(objects: &[InputObject]) -> BTreeSet<String
                 continue;
             }
             let nrelas = sz / entsize;
+            let mut operands: Vec<usize> = Vec::new();
             for j in 0..nrelas {
                 let roff = off + j * entsize;
                 if roff + entsize > obj.data.len() {
@@ -224,16 +291,75 @@ pub fn relocation_referenced_symbols(objects: &[InputObject]) -> BTreeSet<String
                 }
                 let rela = elf::parse_rela(&obj.data[roff..], obj.endian);
                 let sym_idx = (rela.r_info >> 8) as usize;
-                if sym_idx < syms.len() {
-                    let name = &syms[sym_idx].1;
+                let r_type = rela.r_info & 0xff;
+                if matches!(r_type, R_SHARC_EXPR_PUSH | R_SHARC_EXPR_CONST | R_SHARC_EXPR_ADD | R_SHARC_EXPR_SUB) {
+                    operands.push(sym_idx);
+                    continue;
+                }
+                let code = is_code_field(r_type);
+                for idx in operands.drain(..).chain([sym_idx]) {
+                    if let Some((sym, name)) = syms.get(idx) {
+                        if !name.is_empty() {
+                            each(sym, name, code);
+                        }
+                    }
+                }
+            }
+            // Operands with no store after them go into no field.
+            for idx in operands {
+                if let Some((sym, name)) = syms.get(idx) {
                     if !name.is_empty() {
-                        referenced.insert(name.clone());
+                        each(sym, name, false);
                     }
                 }
             }
         }
     }
+}
+
+/// Collect the set of symbol names referenced by at least one
+/// relocation across all input objects. Used to distinguish
+/// "extern declaration that some code actually calls" from
+/// "extern declaration that no code currently uses". An object may
+/// declare externs as `UNDEF global` that no relocation refers to.
+/// Such unused externs are silently ignored: a symbol that no
+/// `.rela.*` entry points at is not load-bearing by definition.
+pub fn relocation_referenced_symbols(objects: &[InputObject]) -> BTreeSet<String> {
+    let mut referenced: BTreeSet<String> = BTreeSet::new();
+    relocation_symbols(objects, |_, name, _| {
+        referenced.insert(name.to_string());
+    });
     referenced
+}
+
+/// The names that a branch, call or loop end refers to by name, and
+/// the entry: the names [`SymbolTable::lookup`] binds only to code.
+pub fn code_referenced_symbols(objects: &[InputObject], entry: Option<&str>) -> BTreeSet<String> {
+    let mut code: BTreeSet<String> = entry.into_iter().map(str::to_string).collect();
+    relocation_symbols(objects, |sym, name, is_code| {
+        if is_code && binds_by_name(sym) {
+            code.insert(name.to_string());
+        }
+    });
+    code
+}
+
+/// Whether `obj` defines `name` as a variable (see
+/// [`ResolvedSymbol::data`]).
+pub fn defines_data(obj: &InputObject, name: &str) -> bool {
+    read_symbols(obj)
+        .iter()
+        .any(|(sym, n)| n == name && sym.st_shndx != SHN_UNDEF && in_data(obj, sym))
+}
+
+/// Whether `sym` lies in a section of `obj` that holds no
+/// instructions.
+fn in_data(obj: &InputObject, sym: &Elf32Sym) -> bool {
+    elf::is_real_shndx(sym.st_shndx as u32)
+        && obj
+            .sections
+            .get(sym.st_shndx as usize)
+            .is_some_and(|sec| sec.sh_flags & SHF_EXECINSTR == 0)
 }
 
 /// Return the list of alternative names to try when an exact symbol
@@ -330,8 +456,9 @@ pub fn binds_by_name(sym: &Elf32Sym) -> bool {
     sym.st_shndx == SHN_UNDEF || matches!(sym.bind(), STB_GLOBAL | STB_WEAK)
 }
 
-/// Resolve symbols across all input objects. Build a global symbol table.
-pub fn resolve(objects: &[InputObject]) -> Result<SymbolTable> {
+/// Resolve symbols across all input objects. Build a global symbol
+/// table.  `entry` is the link's entry symbol, a code reference.
+pub fn resolve(objects: &[InputObject], entry: Option<&str>) -> Result<SymbolTable> {
     let mut global: BTreeMap<String, ResolvedSymbol> = BTreeMap::new();
     let mut all_undefined: Vec<(String, usize)> = Vec::new();
 
@@ -359,6 +486,7 @@ pub fn resolve(objects: &[InputObject]) -> Result<SymbolTable> {
                 section_idx: sym.st_shndx,
                 info: sym.st_info,
                 is_weak,
+                data: in_data(obj, sym),
             };
 
             if let Some(existing) = global.get(name) {
@@ -379,30 +507,32 @@ pub fn resolve(objects: &[InputObject]) -> Result<SymbolTable> {
         }
     }
 
-    global.extend(aliases(&global));
+    // A name that code refers to binds through an alias only to code
+    // (or a constant): when the alias installed for it is a variable,
+    // take the first of its spellings that is not, else leave it
+    // undefined so that the archives are searched for it.  (A name with
+    // no alias installed, such as a builtin's, is left to `lookup`.)
+    let code = code_referenced_symbols(objects, entry);
+    let mut symbols = global.clone();
+    symbols.extend(aliases(&global));
+    for name in &code {
+        if global.contains_key(name) || symbols.get(name).is_none_or(|s| !s.data) {
+            continue;
+        }
+        match name_aliases(name).iter().find_map(|a| global.get(a).filter(|s| !s.data)) {
+            Some(sym) => symbols.insert(name.clone(), sym.clone()),
+            None => symbols.remove(name),
+        };
+    }
+    let mut table = SymbolTable { symbols, code, undefined: Vec::new() };
 
-    // Check for unresolved symbols. A reference counts as resolved if
-    // any of its aliases is defined.
-    let mut undefined = Vec::new();
+    // Check for unresolved symbols: the references no lookup answers.
     for (name, _obj_idx) in &all_undefined {
-        if global.contains_key(name) {
-            continue;
-        }
-        if name_aliases(name)
-            .iter()
-            .any(|alias| global.contains_key(alias))
-        {
-            continue;
-        }
-        if !undefined.contains(name) {
-            undefined.push(name.clone());
+        if table.lookup(name).is_none() && !table.undefined.contains(name) {
+            table.undefined.push(name.clone());
         }
     }
-
-    Ok(SymbolTable {
-        symbols: global,
-        undefined,
-    })
+    Ok(table)
 }
 
 #[cfg(test)]
@@ -450,7 +580,7 @@ mod tests {
         };
         let mut objects = [object("_memcpy"), object("memcpy.")];
         for _ in 0..2 {
-            let table = resolve(&objects).unwrap();
+            let table = resolve(&objects, None).unwrap();
             let source = |name: &str| objects[table.symbols[name].object_idx].path.as_str();
             assert_eq!(source("memcpy"), "memcpy.");
             assert_eq!(source("_memcpy."), "_memcpy");
@@ -466,7 +596,7 @@ mod tests {
         let data2 = testutil::make_elf_object(0x85, ELFDATA2LSB, &[("_helper", true)]);
         let obj1 = load_object("a.doj", data1).unwrap();
         let obj2 = load_object("b.doj", data2).unwrap();
-        let table = resolve(&[obj1, obj2]).unwrap();
+        let table = resolve(&[obj1, obj2], None).unwrap();
         assert!(table.symbols.contains_key("_main"));
         assert!(table.symbols.contains_key("_helper"));
         assert!(table.undefined.is_empty());
@@ -478,7 +608,7 @@ mod tests {
         let data2 = testutil::make_elf_object(0x85, ELFDATA2LSB, &[("_helper", true)]);
         let obj1 = load_object("a.doj", data1).unwrap();
         let obj2 = load_object("b.doj", data2).unwrap();
-        let table = resolve(&[obj1, obj2]).unwrap();
+        let table = resolve(&[obj1, obj2], None).unwrap();
         assert!(table.undefined.is_empty());
         assert!(table.symbols.contains_key("_helper"));
     }
@@ -489,7 +619,7 @@ mod tests {
         let data2 = testutil::make_elf_object(0x85, ELFDATA2LSB, &[("_main", true)]);
         let obj1 = load_object("a.doj", data1).unwrap();
         let obj2 = load_object("b.doj", data2).unwrap();
-        let result = resolve(&[obj1, obj2]);
+        let result = resolve(&[obj1, obj2], None);
         assert!(matches!(result.unwrap_err(), Error::DuplicateSymbol { .. }));
     }
 }

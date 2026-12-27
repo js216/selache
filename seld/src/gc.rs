@@ -284,11 +284,7 @@ fn mark_symbol_live(
     symtab: &resolve::SymbolTable,
     live: &mut [Vec<bool>],
 ) {
-    let resolved = symtab.symbols.get(name).or_else(|| {
-        resolve::name_aliases(name)
-            .into_iter()
-            .find_map(|a| symtab.symbols.get(&a))
-    });
+    let resolved = symtab.lookup(name);
     let Some(r) = resolved else { return };
     // `SHN_ABS` entries (script constants and similar) have no
     // containing section; they cannot mark anything live.
@@ -423,13 +419,11 @@ mod tests {
                     section_idx: *sec_idx,
                     info: (elf::STB_GLOBAL << 4) | elf::STT_FUNC,
                     is_weak: false,
+                    data: false,
                 },
             );
         }
-        SymbolTable {
-            symbols,
-            undefined: Vec::new(),
-        }
+        SymbolTable::of(symbols)
     }
 
     /// Build a minimally populated `Ldf` with a single processor and
