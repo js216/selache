@@ -78,5 +78,20 @@
    With MR1F, MR2F follows the value written.  Grids u1 and u2 in the
    triage-2 scratch notes.
 
+114. [sim] A write of a status register just before a bit FIFO
+   change stops the next compute's forward misread of a branch's
+   ELSE not run (`sf_fwd_alt`) on the board, not in selsim.
+   insn_fuzz seed 1136943701 block 65 (SIMD; SISD the same), from
+   BFFWRP 53: `BIT CLR ASTATX 0x1908`, `IF NOT AC R6 = BITEXT 30`
+   (53 to 23), `IF NOT SF JUMP (PC, L), ELSE R11 = R14 + R9 + CI`
+   (not jumping, the ELSE not run in PEx), `F5 = (F11 + F3)/2`: the
+   board reads R11 as it is (R5 0x26B8A4BA), selsim as the ELSE would
+   make it (0x35E32715).  Grid: `BIT CLR ASTATX 0x0`, `ASTATX = R0`,
+   `BIT CLR ASTATY 0x0` or `BIT CLR STKYX 0x0` there do the same;
+   with a NOP, `BIT TST ASTATX 0x0`, `BIT CLR MODE1 0x0`, `USTAT1 =
+   R0` or `R13 = PASS R13` there both misread; with a NOP between the
+   BITEXT and the branch neither does.  EMUCLK cycles agree in all.
+   Grids v1 and v2 in the triage-2 scratch notes.
+
 # New items (other)
 
