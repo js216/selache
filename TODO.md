@@ -1,3 +1,63 @@
+110. [github] PR #18 by Leomayoral (branch pr/selload-sw-code-aliases,
+   opened 2026-12-27): selload picks the instruction word width from
+   sh_addralign before looking at the code address ranges.  The reference
+   linker gives both short-word and 48-bit code an alignment of 1, so
+   short-word code in L1 (from 0x00180000) and L2 (from 0x00b80000) is
+   taken as 48-bit code and the boot stream comes out in the wrong byte
+   order.  The PR tries the known L1 and L2 code ranges first and uses
+   the alignment only outside them, and selload -f also accepts output
+   format names in upper case; with unit tests.  Check it on main first
+   and on the board with a short-word program in L1 and in L2.  Derive
+   the address ranges, and any format names to accept, from the
+   Programming Reference or the board.
+   Class guard: every selload and seld decision on the word width of a
+   section must come from one place that the address map defines.
+   Credit as in items 9/10: Fixes #18; Leomayoral as commit author if
+   his code is used, else Co-authored-by.
+
+111. [github] PR #20 by Leomayoral (branch pr/seld-entry-data-alias,
+   opened 2026-12-27): a C data symbol whose name differs from the
+   entry symbol only by the name-variant suffix installs an alias for
+   the entry name.  That alias satisfies the link's ENTRY before the
+   archives are searched, so seld never pulls in the startup object.
+   Also, an entry that resolves only through an alias needs the
+   definition's real spelling for section GC and e_entry.  The PR
+   resolves the entry before it installs the aliases, accepts an alias
+   match only for a symbol in an executable section, and passes the
+   resolved spelling to liveness and layout; with two CLI tests.  Check
+   it on main first.  Class guard: sweep every other lookup that runs
+   before the aliases are complete or that matches a code reference to
+   a data symbol through an alias.  Credit as in items 9/10: Fixes #20;
+   Leomayoral as commit author if his code is used, else Co-authored-by.
+
+112. [github] PR #17 by Leomayoral (branch pr/xtest-sort-archive, opened
+   2026-12-26): xtest/Makefile builds its source lists with
+   $(wildcard ...), which follows the locale's collation order, so the
+   members of the xtest libsel archive come out in a different order under a
+   UTF-8 locale than under LC_ALL=C (five pairs such as
+   lib_fft_window/lib_fft_window_apply).  The PR wraps LIBSEL_SUBS,
+   LIBSEL_C_SRCS and LIBSEL_S_SRCS in $(sort ...).  Check it on main
+   first.  Class guard: sweep every Makefile and script in the repo for
+   lists that depend on the locale or on file system order, and add a
+   check that builds the libraries under two locales and compares the
+   bytes.  Credit as in items 9/10: Fixes #17; Leomayoral as commit
+   author if his code is used, else Co-authored-by.
+
+113. [github] PR #19 by Leomayoral (branch pr/selcc-preinclude, opened
+   2026-12-27): adds a repeatable -include FILE to selcc, which reads
+   the headers before each C translation unit, in command-line order.
+   The search starts in the working directory, then the -I directories
+   and the built-in headers; quoted includes inside a preincluded
+   header search relative to that header.  Preincluded headers join
+   dependency tracking, and Make dependency files quote special
+   characters (-MT stays verbatim).  It also lists preinclude in selcc
+   -features and documents -include in README.md; with CLI tests.
+   Check it on main first: the search order, dependency output and
+   error locations against the C standard and GCC's documented -include
+   behaviour.  Make sure the dependency-file quoting fix also covers
+   ordinary includes.  Credit as in items 9/10: Fixes #19; Leomayoral as
+   commit author if his code is used, else Co-authored-by.
+
 78. [correctness] Our objects through the reference linker, the one
    direction of the interop fuzz still open.  xtest/obj_fuzz.py
    (26ecf7e3c, afef37496) runs forever without the reference tools;
