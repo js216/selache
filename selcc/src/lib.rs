@@ -70,6 +70,8 @@ fn make_preprocessor(opts: &cli::Options) -> preproc::Preprocessor {
 pub const FEATURES: &[&str] = &[
     // -MMD/-MP write a make dependency file naming the headers opened.
     "depfiles",
+    // -include reads a header before each C source.
+    "preinclude",
     // #pragma section("name") places the object that follows.
     "pragma-section",
     // A function-like macro's arguments may span lines.
@@ -83,7 +85,7 @@ pub const FEATURES: &[&str] = &[
 pub fn preprocess_only(src: &str, filename: &str, opts: &cli::Options) -> Result<String> {
     on_compile_stack(|| {
         let mut pp = make_preprocessor(opts);
-        pp.process(src, filename)
+        pp.process_with_includes(src, filename, &opts.preincludes)
     })
 }
 
@@ -204,7 +206,7 @@ fn compile_to_asm_deps_here(
     opts: &cli::Options,
 ) -> Result<(String, Vec<String>)> {
     let mut pp = make_preprocessor(opts);
-    let processed = pp.process(src, filename).map_err(|e| e.in_file(filename))?;
+    let processed = pp.process_with_includes(src, filename, &opts.preincludes).map_err(|e| e.in_file(filename))?;
     let sections = pp.sections().clone();
     let asm = compile_to_asm_in(&processed, filename, &sections)
         .map_err(|e| e.in_file(filename))?;

@@ -19,6 +19,8 @@ pub struct Options {
     pub stop_after: StopAfter,
     pub processor: Option<String>,
     pub include_dirs: Vec<String>,
+    /// Headers read before each C source, in command-line order.
+    pub preincludes: Vec<String>,
     pub defines: Vec<String>,
     pub undefines: Vec<String>,
     pub show_version: bool,
@@ -49,6 +51,7 @@ impl Default for Options {
             stop_after: StopAfter::Link,
             processor: None,
             include_dirs: Vec::new(),
+            preincludes: Vec::new(),
             defines: Vec::new(),
             undefines: Vec::new(),
             show_version: false,
@@ -99,6 +102,11 @@ pub fn parse_args(args: &[String]) -> Result<Options> {
                     return Err(Error::MissingArgument("-I".into()));
                 }
                 opts.include_dirs.push(args[i].clone());
+            }
+            "-include" => {
+                i += 1;
+                let header = args.get(i).ok_or_else(|| Error::MissingArgument("-include".into()))?;
+                opts.preincludes.push(header.clone());
             }
             "-D" => {
                 i += 1;

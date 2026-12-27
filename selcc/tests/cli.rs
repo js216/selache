@@ -79,6 +79,92 @@ fn preprocess_flag_emits_to_stdout() {
 }
 
 #[test]
+fn preinclude_uses_the_working_directory_then_the_include_path() {
+    let work = make_workdir("preinclude_search");
+    for dir in ["src", "inc", "later"] {
+        std::fs::create_dir(work.join(dir)).unwrap();
+    }
+    for (file, text) in [
+        ("first.h", "#define FIRST 10\n"),
+        ("src/first.h", "#error searched source directory\n"),
+        ("inc/first.h", "#error skipped working directory\n"),
+        ("inc/second.h", "#if FIRST != 10 || ARG != 3\n#error order\n#endif\n#include \"nested.h\"\n"),
+        ("later/second.h", "#error wrong -I order\n"),
+        ("inc/nested.h", "typedef int number;\n#define ANSWER 42\n"),
+        ("src/probe.c", "number x = ANSWER;\nint line = __LINE__;\nchar *file = __FILE__;\n"),
+    ] {
+        std::fs::write(work.join(file), text).unwrap();
+    }
+    let args = ["-include", "first.h", "-include", "second.h", "-Iinc", "-Ilater", "-DARG=3", "src/probe.c"];
+    let run = |flags: &[&str]| {
+        let out = Command::new(selcc_bin()).current_dir(&work).args(flags).args(args).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let text = run(&["-E"]);
+    assert!(text.contains("number x = 42;"), "{text}");
+    assert!(text.contains("int line = 2;"), "{text}");
+    assert!(text.contains("char *file = \"src/probe.c\";"), "{text}");
+    run(&["-c", "-MMD", "-MP", "-o", "probe.doj"]);
+    let deps = std::fs::read_to_string(work.join("probe.d")).unwrap();
+    assert!(deps.starts_with("probe.doj: src/probe.c"), "{deps}");
+    for name in ["first.h", "inc/second.h", "inc/nested.h"] {
+        assert_eq!(deps.matches(name).count(), 2, "{deps}");
+    }
+}
+
+#[test]
+fn repeated_preincludes_run_per_translation_unit() {
+    let work = make_workdir("preinclude_repeat");
+    std::fs::write(work.join("set twice.h"),
+        "#ifdef ONCE\n#define ANSWER 42\n#else\n#define ONCE 1\n#endif\n").unwrap();
+    for src in ["a.c", "b.c"] {
+        std::fs::write(work.join(src), "#ifdef LEAK\n#error state leaked\n#endif\n#define LEAK 1\nint x = ANSWER;\n").unwrap();
+    }
+    let out = Command::new(selcc_bin()).current_dir(&work)
+        .args(["-E", "-include", "set twice.h", "-include", "set twice.h", "a.c", "b.c"])
+        .output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    for file in ["a.i", "b.i"] {
+        let text = std::fs::read_to_string(work.join(file)).unwrap();
+        assert!(text.contains("int x = 42;"), "{text}");
+    }
+}
+
+#[test]
+fn preinclude_depfile_quotes_paths_and_preserves_mt() {
+    let work = make_workdir("preinclude_deps");
+    std::fs::write(work.join("with space.c"), "int x = VALUE;\n").unwrap();
+    std::fs::write(work.join("a #$ header.h"), "#define VALUE 42\n").unwrap();
+    for (opts, target) in [(vec![], r"out\ file.doj"), (vec!["-MT", "$(OBJ)"], "$(OBJ)")] {
+        let out = Command::new(selcc_bin()).current_dir(&work)
+            .args(["-c", "-MMD", "-MP", "-MF", "deps.d", "-o", "out file.doj"])
+            .args(opts).args(["-include", "a #$ header.h", "with space.c"]).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let deps = std::fs::read_to_string(work.join("deps.d")).unwrap();
+        assert!(deps.starts_with(&format!(r"{target}: with\ space.c")), "{deps}");
+        assert_eq!(deps.matches(r"a\ \#$$\ header.h").count(), 2, "{deps}");
+    }
+}
+
+#[test]
+fn preinclude_errors_name_the_header() {
+    let work = make_workdir("preinclude_errors");
+    std::fs::write(work.join("main.c"), "int x;\n").unwrap();
+    std::fs::write(work.join("bad.h"), "\n#error failed\n").unwrap();
+    for (args, expected) in [
+        (vec!["-include"], "missing argument for -include"),
+        (vec!["-include", "gone.h", "main.c"], "cannot find include file: gone.h"),
+        (vec!["-include", "bad.h", "main.c"], "bad.h:2:"),
+        (vec!["-no-std-inc", "-include", "stddef.h", "main.c"], "cannot find include file: stddef.h"),
+    ] {
+        let out = Command::new(selcc_bin()).current_dir(&work).arg("-S").args(args).output().unwrap();
+        let msg = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success() && msg.contains(expected), "{msg}");
+    }
+}
+
+#[test]
 fn missing_input_file_errors() {
     let work = make_workdir("missing_input");
     let out = Command::new(selcc_bin())
