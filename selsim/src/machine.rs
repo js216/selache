@@ -1849,6 +1849,10 @@ pub struct Machine<'p> {
     restart_at: u32,
     seq_next: u32,
     branch_at: u64,
+    /// The instruction count the last taken branch's refetch runs at:
+    /// the one after it, after a delayed one's two slots.  A branch to
+    /// the instruction after it restarts the fetch there too.
+    branch_lands: u64,
     /// The instruction count of the last taken branch that carried a
     /// compute, run or skipped (`flag_wait`).
     compute_branch_at: Option<u64>,
@@ -2035,6 +2039,9 @@ pub struct Machine<'p> {
     /// The last conditional branch that waited for its flags: where it
     /// ran and how many instructions after its flags' last setter.
     flag_branch: Option<(u64, u64)>,
+    /// The instruction count of the last exclusive access, whose flags a
+    /// conditional branch waits for (`flag_wait`).
+    ex_flags_at: u64,
     /// The running instruction is in a taken delayed branch's slots.
     in_slot: bool,
     /// The instret of the last conditional shift whose condition the
@@ -3234,6 +3241,7 @@ impl<'p> Machine<'p> {
             restart_at: 0,
             seq_next: 0,
             branch_at: 0,
+            branch_lands: 0,
             compute_branch_at: None,
             plain_jump_at: None,
             last_branch: None,
@@ -3359,6 +3367,7 @@ impl<'p> Machine<'p> {
             cond_wait: 0,
             flag_held: 0,
             flag_branch: None,
+            ex_flags_at: u64::MAX,
             in_slot: false,
             late_cond_shift: (0, Vec::new()),
             l2_fetch_part: 0,
@@ -11178,6 +11187,7 @@ impl<'p> Machine<'p> {
     fn flush(&mut self, delayed: bool) {
         self.flushes += 1;
         self.branch_at = self.instret;
+        self.branch_lands = self.instret + if delayed { 3 } else { 1 };
         // A fetch put off by a PM access at most three instructions before
         // is looked up as the fetch restarts (`step`): what it costs is
         // not known until then, so it is not counted ahead either (the
@@ -11248,8 +11258,10 @@ impl<'p> Machine<'p> {
             let set = Self::branch_flags(cond).iter().map(|&g| self.flags_instret[g]).max().unwrap_or(0);
             let dist = self.instret - set;
             self.flag_branch = Some((self.instret, dist));
-            // Its miss is not counted ahead either (`step`).
-            for d in 2..=dist.saturating_sub(1).min(4) {
+            // Its miss is not counted ahead either (`step`), nor that
+            // of the exclusive access whose flags it waited for.
+            let last = if self.ex_flags_at == set { dist } else { dist.saturating_sub(1) };
+            for d in 2..=last.min(4) {
                 let due = self.instret - d + 5;
                 self.due_early.retain(|&x| x != due);
             }
@@ -11938,7 +11950,18 @@ impl<'p> Machine<'p> {
             d.2 != u64::MAX && d.2 != flushes && branch_at <= d.0 - 5 + 3
         };
         let (flushes, branch_at) = (self.flushes, self.branch_at);
-        let due = |d: &(u64, Option<u32>, u64, u32, u64, u8, bool)| d.0 == now || restart && d.0 > now && flushed_near(d, flushes, branch_at);
+        // A taken branch to the instruction after it (after its slots
+        // when delayed) refills as any other does: the fetch put off is
+        // looked up as the fetch restarts (the board, 2026-12-27, by
+        // EMUCLK: a PM access, `I13 = L`, then `JUMP (M9, I13)`, `IF SV
+        // JUMP (M9, I13)` with or without an ELSE move or compute, `JUMP
+        // L` or `JUMP L (DB)`, taken to the next instruction, pays the
+        // miss before the target runs, not five instructions after the
+        // access; so a later `IF SF JUMP` sees a bit FIFO pointer a
+        // `BITDEP` at the target set as the board's does; insn_fuzz seed
+        // 1675500589, block 95).
+        let refill = restart || self.branch_lands == now;
+        let due = |d: &(u64, Option<u32>, u64, u32, u64, u8, bool)| d.0 == now || refill && d.0 > now && flushed_near(d, flushes, branch_at);
         let keys: Vec<(u32, bool, bool, u64, bool, u64, u8, bool)> = self
             .cache_due
             .iter()
@@ -11959,7 +11982,13 @@ impl<'p> Machine<'p> {
             self.conflict_cache.last_pass = last_pass;
             // The access two to four instructions before a conditional
             // branch that waited for flags set before the access.
-            let hidden = self.flag_branch.is_some_and(|(at, dist)| at.checked_sub(access).is_some_and(|d| (2..=4).contains(&d) && dist > d));
+            // An exclusive access whose own flags the branch waited for
+            // hides its miss so too (the board, 2026-12-27: `R11 = PM(M9,
+            // I8) (EX)`, one to three NOPs, `IF EQ JUMP` or `IF NE JUMP`:
+            // as with a DM one; with no NOP between the miss is paid).
+            let hidden = self
+                .flag_branch
+                .is_some_and(|(at, dist)| at.checked_sub(access).is_some_and(|d| (2..=4).contains(&d) && (dist > d || dist == d && self.ex_flags_at == access)));
             let hit = if !in_line && near_branch && forward && key > pc {
                 let full = self.conflict_cache.lookup_full(key);
                 self.conflict_cache.fetch(key) && full
@@ -12469,6 +12498,27 @@ impl<'p> Machine<'p> {
             }
             _ if Self::data_access(&instr) == Some(true) => self.ex_prev = ExPrev::Store,
             _ => {}
+        }
+        // An exclusive access sets ASTAT's AZ for a conditional branch's
+        // wait as a write of ASTAT does, as it ends, wherever it goes and
+        // its condition true or false: a branch right after it waits six
+        // cycles, one fewer for each cycle between, whatever its
+        // condition but SF and the loop's (the board, 2026-12-27, by
+        // EMUCLK, items 107 and 108's grids g1 to g4: Type 3d and 14d,
+        // loads and stores, DM and PM, every width, in L1, in L2 after
+        // its 22 or more cycles, in L1 after a wait for its I register,
+        // then `IF EQ JUMP`, `IF NE JUMP`, `IF SV JUMP (M9, I13), ELSE
+        // ...`, `IF TF JUMP`, a conditional call or delayed jump, taken
+        // or not, zero to six instructions on, ISA and VISA; `IF SF
+        // JUMP`, `IF NOT LCE JUMP`, an unconditional jump or call and a
+        // conditional compute or load wait nothing; insn_fuzz seed
+        // 1675500589, block 95).
+        if exclusive.is_some() {
+            for g in [FLAGS_STAT, FLAGS_BTF] {
+                self.flags_cycle[g] = self.cycles;
+                self.flags_instret[g] = self.instret;
+            }
+            self.ex_flags_at = self.instret;
         }
         if Self::uses_pm_bus(&instr) {
             self.pm_bus_at = self.instret;
@@ -24746,6 +24796,61 @@ mod tests {
     fn a_miss_before_a_flag_branch_does_not_shorten_its_wait() {
         let t = |acc: &str| pm_timed(0, &[acc, "R9 = R9 - 1", "NOP", "NOP", "NOP", "NOP", "IF NE JUMP (PC, 2)", "R11 = 1"]);
         assert_eq!(t("R7 = PM(I8, M8)"), t("R7 = DM(I0, M1)") + 1);
+    }
+
+    /// A taken branch to the instruction after it refills as any other
+    /// does: the miss of a PM access right before falls in the refill,
+    /// not five instructions on (the board, 2026-12-27, item 107's grids:
+    /// `JUMP`, `JUMP (M13, I13)`, `IF SV JUMP (M9, I13), ELSE ...` and
+    /// `JUMP (DB)` to the instruction after it or after its slots).
+    #[test]
+    fn a_jump_to_the_next_instruction_takes_the_miss_in_its_refill() {
+        let t = |acc: &str, jump: &[&str]| pm_timed(0, &[&[acc], jump].concat());
+        for jump in [&["JUMP (PC, 1)"][..], &["IF NE JUMP (PC, 1)"], &["JUMP (PC, 3) (DB)", "NOP", "NOP"]] {
+            assert_eq!(t("R7 = PM(I8, M8)", jump), t("R7 = DM(I0, M1)", jump) + 1, "{jump:?}");
+        }
+    }
+
+    /// An exclusive access sets the flags a conditional branch waits for
+    /// as a write of ASTAT does: six cycles right after it, one fewer for
+    /// each cycle between, taken or not, a load or a store, its condition
+    /// true or false.  An unconditional branch, one on SF and other
+    /// conditional instructions do not wait (the board, 2026-12-27, item
+    /// 108's grids g1 to g3).
+    #[test]
+    fn a_conditional_branch_waits_for_an_exclusive_access() {
+        let t = |acc: &str, k: usize, br: &str| {
+            let mut v = vec!["I0 = 0x2C2AF8", "I1 = 0x2000000C", "M0 = 0", "NOP", "NOP", "NOP", "NOP", "NOP", "R6 = EMUCLK"];
+            v.extend(acc.split("; "));
+            v.extend(std::iter::repeat_n("NOP", k));
+            v.extend([br, "NOP", "R8 = EMUCLK", "R5 = R8 - R6"]);
+            run(&v).rf(5)
+        };
+        let plain = "R2 = DM(I0, M0)";
+        // In L1, in L2 (AZ cleared: NE holds).
+        let exs = ["R2 = DM(I0, M0) (EX)", "DM(I0, M0) = R2 (EX)", "IF AV R2 = DM(I0, M0) (EX)", "R2 = DM(I1, M0) (EX)", "DM(I1, M0) = R2 (EX)"];
+        for k in 0..8 {
+            let wait = 6u32.saturating_sub(k as u32);
+            for ex in exs {
+                let jump = t(ex, k, "JUMP (PC, 2)");
+                assert_eq!(t(ex, k, "IF NE JUMP (PC, 2)"), jump + wait, "{ex} k {k}");
+                assert_eq!(t(ex, k, "IF NE JUMP (PC, 3) (DB)"), t(ex, k, "JUMP (PC, 3) (DB)") + wait, "{ex} k {k} (DB)");
+                for other in ["IF SF JUMP (PC, 2)", "IF EQ R3 = R3 + 1"].iter().filter(|_| !ex.contains("I1")) {
+                    assert_eq!(t(ex, k, other), t(plain, k, other) + t(ex, k, "NOP") - t(plain, k, "NOP"), "{ex} k {k} {other}");
+                }
+            }
+            for br in ["IF EQ JUMP (PC, 2)", "IF TF JUMP (PC, 2)", "IF NE JUMP (PC, 2)"] {
+                assert_eq!(t(exs[0], k, br), t(plain, k, br) + wait, "k {k} {br}");
+                // From its end, after a wait for its I register.
+                assert_eq!(t(&format!("I0 = I0; {}", exs[0]), k, br), t(&format!("I0 = I0; {plain}"), k, br) + wait, "k {k} {br} I0 written");
+            }
+        }
+        // A PM one's miss: hidden from the branch two to four on, as
+        // with flags set before an access (`step`), paid right before it.
+        let u = |acc: &str, d: usize| pm_timed(0, &[&[acc][..], &vec!["NOP"; d - 1], &["IF NE JUMP (PC, 2)", "R11 = 1"]].concat());
+        for d in 1..=4 {
+            assert_eq!(u("R7 = PM(I8, M8) (EX)", d), u("R7 = DM(I0, M1) (EX)", d) + u32::from(d == 1), "d {d}");
+        }
     }
 
     /// Two PM accesses in straight VISA code, the second right after the
