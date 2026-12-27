@@ -44,20 +44,6 @@
    and four on (hits) is not measured.  Grids and scripts in item
    101's scratch notes.
 
-109. [sim] Item 98's broadcast load window: a write of an MR register
-   from a data register (`MR0B = R9`, `MR1F = R9`) reads like a
-   compute on the board, as a move out of the data registers in
-   selsim.  insn_fuzz seed 1675500986 block 3 (VISA): BIT SET MODE1
-   0xC00000, NOP, `R9 = R1 XOR R2, S9 = PM(I9, M9)`, `MR0B = R9`:
-   the board writes the XOR (0x14CEA0FE), selsim the loaded word
-   (`over_move_out`).  Grid: right after a load through I9, and at
-   once or after one NOP after `S9 = DM(I1, M1)`, MR0B and MR1F take
-   the compute's R9 on the board, as `R10 = PASS R9` does there; then
-   the loaded word; selsim the loaded word for I9 at once and for I1
-   after the NOP; `USTAT1 = R9`, `PX1 = R9` and `R10 = R9` agree.
-   With MR1F, MR2F follows the value written.  Grids u1 and u2 in the
-   triage-2 scratch notes.
-
 114. [sim] A write of a status register just before a bit FIFO
    change stops the next compute's forward misread of a branch's
    ELSE not run (`sf_fwd_alt`) on the board, not in selsim.
