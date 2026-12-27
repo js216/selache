@@ -154,11 +154,80 @@ fn preinclude_errors_name_the_header() {
     std::fs::write(work.join("bad.h"), "\n#error failed\n").unwrap();
     for (args, expected) in [
         (vec!["-include"], "missing argument for -include"),
-        (vec!["-include", "gone.h", "main.c"], "cannot find include file: gone.h"),
+        (vec!["-include", "gone.h", "main.c"], "<command-line>: error: cannot find include file: gone.h"),
         (vec!["-include", "bad.h", "main.c"], "bad.h:2:"),
         (vec!["-no-std-inc", "-include", "stddef.h", "main.c"], "cannot find include file: stddef.h"),
     ] {
         let out = Command::new(selcc_bin()).current_dir(&work).arg("-S").args(args).output().unwrap();
+        let msg = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success() && msg.contains(expected), "{msg}");
+    }
+}
+
+/// Every name in a dependency file, the ordinary includes' as well as
+/// the preincluded ones', is quoted the way GNU make reads it back; `%`
+/// only where the name is a target, where it would make a pattern rule.
+#[test]
+fn depfile_quotes_every_header_as_make_reads_it() {
+    let work = make_workdir("depfile_quoting");
+    std::fs::create_dir(work.join("sub dir")).unwrap();
+    let headers = ["h 1.h", "h#1.h", "h$1.h", "h:1.h", "h%1.h", "sub dir/q.h"];
+    let mut src = String::new();
+    for h in headers {
+        std::fs::write(work.join(h), "").unwrap();
+        src.push_str(&format!("#include \"{h}\"\n"));
+    }
+    src.push_str("int x;\n");
+    std::fs::write(work.join("t.c"), src).unwrap();
+    let out = Command::new(selcc_bin()).current_dir(&work)
+        .args(["-c", "-MMD", "-MP", "-MF", "t.d", "-o", r"o %:\#.doj", "t.c"])
+        .output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let deps = std::fs::read_to_string(work.join("t.d")).unwrap();
+    let quoted = [r"h\ 1.h", r"h\#1.h", "h$$1.h", r"h\:1.h", "h%1.h", r"sub\ dir/q.h"];
+    let mut want = r"o\ \%\:\\\#.doj: t.c".to_string();
+    for q in quoted {
+        want.push_str(&format!(" \\\n  {q}"));
+    }
+    want.push('\n');
+    for q in quoted {
+        let q = if q == "h%1.h" { r"h\%1.h" } else { q };
+        want.push_str(&format!("\n{q}:\n"));
+    }
+    assert_eq!(deps, want);
+}
+
+/// A directory named like a header is not the header: the search goes on
+/// to the next directory, for an ordinary include and for -include.
+#[test]
+fn include_search_skips_directories() {
+    let work = make_workdir("include_skips_dirs");
+    for dir in ["src/cfg.h", "cfg.h", "inc"] {
+        std::fs::create_dir_all(work.join(dir)).unwrap();
+    }
+    std::fs::write(work.join("inc/cfg.h"), "#define V 7\n").unwrap();
+    std::fs::write(work.join("src/a.c"), "#include \"cfg.h\"\nint a = V;\n").unwrap();
+    std::fs::write(work.join("b.c"), "int b = V;\n").unwrap();
+    for args in [vec!["src/a.c"], vec!["-include", "cfg.h", "b.c"]] {
+        let out = Command::new(selcc_bin()).current_dir(&work)
+            .args(["-E", "-Iinc"]).args(&args).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let text = String::from_utf8(out.stdout).unwrap();
+        assert!(text.contains(" = 7;"), "{text}");
+    }
+}
+
+/// A diagnostic that has no line names its file alone: `file: error:`.
+#[test]
+fn file_level_errors_name_the_file_alone() {
+    let work = make_workdir("file_level_errors");
+    std::fs::write(work.join("empty.c"), "\n").unwrap();
+    std::fs::write(work.join("tail.c"), "int x;\n\\").unwrap();
+    for (file, expected) in [
+        ("empty.c", "empty.c: error: a translation unit"),
+        ("tail.c", "tail.c: error: a backslash"),
+    ] {
+        let out = Command::new(selcc_bin()).current_dir(&work).args(["-S", file]).output().unwrap();
         let msg = String::from_utf8_lossy(&out.stderr);
         assert!(!out.status.success() && msg.contains(expected), "{msg}");
     }

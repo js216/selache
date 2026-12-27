@@ -230,14 +230,19 @@ fn drive_link(opts: &cli::Options) -> error::Result<()> {
     Ok(())
 }
 
-/// Keep a file name one word in a make rule. A user-supplied -MT is
-/// already make syntax and goes into the rule verbatim.
-fn make_path(path: &str) -> String {
+/// Keep a file name one word in a make rule, as GNU make reads it back:
+/// a blank, `#` or `:` takes a backslash, and the backslashes before it
+/// are doubled, since make halves a run of them there; `$` is `$$`.  In
+/// a target, `%` would make a pattern rule, so there it is quoted too.
+/// Backslashes that end the name come before a blank, `:` or the line's
+/// end, so they are doubled as well.  A user-supplied -MT is already make
+/// syntax and goes into the rule verbatim.
+fn make_path(path: &str, target: bool) -> String {
     let mut text = String::new();
     let mut slashes = 0;
     for c in path.chars() {
         match c {
-            ' ' | '\t' | '#' | ':' => {
+            ' ' | '\t' | '#' | ':' | '%' if c != '%' || target => {
                 for _ in 0..=slashes {
                     text.push('\\');
                 }
@@ -247,6 +252,9 @@ fn make_path(path: &str) -> String {
         }
         text.push(c);
         slashes = if c == '\\' { slashes + 1 } else { 0 };
+    }
+    for _ in 0..slashes {
+        text.push('\\');
     }
     text
 }
@@ -269,13 +277,13 @@ fn write_depfile(
         .dep_output
         .clone()
         .unwrap_or_else(|| replace_ext(object, "d"));
-    let target = opts.dep_target.clone().unwrap_or_else(|| make_path(object));
+    let target = opts.dep_target.clone().unwrap_or_else(|| make_path(object, true));
 
-    let mut text = format!("{target}: {}", make_path(input));
+    let mut text = format!("{target}: {}", make_path(input, false));
 
     for d in deps {
         text.push_str(" \\\n  ");
-        text.push_str(&make_path(d));
+        text.push_str(&make_path(d, false));
     }
 
     text.push('\n');
@@ -283,7 +291,7 @@ fn write_depfile(
     if opts.dep_phony {
         for d in deps {
             text.push('\n');
-            text.push_str(&make_path(d));
+            text.push_str(&make_path(d, true));
             text.push_str(":\n");
         }
     }

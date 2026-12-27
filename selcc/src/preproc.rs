@@ -204,10 +204,12 @@ impl Preprocessor {
             return Ok(self.process_inner(source, filename, 0)?.replace(UCN, ""));
         }
         // A command-line header starts its quoted search in the working
-        // directory. Its own includes then start beside that header.
+        // directory (gcc's -include): `<command-line>` has no directory
+        // of its own, so the search starts in "".  Its own includes then
+        // start beside that header.
         let mut text = String::new();
         for name in headers {
-            let header = self.read_include(name, true, "<command line>", 0, 0)?;
+            let header = self.read_include(name, true, "<command-line>", 0, 0)?;
             text.push_str(&header);
             if !header.ends_with('\n') {
                 text.push('\n');
@@ -1011,7 +1013,9 @@ impl Preprocessor {
 
         for dir in &search_dirs {
             let path = Path::new(dir).join(&inc_file);
-            if path.exists() {
+            // A directory of the header's name is not the header: the
+            // search goes on, as gcc's does.
+            if path.exists() && !path.is_dir() {
                 let raw = std::fs::read(&path).map_err(|e| Error::Preprocess {
                     file: filename.to_string(),
                     line,

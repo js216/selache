@@ -72,13 +72,21 @@ impl fmt::Display for Error {
             Error::Lex { line, col, msg } | Error::Parse { line, col, msg } => {
                 write!(f, "{line}:{col}: error: {msg}")
             }
+            // Line 0 is the file as a whole (or the command line), which
+            // has no line to name.
+            Error::Preprocess { file, line: 0, msg } => write!(f, "{file}: error: {msg}"),
             Error::Preprocess { file, line, msg } => {
                 write!(f, "{file}:{line}: error: {msg}")
             }
             Error::Compile { msg } => write!(f, "error: {msg}"),
             Error::UnknownOption(o) => write!(f, "error: unknown option: {o}"),
             Error::SimdRetry => write!(f, "error: a SIMD region needs spill code"),
-            Error::InFile { file, inner } => write!(f, "{file}:{inner}"),
+            // `file:line:col: error: ...` where the inner error has a
+            // place in the file, `file: error: ...` where it has none.
+            Error::InFile { file, inner } => match **inner {
+                Error::Lex { .. } | Error::Parse { .. } => write!(f, "{file}:{inner}"),
+                _ => write!(f, "{file}: {inner}"),
+            },
         }
     }
 }
