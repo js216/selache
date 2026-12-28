@@ -35,21 +35,6 @@
    pay on the board too (grid g6), so the cycles are elsewhere, not
    found.  Grids and scripts in item 101's scratch notes.
 
-116. [sim] A conditional float multiply right after a write of ASTATX
-   at a jump's target tests the flags as written in selsim, as before
-   the write on the board, when the jump has an ELSE compute.
-   insn_fuzz seed 1158680062 block 88 (SIMD, VISA): `IF NOT SV JUMP
-   (PC, L), ELSE R13 = R3 + CI` (taken), at L `ASTATX = R12` (ASTATY
-   from S12), `IF LT F10 = F13 * F13`: the board runs PEy's multiply
-   by ASTATY's old AN (set), so S10 is the product, 0xFFFFFFFF;
-   selsim by the new (clear) and keeps the byte loaded before,
-   0xFFFFFFBE; S5 and ASTATY follow.  Grid: after that taken jump
-   both PEs, and SISD, test the old flags on the board; selsim does so
-   for `IF LT R10 = PASS R13` there, and after a plain `JUMP (PC, L)`
-   for either compute, but not for the multiply after the jump with
-   its ELSE.  Not taken, or with no jump, both test the new flags.
-   Grids y1-y5 in the triage-2 scratch notes.
-
 118. [sim] A conditional BITDEP in SIMD whose condition fails in PEy
    moves PEy's FIFO too, on the board and in selsim, but selsim moves
    it by the count register as loaded in the same instruction.
