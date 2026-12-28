@@ -1152,21 +1152,21 @@ impl ConflictCache {
         (addr & 15) as usize
     }
 
-    /// Whether the set the address falls in holds anything from code of
-    /// its kind, ISA (48-bit words, normal-word addresses) or VISA: an
+    /// Whether the set the address falls in holds anything but the
+    /// address itself from code of its kind, ISA (48-bit words, normal-word addresses) or VISA: an
     /// entry from the other does not supply the fetch (the board,
     /// 2026-12-08: after `R6 = PM(I8, M8); I13 = L; JUMP (M8, I13)` in
     /// ISA code, the fetch restarting at 0x900AE, 0x900B7 or 0x900CC
     /// misses with entries from VISA code at 0x18034E, 0x160525 or
     /// 0x180434 and 0x180354 in the cache; insn_fuzz seed 318483753's
     /// probes).
-    fn any_in_set(&self, addr: u32) -> bool {
+    fn any_other_in_set(&self, addr: u32) -> bool {
         let isa = |a: u32| (0x0008_0000..0x0010_0000).contains(&a);
-        self.sets[Self::set(addr)].iter().flatten().any(|&e| isa(e) == isa(addr))
+        self.sets[Self::set(addr)].iter().flatten().any(|&e| e != addr && isa(e) == isa(addr))
     }
 
     /// Whether both ways of the address's set hold an entry from code
-    /// of its kind (`any_in_set`).
+    /// of its kind (`any_other_in_set`).
     fn set_full(&self, addr: u32) -> bool {
         let isa = |a: u32| (0x0008_0000..0x0010_0000).contains(&a);
         self.sets[Self::set(addr)].iter().all(|e| e.is_some_and(|e| isa(e) == isa(addr)))
@@ -1236,7 +1236,15 @@ impl ConflictCache {
                 self.sets[k][1 - w] = None;
             }
             self.lru[k] = 1 - w as u8;
-            self.mru[k] = Some(w as u8);
+            // Only a hardware loop's hit makes the way the set's last
+            // used: a jump loop's does not keep a later loop of one
+            // instruction from replacing it (the board, 2026-12-27, item
+            // 101's grid c40: cctest_tsvc_va's jump loop of 200 passes,
+            // then a loop of one PM store, 1000 passes, its key in a set
+            // holding one entry of the jump loop's, pays two misses).
+            if self.dup_ok {
+                self.mru[k] = Some(w as u8);
+            }
             // A hit in a hardware loop's later pass fills a free way of
             // its set with the unit again (`dup_ok`; the board,
             // 2026-12-25, item 99's grids c7 and c8: from FLUSH CACHE a
@@ -12840,20 +12848,32 @@ impl<'p> Machine<'p> {
             // A one-pass counter loop of this one instruction leaves
             // through the E2 flush with the fetch gone back to its top:
             // besides the fetch the access meets, it looks in the set of
-            // its own address for whatever entry the set holds, whatever
-            // its address, and caches nothing.  An empty set costs two
-            // cycles, which a wait of the access for its DAG register
-            // covers (xtest/simcal_mb.py sets 182 to 205: never learnt
+            // its loop key (`loop_ahead` six on, less 9: its own address
+            // less 9) for whatever entry the set holds, whatever its
+            // address, but the key itself, and caches nothing (the
+            // board, 2026-12-27, item 101's grid c40: cctest_tsvc_va's
+            // init loops at one pass after its jump loop pay where that
+            // set is empty and the one of their own address not, and
+            // the other way round not; cctest_vla_3d_dynamic's loop, run
+            // twelve times, pays each run with its own key there).  An
+            // empty set costs two
+            // cycles (xtest/simcal_mb.py sets 182 to 205: never learnt
             // over 64 runs, always paid after FLUSH CACHE, never after a
             // two-pass loop of a PM access or a lone PM access whose fetch
-            // falls in that set, however far away; set 110,
-            // no_pm_*_n1_e0, its register written just before the DO).
+            // falls in that set, however far away), a wait of the access
+            // for its DAG register on top (the board, 2026-12-27, item
+            // 101's grid c41: from FLUSH CACHE, the register written one
+            // to five instructions before the access, after a compute
+            // or not, inside an outer loop or not, two cycles more than
+            // the wait alone; cctest_tsvc_va's init loops at one pass,
+            // grid c40).
             let only = self.loops.last().is_some_and(|lp| {
                 lp.start == pc && lp.end == pc && lp.term == 15 && !lp.f1 && lp.first.is_some()
             }) && self.curlcntr.last() == Some(&1)
                 && self.mode2 & MODE2_CADIS == 0;
-            if only && !self.conflict_cache.any_in_set(pc) {
-                self.cycles += 2u64.saturating_sub(self.dag_held);
+            let key = pc.wrapping_sub(9);
+            if only && !self.conflict_cache.any_other_in_set(key) {
+                self.cycles += 2;
             }
             // In an E2-active counter loop the fetch put off is the body's
             // own, some five instructions on in loop order (`loop_unit`),
@@ -24854,9 +24874,9 @@ mod tests {
     fn conflict_cache_entries_supply_code_of_their_own_kind() {
         let mut c = ConflictCache::default();
         c.fetch(0x18_034E);
-        assert!(!c.any_in_set(0x900AE) && c.any_in_set(0x18_035E));
+        assert!(!c.any_other_in_set(0x900AE) && c.any_other_in_set(0x18_035E));
         c.fetch(0x900BE);
-        assert!(c.any_in_set(0x900AE));
+        assert!(c.any_other_in_set(0x900AE));
     }
 
     /// A flushed fetch's lookup finds its set full or nothing: two
@@ -27108,6 +27128,74 @@ mod tests {
         assert!(c.holds(x) && c.holds(y));
         assert!(pass(&mut c, y, 4, 400));
         assert!(pass(&mut c, x, 5, 500));
+    }
+
+    /// A jump loop's hits do not make its entry the set's last used:
+    /// a loop of one instruction replaces it all the same (the board,
+    /// 2026-12-27, item 101's grid c40: cctest_tsvc_va's jump loop, then
+    /// a loop of one PM store in a set holding one of its entries, pays
+    /// two misses).
+    #[test]
+    fn a_jump_loop_s_hit_leaves_its_entry_to_a_tiny_loop() {
+        let (x, y) = (0x12_0062, 0x12_0092);
+        for looped in [false, true] {
+            let mut c = ConflictCache { dup_ok: looped, tiny: looped, body: u8::from(looped), epoch: u64::from(looped), clock: 100, ..ConflictCache::default() };
+            assert!(!c.fetch(x));
+            c.clock = 110;
+            assert!(c.fetch(x));
+            c.dup_ok = true;
+            c.tiny = true;
+            c.body = 1;
+            c.epoch = 2;
+            c.clock = 200;
+            assert!(!c.fetch(y));
+            assert_eq!(c.holds(x), looped, "looped {looped}");
+        }
+    }
+
+    /// One pass of a loop of one PM store into an empty set pays its two
+    /// cycles on top of a wait for its DAG register (the board,
+    /// 2026-12-27, item 101's grid c41: from FLUSH CACHE, I8 written
+    /// right before the DO or four NOPs earlier).
+    #[test]
+    fn one_pass_of_a_one_instruction_loop_pays_an_empty_set_past_a_dag_wait() {
+        let t = |late: bool, held: bool| {
+            let mut src = vec!["M8 = 1", "R0 = 0x2C0000", "I8 = R0", "NOP", "NOP", "NOP", "NOP", "LCNTR = 1 , DO (PC, 3) UNTIL LCE",
+                               "PM (I8, M8) = R2", "NOP", "NOP", "NOP", "NOP", "NOP", "NOP", "NOP", "NOP"];
+            if late {
+                src.remove(2);
+                src.insert(6, "I8 = R0");
+            }
+            let p = Box::leak(Box::new(program_lens(0x12_0000, &src, |k, _| (7..=8).contains(&k).then_some(3))));
+            let mut m = zeroed(p);
+            if held {
+                for (k, set) in m.conflict_cache.sets.iter_mut().enumerate() {
+                    *set = [Some(0x1F_0000 + k as u32), None];
+                }
+            }
+            assert!(matches!(m.run(10_000), Stop::Halted));
+            m.cycles
+        };
+        for late in [false, true] {
+            assert_eq!(t(late, false), t(late, true) + 2, "late {late}");
+        }
+        assert!(t(true, true) > t(false, true));
+        // The set looked in is the loop key's, nine below the access's
+        // address (grid c40), for an entry other than the key.
+        let src = ["M8 = 1", "I8 = 0x2C0000", "NOP", "NOP", "NOP", "NOP", "LCNTR = 1 , DO (PC, 3) UNTIL LCE", "PM (I8, M8) = R2", "NOP", "NOP",
+                   "NOP", "NOP", "NOP", "NOP", "NOP", "NOP"];
+        let p = Box::leak(Box::new(program_lens(0x12_0000, &src, |k, _| (6..=7).contains(&k).then_some(3))));
+        let at = p.code.iter().find(|(_, d)| d.text.starts_with("PM")).map(|(&a, _)| a).unwrap();
+        let only = |entry: u32| {
+            let mut m = zeroed(p);
+            m.conflict_cache.sets[(entry & 15) as usize] = [Some(entry), None];
+            assert!(matches!(m.run(10_000), Stop::Halted));
+            m.cycles
+        };
+        let other = |a: u32| 0x1F_0000 + (a & 15);
+        assert_eq!(only(other(at)), only(other(at.wrapping_sub(9))) + 2);
+        // Its own key there does not count (cctest_vla_3d_dynamic).
+        assert_eq!(only(at.wrapping_sub(9)), only(other(at.wrapping_sub(9))) + 2);
     }
 
     /// A loop of one instruction whose fill went into an empty set
