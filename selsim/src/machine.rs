@@ -1553,8 +1553,9 @@ struct OverLoad {
     loaded: [u64; 16],
     /// The load went through PM (I9).
     pm: bool,
-    /// A float ALU or multiplier result (`Producer::late_for_move`).
-    late: bool,
+    /// The registers holding a float ALU or multiplier result, which the
+    /// readers through I9 do not see (`over_reads`).
+    late: u16,
     /// The instruction running reads the compute's values from the file
     /// (`over_begin`).
     swapped: bool,
@@ -2279,9 +2280,8 @@ pub struct Machine<'p> {
     /// condition held: (instruction, PEy).
     fwd_force: Option<(u64, bool)>,
     /// What the compute of the instruction running wrote, out of SIMD
-    /// (`compute`): (instruction, registers, values, whether a move out
-    /// of the PE waits for them, `late_for_move`).
-    made: (u64, u16, [u64; 16], bool, [Producer; 16]),
+    /// (`compute`): (instruction, registers, values, their producers).
+    made: (u64, u16, [u64; 16], [Producer; 16]),
     /// The instruction running wrote a broadcast load's complement data
     /// register (`load_via_bus`, `lw_broadcast_y`), through PM or not.
     bcast_at: (u64, bool),
@@ -3335,7 +3335,7 @@ impl<'p> Machine<'p> {
             dues_added: (u64::MAX, Vec::new()),
             fwd_stale: [None, None],
             fwd_force: None,
-            made: (u64::MAX, 0, [0; 16], false, [Producer::default(); 16]),
+            made: (u64::MAX, 0, [0; 16], [Producer::default(); 16]),
             bcast_at: (u64::MAX, false),
             over: None,
             flags_cycle: [0; 5],
@@ -10130,9 +10130,13 @@ impl<'p> Machine<'p> {
             // The file holds the compute's values.
             return regs.filter(|&k| squared(k)).map(|k| (k, o.loaded[k])).collect();
         }
-        let seen = if o.pm { o.e <= 1 && !o.late && o.own == 0 } else { o.e <= 2 };
+        let seen = if o.pm { o.e <= 1 && o.own == 0 } else { o.e <= 2 };
+        // Through I9 a late result stays the load's word, each register
+        // by its own producer: beside a fixed-point multifunction's
+        // product the ALU's result is seen.
+        let late = if o.pm { o.late } else { 0 };
         if seen {
-            regs.filter(|&k| !squared(k)).map(|k| (k, o.made[k])).collect()
+            regs.filter(|&k| !squared(k) && late & 1 << k == 0).map(|k| (k, o.made[k])).collect()
         } else {
             Vec::new()
         }
@@ -10145,15 +10149,14 @@ impl<'p> Machine<'p> {
             return;
         }
         if self.made.0 != self.instret {
-            self.made = (self.instret, 0, [0; 16], false, [Producer::default(); 16]);
+            self.made = (self.instret, 0, [0; 16], [Producer::default(); 16]);
         }
         for &w in writes {
             let k = (w & 15) as usize;
             if w < 16 {
                 self.made.1 |= 1 << k;
                 self.made.2[k] = self.r[k];
-                self.made.3 |= self.producers[k].late_for_move();
-                self.made.4[k] = self.producers[k];
+                self.made.3[k] = self.producers[k];
             }
         }
     }
@@ -10171,7 +10174,7 @@ impl<'p> Machine<'p> {
         if self.simd || self.made.0 != now || self.bcast_at.0 != now {
             return;
         }
-        let (_, written, made, late, prod) = self.made;
+        let (_, written, made, prod) = self.made;
         let mask = (0..16).filter(|&k| written & 1 << k != 0 && self.r[k] != made[k]).fold(0u16, |m, k| m | 1 << k);
         // The readers wait for the compute's result as if no load had
         // written over it (the board, 2026-12-25, grid g5: after `R3 = R1
@@ -10181,6 +10184,9 @@ impl<'p> Machine<'p> {
         for k in (0..16).filter(|&k| mask & 1 << k != 0) {
             self.producers[k] = prod[k];
         }
+        // A float ALU or multiplier result is late for the readers
+        // through I9 (`over_reads`), each register by its own producer.
+        let late = (0..16).filter(|&k| prod[k].fp_compute || prod[k].mul).fold(0u16, |m, k| m | 1 << k);
         if mask != 0 {
             self.over = Some(OverLoad { at: now, mask, made, loaded: self.r, pm: self.bcast_at.1, late, swapped: false, c0: self.cycles, e: 0, own: 0, closed: false });
         }
@@ -23478,6 +23484,36 @@ mod tests {
         let pm = "IF NE R3 = R2 + R4, S3 = PM(I9, M13)";
         assert_eq!(over_run(&["R0 = PASS R2", pm, "R10 = PASS R3"]).rf(10), 0x11);
         assert_eq!(over_run(&["R0 = PASS R2", "NOP", pm, "R10 = PASS R3"]).rf(10), 0x300);
+    }
+
+    /// Through I9 a product or a float result beside the load is not seen
+    /// by the next compute, each register by its own producer: the ALU's
+    /// result of a fixed-point multifunction is, its product not (the
+    /// board, 2026-12-28; insn_fuzz seed 1583153638, block 121).
+    #[test]
+    fn a_multifunction_s_alu_result_is_seen_through_i9() {
+        let at = |c: &str, ld: &str, rd: &str| {
+            let mut v = vec!["R8 = 0x100", "R12 = 0x200", "R7 = 3", "R11 = 0x7", "R10 = 0x8"];
+            let line = format!("{c}, {ld}");
+            v.extend([line.as_str(), rd]);
+            over_run(&v).rf(3)
+        };
+        let pm = "S11 = PM(I9, M13)";
+        for (c, v) in [("R10 = R2 * R4 (SSFR), R11 = R8 + R12", 0x300), ("R10 = R2 * R4 (SSFR), R13 = R8 + R12, R11 = R8 - R12", 0xFFFF_FF00),
+                       ("MRF = MRF + R2 * R4 (SSF), R11 = R8 + R12", 0x300), ("R11 = R8 + R12", 0x300)] {
+            assert_eq!(at(c, pm, "R3 = PASS R11"), v, "{c}");
+            assert_eq!(at(c, pm, "R3 = R11 * R7 (SSI)"), v.wrapping_mul(3) & 0xFFFF_FFFF, "{c}: a multiply");
+        }
+        for c in ["R11 = R2 * R4 (SSFR), R10 = R8 + R12", "R11 = R2 * R4 (SSI)", "F10 = F2 * F4, F11 = F8 + F12", "F11 = F8 + F12"] {
+            assert_eq!(at(c, pm, "R3 = PASS R11"), 0x11, "{c}");
+        }
+        // A read of the product beside waits for it: the load's words.
+        let c = "R10 = R2 * R4 (SSFR), R11 = R8 + R12";
+        let lw = "S10 = PM(I9, M13) (LW)";
+        assert_eq!(at(c, lw, "R3 = PASS R10"), 0x11);
+        assert_eq!(at(c, pm, "R3 = R10 + R11"), 0x11);
+        // Through I1 the ALU's result as before.
+        assert_eq!(at(c, "S11 = DM(I1, M5)", "R3 = PASS R11"), 0x300);
     }
 
     /// A write of an MR register from a data register a broadcast load
