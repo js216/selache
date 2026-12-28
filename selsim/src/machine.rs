@@ -1023,6 +1023,12 @@ impl LoopExit {
     /// nothing and takes most of the extra with it, unless a wait held
     /// time 3 or the body is 3 or 4 long (xtest/simcal_mb.py sets 21 to 24).
     fn cost(self, last_conflict: bool) -> u64 {
+        self.cost_ended(last_conflict, false)
+    }
+
+    /// `cost`, with `dup_end` whether the last pass's access at the
+    /// body's end is still to be fetched as a hit on its own fill.
+    fn cost_ended(self, last_conflict: bool, dup_end: bool) -> u64 {
         // A loop of one instruction that reaches the code's block over the
         // DM bus, a load or a store, or stores to L2 ends two cycles later
         // (set 26, ls_l1_*; set 27, on_dm_b0, oj_st; set 107, ol_*_b0 and
@@ -1049,8 +1055,9 @@ impl LoopExit {
         // costs a cycle once a loop, two if it waited on a later pass for
         // a result of the pass before (set 105, d_b1p0 to d_b3p0 and
         // dw_*, 2 and 8 passes; set 108, 2 to 128 passes), none when the
-        // last instruction's conflict ends the loop (set 108, dr_s_xd_*).
-        let dual = if self.dual_first && self.len <= 3 && !last_conflict { 1 + u64::from(self.dual_wait) } else { 0 };
+        // last instruction's conflict ends the loop (set 108, dr_s_xd_*)
+        // or its last-pass fetch is still to come (`dup_end`).
+        let dual = if self.dual_first && self.len <= 3 && !last_conflict && !dup_end { 1 + u64::from(self.dual_wait) } else { 0 };
         // Two loads from one block last in a body of 3 or 4 take their
         // cycle only by time 4: one put off past it by an earlier conflict
         // ends the loop as in a longer body (set 133, kq4_03_* and kq4_13_*
@@ -13568,7 +13575,23 @@ impl<'p> Machine<'p> {
                     if lp.term == 15 && self.body_in_order(lp.start, lp.end) {
                         self.misses_at_exit(lp.start);
                     }
-                    self.cycles += lp.exit.cost(blocked && last_of_loop);
+                    // The last pass's access at the body's end still to
+                    // be fetched, its key not held and first put off
+                    // fewer than four instructions before by this run (a
+                    // last-pass hit on its fill, `ConflictCache::fetch`),
+                    // ends the loop as a conflict there does: a dual move
+                    // first costs nothing (the board, 2026-12-27, item
+                    // 101's grids c38 and c39: a loop of three from FLUSH
+                    // CACHE, a DM load beside a PM load first, a PM load
+                    // last, two passes, a cycle less than selsim had,
+                    // whatever the computes beside them; three passes,
+                    // or a DM load alone first, as selsim).
+                    let run = lp.run + 1;
+                    let mine: Vec<(u32, u64, u8)> = self.cache_due.iter().filter(|d| d.2 == u64::MAX && d.4 == run).filter_map(|d| d.1.map(|k| (k, d.0, d.6))).collect();
+                    let dup_end = mine.iter().any(|&(k, at, place)| {
+                        place & 1 != 0 && !self.conflict_cache.holds(k) && mine.iter().any(|&(k1, at1, _)| k1 == k && at1 < at && at - at1 < 4)
+                    });
+                    self.cycles += lp.exit.cost_ended(blocked && last_of_loop, dup_end);
                     self.cycles = self.cycles.wrapping_add_signed(lp.exit.dp);
                     // A loop whose last L2 store was the second of a
                     // back-to-back pair ends a cycle later, the port's turn
@@ -27235,6 +27258,28 @@ mod tests {
             assert!(matches!(m.run(10_000), Stop::Halted));
             assert_eq!(m.conflict_misses, misses, "first {first}");
         }
+    }
+
+    /// A loop of three ending in its last pass on a PM access to be
+    /// fetched as a hit on its own fill takes a dual move first for
+    /// nothing (the board, 2026-12-27, item 101's grid c39: from FLUSH
+    /// CACHE, `R0 = DM(I2, M0), R4 = PM(I10, M11)`, a compute, `R8 =
+    /// PM(I11, M13)`: two cycles more than without the DM load in two
+    /// passes, four in three).
+    #[test]
+    fn a_last_pass_fill_hit_at_the_end_takes_the_dual_move_s_cycle() {
+        let t = |first: &'static str, n: u32| {
+            let lp = format!("LCNTR = {n} , DO (PC, 9) UNTIL LCE");
+            let src = ["I2 = 0x2C67B8", "I11 = 0x2C67B8", "I10 = 0x2C7118", "M0 = 1", "M11 = 1", "M13 = 0", "FLUSH CACHE", "NOP", "NOP",
+                       lp.as_str(), first, "R3 = R3 + 1", "R8 = PM (I11, M13)", "NOP", "NOP", "NOP", "NOP", "NOP", "NOP", "NOP", "NOP"];
+            let p = Box::leak(Box::new(program_lens(0x12_0000, &src, |_, _| Some(3))));
+            let mut m = zeroed(p);
+            assert!(matches!(m.run(10_000), Stop::Halted));
+            m.cycles
+        };
+        let (dual, pm) = ("R0 = DM (I2, M0), R4 = PM (I10, M11)", "R4 = PM (I10, M11)");
+        assert_eq!(t(dual, 2), t(pm, 2) + 2);
+        assert_eq!(t(dual, 3), t(pm, 3) + 4);
     }
 
     /// A loop's misses falling due after its exit hold back a DAG
