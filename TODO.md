@@ -59,21 +59,6 @@
    its ELSE.  Not taken, or with no jump, both test the new flags.
    Grids y1-y5 in the triage-2 scratch notes.
 
-117. [sim] Item 98's broadcast load window through I9: beside a
-   fixed-point multifunction, the next compute reads the ALU result
-   as made on the board, the loaded word in selsim.  insn_fuzz seed
-   1583153638 block 121 (VISA): BIT SET MODE1 0xC00000, NOP, `R10 =
-   R2 * R4 (SSFR), R13 = R11 + R14, R11 = R11 - R14, S10 = PM(I9,
-   M8) (LW)`, `F15 = F3 * F4, F3 = ABS F11`: the board takes the
-   difference's R11 (R3 0x3E30A84A), selsim the long word's second
-   half (0x3CCA650E).  Grid: the same for `R3 = PASS R11` and with
-   `R10 = R2 * R4 (SSFR), R11 = R11 - R14`; with the ALU operation
-   alone, a float multifunction, or the long word through I1, the
-   two agree; R10, the product, reads as loaded on both.  Likely
-   selsim's window takes the product's lateness for the whole
-   instruction (`over_reads`: `late`).  Not fixed in item 116's
-   clone.  Grids z1 and z2 in the triage-2 scratch notes.
-
 118. [sim] A conditional BITDEP in SIMD whose condition fails in PEy
    moves PEy's FIFO too, on the board and in selsim, but selsim moves
    it by the count register as loaded in the same instruction.
