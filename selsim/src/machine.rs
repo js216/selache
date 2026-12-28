@@ -9876,8 +9876,10 @@ impl<'p> Machine<'p> {
             let y = &mut *self.fifo_y;
             (y.bff, y.bffwrp, y.hist) = (by, wy, hy);
         } else if self.fifo_ran.iter().all(|&r| r != self.instret) {
-            self.fifo_beside_skipped_else(op)?;
-            self.as_pey(|m| m.fifo_beside_skipped_else(op))?;
+            self.pre_operands(|m| {
+                m.fifo_beside_skipped_else(op)?;
+                m.as_pey(|m| m.fifo_beside_skipped_else(op))
+            })?;
         }
         Ok(())
     }
@@ -10048,6 +10050,21 @@ impl<'p> Machine<'p> {
 
     /// A compute, its operands as `fwd_stale` has them right after a
     /// conditional instruction.
+    /// A register transfer whose compute is a bit FIFO operation: in
+    /// SIMD both elements' FIFOs move by PEx's condition alone, PEy's
+    /// register and flags by its own (the board, 2026-12-28, grid g2:
+    /// from both pointers 47, `IF LT BITDEP R5 BY R2, S3 = R7`, `R5 =
+    /// BITEXT R2` or `BFFWRP = R2` there, with `R3 = S7`, `S2 = R7`, `I2
+    /// = R7`, `R3 = R7` or `S3 = S7`, LT in PEy alone, VISA and ISA,
+    /// moves neither pointer and leaves both FIFOs' bits, though PEy's
+    /// BITEXT writes S5 and ASTATY and its transfer runs; under GE in
+    /// PEx alone both pointers move, PEy's as `fifo_shadow` has it; the
+    /// swap `R2 <-> S2` and the other forms beside a compute move both
+    /// either way).
+    fn xfer_fifo_op(instr: &Instruction) -> bool {
+        matches!(instr, Instruction::UregTransfer { compute: Some(c), .. } if Self::is_fifo_op(c))
+    }
+
     /// BITDEP, BITEXT or a write of BFFWRP.
     fn is_fifo_op(op: &ComputeOp) -> bool {
         matches!(op, ComputeOp::Shift(ShiftOp::Bitdep { .. } | ShiftOp::Bitext { .. } | ShiftOp::BffwrpWrite { .. }))
@@ -10058,25 +10075,44 @@ impl<'p> Machine<'p> {
     /// as they are (the board, 2026-12-18: `IF EQ BITDEP R3 BY 8`, `IF EQ
     /// R4 = BITEXT 8` and `IF EQ BFFWRP = R3` with EQ in PEx alone or in
     /// PEy alone; `IF LT RTS (DB), R15 = BITEXT R6`, insn_fuzz seed
-    /// 1934974321).  `in_y`: the element that has not run it is PEy.
+    /// 1934974321; 2026-12-28, grid g1: Type 6a's `IF GE BITDEP R2 BY 8,
+    /// R2 = DM(I1, M0)` and `IF GE R2 = BITEXT 8, R3 = DM(I1, M0)`, GE in
+    /// PEx alone or LT in PEy alone, moves both).  `in_y`: the element
+    /// that has not run it is PEy.  It reads its operands as the
+    /// instruction found them, not as a load or transfer beside it left
+    /// them (`pre_operands`).
     fn fifo_shadow(&mut self, instr: &Instruction, in_y: bool) -> Result<(), String> {
         let run = |m: &mut Self| -> Result<(), String> {
-            let (astat, stky, r) = (m.astat, m.stky, m.r);
+            let (astat, stky) = (m.astat, m.stky);
             let res = match *instr {
                 Instruction::ImmShift { shift_type, sub_op, imm, rn, rx, data_hi, .. } => m.imm_shift(shift_type, sub_op, imm, rn, rx, data_hi),
+                Instruction::ImmShiftMem { shift_type, sub_op, imm, rn, rx, len_hi, .. } => m.imm_shift(shift_type, sub_op, imm, rn, rx, len_hi),
                 _ => match Self::instr_compute(instr) {
                     Some(op) if Self::is_fifo_op(&op) => m.compute(&op),
                     _ => Ok(()),
                 },
             };
-            (m.astat, m.stky, m.r) = (astat, stky, r);
+            (m.astat, m.stky) = (astat, stky);
             res
         };
-        if in_y {
-            self.as_pey(run)
-        } else {
-            run(self)
-        }
+        self.pre_operands(|m| if in_y { m.as_pey(run) } else { run(m) })
+    }
+
+    /// Run `f`, a bit FIFO operation an element did not run but whose
+    /// FIFO moves all the same, on the data registers as the SIMD
+    /// instruction found them (`rs_pre`), then put back the files as
+    /// they were: the element reads its operands before
+    /// a load or transfer beside it writes them (the board, 2026-12-28,
+    /// grid g1: from S2 0x30 and both pointers 47, `IF GE BITDEP R5 BY
+    /// R2, S2 = DM(I1, M0)`, LW or not, with GE in PEx alone, moves
+    /// PEy's pointer by 48, not by the word loaded; insn_fuzz seed
+    /// 1583153671, block 3).
+    fn pre_operands(&mut self, f: impl FnOnce(&mut Self) -> Result<(), String>) -> Result<(), String> {
+        let (r, s) = (self.r, self.s);
+        (self.r, self.s) = self.rs_pre;
+        let res = f(self);
+        (self.r, self.s) = (r, s);
+        res
     }
 
     fn compute(&mut self, op: &ComputeOp) -> Result<(), String> {
@@ -12349,6 +12385,7 @@ impl<'p> Machine<'p> {
         };
         self.over_begin(&instr);
         let else_fifo = Self::else_fifo_op(&instr).filter(|_| simd).map(|op| (op, self.fifo_pair()));
+        let xfer_fifo = (simd && Self::xfer_fifo_op(&instr)).then(|| ((*self.fifo_y).clone(), self.fifo_ran[1]));
         let halted = self.exec(&instr, pc, next, in_delay);
         self.over_closed_by_pm(&instr);
         self.over_end();
@@ -12765,7 +12802,10 @@ impl<'p> Machine<'p> {
             self.simd_y(&instr, before, pc, next)
                 .map_err(|e| Self::stop(format!("{e} at 0x{pc:x} ({}): {}", self.prog.locate(pc), dec.text)))?;
             let ran = self.fifo_ran.map(|at| at == self.instret);
-            if ran[0] != ran[1] {
+            if let Some((y, at)) = xfer_fifo.filter(|_| !ran[0] && ran[1]) {
+                *self.fifo_y = y;
+                self.fifo_ran[1] = at;
+            } else if ran[0] != ran[1] {
                 self.fifo_shadow(&instr, ran[0])
                     .map_err(|e| Self::stop(format!("{e} at 0x{pc:x} ({}): {}", self.prog.locate(pc), dec.text)))?;
             }
@@ -21789,6 +21829,40 @@ mod tests {
         assert_eq!(jump(47, 5), (1, 0x1001));
         assert_eq!(jump(5, 47), (1, 0x1001));
         assert_eq!(jump(47, 47), (0, 0x1000));
+    }
+
+    /// A conditional bit FIFO operation in SIMD that one element runs
+    /// moves the other's FIFO by that element's operands as they were
+    /// before the instruction, not as a load or transfer beside it
+    /// wrote them; Type 6a's moves the other's too; a register transfer
+    /// moves both FIFOs by PEx's condition alone (the board, 2026-12-28,
+    /// grids g1 and g2; insn_fuzz seed 1583153671, block 3).
+    #[test]
+    fn simd_fifo_shadow_reads_operands_from_before_the_instruction() {
+        let after = |op: &str| {
+            let m = run(&["R2 = 5", "S2 = 10", "R5 = 0x1234", "S5 = 0x5678", "R7 = 7", "R8 = 7", "S7 = 7", "S8 = 9",
+                          "R10 = 17", "R11 = 9", "I1 = 0x1000", "M1 = 1", "M0 = 0", "DM(I1, M1) = R10", "DM(I1, M1) = R11",
+                          "I1 = 0x1000", "BIT SET MODE1 0x200000", "NOP", "NOP", "BFFWRP = 50", "R6 = R7 - R8", "NOP", op, "NOP",
+                          "R9 = BFFWRP", "BIT CLR MODE1 0x200000", "NOP", "NOP", "R12 = S9"]);
+            (m.rf(9), m.rf(12))
+        };
+        // GE in PEx alone, LT in PEy alone.
+        assert_eq!(after("IF GE BITDEP R5 BY R2, S2 = DM(I1, M0)"), (55, 60));
+        assert_eq!(after("IF GE BITDEP R5 BY R2, S2 = DM(I1, M0) (LW)"), (55, 60));
+        assert_eq!(after("IF LT BITDEP R5 BY R2, S2 = DM(I1, M0)"), (55, 60));
+        assert_eq!(after("IF GE R5 = BITEXT R2, S2 = DM(I1, M0)"), (45, 40));
+        assert_eq!(after("IF LT BFFWRP = R2, S2 = DM(I1, M0)"), (5, 10));
+        assert_eq!(after("IF GE BITDEP R5 BY R2, S2 = R7"), (55, 60));
+        assert_eq!(after("IF GE BITDEP R5 BY R2, R2 <-> S2"), (55, 60));
+        assert_eq!(after("IF LT BITDEP R5 BY R2, R2 <-> S2"), (55, 60));
+        // Type 6a.
+        assert_eq!(after("IF GE BITDEP R2 BY 8, R2 = DM(I1, M0)"), (58, 58));
+        assert_eq!(after("IF LT R4 = BITEXT 8, R3 = DM(I1, M0)"), (42, 42));
+        // A transfer: PEx's condition.
+        assert_eq!(after("IF LT BITDEP R5 BY R2, S3 = R7"), (50, 50));
+        assert_eq!(after("IF LT R5 = BITEXT R2, R3 = S7"), (50, 50));
+        assert_eq!(after("IF LT BFFWRP = R2, I2 = R7"), (50, 50));
+        assert_eq!(after("IF GE BFFWRP = R2, S3 = R7"), (5, 10));
     }
 
     /// PEy's change of its bit FIFO's pointer in a not-taken Type 10a's
