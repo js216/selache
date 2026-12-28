@@ -12456,6 +12456,35 @@ impl<'p> Machine<'p> {
             self.cycles += next_wait;
             branch_late
         };
+        // Taken and not delayed, the branch's compute, run or not, has its
+        // results made by the time the target runs: a compute there waits
+        // for none of them, the flush between, and so its condition tests
+        // an ASTAT written right before as the instruction before had it
+        // (`cond`; the board, 2026-12-27, by EMUCLK, SISD and SIMD: `F13 =
+        // F3 * F6` or `R13 = R3 + CI` as the compute or ELSE compute of a
+        // taken `IF NOT SV JUMP (PC, L)`, `JUMP (PC, L)`, `JUMP (M13,
+        // I13)`, `CALL (PC, L)`, `RTS` or Type 10a, then at L, right away
+        // or after a NOP, `ASTATX =`, `ASTATY =`, `BIT CLR ASTATX` or `POP
+        // STS`, `IF LT F10 = F13 * F13`, `R10 = R13 * R13 (SSI)`, `MRF =`,
+        // a float or fixed multifunction, PASS, a float add or a shift, no
+        // cycle more than with no compute, and after the register write
+        // the multiply runs by the old AN; with (DB) the slots between,
+        // not taken, or with no branch, as before; insn_fuzz seed
+        // 1158680062, block 88).
+        let branch_delayed = match instr {
+            Instruction::Branch { delayed, .. }
+            | Instruction::BranchCompute { delayed, .. }
+            | Instruction::IndirectBranch { delayed, .. }
+            | Instruction::Return { delayed, .. } => delayed,
+            _ => false,
+        };
+        if taken_branch && !branch_delayed && Self::instr_compute(&instr).is_some() {
+            for ps in [&mut self.producers, &mut self.producers_y] {
+                for p in ps.iter_mut().filter(|p| p.at == now) {
+                    *p = Producer { at: p.at, ..Producer::default() };
+                }
+            }
+        }
         // A conditional load under a condition the instruction before set
         // is late for the next compute reading its register, run or not
         // (the board, 2026-12-12, item 57's grid: `IF LE R4 = DM(I1, M0)`,
@@ -20526,6 +20555,41 @@ mod tests {
         }
         assert_eq!(taken("IF NE JUMP (PC, 2), ELSE R0 = R0 + R4", "R5 = R0 * R0 (SSI)"), 2);
         assert_eq!(taken("IF NE JUMP (PC, 2), ELSE R0 = R0 + R4", "R5 = PASS R0"), 0);
+    }
+
+    /// A taken branch's compute, run or not, is made by the time the
+    /// target runs: no compute there waits for it, and so a multiply
+    /// after an ASTAT write at the target tests the flags as before the
+    /// write (the board, 2026-12-27; insn_fuzz seed 1158680062, block
+    /// 88).
+    #[test]
+    fn a_taken_branch_s_compute_is_made_at_the_target() {
+        let pre = ["R0 = 0x3F800000", "R4 = 0x40000000", "R14 = 7", "R12 = 0", "R2 = 0", "R2 = PASS R2"];
+        let t = |x: &str, body: &[&str]| {
+            let mut b = vec!["R9 = PASS R14", x, "NOP"];
+            b.extend_from_slice(body);
+            b.push("NOP");
+            let mut p = vec!["R9 = PASS R14", "IF NE JUMP (PC, 2)", "NOP"];
+            p.extend_from_slice(body);
+            p.push("NOP");
+            clk(&pre, &b) as i64 - clk(&pre, &p) as i64
+        };
+        for x in ["IF NE JUMP (PC, 2), F0 = F0 * F4", "IF NE JUMP (PC, 2), ELSE F0 = F0 * F4", "IF NE JUMP (PC, 2), R0 = R0 + R4",
+                  "IF NE JUMP (PC, 2), ELSE R0 = R0 + R4"] {
+            for y in ["R5 = R0 * R0 (SSI)", "F5 = F0 * F0", "R5 = PASS R0", "F5 = F0 + F0"] {
+                assert_eq!(t(x, &[y]), 0, "{x} | {y}");
+                assert_eq!(t(x, &["NOP", y]), 0, "{x} | NOP | {y}");
+            }
+        }
+        // AN set before, cleared by the write: the multiply runs.
+        let r = |x: &str, w: &str| {
+            let m = run(&["R0 = 0x3F800000", "R4 = 0x40000000", "R12 = 0", "R5 = 9", "R1 = -1", "R1 = PASS R1", x, "NOP", w,
+                          "IF LT R5 = R0 * R0 (SSI)", "NOP"]);
+            m.rf(5)
+        };
+        for x in ["IF NOT SV JUMP (PC, 2), ELSE R0 = R0 + R4", "IF NOT SV JUMP (PC, 2), F0 = F0 * F4", "JUMP (PC, 2)"] {
+            assert_ne!(r(x, "ASTATX = R12"), 9, "{x}");
+        }
     }
 
     /// Right after a jump to the next instruction whose instruction before
