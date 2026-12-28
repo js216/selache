@@ -74,5 +74,16 @@
    instruction (`over_reads`: `late`).  Not fixed in item 116's
    clone.  Grids z1 and z2 in the triage-2 scratch notes.
 
+118. [sim] A conditional BITDEP in SIMD whose condition fails in PEy
+   moves PEy's FIFO too, on the board and in selsim, but selsim moves
+   it by the count register as loaded in the same instruction.
+   insn_fuzz seed 1583153671 block 3 (VISA): S2 0x30, ASTATX AN clear,
+   ASTATY AN set, pointers 47 and 47, `IF GE BITDEP R5 BY R2, S2 =
+   DM(I1, M0) (LW)`: the board moves PEy's pointer by the old S2, 48,
+   to 0x5F; selsim by the loaded word's low bits, 24, to 0x47.  Grid:
+   the same with the load not a long word; with no load, a load of R3
+   or of S4 (LW), unconditional, or `IF LT` (PEx failing), the two
+   agree, both pointers moved.  Grid q1 in the triage-2 scratch notes.
+
 # New items (other)
 
