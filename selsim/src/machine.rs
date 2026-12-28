@@ -1141,6 +1141,11 @@ struct ConflictCache {
     reused: [[bool; 2]; 16],
     /// The way of each set last hit or filled in place of another entry.
     mru: [Option<u8>; 16],
+    /// Whether the access is the free fill of a short loop's last place
+    /// (`Machine`'s `silent`), and whether each set has taken only such
+    /// fills since it was last empty (`cold`).
+    silent: bool,
+    ghost: [bool; 16],
 }
 
 /// The mark of a loop's virtual entry (`ConflictCache::fetch`).
@@ -1163,6 +1168,23 @@ impl ConflictCache {
     fn any_other_in_set(&self, addr: u32) -> bool {
         let isa = |a: u32| (0x0008_0000..0x0010_0000).contains(&a);
         self.sets[Self::set(addr)].iter().flatten().any(|&e| e != addr && isa(e) == isa(addr))
+    }
+
+    /// Whether the address's set counts as empty: no entry, or only
+    /// those of the free fills of short loops' last places that went
+    /// into it while it was so (the board, 2026-12-28, item 101's grid
+    /// c42: from FLUSH CACHE one pass of a loop of `PM store` or of `DM
+    /// load; PM store`, once or twice, either or both, leaves its set so
+    /// for a loop of one PM store after it, of two or eight passes,
+    /// which pays the misses of an empty set, and for one pass of that
+    /// loop, which pays its two cycles; after a straight store, a loop
+    /// of two passes or of three instructions, or one pass with the
+    /// store first, it does not).  Such a fill still takes the way of
+    /// an entry it replaces (grid c18: after a straight store, then one
+    /// pass of the copy loop, the store misses again).
+    fn cold(&self, addr: u32) -> bool {
+        let k = Self::set(addr);
+        self.sets[k] == [None, None] || self.ghost[k]
     }
 
     /// Whether both ways of the address's set hold an entry from code
@@ -1328,7 +1350,8 @@ impl ConflictCache {
         if self.sets[k][w].is_some() {
             self.mru[k] = Some(w as u8);
         }
-        self.fill_cold[k] = self.sets[k] == [None, None];
+        self.fill_cold[k] = self.cold(unit);
+        self.ghost[k] = self.silent && self.fill_cold[k];
         self.fill_free[k] = self.sets[k][w].is_none();
         self.sets[k][w] = Some(unit);
         self.reused[k][w] = false;
@@ -12925,7 +12948,7 @@ impl<'p> Machine<'p> {
             // set is empty and the one of their own address not, and
             // the other way round not; cctest_vla_3d_dynamic's loop, run
             // twelve times, pays each run with its own key there).  An
-            // empty set costs two
+            // empty set (`ConflictCache::cold`) costs two
             // cycles (xtest/simcal_mb.py sets 182 to 205: never learnt
             // over 64 runs, always paid after FLUSH CACHE, never after a
             // two-pass loop of a PM access or a lone PM access whose fetch
@@ -12941,7 +12964,7 @@ impl<'p> Machine<'p> {
             }) && self.curlcntr.last() == Some(&1)
                 && self.mode2 & MODE2_CADIS == 0;
             let key = pc.wrapping_sub(9);
-            if only && !self.conflict_cache.any_other_in_set(key) {
+            if only && (!self.conflict_cache.any_other_in_set(key) || self.conflict_cache.cold(key)) {
                 self.cycles += 2;
             }
             // In an E2-active counter loop the fetch put off is the body's
@@ -13091,7 +13114,9 @@ impl<'p> Machine<'p> {
                 let place = self.loop_place(pc, true);
                 self.conflict_cache.set_place(place);
                 self.conflict_cache.last_pass = self.curlcntr.last() == Some(&1);
+                self.conflict_cache.silent = true;
                 self.conflict_cache.fetch(k);
+                self.conflict_cache.silent = false;
             }
             // Two PM accesses to L1 in straight VISA code, the second
             // right after the first, put off one fetch, the second's
@@ -27361,6 +27386,43 @@ mod tests {
                 assert_eq!(c.fetch(l), hit, "entry before {before}, pass {}", d + 1);
             }
             assert!(c.set_full(l));
+        }
+    }
+
+    /// The free fill of a short loop's last place into an empty set
+    /// leaves the set counting as empty: a loop of one instruction after
+    /// it misses as into an empty set; after a straight store, or into a
+    /// set that held one, it does not (the board, 2026-12-28, item 101's
+    /// grid c42: from FLUSH CACHE one pass of `PM store` or of `DM load;
+    /// PM store`, then a loop of one PM store of two passes, pays its
+    /// second miss as from FLUSH CACHE).
+    #[test]
+    fn a_short_loop_s_free_last_fill_leaves_its_set_empty() {
+        let (a, s, l) = (0x12_0032, 0x12_0052, 0x12_0062);
+        for (straight, silent, cold) in [(false, true, true), (false, false, false), (true, true, false)] {
+            let mut c = ConflictCache::default();
+            if straight {
+                assert!(!c.fetch(a));
+            }
+            c.dup_ok = true;
+            c.tiny = true;
+            c.body = 1;
+            c.epoch = 3;
+            c.one_pass = true;
+            c.at_end = true;
+            c.last_pass = true;
+            c.silent = silent;
+            c.clock = 50;
+            assert!(!c.fetch(s));
+            c.silent = false;
+            assert_eq!(c.cold(l), cold, "straight {straight} silent {silent}");
+            c.one_pass = false;
+            c.last_pass = false;
+            c.epoch = 7;
+            c.clock = 100;
+            assert!(!c.fetch(l));
+            c.clock = 101;
+            assert_eq!(c.fetch(l), !cold, "straight {straight} silent {silent}");
         }
     }
 
