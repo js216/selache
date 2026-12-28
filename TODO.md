@@ -35,17 +35,6 @@
    pay on the board too (grid g6), so the cycles are elsewhere, not
    found.  Grids and scripts in item 101's scratch notes.
 
-118. [sim] A conditional BITDEP in SIMD whose condition fails in PEy
-   moves PEy's FIFO too, on the board and in selsim, but selsim moves
-   it by the count register as loaded in the same instruction.
-   insn_fuzz seed 1583153671 block 3 (VISA): S2 0x30, ASTATX AN clear,
-   ASTATY AN set, pointers 47 and 47, `IF GE BITDEP R5 BY R2, S2 =
-   DM(I1, M0) (LW)`: the board moves PEy's pointer by the old S2, 48,
-   to 0x5F; selsim by the loaded word's low bits, 24, to 0x47.  Grid:
-   the same with the load not a long word; with no load, a load of R3
-   or of S4 (LW), unconditional, or `IF LT` (PEx failing), the two
-   agree, both pointers moved.  Grid q1 in the triage-2 scratch notes.
-
 119. [sim] Item 98's broadcast load window: a move into the load's own
    register closes it on the board, not in selsim.  insn_fuzz seed
    1583153901 block 145 (VISA): BIT SET MODE1 0xC00000, NOP, `R13 =
@@ -77,3 +66,14 @@
 
 # New items (other)
 
+121. [sim] In SIMD a Type 3 store of a register with no complement
+   beside a compute, under a condition that holds in PEy, writes a
+   word a location past the access on the board, not in selsim, and
+   with PEx's condition false steps the I register further.  From
+   insn_fuzz seed 1583153671 block 3's state (VISA, I1 0x98, ASTATX AN
+   clear, ASTATY AN set): `IF LT R9 = R10 + 1, DM(I1, M0) = I9` (LT in
+   PEy alone) ends with I1 0x9F, selsim 0x9B, and a word that changes
+   from run to run in buf[39]; with `IF NE` (both) I1 agrees, the
+   extra word is there.  The same with M9, a BITDEP there, or `PM(I9,
+   M8) = I1`; with no compute the two agree.  Grid g4 in item 118's
+   scratch notes.
