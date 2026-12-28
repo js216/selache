@@ -12174,11 +12174,20 @@ impl<'p> Machine<'p> {
                         late = Some(*n);
                     }
                 }
+                // A hardware loop's miss falling due after the loop has
+                // ended does so too, as an in-line one (the board,
+                // 2026-12-27, item 101's grids c35 and c37: a one-store PM
+                // loop of two passes from FLUSH CACHE, three instructions,
+                // `I2 = R0` and a DM loop through I2: three cycles more
+                // than with the write a NOP, selsim two; with it one on, two
+                // against none; with NOPs after the PM loop, its misses
+                // paid before the write, as with no PM loop).
+                let exited = looped && !self.loops.iter().any(|l| l.run + 1 == run);
                 for k in 0..32 {
                     if self.dag_ready[k] < self.cycles {
                         continue;
                     }
-                    if !uses(k) && (in_line || late == Some(k)) {
+                    if !uses(k) && (in_line || exited || late == Some(k)) {
                         self.dag_ready[k] += 1;
                     } else if uses(k) && in_line && late != Some(k) && self.dag_ready[k] == self.cycles {
                         self.wait_absorbed = true;
@@ -27191,6 +27200,29 @@ mod tests {
             assert!(matches!(m.run(10_000), Stop::Halted));
             assert_eq!(m.conflict_misses, misses, "first {first}");
         }
+    }
+
+    /// A loop's misses falling due after its exit hold back a DAG
+    /// register written before them as in-line misses do (the board,
+    /// 2026-12-27, item 101's grids c35 and c37: a PM store loop of two
+    /// passes from FLUSH CACHE, then `I2 = R0` one or two instructions
+    /// before a DM loop through I2 waits two or three cycles more than
+    /// with that write a NOP).
+    #[test]
+    fn a_loop_s_misses_after_its_exit_delay_a_dag_wait() {
+        let t = |w: [&'static str; 4]| {
+            let src = ["I8 = 0x2C0000", "M8 = 1", "I2 = 0x2C1000", "M0 = 1", "FLUSH CACHE", "LCNTR = 2 , DO (PC, 3) UNTIL LCE",
+                       "PM (I8, M8) = R1", w[0], w[1], w[2], w[3], "LCNTR = 2 , DO (PC, 3) UNTIL LCE",
+                       "DM (I2, M0) = R1", "NOP", "NOP", "NOP", "NOP", "NOP", "NOP", "NOP", "NOP"];
+            let p = Box::leak(Box::new(program_lens(0x12_0000, &src, |_, _| Some(3))));
+            let mut m = zeroed(p);
+            assert!(matches!(m.run(10_000), Stop::Halted));
+            assert_eq!(m.conflict_misses, 2);
+            m.cycles
+        };
+        let none = t(["R1 = 0", "R0 = I8", "R0 = R0 + 1", "NOP"]);
+        assert_eq!(t(["R1 = 0", "R0 = I8", "R0 = R0 + 1", "I2 = R0"]), none + 3);
+        assert_eq!(t(["R0 = I8", "R0 = R0 + 1", "I2 = R0", "R1 = 0"]), none + 2);
     }
 
     /// The PM store at the last place of a one-pass loop of four or five
