@@ -13,27 +13,36 @@
 
 # New items (from fuzzing)
 
-101. [sim] Conflict cache leftovers after f2b274370, which matched
-   cctest_tinycc_115_bound_setjmp and cctest_csmith_9e6f5cea to the
-   board.  Grid s7 rows 45 and 126 (4 off): the pair's set two units
-   on holds one entry in selsim, the board shares as if full; the
-   same pair forms alone match (item 101's grids c14-c16), and
-   cutting PM accesses from any earlier block makes the board pay
-   too.  Grid e10 (31 off, 224 cycles): f1 R0 n24 and n32, a jump
-   loop of 24 or 32 PM reads after FLUSH CACHE, 16 and 22 cycles
-   slow from item 99's virtual entries; grid e10p (by passes): the
-   board needs no misses after pass 2 for n of 20 or more, selsim
-   one pass later.  Without virtual entries n24 and n32 are exact,
-   but n12 +13, n16 -28 and n50 to n64 -16 cycles: there the board
-   pays 1 to 3 misses a pass (n8 to n16) or runs out of entries (n50
-   on), which selsim lacks.  Grid c17 NP and TP: one pass of a loop
-   of three or four from FLUSH CACHE leaves its set full for a pair,
-   two runs of it do not.  Grids c20, c21, c23: a call of two cold
-   one-store loops pays one cycle less than the board (one in-flight
-   miss lost).  cctest_tsvc_vpvtv 16 cycles slow: a loop of three PM
-   accesses, the third's set empty, pays its dup miss three on; the
-   same loop alone from FLUSH CACHE matches (grid c29).  Grids and
-   scripts in item 101's scratch notes.
+101. [sim] Conflict cache leftovers (after the one-pass loop place and
+   jump key rules, which matched grids c17, c32, c36 and item 107's
+   g1, g2, g5 rows of a PM load before a jump over one NOP).  Grid s7
+   rows 45 and 126 (4 off): the pair's set two units on holds one
+   entry in selsim, the board shares as if full; the same pair forms
+   alone match (item 101's grids c14-c16), and cutting PM accesses
+   from any earlier block makes the board pay too.  Grid e10 (31 off,
+   224 cycles): f1 R0 n24 and n32, a jump loop of 24 or 32 PM reads
+   after FLUSH CACHE, 16 and 22 cycles slow from item 99's virtual
+   entries; without them n24 and n32 are exact, but n12 +13, n16 -28
+   and n50 to n64 -16 cycles: there the board pays 1 to 3 misses a
+   pass (n8 to n16) or runs out of entries (n50 on).  Grids c20, c21,
+   c23 and c35: two cold two-pass one-store PM loops, a DM loop
+   between whose index register is written right before its LCNTR, pay
+   one cycle less than the board; with a NOP after the first PM loop
+   (grid c37) or without that write, exact: the first loop's postponed
+   misses land on the DM loop's DAG wait, which selsim overlaps and
+   the board does not.  Grids c32 (V2 rows, 5) and c31 (va's init, 6,
+   selsim 1 fast).  Grids g3 (12) and s8 (6): pair sharing in straight
+   code.  The tsvc cases that the cold rule of f2b274370 put 8 ticks
+   further off (s221, s323, s4117, s443, va, vpvtv) sit 1 to 5 cycles
+   from the board; their 8 ticks are one SCLK quantum, the rule is
+   right (grids c30, c31).  cctest_embench_sglib_combined 8 cycles
+   slower (one board count, already 12 counts slow) since a forward
+   jump's key in the jump or right after it misses with its set full
+   (item 107's grids g1, g2, g5): ten such lookups of keys not held,
+   several cold; unmeasured which the board hits.  The jump rule's
+   bound between a key at the first address after the jump (misses)
+   and four on (hits) is not measured.  Grids and scripts in item
+   101's scratch notes.
 
 109. [sim] Item 98's broadcast load window: a write of an MR register
    from a data register (`MR0B = R9`, `MR1F = R9`) reads like a
