@@ -774,6 +774,10 @@ struct LoopExit {
     /// The body's first instruction is a dual move in one L1 block; it
     /// waited on a later pass.
     dual_first: bool,
+    /// The body's first instruction reaches the code's block over the DM
+    /// bus (`conflict`), not a dual move in one block; a later one does.
+    code_first: bool,
+    code_later: bool,
     dual_wait: bool,
     /// The body reads L2 in its first five places, its first instruction
     /// does; it writes L2.
@@ -1023,12 +1027,13 @@ impl LoopExit {
     /// nothing and takes most of the extra with it, unless a wait held
     /// time 3 or the body is 3 or 4 long (xtest/simcal_mb.py sets 21 to 24).
     fn cost(self, last_conflict: bool) -> u64 {
-        self.cost_ended(last_conflict, false)
+        self.cost_ended(last_conflict, false, false)
     }
 
     /// `cost`, with `dup_end` whether the last pass's access at the
-    /// body's end is still to be fetched as a hit on its own fill.
-    fn cost_ended(self, last_conflict: bool, dup_end: bool) -> u64 {
+    /// body's end is still to be fetched as a hit on its own fill, and
+    /// `end_due` whether it is still to be fetched and not held at all.
+    fn cost_ended(self, last_conflict: bool, dup_end: bool, end_due: bool) -> u64 {
         // A loop of one instruction that reaches the code's block over the
         // DM bus, a load or a store, or stores to L2 ends two cycles later
         // (set 26, ls_l1_*; set 27, on_dm_b0, oj_st; set 107, ol_*_b0 and
@@ -1058,6 +1063,25 @@ impl LoopExit {
         // last instruction's conflict ends the loop (set 108, dr_s_xd_*)
         // or its last-pass fetch is still to come (`dup_end`).
         let dual = if self.dual_first && self.len <= 3 && !last_conflict && !dup_end { 1 + u64::from(self.dual_wait) } else { 0 };
+        // So does a load or store of the code's block first in a body of
+        // two or three, every pass count; in a body of two a later
+        // conflict there costs another, in a body of three it takes the
+        // cycle away (the board, 2026-12-28, item 101's grid c46: a DM
+        // load or store to the stack, code and stack in block 0, then a
+        // NOP, a compute or an access to block 1, one, two or three
+        // passes, one cycle more than to block 1; then a store to the
+        // stack, two; as the body's first of three, a store to the stack
+        // later in it, none; first of four, none; c45: a load at the other
+        // places, none); in a body of three not where the last pass's PM
+        // access at the body's end is still to be fetched, its unit not
+        // held (`end_due`; grids c29 and c47: a stack load, a compute,
+        // then a PM load or store, one or two passes from FLUSH CACHE,
+        // cost as without the rule, three passes a cycle more).
+        let code_first = match (self.code_first, self.len) {
+            (true, 2) => 1 + u64::from(self.code_later),
+            (true, 3) => u64::from(!self.code_later && !end_due),
+            _ => 0,
+        };
         // Two loads from one block last in a body of 3 or 4 take their
         // cycle only by time 4: one put off past it by an earlier conflict
         // ends the loop as in a longer body (set 133, kq4_03_* and kq4_13_*
@@ -1069,7 +1093,7 @@ impl LoopExit {
         // 1 to 3 places before; not in bodies of 5, nor with the wait
         // another instruction's).
         let own = u64::from(short_body && self.last_dag_wait);
-        one + l2 + short + dual + match last_conflict {
+        one + l2 + short + dual + code_first + match last_conflict {
             false => self.extra,
             true if self.held_3 || short_body => self.extra + 1 + own,
             true => self.left,
@@ -1904,6 +1928,10 @@ pub struct Machine<'p> {
     l2_bubble_key: Option<u32>,
     /// Fetch units a waited first pass leaves out of the conflict cache.
     l2_no_fill: Vec<u32>,
+    /// Fetch units a short loop's last place leaves out of it after an
+    /// access to the code's block (see where it is filled), kept past
+    /// the loop's exit.
+    no_fill: Vec<u32>,
     paid_at_bubble: Vec<u64>,
     /// Misses (by the instruction they fall due at) that a multiply's
     /// one-cycle operand wait two instructions after the access hid.
@@ -3314,6 +3342,7 @@ impl<'p> Machine<'p> {
             l2_bubble_dual: false,
             l2_bubble_key: None,
             l2_no_fill: Vec::new(),
+            no_fill: Vec::new(),
             paid_at_bubble: Vec::new(),
             wait_hid: Vec::new(),
             wait_absorbed: false,
@@ -12202,6 +12231,10 @@ impl<'p> Machine<'p> {
             } else {
                 self.conflict_cache.fetch(key)
             };
+            if let Some(i) = self.no_fill.iter().position(|&u| u == key) {
+                self.no_fill.swap_remove(i);
+                self.conflict_cache.forget(key);
+            }
             if let Some(i) = self.l2_no_fill.iter().position(|&u| u == key) {
                 self.l2_no_fill.swap_remove(i);
                 self.conflict_cache.forget(key);
@@ -13065,6 +13098,7 @@ impl<'p> Machine<'p> {
             // pass leaves the loop's entry too, as the last place of a
             // last pass leaves its own, at no cost (grids x2 and x5).
             let mut silent = None;
+            let mut no_fill = false;
             self.tiny_loop = 0;
             let key = match simple {
                 // An F1-active loop's last pass puts off the fetch past
@@ -13093,18 +13127,29 @@ impl<'p> Machine<'p> {
                         // Not after a PM access before it in the body (grid
                         // c28: a loop of two PM stores, one pass, pays two
                         // misses from FLUSH CACHE, cctest_csmith_9e6f5cea's
-                        // one cycle more).
+                        // one cycle more), nor after an access to the
+                        // code's block first in the body: that pays the
+                        // miss and leaves nothing in the cache (the board,
+                        // 2026-12-28, item 101's grids c44 and c46: one pass
+                        // of `R2 = DM(I2, M0); PM(I10, M13) = R4`, I2 in the
+                        // code's block, pays the miss that a load from block
+                        // 1 there does not, and run again pays it again).
                         let pm_before = start != end && self.prog.code.get(&start).and_then(|d| d.instr.as_ref().ok()).is_some_and(Self::uses_pm_bus);
-                        let short_last = pc == end && lp.first.is_some() && last_pass && (matches!(self.tiny_loop, 1 | 2) || matches!(self.tiny_loop, 4 | 5)) && !pm_before;
+                        let short = pc == end && lp.first.is_some() && last_pass && (matches!(self.tiny_loop, 1 | 2) || matches!(self.tiny_loop, 4 | 5)) && !pm_before;
+                        let short_last = short && !lp.exit.code_first;
                         if last && !last_waited || short_last {
                             silent = Some(loop_key);
                         }
+                        no_fill |= short && !short_last;
                         Some(loop_key)
                     }
                 }
                 None if !in_loop && !isa_pc(pc) => Some(self.straight_key(pc)),
                 None => old_key,
             };
+            if let Some(k) = key.filter(|_| no_fill) {
+                self.no_fill.push(k);
+            }
             if let Some(k) = silent.filter(|_| self.mode2 & MODE2_CADIS == 0) {
                 self.conflict_cache.clock = self.instret;
                 self.conflict_cache.dup_ok = true;
@@ -13459,6 +13504,8 @@ impl<'p> Machine<'p> {
                 // earlier, a wait of one, charged; cctest_perf_dag_reuse's
                 // nine loops).
                 lp.exit.dual_first |= fp.place == 0 && self.dual_one_block && held < 2;
+                lp.exit.code_first |= fp.place == 0 && conflict && !self.dual_one_block;
+                lp.exit.code_later |= fp.place > 0 && conflict;
                 if fp.place == 0 && pc == lp.end && !Self::uses_pm_bus(&instr) {
                     lp.exit.one_slow_dm = conflict
                         || self.data_blocks & (DATA_WRITTEN | DATA_IN_L2) == DATA_WRITTEN | DATA_IN_L2;
@@ -13705,7 +13752,8 @@ impl<'p> Machine<'p> {
                     let dup_end = mine.iter().any(|&(k, at, place)| {
                         place & 1 != 0 && !self.conflict_cache.holds(k) && mine.iter().any(|&(k1, at1, _)| k1 == k && at1 < at && at - at1 < 4)
                     });
-                    self.cycles += lp.exit.cost_ended(blocked && last_of_loop, dup_end);
+                    let end_due = mine.iter().any(|&(k, _, place)| place & 1 != 0 && !self.conflict_cache.holds(k));
+                    self.cycles += lp.exit.cost_ended(blocked && last_of_loop, dup_end, end_due);
                     self.cycles = self.cycles.wrapping_add_signed(lp.exit.dp);
                     // A loop whose last L2 store was the second of a
                     // back-to-back pair ends a cycle later, the port's turn
@@ -22633,6 +22681,49 @@ mod tests {
         let mut m = zeroed(p);
         assert!(matches!(m.run(1000), Stop::Halted));
         m.cycles
+    }
+
+    /// A load or store of the code's block first in a body of two or
+    /// three costs a cycle once a loop beyond its conflict; in a body of
+    /// two a later conflict costs one more, in a body of three it takes
+    /// that cycle away; in a body of four there is none (the board,
+    /// 2026-12-28, item 101's grids c45 and c46).
+    #[test]
+    fn a_code_block_access_first_in_a_short_body_costs_a_cycle() {
+        let (ld0, ld1, st0) = ("R1 = DM (I3, M5)", "R1 = DM (I2, M5)", "DM (I3, M5) = R0");
+        let st = "DM (I3, M5) = R0";
+        for (len, more) in [(2, 1), (3, 1), (4, 0)] {
+            assert_eq!(first_pass(&[], &[(0, ld0)], len), first_pass(&[], &[(0, ld1)], len) + 1 + more, "len {len}");
+            assert_eq!(first_pass(&[], &[(0, st)], len), first_pass(&[], &[(0, "DM (I2, M5) = R0")], len) + 1 + more, "store, len {len}");
+        }
+        assert_eq!(first_pass(&[], &[(0, ld0), (1, st0)], 2), first_pass(&[], &[(0, ld1), (1, st0)], 2) + 3);
+        assert_eq!(first_pass(&[], &[(0, ld0), (2, st0)], 3), first_pass(&[], &[(0, ld0)], 3));
+        assert_eq!(first_pass(&[], &[(1, ld0)], 3), first_pass(&[], &[(1, ld1)], 3) + 1);
+        // Not in a body of three whose PM access last is still to be
+        // fetched from FLUSH CACHE (grid c47: one or two passes).
+        let pre = ["I10 = 0x2c0100", "M13 = 0", "FLUSH CACHE", "NOP", "NOP", "NOP"];
+        let pm = (2, "R8 = PM (I10, M13)");
+        assert_eq!(first_pass(&pre, &[(0, ld0), pm], 3), first_pass(&pre, &[(0, ld1), pm], 3) + 1);
+    }
+
+    /// After such an access one pass of a short loop pays the miss of its
+    /// PM store last in the body and leaves nothing in the conflict cache
+    /// (the board, 2026-12-28, item 101's grid c44: `R2 = DM(I2, M0);
+    /// PM(I10, M14) = R2`, I2 in the code's block, two cycles more than
+    /// from block 1, and as much again run a second time).
+    #[test]
+    fn a_short_loop_s_last_pm_store_after_a_code_block_access_caches_nothing() {
+        for (data, held) in [("0x2c0000", true), ("0x240000", false)] {
+            let src = [format!("I3 = {data}"), "I10 = 0x2c0100".to_owned(), "M13 = 0".to_owned(), "M5 = 0".to_owned(), "NOP".to_owned(),
+                       "LCNTR = 1 , DO (PC, 2) UNTIL LCE".to_owned(), "R1 = DM (I3, M5)".to_owned(), "PM (I10, M13) = R1".to_owned(),
+                       "NOP".to_owned(), "NOP".to_owned(), "NOP".to_owned(), "NOP".to_owned(), "NOP".to_owned(), "NOP".to_owned(), "NOP".to_owned()];
+            let src: Vec<&str> = src.iter().map(String::as_str).collect();
+            let p = Box::leak(Box::new(program_at(0x12_0000, &src)));
+            let at = p.code.iter().find(|(_, d)| d.text.starts_with("PM")).map(|(&a, _)| a).unwrap();
+            let mut m = zeroed(p);
+            assert!(matches!(m.run(1000), Stop::Halted));
+            assert_eq!(m.conflict_cache.holds(at.wrapping_sub(9)), held, "data {data}");
+        }
     }
 
     /// A wait puts the rest of the first pass off: a second DAG wait two
