@@ -38,22 +38,6 @@
    access, as the board's clock has it (no grid yet).  Grids and
    scripts in item 101's scratch notes.
 
-122. [sim] Item 92's DAG view of the bit FIFO pointer in SIMD: a
-   change by a taken jump's compute, then one more, hides an access
-   step under SF from a later access in selsim, not on the board.
-   insn_fuzz seed 143026661 block 6 (SIMD), from BFFWRP 59 and
-   BFFWRPY 64: `IF NOT MV JUMP (PC, L), R3 = BITEXT R5` taken (to 39
-   and 30), `R1 = BITEXT R15` (PEx to 11, PEy by 0), `IF NOT SF R2 =
-   PM(I8, M8)` run, a NOP, `R8 = NOT R6`, then `PM(2, I8) = R3`: the
-   board stores by I8 as stepped, selsim as not (one word lower).
-   Grid: `PM(0, I8)`, `PM(I8, M8)` or a load there the same; `R12 =
-   I8` there or before reads it stepped in both; SISD, the jump
-   replaced by its compute alone, a NOP before the access or two
-   after it, or the access made unconditional: both stepped.  The
-   broadcast bits in MODE1 play no part.  Still so on main aea902f8e
-   (items 120 and 121's fixes).  Grids r3 and r5 in the triage-2
-   scratch notes.
-
 123. [sim] Item 92's DAG view of the bit FIFO pointer around POP
    PCSTK: two changes with a POP PCSTK between hide an access step
    under SF from later uses in selsim, not on the board (SISD).
