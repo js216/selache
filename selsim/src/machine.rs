@@ -277,6 +277,18 @@ const DPM0_PER_DIS0: u32 = 0x3109_0070;
 /// read 0 on the board (simcal_mb*.log).
 const SYSCTL: u32 = 0x0003_0024;
 const L1C_CFG: u32 = 0x0003_e000;
+
+/// The cycles a load of a core MMR stalls past its own: SHBTB_CFG and
+/// L1C_CFG three, SYSCTL one, by DM or PM, each of two back to back as
+/// alone, the result used next or not (the board, 2026-12-29, item 101's
+/// grid c55); a store none.
+fn core_mmr_read_stall(a: u32) -> u64 {
+    match a {
+        SHBTB_CFG | L1C_CFG => 3,
+        SYSCTL => 1,
+        _ => 0,
+    }
+}
 /// The SEC's fault status, which xtest's harness reads before its result
 /// line; selsim raises no system fault.
 const SEC0_FSTAT: u32 = 0x3108_9014;
@@ -1545,6 +1557,9 @@ const FLAGS_BTF: usize = 4;
 const DATA_IN_L2: u8 = 0x80;
 const DATA_WRITTEN: u8 = 0x40;
 const DATA_L2_READ: u8 = 0x20;
+/// Data neither in L1 by the core's address nor in L2: a memory-mapped
+/// register, core or system, L1 by its system alias, or other memory.
+const DATA_ELSEWHERE: u8 = 0x10;
 
 /// What a wait of `s` cycles starting at time `t` of a hardware loop's
 /// first pass costs on the board beyond itself: the part of the wait past
@@ -3747,6 +3762,7 @@ impl<'p> Machine<'p> {
         match self.phys(a)? {
             Some(p) => {
                 if is_l1_alias(a) {
+                    self.data_blocks |= DATA_ELSEWHERE;
                     // Paced as a read from the void (void_read); a long
                     // word's second word comes with its first.
                     if self.alias_read != (self.instret, a >> 3) {
@@ -3769,6 +3785,7 @@ impl<'p> Machine<'p> {
                 ]))
             }
             None => {
+                self.data_blocks |= DATA_ELSEWHERE;
                 // Any system MMR read waits for the writes before it, as
                 // TIMER0's and UART0_STAT's do below (the board,
                 // 2026-12-18: TMU0_GAIN read right after a write to it 132
@@ -3848,6 +3865,7 @@ impl<'p> Machine<'p> {
                     }
                     _ if PORTA_FER < a && a <= PORTA_FER + 0x2C && (a - PORTA_FER) % 0xC == 0 => self.mmr.get(&a).copied().unwrap_or(0),
                     PORTA_FER | PORTA_MUX | SHBTB_CFG | DPM0_PER_DIS0 | SYSCTL | L1C_CFG => {
+                        self.cycles += core_mmr_read_stall(a);
                         self.mmr.get(&a).copied().unwrap_or(0)
                     }
                     SEC0_FSTAT => 0,
@@ -4501,6 +4519,8 @@ impl<'p> Machine<'p> {
             self.data_blocks |= 1 << ((p - VOID_CORE) >> 2);
         } else if is_l2(p) {
             self.data_blocks |= DATA_IN_L2;
+        } else {
+            self.data_blocks |= DATA_ELSEWHERE;
         }
     }
 
@@ -4565,6 +4585,7 @@ impl<'p> Machine<'p> {
 
             }
             None => {
+                self.data_blocks |= DATA_ELSEWHERE;
                 if (fir::BASE..fir::END).contains(&a) {
                     let mut f = std::mem::take(&mut self.fir);
                     let r = f.write(a, v, self.cycles, self);
@@ -7211,6 +7232,7 @@ impl<'p> Machine<'p> {
             return Ok((w >> (8 * (a & 3))) & (u32::MAX >> (32 - 8 * k)));
         };
         if is_l1_alias(a) {
+            self.data_blocks |= DATA_ELSEWHERE;
             self.void_read(a, a, k);
         } else {
             self.note_block(p);
@@ -7891,11 +7913,15 @@ impl<'p> Machine<'p> {
     }
 
     fn skipped_at(&mut self, cond: u8, a: u32, write: bool) {
-        if let Ok(Some(p)) = self.phys(self.implicit(a)) {
-            self.note_block(p);
-            if is_l2(p) {
-                self.cond_l2_wait(cond, write, false);
+        match self.phys(self.implicit(a)) {
+            Ok(Some(p)) => {
+                self.note_block(p);
+                if is_l2(p) {
+                    self.cond_l2_wait(cond, write, false);
+                }
             }
+            Ok(None) => self.data_blocks |= DATA_ELSEWHERE,
+            Err(_) => {}
         }
     }
 
@@ -13013,6 +13039,14 @@ impl<'p> Machine<'p> {
         // A PM-bus access meets the fetch on the bus, through the
         // conflict cache, whatever block its data is in (set 28: block 0
         // and block 1 alike); only DM accesses take the block from it.
+        // So does one to a memory-mapped register, core or system, load
+        // or store, or to L1 by its system alias (`DATA_ELSEWHERE`; the
+        // board, 2026-12-29, item 101's grid c54: each such access after
+        // FLUSH CACHE pays the empty set's miss and leaves its entry, a
+        // pair of another key there then sharing; grid c53: xtest's
+        // uart_init stores UART0_CTL by PM, and the entry it leaves
+        // before the first run made the board's set hold one more than
+        // selsim's).
         let pm_bus = Self::uses_pm_bus(&instr);
         let dual = matches!(instr, Instruction::DualMove { .. });
         // A PM access to L1 leaves the late request as it was: two PM
@@ -13020,12 +13054,12 @@ impl<'p> Machine<'p> {
         // (item 45 probes, a loop of 4: 24 cycles a pass, as two DM loads;
         // set 270's px_pldb1 is late from the timer's read before its
         // loop, as px_none).
-        if (!pm_bus || dual) && self.data_blocks != 0 || self.flushes != flushes_before {
+        if (!pm_bus || dual) && self.data_blocks & !DATA_ELSEWHERE != 0 || self.flushes != flushes_before {
             // A dual move's DM half counts as a DM access (set 273,
             // sg_b1_nogather: its DM half in block 1, its PM half in L2).
             self.l2_pm_late = false;
         }
-        if pm_bus && self.data_blocks & 0x8F != 0 {
+        if pm_bus && self.data_blocks & (0x8F | DATA_ELSEWHERE) != 0 {
             // The fetch it meets is F1's the cycle after (sets 28 and 2: a
             // jump loop of 8 to 64 PM reads within a tick of the board,
             // where the unit five instructions on was 3 % fast).
@@ -14775,7 +14809,7 @@ impl<'p> Machine<'p> {
                     self.set_rf(dm.dreg, dm_pair.0);
                     self.set_rf(dm.dreg ^ 1, dm_pair.1);
                 }
-                self.data_blocks = dm_blocks | (self.data_blocks & (DATA_IN_L2 | DATA_WRITTEN));
+                self.data_blocks = dm_blocks | (self.data_blocks & (DATA_IN_L2 | DATA_WRITTEN | DATA_ELSEWHERE));
                 // Both halves in one L1 block wait a cycle, loads as well
                 // as stores (the board, 2026-12-11: eight such loads or
                 // stores a pass, both in block 1, 86 cycles a run of four
@@ -14840,7 +14874,7 @@ impl<'p> Machine<'p> {
                         self.set_s40((dm.dreg & 15) as usize, dm_loaded_y);
                     }
                 }
-                self.data_blocks = dm_blocks | (self.data_blocks & (DATA_IN_L2 | DATA_WRITTEN));
+                self.data_blocks = dm_blocks | (self.data_blocks & (DATA_IN_L2 | DATA_WRITTEN | DATA_ELSEWHERE));
                 // Both in one L1 block: the block serves one, then the
                 // other, a cycle later (on the board 417 ticks a pass
                 // against 289 in two blocks, xtest/simcal_mb.py set 2,
@@ -22917,6 +22951,43 @@ mod tests {
         extra.sort();
         assert_eq!(extra, [1, 2, 2]);
         assert_eq!(run("BIT SET MODE2 0x10", "R0 = PM (I8, M13)", 0), run("BIT SET MODE2 0x10", "R0 = DM (I0, M5)", 0) + 8);
+    }
+
+    /// A PM access to a memory-mapped register, core or system, load or
+    /// store, or to L1 by its system alias meets the fetch and takes a
+    /// conflict cache entry as one to L1 does; a DM access there not
+    /// (item 101's grid c54 on the board).
+    #[test]
+    fn a_pm_access_to_a_register_or_the_l1_alias_takes_an_entry() {
+        let keys = |set: &str, acc: &str| {
+            let src = [set, "M13 = 0", "M4 = 0", "I4 = I12", "FLUSH CACHE", "NOP", "NOP", "NOP", acc, "NOP", "NOP", "NOP", "NOP", "NOP", "NOP"];
+            let p = Box::leak(Box::new(program_laid_out(0x12_0000, &src)));
+            let mut m = zeroed(p);
+            assert!(matches!(m.run(1000), Stop::Halted), "{set} {acc}");
+            cache_keys(&m).len()
+        };
+        for set in ["I12 = 0x31018064", "I12 = 0x31016824", "I12 = 0x31400", "I12 = 0x28300000", "I12 = 0x2C0000"] {
+            assert_eq!(keys(set, "R6 = PM (I12, M13)"), 1, "{set} PM load");
+            assert_eq!(keys(set, "R6 = DM (I4, M4)"), 0, "{set} DM load");
+            if set != "I12 = 0x31018064" {
+                assert_eq!(keys(set, "PM (I12, M13) = R6"), 1, "{set} PM store");
+            }
+        }
+    }
+
+    /// A load of SHBTB_CFG or L1C_CFG stalls three cycles past its own,
+    /// of SYSCTL one, two back to back each as alone; a store none (the
+    /// board, item 101's grid c55).
+    #[test]
+    fn a_core_mmr_load_stalls() {
+        let t = |acc: &[&str]| cycles(&[&["I4 = 0x31400", "M4 = 0", "I12 = 0x31400", "M13 = 0"][..], acc, &["NOP"; 6][..]].concat());
+        let store = t(&["DM (0x31400) = R6"]);
+        assert_eq!(t(&["R6 = DM (0x31400)"]), store + 3);
+        assert_eq!(t(&["R6 = DM (I4, M4)"]), store + 3);
+        assert_eq!(t(&["R6 = DM (0x3E000)"]), store + 3);
+        assert_eq!(t(&["R6 = DM (0x30024)"]), store + 1);
+        assert_eq!(t(&["R6 = DM (I4, M4)", "R7 = DM (I4, M4)"]), t(&["DM (0x31400) = R6", "DM (0x31400) = R6"]) + 6);
+        assert_eq!(t(&["DM (I4, M4) = R6"]), store);
     }
 
     /// FADDR read first at a jump's target is 24 short words past it, as
