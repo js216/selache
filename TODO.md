@@ -67,5 +67,23 @@
    it.  Still so on main a304e94c3.  Grids r6 and r7 in the
    triage-2 scratch notes (R3 = PCSTK replaced by its value there).
 
+124. [sim] Item 92's DAG view of the bit FIFO pointer after
+   exclusive stores: two conditional exclusive stores just before a
+   pointer write let a later access see a step under SF on the
+   board; selsim hides it, and with one such store the other way
+   round.  insn_fuzz seed 1447764504 block 71 (SISD), from BFFWRP 4:
+   `IF GE PM(I8, M9) = S7 (SW, EX)`, `IF GE PM(I8, M8) = S7 (SW,
+   EX)` (raw words, both run), `BFFWRP = 65`, `R3 = R3 AND R4`, `IF
+   SF USTAT2 = PM(I8, M9)` run, a NOP, `R5 = R8 OR R7`, then `R4 =
+   PM(I8, M9)`: the board loads by I8 as stepped (I8 0x8F to 0x87 in
+   all), selsim as not (0x8B).  Grid: with either store made a NOP
+   the board hides the step and selsim does not; with both stores
+   NOPs, plain stores (no EX) or unconditional ones, both hide it;
+   with a NOP after the pointer write both see it, with one before
+   it both hide it; `IF NOT SF` there (not run) the other way round.
+   The loop before the block and the loads before the stores play
+   no part.  Still so on main 9caf9eda9 and with item 123's fix.
+   Grid r8 in the triage-2 scratch notes.
+
 # New items (other)
 
