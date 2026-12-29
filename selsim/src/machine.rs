@@ -1177,6 +1177,9 @@ struct ConflictCache {
     reused: [[bool; 2]; 16],
     /// The way of each set last hit or filled in place of another entry.
     mru: [Option<u8>; 16],
+    /// Each entry hit since its fill, or filled in place of another
+    /// (`lookup_near`).
+    proven: [[bool; 2]; 16],
     /// Whether the access is the free fill of a short loop's last place
     /// (`Machine`'s `silent`), and whether each set has taken only such
     /// fills since it was last empty (`cold`).
@@ -1251,6 +1254,23 @@ impl ConflictCache {
         self.set_full(addr) || (0..2).any(|w| self.reused[k][w] && self.sets[k][w].is_some())
     }
 
+    /// Whether the lookup of a fetch put off by a PM access a branch
+    /// right after flushed finds the address (see where `Machine` charges
+    /// the conflict misses due): its set full (`lookup_full`), and the
+    /// address, where held, hit since its fill or filled in place of
+    /// another entry (`proven`; the board, 2026-12-29, item 101's grids
+    /// c60 and c61: a pair of PM accesses with RTS or a jump three on,
+    /// called twice from FLUSH CACHE, a single PM store before or between
+    /// the calls filling the free way of the second's set: the second
+    /// call pays its miss; after two stores there, its first call's fill
+    /// replacing one, it hits, grids c63 to c65; a jump loop's keys hit
+    /// from its third pass on, every pass hitting those beside them).
+    fn lookup_near(&self, addr: u32) -> bool {
+        let k = Self::set(addr);
+        let way = self.sets[k].iter().position(|&e| e == Some(addr));
+        self.lookup_full(addr) && way.is_none_or(|w| self.proven[k][w])
+    }
+
     /// Drop the unit from the cache.
     fn forget(&mut self, unit: u32) {
         let k = Self::set(unit);
@@ -1260,6 +1280,7 @@ impl ConflictCache {
                 if self.mru[k] == Some(w as u8) {
                     self.mru[k] = None;
                 }
+                self.proven[k][w] = false;
             }
         }
     }
@@ -1302,6 +1323,7 @@ impl ConflictCache {
                 self.sets[k][1 - w] = None;
             }
             self.lru[k] = 1 - w as u8;
+            self.proven[k][w] = true;
             // Only a hardware loop's hit makes the way the set's last
             // used: a jump loop's does not keep a later loop of one
             // instruction from replacing it (the board, 2026-12-27, item
@@ -1342,6 +1364,7 @@ impl ConflictCache {
             if self.dup_ok && same_run && self.sets[k][1 - w].is_none() && self.clock >= self.filled_at[k] + 2 && !self.dropped[k] {
                 self.sets[k][1 - w] = Some(unit);
                 self.reused[k][1 - w] = false;
+                self.proven[k][1 - w] = false;
                 self.lru[k] = w as u8;
                 if self.clock < self.filled_at[k] + 4 && (!self.last_pass || one) && !cold {
                     return false;
@@ -1394,6 +1417,7 @@ impl ConflictCache {
         if self.sets[k][w].is_some() {
             self.mru[k] = Some(w as u8);
         }
+        self.proven[k][w] = self.sets[k][w].is_some();
         // A fill in place of the entry beside a virtual one left with a
         // branch soon after (below) drops that one too, and a loop's
         // later-pass hit does not fill the way so freed (the board,
@@ -1448,6 +1472,7 @@ impl ConflictCache {
         if self.dup_ok && self.one_pass && self.body == 3 && !self.at_start && self.sets[k][1 - w].is_none() {
             self.sets[k][1 - w] = Some(unit | LOOP_VIRTUAL);
             self.reused[k][1 - w] = false;
+            self.proven[k][1 - w] = false;
             self.lru[k] = 1 - w as u8;
         }
         self.filled_at[k] = self.clock;
@@ -2013,6 +2038,8 @@ pub struct Machine<'p> {
     restart_at: u32,
     seq_next: u32,
     branch_at: u64,
+    /// Where that branch is.
+    branch_pc: u32,
     /// The instruction count the last taken branch's refetch runs at:
     /// the one after it, after a delayed one's two slots.  A branch to
     /// the instruction after it restarts the fetch there too.
@@ -3422,6 +3449,7 @@ impl<'p> Machine<'p> {
             restart_at: 0,
             seq_next: 0,
             branch_at: 0,
+            branch_pc: 0,
             branch_lands: 0,
             compute_branch_at: None,
             plain_jump_at: None,
@@ -5306,6 +5334,109 @@ impl<'p> Machine<'p> {
     /// moved to a register outside the PE by the next instruction waits
     /// a cycle (on the board too, for a fixed-point product: xtest
     /// simcal_mb.py set 3, c0_j_imul_ustat and c0_j_fadd_ustat).
+    /// A branch always taken one to three instructions after the one at
+    /// `pc`, with nothing between that could change the flow: `Some` of
+    /// its target for a jump whose address it holds, not a call.
+    fn branches_soon(&self, pc: u32) -> Option<Option<u32>> {
+        for n in 1..=3 {
+            let a = self.ahead_of(pc, n);
+            match self.prog.code.get(&a).and_then(|d| d.instr.as_ref().ok()) {
+                Some(Instruction::Branch { cond: 31, call: false, target, .. }) => return Some(Some(Self::resolve(a, *target).get())),
+                Some(Instruction::BranchCompute { cond: 31, call: false, offset, .. }) => return Some(Some(a.wrapping_add_signed(i32::from(*offset)))),
+                Some(Instruction::Branch { cond: 31, .. } | Instruction::IndirectBranch { cond: 31, .. } | Instruction::Return { cond: 31, .. }) => {
+                    return Some(None);
+                }
+                _ if self.changes_flow(a) => return None,
+                _ => {}
+            }
+        }
+        None
+    }
+
+    /// Whether the fetch the PM access at `pc` puts off, keyed `key`,
+    /// will miss, as the board's clock has it at once (`board_cycles`):
+    /// not held, or, with a branch always taken right after the access
+    /// (`branches_soon`), as the lookup where the fetch restarts will
+    /// find it (`step`): a jump back hits in a full set, any other branch
+    /// on the unit itself held in a full set (the board, 2026-12-29,
+    /// item 101's grids c58 to c64, by EMUCLK: a pair of PM accesses
+    /// with RTS, or a JUMP on, three after it, called twice from FLUSH
+    /// CACHE: the second call's miss falls between EMUCLK reads right
+    /// after the pair, as one does with no branch).
+    fn misses_ahead(&self, pc: u32, key: u32) -> bool {
+        let c = &self.conflict_cache;
+        match self.branches_soon(pc) {
+            None => !c.holds(key),
+            Some(Some(t)) if t == key => !c.holds(key),
+            Some(Some(t)) if t <= pc && self.on_path(t, key) => !c.lookup_near(key),
+            Some(_) => !c.holds(key) || !c.lookup_near(key),
+        }
+    }
+
+    /// Whether the code from a jump's target runs into the access whose
+    /// fetch `key` put off (the access lies at most 16 short words before
+    /// its key): past calls, which come back, both ways of a conditional
+    /// branch and on through jumps always taken, it reaches the access or
+    /// the jump back to the target, before it ends in a return or an
+    /// indirect jump.  A jump back to such a target closes a jump loop.
+    fn on_path(&self, target: u32, key: u32) -> bool {
+        let key = key & 0x3FFF_FFFF;
+        if target >= key + 3 {
+            return false;
+        }
+        let near = |a: u32| (key.saturating_sub(16)..key + 3).contains(&a);
+        let mut todo = vec![target];
+        let mut seen = std::collections::HashSet::new();
+        while let Some(mut a) = todo.pop() {
+            while seen.insert(a) {
+                if near(a) {
+                    return true;
+                }
+                if seen.len() > 4096 {
+                    return false;
+                }
+                let Some(d) = self.prog.code.get(&a) else { break };
+                let next = a + d.len.max(1);
+                if !self.changes_flow(a) {
+                    a = next;
+                    continue;
+                }
+                let to = match d.instr.as_ref().ok() {
+                    Some(Instruction::Branch { call: false, cond, target: t, .. }) => Some((*cond, Self::resolve(a, *t).get())),
+                    Some(Instruction::BranchCompute { call: false, cond, offset, .. }) => Some((*cond, a.wrapping_add_signed(i32::from(*offset)))),
+                    Some(
+                        Instruction::Branch { call: true, .. }
+                        | Instruction::BranchCompute { call: true, .. }
+                        | Instruction::IndirectBranch { call: true, .. }
+                        | Instruction::CJump { .. }
+                        | Instruction::CJumpPc { .. },
+                    ) => None,
+                    Some(Instruction::IndirectBranch { cond, .. } | Instruction::Return { cond, .. } | Instruction::JumpElseMove { cond, .. }) if *cond != 31 => None,
+                    _ => break,
+                };
+                match to {
+                    Some((_, t)) if t == target => return true,
+                    Some((31, t)) => a = t,
+                    Some((_, t)) => {
+                        todo.push(t);
+                        a = next;
+                    }
+                    None => a = next,
+                }
+            }
+        }
+        false
+    }
+
+    /// Whether the branch at `a` is a jump to an address it holds, not a
+    /// call: one back closes a jump loop (`step`'s lookups past a branch).
+    fn jumps_at(&self, a: u32) -> bool {
+        matches!(
+            self.prog.code.get(&a).and_then(|d| d.instr.as_ref().ok()),
+            Some(Instruction::Branch { call: false, .. } | Instruction::BranchCompute { call: false, .. })
+        )
+    }
+
     /// The address of the instruction `n` on from `pc` in program order.
     fn ahead_of(&self, mut pc: u32, n: u32) -> u32 {
         for _ in 0..n {
@@ -11550,6 +11681,7 @@ impl<'p> Machine<'p> {
     fn flush(&mut self, delayed: bool) {
         self.flushes += 1;
         self.branch_at = self.instret;
+        self.branch_pc = self.cur_pc;
         self.branch_lands = self.instret + if delayed { 3 } else { 1 };
         // A fetch put off by a PM access at most three instructions before
         // is looked up as the fetch restarts (`step`): what it costs is
@@ -12358,12 +12490,23 @@ impl<'p> Machine<'p> {
                 .flag_branch
                 .is_some_and(|(at, dist)| at.checked_sub(access).is_some_and(|d| (2..=4).contains(&d) && (dist > d || dist == d && self.ex_flags_at == access)));
             let hit = if !in_line && near_branch && forward && key != pc {
-                let full = self.conflict_cache.lookup_full(key);
+                let full = self.conflict_cache.lookup_near(key);
                 self.conflict_cache.fetch(key) && full
-            } else if !in_line && near_branch && !forward {
-                let full = self.conflict_cache.lookup_full(key);
+            } else if !in_line && near_branch && !forward && self.jumps_at(self.branch_pc) && self.on_path(pc, key) {
+                let full = self.conflict_cache.lookup_near(key);
                 self.conflict_cache.fetch(key);
                 full
+            } else if !in_line && near_branch && !forward && key != pc {
+                // Back by a return, a call, an indirect jump or a jump
+                // that closes no loop over the access, on the unit itself
+                // held in a full set, as forward (the board, 2026-12-29,
+                // item 101's grids c64 to c67: a pair of PM accesses with
+                // RTS three on, after 32 PM stores filling every set, pays
+                // both misses; item 107's g1: a pair of PM accesses two
+                // before the jump back to the harness, every set full,
+                // both).
+                let full = self.conflict_cache.lookup_near(key);
+                self.conflict_cache.fetch(key) && full
             } else {
                 self.conflict_cache.fetch(key)
             };
@@ -13455,7 +13598,7 @@ impl<'p> Machine<'p> {
                     }
                 }
                 if let (false, false, Some(k)) = (in_loop, shared, key) {
-                    if self.mode2 & MODE2_CADIS != 0 || !self.conflict_cache.holds(k) {
+                    if self.mode2 & MODE2_CADIS != 0 || self.misses_ahead(pc, k) {
                         self.due_early.push(self.instret + u64::from(due));
                         if self.dues_added.0 != self.instret {
                             self.dues_added = (self.instret, Vec::new());
@@ -28280,6 +28423,102 @@ mod tests {
         m.fifo_y.bffwrp = 64;
         assert_eq!(m.run(1000), Stop::Halted);
         assert_eq!(m.i[0], 0x2C0080 + 8);
+    }
+
+    /// A sub of a pair of PM accesses with its RTS three on, called twice
+    /// from FLUSH CACHE: the EMUCLK reads around the pair in each call
+    /// and the conflict misses in all.  `before` puts that many entries
+    /// from elsewhere in every set ahead of the first call, as straight
+    /// stores would leave them.
+    fn pair_called_twice(before: usize) -> (u32, u32, u64) {
+        let lay = |o1: u32, o2: u32| {
+            let (c1, c2) = (format!("CALL (PC, {o1:#x})"), format!("CALL (PC, {o2:#x})"));
+            let mut src = vec!["M8 = 1", "I9 = 0x2C0040", "FLUSH CACHE", "NOP", "NOP", "NOP", "NOP"];
+            src.extend([c1.as_str(), "R12 = R11", "NOP", "NOP", c2.as_str(), "R13 = R11", "NOP", "NOP", "IDLE"]);
+            program_laid_out(0x12_0000, &src)
+        };
+        let calls = |p: &Program| -> Vec<u32> {
+            let mut v: Vec<u32> = p.code.keys().copied().filter(|a| p.code[a].text.starts_with("CALL")).collect();
+            v.sort_unstable();
+            v
+        };
+        let at = 0x12_0040;
+        let c = calls(&lay(0x10, 0x10));
+        let mut p = lay(at - c[0], at - c[1]);
+        let sub = program_laid_out(at, &["NOP", "R10 = EMUCLK", "PM(I9, M8) = R5", "R7 = PM(1, I9)", "R11 = EMUCLK", "R11 = R11 - R10", "RTS", "NOP", "NOP"]);
+        p.code.extend(sub.code);
+        let p = Box::leak(Box::new(p));
+        let mut m = zeroed(p);
+        while m.pc.get() != c[0] {
+            m.step().unwrap();
+        }
+        for k in 0..16 {
+            for w in 0..before {
+                m.conflict_cache.sets[k][w] = Some(0x12_0F00 + 16 * w as u32 + k as u32);
+            }
+            m.conflict_cache.lru[k] = (before % 2) as u8;
+        }
+        let stop = m.run(1000);
+        assert!(matches!(stop, Stop::Halted), "{stop:?} at {:x}", m.pc.get());
+        (m.rf(12), m.rf(13), m.conflict_misses)
+    }
+
+    /// The board's clock has a miss of a fetch that a branch right after
+    /// the access puts off past it at once, as any other (item 101's
+    /// grids c58 to c65 by EMUCLK: the second call's miss falls between
+    /// the reads around the pair).
+    #[test]
+    fn a_miss_looked_up_past_a_return_shows_on_the_clock_at_once() {
+        assert_eq!(pair_called_twice(0), (5, 4, 3));
+    }
+
+    /// The lookup past the branch finds a held key only in a full set,
+    /// the key hit since its fill or filled in place of another entry
+    /// (item 101's grids c60, c61 and c63 to c65: after one
+    /// straight store in each of the pair's sets the second call pays a
+    /// miss, after two it hits).  Past a return the key must be held: the
+    /// first call pays both in full sets (grids c64 and c65).
+    #[test]
+    fn a_lookup_past_a_branch_needs_the_key_proven_in_a_full_set() {
+        assert_eq!(pair_called_twice(1), (5, 4, 3), "the key filled into the free way");
+        assert_eq!(pair_called_twice(2), (5, 3, 2), "the key filled in place of another");
+    }
+
+    /// The lookup past a jump back finds the key in a full set whatever
+    /// it holds only where the jump closes a loop over the access: the
+    /// path from its target runs into the access (item 107's grid g1 on
+    /// the board: a pair two before the jump back to the harness, every
+    /// set full, its keys not held, pays both).
+    #[test]
+    fn the_path_from_a_jump_s_target_runs_into_the_access() {
+        let mut src = vec!["RTS"];
+        src.extend(["NOP"; 20]);
+        src.extend(["R7 = PM(1, I9)", "NOP", "JUMP (PC, -6)", "NOP", "NOP", "NOP", "NOP"]);
+        let p = Box::leak(Box::new(program_laid_out(0x12_0000, &src)));
+        let m = zeroed(p);
+        let access = *p.code.keys().find(|&&a| p.code[&a].text.starts_with("R7")).unwrap();
+        let key = access + 9;
+        let jump = *p.code.keys().find(|&&a| p.code[&a].text.starts_with("JUMP")).unwrap();
+        let Ok(Instruction::Branch { target, .. }) = &p.code[&jump].instr else { panic!() };
+        let top = Machine::resolve(jump, *target).get();
+        assert!(top < access, "{top:x} {access:x}");
+        assert!(m.on_path(top, key), "the top of the loop the jump closes");
+        assert!(!m.on_path(0x12_0000, key), "an RTS well before it");
+        assert!(!m.on_path(key + 3, key), "code past the key");
+        // A loop whose body branches round a jump out.
+        let lay = |skip: u32, back: u32| {
+            let (a, b) = (format!("IF EQ JUMP (PC, {skip})"), format!("JUMP (PC, -{back})"));
+            let mut src = vec!["NOP", a.as_str(), "JUMP (PC, 0x40)", "R7 = PM(1, I9)", "NOP", b.as_str()];
+            src.extend(["NOP", "NOP", "NOP", "NOP", "RTS (DB)", "NOP", "NOP"]);
+            program_laid_out(0x12_0000, &src)
+        };
+        let at = |p: &Program, t: &str| *p.code.keys().find(|&&a| p.code[&a].text.starts_with(t)).unwrap();
+        let p0 = lay(1, 1);
+        let (skip, access, back) = (at(&p0, "IF EQ"), at(&p0, "R7"), at(&p0, "JUMP (PC, -"));
+        let p = Box::leak(Box::new(lay(access - skip, back - 0x12_0000)));
+        let m = zeroed(p);
+        assert_eq!((at(p, "IF EQ"), at(p, "R7"), at(p, "JUMP (PC, -")), (skip, access, back));
+        assert!(m.on_path(0x12_0000, access + 9), "round the jump out");
     }
 }
 
