@@ -1170,6 +1170,11 @@ struct ConflictCache {
     /// fills since it was last empty (`cold`).
     silent: bool,
     ghost: [bool; 16],
+    /// Whether the access is the virtual entry of a pair's paying second
+    /// with a taken branch at most three instructions after it, and
+    /// whether each set holds such an entry (`fetch`).
+    branched: bool,
+    weak: [bool; 16],
 }
 
 /// The mark of a loop's virtual entry (`ConflictCache::fetch`).
@@ -1374,6 +1379,13 @@ impl ConflictCache {
         if self.sets[k][w].is_some() {
             self.mru[k] = Some(w as u8);
         }
+        // A fill in place of the entry beside a virtual one left with a
+        // branch soon after (below) drops that one too.
+        if self.weak[k] && self.sets[k][w].is_some_and(|e| e & 0x8000_0000 == 0) {
+            self.sets[k][1 - w] = None;
+            self.reused[k][1 - w] = false;
+        }
+        self.weak[k] = unit & 0x8000_0000 != 0 && self.branched && self.fill_cold[k];
         self.fill_cold[k] = self.cold(unit);
         self.ghost[k] = self.silent && self.fill_cold[k];
         self.fill_free[k] = self.sets[k][w].is_none();
@@ -1387,8 +1399,19 @@ impl ConflictCache {
         // pair the next straight access or loop in its set evicts the
         // virtual entry, and the pair run again shares; item 97's grid
         // e10, a jump loop of 8 to 64 PM reads back to back, keeps the
-        // order as filled).
-        if unit & 0x8000_0000 != 0 && self.run_end {
+        // order as filled).  In a set that was empty, with a taken
+        // branch at most three instructions after the pair's second, the
+        // first's entry goes first instead, and a fill in its place drops
+        // the virtual one, leaving a way free (`weak`; the board,
+        // 2026-12-28, item 101's grid g3 and its cuts g3jr, g3n and g3m:
+        // g3's blocks end two instructions after their pair with the jump
+        // out; such a pair in an empty set, then a pair of another key in
+        // that set, which shares, leave the first's key gone and the set
+        // with a way free, the next pair there paying both; in each of
+        // the sets the harness's C code holds an entry in, with four or
+        // more instructions to the jump, or six NOPs before an `RTS`
+        // (grid c49), the key stays).
+        if unit & 0x8000_0000 != 0 && self.run_end && !self.weak[k] {
             self.lru[k] = w as u8;
         }
         // One pass of a loop of three instructions, its access not the
@@ -12225,6 +12248,7 @@ impl<'p> Machine<'p> {
             self.conflict_cache.tiny = matches!(tiny, 1 | 2);
             self.conflict_cache.body = tiny;
             self.conflict_cache.set_place(place);
+            self.conflict_cache.branched = key & 0x8000_0000 != 0 && !in_line && near_branch;
             // The access two to four instructions before a conditional
             // branch that waited for flags set before the access.
             // An exclusive access whose own flags the branch waited for
@@ -12244,6 +12268,7 @@ impl<'p> Machine<'p> {
             } else {
                 self.conflict_cache.fetch(key)
             };
+            self.conflict_cache.branched = false;
             if let Some(i) = self.no_fill.iter().position(|&u| u == key) {
                 self.no_fill.swap_remove(i);
                 self.conflict_cache.forget(key);
@@ -27659,6 +27684,58 @@ mod tests {
             assert!(!c.fetch(a));
             assert_eq!(c.holds(k), kept, "run end {run_end}");
             assert_eq!(c.holds(k | 0x8000_0000), !kept, "run end {run_end}");
+        }
+    }
+
+    /// A pair paying both in an empty set with a taken branch at most
+    /// three instructions after its second leaves the first's entry to
+    /// go first, and the next fill in its place drops the virtual one
+    /// too: a later pair there finds a way free (item 101's grids g3 and
+    /// g3m on the board: g3's blocks end two instructions after their
+    /// pair with the jump out; a pair of another key in that set then
+    /// shares and the first pair's key is gone, the set not full for the
+    /// next; in a set with an entry before, or with four or more
+    /// instructions to the jump, the key stays).
+    #[test]
+    fn a_pair_left_by_a_branch_soon_after_gives_its_key_up_first() {
+        let (k, k2, h) = (0x12_1d23, 0x12_1e43, 0x18_0353);
+        for (before, branched, kept) in [(false, true, false), (false, false, true), (true, true, true), (true, false, true)] {
+            let mut c = ConflictCache { run_end: true, ..ConflictCache::default() };
+            if before {
+                assert!(!c.fetch(h));
+            }
+            assert!(!c.fetch(k));
+            c.branched = branched;
+            assert!(!c.fetch(k | 0x8000_0000));
+            c.branched = false;
+            assert!(c.set_full(k2));
+            assert!(!c.fetch(k2));
+            let what = format!("entry before {before}, branch soon {branched}");
+            assert_eq!(c.holds(k) || before && c.holds(h), kept, "{what}");
+            assert_eq!(c.set_full(k), kept || before, "{what}");
+        }
+    }
+
+    /// The branch counts for that when taken at most three instructions
+    /// after the pair's second (`Machine` sets `branched` from the due
+    /// fetch's `near_branch`; grid g3m: three on, the key goes; four, it
+    /// stays).
+    #[test]
+    fn a_pair_s_virtual_entry_is_weak_only_with_a_branch_three_on() {
+        for (gap, weak) in [(0, true), (1, false), (3, false)] {
+            let mut src = vec!["I8 = 0x2C0000", "M8 = 1", "I9 = 0x2C0040", "M9 = 1", "FLUSH CACHE"];
+            src.extend(["NOP"; 8]);
+            src.extend(["R6 = PM(I8, M8)", "R7 = PM(I9, M9)", "NOP", "NOP"]);
+            src.extend(std::iter::repeat_n("NOP", gap));
+            src.extend(["JUMP (PC, 4)"]);
+            src.extend(["NOP"; 12]);
+            let p = Box::leak(Box::new(program_laid_out(0x12_0000, &src)));
+            let mut m = zeroed(p);
+            assert!(matches!(m.run(1000), Stop::Halted));
+            let keys = cache_keys(&m);
+            assert!(!keys.is_empty(), "gap {gap}");
+            let k = ConflictCache::set(keys[0]);
+            assert_eq!(m.conflict_cache.weak[k], weak, "gap {gap}: {:x?}", m.conflict_cache.sets[k]);
         }
     }
 
