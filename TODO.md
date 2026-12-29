@@ -61,21 +61,5 @@
    69b50efaf, after item 117's fix.  Grid p1 in the triage-2 scratch
    notes.
 
-120. [sim] Item 92's DAG view of the bit FIFO pointer: an access
-   under SF with a compute in the same instruction, after BITDEP, is
-   not hidden from the next access in selsim, as it is on the board
-   and in selsim without the compute.  insn_fuzz seed 2123768330
-   block 39 (SIMD; SISD the same), from BFFWRP 0: `R5 = BITEXT 11`
-   (to 117), ..., `BITDEP R3 BY 29` (to 18), `COMPU(R10, R4)`,
-   `R11 = R4 - 1`, `IF NOT SF R12 = -R6, PM(I8, M8) = R15` (run, I8
-   0x9C to 0xA0), `PM(-2, I8) = R4`, `F4 = F12 * F12, PX2 = PM(I8,
-   M9)`: the board loads from 0x9C and leaves I8 0x98, selsim loads
-   from 0xA0 and leaves 0x9C.  Grid: `IF NOT SF PM(I8, M8) = R15`
-   alone the board the same and selsim agrees; `IF SF R12 = -R6,
-   PM(I8, M8) = R15` (not run) the board loads from 0xA0 (as stepped)
-   and leaves 0x9C, selsim from 0x9C; unconditional, or a NOP after
-   the instruction, both as run.  Still so on main 592e81c29 (items
-   114 and 115's fix).  Grids r1 and r2 in the triage-2 scratch notes.
-
 # New items (other)
 
