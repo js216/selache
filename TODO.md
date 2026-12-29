@@ -71,14 +71,3 @@
 
 # New items (other)
 
-121. [sim] In SIMD a Type 3 store of a register with no complement
-   beside a compute, under a condition that holds in PEy, writes a
-   word a location past the access on the board, not in selsim, and
-   with PEx's condition false steps the I register further.  From
-   insn_fuzz seed 1583153671 block 3's state (VISA, I1 0x98, ASTATX AN
-   clear, ASTATY AN set): `IF LT R9 = R10 + 1, DM(I1, M0) = I9` (LT in
-   PEy alone) ends with I1 0x9F, selsim 0x9B, and a word that changes
-   from run to run in buf[39]; with `IF NE` (both) I1 agrees, the
-   extra word is there.  The same with M9, a BITDEP there, or `PM(I9,
-   M8) = I1`; with no compute the two agree.  Grid g4 in item 118's
-   scratch notes.
