@@ -46,19 +46,6 @@
    two cycles in selsim, not on the board.  Also g9 (1), c29 (6), c41
    (2).  Grids and scripts in item 101's scratch notes.
 
-119. [sim] Item 98's broadcast load window: a move into the load's own
-   register closes it on the board, not in selsim.  insn_fuzz seed
-   1583153901 block 145 (VISA): BIT SET MODE1 0xC00000, NOP, `R13 =
-   ASHIFT R15 BY R11, S13 = DM(I1, M0)` (the shift 0, the loaded word
-   0x438A9F42 in R13 and S13), `S13 = R13`, `R13 = R13 * R4 (SSI)`:
-   the board multiplies the loaded word (R13 0x7CBC9D5C, then R10 and
-   ASTATX from it), selsim the shift's 0.  Grid: with `R14 = PASS R13`
-   or `R14 = R13 * R4 (SSI)` after the move the same; with the move
-   made a NOP, `R12 = R13` or `S12 = R13` both read the shift's 0;
-   with a NOP before the move both the loaded word.  Still so on main
-   69b50efaf, after item 117's fix.  Grid p1 in the triage-2 scratch
-   notes.
-
 122. [sim] Item 92's DAG view of the bit FIFO pointer in SIMD: a
    change by a taken jump's compute, then one more, hides an access
    step under SF from a later access in selsim, not on the board.
