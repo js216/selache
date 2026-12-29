@@ -1,16 +1,3 @@
-78. [correctness] Our objects through the reference linker, the one
-   direction of the interop fuzz still open.  xtest/obj_fuzz.py
-   (26ecf7e3c, afef37496) runs forever without the reference tools;
-   it and a scratch driver beside them found what ec9db8534 to
-   6c59ca574 fixed.  Their objects and archives pass our readers,
-   selsyms, seldump, selar and seld, with the right answer in
-   selsim; obj_fuzz's images pass on the board.  The reference
-   linker refuses our objects outright for want of its own attributes
-   section, and with one added in scratch still fails to resolve
-   symbols from archives of ours in most cases, by member order.
-   Whether our tools are to write that section is a decision for the
-   user (its content would come from the reference tools' output).
-
 # New items (from fuzzing)
 
 101. [sim] Conflict cache leftovers (after the rules for loop misses
