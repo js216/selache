@@ -2126,6 +2126,10 @@ pub struct Machine<'p> {
     pey_l2_wait: u64,
     /// The cycle PEy's half began at (`as_pey`).
     pey_from: u64,
+    /// A taken branch's flush: the instruction and the cycles it
+    /// charged (`flush`), which PEy's half of its compute comes before
+    /// (`set_wrp`).
+    flushed: (u64, u64),
     l2_read_issue: u64,
     /// The word the last L2 read read, and when it was requested.
     l2_read_word: (u32, u64),
@@ -3532,6 +3536,7 @@ impl<'p> Machine<'p> {
             l2_read_data: 0,
             pey_l2_wait: 0,
             pey_from: 0,
+            flushed: (u64::MAX, 0),
             l2_read_issue: 0,
             l2_read_word: (u32::MAX, 0),
             l2_inflight: Vec::new(),
@@ -6386,8 +6391,16 @@ impl<'p> Machine<'p> {
         // cycle for the condition, PEx's pointer from 4 to 67 and PEy's
         // to 72, three instructions, `IF NOT SF R8 = MAX(R9, R3), DM(I0,
         // M0) = R11` not run, then `R11 = DM(2, I0)` two on loads from
-        // I0 as it was; insn_fuzz seed 1798048763, block 3).
-        let own_wait = if self.pey { self.cycles.saturating_sub(self.pey_from) } else { 0 };
+        // I0 as it was; insn_fuzz seed 1798048763, block 3).  So in a
+        // taken branch's compute, before the flush PEx's half charged
+        // (the board, 2026-12-29: in SIMD `IF NOT MV JUMP (PC, L), R3 =
+        // BITEXT R5` taken, PEx's pointer from 59 to 39 and PEy's from 64
+        // to 30, `R1 = BITEXT R15` taking PEx's to 11, then `IF NOT SF R2
+        // = PM(I8, M8)` run, two instructions, and `PM(2, I8) = R3` stores
+        // by I8 as stepped, PEy's change seen; insn_fuzz seed 143026661,
+        // block 6).
+        let flushed = if self.flushed.0 == self.instret { self.flushed.1 } else { 0 };
+        let own_wait = if self.pey { self.cycles.saturating_sub(self.pey_from) + flushed } else { 0 };
         let now = (self.board_cycles() - own_wait).max(self.start_cycle);
         self.bffwrp_hist.retain(|&(from, _)| from > now);
         self.bffwrp_hist_call.retain(|&(from, _)| from > now);
@@ -11694,6 +11707,7 @@ impl<'p> Machine<'p> {
         self.due_early.retain(|&d| !(now + 2..=now + 5).contains(&d));
         let slots = if delayed { 2 } else { 0 };
         self.cycles += 6 - slots;
+        self.flushed = (now, 6 - slots);
         if delayed {
             self.slot_lead = (self.instret + 1, self.instret + 2, 6 - slots);
         }
@@ -28519,6 +28533,51 @@ mod tests {
         let m = zeroed(p);
         assert_eq!((at(p, "IF EQ"), at(p, "R7"), at(p, "JUMP (PC, -")), (skip, access, back));
         assert!(m.on_path(0x12_0000, access + 9), "round the jump out");
+    }
+
+    /// In SIMD a taken branch's compute changes PEy's bit FIFO pointer
+    /// when PEx's, before the branch's flush: a later access sees PEy's
+    /// change from then (insn_fuzz seed 143026661, block 6).
+    #[test]
+    fn a_taken_branch_s_fifo_change_in_pey_comes_before_its_flush() {
+        let r = |simd: bool, up: bool, br: &[&str]| {
+            let mut l = vec!["I8 = 0x2C00A0", "M8 = 1", "R3 = 0x12345", "M13 = 0"];
+            l.extend(["NOP"; 8]);
+            l.extend(br);
+            let (x, c) = if up { ("BITDEP R1 BY R15", "IF NOT SF R2 = PM(I8, M8)") } else { ("R1 = BITEXT R15", "IF NOT SF R2 = PM(I8, M8)") };
+            l.extend([x, c, "NOP", "NOP", "PM(I8, M8) = R3"]);
+            l.extend(["NOP"; 4]);
+            // The indirect jump's target, past the instruction it skips.
+            let k = l.iter().position(|t| t.starts_with("I13 =")).map(|k| (k, 0x100 + l.iter().position(|t| *t == x).unwrap()));
+            let i13;
+            if let Some((k, at)) = k {
+                i13 = format!("I13 = 0x{at:x}");
+                l[k] = &i13;
+            }
+            let p = Box::leak(Box::new(program(&l)));
+            let mut m = zeroed(p);
+            m.mode1 = MODE1_CBUFEN | MODE1_RND32 | if simd { MODE1_PEYEN } else { 0 };
+            m.peyen_lag = simd;
+            // Down: PEx's pointer from 59 by 20 to 39 and by 28 to 11,
+            // PEy's from 64 by 34 to 30; up: from 11 to 39 to 59 and from
+            // 30 to 64.
+            let (a, b, c, d) = if up { (11, 30, 28, 20) } else { (59, 64, 20, 28) };
+            (m.bffwrp, m.fifo_y.bffwrp) = (a, b);
+            (m.r[5], m.s[5], m.r[15], m.s[15]) = (c << 8, 34 << 8, d << 8, 0);
+            assert_eq!(m.run(1000), Stop::Halted);
+            m.i[8]
+        };
+        let jump = ["IF NOT MV JUMP (PC, 2), R3 = BITEXT R5", "R1 = MANT F6"];
+        let ind = ["I13 = 0", "NOP", "NOP", "NOP", "JUMP (M13, I13), R3 = BITEXT R5", "R1 = MANT F6"];
+        let up = ["JUMP (PC, 2), BITDEP R3 BY R5", "R1 = MANT F6"];
+        // Down, `IF NOT SF` run: the store steps from I8 as stepped, PEy's
+        // pointer seen at 30, in SISD from I8 as not stepped.
+        assert_eq!(r(true, false, &jump), 0x2C00A8);
+        assert_eq!(r(true, false, &ind), 0x2C00A8);
+        assert_eq!(r(false, false, &jump), 0x2C00A4);
+        // Up, `IF NOT SF` not run: as not stepped, PEy's pointer seen at
+        // 64 with PEx's at 59.
+        assert_eq!(r(true, true, &up), 0x2C00A4);
     }
 }
 
