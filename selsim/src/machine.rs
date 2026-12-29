@@ -2169,6 +2169,9 @@ pub struct Machine<'p> {
     /// which its condition's LT no longer takes the ALUSAT the flags
     /// were made under (`alu_lt`).
     cond_wait: u64,
+    /// The part of `cond_wait` that holds the instruction's DAG back
+    /// from reading its registers (`operand_waits`).
+    dag_read_wait: u64,
     flag_held: u64,
     /// The last conditional branch that waited for its flags: where it
     /// ran and how many instructions after its flags' last setter.
@@ -3513,6 +3516,7 @@ impl<'p> Machine<'p> {
             branch_lead_sf: 0,
             else_dag_end: 0,
             cond_wait: 0,
+            dag_read_wait: 0,
             flag_held: 0,
             flag_branch: None,
             ex_flags_at: u64::MAX,
@@ -6102,17 +6106,18 @@ impl<'p> Machine<'p> {
     /// branch sees: four later for a read as a register, earlier by the
     /// conflict misses just added for one by the DAG, a cycle later
     /// where a store waits, and after the wait of the instruction's
-    /// compute for its operands (the board, 2026-12-26, grids c1 and c3:
-    /// from 0 `BFFWRP = 110`, a NOP, `IF NOT SF R8 = DM(I0, M0)` not run,
-    /// up to three NOPs, then a multiply, a float add or a fixed-point
-    /// product and `R11 = DM(I0, M1)` beside a compute waiting a cycle for
-    /// it steps from I0 as stepped one instruction less long than beside
-    /// one that does not wait; insn_fuzz seeds 1575886402, block 11, and
-    /// 161905909, block 65).
+    /// compute for its operands that holds its DAG back (`operand_waits`;
+    /// the board, 2026-12-26, grids c1 and c3: from 0 `BFFWRP = 110`, a
+    /// NOP, `IF NOT SF R8 = DM(I0, M0)` not run, up to three NOPs, then a
+    /// multiply, a float add or a fixed-point product and `R11 = DM(I0,
+    /// M1)` beside a compute waiting a cycle for it steps from I0 as
+    /// stepped one instruction less long than beside one that does not
+    /// wait; insn_fuzz seeds 1575886402, block 11, and 161905909, block
+    /// 65).
     fn sf_dag_then(&self, as_reg: bool) -> u64 {
         let then = self.branch_now().saturating_sub(1);
         let then = if as_reg { then + 4 } else { then.saturating_sub(self.dues_just_added()) };
-        then + u64::from(self.store_held_at == self.instret) + self.cond_wait
+        then + u64::from(self.store_held_at == self.instret) + self.dag_read_wait
     }
 
     /// The value DAG register `k` (`dag_reg`) reads (`sf_dag_after`),
@@ -10601,6 +10606,23 @@ impl<'p> Machine<'p> {
     /// condition true or not (set 81: `IF EQ F1 = RECIPS F3` after a float
     /// result in R0 waits with EQ false too).
     fn operand_wait(&self, op: &ComputeOp) -> u64 {
+        self.operand_waits(op).0
+    }
+
+    /// `operand_wait`, and the part of it that holds the instruction's
+    /// DAG back from reading its registers (`sf_dag_then`): all of it
+    /// but a wait for two multiplier operands forwarded from two
+    /// instructions back, which the multiplier makes later on (the
+    /// board, 2026-12-28, grid g2: BITDEP by 29 from 117 to 18, two
+    /// instructions, `IF NOT SF R12 = -R6, PM(I8, M8) = R15` run, a NOP
+    /// or a pre-modify store, then `F4 = F12 * F12, PX2 = PM(I8, M9)`
+    /// steps from I8 as not stepped, as with `F4 = F13 * F13` there, and
+    /// `IF SF` not run as stepped; through I0 by DM alike; with the
+    /// operands forwarded from the instruction just before, `F4 = F9 *
+    /// F9` after `R9 = R4 - 1`, or a wait for a float result or MR, as
+    /// stepped by the pointer after the wait; in SIMD and SISD; insn_fuzz
+    /// seed 2123768330, block 39).
+    fn operand_waits(&self, op: &ComputeOp) -> (u64, u64) {
         let mut stall = 0u64;
         let mut reads = Self::compute_reads(op);
         if Self::one_operand_alu(op) || Self::reads_unused_ry(op) {
@@ -10662,12 +10684,13 @@ impl<'p> Machine<'p> {
                 };
                 match (near(px), near(py)) {
                     (1, 1) => stall = stall.max(2),
+                    (2, 2) => return (stall.max(1), stall),
                     (a, b) if a <= 2 && b <= 2 => stall = stall.max(1),
                     _ => {}
                 }
             }
         }
-        stall
+        (stall, stall)
     }
 
     /// When, and after how many compute waits, a compute made what data
@@ -12386,11 +12409,15 @@ impl<'p> Machine<'p> {
             instr,
             Instruction::BranchCompute { .. } | Instruction::IndirectBranch { compute: Some(_), .. } | Instruction::Return { compute: Some(_), .. }
         );
-        self.cond_wait = match instr {
+        (self.cond_wait, self.dag_read_wait) = match instr {
             Instruction::ImmShift { rx, .. } | Instruction::ImmShiftMem { rx, .. } => {
-                u64::from(self.producers[(rx & 15) as usize].late_for_compute() && self.late_pending(rx))
+                let w = u64::from(self.producers[(rx & 15) as usize].late_for_compute() && self.late_pending(rx));
+                (w, w)
             }
-            _ => Self::instr_compute(&instr).map_or(0, |c| self.operand_wait(&c).saturating_sub(self.dag_held)),
+            _ => Self::instr_compute(&instr).map_or((0, 0), |c| {
+                let (w, dag) = self.operand_waits(&c);
+                (w.saturating_sub(self.dag_held), dag.saturating_sub(self.dag_held))
+            }),
         };
         self.branch_lead = match instr {
             Instruction::BranchCompute { .. }
@@ -27357,6 +27384,54 @@ mod tests {
         }
     }
 
+    /// A multiply waiting for both operands forwarded from two
+    /// instructions back does not hold its DAG back: its access still
+    /// sees the pointer item 92's view gives, where a wait for operands
+    /// from the instruction just before does (insn_fuzz seed 2123768330,
+    /// block 39).
+    #[test]
+    fn a_dual_forwarding_wait_from_two_back_leaves_the_sf_dag_view() {
+        let r = |simd: bool, body: &[&str]| {
+            let mut l = vec!["I0 = 0x2C0080", "I8 = 0x2C00A0", "M0 = 1", "M8 = 1", "M9 = -1", "R3 = 0x12345", "R6 = 5", "BFFWRP = 117"];
+            l.extend(["NOP"; 8]);
+            l.extend(["BITDEP R3 BY 29", "NOP", "NOP"]);
+            l.extend(body);
+            l.extend(["NOP"; 4]);
+            let p = Box::leak(Box::new(program(&l)));
+            let mut m = zeroed(p);
+            m.mode1 = MODE1_CBUFEN | MODE1_RND32 | if simd { MODE1_PEYEN } else { 0 };
+            m.peyen_lag = simd;
+            assert_eq!(m.run(1000), Stop::Halted);
+            (m.i[0], m.i[8])
+        };
+        // From 117 to 18: `IF NOT SF` runs, `IF SF` not, the view the
+        // other way.  The last access steps from the register as not
+        // stepped (`hid`) or as stepped (`seen`, 4 bytes on): the view
+        // hides the run step and shows the skipped one.
+        let (hid, seen) = ((0x2C0080, 0x2C009C), (0x2C0080, 0x2C00A0));
+        let (dm_hid, dm_seen) = ((0x2C0084, 0x2C00A0), (0x2C0088, 0x2C00A0));
+        let pm = |c: &str, x: &str, y: &str| [c.to_owned(), x.to_owned(), format!("{y}PX2 = PM(I8, M9)")];
+        let dm = |c: &str, x: &str, y: &str| [c.to_owned(), x.to_owned(), format!("{y}R2 = DM(I0, M0)")];
+        let not_sf = "IF NOT SF R12 = -R6, PM(I8, M8) = R15";
+        let sf = "IF SF R12 = -R6, PM(I8, M8) = R15";
+        let dm_not_sf = "IF NOT SF R12 = -R6, DM(I0, M0) = R15";
+        for simd in [false, true] {
+            for (n, b, want) in [
+                ("two back", pm(not_sf, "PM(-2, I8) = R4", "F4 = F12 * F12, "), hid),
+                ("two back, NOP", pm(not_sf, "NOP", "F4 = F12 * F12, "), hid),
+                ("no wait", pm(not_sf, "PM(-2, I8) = R4", "F4 = F13 * F13, "), hid),
+                ("no compute", pm("IF NOT SF PM(I8, M8) = R15", "PM(-2, I8) = R4", "F4 = F12 * F12, "), hid),
+                ("one back", pm(not_sf, "R9 = R4 - 1, PM(-2, I8) = R4", "F4 = F9 * F9, "), seen),
+                ("IF SF", pm(sf, "PM(-2, I8) = R4", "F4 = F12 * F12, "), seen),
+                ("DM", dm(dm_not_sf, "DM(-2, I0) = R4", "F4 = F12 * F12, "), dm_hid),
+                ("DM one back", dm(dm_not_sf, "R9 = R4 - 1, DM(-2, I0) = R4", "F4 = F9 * F9, "), dm_seen),
+            ] {
+                let b: Vec<&str> = b.iter().map(String::as_str).collect();
+                assert_eq!(r(simd, &b), want, "{n}, SIMD {simd}");
+            }
+        }
+    }
+
     /// In SIMD a branch's ELSE BITEXT moves both elements' bit FIFOs
     /// when the branch does not jump and neither when it does, by the
     /// pointers the branch sees, five cycles late (insn_fuzz seed
@@ -28016,4 +28091,5 @@ mod tests {
         assert_eq!(m.i[0], 0x2C0080 + 8);
     }
 }
+
 
