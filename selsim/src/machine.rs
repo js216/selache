@@ -1187,6 +1187,9 @@ struct ConflictCache {
     /// whether each set holds such an entry (`fetch`).
     branched: bool,
     weak: [bool; 16],
+    /// Whether the set's last fill dropped such a virtual entry: the way
+    /// it freed takes no loop's later-pass hit (`fetch`).
+    dropped: [bool; 16],
 }
 
 /// The mark of a loop's virtual entry (`ConflictCache::fetch`).
@@ -1336,7 +1339,7 @@ impl ConflictCache {
             if self.dup_ok && !same_run && self.epoch != 0 && self.sets[k][1 - w].is_none() {
                 self.reused[k][w] = true;
             }
-            if self.dup_ok && same_run && self.sets[k][1 - w].is_none() && self.clock >= self.filled_at[k] + 2 {
+            if self.dup_ok && same_run && self.sets[k][1 - w].is_none() && self.clock >= self.filled_at[k] + 2 && !self.dropped[k] {
                 self.sets[k][1 - w] = Some(unit);
                 self.reused[k][1 - w] = false;
                 self.lru[k] = w as u8;
@@ -1392,8 +1395,16 @@ impl ConflictCache {
             self.mru[k] = Some(w as u8);
         }
         // A fill in place of the entry beside a virtual one left with a
-        // branch soon after (below) drops that one too.
-        if self.weak[k] && self.sets[k][w].is_some_and(|e| e & 0x8000_0000 == 0) {
+        // branch soon after (below) drops that one too, and a loop's
+        // later-pass hit does not fill the way so freed (the board,
+        // 2026-12-29, item 101's grid c57: such a pair, then a loop of 2
+        // or 32 passes in its set, then a pair of another key there: the
+        // loop pays a miss less than from FLUSH CACHE, as after a pair
+        // with no branch soon after, but the last pair pays both, which
+        // after that pair shares; grid c53t, the harness's copy loop in
+        // the set the same).
+        self.dropped[k] = self.weak[k] && self.sets[k][w].is_some_and(|e| e & 0x8000_0000 == 0);
+        if self.dropped[k] {
             self.sets[k][1 - w] = None;
             self.reused[k][1 - w] = false;
         }
@@ -27830,6 +27841,32 @@ mod tests {
             assert!(!c.fetch(a));
             assert_eq!(c.holds(k), kept, "run end {run_end}");
             assert_eq!(c.holds(k | 0x8000_0000), !kept, "run end {run_end}");
+        }
+    }
+
+    /// After a pair paying both in an empty set with a taken branch soon
+    /// after (the next test), a loop in its set, its fill in place of the
+    /// pair's key dropping the virtual entry, does not fill the way so
+    /// freed with its later-pass hits: the set is left with a way free,
+    /// full after a pair with no branch soon after (item 101's grid c57
+    /// on the board).
+    #[test]
+    fn a_loop_does_not_fill_the_way_a_branched_pair_s_drop_frees() {
+        let (k, h) = (0x12_1e5a, 0x12_1e9a);
+        for branched in [true, false] {
+            let mut c = ConflictCache { run_end: true, ..ConflictCache::default() };
+            assert!(!c.fetch(k));
+            c.branched = branched;
+            assert!(!c.fetch(k | 0x8000_0000));
+            c.branched = false;
+            // A copy loop of a DM load and a PM store, 32 passes, keyed in
+            // the set: its first pass misses, its later ones hit.
+            (c.dup_ok, c.epoch, c.body, c.tiny) = (true, 1, 2, true);
+            for pass in 0..32 {
+                c.clock = 10 + 2 * pass;
+                c.fetch(h);
+            }
+            assert_eq!(c.set_full(h), !branched, "branch soon after the pair {branched}: {:x?}", c.sets[ConflictCache::set(h)]);
         }
     }
 
