@@ -77,5 +77,23 @@
    (items 120 and 121's fixes).  Grids r3 and r5 in the triage-2
    scratch notes.
 
+123. [sim] Item 92's DAG view of the bit FIFO pointer around POP
+   PCSTK: two changes with a POP PCSTK between hide an access step
+   under SF from later uses in selsim, not on the board (SISD).
+   insn_fuzz seed 1595994889 block 80, from BFFWRP 47: `PUSH PCSTK`,
+   `R3 = PCSTK` (0x12286C), `R15 = BITEXT R3` (to 3), `POP PCSTK`,
+   `R4 = DM(I0, M0)`, `IF NOT TF R3 = PASS R7`, `R10 = BITEXT R2` (to
+   103), `IF SF R3 = NOT R12, DM(I0, M0) = R13` run, `MODIFY (I0,
+   M0)`, then `DM(I0, M0) = R8, ...` and `R13 = DM(I0, M1)`: the
+   board's MODIFY and accesses go from I0 as stepped, selsim's as not
+   (I0 one word lower at the end, R13 and the stores off).  Grid:
+   `IF NOT SF` there (not run) the other way round (board not
+   stepped, selsim stepped); without the compute, the PUSH made a
+   NOP, or the second BITEXT made a NOP (then not run) the same;
+   with the POP made a NOP, or a NOP before or after the access,
+   both agree.  Item 122's fix (SIMD flush timing) does not change
+   it.  Still so on main a304e94c3.  Grids r6 and r7 in the
+   triage-2 scratch notes (R3 = PCSTK replaced by its value there).
+
 # New items (other)
 
