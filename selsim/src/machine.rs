@@ -1682,6 +1682,10 @@ struct OverLoad {
     /// A PM access other than a dual move's in the instruction after a
     /// load through I1 closed the readers' window (`over_closed_by_pm`).
     closed: bool,
+    /// The registers whose S register a transfer from an R register in
+    /// the instruction running writes, run or not, which closes their
+    /// readers' window (`over_moved_in`).
+    moved: u16,
 }
 
 /// `Machine::watch`, which a copy of the machine does not take.
@@ -5195,6 +5199,7 @@ impl<'p> Machine<'p> {
 
     /// Register-to-register transfer: data registers move all 40 bits.
     fn transfer(&mut self, dst: u32, src: u32) -> Result<(), String> {
+        self.over_moved_in(dst, src);
         let out = self.over_move_out(dst, src);
         let res = self.transfer_now(dst, src);
         self.over_move_back(out);
@@ -5212,6 +5217,34 @@ impl<'p> Machine<'p> {
         let k = (src & 15) as usize;
         self.r[k] = self.over_loaded(k)?;
         Some(k)
+    }
+
+    /// A transfer from an R register into the S register of one a
+    /// broadcast load wrote over, run or not, closes that register's
+    /// readers' window: through I1 the instructions after it read the
+    /// loaded word, its own compute the compute's still; through I9 its
+    /// own compute reads the loaded word.  A load, an immediate, a move
+    /// from an S or other register, a swap, or a write of the other
+    /// register of a long word's pair, do not (the board, 2026-12-28:
+    /// after `R13 = ASHIFT R15 BY R11, S13 = DM(I1, M0)`, the same as a
+    /// long word, in ISA and VISA code, `S13 = R13`, `S13 = R5`, `IF EQ
+    /// S13 = R5` or `R14 = PASS R5, S13 = R5`, with EQ true or false,
+    /// then `R14 = PASS R13` or `R13 = R13 * R4 (SSI)` read the loaded
+    /// R13; with `S13 = 0x12345678`, `S13 = DM(I0, M0)`, `S12 = DM(I0,
+    /// M0) (LW)`, `S13 = USTAT1`, `S13 = PX1`, `S13 = S5`, `S12 = R5`,
+    /// `R12 <-> S13` or `R12 <-> S12` there the shift's, as `R14 = PASS
+    /// R13, S13 = R5` reads it; after `S13 = PM(I9, M8)`, a long word or
+    /// not, `R14 = PASS R13, S13 = R5`, `R14 = R13 * R4 (SSI), S13 = R5`
+    /// and `R14 = PASS R13, S13 = R13` read the loaded R13, with `S13 =
+    /// S5`, `S12 = R5` or `R12 <-> S13` the shift's; insn_fuzz seed
+    /// 1583153901, block 145; `over_end`, `over_reads`).
+    fn over_moved_in(&mut self, dst: u32, src: u32) {
+        if (dst >> 4) & 0xF != 5 || (src >> 4) & 0xF != 0 {
+            return;
+        }
+        if let Some(o) = self.over.as_mut().filter(|o| o.at != self.instret) {
+            o.moved |= 1 << (dst & 15);
+        }
     }
 
     /// The broadcast load's word in data register `k` while the file
@@ -10314,8 +10347,10 @@ impl<'p> Machine<'p> {
         let seen = if o.pm { o.e <= 1 && o.own == 0 } else { o.e <= 2 };
         // Through I9 a late result stays the load's word, each register
         // by its own producer: beside a fixed-point multifunction's
-        // product the ALU's result is seen.
-        let late = if o.pm { o.late } else { 0 };
+        // product the ALU's result is seen.  So does one whose S
+        // register a transfer beside the compute writes from an R
+        // register (`over_moved_in`).
+        let late = if o.pm { o.late | o.moved } else { 0 };
         if seen {
             regs.filter(|&k| !squared(k) && late & 1 << k == 0).map(|k| (k, o.made[k])).collect()
         } else {
@@ -10369,7 +10404,7 @@ impl<'p> Machine<'p> {
         // through I9 (`over_reads`), each register by its own producer.
         let late = (0..16).filter(|&k| prod[k].fp_compute || prod[k].mul).fold(0u16, |m, k| m | 1 << k);
         if mask != 0 {
-            self.over = Some(OverLoad { at: now, mask, made, loaded: self.r, pm: self.bcast_at.1, late, swapped: false, c0: self.cycles, e: 0, own: 0, closed: false });
+            self.over = Some(OverLoad { at: now, mask, made, loaded: self.r, pm: self.bcast_at.1, late, swapped: false, c0: self.cycles, e: 0, own: 0, closed: false, moved: 0 });
         }
     }
 
@@ -10479,10 +10514,14 @@ impl<'p> Machine<'p> {
         for k in (0..16).filter(|&k| mask & 1 << k != 0) {
             if written & 1 << k == 0 {
                 self.r[k] = o.loaded[k];
-            } else {
+            }
+            // A move into its S register closes the window
+            // (`over_moved_in`).
+            if (written | o.moved) & 1 << k != 0 {
                 o.mask &= !(1 << k);
             }
         }
+        o.moved = 0;
         o.swapped = false;
         self.over = (d < 2 && o.mask != 0).then_some(o);
     }
@@ -15717,6 +15756,8 @@ impl<'p> Machine<'p> {
                 cond,
                 compute,
             } => {
+                // Run or not (`over_moved_in`).
+                self.over_moved_in(dst_ureg, src_ureg);
                 if self.cond(cond)? {
                     // The transfer reads its source before the compute
                     // writes.
@@ -23948,6 +23989,48 @@ mod tests {
         assert_eq!((m.rf(5), m.rf(10)), (0x300, 0x11));
         let m = over_run(&["R2 = R2 + R4, S3 = DM(I1, M5) (LW)", "R2 = PASS R2", "R10 = R2"]);
         assert_eq!(m.rf(10), 0x300);
+    }
+
+    /// A transfer from an R register into the S register of one a
+    /// broadcast load wrote over, run or not, closes its readers' window:
+    /// through I1 the next instruction reads the loaded word, through I9
+    /// the compute beside it; a load, an immediate, a move from an S or
+    /// other register, a swap, or a write of the long word's other S
+    /// register, do not (the board,
+    /// 2026-12-28; insn_fuzz seed 1583153901, block 145).
+    #[test]
+    fn a_move_from_r_into_the_loaded_s_register_closes_the_window() {
+        let at = |ld: &str, mv: &str, rd: &str| {
+            let m = over_run(&["R5 = 0x55", "USTAT1 = 0x66", "R3 = 0", "S5 = 0x77", ld, mv, rd]);
+            (m.rf(3), m.rf(10))
+        };
+        for ld in ["R3 = R2 + R4, S3 = DM(I1, M5)", "R3 = R2 + R4, S3 = DM(I1, M5) (LW)"] {
+            let loaded = at(ld, "NOP", "NOP").0;
+            assert_ne!(loaded, 0x300, "{ld}");
+            for mv in ["S3 = R3", "S3 = R5", "R10 = PASS R5, S3 = R5", "IF EQ R10 = PASS R5, S3 = R5", "IF EQ S3 = R5"] {
+                assert_eq!(at(ld, mv, "R10 = PASS R3").1, loaded, "{ld}; {mv}");
+                assert_eq!(at(ld, mv, "R10 = R3 * R4 (SSI)").1, loaded.wrapping_mul(0x200), "{ld}; {mv}: a multiply");
+                assert_eq!(at(ld, mv, "R10 = R3 + R3").1, loaded.wrapping_add(loaded), "{ld}; {mv}: a sum");
+            }
+            for mv in ["NOP", "S3 = 0x1234", "S3 = DM(I0, M4)", "S3 = USTAT1", "S3 = PX1", "S3 = S5", "S3 = S3", "S2 = R5", "S4 = R5", "R2 <-> S2", "R5 <-> S3", "IF EQ S3 = DM(I0, M4)"] {
+                assert_eq!(at(ld, mv, "R10 = PASS R3").1, 0x300, "{ld}; {mv}");
+            }
+        }
+        // Its own compute reads the compute's value still.
+        let m = over_run(&["R3 = R2 + R4, S3 = DM(I1, M5)", "R10 = PASS R3, S3 = R3", "R11 = PASS R3"]);
+        assert_eq!((m.rf(10), m.rf(11)), (0x300, 0x11));
+        // Through I9 its own compute reads the loaded word.
+        for ld in ["R3 = R2 + R4, S3 = PM(I9, M13)", "R3 = R2 + R4, S3 = PM(I9, M13) (LW)"] {
+            let loaded = at(ld, "NOP", "NOP").0;
+            assert_ne!(loaded, 0x300, "{ld}");
+            for c in ["R10 = PASS R3, S3 = R5", "R10 = PASS R3, S3 = R3"] {
+                assert_eq!(at(ld, c, "NOP").1, loaded, "{ld}; {c}");
+            }
+            assert_eq!(at(ld, "R10 = R3 * R4 (SSI), S3 = R5", "NOP").1, loaded.wrapping_mul(0x200), "{ld}: a multiply");
+            for c in ["R10 = PASS R3, S3 = S5", "R10 = PASS R3, S2 = R5", "R10 = PASS R3, R5 <-> S3", "R10 = PASS R3"] {
+                assert_eq!(at(ld, c, "NOP").1, 0x300, "{ld}; {c}");
+            }
+        }
     }
 
     /// After a broadcast load beside a conditional compute, the reading
