@@ -2401,7 +2401,7 @@ pub struct Machine<'p> {
     fwd_miss: std::cell::Cell<[Option<(u64, bool, [u64; 16], bool)>; 2]>,
     /// An SF or NOT SF test of the instruction being run, for PEx and
     /// PEy: (instruction, condition, whether it holds, whether it holds
-    /// by the pointer a branch sees, `branch_bffwrp`, whether it holds by
+    /// by the pointer the DAG sees, `dag_hist`, whether it holds by
     /// the pointer before a change the instruction before made), for
     /// `sf_dag_after`.
     sf_tested: std::cell::Cell<[Option<(u64, u8, bool, bool, bool)>; 2]>,
@@ -6063,10 +6063,32 @@ impl<'p> Machine<'p> {
         w
     }
 
-    /// Whether SF (14) or NOT SF (30) holds by the pointer a branch sees
-    /// at cycle `now`.
+    /// Whether SF (14) or NOT SF (30) holds by the pointer the DAG sees
+    /// at cycle `now` (`dag_hist`).
     fn sf_early(&self, c: u8, now: u64) -> bool {
-        (self.bffwrp_seen(now) >= 32) == (c == 14)
+        (Self::wrp_at(self.bffwrp_seen(now), &self.bffwrp_hist_call, now) >= 32) == (c == 14)
+    }
+
+    /// The changes of the write pointer still to be seen by the DAG's
+    /// view of SF (`sf_dag_after`): a branch's (`wrp_hist`) and those a
+    /// push or a pop of the loop or the PC stack brought up to date for
+    /// a branch, which the DAG sees six cycles on as a CALL does (the
+    /// board, 2026-12-29, grid g1: `BFFWRP = 47` from 0 or BITEXT 44
+    /// from 47, then `PUSH PCSTK`, `POP PCSTK` (with an entry or none),
+    /// `PUSH LOOP` or `POP LOOP`, none or two NOPs, `IF SF` or `IF NOT
+    /// SF DM(I0, M0) = R13`, a PM store, a load or a MODIFY, then
+    /// `MODIFY (I0, M0)` steps from I0 as with no stack op between; a
+    /// second change right before the access alike; SISD and SIMD; PUSH
+    /// or POP STS brings the DAG's view up to date too; a read or write
+    /// of PCSTK, PCSTKP, LADDR or CURLCNTR there changes nothing;
+    /// insn_fuzz seed 1595994889, block 80).
+    fn dag_hist(&self) -> impl Iterator<Item = &(u64, u32)> {
+        self.bffwrp_hist_call.iter().chain(self.wrp_hist())
+    }
+
+    /// PEy's (`dag_hist`).
+    fn dag_hist_y(&self) -> impl Iterator<Item = &(u64, u32)> {
+        self.fifo_y.hist_call.iter().chain(self.wrp_hist_y())
     }
 
     /// A DAG's update under SF or NOT SF goes by the pointer a branch
@@ -6138,13 +6160,12 @@ impl<'p> Machine<'p> {
         // I0 as not stepped, PEy's pointer seen 0; insn_fuzz seed
         // 1891012644, block 46).
         let bn = self.branch_now();
-        let pending = |h: &[(u64, u32)]| h.iter().filter(|h| h.0 > bn).count();
-        let twice = pending(self.wrp_hist()) >= 2 || self.simd && pending(self.wrp_hist_y()) >= 2;
+        let twice = self.dag_hist().filter(|h| h.0 > bn).count() >= 2 || self.simd && self.dag_hist_y().filter(|h| h.0 > bn).count() >= 2;
         let seen_so = early != real;
         if !seen_so && !twice {
             return;
         }
-        let acc_only = self.wrp_hist().len() >= 2 && Self::accesses_memory(instr);
+        let acc_only = self.dag_hist().count() >= 2 && Self::accesses_memory(instr);
         let early = !real;
         let alt = if real {
             dag_before
@@ -6167,7 +6188,8 @@ impl<'p> Machine<'p> {
             sh.dag_regs()
         };
         let own = self.dag_regs();
-        let catch = self.wrp_hist().iter().chain(if self.simd { self.wrp_hist_y() } else { &[] }).map(|h| h.0).fold(bn, u64::max);
+        let catch = self.dag_hist().map(|h| h.0).fold(bn, u64::max);
+        let catch = if self.simd { self.dag_hist_y().map(|h| h.0).fold(catch, u64::max) } else { catch };
         for k in 0..64 {
             let moved = if real { own[k] != dag_before[k] } else { alt[k] != own[k] };
             if moved {
@@ -6269,8 +6291,7 @@ impl<'p> Machine<'p> {
     /// run, a NOP, then `PM(I8, M9) = R9` steps from I8 as stepped).
     fn sf_view_may_turn(&self) -> bool {
         let then = self.sf_dag_then(false);
-        let turns = |h: &[(u64, u32)]| h.iter().filter(|h| h.0 > then).count() >= 2;
-        turns(self.wrp_hist()) || self.simd && turns(self.wrp_hist_y())
+        self.dag_hist().filter(|h| h.0 > then).count() >= 2 || self.simd && self.dag_hist_y().filter(|h| h.0 > then).count() >= 2
     }
 
     /// After it: the registers it did not write back to their own
@@ -6340,7 +6361,8 @@ impl<'p> Machine<'p> {
         }
         let mut seen = self.sf_early(c, then);
         if self.simd {
-            seen |= (Self::wrp_at(self.fifo_y.bffwrp, self.wrp_hist_y(), then) >= 32) == (c == 14);
+            let y = Self::wrp_at(self.fifo_y.bffwrp, self.wrp_hist_y(), then);
+            seen |= (Self::wrp_at(y, &self.fifo_y.hist_call, then) >= 32) == (c == 14);
         }
         (seen == early).then_some(v)
     }
@@ -27711,6 +27733,54 @@ mod tests {
     /// sees the pointer item 92's view gives, where a wait for operands
     /// from the instruction just before does (insn_fuzz seed 2123768330,
     /// block 39).
+    #[test]
+    fn a_stack_op_does_not_bring_the_sf_dag_view_up_to_date() {
+        let r = |simd: bool, pre: &str, op: &str, cond: &str, two: bool| {
+            let mut l = vec!["I0 = 0x2C0080", "M0 = 1", "R13 = 5", "MMASK = 0", "BFFWRP = 47", pre];
+            l.extend(["NOP"; 8]);
+            l.extend(["R5 = BITEXT 44", op]);
+            if two {
+                l.extend(["NOP", "NOP", "BFFWRP = 103"]);
+            }
+            l.extend([cond, "MODIFY (I0, M0)"]);
+            l.extend(["NOP"; 8]);
+            let p = Box::leak(Box::new(program(&l)));
+            let mut m = zeroed(p);
+            m.mode1 = MODE1_CBUFEN | MODE1_RND32 | if simd { MODE1_PEYEN } else { 0 };
+            m.peyen_lag = simd;
+            assert_eq!(m.run(1000), Stop::Halted);
+            m.i[0]
+        };
+        // From 47 to 3 (then 103): the DAG sees the pointer six cycles
+        // on, so `IF SF` (not run) steps I0 for the DAG and `IF NOT SF`
+        // (run) does not, the MODIFY right after stepping from that; a
+        // push or a pop of the PC or the loop stack between leaves that
+        // view as it is, a push or a pop of the status stack brings it
+        // up to date (the access then as it ran); in SIMD alike, MMASK
+        // keeping PEYEN on a status push.  The store steps I0 by
+        // a word, four bytes; the MODIFY by one.
+        let (stepped, not) = (0x2C0085, 0x2C0081);
+        for simd in [false, true] {
+            for two in [false, true] {
+                for (pre, op, up) in [
+                    ("NOP", "NOP", false),
+                    ("NOP", "PUSH PCSTK", false),
+                    ("PUSH PCSTK", "POP PCSTK", false),
+                    ("NOP", "POP PCSTK", false),
+                    ("NOP", "PUSH LOOP", false),
+                    ("PUSH LOOP", "POP LOOP", false),
+                    ("NOP", "PUSH STS", true),
+                    ("PUSH STS", "POP STS", true),
+                ] {
+                    for (cond, view, ran) in [("IF SF DM(I0, M0) = R13", stepped, not), ("IF NOT SF DM(I0, M0) = R13", not, stepped)] {
+                        let want = if up { ran } else { view };
+                        assert_eq!(r(simd, pre, op, cond, two), want, "{op}, {cond}, two {two}, SIMD {simd}");
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn a_dual_forwarding_wait_from_two_back_leaves_the_sf_dag_view() {
         let r = |simd: bool, body: &[&str]| {
