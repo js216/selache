@@ -2665,6 +2665,19 @@ fn is_complemented(ureg: u32) -> bool {
     ureg < 0x10 || (0x50..0x60).contains(&ureg) || matches!(ureg, 0x6C | 0x6D | 0x70 | 0x71 | 0x7E | 0x7F | 0x76..=0x79)
 }
 
+/// A Type 3 access in SIMD that PEx's half makes, by either element's
+/// condition, with no access of PEy's own: PX's, a long word's, or a
+/// load into a register with no complement (a byte's or a short word's
+/// too).  A store of a register with no complement is PEy's too, of the
+/// register itself at PEy's own address, with a compute beside it or
+/// not (the board, 2026-12-28, item 121's grids g4 and g5: with LT in
+/// PEy alone `IF LT R9 = R10 + 1, DM(I1, M0) = I9` writes I9 a word on
+/// and steps I1; the same for M9, L9, LCNTR and MODE1, by pre-modify
+/// and through PM).
+fn x_runs_y(write: bool, ureg: u32, lw: bool) -> bool {
+    ureg & 0xFF == UREG_PX || lw || (!write && !is_complemented(ureg))
+}
+
 /// A data register, R or S.
 fn is_data_reg(ureg: u32) -> bool {
     matches!((ureg >> 4) & 0xF, 0 | 5)
@@ -14076,10 +14089,10 @@ impl<'p> Machine<'p> {
             // The swap is the same in SIMD as out of it (Type 5a swap):
             // PEx's half makes both elements' halves and computes.
             RegisterSwap { .. } => return Ok(()),
-            // A register with no complement, or a long word (the named
-            // pair's alone): its access beside a compute is PEx's alone,
-            // PEy runs the compute.
-            UregDagMove { ureg, cond, compute: Some(c), lw, .. } if lw || !is_complemented(ureg) => {
+            // An access PEx's half makes for both elements (`x_runs_y`):
+            // beside a compute PEy runs the compute alone.  A store of a
+            // register with no complement is not one: PEy stores it too.
+            UregDagMove { ureg, cond, compute: Some(c), lw, write, .. } if x_runs_y(write, ureg, lw) => {
                 branch_compute = Compute { cond, compute: c };
                 &branch_compute
             }
@@ -15383,12 +15396,16 @@ impl<'p> Machine<'p> {
                 // 2026-12-21: in SIMD with MV set in PEx alone, `IF NOT
                 // MV DM(I0, M0) = R13 (LW)`, `IF NOT MV R13 = DM(I0, M0)
                 // (LW)` or `= USTAT1 (LW)`, and the same through PM and
-                // I8, step I0 or I8 and store or load nothing else).
+                // I8, step I0 or I8 and store or load nothing else), and
+                // a DAG register pair, which has no complement, as PEx's
+                // would (the board, 2026-12-28, item 121's grid g5: with
+                // LT in PEy alone `IF LT I8 = DM(I1, M0) (LW)` loads I8
+                // and I9; `IF LT DM(I1, M0) = I9 (LW)` stores nothing).
                 let px = ureg & 0xFF == UREG_PX;
                 let run_x = self.cond(cond)?;
                 let run_y = self.simd
                     && !self.pey
-                    && (px || lw || (!write && !is_complemented(ureg)))
+                    && x_runs_y(write, ureg, lw)
                     && (cond == 31 || self.as_pey(|m| m.cond(cond))?);
                 let run = run_x || run_y;
                 if run {
@@ -15432,7 +15449,7 @@ impl<'p> Machine<'p> {
                             self.px_store(addr, lw)?;
                         }
                         None if ureg & 0xFF == UREG_PX => self.px_load(addr, lw)?,
-                        None if lw && !run_x => {
+                        None if lw && !run_x && is_complemented(ureg) => {
                             self.lw_space_check(addr)?;
                             self.lw_complement(ureg, addr)?;
                             self.lw_broadcast_y(n, ureg, addr, false)?;
@@ -15849,7 +15866,18 @@ impl<'p> Machine<'p> {
                 addr,
                 cond,
             } => {
-                if self.cond(cond)? {
+                // In SIMD a load into a register with no complement runs
+                // by either element's condition, from PEx's address, as a
+                // word's does (`x_runs_y`; the board, 2026-12-28, item
+                // 121's grid g6: with LT in PEy alone `IF LT I8 = DM(I1,
+                // M0) (BW)`, `(SW)`, `I9 = DM(M0, I1) (SWSE)` and `I0 =
+                // PM(I9, M8) (BW)` load and step as with LT in both).
+                let run_y = self.simd
+                    && !self.pey
+                    && !write
+                    && x_runs_y(write, ureg, false)
+                    && (cond == 31 || self.as_pey(|m| m.cond(cond))?);
+                if self.cond(cond)? || run_y {
                     let k = width.bytes();
                     let store = if write { Some(self.store_value(ureg)?) } else { None };
                     let a = match addr {
@@ -21936,6 +21964,41 @@ mod tests {
         assert_eq!(after("IF LT R5 = BITEXT R2, R3 = S7"), (50, 50));
         assert_eq!(after("IF LT BFFWRP = R2, I2 = R7"), (50, 50));
         assert_eq!(after("IF GE BFFWRP = R2, S3 = R7"), (5, 10));
+    }
+
+    /// In SIMD a Type 3 store of a register with no complement is PEy's
+    /// too, by PEy's own condition, a compute beside it or not: it
+    /// writes the register itself a word on and steps the I register
+    /// (the board, 2026-12-28, item 121's grids g4 and g5).
+    #[test]
+    fn simd_store_of_a_register_with_no_complement_is_pey_s_too() {
+        let after = |op: &str| {
+            let mut m = run(&["R1 = 0", "I0 = 0x2C0100", "M0 = 1", "DM(I0, M0) = R1", "DM(I0, M0) = R1", "DM(I0, M0) = R1", "I8 = 0x2C0110", "M8 = 1",
+                              "PM(I8, M8) = R1", "PM(I8, M8) = R1", "I1 = 0x2C0100", "I8 = 0x2C0110", "I9 = 0x1234", "M9 = 0x5678",
+                              "R7 = 7", "R8 = 7", "S7 = 7", "S8 = 9", "R10 = 3", "S10 = 4", "R9 = 0", "S9 = 0",
+                              "BIT SET MODE1 0x200000", "NOP", "NOP", "R6 = R7 - R8", "NOP", op, "NOP", "BIT CLR MODE1 0x200000",
+                              "NOP", "NOP", "R12 = S9"]);
+            let w = |m: &mut Machine, a| m.read32(a).unwrap();
+            ([w(&mut m, 0x2C0100), w(&mut m, 0x2C0104), w(&mut m, 0x2C0108), w(&mut m, 0x2C0110), w(&mut m, 0x2C0114)], m.i[1], m.i[8], (m.rf(9), m.rf(12)))
+        };
+        // GE in PEx alone, LT in PEy alone.
+        for op in ["", "R9 = R10 + 1, "] {
+            let run_y = if op.is_empty() { (0, 0) } else { (0, 5) };
+            let run_x = if op.is_empty() { (0, 0) } else { (4, 0) };
+            assert_eq!(after(&format!("IF LT {op}DM(I1, M0) = I9")), ([0, 0x1234, 0, 0, 0], 0x2C0104, 0x2C0110, run_y), "{op}");
+            assert_eq!(after(&format!("IF GE {op}DM(I1, M0) = I9")), ([0x1234, 0, 0, 0, 0], 0x2C0104, 0x2C0110, run_x), "{op}");
+            assert_eq!(after(&format!("IF LT {op}DM(M0, I1) = M9")), ([0, 0, 0x5678, 0, 0], 0x2C0100, 0x2C0110, run_y), "{op}");
+            assert_eq!(after(&format!("IF LT {op}PM(I8, M8) = I1")), ([0, 0, 0, 0, 0x2C0100], 0x2C0100, 0x2C0114, run_y), "{op}");
+            assert_eq!(after(&format!("{op}DM(I1, M0) = I9")).0, [0x1234, 0x1234, 0, 0, 0], "{op}");
+            // A long word: a DAG pair's load is PEy's too, its store not.
+            assert_eq!(after(&format!("IF LT {op}I8 = DM(I1, M0) (LW)")), ([0; 5], 0x2C0104, 0, run_y), "{op}");
+            assert_eq!(after(&format!("IF LT {op}DM(I1, M0) = I9 (LW)")), ([0; 5], 0x2C0104, 0x2C0110, run_y), "{op}");
+        }
+        // A byte or a short word: a load is PEy's too, from PEx's
+        // address; a store a byte or a short word on.
+        assert_eq!(after("IF LT I8 = DM(I1, M0) (BW)"), ([0; 5], 0x2C0101, 0, (0, 0)));
+        assert_eq!(after("IF LT I8 = DM(I1, M0) (SW)"), ([0; 5], 0x2C0102, 0, (0, 0)));
+        assert_eq!(after("IF LT DM(I1, M0) = I9 (SW)"), ([0x1234_0000, 0, 0, 0, 0], 0x2C0102, 0x2C0110, (0, 0)));
     }
 
     /// PEy's change of its bit FIFO's pointer in a not-taken Type 10a's
