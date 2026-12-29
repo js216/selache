@@ -15,30 +15,38 @@
 
 101. [sim] Conflict cache leftovers (after the rules for loop misses
    past the exit and DAG waits, forward jump keys held, the last-pass
-   fill hit and the dual move, jump loop hits, the one-pass loop's
-   key set, free fills that keep a set empty and code block accesses
-   first in short loops, which matched grids c18, c20, c21, c23, c28,
-   c31, c32, c35 to c40, c42, c45 to c47 and item 107's g1, g2, g5
-   and item 101's g6).  Grid s7 rows 45 and 126 (4 off): the pair's
-   set two units on holds one entry in selsim, the board shares as if
-   full; the same pair forms alone match (grids c14-c16).  Grid e10
-   (31 off, 224 cycles): a jump loop of n PM reads after FLUSH CACHE;
-   grid e10p (by passes): for n 20 to 40 the board pays every miss in
-   the first two passes and none after, or (one NOP earlier) only in
-   the first; selsim's paired keys and virtual entries take a third
-   pass (n24 +16, n32 +22); n8 to n16 pay 1 to 3 a pass on the board,
-   n50 on run out of entries.  Grids g3 (12), s8 (6), g2 (5), g5 (2),
-   g6 (1): pair sharing in straight code after the harness's C code,
-   which leaves sets fuller in selsim than on the board.  Grid c43:
-   of1 (1), a one-pass loop of one PM store in an outer loop of one
-   pass, I8 written three before, the board pays one more than with a
-   DM store (two elsewhere); W a1 and W f1 (2), the same loop run
-   twice with no FLUSH CACHE: its second run pays the empty set's two
-   cycles in selsim, the harness's entry there replaced by the first
-   run, not on the board.  cctest_embench_sglib_combined 15 board
-   counts slow (124377 against 124362): its lookups at the jump's end
-   pay on the board too (grid g6), so the cycles are elsewhere, not
-   found.  Grids and scripts in item 101's scratch notes.
+   fill hit and the dual move, jump loop hits, the one-pass loop's key
+   set, free fills that keep a set empty, code block accesses first in
+   short loops and pairs in empty sets before a branch, which matched
+   grids c18, c20, c21, c23, c28, c31, c32, c35 to c40, c42, c45 to
+   c47, item 107's g1, g2 and g5, item 101's g6 and g3 but for set
+   a).  Set a: on the board it holds an entry from before the first
+   run that no grid code put there (a FLUSH CACHE in a run clears it,
+   the harness's C code does not put it back; not left from the boot,
+   not a flush's own address), so a pair there shares where selsim's
+   set has a way free: grid g3 row 31, g2 row 16 (one each); with one
+   such entry put in after startup's FLUSH CACHE selsim matches g3 and
+   one s8 row.  Grid s7 rows 45 and 126 (4 off): the pair's set two
+   units on holds one entry in selsim, the board shares as if full;
+   the same pair forms alone match (grids c14-c16).  Grid e10 (31 off,
+   224 cycles): a jump loop of n PM reads after FLUSH CACHE; grid e10p
+   (by passes): for n 20 to 40 the board pays every miss in the first
+   two passes and none after, or (one NOP earlier) only in the first;
+   selsim's paired keys and virtual entries take a third pass (n24
+   +16, n32 +22); n8 to n16 pay 1 to 3 a pass on the board, n50 on run
+   out of entries.  Grids s8 (6), g2 (4 more), g5 (2), g6 (1): pair
+   sharing in straight code after the harness's C code; g5 and g6's
+   are SIMD pairs at phase 7, which share in selsim and pay on the
+   board.  Grid c43: of1 (1), a one-pass loop of one PM store in an
+   outer loop of one pass, I8 written three before, the board pays one
+   more than with a DM store (two elsewhere); W a1 and W f1 (2), the
+   same loop run twice with no FLUSH CACHE: its second run pays the
+   empty set's two cycles in selsim, the harness's entry there
+   replaced by the first run, not on the board.
+   cctest_embench_sglib_combined 15 board counts slow (124377 against
+   124362, 0.01 %): its lookups at the jump's end pay on the board too
+   (grid g6), so the cycles are elsewhere, not found.  Grids and
+   scripts in item 101's scratch notes.
 
 119. [sim] Item 98's broadcast load window: a move into the load's own
    register closes it on the board, not in selsim.  insn_fuzz seed
