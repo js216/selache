@@ -1743,6 +1743,9 @@ impl Clone for Watch<'_> {
     }
 }
 
+/// PEx's FIFO bits and pointer, then PEy's.
+type FifoWords = (u64, u32, u64, u32);
+
 /// A bit FIFO's state (`Machine::bff` and the fields after it).
 #[derive(Clone)]
 struct FifoState {
@@ -1855,6 +1858,27 @@ pub struct Machine<'p> {
     /// The instruction that last changed the pointer, and the pointer
     /// before it, for the next instruction's forwarding (cond).
     bffwrp_changed: (u64, u32),
+    /// The instruction each element (PEx, PEy) last set its FIFO's
+    /// pointer in (`set_wrp`): BITDEP, BITEXT but (NU), or a write of
+    /// BFFWRP, whatever the value.
+    wrp_set_at: [u64; 2],
+    /// Both FIFOs as the instruction running found them, and the PM
+    /// access's own conflict-cache miss (its instruction count).
+    fifo_before: FifoWords,
+    pm_own_miss_at: u64,
+    /// The instruction whose PM access last shared the miss of the one
+    /// right before.
+    pm_shared_at: u64,
+    /// A change of a FIFO beside a DM and a PM access in one block whose
+    /// PM access paid no miss of its own: its instruction and the FIFOs
+    /// as they were before it, which the next instruction sees
+    /// (`fifo_seen_stale`).
+    fifo_stale: Option<(u64, FifoWords)>,
+    /// While that next instruction runs, the FIFOs as changed: its SF
+    /// reads the pointers from them (`sf_set`).
+    fifo_shown: Option<FifoWords>,
+    /// Each element's SF as such a read left it (`sf_set`).
+    sf_latch: [Option<bool>; 2],
     /// PEy's own bit FIFO, all of the above: in SIMD each element runs
     /// the FIFO's instructions on its own (the board, 2026-12-18:
     /// `BITDEP R2 BY 8` deposits S2's bits in PEy's, `R5 = BFFWRP` reads
@@ -3402,6 +3426,13 @@ impl<'p> Machine<'p> {
             bffwrp_hist: Vec::new(),
             bffwrp_hist_call: Vec::new(),
             bffwrp_changed: (u64::MAX - 1, 0),
+            wrp_set_at: [u64::MAX; 2],
+            fifo_before: (0, 0, 0, 0),
+            pm_own_miss_at: u64::MAX,
+            pm_shared_at: u64::MAX,
+            fifo_stale: None,
+            fifo_shown: None,
+            sf_latch: [None; 2],
             fifo_ran: [u64::MAX; 2],
             fifo_y: Box::new(FifoState { bff: 0, bffwrp: 0, hist: Vec::new(), changed: (u64::MAX - 1, 0), hist_raw: (u64::MAX - 2, Vec::new()), hist_call: Vec::new() }),
             start_cycle: 0,
@@ -4993,7 +5024,7 @@ impl<'p> Machine<'p> {
     /// `R5 = BITEXT 8` there with PEy's FIFO empty, PEx's then below 32),
     /// so PEy's read of ASTATx, its own, too.
     fn sf(&self) -> u32 {
-        u32::from(self.bffwrp >= 32) << 14
+        u32::from(self.sf_set(false)) << 14
     }
 
     /// A universal register's 32-bit value.
@@ -5056,8 +5087,7 @@ impl<'p> Machine<'p> {
                 // `R1 = ASTATX` leaves S1 without; insn_fuzz seeds 318484372
                 // and 1495366444's probes).
                 // PEx's FIFO is fifo_y while PEy's half runs (swap_pe).
-                0x7 if self.pey => self.astat_y.to_u32() | u32::from(self.fifo_y.bffwrp >= 32) << 14,
-                0x7 => self.astat_y.to_u32() | u32::from(self.fifo_y.bffwrp >= 32) << 14,
+                0x7 => self.astat_y.to_u32() | u32::from(self.sf_set(true)) << 14,
                 0x8 => self.stky | self.stack_flags(),
                 0x9 => self.stky_y | self.stack_flags(),
                 0xA => self.irptl & !self.irptl_held(),
@@ -6498,6 +6528,118 @@ impl<'p> Machine<'p> {
         }
     }
 
+    /// Both elements' FIFO bits and pointers.
+    fn fifo_words(&self) -> FifoWords {
+        (self.bff, self.bffwrp, self.fifo_y.bff, self.fifo_y.bffwrp)
+    }
+
+    /// A change of a bit FIFO beside a DM and a PM access to one L1 block
+    /// is not there yet for the instruction right after it, which reads
+    /// the FIFO as it was before, bits and pointer, and, if it changes the
+    /// FIFO itself, changes it from there, the first change lost; one
+    /// that only reads it leaves the change in place.  Not so when the PM
+    /// access paid a conflict-cache miss of its own: the fetch bubble of
+    /// the miss comes between (the board, 2026-12-29, item 129's grids
+    /// g1 to g10: `BITDEP R4 BY R2`, `R5 = BITEXT R2` or `BFFWRP = R9`
+    /// beside `DM(I0, M1) = R2, R3 = PM(I8, M9)`, two stores or two loads,
+    /// all in block 1, then `R6 = BFFWRP`, `R6 = BITEXT 4` or `BITDEP R6
+    /// BY 4` see the FIFO as before in a jump loop's passes three and
+    /// four, whose PM accesses hit, and in straight code where the PM
+    /// access shares the miss of a PM access just before; one NOP
+    /// between, the PM access or the DM access alone, the PM access in
+    /// block 2, or a miss of the PM access's own: as changed; insn_fuzz
+    /// seed 680976311, block 128: `BITDEP R4 BY R2, DM(I0, M1) = R2, R3 =
+    /// PM(I8, M9)` after `PM(I9, M8) = R3 (SW)`, then `R5 = BITEXT R13`
+    /// takes the pointer from 32, not 70).  In SIMD each element's FIFO
+    /// alike.  So the next instruction runs against the FIFOs as they
+    /// were (`fifo_unseen` puts back the change it leaves alone).
+    fn fifo_seen_stale(&mut self) -> Option<FifoWords> {
+        let (at, old) = self.fifo_stale.take()?;
+        if at.wrapping_add(1) != self.instret {
+            return None;
+        }
+        let shown = self.fifo_words();
+        (self.bff, self.bffwrp, self.fifo_y.bff, self.fifo_y.bffwrp) = old;
+        self.fifo_shown = Some(shown);
+        Some(shown)
+    }
+
+    /// SF, of the element running or (`other`) of the other one: its
+    /// pointer at 32 or more.  It sees a change `fifo_seen_stale` holds
+    /// back at once, but a read of the FIFO that saw the pointer as it
+    /// was sets SF by that pointer, until the pointer is set again (the
+    /// board, 2026-12-29, item 129's grid g10: `R6 = ASTATX` or `IF SF R6
+    /// = R6 + 1` right after such a BITDEP from 108 to 18 and from 18 to
+    /// 56 see SF clear, then set; `R6 = BFFWRP` there reading 18 leaves SF
+    /// clear with the pointer at 56, and after a BITEXT from 70 to 8 one
+    /// reading 46 leaves it set).  While PEy's half runs the two FIFOs are
+    /// swapped (`swap_pe`).
+    fn sf_set(&self, other: bool) -> bool {
+        let e = usize::from(self.pey != other);
+        if let Some(sf) = self.sf_latch[e] {
+            return sf;
+        }
+        let w = match self.fifo_shown {
+            Some((_, w, _, wy)) => if e == 1 { wy } else { w },
+            None if other => self.fifo_y.bffwrp,
+            None => self.bffwrp,
+        };
+        w >= 32
+    }
+
+    /// Whether the instruction's compute reads the FIFO and leaves it
+    /// as it is: `Rn = BFFWRP` or BITEXT (NU).
+    fn fifo_read_only(instr: &Instruction) -> bool {
+        match *instr {
+            Instruction::ImmShift { shift_type: 1, sub_op: 0x6, .. } | Instruction::ImmShiftMem { shift_type: 1, sub_op: 0x6, .. } => true,
+            _ => matches!(Self::instr_compute(instr), Some(ComputeOp::Shift(ShiftOp::BffwrpRead { .. } | ShiftOp::Bitext { nu: true, .. }))),
+        }
+    }
+
+    /// After the instruction `fifo_seen_stale` ran against the FIFOs as
+    /// they were: each element's change stands where the instruction did
+    /// not set that FIFO's pointer itself.
+    fn fifo_unseen(&mut self, shown: Option<FifoWords>, instr: &Instruction) {
+        let Some((b, w, by, wy)) = shown else { return };
+        self.fifo_shown = None;
+        let read = Self::fifo_read_only(instr);
+        if self.wrp_set_at[0] != self.instret {
+            if read {
+                self.sf_latch[0] = Some(self.bffwrp >= 32);
+            }
+            (self.bff, self.bffwrp) = (b, w);
+        }
+        if self.wrp_set_at[1] != self.instret {
+            if read && self.simd {
+                self.sf_latch[1] = Some(self.fifo_y.bffwrp >= 32);
+            }
+            (self.fifo_y.bff, self.fifo_y.bffwrp) = (by, wy);
+        }
+    }
+
+    /// After the instruction's timing: whether the next one sees its
+    /// FIFO change late (`fifo_seen_stale`).  A PM access that hits, with
+    /// a branch one to three instructions on, taken or not, does not
+    /// hold it back: its fetch is looked up again as the fetch restarts
+    /// (`misses_ahead`; the board, 2026-12-29, item 129's grid g8: in a
+    /// jump loop `PM(I9, M8) = R3 (SW)`, such a BITDEP, `R6 = BFFWRP`
+    /// and `R9 = R9 - 1; IF NE JUMP` reads the pointer as changed, with a
+    /// NOP or more before the decrement as before; one sharing a miss
+    /// with `JUMP` two on, item 129's grid g1, as before).  Not learnt:
+    /// with two instructions before the store at the loop's top, and no
+    /// NOP, as before (grids g5, g7, g8: a cycle a pass faster than
+    /// selsim too).
+    fn note_fifo_stale(&mut self) {
+        let set = self.wrp_set_at.contains(&self.instret);
+        let pc = self.cur_pc;
+        let looked_up_again = || (1..=3).any(|n| self.changes_flow(self.ahead_of(pc, n)));
+        if self.dual_one_block && set && self.pm_own_miss_at != self.instret
+            && (self.pm_shared_at == self.instret || !looked_up_again())
+        {
+            self.fifo_stale = Some((self.instret, self.fifo_before));
+        }
+    }
+
     /// A change of the write pointer, which a branch sees six cycles on
     /// (`branch_bffwrp`).
     fn set_wrp(&mut self, w: u32) {
@@ -6519,6 +6661,8 @@ impl<'p> Machine<'p> {
         // = PM(I8, M8)` run, two instructions, and `PM(2, I8) = R3` stores
         // by I8 as stepped, PEy's change seen; insn_fuzz seed 143026661,
         // block 6).
+        self.wrp_set_at[usize::from(self.pey)] = self.instret;
+        self.sf_latch[usize::from(self.pey)] = None;
         let flushed = if self.flushed.0 == self.instret { self.flushed.1 } else { 0 };
         let own_wait = if self.pey { self.cycles.saturating_sub(self.pey_from) + flushed } else { 0 };
         let now = (self.board_cycles() - own_wait).max(self.start_cycle);
@@ -6568,7 +6712,7 @@ impl<'p> Machine<'p> {
                 9..=12 => self.flags_read() & 1 << (2 * (c - 9)) != 0,
                 13 => a.btf,
                 // SF: the bit FIFO holding 32 bits or more.
-                14 => self.bffwrp >= 32,
+                14 => self.sf_set(false),
                 _ => return Err(format!("condition code {c}")),
             })
         };
@@ -12998,6 +13142,8 @@ impl<'p> Machine<'p> {
         self.over_begin(&instr);
         let else_fifo = Self::else_fifo_op(&instr).filter(|_| simd).map(|op| (op, self.fifo_pair()));
         let xfer_fifo = (simd && Self::xfer_fifo_op(&instr)).then(|| ((*self.fifo_y).clone(), self.fifo_ran[1]));
+        let fifo_shown = self.fifo_seen_stale();
+        self.fifo_before = self.fifo_words();
         let halted = self.exec(&instr, pc, next, in_delay);
         self.over_closed_by_pm(&instr);
         self.over_end();
@@ -13455,6 +13601,7 @@ impl<'p> Machine<'p> {
                 }
             }
         }
+        self.fifo_unseen(fifo_shown, &instr);
         self.xfer_fwd_after(&instr, xfer, flushes_before);
         // Not before PEy's half has run, which sets its own (the board,
         // 2026-12-09: in SIMD `BIT TGL ASTATX 0x3FFB; IF AC R6 = LEFTO
@@ -13787,6 +13934,7 @@ impl<'p> Machine<'p> {
                         if at + 1 == self.instret && !isa && phase != 0 && fits && self.conflict_cache.set_full(unit_end + 3) {
                             k = prev;
                             shared = true;
+                            self.pm_shared_at = self.instret;
                         } else if k <= prev {
                             k = prev + 3;
                             // The second of a pair that does not share
@@ -13829,6 +13977,7 @@ impl<'p> Machine<'p> {
                 self.cache_due.push((self.instret + u64::from(due), key, if in_loop { u64::MAX } else { self.flushes }, exit_of, run, if in_loop { self.tiny_loop } else { 0 }, place));
                 let k = key.or_else(|| self.loops.last().map(|lp| self.loop_ahead(lp.start, lp.end, pc, due)));
                 if !shared && k.is_some_and(|k| self.mode2 & MODE2_CADIS != 0 || !self.conflict_cache.holds(k)) {
+                    self.pm_own_miss_at = self.instret;
                     let pm_l2 = if dual { self.dual_pm_l2 } else { self.data_blocks & DATA_L2_READ != 0 };
                     // A PM access missing the cache right after a PM load
                     // from L2 that put a bubble is the second of a pair
@@ -13993,6 +14142,7 @@ impl<'p> Machine<'p> {
                 self.cycles -= 1;
             }
         }
+        self.note_fifo_stale();
         if halted {
             return Ok(false);
         }
@@ -22043,6 +22193,46 @@ mod tests {
         assert!(!jumped(2));
     }
 
+
+    /// A FIFO change beside a DM and a PM access in one block is not
+    /// there yet for the next instruction once the PM access hits the
+    /// conflict cache: in a jump loop's third pass and on (the board,
+    /// 2026-12-29, item 129's grids g9 and g10).  With the PM access in
+    /// another block, or a NOP between, it is.
+    #[test]
+    fn a_fifo_change_beside_a_dual_access_in_one_block_comes_late() {
+        let t = |pm_at: &str, simd: bool, mid: &[&str], probe: &str, n: u32| {
+            let r9 = format!("R9 = {n}");
+            let mode = if simd { "BIT SET MODE1 0x200000" } else { "NOP" };
+            let mut v = vec!["I0 = 0x2C2AF8", "M0 = 0", pm_at, "M8 = 0", "R2 = 8", "S2 = 8", "R4 = 0x55", mode, "NOP", "BFFWRP = 0", &r9,
+                             "NOP", "NOP", "NOP", "NOP", "NOP", "NOP", "BITDEP R4 BY R2, DM(I0, M0) = R2, R3 = PM(I8, M8)"];
+            v.extend_from_slice(mid);
+            // Three NOPs after the probe, or with a probe ending in ` B`
+            // none: the loop's branch then three on from the BITDEP.
+            let tail = if probe.ends_with(" B") { 0 } else { 3 };
+            v.push(probe.trim_end_matches(" B"));
+            v.extend(std::iter::repeat_n("NOP", tail));
+            let back = format!("IF NE JUMP (PC, -{})", mid.len() + tail + 3);
+            v.extend(["R9 = R9 - 1", &back]);
+            let m = run(&v);
+            (m.rf(6), m.bffwrp, (m.s[6] >> 8) as u32, m.astat_x() & 0x4000 != 0)
+        };
+        let one = "I8 = 0x2C2B10";
+        // The first two passes miss; the third and the fourth read the
+        // pointer as it was, 16 and 24, not 24 and 32, each element its
+        // own, and the read leaves SF by what it read.
+        assert_eq!(t(one, false, &[], "R6 = BFFWRP", 2).0, 16);
+        assert_eq!(t(one, false, &[], "R6 = BFFWRP", 3).0, 16);
+        assert_eq!(t(one, false, &[], "R6 = BFFWRP", 4), (24, 32, 0, false));
+        assert_eq!(t(one, true, &[], "R6 = BFFWRP", 4), (24, 32, 24, false));
+        // A change of its own starts from there, the BITDEP's lost: 4,
+        // 8, then 8 - 4 and 4 - 4, not 12 and 16.
+        assert_eq!(t(one, false, &[], "R6 = BITEXT 4", 4).1, 0);
+        assert_eq!(t(one, false, &["NOP"], "R6 = BFFWRP", 4), (32, 32, 0, true));
+        assert_eq!(t("I8 = 0x300010", false, &[], "R6 = BFFWRP", 4), (32, 32, 0, true));
+        // With the loop's branch three on from the BITDEP, as changed.
+        assert_eq!(t(one, false, &[], "R6 = BFFWRP B", 4), (32, 32, 0, true));
+    }
 
     /// In SIMD each element's AC condition read from an ASTAT written
     /// just before is its own next add's carry in (the board, 2026-12-09,
