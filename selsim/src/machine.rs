@@ -9786,7 +9786,9 @@ impl<'p> Machine<'p> {
     /// largest magnitude with SV; from 121 to 135 to the exponent's MSB
     /// and three LSBs and the rounded upper 11 fraction bits; from 110
     /// to 120 to a denormal of the shifted, rounded fraction with its
-    /// hidden 1; below that to a zero.  The sign stays.
+    /// hidden 1; below that to a zero.  The sign stays.  The board
+    /// (item 133) rounds the same under TRUNC and RND32 alike and reads
+    /// only the upper 32 bits of a 40-bit source.
     fn fpack(w: u32) -> (u32, bool) {
         let s = (w >> 31) << 15;
         let e = (w >> 23) & 0xFF;
@@ -9797,10 +9799,12 @@ impl<'p> Machine<'p> {
         if e > 135 {
             (s | 0x7FFF, true)
         } else if e > 120 {
-            let v = ((e >> 7) << 3 | (e & 7)) << 11;
-            // A fraction rounding up carries into the exponent, and past
-            // the largest magnitude stays there (2^8 * 1.9999 is 0x7FFF).
-            (s | (v + round(f, 12)).min(0x7FFF), false)
+            let v = (((e >> 7) << 3 | (e & 7)) << 11) + round(f, 12);
+            // A fraction rounding up carries into the exponent; past the
+            // largest magnitude it packs to that magnitude with SV, as an
+            // exponent above 135 does (the board, item 133: 0x43FFF800
+            // and 0xC3FFFFFF pack to 0x7FFF and 0xFFFF with SV).
+            if v > 0x7FFF { (s | 0x7FFF, true) } else { (s | v, false) }
         } else if e > 109 {
             (s | round(f | 1 << 23, 12 + 121 - e), false)
         } else {
@@ -9809,7 +9813,8 @@ impl<'p> Machine<'p> {
     }
 
     /// FUNPACK of the short float in the low 16 bits of `x` (Programming
-    /// Reference, FN = FUNPACK RX).
+    /// Reference, FN = FUNPACK RX); the board (item 133) ignores the
+    /// upper 16 bits.
     fn funpack(x: u32) -> u32 {
         let s = (x >> 15 & 1) << 31;
         let e4 = (x >> 11) & 0xF;
@@ -18010,6 +18015,21 @@ mod tests {
         assert_eq!(r0_after(0x3F80_0800, 0, 0, "R0 = FPACK F1").0, 0x3801);
         assert_eq!(r0_after(0x43FF_F800, 0, 0, "R0 = FPACK F1").0, 0x7FFF);
         assert_eq!(r0_after(0x3801, 0, 0, "F0 = FUNPACK R1").0, 0x3F80_1000);
+    }
+
+    /// FPACK rounding past the largest short float packs to it with SV,
+    /// as an exponent above 135 does (the board, item 133).
+    #[test]
+    fn an_fpack_rounding_past_the_largest_sets_sv() {
+        let sv = |w: u32| {
+            let (v, a, _) = r0_after(w, 0, 0, "R0 = FPACK F1");
+            (v, a & 0x800 != 0)
+        };
+        assert_eq!(sv(0x43FF_F800), (0x7FFF, true));
+        assert_eq!(sv(0xC3FF_FFFF), (0xFFFF, true));
+        assert_eq!(sv(0x43FF_F7FF), (0x7FFF, false));
+        assert_eq!(sv(0x437F_FFFF), (0x7800, false));
+        assert_eq!(sv(0x4400_0000), (0x7FFF, true));
     }
 
     /// BITREV (Type 19a, Figure 17-3) adds the immediate and bit-reverses
