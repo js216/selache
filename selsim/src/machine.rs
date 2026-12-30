@@ -1866,6 +1866,9 @@ pub struct Machine<'p> {
     /// access's own conflict-cache miss (its instruction count).
     fifo_before: FifoWords,
     pm_own_miss_at: u64,
+    /// The instruction whose PM access last put off a fetch, and that
+    /// fetch's key (`note_fifo_stale`).
+    pm_key_at: (u64, u32),
     /// The instruction whose PM access last shared the miss of the one
     /// right before.
     pm_shared_at: u64,
@@ -3429,6 +3432,7 @@ impl<'p> Machine<'p> {
             wrp_set_at: [u64::MAX; 2],
             fifo_before: (0, 0, 0, 0),
             pm_own_miss_at: u64::MAX,
+            pm_key_at: (u64::MAX, 0),
             pm_shared_at: u64::MAX,
             fifo_stale: None,
             fifo_shown: None,
@@ -6625,16 +6629,20 @@ impl<'p> Machine<'p> {
     /// jump loop `PM(I9, M8) = R3 (SW)`, such a BITDEP, `R6 = BFFWRP`
     /// and `R9 = R9 - 1; IF NE JUMP` reads the pointer as changed, with a
     /// NOP or more before the decrement as before; one sharing a miss
-    /// with `JUMP` two on, item 129's grid g1, as before).  Not learnt:
-    /// with two instructions before the store at the loop's top, and no
-    /// NOP, as before (grids g5, g7, g8: a cycle a pass faster than
-    /// selsim too).
+    /// with `JUMP` two on, item 129's grid g1, as before).  Unless that
+    /// lookup would find it, its set full (`lookup_near`): then it holds
+    /// the change back as with no branch (the board, 2026-12-29, item
+    /// 129's grid g2: such a loop of two passes, whose keys hit in a full
+    /// set, the branch three on and not taken in the last pass, reads the
+    /// pointer as before there; g8's keys, a way of their sets free, as
+    /// changed).
     fn note_fifo_stale(&mut self) {
         let set = self.wrp_set_at.contains(&self.instret);
         let pc = self.cur_pc;
         let looked_up_again = || (1..=3).any(|n| self.changes_flow(self.ahead_of(pc, n)));
+        let found_again = self.pm_key_at.0 == self.instret && self.conflict_cache.lookup_near(self.pm_key_at.1);
         if self.dual_one_block && set && self.pm_own_miss_at != self.instret
-            && (self.pm_shared_at == self.instret || !looked_up_again())
+            && (self.pm_shared_at == self.instret || found_again || !looked_up_again())
         {
             self.fifo_stale = Some((self.instret, self.fifo_before));
         }
@@ -13936,7 +13944,18 @@ impl<'p> Machine<'p> {
                     let unit_end = end + (3 - phase) % 3;
                     let fits = end + self.prog.code.get(&end).map_or(1, |d| d.len.max(1)) <= unit_end;
                     if let Some((at, prev, _)) = self.straight_pm.filter(|p| p.2 == self.flushes && self.instret - p.0 <= 5) {
-                        if at + 1 == self.instret && !isa && phase != 0 && fits && self.conflict_cache.set_full(unit_end + 3) {
+                        // So does one whose unit two on is held itself, the
+                        // first's key in a jump loop from its second pass
+                        // on, when no branch comes within three of the first
+                        // (the board, 2026-12-29, item 129's grids g4, g5, g7
+                        // and g8: `PM(I9, M8) = R3 (SW)` and a dual access
+                        // beside a BITDEP, two instructions after the loop's
+                        // top, the branch three on from the second: from the
+                        // third pass a cycle a pass less, the FIFO change
+                        // seen late; item 97's e10: a jump loop of two PM
+                        // loads, the branch two on, pays both every pass).
+                        let held = self.conflict_cache.holds(unit_end + 3) && !(1..=2).any(|n| self.changes_flow(self.ahead_of(pc, n)));
+                        if at + 1 == self.instret && !isa && phase != 0 && fits && (self.conflict_cache.set_full(unit_end + 3) || held) {
                             k = prev;
                             shared = true;
                             self.pm_shared_at = self.instret;
@@ -13979,8 +13998,19 @@ impl<'p> Machine<'p> {
                 // The loop run the access is in, for `ConflictCache::epoch`.
                 let run = self.loops.last().filter(|_| in_loop).map_or(0, |l| l.run + 1);
                 let place = self.loop_place(pc, in_loop);
-                self.cache_due.push((self.instret + u64::from(due), key, if in_loop { u64::MAX } else { self.flushes }, exit_of, run, if in_loop { self.tiny_loop } else { 0 }, place));
+                // A second sharing the first's fetch has no lookup of its
+                // own where the fetch restarts after a branch: it costs
+                // what the first's does (the board, 2026-12-29, item 129's
+                // grid g8: such a pair in a jump loop, the branch three on
+                // from the second, a cycle a pass less than the second's
+                // own key looked up there costs).
+                if !shared {
+                    self.cache_due.push((self.instret + u64::from(due), key, if in_loop { u64::MAX } else { self.flushes }, exit_of, run, if in_loop { self.tiny_loop } else { 0 }, place));
+                }
                 let k = key.or_else(|| self.loops.last().map(|lp| self.loop_ahead(lp.start, lp.end, pc, due)));
+                if let Some(k) = k {
+                    self.pm_key_at = (self.instret, k);
+                }
                 if !shared && k.is_some_and(|k| self.mode2 & MODE2_CADIS != 0 || !self.conflict_cache.holds(k)) {
                     self.pm_own_miss_at = self.instret;
                     let pm_l2 = if dual { self.dual_pm_l2 } else { self.data_blocks & DATA_L2_READ != 0 };
@@ -22252,6 +22282,70 @@ mod tests {
         assert_eq!(t("I8 = 0x300010", false, &[], "R6 = BFFWRP", 4), (32, 32, 0, true));
         // With the loop's branch three on from the BITDEP, as changed.
         assert_eq!(t(one, false, &[], "R6 = BFFWRP B", 4), (32, 32, 0, true));
+    }
+
+    /// A jump loop of a PM store, then a FIFO change beside a DM and a PM
+    /// access in one block, the pointer's read and the loop's branch:
+    /// where the pair shares a fetch by the store's key, held from the
+    /// second pass on, the dual access has no fetch of its own to look up
+    /// as the fetch restarts, so a pass costs a cycle less and the read
+    /// sees the change late; with one instruction fewer at the loop's
+    /// top the pair cannot share, and the dual access's lookup at the
+    /// restart misses (the board, 2026-12-29, item 129's grid g8: two
+    /// instructions at the top, 19 cycles a pass, the pointer read as it
+    /// was; one, 19, as changed; three, 21, as changed).
+    #[test]
+    fn a_pair_sharing_a_held_key_in_a_jump_loop_hides_its_fifo_change() {
+        let t = |top: &[&str], passes: u32| {
+            let r9 = format!("R9 = {passes}");
+            let setup = ["I0 = 0x2C2AF8", "M0 = 0", "I8 = 0x2C2B10", "I9 = 0x2C2B20", "M8 = 0", "R2 = 8", "R4 = 0x55", "BFFWRP = 0", r9.as_str(), "R14 = EMUCLK"];
+            let mut body = top.to_vec();
+            body.extend(["PM(I9, M8) = R3 (SW)", "BITDEP R4 BY R2, DM(I0, M0) = R2, R3 = PM(I8, M8)", "R6 = BFFWRP", "R9 = R9 - 1"]);
+            let back = format!("IF NE JUMP (PC, -{})", body.iter().map(|s| laid_out_len(s)).sum::<u32>());
+            let mut v = setup.to_vec();
+            v.extend_from_slice(&body);
+            v.extend([back.as_str(), "R15 = EMUCLK"]);
+            // The loop's top where item 129's grid had it.
+            let base = 0x12_1CB6 - setup.iter().map(|s| laid_out_len(s)).sum::<u32>();
+            let p = Box::leak(Box::new(program_laid_out(base, &v)));
+            let mut m = zeroed(p);
+            m.mode1 = MODE1_CBUFEN | MODE1_RND32;
+            assert_eq!(m.run(10_000), Stop::Halted);
+            (m.rf(15).wrapping_sub(m.rf(14)), m.rf(6), m.bffwrp)
+        };
+        let pass = |top: &[&str]| t(top, 5).0 - t(top, 4).0;
+        let two = ["R10 = PASS R8", "R8 = PASS R6"];
+        assert_eq!(pass(&two), 19);
+        assert_eq!(t(&two, 4).1..=t(&two, 4).2, 24..=32);
+        let one = ["R8 = PASS R6"];
+        assert_eq!(pass(&one), 19);
+        assert_eq!(t(&one, 4).1, t(&one, 4).2);
+        let three = ["R10 = PASS R8", "R8 = PASS R6", "NOP"];
+        assert_eq!(pass(&three), 21);
+        assert_eq!(t(&three, 4).1, t(&three, 4).2);
+    }
+
+    /// Such a change with the loop's branch three on still comes late
+    /// where the lookup as the fetch restarts would find the PM access's
+    /// key, its set full: in the last pass of a loop of two, the branch
+    /// not taken (the board, 2026-12-29, item 129's grid g2).
+    #[test]
+    fn a_fifo_change_comes_late_before_a_branch_whose_lookup_hits() {
+        let t = |full: bool| {
+            let v = ["I0 = 0x2C2AF8", "M0 = 0", "I8 = 0x2C2B10", "M8 = 0", "R2 = 8", "R4 = 0x55", "NOP", "BFFWRP = 0", "R9 = 2",
+                     "NOP", "NOP", "NOP", "NOP", "NOP", "NOP", "BITDEP R4 BY R2, DM(I0, M0) = R2, R3 = PM(I8, M8)", "R6 = BFFWRP",
+                     "R9 = R9 - 1", "IF NE JUMP (PC, -6)"];
+            let p = Box::leak(Box::new(program(&v)));
+            let mut m = zeroed(p);
+            m.mode1 = MODE1_CBUFEN | MODE1_RND32;
+            if full {
+                fill_conflict_cache(&mut m);
+            }
+            assert_eq!(m.run(10_000), Stop::Halted);
+            (m.rf(6), m.bffwrp)
+        };
+        assert_eq!(t(false), (16, 16));
+        assert_eq!(t(true), (8, 16));
     }
 
     /// In SIMD each element's AC condition read from an ASTAT written
