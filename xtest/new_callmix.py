@@ -56,6 +56,9 @@ SCALARS = {
 PROMOTED = {"c": "int", "sc": "int", "uc": "int", "sh": "int", "us": "int", "fl": "double"}
 
 
+MAX_LEAVES = 24
+
+
 class Struct:
     def __init__(self, name, members):
         self.name = name            # "S0"
@@ -124,8 +127,13 @@ class Case:
             members = []
             for m in range(r.choice([1, 1, 2, 3, 4, 6, 9])):
                 x = r.random()
-                if x < 0.15 and self.structs:
-                    members.append((f"m{m}", r.choice(self.structs)))
+                # At most MAX_LEAVES scalars a struct: one nesting larger
+                # ones made each by-value temporary hundreds of words, and
+                # a function with dozens of them past the board's stack.
+                fits = [s for s in self.structs
+                        if len(Struct("", members).leaves("")) + len(s.leaves("")) <= MAX_LEAVES]
+                if x < 0.15 and fits:
+                    members.append((f"m{m}", r.choice(fits)))
                 elif x < 0.3:
                     members.append((f"m{m}", (r.choice(list(SCALARS)), r.randint(1, 5))))
                 else:

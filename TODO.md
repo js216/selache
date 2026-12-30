@@ -1,5 +1,15 @@
 # New items (from fuzzing)
 
+128. [selcc] Frames far past gcc's for nested struct calls.  A
+   callmix function whose one 25 KB expression nests 49 calls that
+   pass and return 140-word structs by value got a 166 KB frame,
+   where gcc -O0 needs 49 KB, and ran past the board's 96 KB stack
+   (callmix seed 4137079398, before callmix capped its structs at 24
+   scalars; a board FAULT).  Simple cases are not worse than gcc:
+   find what fills this frame and bring it down to gcc's.  Then lift
+   new_callmix.py's MAX_LEAVES cap of 24 scalars a struct, so the
+   generator covers large structs again.
+
 101. [sim] Conflict cache leftovers (after the rules for loop misses
    past the exit and DAG waits, forward jump keys held, the last-pass
    fill hit and the dual move, jump loop hits, the one-pass loop's key

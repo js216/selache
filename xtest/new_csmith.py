@@ -460,8 +460,13 @@ def stack_need(case_text):
     for src, dst in re.findall(r'edge: \{ sourcename: "([^"]+)" targetname: "([^"]+)"', ci):
         calls.setdefault(src, []).append(dst)
     deepest = {}
+    # A call through a pointer may reach any function: it is taken to
+    # reach the deepest chain of direct calls there is.
+    indirect = [0]
 
     def need(f, path):
+        if f == "__indirect_call":
+            return indirect[0]
         if f in deepest:
             return deepest[f]
         if f in path:
@@ -470,6 +475,10 @@ def stack_need(case_text):
         deepest[f] = frame.get(f, 0) + below
         return deepest[f]
 
+    # First every function's chain with indirect calls as nothing, then
+    # again with each such call as the deepest of those.
+    indirect[0] = max((need(f, frozenset()) for f in frame if f != "__indirect_call"), default=0)
+    deepest.clear()
     return need("test_main", frozenset())
 
 
