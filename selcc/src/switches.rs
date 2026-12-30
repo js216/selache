@@ -12,7 +12,7 @@ use crate::det_hash::HashSet;
 use std::sync::OnceLock;
 
 /// Every switch, with what turning it off leaves.
-pub const SWITCHES: [(&str, &str); 179] = [
+pub const SWITCHES: [(&str, &str); 180] = [
     ("add_chains", "a run of constant adds whose intermediate sums nothing else reads stays one add per step"),
     ("address_regs", "a load or store through an address a loop computes or keeps goes by way of I4, set right before it"),
     ("all_late", "a loop pipelined in a SIMD region places only its loads as late as their readers let them"),
@@ -160,6 +160,7 @@ pub const SWITCHES: [(&str, &str); 179] = [
     ("sibling_counts", "loop_cost charges a DO loop counted in a register ten passes when a loop between it and the constant's load stands in the way"),
     ("simd_edges", "NOPs after SIMD mode switches, no pair set by one load, lane sums after the region"),
     ("simd_held", "a loop pipelined in a SIMD region may hold more values than there are registers"),
+    ("sink_arg_copies", "an argument loaded where it is pushed reads its base through the copy made for it, not the copy's source"),
     ("sink_args", "a call's pushed arguments are all loaded before its first push, not each where it is pushed"),
     ("sink_inits", "a value the entry sets to a constant stays set there, however far its first use"),
     ("sorted_rest", "the passes a pipelined loop runs outside its kernel keep the body's written order"),

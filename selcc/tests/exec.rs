@@ -3866,6 +3866,56 @@ fn struct_args_are_loaded_where_pushed() {
     assert!(words <= 12, "main's frame is {words} words:\n{}", r.asm);
 }
 
+/// Fields of one structure pushed as a call's arguments are each loaded
+/// at its push through the structure's address, which stays where it
+/// was set: the copy of the address made for each field was left where
+/// the field had been loaded, all of them live to their pushes, each in
+/// a register of its own, and the address went through five of them
+/// and both index registers (a firmware's error report, item 160).
+#[test]
+fn pushed_fields_share_their_base() {
+    let src = "
+        struct P { unsigned a, b, c, d, e, f, g, h, k; };
+
+        static __attribute__((noinline)) unsigned g(unsigned i, unsigned a, unsigned b, unsigned c,
+           unsigned d, unsigned e, unsigned f, unsigned h, unsigned k)
+        {
+           return i * 3u + a * 5u + b * 7u + c * 11u + d * 13u + e * 17u + f * 19u + h * 23u + k * 29u;
+        }
+
+        static const struct P *q;
+        static unsigned n;
+
+        static __attribute__((noinline)) unsigned walk(void)
+        {
+           unsigned s = 0u;
+           for (unsigned i = 0u; i < n; i++)
+              s ^= g(i, q[i].a, q[i].b, q[i].c ? 1u : 2u, q[i].d, q[i].e, q[i].f, q[i].h, q[i].k);
+           return s;
+        }
+
+        static struct P t[3];
+
+        int main(void)
+        {
+           for (unsigned i = 0u; i < 9u * 3u; i++)
+              ((unsigned *)t)[i] = i * 37u + 1u;
+           q = t;
+           n = 3u;
+           return (int)walk();
+        }";
+    let r = run(src);
+    assert_eq!(r.r0, 0x1c07e, "{}", r.asm);
+    let body = r.asm.split("\nwalk.:").nth(1).unwrap();
+    let body = &body[..body.find("RFRAME").unwrap()];
+    let sets = body.lines().filter(|l| l.trim_start().starts_with("I4=R") || l.trim_start().starts_with("I12=R")).count();
+    // The linear allocator's code reads each field through an address of
+    // its own.
+    if graph() {
+        assert_eq!(sets, 1, "walk sets an index register {sets} times:\n{}", r.asm);
+    }
+}
+
 /// A volatile read stays where the source has it, not moved to the push
 /// of the argument it is: `s`, read before `p[1]`, was pushed after it
 /// and so read after it (item 160).

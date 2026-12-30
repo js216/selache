@@ -3329,7 +3329,32 @@ fn sunk_arg_loads(ir: &[IrOp]) -> (crate::det_hash::HashMap<VReg, IrOp>, crate::
             }
             let fixed = |b: VReg| b == 0 || (defs.get(&b) == Some(&1) && def_at[&b] < d);
             let load = match &ir[d] {
-                IrOp::Load(_, b, _) if fixed(*b) => ir[d].clone(),
+                IrOp::Load(v, b, off) if fixed(*b) => {
+                    // A base that is a copy made for this load alone, in
+                    // the call's block: the load reads the copy's source
+                    // at the push and the copy goes.  Kept, each sunk
+                    // load's copy stayed live to its push, one register
+                    // each, shuffled through more of them (item 160).
+                    // SELCC_NO=sink_arg_copies: the copy stays.
+                    let mut b = *b;
+                    while let Some(&k) = def_at.get(&b).filter(|_| !crate::switches::off("sink_arg_copies")) {
+                        match ir[k] {
+                            IrOp::Copy(_, s)
+                                if k >= from
+                                    && uses.get(&b) == Some(&1)
+                                    && s != 0
+                                    && !same.contains(&s)
+                                    && defs.get(&s) == Some(&1)
+                                    && def_at[&s] < k =>
+                            {
+                                at.insert(k);
+                                b = s;
+                            }
+                            _ => break,
+                        }
+                    }
+                    IrOp::Load(*v, b, *off)
+                }
                 IrOp::LoadStackArg(..) if !crate::switches::off("stack_args") => ir[d].clone(),
                 _ => continue,
             };
