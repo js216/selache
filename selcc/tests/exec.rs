@@ -3519,3 +3519,291 @@ fn a_dead_parameter_stored_at_a_call_keeps_its_own_slot() {
         }";
     assert_eq!(exec(src), 0xac99a22c);
 }
+
+/// The frame `name` sets up for itself, 0 for none: its body alone, up
+/// to the next function's label.
+fn own_frame(asm: &str, name: &str) -> u32 {
+    let body = asm.split(&format!("\n{name}.:")).nth(1).unwrap_or_else(|| panic!("no {name}:\n{asm}"));
+    body.lines()
+        .skip(1)
+        .take_while(|l| !(l.ends_with(".:") && !l.starts_with(|c: char| c.is_whitespace() || c == '.')))
+        .find_map(|l| l.trim().strip_prefix("I7=MODIFY (I7,-0x"))
+        .map_or(0, |h| u32::from_str_radix(&h[..h.find(')').unwrap()], 16).unwrap())
+}
+
+/// A structure passed by value wholly on the stack is read where the
+/// caller pushed it, not copied into the callee's frame: f's `b` takes
+/// none of f's frame (136 words with the copy; `a`, partly in
+/// registers, is still copied, its words wanted side by side).
+#[test]
+fn struct_params_on_the_stack_are_not_copied() {
+    let src = "
+        struct B { unsigned w[40]; };
+
+        static __attribute__((noinline)) struct B f(struct B a, struct B b, unsigned k)
+        {
+           struct B r;
+           for (int i = 0; i < 40; i++)
+              r.w[i] = a.w[i] * 3u + b.w[i] + k;
+           return r;
+        }
+
+        static struct B x;
+
+        int main(void)
+        {
+           for (int i = 0; i < 40; i++)
+              x.w[i] = (unsigned)i * 7u + 1u;
+           struct B y = f(f(x, x, 1u), f(x, x, 2u), 3u);
+           unsigned s = 0u;
+           for (int i = 0; i < 40; i++)
+              s = s * 31u + y.w[i];
+           return (int)(s & 0x7fffffffu);
+        }";
+    let r = run(src);
+    let mut x = [0u32; 40];
+    for (i, w) in x.iter_mut().enumerate() {
+        *w = i as u32 * 7 + 1;
+    }
+    let f = |a: &[u32; 40], b: &[u32; 40], k: u32| -> [u32; 40] {
+        let mut r = [0u32; 40];
+        for i in 0..40 {
+            r[i] = a[i].wrapping_mul(3).wrapping_add(b[i]).wrapping_add(k);
+        }
+        r
+    };
+    let y = f(&f(&x, &x, 1), &f(&x, &x, 2), 3);
+    let s = y.iter().fold(0u32, |s, &w| s.wrapping_mul(31).wrapping_add(w));
+    assert_eq!(r.r0, s & 0x7fff_ffff, "{}", r.asm);
+    let words = own_frame(&r.asm, "f");
+    assert!(words <= 100, "f's frame is {words} words:\n{}", r.asm);
+}
+
+/// Stack-passed structure parameters written in the callee, member by
+/// member and whole, and one whose address a call takes: the callee's
+/// writes stay its own, the caller's objects keep their values for the
+/// next call, and a K&R definition called with no prototype reads its
+/// structure where it was pushed too.
+#[test]
+fn stack_struct_params_written_in_the_callee() {
+    let src = "
+        struct P { int x, y, z, w; };
+        static int sum(const struct P *p) { return p->x + 2 * p->y + 3 * p->z + 5 * p->w; }
+        static __attribute__((noinline)) void bump(struct P *p) { p->x += 100; p->w -= 7; }
+        __attribute__((noinline)) int f(int a, int b, int c, struct P p, struct P q)
+        {
+           p.x += a;
+           q.y *= b;
+           bump(&q);
+           struct P t = p;
+           p = q;
+           q = t;
+           return sum(&p) * 7 + sum(&q) + c;
+        }
+        int kr();
+        int kr(a, b, c, s) int a, b, c; struct P s;
+        {
+           s.z += a;
+           return s.x + s.y * b + s.z * c + s.w;
+        }
+        int main(void)
+        {
+           struct P u = {1, 2, 3, 4}, v = {5, 6, 7, 8};
+           int r = f(1, 2, 3, u, v);
+           r += f(4, 5, 6, u, v);
+           r += u.x + v.w * 3;
+           r += kr(2, 3, 4, u);
+           return r;
+        }";
+    let r = run(src);
+    assert_eq!(r.r0, 2560, "{}", r.asm);
+    // `t` and the saved registers; `p` and `q` stay where they were pushed.
+    let words = own_frame(&r.asm, "f");
+    let cap = if graph() { 14 } else { 22 };
+    assert!(words <= cap, "f's frame is {words} words:\n{}", r.asm);
+}
+
+/// A pushed structure parameter's words, written and read in place and
+/// 64 bits wide too, are reached as `DM(k, I6)`, not through an address
+/// computed into I4 first for each access (`arg_offsets`).
+#[test]
+fn stack_struct_param_words_are_reached_from_the_frame_pointer() {
+    let src = "
+        struct Q { int x; long long y; int z; };
+        __attribute__((noinline)) long long f(int a, int b, int c, struct Q q)
+        {
+           q.x += a;
+           q.y -= b;
+           q.z = q.x * c;
+           return q.y + q.x + q.z;
+        }
+        int main(void)
+        {
+           struct Q u = {3, 0x100000005LL, 9};
+           long long r = f(1, 2, 3, u) + f(4, 5, 6, u);
+           return (int)(r ^ (r >> 32));
+        }";
+    let r = run(src);
+    assert_eq!(r.r0, 0x46, "{}", r.asm);
+    let body = r.asm.split("\nf.:").nth(1).unwrap().split("\nmain.:").next().unwrap();
+    assert!(!body.contains("I4=I6"), "{}", r.asm);
+}
+
+/// A variadic function's named structure parameter, always pushed as the
+/// last named one is, is read where it lies, beside the variadic
+/// arguments `va_arg` walks.
+#[test]
+fn variadic_named_struct_param_is_not_copied() {
+    let src = "
+        #include <stdarg.h>
+        struct P { int x, y, z, w; };
+        __attribute__((noinline)) int v(int n, struct P s, ...)
+        {
+           va_list ap;
+           va_start(ap, s);
+           int t = s.x + s.y * 2 + s.z * 3 + s.w * 4;
+           s.y += 50;
+           for (int i = 0; i < n; i++)
+              t = t * 3 + va_arg(ap, int);
+           va_end(ap);
+           return t + s.y;
+        }
+        __attribute__((noinline)) int v2(int a, struct P s, int b, ...)
+        {
+           va_list ap;
+           va_start(ap, b);
+           int t = s.x - s.w + a * b;
+           t += va_arg(ap, int) * 5;
+           va_end(ap);
+           return t;
+        }
+        int main(void)
+        {
+           struct P u = {1, 2, 3, 4};
+           return v(3, u, 7, 8, 9) + v(0, u) * 1000 + v2(2, u, 3, 11) * 100000 + u.y;
+        }";
+    let r = run(src);
+    assert_eq!(r.r0, 5882960, "{}", r.asm);
+    let words = own_frame(&r.asm, "v");
+    assert!(words <= if graph() { 4 } else { 8 }, "v's frame is {words} words:\n{}", r.asm);
+}
+
+/// Inlined, a stack-passed structure parameter only read becomes the
+/// call's argument words and one written becomes a frame object of the
+/// caller's; narrow and 64-bit members and a one-word structure read
+/// where they were pushed.
+#[test]
+fn stack_struct_params_inlined_and_narrow() {
+    let src = "
+        struct Q { int a[6]; };
+        static int rd(int x, int y, int z, struct Q q) { return q.a[0] + q.a[5] * x + y - z; }
+        static int wr(int x, int y, int z, struct Q q)
+        {
+           for (int i = 0; i < 6; i++)
+              q.a[i] += x;
+           int s = 0;
+           for (int i = 0; i < 6; i++)
+              s += q.a[i] * (i + 1);
+           return s + y + z;
+        }
+        struct M { char c; short h; long long l; };
+        __attribute__((noinline)) int m(int a, int b, int c, struct M s)
+        {
+           s.c += 1;
+           s.l += a;
+           return s.c + s.h * b + (int)(s.l >> 3) + c;
+        }
+        struct W { int v; };
+        __attribute__((noinline)) int w1(int a, int b, int c, struct W s)
+        {
+           struct W t = {a};
+           int o = s.v;
+           s = t;
+           return s.v * 2 + b + o * c;
+        }
+        int main(void)
+        {
+           struct Q g = {{1, 2, 3, 4, 5, 6}};
+           int s = 0;
+           for (int i = 0; i < 3; i++) {
+              s += rd(i, 2, 3, g);
+              s += wr(i, 1, 1, g);
+           }
+           struct M mm = {5, 7, 0x123456789LL};
+           struct W ww = {9};
+           return s + g.a[0] + m(1, 2, 3, mm) * 10 + w1(4, 5, 6, ww) * 1000 + mm.c;
+        }";
+    let r = run(src);
+    assert_eq!(r.r0, 1813498230, "{}", r.asm);
+    for callee in ["rd", "wr"] {
+        assert!(!r.asm.contains(&format!("CJUMP {callee}. ")), "{callee} not inlined:\n{}", r.asm);
+    }
+    let words = own_frame(&r.asm, "m");
+    assert!(words <= if graph() { 4 } else { 7 }, "m's frame is {words} words:\n{}", r.asm);
+}
+
+/// A `_Complex` parameter, always pushed, is read and written where the
+/// caller pushed it, its address taken too.
+#[test]
+fn complex_params_are_not_copied() {
+    let src = "
+        #include <complex.h>
+        __attribute__((noinline)) int cz(_Complex float z, float k)
+        {
+           z = z * k + 1.0f;
+           return (int)(crealf(z) * 10.0f + cimagf(z));
+        }
+        __attribute__((noinline)) int cz2(int a, _Complex float z)
+        {
+           float *p = (float *)&z;
+           p[0] += 2.0f;
+           p[1] -= 1.0f;
+           return (int)crealf(z) * a + (int)cimagf(z);
+        }
+        int main(void)
+        {
+           _Complex float z = 3.0f + 4.0f * I;
+           return cz(z, 2.0f) + cz2(5, z) * 1000 + (int)crealf(z);
+        }";
+    let r = run(src);
+    assert_eq!(r.r0, 28081, "{}", r.asm);
+    // The linear allocator keeps its saves in the frame.
+    assert!(own_frame(&r.asm, "cz2") <= if graph() { 0 } else { 6 }, "{}", r.asm);
+}
+
+/// A call passing structures on the stack loads each word where it
+/// pushes it, and keeps no frame word for the pushes: the recursive f
+/// passing two 24-word structures on took 124 words (48 for the loads
+/// spilled ahead of the pushes, 48 kept for the pushes), its caller 97.
+#[test]
+fn struct_args_are_loaded_where_pushed() {
+    let src = "
+        struct B { unsigned w[24]; };
+
+        static __attribute__((noinline)) unsigned f(unsigned d, unsigned k, unsigned m, struct B a, struct B b)
+        {
+           struct B c;
+           for (int i = 0; i < 24; i++)
+              c.w[i] = a.w[i] * 3u + b.w[(i + 1) % 24] + k;
+           if (d == 0u)
+              return c.w[0] ^ c.w[23] ^ m;
+           return f(d - 1u, k + 1u, m * 7u, b, c) + c.w[d % 24u];
+        }
+
+        static struct B x, y;
+
+        int main(void)
+        {
+           for (int i = 0; i < 24; i++) {
+              x.w[i] = (unsigned)i * 7u + 1u;
+              y.w[i] = (unsigned)i * 5u + 3u;
+           }
+           return (int)(f(12u, 1u, 3u, x, y) & 0x7fffffffu);
+        }";
+    let r = run(src);
+    assert_eq!(r.r0, 0x2b221baf, "{}", r.asm);
+    let words = own_frame(&r.asm, "f");
+    assert!(words <= if graph() { 44 } else { 48 }, "f's frame is {words} words:\n{}", r.asm);
+    let words = own_frame(&r.asm, "main");
+    assert!(words <= 12, "main's frame is {words} words:\n{}", r.asm);
+}

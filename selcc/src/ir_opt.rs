@@ -2188,6 +2188,106 @@ pub fn canonicalize_frame_indirect_accesses(ops: &[IrOp]) -> Vec<IrOp> {
     remove_dead_frame_addr_calcs(out)
 }
 
+/// Each value set once to an address in a stack argument's area: the
+/// stack argument the area starts at and the address's byte offset past
+/// it, through copies and constant adds.  An area is named by its first
+/// stack argument, its address taken again at each use.
+pub fn stack_arg_addresses(ops: &[IrOp]) -> HashMap<VReg, (u32, i64)> {
+    let mut defs: HashMap<VReg, usize> = HashMap::default();
+    for op in ops {
+        for d in dest_vregs(op) {
+            *defs.entry(d).or_insert(0) += 1;
+        }
+    }
+    let once = |v: &VReg| defs.get(v) == Some(&1);
+    let imm: HashMap<VReg, i64> = ops
+        .iter()
+        .filter_map(|op| match op {
+            IrOp::LoadImm(d, x) if once(d) => Some((*d, *x)),
+            _ => None,
+        })
+        .collect();
+    let mut addr: HashMap<VReg, (u32, i64)> = HashMap::default();
+    loop {
+        let before = addr.len();
+        for op in ops {
+            let (d, from) = match op {
+                IrOp::StackArgAddr(d, k) if once(d) => {
+                    addr.entry(*d).or_insert((*k, 0));
+                    continue;
+                }
+                IrOp::Copy(d, s) => (*d, addr.get(s).copied()),
+                IrOp::Add(d, a, b) => match (addr.get(a), addr.get(b), imm.get(a), imm.get(b)) {
+                    (Some(&(k, o)), None, _, Some(&c)) | (None, Some(&(k, o)), Some(&c), _) => (*d, Some((k, o + c))),
+                    _ => continue,
+                },
+                _ => continue,
+            };
+            if let Some(f) = from.filter(|_| once(&d)) {
+                addr.entry(d).or_insert(f);
+            }
+        }
+        if addr.len() == before {
+            break;
+        }
+    }
+    addr
+}
+
+/// Read a by-value parameter the caller pushed as the stack arguments its
+/// words are, where nothing writes it and its address goes nowhere: each
+/// `Load` at a constant word offset from its `StackArgAddr` becomes the
+/// `LoadStackArg` of that word.  The area is then never written while the
+/// function runs, so the loads may move as the pure `LoadStackArg` does;
+/// inlined, they read the call's arguments, with no copy of them made.
+/// Any other use of the address or one worked out of it -- a store, a
+/// narrower or wider access, a call, a pointer set more than once --
+/// leaves every access of that area as it is.
+/// SELCC_NO=args_in_place (with the frame copies it brings back).
+pub fn read_args_in_place(ops: &[IrOp]) -> Vec<IrOp> {
+    if crate::switches::off("args_in_place") || !ops.iter().any(|op| matches!(op, IrOp::StackArgAddr(..))) {
+        return ops.to_vec();
+    }
+    let mut defs: HashMap<VReg, usize> = HashMap::default();
+    for op in ops {
+        for d in dest_vregs(op) {
+            *defs.entry(d).or_insert(0) += 1;
+        }
+    }
+    let once = |v: &VReg| defs.get(v) == Some(&1);
+    let addr = stack_arg_addresses(ops);
+    // The areas some use of whose address is not a word load, and those
+    // whose address is set more than once somewhere.
+    let mut kept: HashSet<u32> = ops
+        .iter()
+        .filter_map(|op| match op {
+            IrOp::StackArgAddr(d, k) if !once(d) => Some(*k),
+            _ => None,
+        })
+        .collect();
+    for op in ops {
+        let inner = |v: VReg| match op {
+            IrOp::Load(_, b, o) if *b == v => addr[&v].1 + *o as i64 >= 0 && (addr[&v].1 + *o as i64) % 4 == 0,
+            IrOp::Copy(d, _) | IrOp::Add(d, ..) => addr.contains_key(d),
+            _ => false,
+        };
+        for v in source_vregs(op) {
+            if addr.contains_key(&v) && !inner(v) {
+                kept.insert(addr[&v].0);
+            }
+        }
+    }
+    ops.iter()
+        .map(|op| match op {
+            IrOp::Load(d, b, o) => match addr.get(b) {
+                Some(&(k, off)) if !kept.contains(&k) => IrOp::LoadStackArg(*d, k + ((off + *o as i64) / 4) as u32),
+                _ => op.clone(),
+            },
+            _ => op.clone(),
+        })
+        .collect()
+}
+
 /// Forward frame-relative loads from the latest store in the same basic block.
 ///
 /// The lowerer materializes C locals in frame slots. In straight-line code this
@@ -2522,6 +2622,8 @@ enum PureKey {
     WideStringAddr(usize),
     /// The address of a frame slot.
     FrameAddr(i32),
+    /// The address of a stack argument.
+    StackArgAddr(u32),
 }
 
 fn pure_key(op: &IrOp) -> Option<PureKey> {
@@ -2544,6 +2646,7 @@ fn pure_key(op: &IrOp) -> Option<PureKey> {
         IrOp::LoadString(_, idx) => PureKey::StringAddr(*idx),
         IrOp::LoadWideString(_, idx) => PureKey::WideStringAddr(*idx),
         IrOp::FrameAddr(_, slot) => PureKey::FrameAddr(*slot),
+        IrOp::StackArgAddr(_, k) => PureKey::StackArgAddr(*k),
         _ => return None,
     };
     Some(key)
@@ -5540,6 +5643,31 @@ mod tests {
     }
 
     use super::*;
+
+    /// A parameter's area only read at word offsets is read as its stack
+    /// arguments; one stored to through any of the addresses taken of it
+    /// keeps every load, the others' included (an inlined K&R function's
+    /// `s.z += a` was lost, its later read of `s.z` made the argument).
+    #[test]
+    fn a_stack_parameter_read_in_place_only_where_nothing_writes_it() {
+        let ops = vec![
+            IrOp::StackArgAddr(1, 2),
+            IrOp::LoadImm(2, 8),
+            IrOp::Add(3, 1, 2),
+            IrOp::Load(4, 3, 4),
+            IrOp::StackArgAddr(5, 6),
+            IrOp::Load(6, 5, 0),
+            IrOp::StackArgAddr(7, 6),
+            IrOp::Store(4, 7, 4),
+            IrOp::Ret(Some(6)),
+        ];
+        let out = read_args_in_place(&ops);
+        assert_eq!(out[3], IrOp::LoadStackArg(4, 5), "{out:?}");
+        assert_eq!(out[5], IrOp::Load(6, 5, 0), "{out:?}");
+        // Nor where the address goes anywhere but a word load.
+        let ops = vec![IrOp::StackArgAddr(1, 0), IrOp::Load(2, 1, 0), IrOp::Call(3, "g".into(), vec![1]), IrOp::Ret(Some(2))];
+        assert_eq!(read_args_in_place(&ops), ops);
+    }
 
     /// A branch over a jump forward becomes the jump under the opposite
     /// condition; one over a jump back to a loop's top stays, the shape

@@ -144,8 +144,10 @@ fn call_of(op: &IrOp) -> Option<(&str, &[VReg])> {
 fn copyable(ir: &LowerResult) -> bool {
     ir.asm_blocks.is_empty()
         && !ir.ops.iter().any(|op| match op {
-            IrOp::StackArgAddr(..)
-            | IrOp::StackAlloc(..)
+            // A `va_list`'s anchor; a parameter's area becomes a frame
+            // object of the caller's.
+            IrOp::StackArgAddr(_, k) => !ir.stack_params.iter().any(|&(p, _)| p == *k),
+            IrOp::StackAlloc(..)
             | IrOp::StackSave(_)
             | IrOp::StackRestore(_)
             | IrOp::HardwareLoop { .. }
@@ -158,6 +160,37 @@ fn copyable(ir: &LowerResult) -> bool {
             }
             _ => false,
         })
+}
+
+/// The frame objects the callee's parameters read where the caller
+/// pushed them become, inlined: each one's first stack argument, words
+/// and first slot past the callee's own frame.  Not one whose every read
+/// became the `LoadStackArg` of its word (`read_args_in_place`), which
+/// the call's arguments are.
+fn param_objects(callee: &LowerResult) -> Vec<(u32, u32, u32)> {
+    let mut at = callee.frame_size;
+    let used: HashSet<u32> = callee
+        .ops
+        .iter()
+        .filter_map(|op| match op {
+            IrOp::StackArgAddr(_, k) => Some(*k),
+            _ => None,
+        })
+        .collect();
+    callee
+        .stack_params
+        .iter()
+        .filter(|(k, _)| used.contains(k))
+        .map(|&(k, n)| {
+            at += n;
+            (k, n, at - n)
+        })
+        .collect()
+}
+
+/// The frame a copy of `callee` takes: its own and its parameters'.
+fn inlined_frame(callee: &LowerResult) -> u32 {
+    callee.frame_size + param_objects(callee).iter().map(|&(_, n, _)| n).sum::<u32>()
 }
 
 fn max_vreg(ops: &[IrOp]) -> VReg {
@@ -240,6 +273,19 @@ fn expand(callee: &LowerResult, s: &Site, out: &mut Vec<IrOp>) {
         }
     };
     let mut next = s.vbase + max_vreg(&callee.ops) + 2;
+    // Each parameter read where the caller pushed it gets its words
+    // stored into a frame object, at the slot that names its word 0.
+    let mut areas: HashMap<u32, u32> = HashMap::default();
+    for (k, n, first) in param_objects(callee) {
+        let base = s.fbase + first + n - 1;
+        areas.insert(k, base);
+        let t = next;
+        next += 1;
+        out.push(IrOp::FrameAddr(t, base as i32));
+        for w in 0..n {
+            out.push(IrOp::Store(args[nreg + (k + w) as usize], t, (w * 4) as i32));
+        }
+    }
     let last = callee.ops.len().saturating_sub(1);
     for (k, op) in callee.ops.iter().enumerate() {
         let jump = |out: &mut Vec<IrOp>| {
@@ -280,6 +326,7 @@ fn expand(callee: &LowerResult, s: &Site, out: &mut Vec<IrOp>) {
                 ));
             }
             IrOp::LoadStackArg(d, k) => out.push(bind(*d, args[nreg + *k as usize])),
+            IrOp::StackArgAddr(d, k) => out.push(IrOp::FrameAddr(v(*d), areas[k] as i32)),
             IrOp::Label(l) => out.push(IrOp::Label(l + s.lbase)),
             IrOp::Branch(l) => out.push(IrOp::Branch(l + s.lbase)),
             IrOp::JumpTable(i, targets) => {
@@ -329,7 +376,10 @@ fn instance_scopes(caller: &mut LowerResult, callee: &LowerResult) -> Vec<usize>
         caller.scope_parents.push(map(callee.scope_parents[s]));
     }
     caller.separate_scopes.extend(callee.separate_scopes.iter().map(|&s| map(s)));
-    (0..callee.frame_objects.len()).map(|k| map(callee.object_scopes.get(k).copied().unwrap_or(0))).collect()
+    (0..callee.frame_objects.len())
+        .map(|k| map(callee.object_scopes.get(k).copied().unwrap_or(0)))
+        .chain(param_objects(callee).iter().map(|_| own))
+        .collect()
 }
 
 /// What the early passes make of `ops`: the ones every function is given
@@ -350,6 +400,7 @@ fn tidy(ops: Vec<IrOp>, objects: &[(u32, u32)], plain: &dyn std::ops::Fn(&str) -
     ir = o::forward_stack_loads(&ir);
     ir = o::propagate_copies(&ir);
     ir = o::constant_fold(&ir);
+    ir = o::read_args_in_place(&ir);
     let globals = !crate::switches::off("tidy_globals");
     ir = crate::ccp::propagate_constants(&ir, objects, &|n| globals && plain(n));
     ir = o::remove_unreachable(&ir);
@@ -420,7 +471,7 @@ pub fn inline_calls(fns: &mut [Fn], address_taken: &HashSet<String>, plain: &dyn
     }
     let mut size: Vec<i64> = fns.iter().map(|f| cost(&f.ir.ops)).collect();
     let size0 = size.clone();
-    let frames0: Vec<i64> = fns.iter().map(|f| f.ir.frame_size as i64).collect();
+    let frames0: Vec<i64> = fns.iter().map(|f| inlined_frame(&f.ir) as i64).collect();
     // The frame each function is expected to take, as gcc estimates it:
     // its own and the largest of the calls inlined into it, whose objects
     // share slots, being never wanted at once.
@@ -502,7 +553,7 @@ pub fn inline_calls(fns: &mut [Fn], address_taken: &HashSet<String>, plain: &dyn
                 let new_frame = if peaks {
                     frame.max(frame0 + frames0[t] + inlined_peak[t])
                 } else {
-                    frame + callee.frame_size as i64
+                    frame + inlined_frame(callee) as i64
                 };
                 // gcc checks these limits on every edge, a callee called
                 // once included (`can_inline_edge_by_limits_p`).
@@ -554,7 +605,8 @@ pub fn inline_calls(fns: &mut [Fn], address_taken: &HashSet<String>, plain: &dyn
                     callee
                         .frame_objects
                         .iter()
-                        .map(|(a, b)| (a + site.fbase, b + site.fbase)),
+                        .map(|(a, b)| (a + site.fbase, b + site.fbase))
+                        .chain(param_objects(callee).into_iter().map(|(_, n, first)| (site.fbase + first, site.fbase + first + n - 1))),
                 );
                 if let Some(mapped) = scopes {
                     caller.object_scopes.extend(mapped);
@@ -563,7 +615,7 @@ pub fn inline_calls(fns: &mut [Fn], address_taken: &HashSet<String>, plain: &dyn
                 caller.double_objects.extend(callee.double_objects.iter().map(|s| s + site.fbase));
                 caller.long_objects.extend(callee.long_objects.iter().map(|s| s + site.fbase));
                 caller.floating_vararg |= callee.floating_vararg;
-                caller.frame_size += callee.frame_size;
+                caller.frame_size += inlined_frame(callee);
                 caller.strings.extend(callee.strings.iter().cloned());
                 caller
                     .wide_strings
@@ -588,7 +640,8 @@ fn callee_words(callee: &LowerResult) -> VReg {
             IrOp::RetStruct { num_words, .. } => *num_words,
             _ => 0,
         })
-        .sum()
+        .sum::<VReg>()
+        + param_objects(callee).len() as VReg
 }
 
 /// Functions in an order that puts each callee before its callers, and
@@ -693,6 +746,7 @@ mod tests {
             scope_parents: Vec::new(),
             separate_scopes: Vec::new(),
             loop_trips: Vec::new(),
+            stack_params: Vec::new(),
         }
     }
 

@@ -84,6 +84,7 @@ pub(crate) fn is_pure(op: &IrOp) -> bool {
             | IrOp::BitFieldExtract { .. }
             | IrOp::BitFieldDeposit { .. }
             | IrOp::FrameAddr(..)
+            | IrOp::StackArgAddr(..)
             | IrOp::Falu2(..)
     )
 }
@@ -5778,7 +5779,7 @@ pub fn fold_address_offsets(ops: &[IrOp]) -> Vec<IrOp> {
         def_at
             .get(&b)
             .filter(|_| defs.get(&b) == Some(&1))
-            .filter(|&&d| matches!(ops[d], IrOp::LoadGlobal(..) | IrOp::FrameAddr(..) | IrOp::LoadImm(..)))
+            .filter(|&&d| matches!(ops[d], IrOp::LoadGlobal(..) | IrOp::FrameAddr(..) | IrOp::StackArgAddr(..) | IrOp::LoadImm(..)))
             .copied()
     };
     let remade: HashSet<(usize, VReg)> = folds
@@ -5895,12 +5896,14 @@ fn loop_ends(ops: &[IrOp]) -> Vec<Option<usize>> {
         .collect()
 }
 
-/// A one-instruction definition of a base (LoadGlobal, FrameAddr, LoadImm)
+/// A one-instruction definition of a base (LoadGlobal, FrameAddr,
+/// StackArgAddr, LoadImm)
 /// made into `t` instead.
 fn rename_dest(op: &IrOp, t: VReg) -> IrOp {
     match op {
         IrOp::LoadGlobal(_, n) => IrOp::LoadGlobal(t, n.clone()),
         IrOp::FrameAddr(_, k) => IrOp::FrameAddr(t, *k),
+        IrOp::StackArgAddr(_, k) => IrOp::StackArgAddr(t, *k),
         IrOp::LoadImm(_, k) => IrOp::LoadImm(t, *k),
         _ => unreachable!("only one-instruction bases are made again"),
     }

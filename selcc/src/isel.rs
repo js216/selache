@@ -153,10 +153,44 @@ pub fn select_with_name(
 
     let mut reloads: Vec<crate::gra::Reload> = Vec::new();
     let far_counts = FarCounts::new(ir);
+    let (sunk, sunk_at) = sunk_arg_loads(ir);
+    let (arg_bases, arg_addrs_unused) = stack_arg_bases(ir);
+    // A call argument loaded where it is pushed (`sunk_arg_loads`).
+    let sink = |instrs: &mut Vec<MachInstr>, arg: VReg| match sunk.get(&arg) {
+        Some(&IrOp::Load(d, b, off)) if b != 0 && off >= 0 && off % 4 == 0 && arg_bases.contains_key(&b) => {
+            emit_arg_access(instrs, d, arg_bases[&b], off, false)
+        }
+        Some(op) => emit_sunk_load(instrs, op),
+        None => {}
+    };
     // Where the instructions of the operation before began.
     let mut op_start = 0usize;
     for (ir_idx, op) in ir.iter().enumerate() {
         let prev_start = std::mem::replace(&mut op_start, instrs.len());
+        if sunk_at.contains(&ir_idx) {
+            continue;
+        }
+        // A word read or written in a stack argument's area, straight
+        // through the frame pointer (`stack_arg_bases`).
+        match *op {
+            IrOp::Load(d, b, off) | IrOp::Store(d, b, off) if b != 0 && d != b && off >= 0 && off % 4 == 0 => {
+                if let Some(&k) = arg_bases.get(&b) {
+                    emit_arg_access(&mut instrs, d, k, off, matches!(op, IrOp::Store(..)));
+                    continue;
+                }
+            }
+            IrOp::Load64(d, b, off) | IrOp::Store64(d, b, off) if b != 0 && b != d && b != d + 1 && off >= 0 => {
+                if let Some(&k) = arg_bases.get(&b) {
+                    let write = matches!(op, IrOp::Store64(..));
+                    for w in 0..2 {
+                        emit_arg_access(&mut instrs, d + w, k, 4 * (off + w as i32), write);
+                    }
+                    continue;
+                }
+            }
+            IrOp::StackArgAddr(d, _) | IrOp::Copy(d, _) | IrOp::Add(d, ..) if arg_addrs_unused.contains(&d) => continue,
+            _ => {}
+        }
         match op {
             // A DCE anchor only: the load it pins was already emitted.
             IrOp::KeepAlive(_) => {}
@@ -176,7 +210,10 @@ pub fn select_with_name(
                         // A word each, loaded on its own where put back.
                         for w in 0..2 {
                             let mut load = Vec::new();
-                            load64_word(&mut load, *base, *offset, *d as u32 + w, w == 1);
+                            match arg_bases.get(base) {
+                                Some(&k) => emit_arg_access(&mut load, *d + w, k, 4 * (*offset + w as i32), false),
+                                None => load64_word(&mut load, *base, *offset, *d as u32 + w, w == 1),
+                            }
                             instrs.push(MachInstr::compute_pass(*d as u32 + w, *v as u32 + w));
                             reloads.push(crate::gra::Reload { dst: *d as u32 + w, src: *v as u32 + w, load });
                         }
@@ -955,6 +992,7 @@ pub fn select_with_name(
                     let stack_arg_count = args.len().saturating_sub(reg_count);
                     for (i, arg) in args.iter().enumerate().rev() {
                         if i >= reg_count {
+                            sink(&mut instrs, *arg);
                             instrs.push(MachInstr {
                                 instr: Instruction::UregDagMove {
                                     pm: false,
@@ -976,6 +1014,7 @@ pub fn select_with_name(
                             break;
                         }
                         let phys = target::ARG_REGS[i];
+                        sink(&mut instrs, *arg);
                         instrs.push(MachInstr::compute_pass(
                             0xC000_0000u32 | phys as u32,
                             *arg as u32,
@@ -998,6 +1037,7 @@ pub fn select_with_name(
                     let stack_arg_count = args.len().saturating_sub(target::ARG_REGS.len());
                     for (i, arg) in args.iter().enumerate().rev() {
                         if i >= target::ARG_REGS.len() {
+                            sink(&mut instrs, *arg);
                             instrs.push(MachInstr {
                                 instr: Instruction::UregDagMove {
                                     pm: false,
@@ -1022,6 +1062,7 @@ pub fn select_with_name(
                             break;
                         }
                         let phys = target::ARG_REGS[i];
+                        sink(&mut instrs, *arg);
                         instrs.push(MachInstr::compute_pass(
                             0xC000_0000u32 | phys as u32,
                             *arg as u32,
@@ -1153,6 +1194,7 @@ pub fn select_with_name(
                 let reg_count = reg_args.unwrap_or(target::ARG_REGS.len());
                 for (i, arg) in args.iter().enumerate().rev() {
                     if i >= reg_count {
+                        sink(&mut instrs, *arg);
                         instrs.push(MachInstr {
                             instr: Instruction::UregDagMove {
                                 pm: false,
@@ -1181,6 +1223,7 @@ pub fn select_with_name(
                         break;
                     }
                     let phys = target::ARG_REGS[i];
+                    sink(&mut instrs, *arg);
                     instrs.push(MachInstr::compute_pass(
                         0xC000_0000u32 | phys as u32,
                         *arg as u32,
@@ -1345,6 +1388,7 @@ pub fn select_with_name(
                 // Stack args (beyond reg_count): push in reverse order.
                 for (i, arg) in args.iter().enumerate().rev() {
                     if i >= reg_count {
+                        sink(&mut instrs, *arg);
                         instrs.push(MachInstr {
                             instr: Instruction::UregDagMove {
                                 pm: false,
@@ -1367,6 +1411,7 @@ pub fn select_with_name(
                         break;
                     }
                     let phys = target::ARG_REGS[i];
+                    sink(&mut instrs, *arg);
                     instrs.push(MachInstr::compute_pass(
                         0xC000_0000u32 | phys as u32,
                         *arg as u32,
@@ -1480,6 +1525,7 @@ pub fn select_with_name(
                 let reg_count = reg_args.unwrap_or(target::ARG_REGS.len());
                 for (i, arg) in args.iter().enumerate().rev() {
                     if i >= reg_count {
+                        sink(&mut instrs, *arg);
                         instrs.push(MachInstr {
                             instr: Instruction::UregDagMove {
                                 pm: false,
@@ -1501,6 +1547,7 @@ pub fn select_with_name(
                         break;
                     }
                     let phys = target::ARG_REGS[i];
+                    sink(&mut instrs, *arg);
                     instrs.push(MachInstr::compute_pass(
                         0xC000_0000u32 | phys as u32,
                         *arg as u32,
@@ -3206,6 +3253,171 @@ pub fn select_with_name(
         label_positions,
         call_return_labels,
         reloads,
+    }
+}
+
+thread_local! {
+    /// Whether call arguments may be loaded where they are pushed: not in
+    /// a function that touches a volatile object, whose loads keep their
+    /// order.
+    pub static SINK_ARGS: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+}
+
+/// The loads of call arguments made where the call pushes them, not
+/// before it: each argument's vreg and its load, and where the loads
+/// stood.  A call's words are all loaded before its first push, so with
+/// more of them than registers every one spilled to be loaded again for
+/// its push (a function passing two 24-word structures on spilled all
+/// 48).  Loaded at its push, each word takes a register for one
+/// instruction.  Only a load of one word (`Load`, `LoadStackArg`) that
+/// the call alone reads, from a base set at most once, with nothing but
+/// pure operations and other loads between it and the call in its block,
+/// so that it reads the same value there; and only an argument past
+/// `ARG_REGS`, which every convention pushes.  SELCC_NO=sink_args: loaded
+/// where the IR has them.
+fn sunk_arg_loads(ir: &[IrOp]) -> (crate::det_hash::HashMap<VReg, IrOp>, crate::det_hash::HashSet<usize>) {
+    use crate::det_hash::{HashMap, HashSet};
+    let mut sunk: HashMap<VReg, IrOp> = HashMap::default();
+    let mut at: HashSet<usize> = HashSet::default();
+    if crate::switches::off("sink_args") || !SINK_ARGS.with(|s| s.get()) {
+        return (sunk, at);
+    }
+    let mut uses: HashMap<VReg, usize> = HashMap::default();
+    let mut defs: HashMap<VReg, usize> = HashMap::default();
+    let mut def_at: HashMap<VReg, usize> = HashMap::default();
+    let mut same: HashSet<VReg> = HashSet::default();
+    for (i, op) in ir.iter().enumerate() {
+        for v in crate::ir_opt::source_vregs(op) {
+            *uses.entry(v).or_insert(0) += 1;
+        }
+        for d in crate::ir_opt::dest_vregs(op) {
+            *defs.entry(d).or_insert(0) += 1;
+            def_at.insert(d, i);
+        }
+        if let IrOp::SameAs(d, _) = op {
+            same.insert(*d);
+        }
+    }
+    let between = |op: &IrOp| {
+        crate::loops::is_pure(op)
+            || matches!(
+                op,
+                IrOp::Load(..) | IrOp::LoadStackArg(..) | IrOp::LoadSub(..) | IrOp::Load64(..) | IrOp::ReadGlobal(..) | IrOp::ReadGlobal64(..) | IrOp::StackArgAddr(..) | IrOp::Nop
+            )
+    };
+    for (c, op) in ir.iter().enumerate() {
+        let args = match op {
+            IrOp::Call(_, n, a) if !n.starts_with(crate::ast::ASM_CALL_PREFIX) => a,
+            IrOp::CallIndirect(_, _, a, _) => a,
+            IrOp::CallStruct { args, .. } | IrOp::CallIndirectStruct { args, .. } => args,
+            _ => continue,
+        };
+        // How far back the call's block reaches through what may lie
+        // between a load and it.
+        let from = ir[..c].iter().rposition(|op| !between(op)).map_or(0, |k| k + 1);
+        for &a in args.iter().skip(target::ARG_REGS.len()) {
+            if uses.get(&a) != Some(&1) || defs.get(&a) != Some(&1) || same.contains(&a) {
+                continue;
+            }
+            let d = def_at[&a];
+            if d < from || d >= c {
+                continue;
+            }
+            let fixed = |b: VReg| b == 0 || (defs.get(&b) == Some(&1) && def_at[&b] < d);
+            let load = match &ir[d] {
+                IrOp::Load(_, b, _) if fixed(*b) => ir[d].clone(),
+                IrOp::LoadStackArg(..) if !crate::switches::off("stack_args") => ir[d].clone(),
+                _ => continue,
+            };
+            sunk.insert(a, load);
+            at.insert(d);
+        }
+    }
+    (sunk, at)
+}
+
+/// The values that are only ever an address in a stack argument's area
+/// (`ir_opt::stack_arg_addresses`), each with the stack argument whose
+/// word it points at, and those of them used as nothing but the base of
+/// a load or store, nor to work out one used otherwise, which
+/// `DM(k, I6)` then reaches without them.  Before, each access computed
+/// the address into an index register first: four instructions where
+/// one does.  SELCC_NO=arg_offsets: none.
+fn stack_arg_bases(ir: &[IrOp]) -> (crate::det_hash::HashMap<VReg, u32>, crate::det_hash::HashSet<VReg>) {
+    use crate::det_hash::{HashMap, HashSet};
+    let mut bases: HashMap<VReg, u32> = HashMap::default();
+    let mut unused: HashSet<VReg> = HashSet::default();
+    if crate::switches::off("arg_offsets") || crate::switches::off("stack_args") {
+        return (bases, unused);
+    }
+    for (d, (k, off)) in crate::ir_opt::stack_arg_addresses(ir) {
+        if off >= 0 && off % 4 == 0 {
+            bases.insert(d, k + (off / 4) as u32);
+        }
+    }
+    unused.extend(bases.keys().copied());
+    // An address emitted is one some use of which is not an access it
+    // reaches, or one an address emitted is worked out of.
+    loop {
+        let before = unused.len();
+        for op in ir {
+            if crate::ir_opt::dest_vregs(op).iter().any(|d| unused.contains(d)) {
+                continue;
+            }
+            let folded = match *op {
+                IrOp::Load(d, b, off) | IrOp::Store(d, b, off) if b != 0 && d != b && off >= 0 && off % 4 == 0 => Some(b),
+                // Its two words; `off` counts words.
+                IrOp::Load64(d, b, off) | IrOp::Store64(d, b, off) if b != 0 && b != d && b != d + 1 && off >= 0 => Some(b),
+                _ => None,
+            }
+            .filter(|b| bases.contains_key(b));
+            for v in crate::ir_opt::source_vregs(op) {
+                if Some(v) != folded {
+                    unused.remove(&v);
+                }
+            }
+        }
+        if unused.len() == before {
+            break;
+        }
+    }
+    (bases, unused)
+}
+
+/// Word `off / 4` of stack argument `k`'s area, read into or written
+/// from `d`: `DM(k + 1 + off / 4, I6)`.  The plain move form, which
+/// `adjust_frame_offsets` leaves as it is (see `LoadStackArg`).
+fn emit_arg_access(instrs: &mut Vec<MachInstr>, d: VReg, k: u32, off: i32, write: bool) {
+    instrs.push(MachInstr {
+        instr: Instruction::UregMemAccess {
+            pm: false,
+            i_reg: target::FRAME_PTR,
+            write,
+            lw: false,
+            ureg: d as u32,
+            offset: k as i32 + 1 + off / 4,
+        },
+        reloc: None,
+    });
+}
+
+/// A load `sunk_arg_loads` moved to its push, as its operation emits it.
+fn emit_sunk_load(instrs: &mut Vec<MachInstr>, op: &IrOp) {
+    match *op {
+        IrOp::Load(dst, 0, slot) => emit_frame_access(instrs, -slot - 1, dst as u32, false),
+        IrOp::Load(dst, base, offset) => emit_indirect_access(instrs, base as u32, dst as u32, offset, false),
+        IrOp::LoadStackArg(dst, k) => instrs.push(MachInstr {
+            instr: Instruction::UregMemAccess {
+                pm: false,
+                i_reg: target::FRAME_PTR,
+                write: false,
+                lw: false,
+                ureg: dst as u32,
+                offset: k as i32 + 1,
+            },
+            reloc: None,
+        }),
+        _ => unreachable!("only word loads are sunk: {op:?}"),
     }
 }
 

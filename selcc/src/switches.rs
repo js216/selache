@@ -12,11 +12,13 @@ use crate::det_hash::HashSet;
 use std::sync::OnceLock;
 
 /// Every switch, with what turning it off leaves.
-pub const SWITCHES: [(&str, &str); 175] = [
+pub const SWITCHES: [(&str, &str); 179] = [
     ("add_chains", "a run of constant adds whose intermediate sums nothing else reads stays one add per step"),
     ("address_regs", "a load or store through an address a loop computes or keeps goes by way of I4, set right before it"),
     ("all_late", "a loop pipelined in a SIMD region places only its loads as late as their readers let them"),
     ("alone_schedule", "a loop body's own cycles, against which pipelining it is weighed, are the longer of its chain and its busiest compute slot, not placed"),
+    ("arg_offsets", "a word of a stack argument's area read or written through its address computes the address first, not DM(k, I6)"),
+    ("args_in_place", "a by-value structure or complex parameter the caller pushed whole is copied into the callee's frame, not used where it lies"),
     ("arm_heads", "an operation both arms of an if start or end with stays in each arm"),
     ("auto_place", "each unit places its own code and data against its own budgets, instead of the link placing them all"),
     ("avail_loads", "a load every path already made, with no store since, is made again"),
@@ -137,6 +139,7 @@ pub const SWITCHES: [(&str, &str); 175] = [
     ("outer_counts", "a loop count loaded before the DO of a loop around the loop is charged ten passes, as one not known"),
     ("outer_loops", "a loop with a hardware loop inside stays a compare-and-branch loop"),
     ("outer_walks", "pointers in a loop with a loop inside are not walked in DAG registers"),
+    ("outgoing_reserve", "a function that calls keeps a frame word for each word its largest call pushes, which the pushes never use"),
     ("pair_blocks", "a store is paired with an access of a walk of another global in its own declared section"),
     ("pair_lanes", "no SIMD: neighbouring loop halves are not paired onto PEx and PEy"),
     ("pair_passes", "a hardware loop's passes run one at a time, never two at once on PEx and PEy"),
@@ -157,6 +160,7 @@ pub const SWITCHES: [(&str, &str); 175] = [
     ("sibling_counts", "loop_cost charges a DO loop counted in a register ten passes when a loop between it and the constant's load stands in the way"),
     ("simd_edges", "NOPs after SIMD mode switches, no pair set by one load, lane sums after the region"),
     ("simd_held", "a loop pipelined in a SIMD region may hold more values than there are registers"),
+    ("sink_args", "a call's pushed arguments are all loaded before its first push, not each where it is pushed"),
     ("sink_inits", "a value the entry sets to a constant stays set there, however far its first use"),
     ("sorted_rest", "the passes a pipelined loop runs outside its kernel keep the body's written order"),
     ("spill_order", "spill slots stay where their values spilled, none brought within reach of an access that shares an instruction with a compute"),

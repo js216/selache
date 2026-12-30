@@ -6335,6 +6335,7 @@ fn emit_function_with(
             if !func.is_variadic {
                 ir = ir_pass!(ir, "forward_stack_loads", ir_opt::forward_stack_loads);
                 ir = ir_pass!(ir, "propagate_copies", ir_opt::propagate_copies);
+                ir = ir_opt::read_args_in_place(&ir);
                 ir = ir_pass!(ir, "canonicalize_frame_indirect_accesses", ir_opt::canonicalize_frame_indirect_accesses);
                 ir = ir_pass!(ir, "strength_reduce_nonnegative_divisions", ir_opt::strength_reduce_nonnegative_divisions);
                 ir = ir_pass!(ir, "constant_fold", ir_opt::constant_fold);
@@ -6348,6 +6349,7 @@ fn emit_function_with(
                 ir = ir_pass!(ir, "constant_fold", ir_opt::constant_fold);
             }
             ir = ir_pass!(ir, "fold_constant_add_chains", ir_opt::fold_constant_add_chains);
+            ir = ir_opt::read_args_in_place(&ir);
             ir = ir_pass!(ir, "dead_code_eliminate", ir_opt::dead_code_eliminate);
             ir = ir_opt::select_on_compares(&ir);
             // SELCC_NO=hwloops: no hardware loops, here or in counted_loops.
@@ -6768,6 +6770,7 @@ fn emit_function_with(
         }
     }
 
+    isel::SINK_ARGS.with(|s| s.set(!lower_result.saw_volatile));
     let mut isel_result = isel::select_with_name(
         &ir,
         &func.name,
@@ -7434,11 +7437,18 @@ const FRAME_SKIP: i32 = 2;
 /// deepest spill slots that regalloc has already populated.
 /// Only non-leaf functions need this reserve; a leaf function never
 /// executes `CJUMP` so the extra words would be dead stack.
+///
+/// The argument words need none: each push goes below the one before,
+/// below the frame, and the call takes them back after it returns (its
+/// `I7 = MODIFY(I7, n)`).  The reserve kept a word of the frame for each
+/// word of the largest call's pushes, never written: a function passing
+/// two 24-word structures on kept 48.  SELCC_NO=outgoing_reserve: kept.
 const CJUMP_PUSH_RESERVE: i32 = 2;
 
 fn outgoing_push_reserve(has_calls: bool, outgoing_stack_args: u32) -> i32 {
+    let outgoing = if crate::switches::off("outgoing_reserve") { outgoing_stack_args as i32 } else { 0 };
     if has_calls {
-        CJUMP_PUSH_RESERVE + outgoing_stack_args as i32
+        CJUMP_PUSH_RESERVE + outgoing
     } else {
         0
     }
@@ -14406,9 +14416,11 @@ mod tests {
         ));
     }
 
+    /// A calling function reserves the two words CJUMP pushes, not its
+    /// calls' argument words, which go below the frame.
     #[test]
-    fn prologue_reserves_outgoing_stack_args() {
-        let prologue = build_prologue(5, &[], true, 1);
+    fn prologue_reserves_the_cjump_pushes() {
+        let prologue = build_prologue(6, &[], true, 9);
         assert!(matches!(
             prologue.first().map(|mi| mi.instr),
             Some(Instruction::Modify {
@@ -14419,7 +14431,7 @@ mod tests {
                 ..
             })
         ));
-        let epilogue = build_epilogue(5, &[], true, 1);
+        let epilogue = build_epilogue(6, &[], true, 9);
         assert!(matches!(
             epilogue.last().map(|mi| mi.instr),
             Some(Instruction::Modify {

@@ -28,6 +28,9 @@ enum LocalStorage {
     Stack(u32),
     /// Static local variable stored as a global with the given mangled name.
     Static(String),
+    /// A by-value aggregate parameter read where the caller pushed it:
+    /// its first word is stack argument `k` (`StackArgAddr(_, k)`).
+    Arg(u32),
 }
 
 /// Labels for break/continue inside loops and switch statements.
@@ -179,6 +182,8 @@ struct LowerCtx<'u> {
     counter_bounds: Vec<(String, String, u64)>,
     /// `LowerResult::loop_trips` so far.
     loop_trips: Vec<(Label, f64)>,
+    /// `LowerResult::stack_params` so far.
+    stack_params: Vec<(u32, u32)>,
     /// The arguments of the copysignf call in the binary operation being
     /// lowered whose other operand is a NaN whenever its sign source is
     /// (`copysign_meets_its_nan`).
@@ -468,6 +473,7 @@ impl LowerCtx<'_> {
             const_fn_ptr_arrays: HashMap::default(),
             counter_bounds: Vec::new(),
             loop_trips: Vec::new(),
+            stack_params: Vec::new(),
             copysign_nan_absorbed: None,
             func_address_taken: HashSet::default(),
             func_storage_taken: HashSet::default(),
@@ -2426,6 +2432,10 @@ pub struct LowerResult {
     /// The `for` loops whose passes the source tells (`jump_loop_trips`):
     /// the label their back jump goes to, and the passes.
     pub loop_trips: Vec<(Label, f64)>,
+    /// The by-value aggregate parameters read where the caller pushed
+    /// them (`LocalStorage::Arg`): the first stack argument of each and
+    /// its words.  Inlined, each becomes a frame object of the caller's.
+    pub stack_params: Vec<(u32, u32)>,
 }
 
 /// Lower a single function to IR, with knowledge of global variable names,
@@ -3719,6 +3729,10 @@ pub fn lower_function_with_known(
                 ctx.emit(IrOp::Copy(pair + 1, hi));
                 ctx.emit(IrOp::Store64(pair, 0, slot as i32));
                 ctx.locals.insert(name.clone(), LocalStorage::Stack(slot));
+            } else if is_struct_type(ty, &ctx) && w >= reg_named && used_where_pushed(ty, &ctx) {
+                let k = (w - reg_named) as u32;
+                ctx.stack_params.push((k, words[i] as u32));
+                ctx.locals.insert(name.clone(), LocalStorage::Arg(k));
             } else if is_struct_type(ty, &ctx) {
                 // Word k of the struct at byte offset 4k, as the
                 // non-variadic struct parameter is unpacked.
@@ -3828,6 +3842,19 @@ pub fn lower_function_with_known(
             // word (`slot + num_words - 1`) and writes walk upward.
             if is_struct_type(ty, &ctx) {
                 let num_words = type_size_words(ty, &ctx);
+                // Wholly on the caller's stack, the parameter is read and
+                // written where the caller pushed it: the words are the
+                // callee's own (the caller pops them after the call) and
+                // lie in the parameter's layout, word w at stack argument
+                // k + w.  Partly in ARG_REGS it is copied whole, its words
+                // wanted side by side.
+                if slot_idx >= reg_budget && used_where_pushed(ty, &ctx) {
+                    let k = (slot_idx - reg_budget) as u32;
+                    ctx.stack_params.push((k, num_words));
+                    ctx.locals.insert(name.clone(), LocalStorage::Arg(k));
+                    slot_idx += num_words as usize;
+                    continue;
+                }
                 let slot = ctx.alloc_frame(num_words);
                 let base_slot = slot + num_words - 1;
                 // Unpack the ABI-passed words through the same
@@ -3886,6 +3913,14 @@ pub fn lower_function_with_known(
             // passes let an address reach only the object it points into,
             // so with two `&z` reached the real half alone and the store
             // of the imag half was deleted as never read.
+            if ty.is_complex() && used_where_pushed(ty, &ctx) {
+                // Real then imag, upward, as the object lies in memory.
+                let k = (slot_idx - reg_budget) as u32;
+                ctx.stack_params.push((k, 2));
+                ctx.locals.insert(name.clone(), LocalStorage::Arg(k));
+                slot_idx += 2;
+                continue;
+            }
             if ty.is_complex() {
                 let imag_slot = ctx.alloc_frame(2);
                 let real_slot = imag_slot + 1;
@@ -4256,6 +4291,7 @@ pub fn lower_function_with_known(
         scope_parents: ctx.scope_parents,
         separate_scopes: Vec::new(),
         loop_trips: ctx.loop_trips,
+        stack_params: ctx.stack_params,
     })
 }
 
@@ -8445,6 +8481,7 @@ fn lower_lvalue_addr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
                             msg: format!("internal: the address of `{name}`, which is held in a register"),
                         })
                     }
+                    LocalStorage::Arg(k) => Ok(arg_addr(ctx, k)),
                     LocalStorage::Static(ref sym) => {
                         // See note on globals below: the address vreg
                         // must not be VReg 0 since isel uses 0 as the
@@ -8814,6 +8851,12 @@ fn lower_expr_inner(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
                             ctx.emit(IrOp::Copy64(dst, vreg));
                             return Ok(dst);
                         }
+                        LocalStorage::Arg(k) => {
+                            let a = arg_addr(ctx, k);
+                            let dst = ctx.alloc_pair_for(is_double_var);
+                            ctx.emit(IrOp::Load64(dst, a, 0));
+                            return Ok(dst);
+                        }
                         LocalStorage::Static(ref sym) => {
                             let dst = ctx.alloc_pair_for(is_double_var);
                             ctx.emit(IrOp::ReadGlobal64(dst, sym.clone()));
@@ -8859,6 +8902,12 @@ fn lower_expr_inner(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
                                 None => dst,
                             }
                         };
+                        Ok(dst)
+                    }
+                    LocalStorage::Arg(k) => {
+                        let a = arg_addr(ctx, k);
+                        let dst = if is_float_var { ctx.alloc_vreg_float() } else { ctx.alloc_vreg() };
+                        ctx.emit(IrOp::Load(dst, a, 0));
                         Ok(dst)
                     }
                     LocalStorage::Static(ref sym) => {
@@ -9463,6 +9512,10 @@ fn lower_expr_inner(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
                                     ctx.emit(IrOp::Copy(vreg, val));
                                     ctx.emit(IrOp::Copy(vreg + 1, val + 1));
                                 }
+                                LocalStorage::Arg(k) => {
+                                    let a = arg_addr(ctx, k);
+                                    ctx.emit(IrOp::Store64(val, a, 0));
+                                }
                                 LocalStorage::Static(ref sym) => {
                                     ctx.emit(IrOp::WriteGlobal64(val, sym.clone()));
                                 }
@@ -9513,6 +9566,10 @@ fn lower_expr_inner(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
                             }
                             LocalStorage::Reg(vreg) => {
                                 ctx.emit(IrOp::Copy(vreg, val));
+                            }
+                            LocalStorage::Arg(k) => {
+                                let a = arg_addr(ctx, k);
+                                ctx.emit(IrOp::Store(val, a, 0));
                             }
                             LocalStorage::Static(ref sym) => {
                                 ctx.emit(IrOp::StoreGlobal(val, sym.clone()));
@@ -14065,6 +14122,7 @@ fn storage_key(storage: &LocalStorage) -> String {
     match storage {
         LocalStorage::Reg(v) => format!("r{v}"),
         LocalStorage::Stack(off) => format!("s{off}"),
+        LocalStorage::Arg(k) => format!("a{k}"),
         LocalStorage::Static(name) => format!("g{name}"),
     }
 }
@@ -14579,6 +14637,12 @@ fn lower_inc_dec_64(
                         ctx.emit(IrOp::Copy64(dst, vreg));
                         dst
                     }
+                    LocalStorage::Arg(k) => {
+                        let a = arg_addr(ctx, k);
+                        let dst = ctx.alloc_vreg_pair();
+                        ctx.emit(IrOp::Load64(dst, a, 0));
+                        dst
+                    }
                     LocalStorage::Static(ref sym) => {
                         let dst = ctx.alloc_vreg_pair();
                         ctx.emit(IrOp::ReadGlobal64(dst, sym.clone()));
@@ -14593,6 +14657,10 @@ fn lower_inc_dec_64(
                     LocalStorage::Reg(vreg) => {
                         ctx.emit(IrOp::Copy(vreg, new_val));
                         ctx.emit(IrOp::Copy(vreg + 1, new_val + 1));
+                    }
+                    LocalStorage::Arg(k) => {
+                        let a = arg_addr(ctx, k);
+                        ctx.emit(IrOp::Store64(new_val, a, 0));
                     }
                     LocalStorage::Static(ref sym) => {
                         ctx.emit(IrOp::WriteGlobal64(new_val, sym.clone()));
@@ -14716,6 +14784,12 @@ fn lower_inc_dec(ctx: &mut LowerCtx, operand: &Expr, is_inc: bool, is_pre: bool)
                         ctx.emit(IrOp::Load(dst, 0, *offset as i32));
                         dst
                     }
+                    LocalStorage::Arg(k) => {
+                        let a = arg_addr(ctx, *k);
+                        let dst = ctx.alloc_vreg();
+                        ctx.emit(IrOp::Load(dst, a, 0));
+                        dst
+                    }
                     LocalStorage::Static(sym) => {
                         let dst = ctx.alloc_vreg();
                         ctx.emit(IrOp::ReadGlobal(dst, sym.clone()));
@@ -14761,6 +14835,10 @@ fn lower_inc_dec(ctx: &mut LowerCtx, operand: &Expr, is_inc: bool, is_pre: bool)
                     LocalStorage::Reg(_) => {
                         // Update the register binding to the new value.
                         ctx.locals.insert(name.clone(), LocalStorage::Reg(new_val));
+                    }
+                    LocalStorage::Arg(k) => {
+                        let a = arg_addr(ctx, *k);
+                        ctx.emit(IrOp::Store(new_val, a, 0));
                     }
                     LocalStorage::Static(sym) => {
                         ctx.emit(IrOp::StoreGlobal(new_val, sym.clone()));
@@ -15197,6 +15275,10 @@ fn lower_compound_assign(
                                 LocalStorage::Reg(vreg) => {
                                     ctx.emit(IrOp::Copy(vreg, result));
                                 }
+                                LocalStorage::Arg(k) => {
+                                    let a = arg_addr(ctx, k);
+                                    ctx.emit(IrOp::Store(result, a, 0));
+                                }
                                 LocalStorage::Static(ref sym) => {
                                     ctx.emit(IrOp::StoreGlobal(result, sym.clone()));
                                 }
@@ -15231,6 +15313,12 @@ fn lower_compound_assign(
                         ctx.emit(IrOp::Copy(dst, vreg));
                         dst
                     }
+                    LocalStorage::Arg(k) => {
+                        let a = arg_addr(ctx, k);
+                        let dst = if target_is_float { ctx.alloc_vreg_float() } else { ctx.alloc_vreg() };
+                        ctx.emit(IrOp::Load(dst, a, 0));
+                        dst
+                    }
                     LocalStorage::Static(ref sym) => {
                         let dst = if target_is_float {
                             ctx.alloc_vreg_float()
@@ -15261,6 +15349,10 @@ fn lower_compound_assign(
                     }
                     LocalStorage::Reg(vreg) => {
                         ctx.emit(IrOp::Copy(vreg, result));
+                    }
+                    LocalStorage::Arg(k) => {
+                        let a = arg_addr(ctx, k);
+                        ctx.emit(IrOp::Store(result, a, 0));
                     }
                     LocalStorage::Static(ref sym) => {
                         ctx.emit(IrOp::StoreGlobal(result, sym.clone()));
@@ -15458,6 +15550,12 @@ fn lower_compound_assign_64(
                         ctx.emit(IrOp::Copy64(dst, vreg));
                         dst
                     }
+                    LocalStorage::Arg(k) => {
+                        let a = arg_addr(ctx, k);
+                        let dst = ctx.alloc_vreg_pair();
+                        ctx.emit(IrOp::Load64(dst, a, 0));
+                        dst
+                    }
                     LocalStorage::Static(ref sym) => {
                         let dst = ctx.alloc_vreg_pair();
                         ctx.emit(IrOp::ReadGlobal64(dst, sym.clone()));
@@ -15473,6 +15571,10 @@ fn lower_compound_assign_64(
                     LocalStorage::Reg(vreg) => {
                         ctx.emit(IrOp::Copy(vreg, result));
                         ctx.emit(IrOp::Copy(vreg + 1, result + 1));
+                    }
+                    LocalStorage::Arg(k) => {
+                        let a = arg_addr(ctx, k);
+                        ctx.emit(IrOp::Store64(result, a, 0));
                     }
                     LocalStorage::Static(ref sym) => {
                         ctx.emit(IrOp::WriteGlobal64(result, sym.clone()));
@@ -17462,6 +17564,22 @@ fn is_aggregate_type(ty: &Type, ctx: &LowerCtx) -> bool {
         }
         _ => false,
     }
+}
+
+/// The address of the by-value parameter whose first word is stack
+/// argument `k`, where the caller pushed it.
+fn arg_addr(ctx: &mut LowerCtx, k: u32) -> VReg {
+    let dst = ctx.alloc_vreg_ptr();
+    ctx.emit(IrOp::StackArgAddr(dst, k));
+    dst
+}
+
+/// Whether a by-value parameter of type `ty`, a structure or a complex
+/// the caller pushed whole, is used where it lies (`LocalStorage::Arg`).
+/// Not a volatile one: its every access stays the frame copy's, as
+/// before.  SELCC_NO=args_in_place: every one is copied into the frame.
+fn used_where_pushed(ty: &Type, ctx: &LowerCtx) -> bool {
+    !crate::switches::off("args_in_place") && !object_is_volatile(ty, ctx) && type_size_words(ty, ctx) > 0
 }
 
 /// Check whether a type resolves to a struct or union (multi-word aggregate).
