@@ -248,6 +248,17 @@ pub fn emit_module_sections(
     pragma_sections: &crate::det_hash::HashMap<String, String>,
 ) -> Result<AsmModule> {
     crate::swp::set_sections(pragma_sections);
+    // An object in a code section: in one unit a section holds code or
+    // data, so the assembler would refuse the second kind; say so here,
+    // naming the object, as a function in a data section is refused below.
+    for g in &unit.globals {
+        let Some(want) = pragma_sections.get(&g.name) else { continue };
+        if CODE_SECTIONS.contains(&want.as_str()) && !unit.functions.iter().any(|f| f.name == g.name) {
+            return Err(Error::Compile {
+                msg: format!("#pragma section(\"{want}\") on object `{}`: {want} holds code, not data", g.name),
+            });
+        }
+    }
     let mut out = String::new();
     // SELCC_NO=auto_place: this unit's own budgets place what the source
     // did not.
@@ -13949,6 +13960,23 @@ mod tests {
         let m = emit_module_sections(&mut unit, &sections).unwrap();
         assert!(m.text.contains("hot."), "hot was copied into cold:\n{}", m.text);
         assert!(!m.text.contains("plain."), "plain stayed a call:\n{}", m.text);
+    }
+
+    /// An object `#pragma section` puts in a code section is refused by
+    /// name, whatever kind of object, in every code section: beside a
+    /// function there the assembler would refuse the unit.
+    #[test]
+    fn an_object_in_a_code_section_is_refused() {
+        for obj in ["static const volatile unsigned v = 5U;", "unsigned v;", "int v[4] = {1};"] {
+            for want in CODE_SECTIONS {
+                let src = format!("{obj}\nstatic unsigned f(void) {{ return 5U; }}\nunsigned g(void) {{ return f() + (unsigned)sizeof v; }}\n");
+                let mut unit = parse::parse(&src).unwrap();
+                let sections: crate::det_hash::HashMap<String, String> =
+                    [("f".to_owned(), want.to_owned()), ("v".to_owned(), want.to_owned())].into_iter().collect();
+                let err = emit_module_sections(&mut unit, &sections).err().map(|e| e.to_string()).unwrap_or_default();
+                assert!(err.contains("on object `v`"), "{obj} in {want} was not refused: {err:?}");
+            }
+        }
     }
 
     /// A function declared above its use and defined below it, named as
