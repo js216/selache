@@ -55,16 +55,17 @@
    saw the effect: aligning its L2 functions to a line was 0.8 % faster
    in selsim and 1.4 % slower on the instrument.  Found by item 160.
 
-134. [sim] A FIFO change beside a DM and a PM access to one block,
-   in a jump loop whose top has two instructions before a PM access
-   right before the change, and the loop's `R9 = R9 - 1; IF NE JUMP`
-   right after the reader: the board reads the change late and runs
-   each pass a cycle faster than selsim, which charges the PM access
-   its own miss there and reads it at once.  Also with a PM load or a
-   dual access right before the change.  Two rows of item 129's grid
-   g1 (`ll`/`ls A n1 clk`): selsim shares a miss the board pays
-   twice (8 cycles, selsim 7), so selsim now reads late.  Grids g1,
-   g2, g4, g5, g7, g8 (rows t2 a0, B) in item 129's scratch notes.
+134. [sim] Two rows of item 129's grid g1 (`ll`/`ls A n1 clk`): a
+   PM store, then `BITDEP R4 BY R2, R2 = DM(I0, M1)` beside a PM
+   access in one block, then `R6 = BFFWRP`, straight code: selsim
+   shares the pair's miss (the set two units on full of earlier
+   blocks' keys) and reads the pointer as before; the board pays two
+   misses (8 cycles, selsim 7) and reads it as changed.  In one block
+   from FLUSH CACHE every fill tried (two loads, two pair firsts, two
+   phase-0 seconds, mixed) agrees, 12 of 12 (item 134's grid g12), so
+   the set's state comes from the harness run between blocks.  The
+   jump loop rows of item 134 (g2, g4, g5, g7, g8) are fixed.
+   Found by: board grid (item 129).
 
 150. [sim] Item 92's DAG view of the bit FIFO pointer, two changes in
    a row after a jump into the code: an access step under SF is hidden
