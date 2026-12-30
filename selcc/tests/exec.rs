@@ -3021,6 +3021,51 @@ fn a_narrow_target_divides_by_a_long_long_in_64_bits() {
     assert_eq!(exec(src), 0);
 }
 
+/// A struct argument's `float` member converted from a `double` constant
+/// while the call's other arguments fill the registers: the linear
+/// allocator (SELCC_REGALLOC=linear) saved a value from the conversion's
+/// clobber in R5, the high word it had just loaded (a callmix fuzz case).
+#[test]
+fn a_double_conversion_keeps_its_high_word_among_call_arguments() {
+    let src = "
+        struct S0 { float m0[2]; long long m1; };
+        struct S1 { struct S0 m0; double m1[4]; signed char m2; struct S0 m3; unsigned short m4[1]; float m5; struct S0 m6; char m7[4]; unsigned long long m8; };
+
+        static float seen, seen1; static unsigned seen2; static long long seen3; static unsigned long long seen4; static int seen5;
+        static struct S0 f0(char a0, struct S0 a1, struct S1 a2, float a3, unsigned long long a4);
+        static __attribute__((noinline)) unsigned f3(signed char a0, struct S1 * a1, long long a2, struct S0 a3, struct S0 a4, double a5, long long a6);
+        static struct S1 gs26 = {9.5, 15.25, 60, 0.0, 3.25, 17.5, 17.5, 88, 4.25, 14.25, 42, 29, 20.25, 19.25, 23.5, 21, 0, 34, 73, 44, 83};
+        static struct S0 gs27 = {23.0, 7.5, 55};
+        static struct S0 (*const p_f0)(char, struct S0, struct S1, float, unsigned long long) = f0;
+        static unsigned (*const p_f3)(signed char, struct S1 *, long long, struct S0, struct S0, double, long long) = f3;
+
+        static struct S0 f0(char a0, struct S0 a1, struct S1 a2, float a3, unsigned long long a4)
+        {
+           unsigned acc = 750075u;
+           seen = a2.m0.m0[0]; seen1 = a3; seen2 = (unsigned)a4; seen3 = a1.m1; seen4 = a2.m8; seen5 = a0;
+           acc = acc * 31u + (unsigned)(int)(a2.m0.m0[0] * 4);
+           { struct S0 res;
+              res.m0[0] = (float)(int)((acc >> 0) & 0x3ff) * 0.25f - 64;
+              return res;
+           }
+        }
+
+        static __attribute__((noinline)) unsigned f3(signed char a0, struct S1 * a1, long long a2, struct S0 a3, struct S0 a4, double a5, long long a6)
+        {
+           unsigned acc = 942410u;
+           acc = acc * 31u + (unsigned)(int)(a4.m0[0] * 4);
+           return (unsigned)(acc * 7u + 3u);
+        }
+
+        int main(void)
+        {
+           unsigned acc = 7u;
+           acc = acc * 31u + (unsigned)((f3((signed char)92, &gs26, (long long)-63, (struct S0){11.0, 21.0, 108}, p_f0((char)116, gs27, (struct S1){28.75, 16.25, 0, 21.0, 26.5, 6.25, 28.75, 46, 0.0, 20.25, 108, 62, 17.25, 27.75, 6.25, 41, 9, 26, 107, 83, 48}, (float)-32.75, (unsigned long long)32582), (double)-17.0, (long long)-175)));
+           return (seen != 28.75f) | (seen1 != -32.75f) << 1 | (seen2 != 32582) << 2 | (seen3 != 55) << 3 | (seen4 != 48) << 4 | (seen5 != 116) << 5;
+        }";
+    assert_eq!(exec(src), 0);
+}
+
 /// The fold of a function returning through a pointer alias did `x op= v`
 /// in `int` whatever `v`'s type: `x /= 3u` divides unsigned and
 /// `x /= 2147483648ULL` in 64 bits (C99 6.5.16.2p3).

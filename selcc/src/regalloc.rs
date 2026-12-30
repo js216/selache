@@ -1501,6 +1501,10 @@ impl Allocator {
     /// statement changes moves to a free register it leaves alone, or to
     /// its spill slot; and the output registers are reserved until copied.
     fn enter_asm(&mut self, clobbers: u16, outputs: u16, spill: &mut Vec<MachInstr>) {
+        // The registers the moves before the statement loaded with its
+        // inputs: no refuge for a value it clobbers, or the move there
+        // overwrites an input (`F5:4 = ...` lost R5 to the R4 it saved).
+        let inputs = self.arg_setup_pins.iter().fold(0u16, |m, &r| m | 1 << r);
         self.release_arg_setup_pins();
         let clobbered = |phys: u8| clobbers & (1 << phys) != 0;
         let resident: Vec<(u32, u8)> = self
@@ -1525,7 +1529,10 @@ impl Allocator {
                 .chain(target::CALLEE_SAVED)
                 .copied()
                 .find(|&r| {
-                    !clobbered(r) && !self.phys_to_vreg.contains_key(&r) && !self.pinned.contains(&r)
+                    !clobbered(r)
+                        && inputs & (1 << r) == 0
+                        && !self.phys_to_vreg.contains_key(&r)
+                        && !self.pinned.contains(&r)
                 });
             if let Some(r) = refuge {
                 spill.push(MachInstr::compute_pass(r as u32, phys as u32));
@@ -3269,6 +3276,28 @@ mod tests {
         ];
         let (out, _, _) = allocate(&instrs, 0, false, &[]);
         assert_eq!(run(&out), Some(110), "{out:#?}");
+    }
+
+    #[test]
+    fn a_value_the_asm_clobbers_is_not_saved_in_one_of_its_inputs() {
+        // Five live values fill R1, R4, R8, R12 and R3, so the first free
+        // register to save R3's value from the clobber in is R5: the
+        // second input, loaded already (a `double` conversion's `F5:4`
+        // lost R5 so, a callmix fuzz case).
+        let mut instrs: Vec<MachInstr> = (0..5).map(|k| load(20 + k, 1 << k)).collect();
+        instrs.push(plain(alu(AluOp::Pass { rn: 0xC000_0000 | 4, rx: 21 })));
+        instrs.push(plain(alu(AluOp::Pass { rn: 0xC000_0000 | 5, rx: 22 })));
+        instrs.push(asm(alu(AluOp::Add { rn: 3, rx: 4, ry: 5 }), true, 1 << 3, 1 << 3));
+        instrs.push(plain(alu(AluOp::Pass { rn: 30, rx: target::ASM_OUT_SRC | 3 })));
+        let mut acc = 30;
+        for k in 0..5 {
+            instrs.push(plain(alu(AluOp::Add { rn: 40 + k, rx: acc, ry: 20 + k })));
+            acc = 40 + k;
+        }
+        instrs.push(plain(alu(AluOp::Pass { rn: target::RETURN_REG_VREG, rx: acc })));
+        instrs.push(ret());
+        let (out, _, _) = allocate(&instrs, 0, false, &[]);
+        assert_eq!(run(&out), Some(2 + 4 + 31), "{out:#?}");
     }
 
     #[test]
