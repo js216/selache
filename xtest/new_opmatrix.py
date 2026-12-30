@@ -352,7 +352,12 @@ def compound_ok(lt, op, lv, rv):
     must land in its range (C99 6.3.1.4)."""
     if lt == "fl":
         return True
-    x = {"+": lv + rv, "-": lv - rv, "*": lv * rv, "/": lv / rv}[op]
+    # Only the operator's own result: a table of all four divided by a
+    # zero right operand of `+=` (ZeroDivisionError).
+    ops = {"+": lambda: lv + rv, "-": lambda: lv - rv, "*": lambda: lv * rv, "/": lambda: lv / rv}
+    if op not in ops:
+        return True
+    x = ops[op]()
     lo, hi = randvals.bounds(lt)
     return lo - 1 < x < hi + 1
 
