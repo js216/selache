@@ -33,6 +33,11 @@ the argument expression, which converts correctly.  So every callee here
 has a twin with a local in it that the inliner refuses -- the shape that
 caught the argument-conversion bug.
 
+In its seeded mode (random_case, for new_directed.py and run.py fuzz)
+the grid is a random few types with random values under the same two
+rules, each read from a volatile, a plain or const static or a literal,
+and the cells fold into a checksum the host settles.
+
 usage: new_convmatrix.py [count] [seed]
    both are accepted and ignored: the matrix is fixed.
 """
@@ -43,6 +48,7 @@ import subprocess
 import sys
 import tempfile
 import case_header
+import randvals
 
 SCRIPT_DIR = pathlib.Path(__file__).resolve().parent
 DRAFT_DIR = SCRIPT_DIR / "draft_cases"
@@ -115,11 +121,13 @@ CHECK_PROBE = """
 """
 
 
-def to_float_cells():
+def to_float_cells(types=INT_TYPES, source=None):
+    """The int-to-float grid over `types`; `source(cty, v)`, when given,
+    spells where each value is read from."""
     helpers = []
     cells = []
     labels = []
-    for cty, tag, values in INT_TYPES:
+    for cty, tag, values in types:
         helpers.append("""static float ret_%s(%s x)
 {
    float t;
@@ -134,7 +142,7 @@ static float arg_%s(%s x)
 }
 static float inl_%s(float f) { return f; }""" % (tag, cty, tag, cty, tag))
         for v in values:
-            cast = "(%s)(%s)" % (cty, v)
+            cast = source(cty, v) if source else "(%s)(%s)" % (cty, v)
             block = ["   { %s x = %s;" % (cty, cast)]
             for name, expr in (
                 ("cast", "fsig((float)x)"),
@@ -173,11 +181,13 @@ static float inl_%s(float f) { return f; }""" % (tag, cty, tag, cty, tag))
     return "\n".join(helpers), "\n".join(cells), labels
 
 
-def from_float_cells():
+def from_float_cells(types=INT_TYPES, fvals=FLOAT_VALUES, source=None):
+    """The float-to-int grid over `types`, from the values `fvals` gives
+    each; `source(v)`, when given, spells where each value is read from."""
     helpers = []
     cells = []
     labels = []
-    for cty, tag, _ in INT_TYPES:
+    for cty, tag, _ in types:
         helpers.append("""static %s ret2_%s(float f)
 {
    %s t;
@@ -192,8 +202,8 @@ static %s arg2_%s(%s x)
 }
 static %s inl2_%s(%s x) { return x; }""" % (cty, tag, cty, cty, cty,
                                             cty, tag, cty, cty, cty, tag, cty))
-        for v in FLOAT_VALUES[tag]:
-            block = ["   { float f = %s;" % v]
+        for v in fvals[tag]:
+            block = ["   { float f = %s;" % (source(v) if source else v)]
             for name, expr in (
                 ("cast", "isig((%s)f)" % cty),
                 ("return", "isig(ret2_%s(f))" % tag),
@@ -223,7 +233,7 @@ static %s inl2_%s(%s x) { return x; }""" % (cty, tag, cty, cty, cty,
             cells.append("\n".join(block))
     packed = "\n".join(
         "struct pk2_%s { signed char t; %s a; };" % (tag, cty)
-        for cty, tag, _ in INT_TYPES)
+        for cty, tag, _ in types)
     return ("#pragma pack(push)\n#pragma pack(1)\n" + packed +
             "\n#pragma pack(pop)\n" + "\n".join(helpers),
             "\n".join(cells), labels)
@@ -260,6 +270,37 @@ def probe_host(packed, helpers, cells):
     if outs[0] != outs[1]:
         sys.exit("gcc and clang disagree on the matrix")
     return outs[0]
+
+
+def random_case(rnd):
+    """A seeded grid: one direction, a few types, random values."""
+    decls = []
+
+    def source(cty, v):
+        how = randvals.storage(rnd)
+        if how == "literal":
+            return "(%s)(%s)" % (cty, v)
+        name = "src%d" % len(decls)
+        decls.append("%s %s %s = %s;" % (how, cty, name, v))
+        return name
+
+    tags = rnd.sample([t for _, t, _ in INT_TYPES], rnd.randint(1, 4))
+    types = [x for x in INT_TYPES if x[1] in tags]
+    if rnd.random() < 0.5:
+        types = [(c, t, [randvals.lit(t, randvals.exact_int(rnd, t)) for _ in range(rnd.randint(1, 3))])
+                 for c, t, _ in types]
+        packed, (helpers, cells, _) = TO_FLOAT_PACKED, to_float_cells(types, source)
+    else:
+        fvals = {}
+        for _, t, _ in types:
+            lo, hi = randvals.bounds(t)
+            fvals[t] = [randvals.float_lit(randvals.frac_float(rnd, lo - 1, hi + 1))
+                        for _ in range(rnd.randint(1, 3))]
+        packed = ""
+        helpers, cells, _ = from_float_cells(types, fvals, lambda v: source("float", v))
+    return (packed + PRELUDE + "\n".join(decls) + "\n" + randvals.HASH_CHECK + helpers
+            + "\n\nint test_main(void)\n{\n" + cells
+            + "\n   return (int)(cell & 0x7fffffffu);\n}\n")
 
 
 def main():

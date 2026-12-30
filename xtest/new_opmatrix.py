@@ -29,6 +29,16 @@ result is converted back to.  The generator runs the whole matrix under
 UBSan first and refuses to write anything if it complains, because a
 cell that is undefined is a cell whose disagreement means nothing.
 
+In its seeded mode (random_case, for new_directed.py and run.py fuzz)
+a case is a random sample of cells, operators and compound assignments
+on random type pairs, with random values that keep every cell defined by
+construction: signed operands small enough that no promoted arithmetic
+overflows, unsigned ones anywhere, shift counts below 16 on non-negative
+left operands, nonzero divisors, float divisors powers of two, and
+floats and the integers they meet few enough bits wide that + - * are
+exact.  Each operand is a volatile, a plain or const static, or a
+literal; the cells fold into a checksum the host settles.
+
 usage: new_opmatrix.py [count] [seed]
    both are accepted and ignored: the matrix is fixed.
 """
@@ -39,6 +49,7 @@ import subprocess
 import sys
 import tempfile
 import case_header
+import randvals
 
 SCRIPT_DIR = pathlib.Path(__file__).resolve().parent
 DRAFT_DIR = SCRIPT_DIR / "draft_cases"
@@ -285,6 +296,108 @@ def emit(name, decls, cells, labels):
             + "\n\nint test_main(void)\n{\n" + cells + "\n   return (int)bad;\n}\n")
     case_header.write(DRAFT_DIR / ("%s.c" % name), header + body)
     print("%s: %d cells" % (name, len(labels)))
+
+
+COMPARES = ("==", "!=", "<", ">", "<=", ">=", "&&", "||")
+
+
+def promoted(tag):
+    return "si" if tag in ("sc", "uc", "sh", "us") else tag
+
+
+def result_unsigned(lt, rt):
+    """Whether the usual arithmetic conversions give an unsigned type."""
+    a, b = sorted((promoted(lt), promoted(rt)), key=lambda x: ("si", "ui", "sl", "ul").index(x))
+    return b == "ul" or (b == "ui" and a in ("si", "ui"))
+
+
+def operand(rnd, tag, role, with_float):
+    """A value of `tag` (a randvals tag or "fl") for its place in a cell."""
+    if tag == "fl":
+        if role == "divisor":
+            x = 2.0 ** rnd.randint(-3, 4)
+            return -x if rnd.random() < 0.5 else x
+        return randvals.small_float(rnd, 8, -4, 4)
+    _, _, signed = randvals.INTS[tag]
+    if role == "count":
+        return rnd.randint(0, 15)
+    if role == "shifted":
+        return abs(randvals.small_int(rnd, tag, (1 << 15) - 1)) if signed or promoted(tag) == "si" \
+            else abs(randvals.edge_int(rnd, tag))
+    if with_float and role == "divisor":
+        v = 1 << rnd.randint(0, 7)
+        return -v if signed and rnd.random() < 0.5 else v
+    if with_float:
+        v = randvals.small_int(rnd, tag, 1 << 12)
+    elif signed or promoted(tag) == "si":
+        v = randvals.small_int(rnd, tag, (1 << 31) - 1 if tag == "sl" else (1 << 15) - 1)
+    else:
+        v = randvals.edge_int(rnd, tag)
+    if role == "divisor" and v == 0:
+        v = rnd.choice([1, -1]) if signed else 1
+    return v
+
+
+def spell(tag, v):
+    return randvals.float_lit(v) if tag == "fl" else randvals.lit(tag, v)
+
+
+def ctype(tag):
+    return "float" if tag == "fl" else randvals.INTS[tag][0]
+
+
+def compound_ok(lt, op, lv, rv):
+    """A float right operand converted back into an integer left one
+    must land in its range (C99 6.3.1.4)."""
+    if lt == "fl":
+        return True
+    x = {"+": lv + rv, "-": lv - rv, "*": lv * rv, "/": lv / rv}[op]
+    lo, hi = randvals.bounds(lt)
+    return lo - 1 < x < hi + 1
+
+
+def random_case(rnd):
+    """A seeded sample of the operator matrix."""
+    tags = list(randvals.INTS) + ["fl"]
+    decls, cells = [], []
+
+    def place(tag, v):
+        how = randvals.storage(rnd)
+        if how == "literal":
+            return "((%s)%s)" % (ctype(tag), spell(tag, v))
+        name = "o%d" % len(decls)
+        decls.append("%s %s %s = %s;" % (how, ctype(tag), name, spell(tag, v)))
+        return name
+
+    while len(cells) < rnd.randint(30, 120):
+        op, _, float_ok, nonzero, is_shift = rnd.choice(BINOPS)
+        compound = op not in COMPARES and rnd.random() < 0.35
+        pool = tags if float_ok else tags[:-1]
+        lt, rt = rnd.choice(pool), rnd.choice(pool)
+        if compound and is_shift and rt == "fl":
+            continue
+        with_float = "fl" in (lt, rt)
+        lv = operand(rnd, lt, "shifted" if is_shift else "value", with_float)
+        rv = operand(rnd, rt, "count" if is_shift else "divisor" if nonzero else "value", with_float)
+        if compound:
+            if rt == "fl" and not compound_ok(lt, op, lv, rv):
+                continue
+            sig = sig_for(ctype(lt), lt == "fl")
+            cells.append("   { %s t = %s; t %s= %s; CHECK(%s(t)); }"
+                         % (ctype(lt), place(lt, lv), op, place(rt, rv), sig))
+            continue
+        if op in COMPARES:
+            sig = "isig"
+        elif with_float and not is_shift:
+            sig = "fsig"
+        elif result_unsigned(lt, lt if is_shift else rt):
+            sig = "usig"
+        else:
+            sig = "isig"
+        cells.append("   CHECK(%s(%s %s %s));" % (sig, place(lt, lv), op, place(rt, rv)))
+    return (PRELUDE + "\n".join(decls) + "\n" + randvals.HASH_CHECK
+            + "\n\nint test_main(void)\n{\n" + "\n".join(cells)
+            + "\n   return (int)(cell & 0x7fffffffu);\n}\n")
 
 
 def main():

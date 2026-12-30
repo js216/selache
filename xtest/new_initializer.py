@@ -61,12 +61,14 @@ def make_shape(rnd, depth, defs):
         return Shape(inner.base, [n] + inner.dims,
                      [f"[{i}]{p}" for i in range(n) for p in inner.paths])
     if depth > 0:
-        name = f"t{len(defs)}"
         members, paths = [], []
         for m in range(rnd.randint(2, 4)):
             inner = make_shape(rnd, depth - 1, defs)
             members.append(f"   {inner.member(f'm{m}')};")
             paths += [f".m{m}{p}" for p in inner.paths]
+        # Named once its members are, so a member's own struct, defined
+        # first, never takes the same name.
+        name = f"t{len(defs)}"
         defs.append("struct %s {\n%s\n};" % (name, "\n".join(members)))
         return Shape(f"struct {name}", [], paths)
     return Shape(rnd.choice(SCALARS), [], [""])

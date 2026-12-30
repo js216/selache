@@ -20,15 +20,23 @@ corpus  every case under cases/ (or the CASEs given), in name order.  Each
         the Nth case, or the named one.
 fuzz    endless random programs, case INDEX from master seed SEED (random
         unless given, always printed), the profile by INDEX in turn: csmith's
-        aggregate, hard and max, new_initcase.py's initializers (init) and
+        aggregate, hard and max, new_initcase.py's initializers (init),
         new_yarpgen.py's YARPGen programs (yarpgen, $YARPGEN or yarpgen on
-        the path).  gcc and clang settle the answer,
+        the path), one of the directed generators (directed: the case's
+        seed picks one of new_directed.py's, which it is logged as), the
+        volatile and handler programs (volatile), the mixed calls (callmix)
+        and olevels: a program of any other profile but csmith's hard and
+        max, built four times: as selcc builds it, with every SELCC_NO
+        switch off but those that bring back wrong code, and with two
+        random sets of them off, each run as a case of its own (logged
+        p=olevels o=BASE/VARIANT).  gcc and clang settle the answer,
         selcc builds it, selsim and the board must agree.  Each case appends
         one line to FUZZ_LOG (default fuzz.log): time, selcc commit, m=SEED
         n=INDEX, the case's seed and profile, verdict, board and selsim cycles,
         why= for a failure; nothing else is kept.  Stops at the first
         failure unless --forever.  -1 runs one case (with -s and -n,
-        reproduces it), -c COUNT that many; -p pins the profile.  --sim
+        reproduces it), -c COUNT that many; -p pins the profile, or names
+        one directed generator.  --sim
         judges by selsim alone, the board left to others: wrong code shows
         as SIMFAIL, and what only the board does is not looked at.
 build   build the cases (default all) into build/sel/ and stop: assembly,
@@ -78,6 +86,7 @@ import case_header
 import caselist
 import fits_part
 import new_csmith
+import new_directed
 import simcase
 
 HERE = Path(__file__).resolve().parent
@@ -137,9 +146,17 @@ RESULT = re.compile(r"\r?\ngot [0-9a-fA-F]+ ticks [0-9a-fA-F]+")
 HOST_RESULT = re.compile(r"got ([0-9a-fA-F]+)\n\Z")
 # Rust's exit status for a panic.
 PANIC = 101
-# csmith's three lanes, new_initcase.py's random initializers and
-# new_yarpgen.py's YARPGen programs.
-PROFILES = ("aggregate", "hard", "max", "init", "yarpgen")
+# csmith's three lanes, new_initcase.py's random initializers,
+# new_yarpgen.py's YARPGen programs, a directed generator, the volatile
+# and handler programs, the mixed calls, and one program at several sets
+# of optimisations.
+PROFILES = ("aggregate", "hard", "max", "init", "yarpgen", "directed", "volatile", "callmix", "olevels")
+# What `directed` draws from: new_directed.py's generators but the two
+# with a lane of their own.
+DIRECTED = sorted(set(new_directed.GENS) - {"volatile", "callmix"})
+# What olevels builds again: a program of any profile but csmith's two
+# largest, whose builds take longest.
+OLEVEL_BASES = sorted({"aggregate", "init", "yarpgen", *new_directed.GENS})
 
 
 def capped():
@@ -157,13 +174,17 @@ def tool(cmd, log, timeout=None):
     return p.returncode == 0
 
 
-def selcc(src, s, log, t=BOARD):
+def selcc(src, s, log, t=BOARD, off=None):
     """selcc on one source for target `t`, its own directory searched for
-    headers too; its exit status."""
+    headers too, with the SELCC_NO switches `off` (a comma list) if given;
+    its exit status."""
+    env = {k: v for k, v in os.environ.items() if k != "SELCC_NO"}
+    if off:
+        env["SELCC_NO"] = off
     try:
         p = subprocess.run([str(REL / "selcc"), *t.flags, f"-I{src.parent}", "-S", "-o", str(s),
                             os.path.relpath(src, HERE)], cwd=HERE, capture_output=True, text=True,
-                           preexec_fn=capped, timeout=COMPILE_TIMEOUT)
+                           preexec_fn=capped, timeout=COMPILE_TIMEOUT, env=env)
     except subprocess.TimeoutExpired:
         log.append(f"selcc: error: no result in {COMPILE_TIMEOUT} s, killed (a hang)\n")
         return -signal.SIGKILL
@@ -171,10 +192,11 @@ def selcc(src, s, log, t=BOARD):
     return p.returncode
 
 
-def build_sel(src, expect, out, sources=(), t=BOARD):
+def build_sel(src, expect, out, sources=(), t=BOARD, off=None):
     """selcc, selas, seld, selload for target `t`: out/NAME.{s,doj,dxe} and
-    NAME.0xEXPECT.ldr, each of `sources` compiled beside it and linked in.
-    Returns (ldr or None, build output)."""
+    NAME.0xEXPECT.ldr, each of `sources` compiled beside it and linked in,
+    selcc with the SELCC_NO switches `off`.  Returns (ldr or None, build
+    output)."""
     name, log = src.stem, []
     out.mkdir(parents=True, exist_ok=True)
     dxe = out / f"{name}.dxe"
@@ -185,7 +207,7 @@ def build_sel(src, expect, out, sources=(), t=BOARD):
     for f in [src, *sources]:
         stem = name if f == src else f"{name}__{f.stem}"
         s, doj = out / f"{stem}.s", out / f"{stem}.doj"
-        if selcc(f, s, log, t) != 0 or not tool([REL / "selas", "-proc", t.proc, "-o", doj, s], log):
+        if selcc(f, s, log, t, off) != 0 or not tool([REL / "selas", "-proc", t.proc, "-o", doj, s], log):
             return None, "".join(log)
         objs.append(doj)
     ok = (tool([REL / "seld", "-proc", t.proc, "-T", LDF, "-o", dxe, *objs, t.archive], log)
@@ -340,10 +362,11 @@ def prepare_corpus(key, src, board_too, evb=False):
     return p
 
 
-def build_evb(p, sources, out):
-    """The case built again for the evaluation board into p.evb_ldr; False,
-    with the verdict set, when that build fails."""
-    p.evb_ldr, log = build_sel(p.src, p.expect, out, sources, EVB)
+def build_evb(p, sources, out, off=None):
+    """The case built again for the evaluation board into p.evb_ldr, selcc
+    with the SELCC_NO switches `off`; False, with the verdict set, when
+    that build fails."""
+    p.evb_ldr, log = build_sel(p.src, p.expect, out, sources, EVB, off)
     if p.evb_ldr is not None:
         return True
     p.log += log
@@ -387,22 +410,52 @@ def fuzz_seed(master, i):
     return (master + i * 2654435761) % 4294967296
 
 
+def generator(profile, seed):
+    """The case name and generator command line for `profile` at `seed`."""
+    stem = f"{seed:08x}"
+    if profile == "init":
+        return f"cctest_init_{stem}", ["new_initcase.py", "--report", "--seed", str(seed)]
+    if profile == "yarpgen":
+        return f"cctest_yarpgen_{stem}", ["new_yarpgen.py", "--report", "--seed", str(seed)]
+    if profile in new_directed.GENS:
+        return f"cctest_{profile}_{stem}", ["new_directed.py", "--report", "--seed", str(seed), "--gen", profile]
+    return f"cctest_csmith_{stem}", ["new_csmith.py", "--report", "--seed", str(seed), "--profile", profile]
+
+
+def switches():
+    """Every SELCC_NO switch but those that bring back wrong code."""
+    text = (ROOT / "selcc" / "src" / "switches.rs").read_text()
+    return [n for n, what in re.findall(r'^\s+\("([a-z0-9_]+)", "(.*)"\),$', text, re.M)
+            if "wrong code" not in what]
+
+
+def olevel_variants(seed):
+    """olevels' builds of the program of `seed`: (name, SELCC_NO list or
+    None), selcc's own first."""
+    safe = switches()
+    out = [("base", None), ("none", ",".join(safe))]
+    for k in (1, 2):
+        r = random.Random(f"olevels:{seed}:{k}")
+        out.append((f"r{k}", ",".join(n for n in safe if r.random() < 0.3) or safe[0]))
+    return out
+
+
 def prepare_fuzz(i, master, profile, evb=False):
+    """Case i of the fuzz run: a Prepared, or for olevels a list of them,
+    one a build."""
     seed = fuzz_seed(master, i)
     stem = f"{seed:08x}"
     out = HERE / "build" / "fuzz" / "cases"
     out.mkdir(parents=True, exist_ok=True)
-    if profile == "init":
-        p = Prepared(i, f"cctest_init_{stem}")
-        argv = ["new_initcase.py", "--report", "--seed", str(seed)]
-    elif profile == "yarpgen":
-        p = Prepared(i, f"cctest_yarpgen_{stem}")
-        argv = ["new_yarpgen.py", "--report", "--seed", str(seed)]
-    else:
-        p = Prepared(i, f"cctest_csmith_{stem}")
-        argv = ["new_csmith.py", "--report", "--seed", str(seed), "--profile", profile]
+    base = profile
+    if profile == "directed":
+        profile = base = random.Random(f"directed:{seed}").choice(DIRECTED)
+    elif profile == "olevels":
+        base = random.Random(f"olevels:{seed}").choice(OLEVEL_BASES)
+    name, argv = generator(base, seed)
+    p = Prepared(i, name)
     p.extra = {"seed": seed, "stem": stem, "profile": profile,
-               "argv": " ".join(argv if profile in ("init", "yarpgen") else new_csmith.csmith_argv(seed, profile))}
+               "argv": " ".join(new_csmith.csmith_argv(seed, base) if argv[0] == "new_csmith.py" else argv)}
     t0 = time.monotonic()
     r = subprocess.run([sys.executable, str(HERE / argv[0]), *argv[1:], "--out-dir", str(out)],
                        capture_output=True, text=True, preexec_fn=capped)
@@ -418,17 +471,38 @@ def prepare_fuzz(i, master, profile, evb=False):
         return p
     p.expect = rep["expect"]
     p.src = out / f"{p.name}.c"
+    if profile != "olevels":
+        return build_fuzz(p, out, evb)
+    # Each build from a copy of its own, so each cleans up after itself.
+    builds = []
+    text = p.src.read_text()
+    p.src.unlink()
+    for label, off in olevel_variants(seed):
+        q = Prepared(i, f"{p.name}_{label}")
+        q.expect, q.extra = p.expect, {**p.extra, "o": f"{base}/{label}", "off": off}
+        q.src = out / f"{q.name}.c"
+        q.src.write_text(text)
+        builds.append(build_fuzz(q, out, evb, off))
+    return builds
+
+
+def build_fuzz(p, out, evb, off=None):
+    """Build a generated case into `out`, selcc with the SELCC_NO switches
+    `off`, and run it in selsim."""
     t0 = time.monotonic()
-    p.ldr, p.log = build_sel(p.src, p.expect, out)
+    p.ldr, p.log = build_sel(p.src, p.expect, out, off=off)
     p.extra["b"] = time.monotonic() - t0
     if p.ldr is None:
         big = fits_part.too_big(p.log)
         p.verdict, p.why = ("REJECT", f"too big for the part: {big}") if big else ("BUILDFAIL", first_error(p.log))
         return p
+    if "SELCC_NO" in p.log:
+        p.verdict, p.why = "BUILDFAIL", next(l for l in p.log.splitlines() if "SELCC_NO" in l)[:160]
+        return p
     p.dxe = out / f"{p.name}.dxe"
     if evb:
         t0 = time.monotonic()
-        ok = build_evb(p, (), EVB.build / "fuzz" / "cases")
+        ok = build_evb(p, (), EVB.build / "fuzz" / "cases", off)
         p.extra["b"] += time.monotonic() - t0
         if not ok:
             return p
@@ -823,7 +897,7 @@ def fuzz(args):
         why = " ".join(str(why).split())[:100]
         on_evb = f" evb={evb or '-'}" if evbfeed else ""
         line = (f"{time.strftime('%Y-%m-%dT%H:%M:%S%z')} {commit} m={seed} n={p.key} s={e['seed']} "
-                f"p={e['profile']} {status} board={board or '-'} sim={sim or '-'}{on_evb} lines={e.get('lines', 0)} "
+                f"p={e['profile']}{' o=' + e['o'] if 'o' in e else ''} {status} board={board or '-'} sim={sim or '-'}{on_evb} lines={e.get('lines', 0)} "
                 f"g={e.get('g', 0):.1f} b={e.get('b', 0):.1f} t={e.get('m', 0):.1f}")
         logf.write(f"{line} why={why}\n" if why else line + "\n")
         logf.flush()
@@ -831,6 +905,8 @@ def fuzz(args):
         if status not in ("PASS", "REJECT"):
             n["fail"] += 1
             print(f"  reproduce: ./run.py fuzz -s {seed} -n {p.key} -p {e['profile']} -1", flush=True)
+            if e.get("off"):
+                print(f"  this build: SELCC_NO={e['off']}", flush=True)
 
     def clean(p):
         for d in (HERE / "build" / "fuzz" / "cases", EVB.build / "fuzz" / "cases"):
@@ -886,7 +962,8 @@ def fuzz(args):
           f"{'selsim only' if sim_only else 'board ' + feed.board.host}{' and the evb' if evbfeed else ''}, "
           f"selcc {commit}", flush=True)
     try:
-        for p, _ in pipeline(jobs(), lambda i, m, pr: prepare_fuzz(i, m, pr, use_evb)):
+        for p in (q for got, _ in pipeline(jobs(), lambda i, m, pr: prepare_fuzz(i, m, pr, use_evb))
+                  for q in (got if isinstance(got, list) else [got])):
             if p.verdict:
                 clean(p)
                 if p.verdict == "REJECT":

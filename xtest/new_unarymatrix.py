@@ -26,6 +26,14 @@ negating or stepping one cannot overflow a signed type, which would be
 undefined.  The generator runs the whole matrix under UBSan first and
 refuses to write anything if it complains.
 
+In its seeded mode (random_case, for new_directed.py and run.py fuzz)
+a case is a random sample of casts and unary cells with random values
+under the same rules: any value for an integer cast, one a float holds
+exactly for a cast to float, a float in range of the integer it becomes,
+and values that negating or stepping cannot overflow.  Each operand is
+a volatile, a plain or const static, or a literal; the cells fold into a
+checksum the host settles.
+
 usage: new_unarymatrix.py [count] [seed]
    both are accepted and ignored: the matrix is fixed.
 """
@@ -36,6 +44,7 @@ import subprocess
 import sys
 import tempfile
 import case_header
+import randvals
 
 SCRIPT_DIR = pathlib.Path(__file__).resolve().parent
 DRAFT_DIR = SCRIPT_DIR / "draft_cases"
@@ -271,6 +280,62 @@ def emit(name, decls, cells, labels):
             + "\n\nint test_main(void)\n{\n" + cells + "\n   return (int)bad;\n}\n")
     case_header.write(DRAFT_DIR / ("%s.c" % name), header + body)
     print("%s: %d cells" % (name, len(labels)))
+
+
+def random_case(rnd):
+    """A seeded sample of the cast grid and the unary cells."""
+    decls, cells = [], []
+
+    def place(cty, text):
+        how = randvals.storage(rnd)
+        if how == "literal":
+            return "((%s)%s)" % (cty, text)
+        name = "u%d" % len(decls)
+        decls.append("%s %s %s = %s;" % (how, cty, name, text))
+        return name
+
+    while len(cells) < rnd.randint(30, 120):
+        sty, stag, sfloat = rnd.choice(TYPES)
+        dty, dtag, dfloat = rnd.choice(TYPES)
+        if rnd.random() < 0.5:
+            if sfloat:
+                if dfloat:
+                    v = randvals.small_float(rnd, 24, -30, 30)
+                else:
+                    lo, hi = randvals.bounds(dtag)
+                    v = randvals.frac_float(rnd, lo - 1, hi + 1)
+                text = randvals.float_lit(v)
+            else:
+                v = randvals.exact_int(rnd, stag) if dfloat else randvals.edge_int(rnd, stag)
+                text = randvals.lit(stag, v)
+            cells.append("   CHECK(%s((%s)%s));" % (sig_for(dty, dfloat), dty, place(sty, text)))
+            continue
+        if sfloat:
+            text = randvals.float_lit(randvals.small_float(rnd, 16, -8, 4))
+        else:
+            lo, hi = randvals.bounds(stag)
+            text = randvals.lit(stag, rnd.randint(lo + 1, hi - 1))
+        x = place(sty, text)
+        narrow = not sfloat and stag in ("sc", "uc", "sh", "us")
+        psig = sig_for("int" if narrow else sty, sfloat)
+        form = rnd.randint(0, 8)
+        if form == 0:
+            cells.append("   CHECK(%s(-%s));" % (psig, x))
+        elif form == 1:
+            cells.append("   CHECK(%s(+%s));" % (psig, x))
+        elif form == 2 and not sfloat:
+            cells.append("   CHECK(%s(~%s));" % (psig, x))
+        elif form == 3:
+            cells.append("   CHECK(isig(!%s));" % x)
+        elif form == 4:
+            cells.append("   CHECK(isig(%s ? 1 : 0));" % x)
+        else:
+            step = ("++t", "--t", "t++", "t--", "t++")[form - 4]
+            sig = sig_for(sty, sfloat)
+            cells.append("   { %s t = %s; CHECK(%s(%s)); CHECK(%s(t)); }" % (sty, x, sig, step, sig))
+    return (PRELUDE + "\n".join(decls) + "\n" + randvals.HASH_CHECK
+            + "\n\nint test_main(void)\n{\n" + "\n".join(cells)
+            + "\n   return (int)(cell & 0x7fffffffu);\n}\n")
 
 
 def main():
