@@ -24,3 +24,6 @@ resolver = "2"
 inherits = "release"
 overflow-checks = true
 debug-assertions = true
+
+[profile.release.package.selsim]
+codegen-units = 1
