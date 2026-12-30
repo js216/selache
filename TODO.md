@@ -55,6 +55,18 @@
    (per-function data kept for the whole unit, quadratic tables over
    a 25 KB expression) and bring it down, then correct the comment.
 
+133. [sim] FPACK whose rounding carries past the largest short float
+   sets SV on the board, not in selsim.  insn_fuzz seed 98980171
+   block 108 (SIMD): `R6 = ROT R15 BY 86` (S6 0xC3FFFFFF), ...,
+   `R10 = FPACK F6` (S10 0xFFFF in both), then `IF SV R11 = LEFTZ R0`:
+   the board runs it in PEy (S11 0x1A), selsim does not (S11 the
+   loaded word).  Grid, SISD and SIMD alike: 0xC3FFFFFF, 0x43FFFFFF
+   and 0x43FFF800 (exponent 135, rounding up to 2^9) pack to 0x7FFF
+   with SV on the board, without in selsim; 0x43FFF7FF and 0x437FFFFF
+   pack without SV in both, exponents above 135 with SV in both.
+   `fpack` saturates the rounded value with `min(0x7FFF)` and returns
+   SV false there.  Grids r11 and r12 in the triage-2 scratch notes.
+
 # New items (other)
 
 132. [tooling] The workspace tests never run selcc's linear allocator
