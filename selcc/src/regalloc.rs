@@ -16,6 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::mach::MachInstr;
 use crate::target;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use selinstr::encode::{
     AluOp, BranchTarget, ComputeOp, CondCompute, FaluOp, Instruction, LoopCounter, MemAccess, MemWidth, MulOp,
@@ -23,6 +24,21 @@ use selinstr::encode::{
 };
 
 const DAG_M_ZERO: u8 = 5;
+
+static VERIFY: AtomicBool = AtomicBool::new(false);
+
+/// Arm both allocators' self-checks (`verifying`) for the rest of the
+/// process, as SELCC_VERIFY does: for a program that compiles in
+/// process, such as a test binary.
+pub fn arm_verify() {
+    VERIFY.store(true, Ordering::Relaxed);
+}
+
+/// Whether the allocators check their own claims: SELCC_VERIFY set, or
+/// `arm_verify` called.
+pub fn verifying() -> bool {
+    VERIFY.load(Ordering::Relaxed) || std::env::var("SELCC_VERIFY").is_ok()
+}
 
 /// Rewrite virtual register references in a list of machine instructions,
 /// mapping them to physical registers R0-R15.
@@ -75,7 +91,7 @@ pub fn allocate(
     if alloc.share_spills {
         alloc.stretch = spill_stretches(instrs, num_params, label_positions);
     }
-    alloc.verify_stretches = std::env::var("SELCC_VERIFY").is_ok();
+    alloc.verify_stretches = verifying();
     let mut out = Vec::new();
     let mut index_map = Vec::with_capacity(instrs.len());
 
@@ -86,7 +102,7 @@ pub fn allocate(
     // different map.  Nothing checked that until a hardware loop -- whose
     // back edge is not a branch in the stream -- carried a stale map into
     // its own body and a spill landed inside it.
-    let verifying = std::env::var("SELCC_VERIFY").is_ok();
+    let verifying = verifying();
     let mut map_in: Vec<BTreeMap<u32, u8>> = Vec::new();
     let mut map_out: Vec<BTreeMap<u32, u8>> = Vec::new();
 

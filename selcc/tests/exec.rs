@@ -45,6 +45,7 @@ fn run(src: &str) -> Run {
 
 /// `run`, with more assembly sources linked in.
 fn run_with_asm(src: &str, extra: &[&str]) -> Run {
+    setup();
     let n = COUNTER.fetch_add(1, Ordering::SeqCst);
     let dir = std::env::temp_dir().join(format!("selcc_exec_{}_{n}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -90,9 +91,30 @@ fn run_with_asm(src: &str, extra: &[&str]) -> Run {
     }
 }
 
+/// Whether this is the `exec_linear` binary, which runs these tests
+/// again under the linear allocator (SELCC_NO=graph), but for the few
+/// whose cost goes to what only the graph allocator does.
+fn linear_run() -> bool {
+    env!("CARGO_CRATE_NAME") == "exec_linear"
+}
+
+/// What a test binary turns off and arms before its first compile.
+fn setup() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        if linear_run() {
+            selcc::switches::turn_off(&["graph"]);
+            // The linear allocator's self-check costs little here (the
+            // graph one's would add half again to the graph run).
+            selcc::regalloc::arm_verify();
+        }
+    });
+}
+
 /// Whether this run uses the graph allocator and the loop passes.
 fn graph() -> bool {
-    std::env::var("SELCC_REGALLOC").as_deref() != Ok("linear")
+    setup();
+    std::env::var("SELCC_REGALLOC").as_deref() != Ok("linear") && !selcc::switches::off("graph")
 }
 
 fn exec(src: &str) -> u32 {
@@ -1491,7 +1513,10 @@ fn twins_are_set_before_the_simd_switch() {
                  return ok; }";
     let run = run(src);
     assert_eq!(run.r0, 1, "{}", run.asm);
-    assert!(run.asm.contains("BIT SET MODE1 0x200000"), "no SIMD region:\n{}", run.asm);
+    // Pairing is a loop pass of the graph allocator's; the linear one's
+    // code has no switch to look after, and a region in it would say the
+    // linear run is not linear.
+    assert_eq!(run.asm.contains("BIT SET MODE1 0x200000"), graph(), "a SIMD region under the graph allocator only:\n{}", run.asm);
     let lines: Vec<&str> = run.asm.lines().map(str::trim).collect();
     for (k, l) in lines.iter().enumerate() {
         if l.starts_with("BIT SET MODE1 0x200000") {
@@ -1588,6 +1613,12 @@ fn walks_by_different_strides_keep_their_own_steps() {
 /// compute the same.
 #[test]
 fn a_restrict_store_lets_the_next_iteration_start() {
+    // Pipelining and pairing are the point, the graph allocator's alone;
+    // the linear run would spend minutes on the values the graph run
+    // checks.
+    if linear_run() {
+        return;
+    }
     let src = |q: &str| {
         format!(
             "float x[600], w[600], y[600], z[600];
@@ -1604,7 +1635,10 @@ fn a_restrict_store_lets_the_next_iteration_start() {
     let (plain, fast) = (run(&src("")), run(&src("restrict")));
     assert_eq!(plain.r0, 1, "{}", plain.asm);
     assert_eq!(fast.r0, 1, "{}", fast.asm);
-    assert!(fast.cycles * 4 < plain.cycles * 3, "restrict {} cycles, plain {}:\n{}", fast.cycles, plain.cycles, fast.asm);
+    // The linear allocator pipelines no loop, restrict or not.
+    if graph() {
+        assert!(fast.cycles * 4 < plain.cycles * 3, "restrict {} cycles, plain {}:\n{}", fast.cycles, plain.cycles, fast.asm);
+    }
 }
 
 /// Two walks of one restrict pointer, a store a word ahead of the load:
@@ -1632,6 +1666,12 @@ fn walks_of_one_restrict_pointer_keep_their_order() {
 /// sums gives exactly.
 #[test]
 fn seven_tap_pairs_over_restrict_pointers_overlap() {
+    // Pipelining and pairing are the point, the graph allocator's alone;
+    // the linear run would spend minutes on the values the graph run
+    // checks.
+    if linear_run() {
+        return;
+    }
     let src = |q: &str| {
         format!(
             "float lo[400], hi[400], out[200], want[200];
@@ -1656,7 +1696,10 @@ fn seven_tap_pairs_over_restrict_pointers_overlap() {
     let (plain, fast) = (run(&src("")), run(&src("restrict")));
     assert_eq!(plain.r0, 1, "{}", plain.asm);
     assert_eq!(fast.r0, 1, "{}", fast.asm);
-    assert!(fast.cycles < plain.cycles, "restrict {} cycles, plain {}:\n{}", fast.cycles, plain.cycles, fast.asm);
+    // The linear allocator overlaps no loop, restrict or not.
+    if graph() {
+        assert!(fast.cycles < plain.cycles, "restrict {} cycles, plain {}:\n{}", fast.cycles, plain.cycles, fast.asm);
+    }
 }
 
 /// An address before the start of an object in a static initializer
@@ -2789,6 +2832,12 @@ fn a_global_loaded_again_reads_its_value() {
 /// must leave them as the passes one at a time would.
 #[test]
 fn passes_in_pairs_match_passes_one_at_a_time() {
+    // Pipelining and pairing are the point, the graph allocator's alone;
+    // the linear run would spend minutes on the values the graph run
+    // checks.
+    if linear_run() {
+        return;
+    }
     let src = "static float a[1100], b[1100], c[1100], ra[1100], rb[1100];
          static volatile unsigned counts[12] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 999, 1000};
          static volatile int apart[3] = {0, 1, -1};
@@ -2823,7 +2872,10 @@ fn passes_in_pairs_match_passes_one_at_a_time() {
            return 1; }";
     let run = run(src);
     assert_eq!(run.r0, 1, "{}", run.asm);
-    assert!(run.asm.contains("BIT SET MODE1 0x200000"), "no loop ran in pairs:\n{}", run.asm);
+    // Pairing is a loop pass of the graph allocator's.
+    if graph() {
+        assert!(run.asm.contains("BIT SET MODE1 0x200000"), "no loop ran in pairs:\n{}", run.asm);
+    }
 }
 
 /// A fold of a float constant gives what the chip computes for the same

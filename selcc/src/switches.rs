@@ -190,22 +190,49 @@ pub const SWITCHES: [(&str, &str); 175] = [
     ("zero_modify", "an access at a walked pointer that leaves it where it is takes an offset of 0, not a post-modify by M5"),
 ];
 
-fn names() -> &'static HashSet<String> {
-    static NAMES: OnceLock<HashSet<String>> = OnceLock::new();
-    NAMES.get_or_init(|| {
-        let set: HashSet<String> = std::env::var("SELCC_NO")
-            .unwrap_or_default()
-            .split(',')
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .collect();
-        // A name that is no switch turns nothing off, and a case run
-        // "without" it would prove nothing: say so.
-        for n in &set {
-            if !SWITCHES.iter().any(|(s, _)| s == n) {
-                eprintln!("selcc: SELCC_NO: no switch named {n}");
-            }
+static NAMES: OnceLock<HashSet<String>> = OnceLock::new();
+
+/// What SELCC_NO names, each name that is no switch said.
+fn from_env() -> HashSet<String> {
+    let set: HashSet<String> = std::env::var("SELCC_NO")
+        .unwrap_or_default()
+        .split(',')
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    // A name that is no switch turns nothing off, and a case run
+    // "without" it would prove nothing: say so.
+    for n in &set {
+        if !SWITCHES.iter().any(|(s, _)| s == n) {
+            eprintln!("selcc: SELCC_NO: no switch named {n}");
         }
+    }
+    set
+}
+
+fn names() -> &'static HashSet<String> {
+    names_with(&[])
+}
+
+/// Turn `extra` off for the rest of the process, on top of SELCC_NO, as
+/// if SELCC_NO named them too: for a program that compiles in process,
+/// such as a test binary that runs every case without an optimization.
+/// It must come before the first compile, which fixes the set; called
+/// later, it panics unless the set already holds `extra`.
+pub fn turn_off(extra: &[&str]) {
+    for n in extra {
+        assert!(SWITCHES.iter().any(|(s, _)| s == n), "no switch named {n}");
+    }
+    let set = names_with(extra);
+    let missing: Vec<_> = extra.iter().filter(|n| !set.contains(**n)).collect();
+    assert!(missing.is_empty(), "switches::turn_off after the first compile: {missing:?} stay on");
+}
+
+/// The set, made from SELCC_NO and `extra` if it is not made yet.
+fn names_with(extra: &[&str]) -> &'static HashSet<String> {
+    NAMES.get_or_init(|| {
+        let mut set = from_env();
+        set.extend(extra.iter().map(|s| s.to_string()));
         set
     })
 }

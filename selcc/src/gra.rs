@@ -2600,7 +2600,7 @@ pub fn try_allocate(
         }
     };
 
-    if std::env::var("SELCC_VERIFY").is_ok() {
+    if crate::regalloc::verifying() {
         let label_at: BTreeMap<u32, usize> = label_of(&index).into_iter().map(|(l, i)| (l, i.min(stream.len()))).collect();
         verify_colouring(&stream, &label_at, &map);
     }
