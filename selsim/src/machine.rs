@@ -2493,7 +2493,7 @@ pub struct Machine<'p> {
     /// (instruction, value read, the register's own value, condition,
     /// whether that pointer has it hold, the cycle from which a branch
     /// sees every change still to come then).
-    sf_dag: [Option<(u64, u32, u32, u8, bool, u64)>; 64],
+    sf_dag: SfDag,
     /// The `sf_dag` entries a read as a register does not see.
     sf_dag_acc_only: u64,
     /// In SIMD, a branch with an ELSE compute: (instruction, whether
@@ -3598,7 +3598,7 @@ impl<'p> Machine<'p> {
             cond_false: std::cell::Cell::new(u64::MAX),
             fwd_miss: std::cell::Cell::new([None, None]),
             sf_tested: std::cell::Cell::new([None, None]),
-            sf_dag: [None; 64],
+            sf_dag: SfDag::default(),
             sf_dag_acc_only: 0,
             else_fifo: None,
             sf_restored: (u64::MAX, 0),
@@ -6365,7 +6365,7 @@ impl<'p> Machine<'p> {
         for k in 0..64 {
             let moved = if real { own[k] != dag_before[k] } else { alt[k] != own[k] };
             if moved {
-                self.sf_dag[k] = Some((now, alt[k], own[k], c, early, catch));
+                self.sf_dag.set(k, Some((now, alt[k], own[k], c, early, catch)));
                 let bit = 1u64 << k;
                 self.sf_dag_acc_only = if acc_only && k & 15 >= 8 { self.sf_dag_acc_only | bit } else { self.sf_dag_acc_only & !bit };
             }
@@ -6374,7 +6374,11 @@ impl<'p> Machine<'p> {
 
     /// The DAG registers: I0-I15, M0-M15, L0-L15, B0-B15.
     fn dag_regs(&self) -> [u32; 64] {
-        std::array::from_fn(|k| self.dag_reg(k))
+        let mut out = [0; 64];
+        for (part, regs) in out.chunks_exact_mut(16).zip([&self.i, &self.m, &self.l, &self.b]) {
+            part.copy_from_slice(regs);
+        }
+        out
     }
 
     fn dag_reg(&self, k: usize) -> u32 {
@@ -6417,7 +6421,9 @@ impl<'p> Machine<'p> {
             Instruction::JumpElseMove { dm, .. } => [usize::from(dm.i_reg & 7), 16 + usize::from(dm.m_reg & 7)],
             _ => [usize::MAX; 2],
         };
-        for k in 0..64 {
+        // A register with no entry reads its own value (most of them,
+        // nearly always).
+        for k in self.sf_dag.held() {
             let extra = if else_dag.contains(&k) { self.flag_held.saturating_sub(self.cond_wait) } else { 0 };
             // Once a branch sees every change of the pointer that was
             // still to come when the entry was made, the register reads
@@ -6428,7 +6434,7 @@ impl<'p> Machine<'p> {
             // JUMP (M8, I13), ELSE ..., DM(I0, M1) = R12` not taken stores
             // by I0 as stepped; insn_fuzz seed 1136943711, block 18).
             if self.sf_dag[k].is_some_and(|e| e.0 < self.instret && self.sf_dag_then(false) >= e.5) {
-                self.sf_dag[k] = None;
+                self.sf_dag.set(k, None);
                 continue;
             }
             if let Some(v) = self.sf_dag_read(k, read == Some(k), extra) {
@@ -6445,7 +6451,7 @@ impl<'p> Machine<'p> {
                 // as stepped, a NOP or none, then `PM(-1, I8) = R1` or PX
                 // stores by I8 as not stepped; insn_fuzz seed 1113732114,
                 // block 19).
-                self.sf_dag[k] = None;
+                self.sf_dag.set(k, None);
             }
         }
         put
@@ -6478,9 +6484,9 @@ impl<'p> Machine<'p> {
     /// write no I8, or NOPs and a NOP more, by I8 as not stepped;
     /// insn_fuzz seed 1136943728, block 4).
     fn sf_dag_restore(&mut self, put: Vec<(usize, u32, u32)>, dag_before: &[u32; 64]) {
-        for k in 0..64 {
-            if self.sf_dag[k].is_some() && !put.iter().any(|e| e.0 == k) && self.dag_reg(k) != dag_before[k] {
-                self.sf_dag[k] = None;
+        for k in self.sf_dag.held() {
+            if !put.iter().any(|e| e.0 == k) && self.dag_reg(k) != dag_before[k] {
+                self.sf_dag.set(k, None);
             }
         }
         self.sf_restored = (self.instret, 0);
@@ -6491,7 +6497,7 @@ impl<'p> Machine<'p> {
                     self.sf_restored.1 |= 1 << k;
                 }
             } else {
-                self.sf_dag[k] = None;
+                self.sf_dag.set(k, None);
             }
         }
     }
@@ -10242,8 +10248,8 @@ impl<'p> Machine<'p> {
     }
 
     /// The registers a compute reads, for the forwarding-stall model.
-    fn compute_reads(op: &ComputeOp) -> Vec<u32> {
-        let mut v = Vec::new();
+    fn compute_reads(op: &ComputeOp) -> RegList {
+        let mut v = RegList::default();
         match op {
             ComputeOp::Alu(a) => {
                 use AluOp::*;
@@ -10331,7 +10337,7 @@ impl<'p> Machine<'p> {
 
     /// The data registers an instruction's compute reads (an immediate
     /// shift's operand too).
-    fn compute_operands(instr: &Instruction) -> Vec<u32> {
+    fn compute_operands(instr: &Instruction) -> RegList {
         use Instruction::*;
         match instr {
             Compute { compute, .. } => Self::compute_reads(compute),
@@ -10343,8 +10349,8 @@ impl<'p> Machine<'p> {
             | AddrSwitch { compute: Some(c), .. }
             | UregTransfer { compute: Some(c), .. }
             | JumpElseMove { compute: Some(c), .. } => Self::compute_reads(c),
-            ImmShift { rx, .. } | ImmShiftMem { rx, .. } => vec![*rx],
-            _ => Vec::new(),
+            ImmShift { rx, .. } | ImmShiftMem { rx, .. } => RegList::from_iter([*rx]),
+            _ => RegList::default(),
         }
     }
 
@@ -15048,7 +15054,7 @@ impl<'p> Machine<'p> {
         let (at, restored) = self.sf_restored;
         for k in (0..16).filter(|&k| after[k] != before[k]) {
             if at == self.instret && restored & 1 << k != 0 && self.i[k] != before[k] {
-                self.sf_dag[k] = None;
+                self.sf_dag.set(k, None);
                 continue;
             }
             self.i[k] = after[k];
@@ -17332,6 +17338,97 @@ fn round_to_float_bits(m: f64) -> f64 {
     let e = ((m.to_bits() >> 52) & 0x7FF) as i32 - 1023;
     let ulp = f64::from_bits(((e - 23 + 1023) as u64) << 52);
     (m / ulp).round_ties_even() * ulp
+}
+
+/// A few register numbers, kept in place: `compute_reads` makes one
+/// for nearly every instruction run, where a Vec's allocation cost more
+/// than the rest of it.
+#[derive(Clone, Copy, Default, Debug)]
+struct RegList {
+    regs: [u32; 16],
+    len: usize,
+}
+
+impl RegList {
+    fn push(&mut self, r: u32) {
+        self.regs[self.len] = r;
+        self.len += 1;
+    }
+}
+
+impl std::ops::Deref for RegList {
+    type Target = [u32];
+
+    fn deref(&self) -> &[u32] {
+        &self.regs[..self.len]
+    }
+}
+
+impl Extend<u32> for RegList {
+    fn extend<I: IntoIterator<Item = u32>>(&mut self, regs: I) {
+        for r in regs {
+            self.push(r);
+        }
+    }
+}
+
+impl FromIterator<u32> for RegList {
+    fn from_iter<I: IntoIterator<Item = u32>>(regs: I) -> Self {
+        let mut l = RegList::default();
+        l.extend(regs);
+        l
+    }
+}
+
+impl IntoIterator for RegList {
+    type Item = u32;
+    type IntoIter = std::iter::Take<std::array::IntoIter<u32, 16>>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.regs.into_iter().take(self.len)
+    }
+}
+
+/// `Machine::sf_dag`'s entries, one a DAG register, with a mask of the
+/// registers that have one, so that the instructions after go through
+/// those alone.
+#[derive(Clone, Copy)]
+struct SfDag {
+    entries: [Option<(u64, u32, u32, u8, bool, u64)>; 64],
+    held: u64,
+}
+
+impl Default for SfDag {
+    fn default() -> Self {
+        SfDag { entries: [None; 64], held: 0 }
+    }
+}
+
+impl std::ops::Index<usize> for SfDag {
+    type Output = Option<(u64, u32, u32, u8, bool, u64)>;
+
+    fn index(&self, k: usize) -> &Self::Output {
+        &self.entries[k]
+    }
+}
+
+impl SfDag {
+    fn set(&mut self, k: usize, e: Option<(u64, u32, u32, u8, bool, u64)>) {
+        self.entries[k] = e;
+        self.held = if e.is_some() { self.held | 1 << k } else { self.held & !(1 << k) };
+    }
+
+    /// The registers that have an entry now, in order.
+    fn held(&self) -> impl Iterator<Item = usize> {
+        let mut left = self.held;
+        std::iter::from_fn(move || {
+            let k = left.trailing_zeros() as usize;
+            (left != 0).then(|| {
+                left &= left - 1;
+                k
+            })
+        })
+    }
 }
 
 /// Both bit FIFOs, PEx's and PEy's: (bits, pointer, pointer history).
