@@ -56,3 +56,11 @@
    a 25 KB expression) and bring it down, then correct the comment.
 
 # New items (other)
+
+132. [tooling] The workspace tests never run selcc's linear allocator
+   (SELCC_REGALLOC=linear, SELCC_NO=graph), so 2360fdbd0's wrong code
+   there reached main and only the olevels fuzz lane caught it
+   (fixed in 3017d6d58).  Run the exec tests under both allocators in
+   the full workspace tests, and fix the 4 exec tests that fail under
+   the linear one (SIMD and restrict checks; they failed before
+   2360fdbd0 too), finding first whether any is wrong code.
