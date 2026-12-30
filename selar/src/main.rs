@@ -2,9 +2,9 @@
 // main.rs --- ELF archive tool entry point
 // Copyright (c) 2026 Jakob Kastelic
 
-mod archive;
-mod cli;
-mod error;
+use selar::archive;
+use selar::cli;
+use selar::error;
 
 use std::io::{self, Write};
 use std::path::Path;

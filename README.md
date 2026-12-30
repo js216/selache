@@ -45,6 +45,32 @@ the dependency file lists the headers opened on disk. Check for
 `preinclude` in the output of `selcc -features` before using this option
 with older builds.
 
+### Fuzzing
+
+`fuzz/` holds coverage-guided fuzz targets for cargo-fuzz. It is a
+crate of its own, outside the workspace, so the build above takes no
+crates from outside; fuzzing needs the nightly toolchain, cargo-fuzz
+and libfuzzer-sys. Each target runs a tool's library on arbitrary
+bytes; a panic, a hang or runaway memory is a bug:
+
+- **selcc_parse**: the preprocessor and parser
+- **selcc_compile**: a whole compile, whose assembly selas must take
+- **selas_asm**: the assembler; every instruction it takes must
+  disassemble and assemble again to the same 48-bit and VISA words
+- **selinstr_words**: the disassembler on arbitrary words; text selas
+  takes must encode to a word that disassembles to the same instruction
+- **seld_link**: a link of an arbitrary object or archive
+- **seld_ldf**: the LDF preprocessor and parser
+- **selar_archive**: an archive read, listed and written again
+- **selload_image**: a boot stream made of an arbitrary image
+- **seldump_elf**: a dump of an arbitrary object, image or archive
+
+Run one with a corpus of inputs of its kind, for example:
+
+    cd fuzz
+    cargo +nightly fuzz run -a selas_asm corpus/selas_asm seeds/ -- \
+        -timeout=20 -rss_limit_mb=900 -max_len=65536
+
 ### Calling convention
 
 selcc and libsel use the registers as the SHARC+ C run-time model does,

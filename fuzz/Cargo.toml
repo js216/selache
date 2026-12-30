@@ -1,0 +1,89 @@
+# SPDX-License-Identifier: GPL-3.0
+# Coverage-guided fuzz targets (cargo-fuzz, nightly).  Not a workspace
+# member: the toolchain's own build takes no crates from outside.
+
+[package]
+name = "selache-fuzz"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+members = ["."]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+selar = { path = "../selar" }
+selas = { path = "../selas" }
+selcc = { path = "../selcc" }
+seld = { path = "../seld" }
+selelf = { path = "../selelf" }
+selload = { path = "../selload" }
+selinstr = { path = "../selinstr" }
+seldump = { path = "../seldump" }
+
+[[bin]]
+name = "selcc_parse"
+path = "fuzz_targets/selcc_parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "selcc_compile"
+path = "fuzz_targets/selcc_compile.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "selas_asm"
+path = "fuzz_targets/selas_asm.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "seld_link"
+path = "fuzz_targets/seld_link.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "seld_ldf"
+path = "fuzz_targets/seld_ldf.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "selar_archive"
+path = "fuzz_targets/selar_archive.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "selload_image"
+path = "fuzz_targets/selload_image.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "selinstr_words"
+path = "fuzz_targets/selinstr_words.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "seldump_elf"
+path = "fuzz_targets/seldump_elf.rs"
+test = false
+doc = false
+bench = false

@@ -2,11 +2,7 @@
 // main.rs --- ELF inspector entry point
 // Copyright (c) 2026 Jakob Kastelic
 
-mod cli;
-mod dump;
-mod dwarf;
-mod error;
-mod hex;
+use seldump::{cli, error};
 
 use std::fs;
 use std::io::{self, Write};
@@ -50,29 +46,7 @@ fn run(args: &[String], w: &mut dyn Write) -> error::Result<()> {
     let file_path = opts.file.as_deref().ok_or(error::Error::NoFile)?;
     let file_data = fs::read(file_path)?;
 
-    // Check if this is an archive
-    let is_archive = file_data.len() >= 8 && &file_data[0..8] == b"!<elfa>\n";
-
-    if is_archive {
-        if opts.show_arsym {
-            dump::dump_arsym(&file_data, w).map_err(error::Error::Io)?;
-        }
-
-        let archive = selelf::archive::read(&file_data)?;
-
-        if opts.archive_member.is_some() || opts.show_arall {
-            dump::dump_archive(&archive, opts.archive_member.as_deref(), &opts, w)
-                .map_err(error::Error::Io)?;
-        } else if !opts.show_arsym {
-            // No member specified and not -arsym -- dump the archive members list
-            dump::dump_archive(&archive, opts.archive_member.as_deref(), &opts, w)
-                .map_err(error::Error::Io)?;
-        }
-    } else {
-        dump::dump_elf(&file_data, &opts, w).map_err(error::Error::Io)?;
-    }
-
-    Ok(())
+    seldump::dump_bytes(&file_data, &opts, w)
 }
 
 /// `-words`: each line a word in hex; a 12-digit one is decoded as a 48-bit
