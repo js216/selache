@@ -19,6 +19,23 @@
    twice (8 cycles, selsim 7), so selsim now reads late.  Grids g1,
    g2, g4, g5, g7, g8 (rows t2 a0, B) in item 129's scratch notes.
 
+150. [sim] Item 92's DAG view of the bit FIFO pointer, two changes in
+   a row after a jump into the code: an access step under SF is hidden
+   from a later access in selsim, not on the board, at the seed's own
+   code addresses only.  insn_fuzz seed 1816537279 block 142 (SISD),
+   entered by the harness's `JUMP (M13, I12)`, from BFFWRP 103: `R0 =
+   BFFWRP`, four instructions with DM and PM loads, `R3 = BITEXT 45`
+   (to 58), `R13 = BITEXT 34` (to 24), two computes, `IF NOT SF R1 =
+   PM(I8, M9)` run, two NOPs, then `PM(3, I8) = R12`: the board stores
+   by I8 as stepped, selsim as not (a word higher).  In the seed's
+   image (brvar.py, block replaced): the same with either DM load, the
+   PM load or `R0 = BFFWRP` taken out (so not item 134); with a NOP
+   between the BITEXTs, one before the access, one at the top of the
+   block, one BITEXT made a NOP, or the access unconditional, both
+   agree, and `R5 = I8` in place of the store reads the same in both.
+   The same block in grid images agrees at every padding from 0 to 11
+   NOPs.  Grids r13, r14 and v1 in the triage-2 scratch notes.
+
 # New items (other)
 
 137. [perf] selsim speed.  Every fuzz case, corpus A/B and exec test
