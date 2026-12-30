@@ -81,3 +81,37 @@
    crates from outside; cargo-fuzz brings libfuzzer-sys and needs the
    nightly toolchain, both for fuzzing only.  Seed each target's
    corpus from xtest's cases.  Run it on the second machine.
+
+145. [tooling] Twelve test tools in xtest run in no rotation and have
+   no --forever: pp_fuzz.py and ppfuzz.py (preprocessor against the
+   host), fold_fuzz.py, foldfuzz.py, stmt_fuzz.py and blockfuzz.py
+   (constant folding), str_fuzz.py and init_fuzz.py (bytes laid down
+   for strings and static initializers), layout_fuzz.py (struct
+   layout), syntax_mutations.py (programs one token off a valid one),
+   linktwice.py (seld's output a function of its inputs) and
+   genaudit.py (generators' output under UBSan).  Give each a
+   --forever mode and a log, merge the near-duplicate pairs after
+   checking what each covers, and run them all continuously on the
+   second machine.
+
+146. [tooling] Determinism of every tool, not only seld (linktwice)
+   and libsel's archive (localechk): selcc, selas, selar, seld and
+   selload give byte-identical output across runs, both machines,
+   locales, working directories, environment and file order; selsim
+   gives identical results and cycles.  Run it on every fuzz case.
+
+147. [tooling] Every object, archive and image the fuzzers make is
+   read by binutils' readelf -a -W (already installed with gcc):
+   any warning or error about the ELF structure is a bug in the
+   tool that wrote it.
+
+148. [tooling] libsel math accuracy: new_math.py checks float-grade
+   tolerances (4e-6).  Measure each math function's error in ULPs
+   against the host's long double over dense and edge inputs
+   (subnormals, near-overflow, poles, odd and even symmetry), and
+   enforce a stated bound per function.
+
+149. [tooling] Placement: the same program linked at other addresses,
+   alignments and memory blocks must give the same results on the
+   board and in selsim (only cycles may differ).  Run each fuzz case
+   at a second, randomly chosen placement.
