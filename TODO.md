@@ -40,8 +40,6 @@
    `fpack` saturates the rounded value with `min(0x7FFF)` and returns
    SV false there.  Grids r11 and r12 in the triage-2 scratch notes.
 
-# New items (other)
-
 134. [sim] A FIFO change beside a DM and a PM access to one block,
    in a jump loop whose top has two instructions before a PM access
    right before the change, and the loop's `R9 = R9 - 1; IF NE JUMP`
@@ -52,3 +50,10 @@
    g1 (`ll`/`ls A n1 clk`): selsim shares a miss the board pays
    twice (8 cycles, selsim 7), so selsim now reads late.  Grids g1,
    g2, g4, g5, g7, g8 (rows t2 a0, B) in item 129's scratch notes.
+
+135. [sim] `IF SF MODIFY (I8, M9)` timed with EMUCLK around it: in
+   six rows of item 124's board grid g9 the clock read after it (R12)
+   is one cycle short in selsim, while I8 is right.  Left open when
+   item 124 landed; its notes have the grid.
+
+# New items (other)
