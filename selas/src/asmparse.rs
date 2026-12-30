@@ -894,10 +894,14 @@ fn parse_instruction_inner(normalized: &str, line: u32) -> Result<(Instruction, 
             // if the line is no compute: `R0 = uf + 12` loads an
             // address, `F1 = RND F1` rounds.
             if !rhs.is_empty() && has_label_ident(rhs) {
-                if let Ok(instr) = parse_compute_or_load(&upper, line) {
-                    if !matches!(instr, Instruction::LoadImm { .. }) {
-                        return Ok((instr, None));
-                    }
+                match parse_compute_or_load(&upper, line) {
+                    Ok(instr) if !matches!(instr, Instruction::LoadImm { .. }) => return Ok((instr, None)),
+                    // A compute's word with a constant operand and a data
+                    // register to write reads as that compute alone: its
+                    // refusal stands, where the name reading took `R1 =
+                    // BITEXT -1` for an address.
+                    Err(e) if bitext_count(rhs).is_some() && parse_dreg(lhs, line).is_ok() => return Err(e),
+                    _ => {}
                 }
             }
             if !rhs.is_empty()
@@ -4973,22 +4977,33 @@ fn try_parse_bitfifo_imm(text: &str, line: u32) -> Result<Option<Instruction>> {
         }
         return Ok(Some(imm(0xF, v, 0, 0)));
     }
-    if let Some(arg) = rhs.strip_prefix("BITEXT").filter(|a| is_operand_text(a)) {
-        let (arg, nu) = match arg.trim().strip_suffix("(NU)") {
-            Some(a) => (a, true),
-            None => (arg, false),
-        };
-        if let Some(v) = bitfifo_count(arg) {
-            let v = count(v, "BITEXT")?;
-            return Ok(Some(imm(if nu { 6 } else { 4 }, v, parse_dreg(lhs, line)?, 0)));
-        }
+    if let Some((v, nu)) = bitext_count(rhs) {
+        let v = count(v, "BITEXT")?;
+        return Ok(Some(imm(if nu { 6 } else { 4 }, v, parse_dreg(lhs, line)?, 0)));
     }
     Ok(None)
 }
 
+/// `BITEXT <count> [(NU)]`'s count and whether (NU) stands, when the
+/// operand is a constant.  A minus sign opens a constant, so `R1 =
+/// BITEXT -1` is that form with a count it has no encoding for, never a
+/// load of a symbol BITEXT less one; a plus opens none (a count is
+/// unsigned), so `R0 = bitext + 8` stays the symbol's address plus 8.
+fn bitext_count(rhs: &str) -> Option<(i64, bool)> {
+    let arg = rhs.strip_prefix("BITEXT").filter(|a| a.starts_with([' ', '(']))?;
+    let (arg, nu) = match arg.trim().strip_suffix("(NU)") {
+        Some(a) => (a.trim(), true),
+        None => (arg.trim(), false),
+    };
+    if arg.starts_with('+') {
+        return None;
+    }
+    Some((bitfifo_count(arg)?, nu))
+}
+
 /// The text after an operator's word, if it is the operator's operand:
 /// spaced or parenthesised, and starting with no operator of its own,
-/// so `R0 = bitext + 8` loads the address of a symbol bitext plus 8.
+/// so `R0 = bitext + x` loads the address of a symbol bitext plus x.
 fn is_operand_text(a: &str) -> bool {
     a.starts_with([' ', '(']) && !a.trim_start().starts_with(['+', '-', '*', '/', '|', '&', '^'])
 }
@@ -7118,10 +7133,74 @@ mod tests {
         for text in ["BFFWRP = 128", "BFFWRP = -1", "BITDEP R1 BY 4096", "BITDEP R1"] {
             assert!(parse_instruction(text).is_err(), "{text}");
         }
-        // A count is unsigned (uimm12): a sign after the word makes it a
-        // symbol's name and an offset, as `R1 = x - 1` is.
-        let (_, label, _) = parse_instruction_at_line("R1 = BITEXT -1", 0).unwrap();
-        assert_eq!(label.as_deref(), Some("BITEXT"));
+        // A count is unsigned (uimm12), and a constant after the word is
+        // a count, a negative one too: `R1 = BITEXT -0x1` was a load of
+        // a symbol BITEXT's address less one.  A name or a plus after the
+        // word is still a symbol's offset, as is any offset where no
+        // data register is written, and the word alone is a name.
+        for text in ["R1 = BITEXT -1", "r1 = bitext -0x1", "R1 = BITEXT - 1", "R1 = BITEXT -(1)", "R1 = BITEXT -1 (NU)",
+                     "R1 = BITEXT +8 (NU)", "R1 = BITEXT 4096", "R1 = BITEXT (4096) (NU)",
+                     "R1 = BITEXT -0x1, DM(I0,M1) = R3", "IF SF R1 = BITEXT - 1", "IF SF R1 = BITEXT -1 (NU)",
+                     "BITDEP R1 BY -1", "BITDEP R1 BY - 0x1", "BFFWRP = - 1"] {
+            assert!(parse_instruction_at_line(text, 0).is_err(), "{text}");
+        }
+        for (text, label) in [("R1 = BITEXT", "BITEXT"), ("R1 = bitext + x", "bitext"), ("R1 = bitext + 8", "bitext"),
+                            ("I4 = bitext - 3", "bitext"), ("R1 = x - 1", "x")] {
+            let (instr, got, _) = parse_instruction_at_line(text, 0).unwrap();
+            assert!(matches!(instr, Instruction::LoadImm { .. }), "{text}: {instr:?}");
+            assert_eq!(got.as_deref(), Some(label), "{text}");
+        }
+    }
+
+    /// Every immediate of the shifter's and bit FIFO's forms (Type 6a,
+    /// Figure 18-3, Register Types: imm8c12 counts, uimm5c12 bit
+    /// positions, uimm6 FEXT/FDEP fields, uimm12 bit FIFO counts, data7)
+    /// at its limits and one past them, in each spelling of a constant,
+    /// alone, conditional and with a move: the limits take a word, one
+    /// past them none, and no spelling makes a refused count a name.
+    #[test]
+    fn shifter_immediates_refused_past_their_fields() {
+        let spell = |v: i64| -> Vec<String> {
+            let mut s = vec![v.to_string(), format!("({v})")];
+            if v < 0 {
+                s.extend([format!("-0x{:X}", -v), format!("- {}", -v), format!("-({})", -v)]);
+            } else {
+                s.extend([format!("0x{v:X}"), format!("{} + 1", v - 1)]);
+            }
+            s
+        };
+        let forms: [(&str, i64, i64); 15] = [
+            ("R1 = LSHIFT R2 BY {}", -128, 127),
+            ("R1 = ASHIFT R2 BY {}", -128, 127),
+            ("R1 = ROT R2 BY {}", -128, 127),
+            ("R1 = R1 OR LSHIFT R2 BY {}", -128, 127),
+            ("R1 = R1 OR ASHIFT R2 BY {}", -128, 127),
+            ("R1 = BSET R2 BY {}", 0, 31),
+            ("R1 = BCLR R2 BY {}", 0, 31),
+            ("R1 = BTGL R2 BY {}", 0, 31),
+            ("BTST R2 BY {}", 0, 31),
+            ("R1 = FEXT R2 BY 3:{}", 0, 63),
+            ("R1 = FDEP R2 BY {}:3", 0, 63),
+            ("R1 = BITEXT {}", 0, 4095),
+            ("R1 = BITEXT {} (NU)", 0, 4095),
+            ("BITDEP R2 BY {}", 0, 4095),
+            ("BFFWRP = {}", 0, 127),
+        ];
+        for (form, lo, hi) in forms {
+            for (v, ok) in [(lo, true), (hi, true), (lo - 1, false), (hi + 1, false)] {
+                for lit in spell(v) {
+                    let body = form.replace("{}", &lit);
+                    for text in [body.clone(), format!("IF SF {body}"), format!("{body}, DM(I0,M1) = R3")] {
+                        let got = parse_instruction_at_line(&text, 0);
+                        match (ok, &got) {
+                            (true, Ok((Instruction::ImmShift { .. } | Instruction::ImmShiftMem { .. }, None, _))) => {}
+                            (false, Err(_)) => {}
+                            _ => panic!("{text}: {got:?}"),
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /// A shift count spelled as a 32-bit word is read as signed, and a

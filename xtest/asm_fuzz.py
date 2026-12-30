@@ -1721,7 +1721,7 @@ class Gen:
             "R0 = R1 + R2 + CI - 2", "R0 = R1 - R2 + CI", "R0 = R1 + CI + R2", "COMP(R0)", "COMP(R0, R1, R2)",
             "R0 = COMP(R0, R1)", "R0 = CLIP R1", "R0 = MIN(R1)", "R0 = LSHIFT R1", "R0 = LSHIFT R1 BY", "R0 = BSET R1 BY 32",
             "R0 = BTST R1 BY 3", "BTST R1 BY 32", "R0 = FEXT R1 BY 64:3", "R0 = FEXT R1 BY 3:64", "R0 = FEXT R1 BY 3",
-            "R0 = FDEP R1 BY 3:4:5", "R0 = BITEXT 4097", "BITDEP R0 BY 4096", "BFFWRP = 128", "R0 = BFFWRP R1",
+            "R0 = FDEP R1 BY 3:4:5", "R0 = BITEXT 4097", "R0 = BITEXT - 1", "R0 = BITEXT -1 (NU)", "BITDEP R0 BY 4096", "BFFWRP = 128", "R0 = BFFWRP R1",
             "R0 = LSHIFT R1 BY 128", "R0 = LSHIFT R1 BY -129", "R0 = ROT R1 BY 0x100", "R0 = R1 OR LSHIFT R2 BY 3",
             "R0 = R0 OR FEXT R1 BY 3:4", "R0 = EXP R1 (SE)", "R0 = LEFTZ R1 (EX)", "F0 = FPACK R1", "R0 = FUNPACK R1",
             "R0 = FLOAT F1", "F0 = FIX F1", "R0 = F1 + F2", "F0 = R1 + R2", "R0 = R1 + F2", "F0 = SCALB F1 BY F2",
