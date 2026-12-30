@@ -1013,9 +1013,17 @@ impl Ord for Spill {
 }
 
 struct Graph {
-    adj: Vec<BTreeSet<usize>>,
+    /// Each node's neighbours, ascending.
+    adj: Vec<Vec<u32>>,
     forbid: Vec<u16>,
     hints: Vec<Vec<Slot>>,
+}
+
+impl Graph {
+    /// Node `v`'s neighbours, ascending.
+    fn nbrs(&self, v: usize) -> impl Iterator<Item = usize> + '_ {
+        self.adj[v].iter().map(|&x| x as usize)
+    }
 }
 
 thread_local! {
@@ -1191,17 +1199,29 @@ fn colour(
         v.dedup();
         v
     };
+    // What each block reads before it writes, and what it writes, found
+    // going forward: going back, a set kept for each instruction cost as
+    // much as all that is live at once, for each.
     let mut gen_: Vec<Vec<usize>> = Vec::with_capacity(nb);
     let mut kill: Vec<Vec<usize>> = Vec::with_capacity(nb);
+    let mut written = vec![false; universe];
     for (b, &start) in block_start.iter().enumerate() {
         let mut g_: Vec<usize> = Vec::new();
         let mut k_: Vec<usize> = Vec::new();
-        for i in (start..block_end(b)).rev() {
-            let d = sorted(defs_at(i).to_vec());
-            g_ = union_sorted(&minus_sorted(&g_, &d), &sorted(uses(i).to_vec()));
-            k_ = union_sorted(&k_, &d);
+        for i in start..block_end(b) {
+            g_.extend(uses(i).iter().copied().filter(|&u| !written[u]));
+            for &d in defs_at(i) {
+                if !written[d] {
+                    written[d] = true;
+                    k_.push(d);
+                }
+            }
         }
-        gen_.push(g_);
+        for &d in &k_ {
+            written[d] = false;
+        }
+        k_.sort_unstable();
+        gen_.push(sorted(g_));
         kill.push(k_);
     }
     let liveness = |block_succ: &[Vec<usize>]| -> (Vec<Vec<usize>>, Vec<Vec<usize>>) {
@@ -1254,7 +1274,7 @@ fn colour(
 
     // Interference.
     let mut g = Graph {
-        adj: vec![BTreeSet::new(); nv],
+        adj: Vec::new(),
         forbid: vec![1 << 2; nv],
         hints: vec![Vec::new(); nv],
     };
@@ -1330,45 +1350,66 @@ fn colour(
         }
     }
     // Each block backwards from what is live out of it: definitions
-    // interfere with what is live after them, and with each other.
-    let mut live = SparseSet::new(universe);
-    for b in 0..nb {
-        live.clear();
-        for &x in &live_out[b] {
-            live.insert(x);
-        }
-        for i in (block_start[b]..block_end(b)).rev() {
-            let copy_src = copy_at(i).map(|(_, s)| s);
-            let exempt = |x: usize| -> bool {
-                match copy_src {
-                    Some(Slot::Virt(s)) => x < nv && ids[&s] == x,
-                    Some(Slot::Phys(p)) => x == phys(p as usize),
-                    _ => false,
-                }
-            };
-            let defs = defs_at(i);
-            for &d in defs {
-                for &x in live.members.iter().chain(defs.iter()) {
-                    if x == d || exempt(x) {
-                        continue;
+    // interfere with what is live after them, and with each other.  The
+    // pairs are gone through twice, to count and then to fill each node's
+    // neighbours: a large function's graph holds tens of millions of
+    // them, and in tree sets, or in lists grown as they came, it took
+    // several times their size (2.3 GB for a callmix fuzz case).
+    let pairs = |edge: &mut dyn FnMut(usize, usize)| {
+        let mut live = SparseSet::new(universe);
+        for b in 0..nb {
+            live.clear();
+            for &x in &live_out[b] {
+                live.insert(x);
+            }
+            for i in (block_start[b]..block_end(b)).rev() {
+                let copy_src = copy_at(i).map(|(_, s)| s);
+                let exempt = |x: usize| -> bool {
+                    match copy_src {
+                        Some(Slot::Virt(s)) => x < nv && ids[&s] == x,
+                        Some(Slot::Phys(p)) => x == phys(p as usize),
+                        _ => false,
                     }
-                    match (d < nv, x < nv) {
-                        (true, true) => {
-                            g.adj[d].insert(x);
-                            g.adj[x].insert(d);
+                };
+                let defs = defs_at(i);
+                for &d in defs {
+                    for &x in live.members.iter().chain(defs.iter()) {
+                        if x != d && !exempt(x) {
+                            edge(d, x);
                         }
-                        (true, false) => g.forbid[d] |= 1 << (x - nv),
-                        (false, true) => g.forbid[x] |= 1 << (d - nv),
-                        (false, false) => {}
                     }
                 }
+                for &d in defs {
+                    live.remove(d);
+                }
+                for &u in uses(i) {
+                    live.insert(u);
+                }
             }
-            for &d in defs {
-                live.remove(d);
-            }
-            for &u in uses(i) {
-                live.insert(u);
-            }
+        }
+    };
+    let mut count = vec![0usize; nv];
+    pairs(&mut |d, x| {
+        if d < nv && x < nv {
+            count[d] += 1;
+            count[x] += 1;
+        }
+    });
+    let mut adj: Vec<Vec<u32>> = count.into_iter().map(Vec::with_capacity).collect();
+    pairs(&mut |d, x| match (d < nv, x < nv) {
+        (true, true) => {
+            adj[d].push(x as u32);
+            adj[x].push(d as u32);
+        }
+        (true, false) => g.forbid[d] |= 1 << (x - nv),
+        (false, true) => g.forbid[x] |= 1 << (d - nv),
+        (false, false) => {}
+    });
+    for row in &mut adj {
+        row.sort_unstable();
+        row.dedup();
+        if row.len() < row.capacity() / 2 {
+            row.shrink_to_fit();
         }
     }
     // Coalesce copies whose two sides never interfere, heaviest first,
@@ -1401,10 +1442,9 @@ fn colour(
     // Moving the second's neighbours into the first, whatever the sizes,
     // grew with the square of the function where a chain of copies of
     // one value living across it all merged into each next copy in turn.
-    // Each slot also keeps its neighbours of significant degree (k_all
-    // or more) as the merges change the degrees, for Briggs's test,
-    // which counted them over the union of two neighbour lists.
-    let mut adj: Vec<BTreeSet<usize>> = std::mem::take(&mut g.adj);
+    // Briggs's test counts the neighbours of significant degree (k_all or
+    // more) over the union of the two lists, as far as it matters; sets
+    // of those kept for each slot as the merges went doubled the graph.
     // The hints as well, the merged node's those of the first and then
     // the second, each merge moving the shorter list onto the longer.
     let mut hints: Vec<std::collections::VecDeque<Slot>> = std::mem::take(&mut g.hints).into_iter().map(Into::into).collect();
@@ -1422,31 +1462,48 @@ fn colour(
     }
     let mut slot_of: Vec<usize> = (0..nv).collect();
     let mut node_of: Vec<usize> = (0..nv).collect();
-    let mut sig: Vec<BTreeSet<usize>> =
-        (0..nv).map(|v| adj[v].iter().copied().filter(|&x| adj[x].len() >= k_all).collect()).collect();
-    // Slot `x` gained or lost a neighbour: its significance may change.
-    fn resized(adj: &[BTreeSet<usize>], sig: &mut [BTreeSet<usize>], x: usize, before: usize, k: usize) {
-        let after = adj[x].len();
-        if before < k && after >= k {
-            for &m in &adj[x] {
-                sig[m].insert(x);
-            }
-        } else if before >= k && after < k {
-            for &m in &adj[x] {
-                sig[m].remove(&x);
+    // The neighbours of significant degree in slots `a` and `b`'s lists
+    // together, counted up to `most`.
+    let significant = |adj: &[Vec<u32>], a: usize, b: usize, most: usize| -> usize {
+        let (x, y) = (&adj[a], &adj[b]);
+        let (mut i, mut j, mut found) = (0, 0, 0);
+        while found < most && (i < x.len() || j < y.len()) {
+            let t = match (x.get(i), y.get(j)) {
+                (Some(&p), Some(&q)) if p == q => {
+                    i += 1;
+                    j += 1;
+                    p
+                }
+                (Some(&p), Some(&q)) if p < q => {
+                    i += 1;
+                    p
+                }
+                (Some(&p), None) => {
+                    i += 1;
+                    p
+                }
+                (_, Some(&q)) => {
+                    j += 1;
+                    q
+                }
+                (None, None) => unreachable!(),
+            };
+            if adj[t as usize].len() >= k_all {
+                found += 1;
             }
         }
-    }
+        found
+    };
     for &(_, a, b, reload) in &pairs {
         let (ra, rb) = (find(&mut rep, a), find(&mut rep, b));
-        if ra == rb || adj[slot_of[ra]].contains(&slot_of[rb]) {
+        if ra == rb || adj[slot_of[ra]].binary_search(&(slot_of[rb] as u32)).is_ok() {
             continue;
         }
         let merged_forbid = g.forbid[ra] | g.forbid[rb];
         let allowed = ALLOCATABLE.iter().filter(|&&r| merged_forbid & (1 << r) == 0).count();
         // Counted only as far as it matters: up to `allowed`, and not at
         // all for a load's copy.
-        if allowed == 0 || (!reload && sig[slot_of[ra]].union(&sig[slot_of[rb]]).take(allowed).count() >= allowed) {
+        if allowed == 0 || (!reload && significant(&adj, slot_of[ra], slot_of[rb], allowed) >= allowed) {
             continue;
         }
         // Merge rb into ra.
@@ -1457,29 +1514,58 @@ fn colour(
             node_of[slot_of[rb]] = rb;
         }
         let (big, small) = (slot_of[ra], slot_of[rb]);
-        for n in std::mem::take(&mut adj[small]) {
-            sig[n].remove(&small);
-            sig[small].remove(&n);
-            let before = adj[n].len();
-            adj[n].remove(&small);
-            adj[n].insert(big);
-            let big_before = adj[big].len();
-            adj[big].insert(n);
-            if adj[n].len() >= k_all {
-                sig[big].insert(n);
+        let moved = std::mem::take(&mut adj[small]);
+        // Each neighbour's list names `big` for `small`, in its place.
+        for &n in &moved {
+            let row = &mut adj[n as usize];
+            let i = row.binary_search(&(small as u32)).expect("neighbours both ways");
+            match row.binary_search(&(big as u32)) {
+                Ok(_) => {
+                    row.remove(i);
+                }
+                Err(j) if j > i => {
+                    row.copy_within(i + 1..j, i);
+                    row[j - 1] = big as u32;
+                }
+                Err(j) => {
+                    row.copy_within(j..i, j + 1);
+                    row[j] = big as u32;
+                }
             }
-            if adj[big].len() >= k_all {
-                sig[n].insert(big);
+        }
+        // And `big`'s takes `small`'s in, merged from the end.
+        let row = &mut adj[big];
+        let new: Vec<u32> = moved.into_iter().filter(|n| row.binary_search(n).is_err()).collect();
+        if !new.is_empty() {
+            let (mut i, mut j) = (row.len(), new.len());
+            row.resize(i + j, 0);
+            while j > 0 {
+                if i > 0 && row[i - 1] > new[j - 1] {
+                    row[i + j - 1] = row[i - 1];
+                    i -= 1;
+                } else {
+                    row[i + j - 1] = new[j - 1];
+                    j -= 1;
+                }
             }
-            resized(&adj, &mut sig, big, big_before, k_all);
-            resized(&adj, &mut sig, n, before, k_all);
         }
         g.forbid[ra] = merged_forbid;
         append(&mut hints, ra, rb);
         append(&mut loops, ra, rb);
         cost[ra] += cost[rb];
     }
-    g.adj = (0..nv).map(|v| adj[slot_of[v]].iter().map(|&t| node_of[t]).collect()).collect();
+    // Back from slots to nodes.
+    g.adj = (0..nv)
+        .map(|v| {
+            let mut row = std::mem::take(&mut adj[slot_of[v]]);
+            for t in &mut row {
+                *t = node_of[*t as usize] as u32;
+            }
+            row.sort_unstable();
+            row
+        })
+        .collect();
+    drop(adj);
     g.hints = hints.into_iter().map(Vec::from).collect();
     let loop_hints: Vec<Vec<Slot>> = loops.into_iter().map(Vec::from).collect();
     let rep: Vec<usize> = (0..nv).map(|v| find(&mut rep, v)).collect();
@@ -1540,7 +1626,7 @@ fn colour(
             trivial.remove(&(degree[v], v));
         }
         stack.push(v);
-        for &x in g.adj[v].iter() {
+        for x in g.nbrs(v) {
             if !removed[x] {
                 if trivial_at(degree[x], x) {
                     trivial.remove(&(degree[x], x));
@@ -1580,7 +1666,7 @@ fn colour(
         let mut spills = Vec::new();
         while let Some(v) = stack.pop() {
             let mut taken = g.forbid[v];
-            for &x in g.adj[v].iter() {
+            for x in g.nbrs(v) {
                 if let Some(c) = colour[x] {
                     taken |= 1 << c;
                 }
@@ -1607,7 +1693,7 @@ fn colour(
             // A vreg with no group of its own keeps out of the groups its
             // uncoloured neighbours want.
             let wanted = |k: u8| -> f64 {
-                g.adj[v].iter().filter(|&&x| colour[x].is_none()).map(|&x| preferred[x].map_or(0.0, |(p, w)| if p == k { w } else { 0.0 })).sum()
+                g.nbrs(v).filter(|&x| colour[x].is_none()).map(|x| preferred[x].map_or(0.0, |(p, w)| if p == k { w } else { 0.0 })).sum()
             };
             let aside = if group.is_none() {
                 ALLOCATABLE
@@ -1628,7 +1714,7 @@ fn colour(
             // SELCC_NO=copy_lookahead: the copy stays.
             if look && hinted.is_none() {
                 let mut claimed = 0u16;
-                for &x in g.adj[v].iter().filter(|&&x| colour[x].is_none()) {
+                for x in g.nbrs(v).filter(|&x| colour[x].is_none()) {
                     for h in &loop_hints[x] {
                         let c = match *h {
                             Slot::Virt(o) => colour[rep[ids[&o]]],
@@ -1667,7 +1753,7 @@ fn colour(
             if let Some(c) = pick {
                 let k = c / 4;
                 let room = ALLOCATABLE.iter().filter(|&&r| r / 4 == k && free(r)).count() as i64
-                    - g.adj[v].iter().filter(|&&x| colour[x].is_none() && preferred[x].is_some_and(|(p, _)| p == k)).count() as i64;
+                    - g.nbrs(v).filter(|&x| colour[x].is_none() && preferred[x].is_some_and(|(p, _)| p == k)).count() as i64;
                 let mine = members[v].iter().map(|&n| use_depth[n]).max().unwrap_or(0);
                 let deeper = |x: usize| {
                     colour[x].is_none() && preferred[x].is_some_and(|(p, _)| p == k) && members[x].iter().any(|&m| simd_vote[m] && vote_depth[m] > mine)
@@ -1680,7 +1766,7 @@ fn colour(
                     && !members[v].iter().any(|&m| used_in_simd[m])
                     && room < 0
                     && wanted(k) > 4.0 * (cost[v] + GROUP_SPILLED.with(|g| g.get()))
-                    && g.adj[v].iter().any(|&x| deeper(x))
+                    && g.nbrs(v).any(deeper)
                 {
                     GROUP_SPILLED.with(|g| g.set(g.get() + cost[v]));
                     GROUP_SPILL_TOOK.with(|g| g.set(true));
@@ -1703,7 +1789,7 @@ fn colour(
                         .filter(|&c| g.forbid[v] & (1 << c) == 0)
                         .filter_map(|c| {
                             let holders: Vec<usize> =
-                                g.adj[v].iter().copied().filter(|&x| colour[x] == Some(c)).collect();
+                                g.nbrs(v).filter(|&x| colour[x] == Some(c)).collect();
                             (!holders.iter().any(|&x| pinned(x))).then(|| {
                                 let total: f64 = holders.iter().map(|&x| cost[x]).sum();
                                 (total, holders)
@@ -1886,8 +1972,8 @@ fn kernel_groups(
                 }
             }
         }
-        let wanted = |x: usize| -> bool { colour[x].is_some_and(|c| g.adj[x].iter().any(|n| want.get(n) == Some(&(c / 4)))) };
-        let mut squat: Vec<usize> = kernel.iter().flat_map(|&v| g.adj[v].iter().copied()).filter(|x| !want.contains_key(x) && wanted(*x)).collect();
+        let wanted = |x: usize| -> bool { colour[x].is_some_and(|c| g.nbrs(x).any(|n| want.get(&n) == Some(&(c / 4)))) };
+        let mut squat: Vec<usize> = kernel.iter().flat_map(|&v| g.nbrs(v)).filter(|x| !want.contains_key(x) && wanted(*x)).collect();
         squat.sort_unstable();
         squat.dedup();
         for mode in 0..3 {
@@ -1895,7 +1981,7 @@ fn kernel_groups(
             for &v in kernel.iter().chain(&squat) {
                 trial[v] = None;
             }
-            let free = |trial: &[Option<u8>], v: usize, r: u8| g.forbid[v] & (1 << r) == 0 && !g.adj[v].iter().any(|&x| trial[x] == Some(r));
+            let free = |trial: &[Option<u8>], v: usize, r: u8| g.forbid[v] & (1 << r) == 0 && !g.nbrs(v).any(|x| trial[x] == Some(r));
             let mut ok = true;
             // The one with the fewest registers left first, as DSATUR has it,
             // the kernel's values or the others first among equals; or the
@@ -1915,7 +2001,7 @@ fn kernel_groups(
                 let in_group = |r: u8| grp.is_none_or(|k| r / 4 == k);
                 // Out of its group, or of none: the register of the group its
                 // neighbours want least.
-                let wanted = |r: u8| g.adj[v].iter().filter(|&n| want.get(n) == Some(&(r / 4))).count();
+                let wanted = |r: u8| g.nbrs(v).filter(|n| want.get(n) == Some(&(r / 4))).count();
                 let pick = old
                     .filter(|&r| in_group(r) && free(&trial, v, r))
                     .or_else(|| ALLOCATABLE.iter().copied().find(|&r| grp.is_some() && in_group(r) && free(&trial, v, r)))
@@ -1952,10 +2038,10 @@ fn kernel_groups(
                     if r == old || g.forbid[v] & (1 << r) != 0 {
                         continue;
                     }
-                    let holders: Vec<usize> = g.adj[v].iter().copied().filter(|&x| colour[x] == Some(r)).collect();
+                    let holders: Vec<usize> = g.nbrs(v).filter(|&x| colour[x] == Some(r)).collect();
                     let swap = match holders[..] {
                         [] => None,
-                        [u] if g.forbid[u] & (1 << old) == 0 && !g.adj[u].iter().any(|&x| x != v && colour[x] == Some(old)) => Some(u),
+                        [u] if g.forbid[u] & (1 << old) == 0 && !g.nbrs(u).any(|x| x != v && colour[x] == Some(old)) => Some(u),
                         _ => continue,
                     };
                     colour[v] = Some(r);

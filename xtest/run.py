@@ -121,7 +121,9 @@ EVB = Target(os.environ.get("EVB_PROC", "ADSP-21569"), os.environ.get("EVB_BAUD_
 HOST_FLAGS = ["-m32", "-msse2", "-mfpmath=sse", "-std=c99", "-pedantic-errors",
               *new_csmith.POINTER_WARNINGS, "-Wno-strict-prototypes", "-Wno-deprecated-non-prototype", "-O0"]
 READY_MAX = 10
-# The largest csmith case seen peaked at 700 MiB in selcc.
+# The most a corpus case takes in selcc is 630 MiB (cctest_l1_block3_data,
+# 98 000 words of initializers); the largest fuzz case seen, a callmix unit
+# nesting calls that pass large structures, 270 MiB (2.3 GiB before item 131).
 BUILD_MEM_KB = 1 << 20
 # A selcc that runs this long has hung (csmith_b6e579b1 ran over 90
 # minutes): it is killed and the case fails, instead of being waited on.

@@ -73,7 +73,7 @@ pub fn allocate(
         let refs = collect_mach_refs(mi);
         refs.uses.contains(&target::RETURN_REG_VREG) || refs.defs.contains(&target::RETURN_REG_VREG)
     });
-    let (live_in, live_out) = compute_liveness(instrs, label_positions);
+    let liveness = std::rc::Rc::new(Liveness::new(instrs, label_positions));
     let merge_info = compute_merge_info(instrs, label_positions);
     let use_positions = compute_use_positions(instrs);
     let label_indices: BTreeSet<usize> = label_positions.iter().map(|&(_, idx)| idx).collect();
@@ -87,6 +87,7 @@ pub fn allocate(
     // the map only where there is provably no merge to reconcile.
     let mut alloc = Allocator::new(num_params, reserves_r0, reserves_r1);
     alloc.use_positions = use_positions;
+    alloc.liveness = Some(liveness.clone());
     alloc.share_spills = crate::gra::may_share_spills(instrs);
     if alloc.share_spills {
         alloc.stretch = spill_stretches(instrs, num_params, label_positions);
@@ -138,7 +139,7 @@ pub fn allocate(
         if label_indices.contains(&i) {
             if label_requires_flush(instrs, &merge_info, i) {
                 if label_has_runtime_fallthrough_predecessor(instrs, i) {
-                    alloc.flush_vregs(&mut out, Some(&live_in[i]));
+                    alloc.flush_vregs(&mut out, Some(&|v| liveness.live_in(i, v)));
                 } else {
                     alloc.clear_vregs();
                 }
@@ -176,20 +177,18 @@ pub fn allocate(
         // of the redundant spill traffic in branch-heavy hot loops, where
         // the linear-scan core otherwise stores every mapped vreg at every
         // conditional branch regardless of whether it is still needed.
-        alloc.live_at_branch.clone_from(&live_out[i]);
-        alloc.branch_liveness_valid = true;
         if verifying {
             map_in.push(alloc.vreg_to_phys.clone());
         }
         alloc.rewrite(mi, &mut out);
-        alloc.release_dead_vregs(&live_out[i]);
+        alloc.release_dead_vregs(|v| liveness.live_out(i, v));
         if verifying {
             map_out.push(alloc.vreg_to_phys.clone());
         }
     }
 
     if verifying {
-        verify_map_confluence(instrs, label_positions, &map_in, &map_out, &live_in);
+        verify_map_confluence(instrs, label_positions, &map_in, &map_out, &|i, v| liveness.live_in(i, v));
     }
 
     (out, alloc.spill_slots, index_map)
@@ -247,18 +246,15 @@ struct Allocator {
     /// `SELCC_VERIFY`: whether each spill access is checked against its
     /// value's stretch.
     verify_stretches: bool,
-    /// Liveness across the boundary currently being rewritten: the set
-    /// of vregs live-out of the instruction `allocate` is about to hand
-    /// to `rewrite`. The Branch jump-source flush stores only vregs in
-    /// this set --- a mapped vreg dead after the branch needs no spill
-    /// store, since nothing reloads it.
-    live_at_branch: BTreeSet<u32>,
-    /// Whether `live_at_branch` carries a valid liveness set for the
-    /// current instruction. `allocate` sets it before every `rewrite`;
-    /// callers that drive `rewrite` directly (the unit tests) leave it
-    /// `false`, so the Branch flush falls back to flushing every mapped
-    /// vreg (the original, always-correct behaviour).
-    branch_liveness_valid: bool,
+    /// The function's liveness, for the boundary currently being
+    /// rewritten: the vregs live-out of the instruction `allocate` is
+    /// about to hand to `rewrite` (`cur_index`).  The Branch jump-source
+    /// flush stores only those --- a mapped vreg dead after the branch
+    /// needs no spill store, since nothing reloads it.  Callers that
+    /// drive `rewrite` directly (the unit tests) leave it `None`, so the
+    /// Branch flush falls back to flushing every mapped vreg (the
+    /// original, always-correct behaviour).
+    liveness: Option<std::rc::Rc<Liveness>>,
     /// Stage 2 (Belady furthest-next-use eviction): for every vreg, the
     /// sorted list of source-instruction indices at which it is USED. When
     /// a physical register must be freed, `pick_evict_candidate` evicts the
@@ -748,7 +744,7 @@ fn verify_map_confluence(
     label_positions: &[(u32, usize)],
     map_in: &[BTreeMap<u32, u8>],
     map_out: &[BTreeMap<u32, u8>],
-    live_in: &[BTreeSet<u32>],
+    live_in: &dyn Fn(usize, u32) -> bool,
 ) {
     let successors = compute_successors(instrs, label_positions);
     for (u, succs) in successors.iter().enumerate() {
@@ -761,11 +757,11 @@ fn verify_map_confluence(
             // same register.  If the successor expects nothing, it will
             // reload from the spill slot, which a flush has already filled --
             // so a predecessor still holding the value in a register is fine.
-            let disagree: Vec<String> = live_in[v]
+            let disagree: Vec<String> = map_in[v]
                 .iter()
-                .filter_map(|vreg| {
-                    let want = map_in[v].get(vreg)?;
-                    let have = map_out[u].get(vreg);
+                .filter(|&(&vreg, _)| live_in(v, vreg))
+                .map(|(vreg, want)| (vreg, want, map_out[u].get(vreg)))
+                .filter_map(|(vreg, want, have)| {
                     (have != Some(want)).then(|| {
                         format!(
                             "v{vreg}: entering {v} expects R{want}, leaving {u} has {have:?}"
@@ -1012,50 +1008,162 @@ fn spill_stretches(instrs: &[MachInstr], num_params: u32, label_positions: &[(u3
     seen.into_iter().map(|(v, at)| (v, crate::gra::spill_stretch(at, &span, &back))).collect()
 }
 
-/// Compute per-instruction `(live_in, live_out)` vreg sets via the usual
-/// backward dataflow fixpoint. `live_in[i]` is the set of vregs live on
-/// entry to instruction `i` (used by `i` or some later reachable
-/// instruction); `live_out[i]` is the union of the live-in sets of `i`'s
-/// successors.
-fn compute_liveness(
-    instrs: &[MachInstr],
-    label_positions: &[(u32, usize)],
-) -> (Vec<BTreeSet<u32>>, Vec<BTreeSet<u32>>) {
-    let refs: Vec<VRegRefs> = instrs
-        .iter()
-        .map(collect_mach_refs)
-        .collect();
-    let successors = compute_successors(instrs, label_positions);
-    let mut live_in = vec![BTreeSet::new(); instrs.len()];
-    let mut live_out = vec![BTreeSet::new(); instrs.len()];
+/// Which vregs are live where.  The usual backward dataflow fixpoint
+/// runs over basic blocks, and within a block a vreg's next reference
+/// says the rest: live out of instruction `i` is a vreg whose next
+/// reference in `i`'s block reads it, or that the block has none of and
+/// is live out of.  Sets for each instruction grew with the square of a
+/// function of many values live at once (3.3 GB for a callmix fuzz
+/// case), as did the time to make them.
+pub(crate) struct Liveness {
+    /// Each instruction's block, and where each block ends.
+    block_of: Vec<u32>,
+    block_end: Vec<usize>,
+    /// The vregs live out of each block, ascending.
+    out: Vec<Vec<u32>>,
+    /// Each vreg's references, by instruction ascending, with whether
+    /// the instruction reads it.
+    refs: crate::det_hash::HashMap<u32, Vec<(u32, bool)>>,
+}
 
-    let mut changed = true;
-    while changed {
-        changed = false;
-        for i in (0..instrs.len()).rev() {
-            let mut new_out = BTreeSet::new();
-            for &succ in &successors[i] {
-                new_out.extend(live_in[succ].iter().copied());
+/// `a` with `b`, both ascending.
+fn union_u32(a: &[u32], b: &[u32]) -> Vec<u32> {
+    let mut out = Vec::with_capacity(a.len() + b.len());
+    let (mut i, mut j) = (0, 0);
+    while i < a.len() && j < b.len() {
+        match a[i].cmp(&b[j]) {
+            std::cmp::Ordering::Less => {
+                out.push(a[i]);
+                i += 1;
             }
-
-            let mut new_in = new_out.clone();
-            for def in &refs[i].defs {
-                new_in.remove(def);
+            std::cmp::Ordering::Greater => {
+                out.push(b[j]);
+                j += 1;
             }
-            new_in.extend(refs[i].uses.iter().copied());
-
-            if new_out != live_out[i] {
-                live_out[i] = new_out;
-                changed = true;
-            }
-            if new_in != live_in[i] {
-                live_in[i] = new_in;
-                changed = true;
+            std::cmp::Ordering::Equal => {
+                out.push(a[i]);
+                i += 1;
+                j += 1;
             }
         }
     }
+    out.extend_from_slice(&a[i..]);
+    out.extend_from_slice(&b[j..]);
+    out
+}
 
-    (live_in, live_out)
+impl Liveness {
+    pub(crate) fn new(instrs: &[MachInstr], label_positions: &[(u32, usize)]) -> Self {
+        let n = instrs.len();
+        let successors = compute_successors(instrs, label_positions);
+        let mut refs: crate::det_hash::HashMap<u32, Vec<(u32, bool)>> = crate::det_hash::HashMap::default();
+        let mut each: Vec<VRegRefs> = Vec::with_capacity(n);
+        for (i, mi) in instrs.iter().enumerate() {
+            let r = collect_mach_refs(mi);
+            let mut named: Vec<u32> = r.uses.iter().chain(&r.defs).copied().collect();
+            named.sort_unstable();
+            named.dedup();
+            for v in named {
+                refs.entry(v).or_default().push((i as u32, r.uses.contains(&v)));
+            }
+            each.push(r);
+        }
+        // A block starts at the entry, at each instruction reached other
+        // than by falling through, and after each that does other than
+        // fall through.
+        let mut starts = vec![false; n];
+        for i in 0..n {
+            if i == 0 {
+                starts[i] = true;
+            }
+            for &t in &successors[i] {
+                if t != i + 1 && t < n {
+                    starts[t] = true;
+                }
+            }
+            if i + 1 < n && successors[i].as_slice() != [i + 1] {
+                starts[i + 1] = true;
+            }
+        }
+        let block_start: Vec<usize> = (0..n).filter(|&i| starts[i]).collect();
+        let nb = block_start.len();
+        let block_end: Vec<usize> = (0..nb).map(|b| block_start.get(b + 1).copied().unwrap_or(n)).collect();
+        let mut block_of = vec![0u32; n];
+        for b in 0..nb {
+            for x in &mut block_of[block_start[b]..block_end[b]] {
+                *x = b as u32;
+            }
+        }
+        let block_succ: Vec<Vec<usize>> =
+            (0..nb).map(|b| successors[block_end[b] - 1].iter().map(|&t| block_of[t] as usize).collect()).collect();
+        drop(successors);
+        // What each block reads before it writes, and what it writes.
+        let mut gen_: Vec<Vec<u32>> = Vec::with_capacity(nb);
+        let mut kill: Vec<Vec<u32>> = Vec::with_capacity(nb);
+        let mut written: crate::det_hash::HashSet<u32> = crate::det_hash::HashSet::default();
+        for b in 0..nb {
+            written.clear();
+            let mut g: Vec<u32> = Vec::new();
+            for r in &each[block_start[b]..block_end[b]] {
+                g.extend(r.uses.iter().copied().filter(|v| !written.contains(v)));
+                written.extend(r.defs.iter().copied());
+            }
+            g.sort_unstable();
+            g.dedup();
+            let mut k: Vec<u32> = written.iter().copied().collect();
+            k.sort_unstable();
+            gen_.push(g);
+            kill.push(k);
+        }
+        drop(each);
+        let mut live_in: Vec<Vec<u32>> = vec![Vec::new(); nb];
+        let mut out: Vec<Vec<u32>> = vec![Vec::new(); nb];
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for b in (0..nb).rev() {
+                let mut new_out: Vec<u32> = Vec::new();
+                for &t in &block_succ[b] {
+                    new_out = union_u32(&new_out, &live_in[t]);
+                }
+                let kept: Vec<u32> = new_out.iter().copied().filter(|v| kill[b].binary_search(v).is_err()).collect();
+                let new_in = union_u32(&gen_[b], &kept);
+                if new_out != out[b] {
+                    out[b] = new_out;
+                    changed = true;
+                }
+                if new_in != live_in[b] {
+                    live_in[b] = new_in;
+                    changed = true;
+                }
+            }
+        }
+        Liveness { block_of, block_end, out, refs }
+    }
+
+    /// Whether `v` is live on the way out of instruction `i`.
+    pub(crate) fn live_out(&self, i: usize, v: u32) -> bool {
+        let b = self.block_of[i] as usize;
+        if let Some(r) = self.refs.get(&v) {
+            let k = r.partition_point(|&(p, _)| p as usize <= i);
+            if let Some(&(p, read)) = r.get(k) {
+                if (p as usize) < self.block_end[b] {
+                    return read;
+                }
+            }
+        }
+        self.out[b].binary_search(&v).is_ok()
+    }
+
+    /// Whether `v` is live on the way into instruction `i`: read there,
+    /// or live out of it and not written there.
+    pub(crate) fn live_in(&self, i: usize, v: u32) -> bool {
+        let here = self.refs.get(&v).and_then(|r| r.binary_search_by_key(&(i as u32), |&(p, _)| p).ok().map(|k| r[k].1));
+        match here {
+            Some(read) => read,
+            None => self.live_out(i, v),
+        }
+    }
 }
 
 /// Stage 2 helper: build, for every vreg, the ascending list of
@@ -1148,8 +1256,7 @@ impl Allocator {
             held: Vec::new(),
             share_spills: false,
             verify_stretches: false,
-            live_at_branch: BTreeSet::new(),
-            branch_liveness_valid: false,
+            liveness: None,
             use_positions: BTreeMap::new(),
             cur_index: 0,
         }
@@ -1181,12 +1288,12 @@ impl Allocator {
         }
     }
 
-    fn release_dead_vregs(&mut self, live_out: &BTreeSet<u32>) {
+    fn release_dead_vregs(&mut self, live_out: impl Fn(u32) -> bool) {
         let dead_mapped: Vec<u32> = self
             .vreg_to_phys
             .keys()
             .copied()
-            .filter(|vreg| !self.permanent_vregs.contains(vreg) && !live_out.contains(vreg))
+            .filter(|&vreg| !self.permanent_vregs.contains(&vreg) && !live_out(vreg))
             .collect();
 
         for vreg in dead_mapped {
@@ -1310,7 +1417,7 @@ impl Allocator {
     /// the next basic block reloads from spill slots, and a dead vreg's
     /// register must be freed for the next block rather than lingering as
     /// occupied.
-    fn flush_vregs(&mut self, spill: &mut Vec<MachInstr>, live: Option<&BTreeSet<u32>>) {
+    fn flush_vregs(&mut self, spill: &mut Vec<MachInstr>, live: Option<&dyn Fn(u32) -> bool>) {
         let to_flush: Vec<(u32, u8)> = self
             .vreg_to_phys
             .iter()
@@ -1322,7 +1429,7 @@ impl Allocator {
             // Skip the spill store for vregs dead across this boundary;
             // they are still unmapped below so the next block sees a
             // clean register file.
-            if live.is_none_or(|l| l.contains(&vreg)) {
+            if live.is_none_or(|l| l(vreg)) {
                 let slot = self.spill_slot_for(vreg);
                 // Use a positive offset so `adjust_frame_offsets` reroutes
                 // the slot into the spill region (matching the convention
@@ -1593,7 +1700,7 @@ impl Allocator {
             self.vreg_to_phys.remove(&vreg);
             self.phys_to_vreg.remove(&phys);
             self.pinned.remove(&phys);
-            if self.branch_liveness_valid && !self.live_at_branch.contains(&vreg) {
+            if self.liveness.as_ref().is_some_and(|l| !l.live_out(self.cur_index, vreg)) {
                 continue;
             }
             let refuge = target::CALLER_SAVED
@@ -1716,19 +1823,13 @@ impl Allocator {
                 // Only vregs live-out of this branch need storing: a
                 // mapped vreg dead after the branch is never reloaded on
                 // any successor path, so its boundary store is wasted.
-                // `live_at_branch` carries that liveness when `allocate`
-                // drives the rewrite; direct-`rewrite` callers leave
-                // `branch_liveness_valid` false and fall back to flushing
-                // every mapped vreg.
-                let live: Option<&BTreeSet<u32>> = if self.branch_liveness_valid {
-                    Some(&self.live_at_branch)
-                } else {
-                    None
-                };
-                // Take an owned copy so the flush can borrow `self` mutably
-                // without aliasing the `live_at_branch` field.
-                let live_owned = live.cloned();
-                let live = live_owned.as_ref();
+                // `liveness` carries that liveness when `allocate`
+                // drives the rewrite; direct-`rewrite` callers leave it
+                // `None` and fall back to flushing every mapped vreg.
+                // The handle is taken out so the flush can borrow `self`
+                // mutably.
+                let (liveness, at) = (self.liveness.clone(), self.cur_index);
+                let live = |v: u32| liveness.as_ref().is_none_or(|l| l.live_out(at, v));
                 // The boundary flush emits only data-memory spill STORES
                 // (`DM(slot,I6)=Rn`, ComputeLoadStore with no compute).
                 // On SHARC+ the ASTAT condition flags (AZ/AN/AC/...) that
@@ -1745,7 +1846,7 @@ impl Allocator {
                 // stores never touched. `flush_vregs` already releases
                 // any lingering arg-setup pins, so a single call handles
                 // every branch condition.
-                self.flush_vregs(&mut spill_pre, live);
+                self.flush_vregs(&mut spill_pre, Some(&live));
                 Instruction::Branch {
                     call,
                     cond,
@@ -1773,12 +1874,9 @@ impl Allocator {
                     op: self.rewrite_compute(&compute.op, &mut spill_pre),
                     els: compute.els,
                 };
-                let live_owned = if self.branch_liveness_valid {
-                    Some(self.live_at_branch.clone())
-                } else {
-                    None
-                };
-                self.flush_vregs(&mut spill_pre, live_owned.as_ref());
+                let (liveness, at) = (self.liveness.clone(), self.cur_index);
+                let live = |v: u32| liveness.as_ref().is_none_or(|l| l.live_out(at, v));
+                self.flush_vregs(&mut spill_pre, Some(&live));
                 Instruction::BranchCompute {
                     call,
                     cond,
@@ -2648,7 +2746,7 @@ mod tests {
         let labels = [(7, 3)];
         let entering = BTreeMap::from([(5, 2)]);
         let map_in = vec![BTreeMap::new(), entering.clone(), entering.clone(), BTreeMap::new()];
-        let live_in = vec![BTreeSet::from([5]); 4];
+        let live_in = |_: usize, v: u32| v == 5;
         let check = |leaving: BTreeMap<u32, u8>| {
             let map_out = vec![entering.clone(), entering.clone(), leaving, BTreeMap::new()];
             std::panic::catch_unwind(|| verify_map_confluence(&instrs, &labels, &map_in, &map_out, &live_in))
@@ -3064,7 +3162,7 @@ mod tests {
 
         let mut live_after_arg = BTreeSet::new();
         live_after_arg.insert(10);
-        alloc.release_dead_vregs(&live_after_arg);
+        alloc.release_dead_vregs(|v| live_after_arg.contains(&v));
 
         let mut call_out = Vec::new();
         alloc.rewrite(
@@ -3101,7 +3199,7 @@ mod tests {
         alloc.vreg_to_phys.insert(10, 3);
         alloc.phys_to_vreg.insert(3, 10);
 
-        alloc.release_dead_vregs(&BTreeSet::new());
+        alloc.release_dead_vregs(|_| false);
 
         assert_eq!(
             alloc.spill_map.get(&10).copied(),
@@ -3173,10 +3271,9 @@ mod tests {
                 reloc: None,
             },
         ];
-        let live_out = compute_liveness(&instrs, &[]).1;
         assert!(
-            live_out[1].contains(&11),
-            "indirect call must keep post-return vregs live: {live_out:?}"
+            Liveness::new(&instrs, &[]).live_out(1, 11),
+            "indirect call must keep post-return vregs live"
         );
     }
 

@@ -436,27 +436,64 @@ pub fn share_live_slots(ops: &[IrOp], objects: &[(u32, u32)], old: &[Option<u32>
             gen[i].extend(all(k));
         }
     }
-    let mut live = vec![0u64; if indirect.iter().all(|&x| x) { 0 } else { n * nw }];
-    if !live.is_empty() {
-        let succ = crate::loops::successors(ops);
-        let mut out = vec![0u64; nw];
+    // The fixpoint runs over basic blocks, keeping what is live into
+    // each; the operations' sets are made again a block at a time where
+    // they are wanted.  A set for each operation took the frame's words
+    // times the function's length (60 MB for a callmix fuzz case).
+    let followed = !indirect.iter().all(|&x| x);
+    let succ = crate::loops::successors(ops);
+    let mut starts = vec![false; n];
+    for i in 0..n {
+        if i == 0 {
+            starts[i] = true;
+        }
+        for &t in &succ[i] {
+            if t != i + 1 && t < n {
+                starts[t] = true;
+            }
+        }
+        if i + 1 < n && succ[i] != [i + 1] {
+            starts[i + 1] = true;
+        }
+    }
+    let block_start: Vec<usize> = (0..n).filter(|&i| starts[i]).collect();
+    let nb = block_start.len();
+    let block_end = |b: usize| block_start.get(b + 1).copied().unwrap_or(n);
+    let mut block_of = vec![0usize; n];
+    for (b, &first) in block_start.iter().enumerate() {
+        block_of[first..block_end(b)].iter_mut().for_each(|x| *x = b);
+    }
+    // What is live into instruction `i`, from what is live out of it.
+    let step = |out: &mut [u64], i: usize| {
+        for &w in &kill[i] {
+            out[w / 64] &= !(1 << (w % 64));
+        }
+        for &w in &gen[i] {
+            set(out, w);
+        }
+    };
+    // What is live out of block `b`'s last instruction.
+    let live_out = |live: &[u64], out: &mut [u64], b: usize| {
+        out.iter_mut().for_each(|x| *x = 0);
+        for &s in &succ[block_end(b) - 1] {
+            let t = block_of[s];
+            for (o, l) in out.iter_mut().zip(&live[t * nw..(t + 1) * nw]) {
+                *o |= l;
+            }
+        }
+    };
+    let mut live = vec![0u64; if followed { nb * nw } else { 0 }];
+    let mut out = vec![0u64; nw];
+    if followed {
         loop {
             let mut changed = false;
-            for i in (0..n).rev() {
-                out.iter_mut().for_each(|x| *x = 0);
-                for &s in &succ[i] {
-                    for (o, l) in out.iter_mut().zip(&live[s * nw..(s + 1) * nw]) {
-                        *o |= l;
-                    }
+            for b in (0..nb).rev() {
+                live_out(&live, &mut out, b);
+                for i in (block_start[b]..block_end(b)).rev() {
+                    step(&mut out, i);
                 }
-                for &w in &kill[i] {
-                    out[w / 64] &= !(1 << (w % 64));
-                }
-                for &w in &gen[i] {
-                    set(&mut out, w);
-                }
-                if live[i * nw..(i + 1) * nw] != out[..] {
-                    live[i * nw..(i + 1) * nw].copy_from_slice(&out);
+                if live[b * nw..(b + 1) * nw] != out[..] {
+                    live[b * nw..(b + 1) * nw].copy_from_slice(&out);
                     changed = true;
                 }
             }
@@ -483,14 +520,20 @@ pub fn share_live_slots(ops: &[IrOp], objects: &[(u32, u32)], old: &[Option<u32>
         for &k in &touch[i] {
             mark(&mut occ, &mut bound, k, i);
         }
-        if !live.is_empty() {
-            for (j, &b) in live[i * nw..(i + 1) * nw].iter().enumerate() {
-                let mut b = b;
-                while b != 0 {
-                    let k = word_obj[j * 64 + b.trailing_zeros() as usize];
-                    b &= b - 1;
-                    if spans[k].is_some_and(|(a, z)| a <= i && i <= z) {
-                        mark(&mut occ, &mut bound, k, i);
+    }
+    if followed {
+        for b in 0..nb {
+            live_out(&live, &mut out, b);
+            for i in (block_start[b]..block_end(b)).rev() {
+                step(&mut out, i);
+                for (j, &w) in out.iter().enumerate() {
+                    let mut w = w;
+                    while w != 0 {
+                        let k = word_obj[j * 64 + w.trailing_zeros() as usize];
+                        w &= w - 1;
+                        if spans[k].is_some_and(|(a, z)| a <= i && i <= z) {
+                            mark(&mut occ, &mut bound, k, i);
+                        }
                     }
                 }
             }
