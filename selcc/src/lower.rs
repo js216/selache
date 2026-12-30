@@ -65,12 +65,21 @@ mod empty {
         &PROTO
     }
     /// A function's operands keep their types in cells, so a table of
-    /// functions cannot be shared between threads: one per thread.
+    /// functions is not `Sync`; this one holds none.  It used to be one
+    /// leaked for each thread, and every compile runs on a thread of its
+    /// own, so a process compiling many units (a fuzzer) leaked one per
+    /// unit.
+    struct NoFunctions(HashMap<String, &'static crate::ast::Function>);
+    // SAFETY: the map is empty and is only ever reached through a shared
+    // reference, so no function, nor any cell in one, can be reached
+    // through it from any thread.
+    unsafe impl Sync for NoFunctions {}
+    // SAFETY: as for `Sync`: the empty map owns no function.
+    unsafe impl Send for NoFunctions {}
+    static RETURNS: LazyLock<NoFunctions> = LazyLock::new(|| NoFunctions(HashMap::default()));
+
     pub(super) fn returns() -> &'static HashMap<String, &'static crate::ast::Function> {
-        thread_local! {
-            static RETURNS: &'static HashMap<String, &'static crate::ast::Function> = Box::leak(Box::default());
-        }
-        RETURNS.with(|r| *r)
+        &RETURNS.0
     }
 }
 
@@ -19083,6 +19092,17 @@ mod tests {
     use super::*;
     use crate::ir::SubWidth;
     use crate::parse;
+
+    /// The empty table of functions is one for the process, not one
+    /// leaked for each compile's thread (a fuzzer's find: LeakSanitizer
+    /// reported each compile's).
+    #[test]
+    fn no_functions_table_is_shared() {
+        let here = empty::returns() as *const _ as usize;
+        let there = std::thread::spawn(|| empty::returns() as *const _ as usize).join().unwrap();
+        assert_eq!(here, there);
+        assert!(empty::returns().is_empty());
+    }
 
     /// A void function whose last block is reached only by jumps -- the
     /// end of a final switch its cases `break` to, a `for (;;)` left by a
