@@ -3259,8 +3259,12 @@ pub fn select_with_name(
 thread_local! {
     /// Whether call arguments may be loaded where they are pushed: not in
     /// a function that touches a volatile object, whose loads keep their
-    /// order.
+    /// order, nor in one whose volatile loads are not all known.
     pub static SINK_ARGS: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+    /// The volatile loads of the function being selected, which stay
+    /// where the IR has them: moved to its push, one was read after a
+    /// volatile read the source made later (item 160).
+    pub static SINK_VOLATILE: std::cell::RefCell<crate::det_hash::HashSet<VReg>> = std::cell::RefCell::new(crate::det_hash::HashSet::default());
 }
 
 /// The loads of call arguments made where the call pushes them, not
@@ -3316,7 +3320,7 @@ fn sunk_arg_loads(ir: &[IrOp]) -> (crate::det_hash::HashMap<VReg, IrOp>, crate::
         // between a load and it.
         let from = ir[..c].iter().rposition(|op| !between(op)).map_or(0, |k| k + 1);
         for &a in args.iter().skip(target::ARG_REGS.len()) {
-            if uses.get(&a) != Some(&1) || defs.get(&a) != Some(&1) || same.contains(&a) {
+            if uses.get(&a) != Some(&1) || defs.get(&a) != Some(&1) || same.contains(&a) || SINK_VOLATILE.with(|v| v.borrow().contains(&a)) {
                 continue;
             }
             let d = def_at[&a];

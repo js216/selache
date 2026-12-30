@@ -6781,7 +6781,12 @@ fn emit_function_with(
         }
     }
 
-    isel::SINK_ARGS.with(|s| s.set(!lower_result.saw_volatile));
+    // The volatile loads under their new numbers; with one not found
+    // among the loads, none is moved.
+    let volatile_now: HashSet<crate::ir::VReg> = volatile.iter().filter_map(|v| renamed.get(v).copied()).collect();
+    let volatile_known = volatile_now.len() == volatile.len() && volatile_loads_known(&ir, &volatile_now);
+    isel::SINK_ARGS.with(|s| s.set(!lower_result.saw_volatile && volatile_known));
+    isel::SINK_VOLATILE.with(|v| *v.borrow_mut() = volatile_now.into_iter().collect());
     let mut isel_result = isel::select_with_name(
         &ir,
         &func.name,

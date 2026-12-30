@@ -3865,3 +3865,39 @@ fn struct_args_are_loaded_where_pushed() {
     let words = own_frame(&r.asm, "main");
     assert!(words <= 12, "main's frame is {words} words:\n{}", r.asm);
 }
+
+/// A volatile read stays where the source has it, not moved to the push
+/// of the argument it is: `s`, read before `p[1]`, was pushed after it
+/// and so read after it (item 160).
+#[test]
+fn volatile_args_keep_their_order() {
+    let src = "
+        static __attribute__((noinline)) unsigned g(unsigned a, unsigned b, unsigned c, unsigned d, unsigned e, unsigned f)
+        {
+           return a + b * 3u + c * 5u + d * 7u + e * 11u + f * 13u;
+        }
+
+        static __attribute__((noinline)) unsigned f(volatile unsigned *p)
+        {
+           unsigned s = p[0];
+           return g(1u, 2u, 3u, 4u, s, p[1]);
+        }
+
+        static volatile unsigned w[2] = {5u, 6u};
+
+        int main(void)
+        {
+           return (int)f(w);
+        }";
+    let r = run(src);
+    assert_eq!(r.r0, 183, "{}", r.asm);
+    // The linear allocator's code works out p + 1 apart and moves no load.
+    if graph() {
+        let body = r.asm.split("\nf.:").nth(1).unwrap();
+        let body = &body[..body.find("CJUMP").unwrap()];
+        let lines: Vec<&str> = body.lines().collect();
+        let first = lines.iter().position(|l| l.contains("=DM (I") || l.contains("=PM (I"));
+        let second = lines.iter().position(|l| l.contains("(0x1,I"));
+        assert!(first.is_some() && first < second, "p[1] read before p[0]:\n{}", r.asm);
+    }
+}
