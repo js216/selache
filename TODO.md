@@ -184,4 +184,15 @@
    selcc or libsel.  Find the functions whose cycles grew (per-
    function cycle counts and disassembly from the firmware session)
    and the commit, and regain the loss without losing the gain the
-   change was made for.
+   change was made for.  The firmware session's data: 29 of 570
+   sections differ, hot code has equal instruction mixes but
+   renumbered stack slots and other registers; one clear regression,
+   pipe_accel_poll (+9 instructions): a struct's base pointer is
+   copied between r0, r1, r4, r8 and i12 and back to i4 before
+   nearly every field load, where the pin kept it in i4.
+
+161. [sim] selsim -profile prints negative cycle counts as unsigned
+   (18446744073709551607 at the top of the costliest-instructions
+   table, on an image of 60 M instructions).  Find where a per-
+   instruction count is decremented or subtracted below zero, fix it
+   so the table's counts sum to the run's total, and test it.
