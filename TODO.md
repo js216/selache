@@ -37,24 +37,6 @@
    selsim, not on the board.  Also g9 (1), c29 (6), c41 (2).  Grids and
    scripts in item 101's scratch notes.
 
-124. [sim] Item 92's DAG view of the bit FIFO pointer after
-   exclusive stores: two conditional exclusive stores just before a
-   pointer write let a later access see a step under SF on the
-   board; selsim hides it, and with one such store the other way
-   round.  insn_fuzz seed 1447764504 block 71 (SISD), from BFFWRP 4:
-   `IF GE PM(I8, M9) = S7 (SW, EX)`, `IF GE PM(I8, M8) = S7 (SW,
-   EX)` (raw words, both run), `BFFWRP = 65`, `R3 = R3 AND R4`, `IF
-   SF USTAT2 = PM(I8, M9)` run, a NOP, `R5 = R8 OR R7`, then `R4 =
-   PM(I8, M9)`: the board loads by I8 as stepped (I8 0x8F to 0x87 in
-   all), selsim as not (0x8B).  Grid: with either store made a NOP
-   the board hides the step and selsim does not; with both stores
-   NOPs, plain stores (no EX) or unconditional ones, both hide it;
-   with a NOP after the pointer write both see it, with one before
-   it both hide it; `IF NOT SF` there (not run) the other way round.
-   The loop before the block and the loads before the stores play
-   no part.  Still so on main 9caf9eda9 and with item 123's fix.
-   Grid r8 in the triage-2 scratch notes.
-
 129. [sim] BITDEP with a DM and a PM access in the same instruction
    moves the bit FIFO pointer a cycle late on the board: the next
    instruction reads the old pointer, and a BITEXT there extracts
