@@ -3559,32 +3559,6 @@ fn fold_const_switch_returns(unit: &mut ast::TranslationUnit) {
     }
 }
 
-fn eval_const_int_binary_op(op: ast::BinaryOp, lhs: i64, rhs: i64) -> Option<i64> {
-    use ast::BinaryOp;
-    Some(match op {
-        BinaryOp::Add => lhs.wrapping_add(rhs),
-        BinaryOp::Sub => lhs.wrapping_sub(rhs),
-        BinaryOp::Mul => lhs.wrapping_mul(rhs),
-        BinaryOp::Div if rhs != 0 => (lhs as i32).wrapping_div(rhs as i32) as i64,
-        BinaryOp::Mod if rhs != 0 => (lhs as i32).wrapping_rem(rhs as i32) as i64,
-        BinaryOp::BitAnd => lhs & rhs,
-        BinaryOp::BitOr => lhs | rhs,
-        BinaryOp::BitXor => lhs ^ rhs,
-        BinaryOp::Shl => (lhs as u32).wrapping_shl(rhs as u32) as i32 as i64,
-        BinaryOp::Shr => (lhs as i32).wrapping_shr(rhs as u32) as i64,
-        BinaryOp::Div
-        | BinaryOp::Mod
-        | BinaryOp::Eq
-        | BinaryOp::Ne
-        | BinaryOp::Lt
-        | BinaryOp::Gt
-        | BinaryOp::Le
-        | BinaryOp::Ge
-        | BinaryOp::LogAnd
-        | BinaryOp::LogOr => return None,
-    })
-}
-
 #[derive(Default)]
 struct ConstPtrAliasState {
     values: HashMap<String, i64>,
@@ -3717,13 +3691,23 @@ fn apply_const_pointer_alias_expr_stmt(
             None
         }
         Expr::CompoundAssign { op, target, value } => {
-            let rhs = eval_int_expr_with_const_ptr_aliases(value, state)?;
             let name = direct_ident_lvalue(target).or_else(|| {
                 direct_deref_pointer_name(target)
                     .and_then(|p| state.ptrs.get(p).map(String::as_str))
             })?;
             let lhs = *state.values.get(name)?;
-            let value = eval_const_int_binary_op(*op, lhs, rhs)?;
+            // `x op= v` is `x = (int)(x op v)` (C99 6.5.16.2p3): in the
+            // type `x` and `v` convert to, so `x /= 3u` divides unsigned
+            // and `x /= 2147483648ULL` in 64 bits.
+            let combined = Expr::Cast(
+                types::Type::Int,
+                SubExpr::new(Expr::Binary {
+                    op: *op,
+                    lhs: SubExpr::new(Expr::IntLit(lhs, crate::token::IntSuffix::None)),
+                    rhs: SubExpr::new(substitute_const_ptr_alias_expr(value, state)?),
+                }),
+            );
+            let value = eval_const_int_expr(&combined)?;
             state.values.insert(name.to_string(), value);
             Some(())
         }

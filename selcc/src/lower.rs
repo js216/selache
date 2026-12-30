@@ -15044,13 +15044,21 @@ fn lower_compound_assign(
 
     // With a `double` on either side the operation is done in double
     // (C99 6.3.1.8) and its result converted back to the target's type:
-    // `E1 = E1 op E2` with E1 evaluated once (6.5.16.2p3).
+    // `E1 = E1 op E2` with E1 evaluated once (6.5.16.2p3).  So is a
+    // division or remainder of a narrower target by a `long long`: done
+    // in 64 bits, its quotient is not the 32-bit one of the low words
+    // (`unsigned u %= 0xF000000000000000ULL` keeps u), where the other
+    // operators' low word is.
     let value_is_double = expr_type(value, ctx).is_some_and(|t| ty_is_double(&t, ctx));
-    if let Some(tty) = target_ty.as_ref().filter(|t| ty_is_double(t, ctx) || value_is_double) {
+    let wide_quotient = matches!(op, BinaryOp::Div | BinaryOp::Mod)
+        && expr_type(value, ctx).is_some_and(|t| ty_is_long_long(&t, ctx))
+        && !target_ty.as_ref().is_some_and(|t| ty_is_long_long(t, ctx) || resolve_type_chain(t, ctx).is_float());
+    if let Some(tty) = target_ty.as_ref().filter(|t| ty_is_double(t, ctx) || value_is_double || wide_quotient) {
         let target = if expr_has_runtime_side_effect(target) || tty.has_volatile_object() {
             if member_bitfield_info(target, ctx).is_some() {
                 return Err(Error::NotImplemented(
-                    "compound assignment of a `double` to a bitfield with side effects in its lvalue".into(),
+                    "compound assignment done in `double` or `long long` to a bitfield with side effects in its lvalue"
+                        .into(),
                 ));
             }
             let addr = lower_lvalue_addr(ctx, target)?;

@@ -2975,3 +2975,68 @@ fn an_address_taken_complex_parameter_keeps_both_halves() {
         }";
     assert_eq!(exec(src), 0);
 }
+
+/// `E1 /= E2` and `E1 %= E2` with E1 narrower than a `long long` E2 are
+/// done in 64 bits (C99 6.5.16.2p3, 6.3.1.8): the quotient of the low
+/// words is another number, and a divisor with a zero low word divided
+/// by zero.  Every kind of target: a local, a global, a volatile, a
+/// bit-field, an element whose index has a side effect, through a
+/// pointer; constant and run-time operands (a new_opmatrix.py fuzz
+/// case).
+#[test]
+fn a_narrow_target_divides_by_a_long_long_in_64_bits() {
+    let src = "
+        struct B { unsigned f : 20; int g : 9; };
+        static volatile unsigned a = 4294967294u;
+        static volatile int b = -17879;
+        static volatile unsigned long long big = 17290837054943824143ULL, p31 = 2147483648ULL;
+        static volatile long long sbig = -3LL, wide = 4294967296LL;
+        static unsigned gu = 4294967294u;
+        static struct B bf = { 1000000, -200 };
+        static int arr[3] = { 5, -100000, 7 };
+        static int k(void) { static int n; return n++; }
+        int main(void)
+        {
+            int r = 0;
+            { unsigned t = a; t %= big; r |= (t != 4294967294u) << 0; }
+            { int t = b; t /= p31; r |= (t != -1) << 1; }
+            { unsigned t = a; t %= 17290837054943824143ULL; r |= (t != 4294967294u) << 2; }
+            { unsigned t = 4294967294u; t %= 17290837054943824143ULL; r |= (t != 4294967294u) << 3; }
+            { unsigned t = a; t /= big; r |= (t != 0) << 4; }
+            { int t = 5; t /= wide; r |= (t != 0) << 5; }
+            { int t = b; t %= wide; r |= (t != -17879) << 6; }
+            { short t = -5; t /= p31; r |= (t != -1) << 7; }
+            { signed char t = 100; t %= big; r |= (t != 100) << 8; }
+            { unsigned char t = 200; t /= big; r |= (t != 0) << 9; }
+            gu %= big; r |= (gu != 4294967294u) << 10;
+            bf.f %= big; r |= (bf.f != 1000000) << 11;
+            bf.g /= p31; r |= (bf.g != -1) << 12;
+            arr[k()] /= wide; r |= (arr[0] != 0 || arr[1] != -100000) << 13;
+            { int *p = &arr[1]; *p /= sbig; r |= (arr[1] != 33333) << 14; }
+            { volatile unsigned v = 4294967294u; v %= big; r |= (v != 4294967294u) << 15; }
+            { unsigned t = a; t *= big; r |= (t != (unsigned)(4294967294ULL * 17290837054943824143ULL)) << 16; }
+            r |= (k() != 1) << 17;
+            return r;
+        }";
+    assert_eq!(exec(src), 0);
+}
+
+/// The fold of a function returning through a pointer alias did `x op= v`
+/// in `int` whatever `v`'s type: `x /= 3u` divides unsigned and
+/// `x /= 2147483648ULL` in 64 bits (C99 6.5.16.2p3).
+#[test]
+fn a_folded_compound_assignment_converts_like_the_operator() {
+    let src = "
+        static int f1(void) { int x = -17879; int *p = &x; *p /= 2147483648ULL; return x; }
+        static int f2(void) { int x = -17879; int *p = &x; *p /= 3u; return x; }
+        static int f3(void) { int x = -17879; int *p = &x; x %= 5u; return *p; }
+        static int f4(void) { int x = -16; int *p = &x; *p >>= 2u; return x; }
+        static int f5(void) { int x = 7; int *p = &x; *p = x < 3u; return x; }
+        static int f6(void) { int x = -7; int *p = &x; *p = x / 2u; return x; }
+        int main(void)
+        {
+           return (f1() != -1) | (f2() != 1431649805) << 1 | (f3() != (int)(4294949417u % 5u)) << 2
+               | (f4() != -4) << 3 | (f5() != 0) << 4 | (f6() != 2147483644) << 5;
+        }";
+    assert_eq!(exec(src), 0);
+}
