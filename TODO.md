@@ -30,3 +30,30 @@
    any result: the corpus A/B must show every case's cycles and
    output identical, and the workspace tests pass.  Report the speed
    before and after on the same set.
+
+138. [tooling] Source coverage of the tools under every test and
+   simulator-only fuzzer lane (selcc, selas, seld, selar, selload,
+   selsim built with coverage instrumentation): list the code nothing
+   executes and file the larger gaps as items.  Survey under way.
+
+139. [tooling] Generated invalid C.  Every C generator makes only valid
+   programs (a case they can't check is dropped), and the reject
+   corpus (core-reject, gcc-reject, llvm-reject, 1200 files) is
+   fixed.  A generator that breaks one constraint of the C standard at
+   a time (types, lvalues, declarations, initializers, constant
+   expressions, labels, qualifiers) in otherwise valid programs, with
+   gcc and clang -pedantic-errors as the oracle: selcc must refuse
+   what both refuse, with an error, and never crash.
+
+140. [tooling] Mutation testing: measure how strong the tests are, not
+   how many.  A script (no new tool) that makes small changes to
+   selcc, selas, seld and selsim one at a time (an operator, a
+   constant, a dropped statement, a swapped branch), rebuilds, and
+   runs the workspace tests and a short run of each fuzzer lane.  A
+   change nothing detects is a gap: file it with what test would
+   catch it.
+
+141. [tooling] Find rate per lane: a report of new failures per fuzzer
+   lane per day, from the logs here and on the second machine.  A
+   lane with no find for a week gets its generator extended or
+   replaced (as csmith and yarpgen were by the directed lanes).
