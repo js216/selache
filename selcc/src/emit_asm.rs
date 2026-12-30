@@ -8389,8 +8389,10 @@ fn copy_loop_top_sources(instrs: Vec<MachInstr>, label_map: &mut HashMap<Label, 
         let Some(to) = regs.iter().copied().find(|&r| live[d + 1] & 1 << r == 0 && !named(r)) else { continue };
         let at = d + 1 + p;
         // In SIMD mode the copy would write its S register too.  Nor is a
-        // copy any use but where it leaves no load at the top stale.
-        if fx.simd.get_or_init(|| simd_mode(&out))[at] || stale_window_load(&body[..top], body, &known, passes, label_map, d + 1).is_none() {
+        // copy any use but where it leaves no load at the top stale.  The
+        // copy is an ALU operation, so not where a condition reads the
+        // flags something before it set.
+        if fx.simd.get_or_init(|| simd_mode(&out))[at] || flags_live_at(&out, label_map, at) || stale_window_load(&body[..top], body, &known, passes, label_map, d + 1).is_none() {
             continue;
         }
         let mut copied = body.to_vec();
@@ -10006,6 +10008,17 @@ fn eliminate_fallthrough_frame_reload(
         } else {
             Some(pass_instr(load_reg, stored_reg))
         };
+        // The copy that takes the load's place is an ALU operation and
+        // writes the flags, where a load writes none: not ahead of a
+        // condition reading a compare's.  A `switch` on a `long long`
+        // reloads the low word between the compare of the high words
+        // and the conditional compare of the low ones, and the copy put
+        // there made every case after the first compare equal.
+        if insert_copy_at.is_some_and(|at| flags_live_at(instrs, label_map, at))
+            || (replacement_at_load.is_some() && flags_live_at(instrs, label_map, load_idx + 1))
+        {
+            continue;
+        }
 
         let mut old_to_new = vec![0usize; instrs.len() + 1];
         let mut out = Vec::with_capacity(instrs.len());
@@ -14732,6 +14745,47 @@ mod tests {
             instrs.len(),
             "nothing may be deleted across a call: {optimized:?}"
         );
+    }
+
+    /// The reload the pass would turn into `R3 = PASS R2` sits between a
+    /// compare and the condition reading it (a `switch` on a `long long`):
+    /// the copy would write the flags, so the load stays.
+    #[test]
+    fn fallthrough_frame_reload_keeps_a_load_the_flags_live_across() {
+        let frame = |write, dreg| MachInstr {
+            instr: Instruction::ComputeLoadStore {
+                compute: None,
+                access: MemAccess { pm: false, write, i_reg: target::FRAME_PTR, post_modify: false },
+                dreg,
+                offset: -1,
+                cond: target::COND_TRUE,
+            },
+            reloc: None,
+        };
+        let branch = MachInstr {
+            instr: Instruction::Branch {
+                call: false,
+                cond: target::COND_EQ,
+                delayed: false,
+                la: false,
+                ci: false,
+                target: BranchTarget::PcRelative(9),
+            },
+            reloc: None,
+        };
+        let alu = |cond, compute| MachInstr { instr: Instruction::Compute { cond, compute: ComputeOp::Alu(compute) }, reloc: None };
+        let instrs = vec![
+            frame(true, 2),
+            branch.clone(),
+            alu(target::COND_TRUE, AluOp::Comp { rx: 1, ry: 4 }),
+            frame(false, 3),
+            alu(target::COND_EQ, AluOp::CompU { rx: 3, ry: 5 }),
+            branch,
+        ];
+        let mut label_map = HashMap::default();
+        let optimized = eliminate_fallthrough_frame_reload(&instrs, &mut label_map);
+        assert_eq!(optimized.len(), instrs.len(), "{optimized:?}");
+        assert!(optimized.iter().zip(&instrs).all(|(a, b)| a.instr == b.instr), "{optimized:?}");
     }
 
     #[test]

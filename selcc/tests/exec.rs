@@ -3085,3 +3085,132 @@ fn a_folded_compound_assignment_converts_like_the_operator() {
         }";
     assert_eq!(exec(src), 0);
 }
+
+/// A `switch` on a `long long`, inlined into a loop: under the linear
+/// allocator (SELCC_REGALLOC=linear) the reload of the low word between
+/// the high words' compare and the low words' conditional one became a
+/// register copy, which wrote the flags, and every case past the first
+/// compared equal (a switch fuzz case at one optimisation level).
+#[test]
+fn a_long_long_switch_keeps_its_compare_flags() {
+    let src = "
+        static unsigned dispatch(long long k)
+        {
+           unsigned acc = 0u;
+
+           switch (k) {
+           case 24:
+              acc = acc * 31u + 25u;
+              break;
+           case 25:
+              acc = acc * 31u + 27u;
+              break;
+           case 26:
+              acc = acc * 31u + 29u;
+              break;
+           case 27:
+              acc = acc * 31u + 31u;
+              break;
+           case 28:
+              acc = acc * 31u + 33u;
+           default:
+              acc = acc * 31u + 7u;
+              break;
+           case 29:
+              acc = acc * 31u + 35u;
+           case 30:
+              acc = acc * 31u + 37u;
+           case 31:
+              acc = acc * 31u + 39u;
+           case 33:
+              acc = acc * 31u + 42u;
+              break;
+           case 34:
+              acc = acc * 31u + 44u;
+              break;
+           case 35:
+              acc = acc * 31u + 46u;
+              break;
+           case 36:
+              acc = acc * 31u + 48u;
+              break;
+           case 37:
+              acc = acc * 31u + 50u;
+              break;
+           case 38:
+              acc = acc * 31u + 52u;
+              break;
+           case 39:
+              acc = acc * 31u + 54u;
+           case 41:
+              acc = acc * 31u + 57u;
+           case 42:
+              acc = acc * 31u + 59u;
+              break;
+           case 44:
+              acc = acc * 31u + 62u;
+              break;
+           case 46:
+              acc = acc * 31u + 65u;
+           case 47:
+              acc = acc * 31u + 67u;
+              break;
+           case 48:
+              acc = acc * 31u + 69u;
+              break;
+           case 50:
+              acc = acc * 31u + 72u;
+              break;
+           case 51:
+              acc = acc * 31u + 74u;
+              break;
+           case 53:
+              acc = acc * 31u + 77u;
+              break;
+           case 54:
+              acc = acc * 31u + 79u;
+              break;
+           case 56:
+              acc = acc * 31u + 82u;
+           case 57:
+              acc = acc * 31u + 84u;
+              break;
+           }
+           return acc;
+        }
+
+        static unsigned looped(long long n)
+        {
+           unsigned acc = 0u;
+           long long i;
+
+           for (i = 0; i < n; i++) {
+              switch (i & 3) {
+              case 0:
+                 acc = acc * 3u + 1u;
+                 break;
+              case 1:
+                 continue;
+              case 2:
+                 acc = acc * 5u + 2u;
+              case 3:
+                 acc = acc * 7u + 3u;
+                 break;
+              }
+              acc += 1u;
+           }
+           return acc;
+        }
+
+        int main(void)
+        {
+           unsigned acc = 0u;
+           long k;
+
+           for (k = 21; k <= 60; k++)
+              acc = acc * 31u + dispatch((long long)k);
+           acc = acc * 31u + looped(5);
+           return (acc & 0x3FFFFFFFu) != 0x11fe9df4;
+        }";
+    assert_eq!(exec(src), 0);
+}
