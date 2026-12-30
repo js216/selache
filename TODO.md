@@ -72,7 +72,9 @@
    should name the line and a pattern of the expected error, so a
    refusal on the wrong line or for the wrong reason fails.  The
    expected text is selcc's own wording, checked by hand per case
-   class against the C standard's constraint.
+   class against the C standard's constraint.  Also a lane comparing
+   selcc's warnings with gcc's and clang's on the same programs
+   (differential warning testing found 60 gcc and 39 clang bugs).
 
 143. [tooling] Fuzz with overflow checks: Cargo.toml has no [profile],
    so the release builds the fuzzers use wrap integer overflow
@@ -136,3 +138,39 @@
    of the C99 standard (N1256) listed with the reject cases that
    break it and the error selcc gives; each paragraph without one
    gets a case.  Feeds items 139 and 142.
+
+154. [tooling] Per-pass translation validation (Alive2 found 47 new
+   LLVM miscompiles in unit tests that already passed): an
+   interpreter of selcc's IR that runs each function before and after
+   every pass on random inputs, over the whole corpus; any pass whose
+   output computes something else is a bug, caught before code
+   generation hides it.
+
+155. [tooling] Generators that know their answer (Reify: 59 bugs, 61 %
+   wrong code; Creal: real functions with recorded inputs and outputs
+   spliced into generated programs, 79 of 132 bugs wrong code): the
+   expected output is fixed when the program is made, so no host
+   compiler or board is needed to judge it.
+
+156. [tooling] More mutators for the corpus (xtest/mutate.py only
+   deletes unexecuted code, as the first EMI paper did): insertion
+   into unexecuted code (Athena 72 bugs, Hermes 168), enumeration of
+   variable uses in existing tests (SPE 217 bugs) over the gcc and
+   llvm cases, and semantics-keeping AST rewrites (MetaMut 131 bugs).
+
+157. [tooling] Rule checks: every peephole and instruction-selection
+   rule in selcc checked exhaustively at narrow widths (as Alive and
+   Crocus do with a solver; here by enumeration, no new tool),
+   saturation and flags included; and small independent checkers of
+   register allocation and scheduling for each compiled function.
+
+158. [tooling] Link: programs split at random into several objects and
+   archives and linked in random orders (Proteus: 37 link-time bugs);
+   and a post-link check that the image holds exactly the code selcc
+   and selas emitted, every relocation recomputed (as Valex does).
+
+159. [tooling] ISA edges: the encodings the Programming Reference calls
+   reserved or undefined, run on the board and recorded, with selsim
+   and selas made to match (EXAMINER found most simulator-vs-chip
+   deviations there); and a small independent ISA model in Rust as a
+   third opinion beside selsim and the board.
