@@ -190,6 +190,13 @@ struct LowerCtx<'u> {
     func_storage_taken: HashSet<String>,
     /// Const local arrays read from their template in place (`read_in_place`).
     in_place: HashSet<String>,
+    /// The symbol of each block-scope object with static storage (and
+    /// of each const array read in place), by its declaration, and how
+    /// many of each name the function has declared so far: two blocks
+    /// may each declare their own `static int v` (C99 6.2.1p4), and
+    /// each is an object of its own.
+    static_syms: HashMap<*const Stmt, String>,
+    static_counts: HashMap<String, usize>,
     /// The `Restrict` pointers of the blocks being lowered, innermost
     /// last: each scope's are ended where it is left.
     open_restricts: Vec<VReg>,
@@ -465,6 +472,8 @@ impl LowerCtx<'_> {
             func_address_taken: HashSet::default(),
             func_storage_taken: HashSet::default(),
             in_place: HashSet::default(),
+            static_syms: HashMap::default(),
+            static_counts: HashMap::default(),
             open_restricts: Vec::new(),
             safe_ptr_locals: HashSet::default(),
             for_counters: Vec::new(),
@@ -4596,11 +4605,11 @@ fn lower_asm(ctx: &mut LowerCtx, index: &str, args: &[Expr]) -> Result<VReg> {
     let text = asm_substitute(&spec, &values)?;
     let block = ctx.asm_blocks.len();
     // Local labels, `name:` before a statement, become
-    // `.L_asm_FUNC_N_name`: unique to this expansion of the statement,
+    // `.L_asm_FUNC.N.name`: unique to this expansion of the statement,
     // however often an inlined function repeats it, and to this function,
     // as N restarts in each and the labels share the file.
     let func = ctx.func_name.clone();
-    let local = |name: &str| format!(".L_asm_{func}_{block}_{name}");
+    let local = |name: &str| format!(".L_asm_{func}.{block}.{name}");
     let mut body = Vec::new();
     let mut labels: Vec<(usize, String)> = Vec::new();
     let mut refs: Vec<(Option<String>, String)> = Vec::new();
@@ -4984,7 +4993,20 @@ fn lower_stmt_inner(ctx: &mut LowerCtx, stmt: &Stmt) -> Result<()> {
                 // block runs (csmith 312a9e39: 59535 bytes a call).  Writing
                 // it is undefined (C99 6.7.3p5), and as its address goes
                 // nowhere no one can tell it from a copy.
-                let mangled = format!("_{}_{}", ctx.func_name, name);
+                let key: *const Stmt = stmt;
+                let mangled = match ctx.static_syms.get(&key) {
+                    Some(sym) => sym.clone(),
+                    None => {
+                        // A const array read in place is no static: its
+                        // symbol is apart from theirs.
+                        let spelled = if *is_static { name.clone() } else { format!("{name}.t") };
+                        let k = ctx.static_counts.entry(spelled.clone()).or_insert(0);
+                        let sym = static_local_symbol(&ctx.func_name, &spelled, *k);
+                        *k += 1;
+                        ctx.static_syms.insert(key, sym.clone());
+                        sym
+                    }
+                };
                 ctx.globals.insert(mangled.clone(), ty.clone());
                 ctx.local_types.insert(name.clone(), ty.clone());
                 ctx.locals
@@ -7330,6 +7352,18 @@ fn emit_bitfield_load(ctx: &mut LowerCtx, container_addr: VReg, info: &BitfieldI
         return masked;
     }
     masked
+}
+
+/// The symbol of the `k`-th block-scope object named `name` with static
+/// storage in function `func`, counted from 0 in the order the function
+/// declares them.  A `.` is in no identifier, so no other function's
+/// or name's symbol is spelled the same (`f` and `a_b`, `f_a` and `b`).
+pub fn static_local_symbol(func: &str, name: &str, k: usize) -> String {
+    if k == 0 {
+        format!("_{func}.{name}")
+    } else {
+        format!("_{func}.{name}.{k}")
+    }
 }
 
 /// A static local's initializer as the module's data sees it: a static
@@ -21210,16 +21244,35 @@ mod tests {
         .unwrap();
         // Static local should produce a static local entry.
         assert_eq!(result.static_locals.len(), 1);
-        assert_eq!(result.static_locals[0].symbol, "_counter_n");
+        assert_eq!(result.static_locals[0].symbol, "_counter.n");
         // Areferences to a static local uses ReadGlobal/StoreGlobal.
         assert!(result
             .ops
             .iter()
-            .any(|op| matches!(op, IrOp::ReadGlobal(_, ref s) if s == "_counter_n")));
+            .any(|op| matches!(op, IrOp::ReadGlobal(_, ref s) if s == "_counter.n")));
         assert!(result
             .ops
             .iter()
-            .any(|op| matches!(op, IrOp::StoreGlobal(_, ref s) if s == "_counter_n")));
+            .any(|op| matches!(op, IrOp::StoreGlobal(_, ref s) if s == "_counter.n")));
+    }
+
+    #[test]
+    fn static_locals_of_one_name_in_two_blocks_are_two_objects() {
+        let src = "int f(void) { int r = 0; { static int v = 1; r += v++; } { static int v = 2; r += v++; } return r; }";
+        let unit = parse::parse(src).unwrap();
+        let result = lower_function(
+            &unit.functions[0],
+            &HashMap::default(),
+            &unit.struct_defs,
+            &unit.enum_constants,
+            &unit.typedefs,
+        )
+        .unwrap();
+        let syms: Vec<&str> = result.static_locals.iter().map(|s| s.symbol.as_str()).collect();
+        assert_eq!(syms, ["_f.v", "_f.v.1"]);
+        for sym in syms {
+            assert!(result.ops.iter().any(|op| matches!(op, IrOp::StoreGlobal(_, ref s) if s == sym)), "{sym}");
+        }
     }
 
     #[test]
@@ -21745,8 +21798,8 @@ mod tests {
         let unit = parse::parse("int f(void) { static int gx[4]; static int *hx = gx; return *hx; }").unwrap();
         let r = lower_function(&unit.functions[0], &HashMap::default(), &unit.struct_defs, &unit.enum_constants, &unit.typedefs)
             .unwrap();
-        let hx = r.static_locals.iter().find(|s| s.symbol == "_f_hx").expect("hx");
-        assert_eq!(hx.init, Some(Expr::Ident("_f_gx".into())));
+        let hx = r.static_locals.iter().find(|s| s.symbol == "_f.hx").expect("hx");
+        assert_eq!(hx.init, Some(Expr::Ident("_f.gx".into())));
     }
 
     /// A constant initializer's template type of a struct pointing to its

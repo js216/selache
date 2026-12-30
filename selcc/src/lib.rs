@@ -21437,7 +21437,7 @@ mod tests {
         // caller's own object; what this test is about is that the inlined
         // body writes it at all, rather than a copy it then drops.
         let after_helper = asm
-            .split(".L_ret_f____mod32_0:")
+            .split(".L_ret_f.___mod32.0:")
             .nth(1)
             .unwrap_or("");
         // The helper's modulo by a constant may be strength-reduced
@@ -26453,16 +26453,16 @@ mod tests {
     fn a_const_local_array_only_read_is_its_template() {
         let read = "long long f(int i) { const long long a[8] = {(-1L), 2, 3, 4, 5, 6, 7, 8}; return a[i & 7]; }";
         let asm = asm_of(read);
-        assert!(asm.contains("R1 = _f_a.;") || asm.contains("= _f_a.;"), "{asm}");
-        assert_eq!(asm.matches(".VAR = 0xFFFFFFFF;").count() + asm.matches(".VAR _f_a. = 0xFFFFFFFF;").count(), 2, "{asm}");
+        assert!(asm.contains("R1 = _f.a.t.;") || asm.contains("= _f.a.t.;"), "{asm}");
+        assert_eq!(asm.matches(".VAR = 0xFFFFFFFF;").count() + asm.matches(".VAR _f.a.t. = 0xFFFFFFFF;").count(), 2, "{asm}");
         // The 64-bit result goes through the frame; a copy would be 16 stores.
         assert!(asm.matches("DM (-0x").count() < 8, "{asm}");
         let copied = crate::switches::with_off("in_place_consts", || asm_of(read));
-        assert!(!copied.contains("_f_a."), "{copied}");
+        assert!(!copied.contains("_f.a.t."), "{copied}");
         let escapes = "int g(const int *p); int f(int i) { const int a[8] = {1, 2, 3, 4, 5, 6, 7, 8}; return g(a) + a[i & 7]; }";
-        assert!(!asm_of(escapes).contains("_f_a."));
+        assert!(!asm_of(escapes).contains("_f.a.t."));
         let row = "int g(const int *p); int f(int i) { const int a[2][4] = {{1, 2, 3, 4}, {5, 6, 7, 8}}; return g(a[i & 1]); }";
-        assert!(!asm_of(row).contains("_f_a."));
+        assert!(!asm_of(row).contains("_f.a.t."));
     }
 
     /// A loop bound chosen by conditions on values the loop never sets is

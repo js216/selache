@@ -98,6 +98,7 @@ fn tally_all(
             shapes,
             escapes: HashMap::default(),
             passes: HashMap::default(),
+            static_counts: HashMap::default(),
         };
         t.stmts(&func.body);
         per_fn.push(t.finish());
@@ -200,7 +201,7 @@ fn add(hot: &mut HashMap<String, f64>, sym: &str, n: f64) {
 fn is_static_local_of(sym: &str, func: &str) -> bool {
     sym.strip_prefix('_')
         .and_then(|rest| rest.strip_prefix(func))
-        .is_some_and(|rest| rest.starts_with('_'))
+        .is_some_and(|rest| rest.starts_with('.'))
 }
 
 struct Counts {
@@ -272,6 +273,9 @@ struct Tally<'a> {
     shapes: &'a HashMap<String, Shape>,
     escapes: HashMap<String, f64>,
     passes: HashMap<(String, String), f64>,
+    /// How many static locals of each name the function has declared so
+    /// far, which numbers their symbols as lowering does.
+    static_counts: HashMap<String, usize>,
 }
 
 impl Tally<'_> {
@@ -306,7 +310,11 @@ impl Tally<'_> {
     }
 
     fn declare(&mut self, name: &str, is_static: bool) {
-        let sym = is_static.then(|| format!("_{}_{}", self.func, name));
+        let sym = is_static.then(|| {
+            let k = self.static_counts.entry(name.to_string()).or_insert(0);
+            *k += 1;
+            crate::lower::static_local_symbol(&self.func, name, *k - 1)
+        });
         if let Some(scope) = self.scopes.last_mut() {
             scope.insert(name.to_string(), sym);
         }
@@ -671,7 +679,7 @@ mod tests {
              int f(void) { static int s; int g = 1; while (g) { s++; g--; } return g; }",
         );
         assert!(!h.contains_key("g"), "{h:?}");
-        assert_eq!(h["_f_s"], GUESSED_TRIPS);
+        assert_eq!(h["_f.s"], GUESSED_TRIPS);
     }
 
     #[test]

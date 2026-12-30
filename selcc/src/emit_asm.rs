@@ -14801,7 +14801,7 @@ mod tests {
             ".VAR bare. = 0x00000005;",
             ".VAR compound. = 0x00000006;",
             ".VAR from_w. = 0x0000000A;",
-            ".VAR _f_s. = 0x00000005;",
+            ".VAR _f.s. = 0x00000005;",
         ] {
             assert!(m.text.contains(want), "expected {want} in asm, got:\n{}", m.text);
         }
@@ -15308,7 +15308,7 @@ mod tests {
     fn static_local_initializers_resolve_or_fail() {
         let ok = "int f(void) { static int gx[4]; static int *px = &gx[2]; return *px; }";
         let m = emit_module(&parse::parse(ok).unwrap()).unwrap();
-        assert!(m.text.contains("_f_px. = .addrof__f_gx_2."), "{}", m.text);
+        assert!(m.text.contains("_f.px. = .addrof__f.gx_2."), "{}", m.text);
         let bad = "int f(void) { static int a[3]; static int *p = &a[1] + (int)&a; return *p; }";
         assert!(emit_module(&parse::parse(bad).unwrap()).is_err());
     }
@@ -16371,7 +16371,7 @@ mod tests {
         )
         .text;
         let caller_after_return = asm
-            .split(".L_ret_f_make_big5_0:")
+            .split(".L_ret_f.make_big5.0:")
             .nth(1)
             .expect("missing call-return label");
         assert!(
@@ -16950,7 +16950,7 @@ mod tests {
         // section of its own for the link to place.
         let m = compile("int counter() { static int n = 0; n++; return n; }");
         assert!(
-            m.text.contains(".SECTION/DOUBLE32 seg_auto_data._counter_n.;"),
+            m.text.contains(".SECTION/DOUBLE32 seg_auto_data._counter.n.;"),
             "expected data section, got:\n{}",
             m.text
         );

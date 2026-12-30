@@ -40,6 +40,19 @@ thread_local! {
     static JUMP_TABLES: std::cell::RefCell<Vec<(String, Vec<Label>)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
+/// The label a call in function `func` returns to, the `n`-th call of
+/// the function: `.L_ret_FUNC.CALLEE.N`, or `.L_ret_FUNC.N` for a call
+/// through a pointer.  The parts are joined by `.`, which is in no C
+/// identifier, so no two functions' labels are spelled the same: with
+/// `_` a call of `b` in `f_a` and of `a_b` in `f` were both
+/// `.L_ret_f_a_b_0`, which the assembler refused.
+pub fn ret_label(func: &str, callee: Option<&str>, n: u32) -> String {
+    match callee {
+        Some(c) => format!(".L_ret_{func}.{c}.{n}"),
+        None => format!(".L_ret_{func}.{n}"),
+    }
+}
+
 /// The labels the table named `symbol` holds, of the function selected
 /// last.
 pub fn jump_table_targets(symbol: &str) -> Option<Vec<Label>> {
@@ -1062,7 +1075,7 @@ pub fn select_with_name(
                 // The return label is the instruction immediately after
                 // these delay slots; emit_asm will insert a synthetic
                 // label and resolve it via relocation.
-                let ret_label_name = format!(".L_ret_{}_{}_{}", func_name, name, call_site_counter);
+                let ret_label_name = ret_label(func_name, Some(name), call_site_counter);
                 call_site_counter += 1;
                 instrs.push(MachInstr {
                     instr: Instruction::ImmStore {
@@ -1251,7 +1264,7 @@ pub fn select_with_name(
                 // instruction and (b) append `-1` to the symbol in the
                 // emitted text so the linker produces the right
                 // relocation addend.
-                let ret_label_name = format!(".L_ret_{}_indirect_{}", func_name, call_site_counter);
+                let ret_label_name = ret_label(func_name, None, call_site_counter);
                 call_site_counter += 1;
                 instrs.push(MachInstr {
                     instr: Instruction::ImmStore {
@@ -1398,7 +1411,7 @@ pub fn select_with_name(
                     reloc: None,
                 });
                 let ret_label_name =
-                    format!(".L_ret_{}_{}_{}", func_name, name, call_site_counter,);
+                    ret_label(func_name, Some(name), call_site_counter);
                 call_site_counter += 1;
                 instrs.push(MachInstr {
                     instr: Instruction::ImmStore {
@@ -1548,7 +1561,7 @@ pub fn select_with_name(
                     reloc: None,
                 });
                 let ret_label_name =
-                    format!(".L_ret_{}_indirect_{}", func_name, call_site_counter,);
+                    ret_label(func_name, None, call_site_counter);
                 call_site_counter += 1;
                 instrs.push(MachInstr {
                     instr: Instruction::ImmStore {
@@ -4460,11 +4473,7 @@ fn emit_runtime_call_64_divmod(
         reloc: None,
     });
     // Delay slot 2: DM(I7, M7) = return_label (push PC).
-    let ret_label_name = format!(
-        ".L_ret_{}_{name}_{counter}",
-        ctx.func_name,
-        counter = *ctx.counter,
-    );
+    let ret_label_name = ret_label(&ctx.func_name, Some(name), *ctx.counter);
     *ctx.counter += 1;
     instrs.push(MachInstr {
         instr: Instruction::ImmStore {
@@ -4542,11 +4551,7 @@ fn emit_runtime_call_64_c_abi(
         },
         reloc: None,
     });
-    let ret_label_name = format!(
-        ".L_ret_{}_{name}_{counter}",
-        ctx.func_name,
-        counter = *ctx.counter,
-    );
+    let ret_label_name = ret_label(&ctx.func_name, Some(name), *ctx.counter);
     *ctx.counter += 1;
     instrs.push(MachInstr {
         instr: Instruction::ImmStore {
@@ -4673,7 +4678,7 @@ fn emit_runtime_call_64_unary(
         },
         reloc: None,
     });
-    let ret_label_name = format!(".L_ret_{}_{name}_{counter}", ctx.func_name, counter = *ctx.counter);
+    let ret_label_name = ret_label(&ctx.func_name, Some(name), *ctx.counter);
     *ctx.counter += 1;
     instrs.push(MachInstr {
         instr: Instruction::ImmStore {
@@ -4760,11 +4765,7 @@ fn emit_runtime_call_32_divmod(
         },
         reloc: None,
     });
-    let ret_label_name = format!(
-        ".L_ret_{}_{name}_{counter}",
-        ctx.func_name,
-        counter = *ctx.counter,
-    );
+    let ret_label_name = ret_label(&ctx.func_name, Some(name), *ctx.counter);
     *ctx.counter += 1;
     instrs.push(MachInstr {
         instr: Instruction::ImmStore {
