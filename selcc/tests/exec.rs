@@ -2951,6 +2951,39 @@ fn a_struct_copy_after_another_steps_its_own_index() {
     assert_eq!(exec(src), 0xa0f756);
 }
 
+/// A loop storing through a pointer it loads, then loading from a
+/// fixed address, with both addresses in I4 one after the other: the
+/// set of I4 for the load moved up past the store to fill the loop's
+/// top, and the store went to the load's address (a fuzz case of
+/// new_volatile.py).
+#[test]
+fn a_store_keeps_its_index_when_the_next_set_moves_up() {
+    let src = "
+        static unsigned acc;
+        static volatile unsigned short v3 = 4101u;
+        static volatile int va8[6] = {58, -26, 16, 1126156647, 2004706278, 29};
+        static volatile int *p9 = &va8[2];
+        struct B12 { unsigned f0 : 10; unsigned f1 : 3; unsigned f2 : 3; };
+        static volatile struct B12 vb13;
+        int main(void)
+        {
+           int i;
+           acc = 1u;
+           for (i = 0; i < 4; i++) {
+              vb13.f2 ^= 85u;
+              acc = acc * 31u + (unsigned)(v3);
+              acc += (unsigned)i;
+           }
+           for (i = 0; i < 3; i++) {
+              p9[1] = (int)((unsigned)p9[1] * 5u + 32767u);
+              acc = acc * 31u + (unsigned)(va8[4]);
+              acc += (unsigned)i;
+           }
+           return (int)((unsigned)va8[3] & 0x7fffffffu) ^ (int)(va8[4] != 2004706278);
+        }";
+    assert_eq!(exec(src), 0x4694d72c);
+}
+
 /// A `_Complex` parameter whose address is taken is copied from the
 /// stack into one two-word frame object: read through `(float *)&z`
 /// at an index the compiler cannot see, both halves must be there.

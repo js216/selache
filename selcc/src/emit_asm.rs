@@ -7618,12 +7618,18 @@ fn hardware_loops(instrs: &[MachInstr], label_map: &HashMap<Label, usize>) -> Ve
 /// its I register by its M register through its B and L.  Universal
 /// codes name them (I 0x10, M 0x20, L 0x30, B 0x40, DAG2 from index 8).
 fn dag_reads(instr: &Instruction) -> (Vec<u32>, Vec<(u32, Vec<u32>)>) {
+    dag_accesses(instr, false)
+}
+
+/// [`dag_reads`], with `stores` the address of a store too: every DAG
+/// register the instruction reads.
+fn dag_accesses(instr: &Instruction, stores: bool) -> (Vec<u32>, Vec<(u32, Vec<u32>)>) {
     let (mut addr, mut moved) = (Vec::new(), Vec::new());
     let mut access = |pm: bool, i: u8, m: Option<u8>, post: bool, load: bool| {
         let g = if pm { 8 } else { 0 };
         let i_reg = 0x10 | (i as u32 + g);
         let m_reg = m.map(|m| 0x20 | (m as u32 + g));
-        if load {
+        if load || stores {
             addr.push(i_reg);
             if !post {
                 addr.extend(m_reg);
@@ -8850,7 +8856,10 @@ fn moved_regs(mi: &MachInstr) -> Option<(Vec<u32>, Vec<u32>)> {
     let plain = |r: u32| r < 0x50;
     let mut reads = regalloc::instr_uses(instr);
     reads.extend(source_regs(instr));
-    let (addr, moved) = dag_reads(instr);
+    // A store's address too: an I register set past a store through it
+    // sent the store to the next access's address (fuzz volatile seed
+    // 150026580).
+    let (addr, moved) = dag_accesses(instr, true);
     reads.extend(addr);
     for (r, from) in &moved {
         reads.push(*r);
@@ -13843,6 +13852,39 @@ mod tests {
         for reader in readers {
             let code = vec![set_index(4, 1), load_through(false, 0), set_index(4, 3), load_through(false, 6), reader, load_through(false, 7)];
             assert_eq!(instrs(&early_scratch_index(&code, &HashMap::default())), instrs(&code), "{:?}", code[4].instr);
+        }
+    }
+
+    /// A store reads its address register: an I register set does not
+    /// move up past a store through it (the loop-top hoist sent
+    /// `DM (0x1,I4)=R0` to the next access's address).
+    #[test]
+    fn an_index_set_does_not_pass_a_store_through_it() {
+        let s = target::SCRATCH_I;
+        let stores = [
+            plain_mi(Instruction::ComputeLoadStore {
+                compute: None,
+                access: selinstr::encode::MemAccess { pm: false, write: true, i_reg: s, post_modify: false },
+                dreg: 0,
+                offset: 1,
+                cond: target::COND_TRUE,
+            }),
+            plain_mi(Instruction::UregMemAccess { pm: false, i_reg: s, write: true, lw: false, ureg: 0, offset: 1 }),
+            plain_mi(Instruction::UregDagMove {
+                pm: false,
+                write: true,
+                ureg: 0,
+                i_reg: s,
+                m_reg: 6,
+                cond: target::COND_TRUE,
+                compute: None,
+                post_modify: false,
+                lw: false,
+            }),
+        ];
+        for store in stores {
+            assert!(!may_pass(&set_index(s, 12), &store), "{:?}", store.instr);
+            assert!(may_pass(&set_index(0, 12), &store), "{:?}", store.instr);
         }
     }
 
