@@ -2950,3 +2950,28 @@ fn a_struct_copy_after_another_steps_its_own_index() {
         }";
     assert_eq!(exec(src), 0xa0f756);
 }
+
+/// A `_Complex` parameter whose address is taken is copied from the
+/// stack into one two-word frame object: read through `(float *)&z`
+/// at an index the compiler cannot see, both halves must be there.
+/// They were two one-word objects, the address reached only the real
+/// half, and the store of the imag half was deleted as never read
+/// (found by the corpus mutation fuzzer).
+#[test]
+fn an_address_taken_complex_parameter_keeps_both_halves() {
+    let src = "#include <complex.h>
+        volatile int one = 1, zero = 0;
+        float fpart(float _Complex z, int k) { return ((float *)&z)[k]; }
+        float fsum(int a, float _Complex z, int k) {
+            float *p = (float *)&z;
+            return p[k] + p[k - 1] + (float)a;
+        }
+        int main(void) {
+            int r = 0;
+            r |= (fpart(1.0f + 2.0f * I, one) != 2.0f) << 0;
+            r |= (fpart(1.0f + 2.0f * I, zero) != 1.0f) << 1;
+            r |= (fsum(5, 1.0f + 2.0f * I, one) != 8.0f) << 2;
+            return r;
+        }";
+    assert_eq!(exec(src), 0);
+}

@@ -3830,10 +3830,14 @@ pub fn lower_function_with_known(
             // that `&z` walks upward through [real, imag] and libsel's
             // own `(float *)&z; p[0]; p[1]` reads recover the expected
             // components.
+            //
+            // One frame object of two words, not two of one: the frame
+            // passes let an address reach only the object it points into,
+            // so with two `&z` reached the real half alone and the store
+            // of the imag half was deleted as never read.
             if ty.is_complex() {
-                let imag_slot = ctx.alloc_stack_slot();
-                let real_slot = ctx.alloc_stack_slot();
-                debug_assert_eq!(real_slot, imag_slot + 1);
+                let imag_slot = ctx.alloc_frame(2);
+                let real_slot = imag_slot + 1;
                 let real_tmp = ctx.alloc_vreg_float();
                 let imag_tmp = ctx.alloc_vreg_float();
                 let stack_off = (slot_idx - reg_budget) as u32;
