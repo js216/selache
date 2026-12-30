@@ -20,3 +20,12 @@
    g2, g4, g5, g7, g8 (rows t2 a0, B) in item 129's scratch notes.
 
 # New items (other)
+
+137. [perf] selsim speed.  Every fuzz case, corpus A/B and exec test
+   runs through selsim, and both machines are CPU-bound on it.
+   Measure first: simulated cycles per second on a fixed set of
+   corpus cases (short and long ones), and a perf profile of where
+   the time goes.  Then make the hot paths faster without changing
+   any result: the corpus A/B must show every case's cycles and
+   output identical, and the workspace tests pass.  Report the speed
+   before and after on the same set.
