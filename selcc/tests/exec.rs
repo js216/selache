@@ -2908,3 +2908,45 @@ fn distinct_and_sign_differing_pointers_work_as_cast() {
         }";
     assert_eq!(exec(src), 0);
 }
+
+/// A struct passed by value twice in one expression, from a global
+/// whose words past the first 32 the copy reaches by `I4 = MODIFY (I4,
+/// n)`: the second copy's run of loads went through I12 while the
+/// modify still stepped I4, which held the first result's slot, and the
+/// load read far outside memory (a fuzz case of new_callmix.py).
+#[test]
+fn a_struct_copy_after_another_steps_its_own_index() {
+    let src = "
+        struct S0 { double m0[4]; unsigned long long m1; long long m2; float m3; double m4; int m5[3]; };
+        struct S1 { unsigned short m0; unsigned short m1; unsigned m2; };
+        struct S2 { struct S0 m0; unsigned long long m1; char m2; struct S0 m3; float m4[4]; unsigned char m5; };
+        static struct S2 gs11 = {9.25, 16.0, 16.75, 7.75, 49, 9, 1.25, 9.0, 23, 57, 45, 25, 4, 13.25, 20.25, 5.5, 22.0, 36, 74, 19.0, 20.25, 14, 13, 15, 15.25, 11.0, 2.75, 21.5, 34};
+        static struct S1 gs12 = {42, 91, 14};
+        static struct S1 f0(short a0, struct S2 a1, float a2, struct S1 a3)
+        {
+           unsigned acc = 590070u;
+           acc = acc * 31u + (unsigned)(int)(a1.m0.m0[0] * 4);
+           acc = acc * 31u + (unsigned)(int)(a1.m0.m0[1] * 4);
+           acc = acc * 31u + (unsigned)(int)(a1.m0.m0[2] * 4);
+           acc = acc * 31u + (unsigned)(int)(a1.m0.m0[3] * 4);
+           a1.m0.m0[1] = (double)(int)((acc >> 7) & 0x3ff) * 0.25 - 64;
+           { struct S1 res;
+              res.m0 = (unsigned short)(acc * 1u + 0u);
+              res.m1 = (unsigned short)(acc * 3u + 1u);
+              res.m2 = (unsigned)(acc * 5u + 2u);
+              return res;
+           }
+        }
+        static long long f4(struct S1 a0, struct S1 * a1, signed char a2)
+        {
+           unsigned acc = 166398u;
+           return (long long)(((unsigned long long)acc << 6) ^ acc ^ 3u);
+        }
+        int main(void)
+        {
+           unsigned acc = 7u;
+           acc = acc * 31u + (unsigned)((f4(f0((short)-31, gs11, (float)-4.75, (struct S1){99, 102, 26}), &gs12, (signed char)94)) ^ ((f4(f0((short)-31, gs11, (float)-4.75, (struct S1){99, 102, 26}), &gs12, (signed char)94)) >> 32));
+           return (int)(acc & 0x7fffffffu);
+        }";
+    assert_eq!(exec(src), 0xa0f756);
+}

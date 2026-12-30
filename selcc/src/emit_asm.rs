@@ -11524,6 +11524,13 @@ fn scratch_window(out: &[MachInstr], j: usize, targets: &crate::det_hash::HashSe
         if targets.contains(&k) || mi.is_asm() {
             break;
         }
+        // What reads I4 or I12 as it stands, other than to address an
+        // access: in or right after the window, I4 would no longer hold
+        // what the set-up gave it and I12 would, `I4 = MODIFY (I4, n)`
+        // after a run of accesses (callmix seed 591706102).
+        if reads_scratch_index(&mi.instr) {
+            return None;
+        }
         if sets_ureg(&mi.instr, i4) {
             if scratch_access(&mi.instr, false) {
                 return None;
@@ -11579,6 +11586,24 @@ fn scratch_window(out: &[MachInstr], j: usize, targets: &crate::det_hash::HashSe
         }
     }
     (!uses.is_empty()).then_some(uses)
+}
+
+/// Whether `instr` reads the scratch index register I4 or I12 other than
+/// to address an access through it: as data, or as the base of a modify
+/// or an indirect branch.
+fn reads_scratch_index(instr: &Instruction) -> bool {
+    let s = target::SCRATCH_I;
+    let scratch = |u: u32| u == target::ureg_i(s) || u == target::ureg_i(8 + s);
+    match *instr {
+        Instruction::URegMove { src, .. } | Instruction::UregTransfer { src_ureg: src, .. } => scratch(src),
+        Instruction::UregMemAccess { write: true, ureg, .. }
+        | Instruction::UregDagMove { write: true, ureg, .. }
+        | Instruction::UregAbsAccess { write: true, ureg, .. } => scratch(ureg),
+        Instruction::Modify { i_reg, .. } => i_reg == s || i_reg == 8 + s,
+        Instruction::DagModify { i_reg, .. } => i_reg == s,
+        Instruction::IndirectBranch { pm_i, .. } => pm_i == s,
+        _ => false,
+    }
 }
 
 /// A universal register a PM access may move: not one of DAG2's.
@@ -13786,6 +13811,25 @@ mod tests {
             let out = early_scratch_index(&code, &HashMap::default());
             let want = [set_index(4, 1), set_index(12, 3), load_through(false, 0), load_through(true, 6), write, load_through(false, 7)];
             assert_eq!(instrs(&out), instrs(&want));
+        }
+    }
+
+    /// What reads I4 or I12 itself after a window, a modify of I4 above
+    /// all, keeps the window on DM: sent to I12, it would leave I4
+    /// holding the access before's address for the modify to step.
+    #[test]
+    fn a_read_of_i4_keeps_the_window_on_dm() {
+        let instrs = |v: &[MachInstr]| v.iter().map(|m| m.instr).collect::<Vec<_>>();
+        let s = target::SCRATCH_I;
+        let readers = [
+            plain_mi(Instruction::Modify { i_reg: s, dst: s, value: 0x80, width: MemWidth::Normal, bitrev: false }),
+            plain_mi(Instruction::Modify { i_reg: 8 + s, dst: 8 + s, value: 4, width: MemWidth::Normal, bitrev: false }),
+            plain_mi(Instruction::URegMove { dest: 9, src: target::ureg_i(s) }),
+            plain_mi(Instruction::URegMove { dest: 9, src: target::ureg_i(8 + s) }),
+        ];
+        for reader in readers {
+            let code = vec![set_index(4, 1), load_through(false, 0), set_index(4, 3), load_through(false, 6), reader, load_through(false, 7)];
+            assert_eq!(instrs(&early_scratch_index(&code, &HashMap::default())), instrs(&code), "{:?}", code[4].instr);
         }
     }
 
