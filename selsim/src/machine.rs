@@ -1909,6 +1909,12 @@ pub struct Machine<'p> {
     /// branch or a loop's end (`loop_back`).
     popped_loops: Vec<(u32, HwLoop)>,
     loop_stack_at: Option<u64>,
+    /// The cycle before which a jump or a return may not start, after a
+    /// push, pop or write of the PC stack, and the one before which a
+    /// return may not, after a conditional return not taken
+    /// (`branch_hold`).
+    branch_hold: u64,
+    return_hold: u64,
     sts: Vec<(u32, u32, u32)>,
     /// The next instruction's address: a SeqAddr, so every target the
     /// sequencer takes wraps at 24 bits (PR #12).
@@ -3396,6 +3402,8 @@ impl<'p> Machine<'p> {
             pcstkp_written: None,
             popped_loops: Vec::new(),
             loop_stack_at: None,
+            branch_hold: 0,
+            return_hold: 0,
             sts: Vec::new(),
             pc: SeqAddr::new(prog.entry),
             pending: None,
@@ -5342,20 +5350,60 @@ impl<'p> Machine<'p> {
     /// A branch always taken one to three instructions after the one at
     /// `pc`, with nothing between that could change the flow: `Some` of
     /// its target for a jump whose address it holds, not a call.
+    /// A conditional one counts by its condition where that is known at
+    /// the access (`cond_ahead`): taken as one always taken, not taken
+    /// as no branch (the board, 2026-12-29, item 101's grid c68, by
+    /// EMUCLK: a pair of PM accesses, EMUCLK read, then `IF NE RTS` or
+    /// `IF NE JUMP` taken two or three on, called twice from FLUSH CACHE,
+    /// shows its misses as RTS or JUMP there does; `IF EQ RTS` or `IF EQ
+    /// JUMP` not taken two on, then RTS, as RTS three on).
     fn branches_soon(&self, pc: u32) -> Option<Option<u32>> {
+        use Instruction::*;
         for n in 1..=3 {
             let a = self.ahead_of(pc, n);
-            match self.prog.code.get(&a).and_then(|d| d.instr.as_ref().ok()) {
-                Some(Instruction::Branch { cond: 31, call: false, target, .. }) => return Some(Some(Self::resolve(a, *target).get())),
-                Some(Instruction::BranchCompute { cond: 31, call: false, offset, .. }) => return Some(Some(a.wrapping_add_signed(i32::from(*offset)))),
-                Some(Instruction::Branch { cond: 31, .. } | Instruction::IndirectBranch { cond: 31, .. } | Instruction::Return { cond: 31, .. }) => {
-                    return Some(None);
-                }
+            let instr = self.prog.code.get(&a).and_then(|d| d.instr.as_ref().ok());
+            let cond = match instr {
+                Some(Branch { cond, .. } | BranchCompute { cond, .. } | IndirectBranch { cond, .. } | Return { cond, .. }) => *cond,
                 _ if self.changes_flow(a) => return None,
-                _ => {}
+                _ => continue,
+            };
+            if cond != 31 && !self.cond_ahead(pc, a, cond)? {
+                continue;
             }
+            return Some(match instr {
+                Some(Branch { call: false, target, .. }) => Some(Self::resolve(a, *target).get()),
+                Some(BranchCompute { call: false, offset, .. }) => Some(a.wrapping_add_signed(i32::from(*offset))),
+                _ => None,
+            });
         }
         None
+    }
+
+    /// Whether condition `cond` of the branch at `a` holds, as known at
+    /// the access at `pc`: nothing from the access up to the branch
+    /// computes or writes a register but a data register, in SISD, for
+    /// a condition on the flags (not SF or the loop counter).
+    fn cond_ahead(&self, pc: u32, a: u32, cond: u8) -> Option<bool> {
+        use Instruction::*;
+        if self.simd || matches!(cond, 14 | 15 | 30) {
+            return None;
+        }
+        let data = |u: u32| u >> 4 == 0;
+        let quiet = |b: u32| match self.prog.code.get(&b).and_then(|d| d.instr.as_ref().ok()) {
+            Some(i) if Self::instr_compute(i).is_some() => false,
+            Some(Nop | Modify { .. } | ImmStore { .. } | DualMove { .. } | ComputeLoadStore { .. }) => true,
+            Some(UregTransfer { dst_ureg: u, .. } | URegMove { dest: u, .. } | LoadImm { ureg: u, .. }) => data(*u),
+            Some(UregDagMove { write, ureg, .. } | UregMemAccess { write, ureg, .. } | UregAbsAccess { write, ureg, .. }) => *write || data(*ureg),
+            _ => false,
+        };
+        let mut b = pc;
+        while b != a {
+            if !quiet(b) {
+                return None;
+            }
+            b = self.ahead_of(b, 1);
+        }
+        self.cond_on(cond, &self.astat, CondOf::Branch).ok()
     }
 
     /// Whether the fetch the PM access at `pc` puts off, keyed `key`,
@@ -7809,10 +7857,55 @@ impl<'p> Machine<'p> {
         }
     }
 
+    /// A branch waits for the PC stack: until five cycles after the end
+    /// of a PUSH PCSTK, POP PCSTK or a write of PCSTK or PCSTKP, a jump
+    /// or a return, taken or not; until five cycles after a conditional
+    /// return not taken, a return; a call up to four cycles after either
+    /// a cycle (the board, 2026-12-29, item 101's grids c69b to c69f, by
+    /// EMUCLK: `IF EQ RTS` not taken, its (DB), (LR) and RTI forms alike,
+    /// zero to four NOPs, then RTS, `IF NE RTS` or `IF EQ RTS` cost as
+    /// with five NOPs, a JUMP or `JUMP (M13, I13)` nothing more, a CALL
+    /// a cycle up to three NOPs; after POP PCSTK, PUSH PCSTK, `PCSTK =
+    /// R1` or `PCSTKP = R1`, RTS, JUMP, `JUMP (M13, I13)`, `IF NE JUMP`
+    /// taken or `IF EQ JUMP` not so too; a DO between them ends the
+    /// wait; with the conditional return's flags set just before it, as
+    /// long after its wait for them; by the board's clock, a PM access's
+    /// miss before them counted where it shows, at once: grid c69b).
+    fn branch_wait(&mut self, instr: &Instruction) {
+        use Instruction::*;
+        let at = self.branch_clock().saturating_sub(1);
+        let w = match *instr {
+            Branch { call: true, .. } | BranchCompute { call: true, .. } | IndirectBranch { call: true, .. } => {
+                u64::from(at + 1 < self.branch_hold.max(self.return_hold))
+            }
+            Return { .. } => self.branch_hold.max(self.return_hold).saturating_sub(at),
+            Branch { .. } | BranchCompute { .. } | IndirectBranch { .. } | JumpElseMove { .. } => self.branch_hold.saturating_sub(at),
+            DoLoop { .. } | DoUntil { .. } => {
+                self.branch_hold = 0;
+                0
+            }
+            _ => 0,
+        };
+        self.cycles += w;
+    }
+
+    /// The board's clock (`board_cycles`) as an instruction's branch
+    /// sees it, before the misses that fall due at it are charged.
+    fn branch_clock(&self) -> u64 {
+        let now = self.instret;
+        self.cycles + self.due_early.iter().filter(|&&d| d >= now).count() as u64 - self.slot_lead()
+    }
+
+    /// The PC stack pushed, popped or written (`branch_wait`).
+    fn pcstk_changed(&mut self) {
+        self.branch_hold = self.branch_clock() + 5;
+    }
+
     /// PCSTK written: the top entry, marks and all; with the stack empty
     /// nothing (the board, 2026-12-18; Programming Reference, PC Stack
     /// Manipulation).
     fn set_pcstk(&mut self, v: u32) {
+        self.pcstk_changed();
         let n = self.pcstk.len();
         if n == 0 {
             return;
@@ -7831,6 +7924,7 @@ impl<'p> Machine<'p> {
     /// before the program left there (the board: 0x180A7E in the third
     /// place), which selsim cannot know: the run stops.
     fn set_pcstkp(&mut self, v: u32) -> Result<(), String> {
+        self.pcstk_changed();
         let n = (v & 0x1F) as usize;
         self.pcstkp_written = Some((self.instret, self.pcstk.len() as u32));
         self.loop_stack_at = Some(self.instret);
@@ -12347,6 +12441,7 @@ impl<'p> Machine<'p> {
             || Self::mrf_add_uui(&instr, dec.compute);
         self.late_cond = late_op || matches!(Self::instr_compute(&instr), Some(ComputeOp::Shift(ShiftOp::ExpEx { .. })));
         self.mul_cond = matches!(Self::instr_compute(&instr), Some(ComputeOp::Mul(MulOp::Fix { .. } | MulOp::FMul { .. })));
+        self.branch_wait(&instr);
         self.flag_wait(&instr);
         self.stat_wait(&instr, late_op);
         // A compute right after an exclusive load over the fabric waits a
@@ -14706,6 +14801,8 @@ impl<'p> Machine<'p> {
                     self.flush(delayed);
                     let t = self.pcstk.pop().ok_or("RTS with an empty PC stack")?;
                     self.branch_to(t, delayed)?;
+                } else if cond != 31 {
+                    self.return_hold = self.branch_clock() + 5;
                 }
             }
             Compute { cond, compute } => {
@@ -15564,6 +15661,9 @@ impl<'p> Machine<'p> {
                 // With the stack empty a pop does nothing, at no cost (the
                 // board, 2026-12-18: POP LOOP and POP PCSTK so, POP STS as
                 // long as with an entry).
+                if ops & 0x06 != 0 {
+                    self.pcstk_changed();
+                }
                 if ops & 0x60 != 0 || ops & 0x06 != 0 {
                     self.loop_stack_at = Some(self.instret);
                     // A push or a pop of the loop or the PC stack brings a
@@ -28515,10 +28615,17 @@ mod tests {
     /// from elsewhere in every set ahead of the first call, as straight
     /// stores would leave them.
     fn pair_called_twice(before: usize) -> (u32, u32, u64) {
+        pair_called_twice_ending(before, &["R11 = R11 - R10", "RTS", "NOP", "NOP"], "R11")
+    }
+
+    /// The same with the sub's code after the read past the pair `tail`,
+    /// the caller keeping `kept` after each call.
+    fn pair_called_twice_ending(before: usize, tail: &[&str], kept: &str) -> (u32, u32, u64) {
+        let (k1, k2) = (format!("R12 = {kept}"), format!("R13 = {kept}"));
         let lay = |o1: u32, o2: u32| {
             let (c1, c2) = (format!("CALL (PC, {o1:#x})"), format!("CALL (PC, {o2:#x})"));
             let mut src = vec!["M8 = 1", "I9 = 0x2C0040", "FLUSH CACHE", "NOP", "NOP", "NOP", "NOP"];
-            src.extend([c1.as_str(), "R12 = R11", "NOP", "NOP", c2.as_str(), "R13 = R11", "NOP", "NOP", "IDLE"]);
+            src.extend([c1.as_str(), k1.as_str(), "NOP", "NOP", c2.as_str(), k2.as_str(), "NOP", "NOP", "IDLE"]);
             program_laid_out(0x12_0000, &src)
         };
         let calls = |p: &Program| -> Vec<u32> {
@@ -28529,7 +28636,9 @@ mod tests {
         let at = 0x12_0040;
         let c = calls(&lay(0x10, 0x10));
         let mut p = lay(at - c[0], at - c[1]);
-        let sub = program_laid_out(at, &["NOP", "R10 = EMUCLK", "PM(I9, M8) = R5", "R7 = PM(1, I9)", "R11 = EMUCLK", "R11 = R11 - R10", "RTS", "NOP", "NOP"]);
+        let mut body = vec!["NOP", "R10 = EMUCLK", "PM(I9, M8) = R5", "R7 = PM(1, I9)", "R11 = EMUCLK"];
+        body.extend(tail);
+        let sub = program_laid_out(at, &body);
         p.code.extend(sub.code);
         let p = Box::leak(Box::new(p));
         let mut m = zeroed(p);
@@ -28566,6 +28675,67 @@ mod tests {
     fn a_lookup_past_a_branch_needs_the_key_proven_in_a_full_set() {
         assert_eq!(pair_called_twice(1), (5, 4, 3), "the key filled into the free way");
         assert_eq!(pair_called_twice(2), (5, 3, 2), "the key filled in place of another");
+    }
+
+    /// The board's clock counts a conditional branch two on whose flags
+    /// are known at the access by its outcome: taken as one always
+    /// taken, not taken as none (item 101's grid c68 by EMUCLK, from
+    /// FLUSH CACHE: the second call's misses show between the reads
+    /// around the pair as with RTS there, or with RTS one further on).
+    #[test]
+    fn a_conditional_branch_soon_after_the_access_counts_by_its_outcome() {
+        // EQ false, NE true: the flags start clear.
+        let with = |end: &[&str]| {
+            let mut tail = end.to_vec();
+            tail.extend(["NOP", "NOP", "NOP"]);
+            let (a, b, _) = pair_called_twice_ending(0, &tail, "R11 - R10");
+            (a, b)
+        };
+        let (rts2, rts3) = (with(&["RTS"]), with(&["NOP", "RTS"]));
+        assert_ne!(rts2, rts3);
+        assert_eq!(with(&["IF NE RTS"]), rts2, "taken");
+        assert_eq!(with(&["IF EQ RTS", "RTS"]), rts3, "not taken");
+    }
+
+    /// A return waits until five cycles after a conditional return not
+    /// taken, a jump or a return until five after a pop of the PC stack,
+    /// a call a cycle up to four after either; a DO between ends the wait
+    /// (item 101's grids c69b to c69f on the board).
+    #[test]
+    fn a_branch_waits_for_the_pc_stack() {
+        // A sub at 8 called from 6: its code, then a jump from 7 to the
+        // end.
+        let sub = |code: &[&str]| {
+            let back = format!("JUMP (PC, {})", code.len() + 1);
+            let mut src = vec!["R0 = 1", "R0 = PASS R0", "NOP", "NOP", "NOP", "NOP", "CALL (PC, 2)", back.as_str()];
+            src.extend(code);
+            cycles(&src)
+        };
+        let nops = |k: usize, end: &[&'static str]| {
+            let mut v = vec!["IF EQ RTS"];
+            v.extend(std::iter::repeat_n("NOP", k));
+            v.extend(end);
+            v
+        };
+        let ret = |k| sub(&nops(k, &["RTS"]));
+        for k in 0..5 {
+            assert_eq!(ret(k), ret(5), "RTS {k} after");
+        }
+        assert_eq!(ret(6), ret(5) + 1);
+        let call = |k| sub(&nops(k, &["CALL (PC, 2)", "RTS", "RTS"]));
+        assert_eq!(call(3), call(4), "a CALL three after");
+        assert_eq!(call(4) + 1, call(5));
+        let jump = |k: usize, mid: &'static str| {
+            let mut v = vec!["PUSH PCSTK", "POP PCSTK", mid];
+            v.extend(std::iter::repeat_n("NOP", k));
+            v.extend(["JUMP (PC, 2)", "NOP", "NOP"]);
+            cycles(&v)
+        };
+        for k in 0..4 {
+            assert_eq!(jump(k, "NOP"), jump(4, "NOP"), "JUMP {k} after");
+        }
+        assert_eq!(jump(5, "NOP"), jump(4, "NOP") + 1);
+        assert_eq!(jump(1, "LCNTR = 1, DO (PC, 1) UNTIL LCE") + 3, jump(4, "LCNTR = 1, DO (PC, 1) UNTIL LCE"), "a DO between");
     }
 
     /// The lookup past a jump back finds the key in a full set whatever
