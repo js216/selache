@@ -802,7 +802,7 @@ fn decode_32_type17b(p1: u16, p2: u16) -> String {
     let imm = p2 as i16;
     let ur = ureg_name_lower(ureg_code);
     if imm < 0 {
-        format!("{ur}=-0x{:x}", -(imm as i32))
+        format!("{ur}=-0x{:x}", (imm as i32).unsigned_abs())
     } else {
         format!("{ur}=0x{:x}", imm as u16)
     }
@@ -980,7 +980,7 @@ fn decode_32_type4b(p1: u16, p2: u16) -> String {
     if write && p2 & 1 == 1 && p2 & 7 != 7 {
         return format!("??? type4b 0x{p1:04x} 0x{p2:04x}");
     }
-    let off = if offset < 0 { format!("-0x{:x}", -offset) } else { format!("0x{offset:x}") };
+    let off = if offset < 0 { format!("-0x{:x}", offset.unsigned_abs()) } else { format!("0x{offset:x}") };
     let mem = if pm { "pm" } else { "dm" };
     let addr = if post { format!("{mem} (i{i},{off})") } else { format!("{mem} ({off},i{i})") };
     let mut out = String::new();

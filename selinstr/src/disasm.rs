@@ -955,7 +955,7 @@ fn decode_type4(word: u64) -> String {
     let i_addr = if g { (i_addr & 7) + 8 } else { i_addr };
 
     let imm_str = if imm < 0 {
-        format!("-0x{:X}", -imm)
+        format!("-0x{:X}", imm.unsigned_abs())
     } else {
         format!("0x{:X}", imm)
     };
@@ -1583,7 +1583,7 @@ fn decode_type11(word: u64, rti: bool) -> String {
 fn do_mode(word: u64) -> (String, &'static str) {
     let rel = bits(word, 22, 0) as i32;
     let rel = if rel & 0x40_0000 != 0 { rel - 0x80_0000 } else { rel };
-    let n = if rel < 0 { format!("-0x{:X}", -rel) } else { format!("0x{rel:X}") };
+    let n = if rel < 0 { format!("-0x{:X}", rel.unsigned_abs()) } else { format!("0x{rel:X}") };
     (n, if bits(word, 23, 23) != 0 { " (F)" } else { "" })
 }
 
@@ -1665,7 +1665,7 @@ fn decode_type15(word: u64) -> String {
     let off = offset32 as i32;
 
     let off_str = if off < 0 {
-        format!("-0x{:X}", -(off as i64))
+        format!("-0x{:X}", (off as i64).unsigned_abs())
     } else {
         format!("0x{off:X}")
     };
@@ -1798,7 +1798,7 @@ fn decode_type19(word: u64) -> String {
     let signed_data = data32 as i32;
 
     let data_str = if signed_data < 0 {
-        format!("-0x{:X}", -signed_data)
+        format!("-0x{:X}", signed_data.unsigned_abs())
     } else {
         format!("0x{signed_data:X}")
     };
@@ -1946,7 +1946,7 @@ fn decode_type19_nw(word: u64) -> String {
     let suffix = if nw { "(NW)" } else { "(SW)" };
 
     let data_str = if signed_data < 0 {
-        format!("-0x{:X}", -signed_data)
+        format!("-0x{:X}", signed_data.unsigned_abs())
     } else {
         format!("0x{signed_data:X}")
     };
@@ -2009,6 +2009,16 @@ fn sub_word_suffix(sw: bool, se: bool) -> &'static str {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    /// A 32-bit offset of -2^31 prints as its magnitude, which the i32
+    /// it was negated in could not hold (a fuzzer's find).
+    #[test]
+    fn most_negative_offsets_print() {
+        for word in [(0x16u64 << 40) | 0x8000_0000, (0x15 << 40) | 0x8000_0000] {
+            let text = decode_instruction(word);
+            assert!(text.contains("-0x80000000"), "{word:012X}: {text}");
+        }
+    }
 
     /// What the decoder makes of a word, or None where it does not read
     /// it as an instruction: an ILLEGAL word, one with a field it marks
