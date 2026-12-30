@@ -44,12 +44,6 @@
    likely hides it.  Still so with the selsims of items 122, 123 and
    124's clones.  Grids r9 and r10 in the triage-2 scratch notes.
 
-130. [perf] A function copies its by-value struct parameters into its
-   own frame: one taking two 40-word structs uses 136 words of stack
-   where gcc -O0 uses 49 (item 128's notes).  Read the parameters
-   where the caller pushed them, which today blocks inlining
-   (StackArgAddr); keep inlining working.
-
 133. [sim] FPACK whose rounding carries past the largest short float
    sets SV on the board, not in selsim.  insn_fuzz seed 98980171
    block 108 (SIMD): `R6 = ROT R15 BY 86` (S6 0xC3FFFFFF), ...,
