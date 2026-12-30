@@ -3679,11 +3679,10 @@ impl<'a> Parser<'a> {
         let mut ty = base;
         let mut stars = 0;
         // Skip qualifiers that may appear between type and *
-        self.skip_qualifiers_and_attrs()
-            .expect("qualifier skipping should not fail");
+        self.skip_qualifiers_and_attrs()?;
         self.pointer_restrict = false;
         while self.current == Token::Star {
-            self.advance().expect("star already matched");
+            self.advance()?;
             stars += 1;
             self.check_derivations(stars)?;
             // Track const/volatile after * (these qualify the pointer itself)
@@ -3702,10 +3701,9 @@ impl<'a> Parser<'a> {
                     self.pointer_restrict = true;
                 }
                 if Self::is_attr_ident_token(&self.current) {
-                    self.skip_attribute()
-                        .expect("attribute skipping should not fail");
+                    self.skip_attribute()?;
                 } else {
-                    self.advance().expect("qualifier already matched");
+                    self.advance()?;
                 }
             }
             ty = self.pointer_to(ty);
@@ -3719,7 +3717,7 @@ impl<'a> Parser<'a> {
                 ty = Type::Const(Arc::new(ty));
             }
         }
-        self.drop_grouping_parens();
+        self.drop_grouping_parens()?;
         Ok(ty)
     }
 
@@ -3776,13 +3774,14 @@ impl<'a> Parser<'a> {
     /// parenthesized itself, `((*f)(int))` or `((*a)[2])`, which declare
     /// what D does (C99 6.7.5p6): the `(` is dropped here, its `)` where
     /// `advance` meets it.
-    fn drop_grouping_parens(&mut self) {
+    fn drop_grouping_parens(&mut self) -> Result<(), Error> {
         while self.current == Token::LParen {
             let rest = self.lexer.remaining_bytes();
             let Some(close) = grouping_close(rest).or_else(|| self.named_group(rest).then(|| matching_paren(rest)).flatten()) else { break };
             self.grouping_closes.push(rest.len() - close - 1);
-            self.advance().expect("a `(` follows");
+            self.advance()?;
         }
+        Ok(())
     }
 
     /// Whether the `(` at a declarator's start holds the declarator's
@@ -7411,6 +7410,22 @@ mod tests {
     use crate::ast::*;
     use crate::token::IntSuffix;
     use crate::types::Type;
+
+    /// A token the lexer refuses where a declarator's pointer part reads
+    /// on is an error like any other: the parser took the next token
+    /// there to be sure to lex (a fuzzer's find).
+    #[test]
+    fn lex_errors_in_pointer_declarators() {
+        for src in [
+            "int a, *\\245c;\n",
+            "int *const \\245c;\n",
+            "int *__attribute__((unused)) \\1 c;\n",
+            "int * \\2;\n",
+            "int (\\3);\n",
+        ] {
+            assert!(matches!(parse(src), Err(Error::Lex { .. })), "{src:?}: {:?}", parse(src).map(|_| ()));
+        }
+    }
 
     /// The deep and long forms `nesting_limits` checks: each one's name,
     /// how deep it may go, and its source `n` deep.
