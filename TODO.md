@@ -16,26 +16,25 @@
    set, free fills that keep a set empty, code block accesses first in
    short loops, pairs in empty sets before a branch, PM accesses to
    registers and the L1 alias, no loop refill of a way a weak drop
-   frees, and lookups past a branch, which matched grids c18 to c67
-   but those named here, item 107's g1, g2 and g5, item 101's g3, g6
-   and h1).  Grid s7 rows 45 and 126 (4 off): the pair's set two units
-   on holds one entry in selsim, the board shares as if full; the same
-   pair forms from FLUSH CACHE match (grid c56), so it is the history
-   between runs.  Grids s8 (5), g2 (4), g5 (2), g6 (1): pair sharing
-   in straight code by what the set two units on holds after earlier
-   code; g5 and g6's SIMD rows are of this class, not SIMD's (c59, now
-   matched).  Grid e10 (30 off, 220 cycles): a jump loop of n PM reads
-   after FLUSH CACHE; e10p (by passes): for n 20 to 40 the board pays
-   every miss in the first two passes and none after; selsim's virtual
-   entries take a third pass; n8 to n16 pay 1 to 3 a pass on the
-   board, n50 on run out of entries.  Grid c43: of1 (1), a one-pass
-   loop of one PM store in an outer loop of one pass, I8 written three
-   before, pays one more on the board than with a DM store; W a1 and W
-   f1 (2), the same loop run twice with no FLUSH CACHE: the second run
-   pays the empty set's two cycles in selsim, not on the board.  Also
-   g9 (1), c29 (6), c41 (2).  A lookup past a conditional branch taken
-   one to three on is still charged after the branch, not at the
-   access, as the board's clock has it (no grid yet).  Grids and
+   frees, lookups past a branch, conditional branches soon after an
+   access on the clock by their outcome and branches waiting for the PC
+   stack, which matched grids c18 to c69 but those named here, item
+   107's g1, g2 and g5, item 101's g3, g6 and h1).  Grid s7 rows 45 and
+   126 (4 off): the pair's set two units on holds one entry in selsim,
+   the board shares as if full; the same pair forms from FLUSH CACHE
+   match (grid c56), so it is the history between runs.  Grids s8 (5),
+   g2 (4), g5 (2), g6 (1): pair sharing in straight code by what the set
+   two units on holds after earlier code; g5 and g6's SIMD rows are of
+   this class, not SIMD's (c59, now matched).  Grid e10 (30 off, 220
+   cycles): a jump loop of n PM reads after FLUSH CACHE; e10p (by
+   passes): for n 20 to 40 the board pays every miss in the first two
+   passes and none after; selsim's virtual entries take a third pass; n8
+   to n16 pay 1 to 3 a pass on the board, n50 on run out of entries.
+   Grid c43: of1 (1), a one-pass loop of one PM store in an outer loop
+   of one pass, I8 written three before, pays one more on the board than
+   with a DM store; W a1 and W f1 (2), the same loop run twice with no
+   FLUSH CACHE: the second run pays the empty set's two cycles in
+   selsim, not on the board.  Also g9 (1), c29 (6), c41 (2).  Grids and
    scripts in item 101's scratch notes.
 
 124. [sim] Item 92's DAG view of the bit FIFO pointer after
