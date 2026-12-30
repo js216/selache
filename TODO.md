@@ -87,3 +87,36 @@
 
 # New items (other)
 
+
+125. [tooling] The board C fuzzer (run.py fuzz --forever) draws only
+   from csmith's profiles and yarpgen, and has found one failure in
+   the last five days.  The directed generators beside it
+   (new_abi, new_varargs, new_aggregate, new_bitfield, new_returns,
+   new_fnptr, new_switch, new_promote, new_divmod, new_convmatrix
+   and the rest of xtest/new_*.py) only make fixed corpus cases.
+   Give each a seeded random mode and put them in the fuzz rotation.
+   Then cover what none of them reaches: volatile accesses and
+   interrupt handlers, mixed calling conventions with struct passing
+   and returns, and the same program at every optimisation level
+   compared against each other on the board.
+
+126. [tooling] Corpus mutation in the fuzz rotation.  xtest/emi_fuzz.py
+   (equivalence modulo inputs: delete code that never ran) exists but
+   runs by hand only.  Run it forever on the passing corpus as a
+   fuzz profile, and add mutations that keep a program defined but
+   change its shape: swap a constant for a volatile read of it,
+   outline or inline a block, reorder independent statements, widen
+   or narrow a type where the value fits.  Every mutant must still
+   give the original's output on the board.
+
+127. [libsel] A libsel fuzzer.  A memcmp that compares bytes as signed
+   char was found outside our own tests; nothing of ours fuzzes
+   libsel.  First check memcmp on main for that bug.  Fuzz every libsel function on the board against what the
+   C standard requires: string.h (lengths 0 to past a word, every
+   alignment, bytes above 0x7f, overlap where allowed), stdlib.h
+   (strtol and friends on edge input, qsort, bsearch, div), ctype.h
+   over all 256 values and EOF, math.h against correctly rounded
+   host values within the accuracy libsel's math tests require, and stdio
+   formatting of every conversion and flag.  Expected values come
+   from the standard and the host C library, never from vendor
+   libraries.
