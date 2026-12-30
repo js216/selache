@@ -282,6 +282,12 @@ TICKS = re.compile(r"/\*\s*@exp_ticks\s+(0x[0-9a-fA-F]+|\d+)")
 EXPECT = re.compile(r"/\*\s*@expect\s+(0x[0-9a-fA-F]+|-?\d+)\s*\*/")
 # Board ticks (SCLK) a parent may take: about 10 ms.
 MAX_TICKS = 1_000_000
+# A parent whose code depends on the compiler: a conditional on a reserved
+# (predefined) macro, or an asm.  The host oracle compiles a different
+# program from the board's, so a mutant of the part only the board builds
+# goes unchecked (a retyped asm result gave the board its own answer).
+COMPILER_DEPENDENT = re.compile(
+    r"^\s*#\s*(?:el)?if.*\b_[_A-Z]\w*|\b(?:__)?asm(?:__)?\b", re.M)
 
 
 def parents():
@@ -291,7 +297,8 @@ def parents():
         t = p.read_text(errors="replace")
         m, tk = EXPECT.search(t), TICKS.search(t)
         if not m or not tk or int(tk.group(1), 0) > MAX_TICKS \
-                or "test_main" not in t or TAGGED.search(t) or '#include "' in t:
+                or "test_main" not in t or TAGGED.search(t) \
+                or '#include "' in t or COMPILER_DEPENDENT.search(t):
             continue
         out.append(p)
     return out
