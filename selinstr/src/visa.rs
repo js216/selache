@@ -81,7 +81,7 @@ pub fn disassemble_visa(
                 text,
             });
             offset += 2;
-            addr += 1;
+            addr = addr.wrapping_add(1);
             continue;
         }
 
@@ -106,7 +106,7 @@ pub fn disassemble_visa(
                     text,
                 });
                 offset += 2;
-                addr += 1;
+                addr = addr.wrapping_add(1);
             }
             InstrWidth::W32 => {
                 let word32 = (p1 as u32) << 16 | (p2 as u32);
@@ -118,7 +118,7 @@ pub fn disassemble_visa(
                     text,
                 });
                 offset += 4;
-                addr += 2;
+                addr = addr.wrapping_add(2);
             }
             InstrWidth::W48 => {
                 if offset + 6 > data.len() {
@@ -138,7 +138,7 @@ pub fn disassemble_visa(
                     text,
                 });
                 offset += 6;
-                addr += 3;
+                addr = addr.wrapping_add(3);
             }
         }
     }
@@ -1401,5 +1401,25 @@ mod tests {
         assert_eq!(decode_32(0x9128_013c), "pm (0x3c,i8)=r2");
         assert_eq!(decode_32(0x9f28_01c0), "pm (-0x40,i15)=r3");
         assert_eq!(decode_32(0x9028_3840), "ustat1=pm (-0x40,i8)");
+    }
+
+    /// Code at the top of the address space: the addresses wrap rather
+    /// than overflow (a fuzzer's find, through seldump on a section at
+    /// such an address).
+    #[test]
+    fn addresses_wrap_at_the_top() {
+        // A 16-, a 32- and a 48-bit instruction, then a 16-bit one.
+        let mut code = vec![0x00, 0x00];
+        code.extend_from_slice(&[0x01, 0x80, 0x50, 0x00]);
+        code.extend_from_slice(&[0x0F, 0x00, 0x00, 0x00, 0x00, 0x00]);
+        code.extend_from_slice(&[0x00, 0x00]);
+        for base in [u32::MAX, u32::MAX - 1, u32::MAX - 2] {
+            let lines = disassemble_visa(&code, base, crate::disasm::decode_instruction);
+            assert_eq!(lines[0].addr, base);
+            let n: u32 = lines.iter().map(|l| l.raw.len() as u32 / 2).sum();
+            assert_eq!(n, code.len() as u32 / 2);
+        }
+        let lines = crate::disasm::disassemble(&[0; 12], u32::MAX, false);
+        assert_eq!(lines.iter().map(|l| l.addr).collect::<Vec<_>>(), [u32::MAX, 0]);
     }
 }

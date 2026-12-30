@@ -63,7 +63,7 @@ pub fn disassemble(data: &[u8], base_addr: u32, little_endian: bool) -> Vec<Disa
             text,
         });
         offset += 6;
-        addr += 1;
+        addr = addr.wrapping_add(1);
     }
     result
 }
