@@ -22,8 +22,9 @@
 # New items (other)
 
 137. [perf] selsim speed.  Every fuzz case, corpus A/B and exec test
-   runs through selsim, and both machines are CPU-bound on it.
-   Measure first: simulated cycles per second on a fixed set of
+   runs through selsim, and both machines are CPU-bound (what share
+   of that is selsim is not yet measured).  Measure first: that
+   share, simulated cycles per second on a fixed set of
    corpus cases (short and long ones), and a perf profile of where
    the time goes.  Then make the hot paths faster without changing
    any result: the corpus A/B must show every case's cycles and
