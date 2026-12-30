@@ -111,7 +111,12 @@ pub fn read(data: &[u8]) -> Result<Archive> {
         }
         let content = &data[content_start..content_end];
 
-        let name_str = std::str::from_utf8(raw_name).unwrap_or("").trim_end();
+        // A name field that is not text used to read as the empty name:
+        // a symbol index's header with bytes after its `/` became a
+        // member, which selar wrote back as a second index.
+        let name_str = std::str::from_utf8(raw_name)
+            .map_err(|_| Error::CorruptArchive(format!("member at offset {pos}: name field {raw_name:02x?} is not text")))?
+            .trim_end();
 
         if name_str == "/" {
             // Symbol table. Capture the raw bytes so we can parse it
@@ -132,6 +137,9 @@ pub fn read(data: &[u8]) -> Result<Archive> {
         // Resolve member name
         let name = resolve_name(name_str, &extnames_data)
             .ok_or_else(|| Error::CorruptArchive(format!("member at offset {pos}: no long name {name_str}")))?;
+        if !member_name_ok(&name) {
+            return Err(Error::CorruptArchive(format!("member at offset {pos}: name {name:?}")));
+        }
 
         let member_idx = archive.members.len();
         header_offset_to_member.push((header_pos, member_idx));
@@ -177,6 +185,14 @@ pub fn read_file(path: &Path) -> Result<Archive> {
 
 /// Resolve a member name from the ar_name field, using the extended
 /// names table if needed; None for a `/N` naming no long name.
+/// Whether `name` can be a member's: not empty or `/` (written with
+/// its `/` after it, the header would read as the symbol index's or the
+/// extended names table's) and with no newline (which ends a name in
+/// the extended names table).
+pub fn member_name_ok(name: &str) -> bool {
+    !name.is_empty() && name != "/" && !name.contains('\n')
+}
+
 fn resolve_name(raw: &str, extnames_data: &[u8]) -> Option<String> {
     let trimmed = raw.trim_end();
     if let Some(rest) = trimmed.strip_prefix('/') {
@@ -261,6 +277,17 @@ mod tests {
         let mut bad = data.clone();
         bad[8 + MEMBER_HDR_SIZE] += 1;
         assert!(read(&bad).is_err(), "an index of more offsets than names");
+    }
+
+    /// A name field that is not text is refused, not read as the empty
+    /// name (the symbol index's header with bytes after its `/`).
+    #[test]
+    fn test_name_field_not_text_refused() {
+        let obj = testutil::make_sharc_object(&["_a"]);
+        let mut bytes = testutil::make_archive_bytes(&[("a.doj", &obj)]);
+        let hdr = 8;
+        bytes[hdr + 2..hdr + 6].copy_from_slice(&[0, 0, 0x84, 0x1c]);
+        assert!(matches!(read(&bytes), Err(Error::CorruptArchive(_))));
     }
 
     #[test]

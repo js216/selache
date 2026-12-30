@@ -19,6 +19,9 @@ const AR_FMAG: &[u8; 2] = b"`\n";
 
 /// Write an archive to bytes.
 pub fn write(archive: &Archive) -> Result<Vec<u8>> {
+    if let Some(m) = archive.members.iter().find(|m| !selelf::archive::member_name_ok(&m.name)) {
+        return Err(selelf::error::Error::CorruptArchive(format!("no member can be named {:?}", m.name)).into());
+    }
     let mut out = Vec::new();
 
     // Collect member names for extended names table
@@ -395,6 +398,29 @@ mod tests {
         let bytes = write(&archive).unwrap();
         let parsed = selelf::archive::read(&bytes).unwrap();
         assert!(!parsed.members[0].name.contains('/'));
+    }
+
+    /// Names whose header would read back as another member's kind, or
+    /// cut a long name short, are refused; every other name, short or
+    /// long, comes back as it went in (a fuzzer's find: an empty name
+    /// was written as a second symbol index).
+    #[test]
+    fn test_member_names_round_trip_or_are_refused() {
+        let obj = testutil::make_sharc_object(&["_test"]);
+        let member = |name: &str| Member { name: name.into(), timestamp: 0, uid: 0, gid: 0, mode: 0, data: obj.clone() };
+        for bad in ["", "/", "a\nb", "a_name_longer_than_15\nchars"] {
+            let mut archive = Archive::new();
+            archive.members.push(member(bad));
+            assert!(write(&archive).is_err(), "{bad:?}");
+        }
+        for good in ["//", "/12", "a ", " a", "x/", "\u{e9}t\u{e9}.doj", "a_name_longer_than_15_chars/"] {
+            let mut archive = Archive::new();
+            archive.members.push(member(good));
+            archive.members.push(member("b.doj"));
+            let parsed = selelf::archive::read(&write(&archive).unwrap()).unwrap();
+            let names: Vec<&str> = parsed.members.iter().map(|m| m.name.as_str()).collect();
+            assert_eq!(names, [good, "b.doj"]);
+        }
     }
 
     #[test]
