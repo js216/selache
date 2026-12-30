@@ -95,15 +95,6 @@
    and returns, and the same program at every optimisation level
    compared against each other on the board.
 
-126. [tooling] Corpus mutation in the fuzz rotation.  xtest/emi_fuzz.py
-   (equivalence modulo inputs: delete code that never ran) exists but
-   runs by hand only.  Run it forever on the passing corpus as a
-   fuzz profile, and add mutations that keep a program defined but
-   change its shape: swap a constant for a volatile read of it,
-   outline or inline a block, reorder independent statements, widen
-   or narrow a type where the value fits.  Every mutant must still
-   give the original's output on the board.
-
 127. [libsel] A libsel fuzzer.  A memcmp that compares bytes as signed
    char was found outside our own tests; nothing of ours fuzzes
    libsel.  First check memcmp on main for that bug.  Fuzz every
