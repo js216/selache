@@ -13,6 +13,8 @@
 
 use std::collections::{BTreeMap, HashMap};
 
+use crate::addrmap::AddrMap;
+
 use selelf::elf::{self, Elf32Shdr};
 use selelf::memmap::SectionLayout;
 use selinstr::encode::Instruction;
@@ -67,7 +69,7 @@ pub struct DataImage {
 /// Everything the simulator needs from an executable.
 #[derive(Debug, Default)]
 pub struct Program {
-    pub code: HashMap<u32, Decoded>,
+    pub code: AddrMap<Decoded>,
     pub data: Vec<DataImage>,
     /// Zero-filled (NOBITS) ranges: start byte address and length.
     pub zero: Vec<(u32, u32)>,
@@ -91,6 +93,42 @@ impl Program {
             Some((a, n)) => format!("{n}+0x{:x}", addr - a),
             None => format!("0x{addr:x}"),
         }
+    }
+}
+
+/// A program's decoded instructions by address, in a two-level table,
+/// so that the lookups the simulator makes for every instruction it
+/// runs index arrays instead of hashing.
+#[derive(Debug, Default)]
+pub struct CodeIndex<'p> {
+    /// The number (address / PAGE) of the first page in `pages`.
+    first: u32,
+    /// From `first` on, each page's slots, one an address unit, where
+    /// the page holds code.
+    pages: Vec<Option<Box<[Option<&'p Decoded>; CodeIndex::PAGE]>>>,
+}
+
+impl<'p> CodeIndex<'p> {
+    const PAGE: usize = 1024;
+
+    pub fn new(code: &'p AddrMap<Decoded>) -> Self {
+        let page = |a: u32| a / Self::PAGE as u32;
+        let first = code.keys().map(|&a| page(a)).min().unwrap_or(0);
+        let last = code.keys().map(|&a| page(a)).max().unwrap_or(0);
+        let mut index = CodeIndex { first, pages: Vec::new() };
+        index.pages.resize_with((last - first) as usize + 1, || None);
+        for (&a, d) in code {
+            let slots = index.pages[(page(a) - first) as usize].get_or_insert_with(|| Box::new([None; Self::PAGE]));
+            slots[a as usize % Self::PAGE] = Some(d);
+        }
+        index
+    }
+
+    /// The instruction at `a`, as `code.get(&a)` gives it.
+    #[inline]
+    pub fn get(&self, a: u32) -> Option<&'p Decoded> {
+        let page = (a / Self::PAGE as u32).wrapping_sub(self.first) as usize;
+        self.pages.get(page)?.as_ref()?[a as usize % Self::PAGE]
     }
 }
 
@@ -252,6 +290,19 @@ pub fn load(data: &[u8]) -> Result<Program, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_code_index_finds_what_the_map_holds() {
+        let mut code = AddrMap::default();
+        let at = [0x0009_0000u32, 0x0009_0001, 0x0009_0003, 0x0009_0400, 0x0009_0bff, 0x00b8_0000, 0x00b8_0002];
+        for a in at {
+            code.insert(a, Decoded { instr: Err(format!("{a:x}")), len: 1, text: String::new(), ry: None, compute: None });
+        }
+        let index = CodeIndex::new(&code);
+        for a in (0x0008_ff00..0x0009_1000).chain(0x00b7_fff0..0x00b8_0010).chain([0, u32::MAX]) {
+            assert_eq!(index.get(a).map(|d| d as *const Decoded), code.get(&a).map(|d| d as *const Decoded), "at 0x{a:x}");
+        }
+    }
 
     #[test]
     fn visa_code_addresses_name_their_bytes() {

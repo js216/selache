@@ -7,7 +7,7 @@
 //! Reference; anything the simulator does not model stops the run with
 //! a message rather than guessing.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 
 use selinstr::encode::{
     AluOp, BranchTarget, ComputeOp, DfaluOp, DmulOp, FaluOp, Instruction, JumpVia, LoopCounter, MemWidth, Mr, MulAcc, MulDst,
@@ -16,11 +16,12 @@ use selinstr::encode::{
 };
 
 use selinstr::seq::SeqAddr;
+use crate::addrmap::{AddrMap, PairMap};
 use crate::dp;
 use crate::fir::{self, Fir};
 use crate::mdma::Mdma;
 use crate::fp;
-use crate::load::Program;
+use crate::load::{CodeIndex, Decoded, Program};
 use crate::sport;
 use crate::uartdma;
 
@@ -1760,6 +1761,10 @@ struct FifoState {
 #[derive(Clone)]
 pub struct Machine<'p> {
     prog: &'p Program,
+    /// `prog.code` by address, shared by a machine's clones (`code`).
+    code_index: std::rc::Rc<CodeIndex<'p>>,
+    /// `on_path`'s answers so far, by target and key, shared alike.
+    on_path_seen: std::rc::Rc<std::cell::RefCell<PairMap<bool>>>,
     pub r: [u64; 16],
     /// The PEy register file, S0-S15.
     pub s: [u64; 16],
@@ -1972,8 +1977,8 @@ pub struct Machine<'p> {
     /// A taken delayed branch: its target and how many delay-slot
     /// instructions are still to run.
     pending: Option<(SeqAddr, u8)>,
-    pages: HashMap<u32, Box<[u8; 4096]>>,
-    mmr: HashMap<u32, u32>,
+    pages: AddrMap<Box<[u8; 4096]>>,
+    mmr: AddrMap<u32>,
     /// When the HADC came out of reset and power-down, if it has.
     hadc_up: Option<u64>,
     /// When the thermal monitor was powered up, if it is on.
@@ -3392,6 +3397,8 @@ impl<'p> Machine<'p> {
         let boot = |k: usize| -> [u32; 16] { std::array::from_fn(|n| BOOT_REGS[16 * k + n]) };
         let mut m = Machine {
             prog,
+            code_index: std::rc::Rc::new(CodeIndex::new(&prog.code)),
+            on_path_seen: Default::default(),
             r: boot(0).map(|v| u64::from(v) << 8),
             s: boot(5).map(|v| u64::from(v) << 8),
             astat_y: Astat::default(),
@@ -3489,8 +3496,8 @@ impl<'p> Machine<'p> {
             sts: Vec::new(),
             pc: SeqAddr::new(prog.entry),
             pending: None,
-            pages: HashMap::new(),
-            mmr: HashMap::new(),
+            pages: AddrMap::default(),
+            mmr: AddrMap::default(),
             hadc_up: None,
             tmu_up: None,
             tmu_held: 0,
@@ -5460,7 +5467,7 @@ impl<'p> Machine<'p> {
         use Instruction::*;
         for n in 1..=3 {
             let a = self.ahead_of(pc, n);
-            let instr = self.prog.code.get(&a).and_then(|d| d.instr.as_ref().ok());
+            let instr = self.code(a).and_then(|d| d.instr.as_ref().ok());
             let cond = match instr {
                 Some(Branch { cond, .. } | BranchCompute { cond, .. } | IndirectBranch { cond, .. } | Return { cond, .. }) => *cond,
                 _ if self.changes_flow(a) => return None,
@@ -5488,7 +5495,7 @@ impl<'p> Machine<'p> {
             return None;
         }
         let data = |u: u32| u >> 4 == 0;
-        let quiet = |b: u32| match self.prog.code.get(&b).and_then(|d| d.instr.as_ref().ok()) {
+        let quiet = |b: u32| match self.code(b).and_then(|d| d.instr.as_ref().ok()) {
             Some(i) if Self::instr_compute(i).is_some() => false,
             Some(Nop | Modify { .. } | ImmStore { .. } | DualMove { .. } | ComputeLoadStore { .. }) => true,
             Some(UregTransfer { dst_ureg: u, .. } | URegMove { dest: u, .. } | LoadImm { ureg: u, .. }) => data(*u),
@@ -5536,18 +5543,30 @@ impl<'p> Machine<'p> {
         if target >= key + 3 {
             return false;
         }
+        // The program's code alone decides it: each pair is walked once.
+        let pair = u64::from(target) << 32 | u64::from(key);
+        if let Some(&on) = self.on_path_seen.borrow().get(&pair) {
+            return on;
+        }
+        let on = self.walk_to(target, key);
+        self.on_path_seen.borrow_mut().insert(pair, on);
+        on
+    }
+
+    /// `on_path` for a target before its key, walked.
+    fn walk_to(&self, target: u32, key: u32) -> bool {
         let near = |a: u32| (key.saturating_sub(16)..key + 3).contains(&a);
         let mut todo = vec![target];
-        let mut seen = std::collections::HashSet::new();
+        let mut seen = AddrMap::default();
         while let Some(mut a) = todo.pop() {
-            while seen.insert(a) {
+            while seen.insert(a, ()).is_none() {
                 if near(a) {
                     return true;
                 }
                 if seen.len() > 4096 {
                     return false;
                 }
-                let Some(d) = self.prog.code.get(&a) else { break };
+                let Some(d) = self.code(a) else { break };
                 let next = a + d.len.max(1);
                 if !self.changes_flow(a) {
                     a = next;
@@ -5584,15 +5603,21 @@ impl<'p> Machine<'p> {
     /// call: one back closes a jump loop (`step`'s lookups past a branch).
     fn jumps_at(&self, a: u32) -> bool {
         matches!(
-            self.prog.code.get(&a).and_then(|d| d.instr.as_ref().ok()),
+            self.code(a).and_then(|d| d.instr.as_ref().ok()),
             Some(Instruction::Branch { call: false, .. } | Instruction::BranchCompute { call: false, .. })
         )
+    }
+
+    /// The instruction at `a`, if the program has one there.
+    #[inline]
+    fn code(&self, a: u32) -> Option<&'p Decoded> {
+        self.code_index.get(a)
     }
 
     /// The address of the instruction `n` on from `pc` in program order.
     fn ahead_of(&self, mut pc: u32, n: u32) -> u32 {
         for _ in 0..n {
-            pc += self.prog.code.get(&pc).map_or(1, |d| d.len);
+            pc += self.code(pc).map_or(1, |d| d.len);
         }
         pc
     }
@@ -5728,7 +5753,7 @@ impl<'p> Machine<'p> {
         } else {
             let mut a = end + 1;
             for _ in 0..L2B_RUNON_INSNS {
-                a += self.prog.code.get(&a).map_or(1, |d| d.len);
+                a += self.code(a).map_or(1, |d| d.len);
             }
             (a + L2B_RUNON_LEAD + L2B_UNIT - 1, L2B_RUNON_HOLD)
         };
@@ -8845,7 +8870,7 @@ impl<'p> Machine<'p> {
         let mut a = self.ahead_of(self.cur_pc, 1);
         for k in 1..=2 {
             if self.changes_flow(a) {
-                let to = match self.prog.code.get(&a).and_then(|d| d.instr.as_ref().ok()) {
+                let to = match self.code(a).and_then(|d| d.instr.as_ref().ok()) {
                     Some(Instruction::Branch { cond: 31, call: false, target, la: false, ci: false, .. }) if isa => Self::resolve(a, *target).get(),
                     _ => return Err(format!("read of FADDR with a change of flow at 0x{a:x} right after is not modelled")),
                 };
@@ -8876,7 +8901,7 @@ impl<'p> Machine<'p> {
         }
         let mut a = self.cur_pc;
         for _ in 0..k {
-            let d = self.prog.code.get(&a).ok_or_else(|| format!("read of DADDR at 0x{:x}: no instruction at 0x{a:x}", self.cur_pc))?;
+            let d = self.code(a).ok_or_else(|| format!("read of DADDR at 0x{:x}: no instruction at 0x{a:x}", self.cur_pc))?;
             a += d.len.max(1);
         }
         Ok(a)
@@ -12322,7 +12347,7 @@ impl<'p> Machine<'p> {
         }
         let mut a = next;
         for _ in 0..2 {
-            a = a.after(self.prog.code.get(&a.get()).map_or(1, |d| d.len));
+            a = a.after(self.code(a.get()).map_or(1, |d| d.len));
         }
         a
     }
@@ -12377,7 +12402,7 @@ impl<'p> Machine<'p> {
     /// Execute one instruction.  `Ok(false)` once the program halts.
     pub fn step(&mut self) -> Result<bool, Stop> {
         let pc = self.pc.get();
-        let Some(dec) = self.prog.code.get(&pc) else {
+        let Some(dec) = self.code(pc) else {
             return Err(Self::stop(format!("no instruction at 0x{pc:x}")));
         };
         let instr = match &dec.instr {
@@ -13232,7 +13257,7 @@ impl<'p> Machine<'p> {
             // it; a NOP, a float multiply, a load or a shift there leave
             // the output; insn_fuzz seed 667016993).
             if let Some(t) = target.filter(|&t| t > first) {
-                let x = self.prog.code.get(&first).and_then(|d| d.instr.as_ref().ok()).and_then(Self::instr_compute);
+                let x = self.code(first).and_then(|d| d.instr.as_ref().ok()).and_then(Self::instr_compute);
                 if let (true, Some(c @ ComputeOp::Alu(_))) = (first < t, x) {
                     let reads = Self::compute_reads(&c);
                     if let (Some(&rx), Some(&ry)) = (reads.first(), reads.get(1).or(reads.first())) {
@@ -13255,7 +13280,7 @@ impl<'p> Machine<'p> {
             Instruction::BranchCompute { .. } | Instruction::IndirectBranch { compute: Some(_), .. } | Instruction::JumpElseMove { compute: Some(_), .. }
         );
         let next_wait = if taken_branch && with_compute {
-            let entry = self.prog.code.get(&next);
+            let entry = self.code(next);
             let after = entry.and_then(|d| d.instr.as_ref().ok()).and_then(Self::instr_compute);
             after.map_or(0, |c| {
                 let mut reads = Self::compute_reads(&c);
@@ -13275,7 +13300,7 @@ impl<'p> Machine<'p> {
             0
         };
         let branch_late = if !branch_late.is_empty() && taken_branch {
-            let after = self.prog.code.get(&next).and_then(|d| d.instr.as_ref().ok()).and_then(Self::instr_compute);
+            let after = self.code(next).and_then(|d| d.instr.as_ref().ok()).and_then(Self::instr_compute);
             let late = u64::from(after.is_some_and(|c| Self::compute_reads(&c).iter().any(|r| branch_late.contains(&(r & 15)))));
             self.cycles += late.max(next_wait);
             Vec::new()
@@ -13896,7 +13921,7 @@ impl<'p> Machine<'p> {
                         // of `R2 = DM(I2, M0); PM(I10, M13) = R4`, I2 in the
                         // code's block, pays the miss that a load from block
                         // 1 there does not, and run again pays it again).
-                        let pm_before = start != end && self.prog.code.get(&start).and_then(|d| d.instr.as_ref().ok()).is_some_and(Self::uses_pm_bus);
+                        let pm_before = start != end && self.code(start).and_then(|d| d.instr.as_ref().ok()).is_some_and(Self::uses_pm_bus);
                         let short = pc == end && lp.first.is_some() && last_pass && (matches!(self.tiny_loop, 1 | 2) || matches!(self.tiny_loop, 4 | 5)) && !pm_before;
                         let short_last = short && !lp.exit.code_first;
                         if last && !last_waited || short_last {
@@ -13960,11 +13985,11 @@ impl<'p> Machine<'p> {
                     let mut k = k;
                     let mut virt = None;
                     let isa = (0x0008_0000..0x0010_0000).contains(&pc);
-                    let len = self.prog.code.get(&pc).map_or(1, |d| d.len.max(1));
+                    let len = self.code(pc).map_or(1, |d| d.len.max(1));
                     let end = pc + len;
                     let phase = (end + 3 - self.fetch_addr % 3) % 3;
                     let unit_end = end + (3 - phase) % 3;
-                    let fits = end + self.prog.code.get(&end).map_or(1, |d| d.len.max(1)) <= unit_end;
+                    let fits = end + self.code(end).map_or(1, |d| d.len.max(1)) <= unit_end;
                     if let Some((at, prev, _)) = self.straight_pm.filter(|p| p.2 == self.flushes && self.instret - p.0 <= 5) {
                         // So does one whose unit two on is held itself, the
                         // first's key in a jump loop from its second pass
@@ -14796,7 +14821,7 @@ impl<'p> Machine<'p> {
         if self.producers[rd].at != self.instret {
             return 0;
         }
-        let Some(Ok(after)) = self.prog.code.get(&next).map(|d| d.instr.as_ref()) else {
+        let Some(Ok(after)) = self.code(next).map(|d| d.instr.as_ref()) else {
             return 0;
         };
         if Self::instr_compute(after).is_none() {
@@ -15911,7 +15936,7 @@ impl<'p> Machine<'p> {
                     if let Some(ready) = i_late {
                         let n = (dm.i_reg & 7) as usize;
                         if jump {
-                            if let Some(Ok(after)) = self.prog.code.get(&next).map(|d| d.instr.as_ref()) {
+                            if let Some(Ok(after)) = self.code(next).map(|d| d.instr.as_ref()) {
                                 let at = self.cycles + 1;
                                 if i_regs_addressed(after) & 1 << n != 0 {
                                     self.cycles += ready.saturating_sub(at);
@@ -15944,7 +15969,7 @@ impl<'p> Machine<'p> {
                     // = R5` or `IF TF ...` taken, `R0 = DM(I1, M1)` after it
                     // and an EMUCLK read at L, a cycle more than with a NOP
                     // there); a wait for the I register there covers it.
-                    if jump && dm.write && self.cycles == before_late && self.prog.code.get(&next).and_then(|d| d.instr.as_ref().ok()).is_some_and(Self::reads_memory) {
+                    if jump && dm.write && self.cycles == before_late && self.code(next).and_then(|d| d.instr.as_ref().ok()).is_some_and(Self::reads_memory) {
                         self.cycles += 1;
                     }
                     if jump {
@@ -16961,7 +16986,7 @@ impl<'p> Machine<'p> {
             return Err(format!("loop end 0x{end:x} is before its start 0x{start:x}"));
         }
         // The last instruction of a loop body must not be a branch.
-        if let Some(Ok(i)) = self.prog.code.get(&end).map(|d| &d.instr) {
+        if let Some(Ok(i)) = self.code(end).map(|d| &d.instr) {
             if matches!(
                 i,
                 Instruction::Branch { .. }
@@ -16997,7 +17022,7 @@ impl<'p> Machine<'p> {
             stat_at: 0,
             stat_writes: 0,
             stat_other: false,
-            first_dreg: self.prog.code.get(&start).and_then(|d| d.instr.as_ref().ok()).and_then(uses_dreg),
+            first_dreg: self.code(start).and_then(|d| d.instr.as_ref().ok()).and_then(uses_dreg),
             f1: false,
             frame: self.i[6],
             first: Some(FirstPass {
@@ -17034,7 +17059,7 @@ impl<'p> Machine<'p> {
     fn past_unit(&self, start: u32, pc: u32, restart: u32) -> u32 {
         let mut a = pc;
         for _ in 0..6 {
-            a += self.prog.code.get(&a).map_or(1, |d| d.len.max(1));
+            a += self.code(a).map_or(1, |d| d.len.max(1));
         }
         let phase = if pc < restart { restart } else { start } % 3;
         let b = a - 1;
@@ -17047,7 +17072,7 @@ impl<'p> Machine<'p> {
     fn straight_unit(&self, pc: u32) -> u32 {
         let mut a = pc;
         for _ in 0..6 {
-            a += self.prog.code.get(&a).map_or(1, |d| d.len.max(1));
+            a += self.code(a).map_or(1, |d| d.len.max(1));
         }
         let b = a - 1;
         b - (b + 3 - self.fetch_addr % 3) % 3
@@ -17066,7 +17091,7 @@ impl<'p> Machine<'p> {
     fn body_simple(&self, start: u32, end: u32) -> bool {
         self.loop_body(start, end).is_ok_and(|b| {
             b.iter().all(|&a| {
-                self.prog.code.get(&a).is_some_and(|d| {
+                self.code(a).is_some_and(|d| {
                     !matches!(d.instr, Ok(Instruction::DoLoop { .. } | Instruction::DoUntil { .. })) && !self.changes_flow(a)
                 })
             })
@@ -17076,7 +17101,7 @@ impl<'p> Machine<'p> {
     fn loop_ahead(&self, start: u32, end: u32, pc: u32, n: u32) -> u32 {
         let mut a = pc;
         for _ in 0..n {
-            a = if a >= end { start } else { a + self.prog.code.get(&a).map_or(1, |d| d.len.max(1)) };
+            a = if a >= end { start } else { a + self.code(a).map_or(1, |d| d.len.max(1)) };
         }
         a
     }
@@ -17131,7 +17156,7 @@ impl<'p> Machine<'p> {
             return Ok(());
         }
         let body = self.loop_body(start, end)?;
-        match body.iter().find(|&&a| self.prog.code.get(&a).is_some_and(|d| d.len < 3)) {
+        match body.iter().find(|&&a| self.code(a).is_some_and(|d| d.len < 3)) {
             Some(a) => Err(format!(
                 "a VISA instruction shorter than 48 bits at 0x{a:x} in the body of the hardware loop 0x{start:x}..0x{end:x} is not modelled"
             )),
@@ -17143,7 +17168,7 @@ impl<'p> Machine<'p> {
         let mut out = Vec::new();
         let mut a = start;
         while a <= end {
-            let d = self.prog.code.get(&a).ok_or_else(|| format!("no instruction at 0x{a:x} in a loop body"))?;
+            let d = self.code(a).ok_or_else(|| format!("no instruction at 0x{a:x} in a loop body"))?;
             out.push(a);
             a += d.len.max(1);
         }
@@ -17167,7 +17192,7 @@ impl<'p> Machine<'p> {
         self.loop_body(start, end).is_ok_and(|b| {
             b.len() >= 6
                 && !b.iter().any(|&a| {
-                    let Some(d) = self.prog.code.get(&a) else { return true };
+                    let Some(d) = self.code(a) else { return true };
                     let inner_end = match d.instr {
                         Ok(Instruction::DoLoop { end_pc, .. }) => Some((a as i64 + i64::from(do_offset(end_pc))) as u32),
                         Ok(Instruction::DoUntil { addr, .. }) => Some((a as i64 + i64::from(do_offset(addr))) as u32),
@@ -17184,14 +17209,14 @@ impl<'p> Machine<'p> {
     fn loops_back_soon(&self, pc: u32) -> bool {
         (0..5).any(|n| {
             let a = self.ahead_of(pc, n);
-            matches!(self.prog.code.get(&a).and_then(|d| d.instr.as_ref().ok()),
+            matches!(self.code(a).and_then(|d| d.instr.as_ref().ok()),
                 Some(Instruction::Branch { call: false, target, .. }) if { let t = Self::resolve(a, *target).get(); t <= pc && self.ahead_of(t, 8) > pc })
         })
     }
 
     fn changes_flow(&self, a: u32) -> bool {
         matches!(
-            self.prog.code.get(&a).map(|d| &d.instr),
+            self.code(a).map(|d| &d.instr),
             Some(Ok(Instruction::Branch { .. }
                 | Instruction::BranchCompute { .. }
                 | Instruction::IndirectBranch { .. }
@@ -17315,7 +17340,6 @@ type FifoPair = ((u64, u32, Vec<(u64, u32)>), (u64, u32, Vec<(u64, u32)>));
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::load::Decoded;
 
     /// A relative branch wraps at 24 bits, the program counter's width:
     /// forward past 0xFFFFFF to the bottom of memory and back below 0,
