@@ -90,4 +90,20 @@
    no part.  Still so on main 9caf9eda9 and with item 123's fix.
    Grid r8 in the triage-2 scratch notes.
 
+129. [sim] BITDEP with a DM and a PM access in the same instruction
+   moves the bit FIFO pointer a cycle late on the board: the next
+   instruction reads the old pointer, and a BITEXT there extracts
+   from the old one, BITDEP's move lost; selsim moves it at once.
+   insn_fuzz seed 680976311 block 128 (SISD), from BFFWRP 32: `BITDEP
+   R4 BY R2, DM(I0, M1) = R2, R3 = PM(I8, M9)` (by 38), then `R5 =
+   BITEXT R13` (by 48): the board ends at 112 (BFF0 0xFFE00000),
+   selsim at 22 (BFF0 0); later SF tests and I8 steps follow.  Grid:
+   `R6 = BFFWRP` right after the BITDEP reads 32 on the board, 70 in
+   selsim (both 70 at the end); with a NOP between, BITDEP alone or
+   with only one of the accesses, both agree.  Layout dependent: the
+   same block at other addresses agrees in some places (with `DM(I0,
+   M1) = R12`, or a PM store, it does not), so a stall at the access
+   likely hides it.  Still so with the selsims of items 122, 123 and
+   124's clones.  Grids r9 and r10 in the triage-2 scratch notes.
+
 # New items (other)
