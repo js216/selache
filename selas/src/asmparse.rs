@@ -544,13 +544,15 @@ fn check_shape(text: &str, line: u32) -> Result<()> {
         // IF and ELSE where a name goes are names (`JUMP else`, `DM(if +
         // 4)`): after an operator, an opening parenthesis or a branch's or
         // loop's word.
+        // Each word's byte offset, a separator being of any width.
         let mut words = Vec::new();
-        let mut at = 0;
-        for w in part.split(|c: char| !is_ident_char(c)) {
-            if !w.is_empty() {
-                words.push((at, w));
+        let mut start = None;
+        for (i, c) in part.char_indices().chain([(part.len(), ' ')]) {
+            if is_ident_char(c) {
+                start.get_or_insert(i);
+            } else if let Some(s) = start.take() {
+                words.push((s, &part[s..i]));
             }
-            at += w.len() + 1;
         }
         for (i, &(at, w)) in words.iter().enumerate() {
             let before = part[..at].trim_end();
@@ -9870,6 +9872,19 @@ mod tests {
     /// comments anywhere in them; a label is a statement of its own; line
     /// numbers count from the file's first line (the preprocessor's
     /// `#line 1` used to be counted as one).
+    /// A character of more than one byte between words is a separator
+    /// like any other: the words' offsets were counted one byte a
+    /// separator and cut inside it (a fuzzer's find).
+    #[test]
+    fn wide_separators_are_refused_not_cut() {
+        let lines = |src: &str| AsmParser::new(src).parse_all();
+        for bad in ["R0 = \u{a4}R1;\n", "R3 = a\u{fffd}b;\n", "IF EQ \u{2014}JUMP x;\n"] {
+            assert!(lines(bad).is_err(), "{bad:?}");
+        }
+        // A name after one, where IF and ELSE are names, is still one.
+        assert!(lines("JUMP \u{e9}lse;\n").is_ok());
+    }
+
     #[test]
     fn statements_end_with_their_semicolon() {
         let lines = |src: &str| AsmParser::new(src).parse_all();
