@@ -4,6 +4,14 @@
 # Copyright (c) 2026 Jakob Kastelic
 #
 # usage: emi_fuzz.py [-n COUNT] [-s SEED] [-o OUTDIR] [case.c ...]
+#        emi_fuzz.py --report --seed SEED --out-dir DIR
+#
+# --report is run.py fuzz's emi profile: one mutant of a corpus case drawn
+# by SEED, by a cut of dead code as below and by mutate.py's changes of
+# shape (constants made volatile reads, statements outlined, calls inlined,
+# independent statements reordered, objects retyped), written to DIR as
+# cctest_emi_SEED.c with a JSON line saying what was done.  A mutant must
+# give its parent's @expect on the host, so on the board it must too.
 #
 # A case runs on exactly one input, so most of it never executes.  Delete
 # some of the statements that did not run and the program must still print
@@ -22,6 +30,7 @@
 # survive are written to OUTDIR for the board harness to run.
 
 import argparse
+import json
 import os
 import random
 import re
@@ -32,6 +41,7 @@ import tempfile
 from pathlib import Path
 import case_header
 import caselist
+import mutate
 
 HERE = Path(__file__).resolve().parent
 initialised: set = set()   # names declared with an initialiser
@@ -48,8 +58,11 @@ def host_answer(src_text, workdir, coverage=False):
         cmd[1:1] = ["--coverage"]
     if subprocess.run(cmd, cwd=workdir, capture_output=True).returncode:
         return None
-    r = subprocess.run([str(workdir / "p")], cwd=workdir,
-                       capture_output=True, text=True, timeout=30)
+    try:
+        r = subprocess.run([str(workdir / "p")], cwd=workdir,
+                           capture_output=True, text=True, timeout=30)
+    except subprocess.TimeoutExpired:
+        return None                      # a mutant that no longer ends
     if r.returncode != 0:
         return None
     return r.stdout.strip()
@@ -259,6 +272,108 @@ def verify(case, expect_hex):
     return got is not None and int(got, 16) == int(expect_hex, 16)
 
 
+# Where a forever run draws its parents: corpus cases judged by their
+# answer alone, self-contained, quick on the board.  A case that prints, has
+# sources or headers of its own, is board-only or pinned to parts is judged
+# by more than the answer a mutant can inherit.
+TAGGED = re.compile(r"@(expect_out|sources|board_only|rejects|compile_only|"
+                    r"warns|parts)\b")
+TICKS = re.compile(r"/\*\s*@exp_ticks\s+(0x[0-9a-fA-F]+|\d+)")
+EXPECT = re.compile(r"/\*\s*@expect\s+(0x[0-9a-fA-F]+|-?\d+)\s*\*/")
+# Board ticks (SCLK) a parent may take: about 10 ms.
+MAX_TICKS = 1_000_000
+
+
+def parents():
+    """Every corpus case a mutant may start from, in name order."""
+    out = []
+    for p in caselist.paths():
+        t = p.read_text(errors="replace")
+        m, tk = EXPECT.search(t), TICKS.search(t)
+        if not m or not tk or int(tk.group(1), 0) > MAX_TICKS \
+                or "test_main" not in t or TAGGED.search(t) or '#include "' in t:
+            continue
+        out.append(p)
+    return out
+
+
+def emi_cut(text, rng):
+    """Up to eight never-executed statements that assign nothing cut."""
+    with tempfile.TemporaryDirectory() as td:
+        dead = unexecuted_lines(text, Path(td))
+    lines = text.splitlines(keepends=True)
+    initialised.clear()
+    initialised.update(DECL_INIT.findall(text))
+    cand = [n for n in dead
+            if 0 < n <= len(lines) and is_cuttable(lines[n - 1])
+            and not follows_label(lines, n) and starts_a_statement(lines, n)]
+    if not cand:
+        raise mutate.Skip("nothing dead to cut")
+    take = set(rng.sample(cand, k=min(len(cand), rng.randint(1, 8))))
+    return ("".join(l for i, l in enumerate(lines, 1) if i not in take),
+            f"emi cut {len(take)} of {len(cand)}")
+
+
+KINDS = ("emi", "volatile", "outline", "inline", "reorder", "retype")
+
+
+def mutant(text, rng, shadow):
+    """`text` with one to three mutations: (text, what was done, whether
+    a type changed)."""
+    done, retyped = [], False
+    for _ in range(rng.choice((1, 1, 2, 3))):
+        for kind in rng.sample(KINDS, len(KINDS)):
+            try:
+                if kind == "emi":
+                    new, what = emi_cut(text, rng)
+                elif kind in ("outline", "inline"):
+                    new, what = getattr(mutate, f"mut_{kind}")(text, rng, shadow)
+                else:
+                    new, what = getattr(mutate, f"mut_{kind}")(text, rng)
+            except mutate.Skip:
+                continue
+            text = new
+            done.append(what)
+            retyped |= kind == "retype"
+            break
+    return text, done, retyped
+
+
+def report_one(seed, out_dir, tries=4):
+    """One mutant from `seed`, reported as a JSON line as new_csmith.py's
+    --report does: ok with its expected value, or reject with why."""
+    rng = random.Random(seed)
+    stem = f"{seed:08x}"
+    rec = {"seed": seed, "stem": stem, "status": "reject", "reason": "no parent"}
+    pool = parents()
+    for _ in range(tries if pool else 0):
+        parent = rng.choice(pool)
+        text = case_header.strip(parent.read_text(errors="replace"))
+        expect = int(EXPECT.search(text).group(1), 0) & 0xFFFFFFFF
+        rec.update(parent=parent.stem)
+        try:
+            new, done, retyped = mutant(text, rng, mutate.shadowed(text))
+        except (ValueError, IndexError) as e:
+            rec.update(reason=f"cannot parse {parent.stem}: {e}"[:160])
+            continue
+        if not done:
+            rec.update(reason=f"no mutation applies to {parent.stem}")
+            continue
+        why = mutate.check(text, new, expect, retyped)
+        rec.update(mutations="; ".join(done))
+        if why:
+            rec.update(reason=f"{parent.stem}: {why}")
+            continue
+        new = re.sub(r"/\*\s*@(exp_ticks|sim_err)\s+[^*]*\*/\n?", "", new)
+        path = Path(out_dir) / f"cctest_emi_{stem}.c"
+        case_header.write(path, new, f"mutant of {parent.stem}: {'; '.join(done)}")
+        rec.update(status="ok", expect=expect, path=str(path),
+                   lines=new.count("\n") + 1)
+        rec.pop("reason", None)
+        break
+    print(json.dumps(rec))
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("-n", type=int, default=20, help="variants to produce")
@@ -271,7 +386,19 @@ def main():
     ap.add_argument("--verify", nargs=2, metavar=("CASE", "EXPECT"),
                     help="re-check one variant on the host; exit 0 if the "
                          "host still answers EXPECT")
+    ap.add_argument("--report", action="store_true",
+                    help="one shape-changing mutant of a corpus case drawn "
+                         "by --seed, written to --out-dir, and a JSON line "
+                         "saying what happened (run.py fuzz -p emi)")
+    ap.add_argument("--seed", type=int, help="the seed for --report")
+    ap.add_argument("--out-dir", help="where --report writes the mutant")
     args = ap.parse_args()
+
+    if args.report:
+        if args.seed is None or args.out_dir is None:
+            sys.exit("emi_fuzz: --report needs --seed and --out-dir")
+        Path(args.out_dir).mkdir(parents=True, exist_ok=True)
+        return report_one(args.seed, args.out_dir)
 
     if args.verify:
         case, expect = args.verify

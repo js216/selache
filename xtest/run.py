@@ -29,10 +29,11 @@ fuzz    endless random programs, case INDEX from master seed SEED (random
         max, built four times: as selcc builds it, with every SELCC_NO
         switch off but those that bring back wrong code, and with two
         random sets of them off, each run as a case of its own (logged
-        p=olevels o=BASE/VARIANT).  gcc and clang settle the answer,
-        selcc builds it, selsim and the board must agree.  Each case appends
-        one line to FUZZ_LOG (default fuzz.log): time, selcc commit, m=SEED
-        n=INDEX, the case's seed and profile, verdict, board and selsim cycles,
+        p=olevels o=BASE/VARIANT), and emi_fuzz.py's mutants of corpus
+        cases (emi), which must keep their parent's answer.  gcc and clang
+        settle the answer, selcc builds it, selsim and the board must
+        agree.  Each case appends one line to FUZZ_LOG (default fuzz.log):
+        time, selcc commit, m=SEED n=INDEX, the case's seed and profile, verdict, board and selsim cycles,
         why= for a failure; nothing else is kept.  Stops at the first
         failure unless --forever.  -1 runs one case (with -s and -n,
         reproduces it), -c COUNT that many; -p pins the profile, or names
@@ -148,9 +149,10 @@ HOST_RESULT = re.compile(r"got ([0-9a-fA-F]+)\n\Z")
 PANIC = 101
 # csmith's three lanes, new_initcase.py's random initializers,
 # new_yarpgen.py's YARPGen programs, a directed generator, the volatile
-# and handler programs, the mixed calls, and one program at several sets
-# of optimisations.
-PROFILES = ("aggregate", "hard", "max", "init", "yarpgen", "directed", "volatile", "callmix", "olevels")
+# and handler programs, the mixed calls, one program at several sets of
+# optimisations, and emi_fuzz.py's corpus mutants.
+PROFILES = ("aggregate", "hard", "max", "init", "yarpgen", "directed", "volatile", "callmix", "olevels",
+            "emi")
 # What `directed` draws from: new_directed.py's generators but the two
 # with a lane of their own.
 DIRECTED = sorted(set(new_directed.GENS) - {"volatile", "callmix"})
@@ -417,6 +419,8 @@ def generator(profile, seed):
         return f"cctest_init_{stem}", ["new_initcase.py", "--report", "--seed", str(seed)]
     if profile == "yarpgen":
         return f"cctest_yarpgen_{stem}", ["new_yarpgen.py", "--report", "--seed", str(seed)]
+    if profile == "emi":
+        return f"cctest_emi_{stem}", ["emi_fuzz.py", "--report", "--seed", str(seed)]
     if profile in new_directed.GENS:
         return f"cctest_{profile}_{stem}", ["new_directed.py", "--report", "--seed", str(seed), "--gen", profile]
     return f"cctest_csmith_{stem}", ["new_csmith.py", "--report", "--seed", str(seed), "--profile", profile]
