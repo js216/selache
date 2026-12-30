@@ -2014,11 +2014,27 @@ fn fold_expr_constants(expr: &mut ast::Expr, tu_functions: &HashSet<String>) {
                 ),
                 _ => None,
             };
-            *expr = match (common, const_int_expr_type(chosen)) {
-                (Some(common), Some(chosen_ty)) if common != chosen_ty => {
-                    ast::Expr::Cast(common, SubExpr::new(chosen.clone()))
+            // An arm whose type this cannot tell (an object, a call, a
+            // float) leaves the conditional to the lowering, which types
+            // it: `1 ? ll : 1ULL` folded to the bare signed `ll`.  A
+            // pointer arm taken is the result's type itself (6.5.15p6),
+            // which a static initializer's `1 ? &x : 0` needs folded; so
+            // is a function's name, the call through it then direct.
+            let pointer = |e: &ast::Expr| match e {
+                ast::Expr::AddrOf(_) | ast::Expr::StringLit(_) | ast::Expr::WideStringLit(_) => true,
+                ast::Expr::Ident(n) => tu_functions.contains(n),
+                ast::Expr::Cast(t, _) => t.is_pointer(),
+                _ => false,
+            };
+            let Some(common) = common else {
+                if pointer(chosen) {
+                    *expr = chosen.clone();
                 }
-                _ => chosen.clone(),
+                return simplify_absorbed_boolean(expr);
+            };
+            *expr = match const_int_expr_type(chosen) {
+                Some(chosen_ty) if common == chosen_ty => chosen.clone(),
+                _ => ast::Expr::Cast(common, SubExpr::new(chosen.clone())),
             };
         }
     }

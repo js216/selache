@@ -5166,6 +5166,12 @@ fn is_floating_const_expr(expr: &Expr) -> bool {
         Expr::DesignatedInit { value, .. } | Expr::ArrayDesignator { value, .. } => {
             is_floating_const_expr(value)
         }
+        // Floating if either arm is (C99 6.5.15p5), whichever is taken:
+        // `float f = 1 ? 2.5f : 3;` stored 2.5f's bits converted as an
+        // integer.
+        Expr::Ternary { then_expr, else_expr, .. } => {
+            is_floating_const_expr(then_expr) || is_floating_const_expr(else_expr)
+        }
         _ => false,
     }
 }

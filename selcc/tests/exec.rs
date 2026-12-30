@@ -2984,6 +2984,102 @@ fn a_store_keeps_its_index_when_the_next_set_moves_up() {
     assert_eq!(exec(src), 0x4694d72c);
 }
 
+/// A conditional whose condition is a constant has the type both arms
+/// give it (C99 6.5.15p5) when the taken arm is an object, a call or a
+/// float: folding it to the taken arm kept that arm's own type, so `(1 ?
+/// ll : 1ULL) - 2` compared signed and `(1 ? 1 : 2.0f) / 2` divided in
+/// int (a mutant from emi_fuzz.py).  The static initializers the
+/// folding served must keep their values without it.
+#[test]
+fn a_constant_conditional_keeps_the_type_of_both_arms() {
+    let src = "
+        static int x = 3;
+        static long long w = 1LL;
+        static volatile long long v = 1LL;
+        static float fv = 1.5f;
+        static long long ll(void) { return w; }
+        static int *p = 1 ? &x : 0;
+        static double e = (1 ? 1 : 2.0) / 2;
+        static int n1 = 1 ? 2.5 : 3;
+        static float f1 = 1 ? 2.5f : 3;
+        static float f2 = 0 ? 2.5f : 3;
+        static int *r = 1 ? 0 : &x;
+        int main(void)
+        {
+           int n = 0;
+           n |= (((1 ? w : 1ULL) - 2) > 0) ? 1 : 0;
+           n |= (((1 ? v : (0 ? 1ULL : 2)) - 2) > 0) ? 2 : 0;
+           n |= (((1 ? ll() : (0 ? 1ULL : 2)) - 2) > 0) ? 4 : 0;
+           n |= (((0 ? (0 ? 1ULL : 2) : w) - 2) > 0) ? 8 : 0;
+           n |= ((1 ? x : 2.0f) / 2 == 1.5f) ? 16 : 0;
+           n |= ((0 ? 1.0f : x) / 2 == 1.5f) ? 32 : 0;
+           n |= (sizeof(1 ? fv : 2.0) == 8) ? 64 : 0;
+           n |= (*p == 3 && e == 0.5) ? 128 : 0;
+           n |= (n1 == 2 && f1 == 2.5f && f2 == 3.0f && !r) ? 256 : 0;
+           return n;
+        }";
+    assert_eq!(exec(src), 0x1ff);
+}
+
+/// A member of a global set to a constant, then changed by a call in a
+/// block: the end of the block put back the constants known on the way
+/// in, the call's forgetting them undone, and `s.s` read 24 after the
+/// call doubled it (a mutant from emi_fuzz.py).
+#[test]
+fn a_call_in_a_block_forgets_a_global_member() {
+    let src = "
+        struct S { int s : 30; } s;
+        int g, *gp;
+        void foo (void) { s.s *= 2; }
+        void bar (void) { g = 7; }
+        void baz (void) { *gp = 9; }
+        int main (void)
+        {
+          int x = 1, r = 0;
+          s.s = 24;
+          { foo (); }
+          r |= s.s != 48;
+          if (r == 0) { foo (); }
+          r |= (s.s != 96) << 1;
+          g = 1;
+          { int g = 5; bar (); (void)g; }
+          r |= (g != 7) << 2;
+          gp = &x;
+          { { baz (); } }
+          r |= (x != 9) << 3;
+          return r;
+        }";
+    assert_eq!(exec(src), 0);
+}
+
+/// The same through an arm of a conditional: where the arms joined the
+/// constants known before them came back, the call's forgetting undone.
+#[test]
+fn a_call_in_a_conditional_arm_forgets_a_global_member() {
+    let src = "
+        struct S { int s : 30; } s;
+        int g, k;
+        int foo (void) { s.s *= 2; g = 7; return 0; }
+        int main (void)
+        {
+          int r = 0, t;
+          s.s = 24;
+          t = k ? 1 : foo ();
+          r |= s.s != 48;
+          g = 1;
+          t += k ? 1 : foo ();
+          r |= (g != 7) << 1;
+          s.s = 3;
+          t += k || foo ();
+          r |= (s.s != 6) << 2;
+          s.s = 3;
+          t += !k && foo ();
+          r |= (s.s != 6) << 3;
+          return r + t * 16;
+        }";
+    assert_eq!(exec(src), 0);
+}
+
 /// A `_Complex` parameter whose address is taken is copied from the
 /// stack into one two-word frame object: read through `(float *)&z`
 /// at an index the compiler cannot see, both halves must be there.

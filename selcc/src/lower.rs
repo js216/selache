@@ -19,7 +19,7 @@ use crate::token::IntSuffix;
 use crate::types::{Type, TypeCtx};
 
 /// How a local variable is stored.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 enum LocalStorage {
     /// Variable lives in a register (vreg). Used for parameters that are
     /// never reassigned, avoiding the stack round-trip.
@@ -690,15 +690,52 @@ impl LowerCtx<'_> {
     /// `lower_function`, so rolling it back per block would hide
     /// declarations from sibling scopes.
     fn restore_scope(&mut self, snap: ScopeSnapshot) {
+        // A constant known on the way in still holds where the block left
+        // it so, the block's own objects aside: what the block forgot (a
+        // call writing a global's member, a store to an outer object)
+        // stays forgotten.  Restoring the facts as they were made
+        // `s.s = 24; { f(); } s.s` read 24 after f doubled it.  A name
+        // the block declares again hides the outer object, whose facts
+        // the block could not keep up to date: they go.
+        let redeclared: HashSet<String> = self
+            .locals
+            .iter()
+            .filter(|(n, s)| snap.locals.get(*n).is_some_and(|o| o != *s))
+            .map(|(n, _)| n.clone())
+            .collect();
+        // A block whose end no path reaches (`exit (0);` last) leaves
+        // nothing to forget: what follows it is entered by jumps alone.
+        let ended = self.ops.last().is_some_and(|op| match op {
+            IrOp::Branch(_) | IrOp::JumpTable(..) | IrOp::Ret(_) | IrOp::RetStruct { .. } => true,
+            IrOp::Call(_, n, _) | IrOp::CallStruct { name: n, .. } => self.noreturn_functions.contains(n),
+            _ => false,
+        });
+        let hid = |n: &String| redeclared.contains(n);
+        if ended {
+            self.const_locals = snap.const_locals;
+            self.const_float_locals = snap.const_float_locals;
+            self.const_bitfield_locals = snap.const_bitfield_locals;
+            self.const_fn_ptr_arrays = snap.const_fn_ptr_arrays;
+            self.const_fn_ptr_aliases = snap.const_fn_ptr_aliases;
+            self.const_scalar_ptr_values = snap.const_scalar_ptr_values;
+            self.const_array_literal_ptrs = snap.const_array_literal_ptrs;
+            self.deref_facts = snap.deref_facts;
+        } else {
+            self.const_locals = kept(snap.const_locals, &self.const_locals, hid);
+            self.const_float_locals = kept(snap.const_float_locals, &self.const_float_locals, hid);
+            self.const_bitfield_locals = kept(snap.const_bitfield_locals, &self.const_bitfield_locals, |(b, _)| hid(b));
+            self.const_fn_ptr_arrays = kept(snap.const_fn_ptr_arrays, &self.const_fn_ptr_arrays, hid);
+            self.const_fn_ptr_aliases = kept(snap.const_fn_ptr_aliases, &self.const_fn_ptr_aliases, |n| {
+                hid(n) || self.const_fn_ptr_aliases.get(n).is_some_and(|(a, _)| redeclared.contains(a))
+            });
+            self.const_scalar_ptr_values = kept(snap.const_scalar_ptr_values, &self.const_scalar_ptr_values, hid);
+            self.const_array_literal_ptrs = kept(snap.const_array_literal_ptrs, &self.const_array_literal_ptrs, |n| {
+                hid(n) || self.const_array_literal_ptrs.get(n).is_some_and(|(_, _, deps)| deps.iter().any(|d| redeclared.contains(d)))
+            });
+            self.deref_facts = kept(snap.deref_facts, &self.deref_facts, hid);
+        }
         self.locals = snap.locals;
         *self.local_types = snap.local_types;
-        self.const_locals = snap.const_locals;
-        self.const_float_locals = snap.const_float_locals;
-        self.const_bitfield_locals = snap.const_bitfield_locals;
-        self.const_fn_ptr_arrays = snap.const_fn_ptr_arrays;
-        self.const_fn_ptr_aliases = snap.const_fn_ptr_aliases;
-        self.const_scalar_ptr_values = snap.const_scalar_ptr_values;
-        self.const_array_literal_ptrs = snap.const_array_literal_ptrs;
         self.vla_dims = snap.vla_dims;
         self.vla_dim_vregs = snap.vla_dim_vregs;
         self.vla_typedefs = snap.vla_typedefs;
@@ -708,7 +745,6 @@ impl LowerCtx<'_> {
             self.emit(IrOp::RestrictEnd(r));
         }
         self.enum_constants = snap.enum_constants;
-        self.deref_facts = snap.deref_facts;
         // A label inside the scope that a `goto` outside it targets makes
         // what follows reachable past whatever the snapshot knew; one only
         // the scope's own gotos target follows paths the facts saw.
@@ -2264,6 +2300,12 @@ fn body_has_goto(stmts: &[Stmt]) -> bool {
         Stmt::Label(_, inner) => body_has_goto(std::slice::from_ref(inner.as_ref())),
         _ => false,
     })
+}
+
+/// The facts of `before` that `now` still holds, but those `hidden`
+/// names: what a block or an arm left known of what was known before it.
+fn kept<K: Eq + std::hash::Hash, V: PartialEq>(before: HashMap<K, V>, now: &HashMap<K, V>, hidden: impl Fn(&K) -> bool) -> HashMap<K, V> {
+    before.into_iter().filter(|(k, v)| !hidden(k) && now.get(k) == Some(v)).collect()
 }
 
 /// `invalidate_const_locals` of the names `names` finds, which it is
@@ -11866,6 +11908,14 @@ fn const_local_i64_expr(ctx: &LowerCtx, expr: &Expr) -> Option<i64> {
         Expr::Cast(ty, inner) => {
             const_local_i64_expr(ctx, inner).map(|v| const_int_to_type(ctx, v, ty))
         }
+        // The arm a known condition takes, in the type of both arms
+        // (C99 6.5.15p5), which the AST folding leaves here when it
+        // cannot type an arm.
+        Expr::Ternary { cond, then_expr, else_expr } => {
+            let ty = expr_type(expr, ctx).filter(|t| resolve_type_chain(t, ctx).is_integer())?;
+            let arm = if const_local_i64_expr(ctx, cond)? != 0 { then_expr } else { else_expr };
+            const_local_i64_expr(ctx, arm).map(|v| const_int_to_type(ctx, v, &ty))
+        }
         _ => const_i64_expr(expr),
     }
 }
@@ -17246,6 +17296,17 @@ fn lower_ternary(
         } else {
             else_expr
         };
+        // A constant arm is the constant of the result's type: lowered
+        // as its conversion, a sign extension stayed in the code where
+        // the AST folding had made it a constant.
+        if let Some(ty) = result_ty.as_ref().filter(|t| resolve_type_chain(t, ctx).is_integer()) {
+            if let Some(v) = const_local_i64_expr(ctx, chosen) {
+                let v = const_int_to_type(ctx, v, ty);
+                let suffix = if result_is_64 { crate::token::IntSuffix::LL } else { crate::token::IntSuffix::None };
+                let lit = Expr::Cast(ty.clone(), SubExpr::new(Expr::IntLit(v, suffix)));
+                return lower_ternary_arm(ctx, &lit, result_ty.as_ref(), result_is_64);
+            }
+        }
         return lower_ternary_arm(ctx, chosen, result_ty.as_ref(), result_is_64);
     }
 
@@ -17289,6 +17350,11 @@ fn lower_ternary(
         ctx.emit(IrOp::Copy(result, then_val));
     }
     ctx.emit(IrOp::Branch(end_label));
+    // What the arm forgot (a call writing a global's member) stays
+    // forgotten where the arms join.
+    let base_const_locals = kept(base_const_locals, &ctx.const_locals, |_| false);
+    let base_const_float_locals = kept(base_const_float_locals, &ctx.const_float_locals, |_| false);
+    let base_const_bitfield_locals = kept(base_const_bitfield_locals, &ctx.const_bitfield_locals, |_| false);
     ctx.const_locals = base_const_locals.clone();
     ctx.const_float_locals = base_const_float_locals.clone();
     ctx.const_bitfield_locals = base_const_bitfield_locals.clone();
@@ -17302,9 +17368,9 @@ fn lower_ternary(
         ctx.emit(IrOp::Copy(result, else_val));
     }
     ctx.emit(IrOp::Label(end_label));
-    ctx.const_locals = base_const_locals;
-    ctx.const_float_locals = base_const_float_locals;
-    ctx.const_bitfield_locals = base_const_bitfield_locals;
+    ctx.const_locals = kept(base_const_locals, &ctx.const_locals, |_| false);
+    ctx.const_float_locals = kept(base_const_float_locals, &ctx.const_float_locals, |_| false);
+    ctx.const_bitfield_locals = kept(base_const_bitfield_locals, &ctx.const_bitfield_locals, |_| false);
     invalidate_const_locals_with(ctx, branch_assigned);
 
     Ok(result)
@@ -18766,6 +18832,13 @@ fn narrow_value_fits(ctx: &LowerCtx, src: &Expr, dst_ty: &Type) -> bool {
     let dst_bytes = crate::types::size_bytes_ctx(&dst, ctx);
     if !dst.is_integer() || dst_bytes == 0 || dst_bytes >= 4 {
         return false;
+    }
+    // A conditional on a known condition holds the taken arm's value, the
+    // conversion to the type of both arms keeping it (C99 6.5.15p5).
+    if let Expr::Ternary { cond, then_expr, else_expr } = src {
+        if let Some(c) = const_condition_i64_expr(ctx, cond) {
+            return narrow_value_fits(ctx, if c != 0 { then_expr } else { else_expr }, dst_ty);
+        }
     }
     let Some(src_ty) = expr_type(src, ctx) else {
         return false;
