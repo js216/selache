@@ -13140,7 +13140,9 @@ impl<'p> Machine<'p> {
         let shadow = ((float_alu || fixed_multi || matches!(Self::instr_compute(&instr), Some(ComputeOp::Alu(_) | ComputeOp::Dfalu(_))))
             && Self::instr_cond(&instr).is_some_and(|c| c < 31)
             && matches!(self.astat_written, Some((at, ..)) if at + 1 == self.instret))
-        .then(|| self.clone());
+        // Boxed: the machine is large, and moving it by value copies it
+        // even where there is none.
+        .then(|| Box::new(self.clone()));
         self.bsat_in = self.bsat;
         let fifo_cond_late = Self::instr_cond(&instr).is_some_and(|c| self.cond_set_just_before(c));
         // A branch's compute or ELSE compute under a condition the
@@ -13597,7 +13599,7 @@ impl<'p> Machine<'p> {
         let ac_other_y = std::mem::take(&mut self.ac_other[1]);
         if simd && !halted {
             self.ac_other[1] = ac_other_y;
-            let shadow_y = had_shadow.then(|| self.clone());
+            let shadow_y = had_shadow.then(|| Box::new(self.clone()));
             self.simd_y(&instr, before, pc, next)
                 .map_err(|e| Self::stop(format!("{e} at 0x{pc:x} ({}): {}", self.prog.locate(pc), dec.text)))?;
             let ran = self.fifo_ran.map(|at| at == self.instret);
