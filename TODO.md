@@ -71,3 +71,13 @@
    a build with overflow-checks and debug-assertions on, and fix
    every overflow or assertion they hit (or make the wrap explicit
    where it is the intended arithmetic).
+
+144. [tooling] Coverage-guided fuzzing with cargo-fuzz (approved
+   2026-12-30, development only).  Targets: selcc's preprocessor and
+   parser on arbitrary bytes, selas on arbitrary source, seld and
+   selar on arbitrary object and archive files, selload on arbitrary
+   images.  Any panic, hang or runaway memory is a bug.  Keep the
+   fuzz crate outside the workspace, so the normal build still has no
+   crates from outside; cargo-fuzz brings libfuzzer-sys and needs the
+   nightly toolchain, both for fuzzing only.  Seed each target's
+   corpus from xtest's cases.  Run it on the second machine.
