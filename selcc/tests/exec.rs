@@ -3214,3 +3214,54 @@ fn a_long_long_switch_keeps_its_compare_flags() {
         }";
     assert_eq!(exec(src), 0);
 }
+
+/// The frame `name`'s prologue reserves, in words.
+fn frame_words(asm: &str, name: &str) -> u32 {
+    let body = asm.split(&format!("\n{name}.:")).nth(1).unwrap_or_else(|| panic!("no {name}:\n{asm}"));
+    let at = body.find("I7=MODIFY (I7,-0x").unwrap_or_else(|| panic!("no frame in {name}:\n{asm}"));
+    let hex: String = body[at + 17..].chars().take_while(|c| c.is_ascii_hexdigit()).collect();
+    u32::from_str_radix(&hex, 16).unwrap()
+}
+
+/// Calls nested three deep that pass and return 40-word structures by
+/// value: each level holds the words of the arguments it has read while
+/// its inner calls run, and those spill.  Spilled values never wanted at
+/// once share their slots, so the frame stays near what the deepest
+/// nesting holds at once (gcc -O0 takes 452 words), not a slot for every
+/// word every call spilled (1308).
+#[test]
+fn nested_struct_calls_share_their_spill_slots() {
+    let src = "
+        struct B { unsigned w[40]; };
+
+        static __attribute__((noinline)) struct B f(struct B a, struct B b, unsigned k)
+        {
+           struct B r;
+           for (int i = 0; i < 40; i++)
+              r.w[i] = a.w[i] * 3u + b.w[i] + k;
+           return r;
+        }
+
+        static struct B x;
+
+        __attribute__((noinline)) unsigned g(void)
+        {
+           struct B y = f(f(f(x, f(x, x, 1u), 2u), f(f(x, x, 3u), x, 4u), 5u),
+                          f(x, f(x, f(x, x, 6u), 7u), 8u), 9u);
+           unsigned s = 0u;
+           for (int i = 0; i < 40; i++)
+              s = s * 31u + y.w[i];
+           return s;
+        }
+
+        int main(void)
+        {
+           for (int i = 0; i < 40; i++)
+              x.w[i] = (unsigned)i * 7u + 1u;
+           return (int)(g() & 0x7fffffffu);
+        }";
+    let r = run(src);
+    assert_eq!(r.r0, 0x106dac0, "{}", r.asm);
+    let words = frame_words(&r.asm, "g");
+    assert!(words <= 480, "g's frame is {words} words:\n{}", r.asm);
+}

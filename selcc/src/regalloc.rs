@@ -71,6 +71,10 @@ pub fn allocate(
     // the map only where there is provably no merge to reconcile.
     let mut alloc = Allocator::new(num_params, reserves_r0, reserves_r1);
     alloc.use_positions = use_positions;
+    alloc.share_spills = crate::gra::may_share_spills(instrs);
+    if alloc.share_spills {
+        alloc.stretch = spill_stretches(instrs, num_params, label_positions);
+    }
     let mut out = Vec::new();
     let mut index_map = Vec::with_capacity(instrs.len());
 
@@ -215,6 +219,14 @@ struct Allocator {
     spill_slots: u32,
     /// Spill map: virtual register -> spill slot offset.
     spill_map: BTreeMap<u32, u32>,
+    /// Each vreg's stretch of the input where its spill slot may hold its
+    /// value (`gra::spill_stretch`); a vreg without one is wanted all
+    /// through the function.  Set by `allocate`.
+    stretch: BTreeMap<u32, (usize, usize)>,
+    /// Each spill slot's stretches, for `gra::shared_slot`.
+    held: Vec<Vec<(usize, usize)>>,
+    /// Whether values never wanted at once share spill slots.
+    share_spills: bool,
     /// Liveness across the boundary currently being rewritten: the set
     /// of vregs live-out of the instruction `allocate` is about to hand
     /// to `rewrite`. The Branch jump-source flush stores only vregs in
@@ -955,6 +967,27 @@ fn compute_successors(instrs: &[MachInstr], label_positions: &[(u32, usize)]) ->
     successors
 }
 
+/// Where each vreg's spill slot may hold its value: from the first group
+/// that names it to the last, a parameter from the entry, widened over the
+/// loops it overlaps (`gra::spill_stretch`).  The allocator stores a vreg
+/// only while it holds it, alive, and reloads it only where it is read.
+fn spill_stretches(instrs: &[MachInstr], num_params: u32, label_positions: &[(u32, usize)]) -> BTreeMap<u32, (usize, usize)> {
+    if instrs.is_empty() {
+        return BTreeMap::new();
+    }
+    let mut seen: BTreeMap<u32, (usize, usize)> = (0..num_params).map(|p| (p, (0, 0))).collect();
+    for (i, mi) in instrs.iter().enumerate() {
+        let refs = collect_mach_refs(mi);
+        for &v in refs.uses.iter().chain(&refs.defs) {
+            let at = seen.entry(v).or_insert((i, i));
+            *at = (at.0.min(i), at.1.max(i));
+        }
+    }
+    let span = crate::gra::groups(instrs);
+    let back = crate::gra::back_edges(&compute_successors(instrs, label_positions));
+    seen.into_iter().map(|(v, at)| (v, crate::gra::spill_stretch(at, &span, &back))).collect()
+}
+
 /// Compute per-instruction `(live_in, live_out)` vreg sets via the usual
 /// backward dataflow fixpoint. `live_in[i]` is the set of vregs live on
 /// entry to instruction `i` (used by `i` or some later reachable
@@ -1087,6 +1120,9 @@ impl Allocator {
             next_evict: 0,
             spill_slots: 0,
             spill_map: BTreeMap::new(),
+            stretch: BTreeMap::new(),
+            held: Vec::new(),
+            share_spills: false,
             live_at_branch: BTreeSet::new(),
             branch_liveness_valid: false,
             use_positions: BTreeMap::new(),
@@ -1094,17 +1130,14 @@ impl Allocator {
         }
     }
 
-    fn alloc_spill_slot(&mut self) -> u32 {
-        let slot = self.spill_slots;
-        self.spill_slots += 1;
-        slot
-    }
-
+    /// `vreg`'s slot: the lowest one no value wanted at once with it holds.
     fn spill_slot_for(&mut self, vreg: u32) -> u32 {
         if let Some(&slot) = self.spill_map.get(&vreg) {
             slot
         } else {
-            let slot = self.alloc_spill_slot();
+            let at = self.stretch.get(&vreg).copied().unwrap_or((0, usize::MAX));
+            let slot = crate::gra::shared_slot(&mut self.held, at, self.share_spills);
+            self.spill_slots = self.held.len() as u32;
             self.spill_map.insert(vreg, slot);
             slot
         }
@@ -3009,7 +3042,7 @@ mod tests {
             "dead release must not recycle canonical spill slots"
         );
         assert_ne!(
-            alloc.alloc_spill_slot(),
+            alloc.spill_slot_for(11),
             slot,
             "new spills must not reuse a slot that may still satisfy inserted reloads"
         );

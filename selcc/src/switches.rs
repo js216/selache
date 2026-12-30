@@ -12,7 +12,7 @@ use crate::det_hash::HashSet;
 use std::sync::OnceLock;
 
 /// Every switch, with what turning it off leaves.
-pub const SWITCHES: [(&str, &str); 174] = [
+pub const SWITCHES: [(&str, &str); 175] = [
     ("add_chains", "a run of constant adds whose intermediate sums nothing else reads stays one add per step"),
     ("address_regs", "a load or store through an address a loop computes or keeps goes by way of I4, set right before it"),
     ("all_late", "a loop pipelined in a SIMD region places only its loads as late as their readers let them"),
@@ -161,6 +161,7 @@ pub const SWITCHES: [(&str, &str); 174] = [
     ("sorted_rest", "the passes a pipelined loop runs outside its kernel keep the body's written order"),
     ("spill_order", "spill slots stay where their values spilled, none brought within reach of an access that shares an instruction with a compute"),
     ("spill_reuse", "a value spilled where it is made is reloaded for a read in the very next instruction"),
+    ("spill_share", "every spilled value keeps a stack slot of its own, never shared with another never wanted at once"),
     ("split_before_one", "a loop whose walk could be split takes a one-stage schedule before the split is tried"),
     ("split_shorter", "a split walk is pipelined only where its schedule is shorter than the unsplit one's"),
     ("split_walks", "a walk a loop both loads and stores through stays on one I register, and two walks of a pointer may touch the same word in any iterations"),

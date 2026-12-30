@@ -806,7 +806,7 @@ fn minus_sorted(a: &[usize], b: &[usize]) -> Vec<usize> {
 /// the first and after the last: a delayed branch and its two slots, the
 /// I6 bracket around a frame access too far for an offset, and an `asm`
 /// statement.
-fn groups(instrs: &[MachInstr]) -> Vec<(usize, usize)> {
+pub(crate) fn groups(instrs: &[MachInstr]) -> Vec<(usize, usize)> {
     let n = instrs.len();
     let mut span: Vec<(usize, usize)> = (0..n).map(|i| (i, i)).collect();
     let join = |span: &mut Vec<(usize, usize)>, a: usize, b: usize| {
@@ -2272,6 +2272,91 @@ fn copies_in(stream: &[MachInstr]) -> HashMap<(u32, u32), (usize, usize)> {
     out
 }
 
+/// The stretch of `stream` over which a spill slot of `v` holds its value:
+/// from the first group that reads or writes `v` to the last, widened over
+/// every loop it overlaps, a back edge leaving after its two delay slots.
+/// A value is wanted only on paths from a write of it to a read; within
+/// straight code and forward jumps those stay between the first and the
+/// last access, and a path that leaves the stretch and comes back takes a
+/// back edge the widening has taken in.
+pub(crate) fn spill_stretch(at: (usize, usize), span: &[(usize, usize)], back: &[(usize, usize)]) -> (usize, usize) {
+    let (mut a, mut b) = (span[at.0].0, span[at.1].1);
+    loop {
+        let (a0, b0) = (a, b);
+        for &(t, e) in back {
+            if t <= b && a <= e {
+                a = a.min(t);
+                b = b.max(e);
+            }
+        }
+        if (a, b) == (a0, b0) {
+            return (a, b);
+        }
+    }
+}
+
+/// The back edges `spill_stretch` widens over: each edge from `i` to an
+/// earlier or the same `t`, as `(t, i + 2)`, the transfer leaving after its
+/// two delay slots.
+pub(crate) fn back_edges(succ: &[Vec<usize>]) -> Vec<(usize, usize)> {
+    let last = succ.len().saturating_sub(1);
+    succ.iter()
+        .enumerate()
+        .flat_map(|(i, s)| s.iter().filter(move |&&t| t <= i).map(move |&t| (t, (i + 2).min(last))))
+        .collect()
+}
+
+/// Whether spilled values may share slots in `instrs`: not with
+/// SELCC_NO=spill_share, nor where a call to `setjmp` may return again
+/// from calls no edge shows.
+pub(crate) fn may_share_spills(instrs: &[MachInstr]) -> bool {
+    !crate::switches::off("spill_share")
+        && !instrs.iter().any(|mi| {
+            mi.reloc.as_ref().is_some_and(|r| matches!(r.symbol.trim_start_matches('_'), "setjmp" | "sigsetjmp"))
+        })
+}
+
+/// A spill slot for a value wanted over `at`: the lowest one whose values
+/// are all wanted elsewhere, or a new one.  `held` lists each slot's
+/// stretches in order; `share` false gives every value a slot of its own.
+pub(crate) fn shared_slot(held: &mut Vec<Vec<(usize, usize)>>, at: (usize, usize), share: bool) -> u32 {
+    let free = |h: &Vec<(usize, usize)>| {
+        let k = h.partition_point(|&(a, _)| a <= at.1);
+        k == 0 || h[k - 1].1 < at.0
+    };
+    let slot = if share { held.iter().position(free) } else { None };
+    let slot = slot.unwrap_or_else(|| {
+        held.push(Vec::new());
+        held.len() - 1
+    });
+    let h = &mut held[slot];
+    let k = h.partition_point(|&(a, _)| a <= at.1);
+    h.insert(k, at);
+    slot as u32
+}
+
+/// `held`'s stretches moved with a spill rewrite whose `moved` gives each
+/// old instruction's first new position, in a stream now `len` long.
+fn move_stretches(held: &mut [Vec<(usize, usize)>], moved: &[usize], len: usize) {
+    for (a, b) in held.iter_mut().flatten() {
+        *a = moved.get(*a).copied().unwrap_or(len);
+        *b = moved.get(*b + 1).map_or(len, |&x| x).saturating_sub(1).max(*a);
+    }
+}
+
+/// `held`'s stretches moved with `put_back` at `at`, which grew the
+/// stream by `grow`.
+fn grow_stretches(held: &mut [Vec<(usize, usize)>], at: usize, grow: usize) {
+    for (a, b) in held.iter_mut().flatten() {
+        if *a > at {
+            *a += grow;
+        }
+        if *b >= at {
+            *b += grow;
+        }
+    }
+}
+
 /// `stream` with the copy at `at` replaced by `reload`'s load, and the
 /// positions in `index` that came after it moved down.
 fn put_back(stream: &mut Vec<MachInstr>, index: &mut [usize], at: usize, reload: &Reload) {
@@ -2354,6 +2439,11 @@ pub fn try_allocate(
     let mut unspillable: BTreeSet<u32> = paired.clone();
     let mut temporaries: BTreeSet<u32> = BTreeSet::new();
     let mut slots: BTreeMap<u32, u32> = BTreeMap::new();
+    // Each spill slot's stretches of `stream` where a value spilled to it
+    // is wanted: values never wanted at once share a slot.
+    // SELCC_NO=spill_share: a slot each.
+    let mut stretches: Vec<Vec<(usize, usize)>> = Vec::new();
+    let share = may_share_spills(&stream);
     // The copies standing for loads not put back yet.
     let mut held: Vec<&Reload> = reloads.iter().collect();
     let labels_at = |index: &[usize], len: usize| -> BTreeMap<u32, usize> {
@@ -2437,6 +2527,9 @@ pub fn try_allocate(
                     Ok(t) if saved_in(&trial, &t) < saved_in(&stream, &m)
                         && outside.len() < 2 * (saved_in(&stream, &m) - saved_in(&trial, &t)) =>
                     {
+                        for (at, r) in &at_desc {
+                            grow_stretches(&mut stretches, *at, r.load.len() - 1);
+                        }
                         stream = trial;
                         index = trial_index;
                         break t;
@@ -2457,12 +2550,26 @@ pub fn try_allocate(
                     back.sort_by(|a, b| b.0.cmp(&a.0));
                     for (at, r) in &back {
                         put_back(&mut stream, &mut index, *at, r);
+                        grow_stretches(&mut stretches, *at, r.load.len() - 1);
                     }
                     let gone: HashSet<*const Reload> = back.iter().map(|(_, b)| *b as *const Reload).collect();
                     held.retain(|r| !gone.contains(&(*r as *const Reload)));
                     continue;
                 }
                 let mut new_spills = BTreeMap::new();
+                // Where each value spilled now is read or written first
+                // and last.
+                let mut seen: BTreeMap<u32, (usize, usize)> = vs.iter().map(|&v| (v, (usize::MAX, 0))).collect();
+                for (i, e) in effects(&stream).iter().enumerate() {
+                    for v in e.vuses.iter().chain(&e.vdefs) {
+                        if let Some(at) = seen.get_mut(v) {
+                            *at = (at.0.min(i), at.1.max(i));
+                        }
+                    }
+                }
+                let span = groups(&stream);
+                let last = stream.len().saturating_sub(1);
+                let back = back_edges(&successors(&stream, &label_at));
                 for v in vs {
                     if paired.contains(&v) {
                         return None;
@@ -2470,12 +2577,17 @@ pub fn try_allocate(
                     if unspillable.contains(&v) {
                         panic!("regalloc: cannot colour vreg {v}, which is itself a spill temporary");
                     }
-                    let s = slots.len() as u32;
+                    let at = match seen[&v] {
+                        (usize::MAX, _) => (0, last),
+                        at => spill_stretch(at, &span, &back),
+                    };
+                    let s = shared_slot(&mut stretches, at, share);
                     slots.insert(v, s);
                     new_spills.insert(v, s);
                 }
                 let labels: BTreeSet<usize> = label_at.values().copied().collect();
                 let (out, moved, temps) = spill(&stream, &new_spills, &labels, &mut next_vreg);
+                move_stretches(&mut stretches, &moved, out.len());
                 for t in temps {
                     unspillable.insert(t);
                     temporaries.insert(t);
@@ -2557,13 +2669,40 @@ pub fn try_allocate(
         .iter()
         .map(|&x| moved.get(x).copied().unwrap_or(out.len()))
         .collect();
-    Some((out, slots.len() as u32, index))
+    Some((out, stretches.len() as u32, index))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use selinstr::encode::MemAccess;
+
+    /// Values wanted apart share a spill slot; values wanted at once, even
+    /// at one instruction only, do not; and none shares with `share` off.
+    #[test]
+    fn spill_slots_are_shared_only_by_values_wanted_apart() {
+        let mut held = Vec::new();
+        assert_eq!(shared_slot(&mut held, (0, 9), true), 0);
+        assert_eq!(shared_slot(&mut held, (10, 19), true), 0);
+        assert_eq!(shared_slot(&mut held, (19, 25), true), 1);
+        assert_eq!(shared_slot(&mut held, (5, 12), true), 1);
+        assert_eq!(shared_slot(&mut held, (20, 30), true), 0);
+        assert_eq!(shared_slot(&mut held, (40, 50), false), 2);
+    }
+
+    /// A value read in a loop it was written before is wanted all
+    /// through the loop: its stretch takes in each back edge it overlaps,
+    /// and the loops those reach in turn, delay slots included.
+    #[test]
+    fn a_spill_stretch_takes_in_the_loops_it_overlaps() {
+        let span: Vec<(usize, usize)> = (0..40).map(|i| (i, i)).collect();
+        assert_eq!(spill_stretch((3, 5), &span, &[]), (3, 5));
+        assert_eq!(spill_stretch((3, 5), &span, &[(4, 12)]), (3, 12));
+        assert_eq!(spill_stretch((3, 5), &span, &[(10, 20), (1, 11)]), (1, 20));
+        assert_eq!(spill_stretch((3, 5), &span, &[(8, 20)]), (3, 5));
+        let succ = vec![vec![1], vec![2], vec![0, 3], vec![]];
+        assert_eq!(back_edges(&succ), vec![(0, 3)]);
+    }
 
     fn plain(instr: Instruction) -> MachInstr {
         MachInstr { instr, reloc: None }
