@@ -57,3 +57,17 @@
    lane per day, from the logs here and on the second machine.  A
    lane with no find for a week gets its generator extended or
    replaced (as csmith and yarpgen were by the directed lanes).
+
+142. [tooling] Reject cases check only that selcc refuses with some
+   diagnostic (run.py's @rejects).  Like gcc's dg-error, each case
+   should name the line and a pattern of the expected error, so a
+   refusal on the wrong line or for the wrong reason fails.  The
+   expected text is selcc's own wording, checked by hand per case
+   class against the C standard's constraint.
+
+143. [tooling] Fuzz with overflow checks: Cargo.toml has no [profile],
+   so the release builds the fuzzers use wrap integer overflow
+   silently.  Run the simulator-only lanes and the workspace tests on
+   a build with overflow-checks and debug-assertions on, and fix
+   every overflow or assertion they hit (or make the wrap explicit
+   where it is the intended arithmetic).
