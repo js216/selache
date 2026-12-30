@@ -81,16 +81,3 @@
    Grid r8 in the triage-2 scratch notes.
 
 # New items (other)
-
-
-127. [libsel] A libsel fuzzer.  A memcmp that compares bytes as signed
-   char was found outside our own tests; nothing of ours fuzzes
-   libsel.  First check memcmp on main for that bug.  Fuzz every
-   libsel function on the board against what the C standard requires:
-   string.h (lengths 0 to past a word, every alignment, bytes above
-   0x7f, overlap where allowed), stdlib.h (strtol and friends on edge
-   input, qsort, bsearch, div), ctype.h over all 256 values and EOF,
-   math.h against correctly rounded host values within the accuracy
-   libsel's math tests require, and stdio formatting of every
-   conversion and flag.  Expected values come from the standard and
-   the host C library, never from vendor libraries.
