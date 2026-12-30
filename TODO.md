@@ -49,12 +49,6 @@
    where the caller pushed them, which today blocks inlining
    (StackArgAddr); keep inlining working.
 
-131. [selcc] selcc peaks at about 2.4 GB (3.3 GB with the linear
-   allocator) compiling callmix seed 4137079398's case, where
-   run.py's comment says 700 MB is the most seen.  Find what grows
-   (per-function data kept for the whole unit, quadratic tables over
-   a 25 KB expression) and bring it down, then correct the comment.
-
 133. [sim] FPACK whose rounding carries past the largest short float
    sets SV on the board, not in selsim.  insn_fuzz seed 98980171
    block 108 (SIMD): `R6 = ROT R15 BY 86` (S6 0xC3FFFFFF), ...,
