@@ -364,8 +364,22 @@ def fresh(text, stem):
 
 
 def fn_header_start(prog, fn):
-    """Text offset where function `fn`'s definition starts."""
-    return prog.toks[prog.functions[fn][0]].start
+    """Text offset where function `fn`'s definition starts, above the
+    `#pragma` lines (and blank lines among them) that precede it: a
+    pragma such as `section` applies to the next declaration, so text
+    put between it and the function would take it instead."""
+    at = prog.toks[prog.functions[fn][0]].start
+    at = prog.text.rfind("\n", 0, at) + 1
+    while at > 0:
+        prev = prog.text.rfind("\n", 0, at - 1) + 1
+        line = prog.text[prev:at].strip()
+        if line and not re.match(r"#\s*pragma\b", line):
+            break
+        at = prev
+    # Back down past the blank lines above the first pragma.
+    while at < len(prog.text) and prog.text[at] == "\n":
+        at += 1
+    return at
 
 
 INT_SUFFIX = re.compile(r"^(0[xX][0-9a-fA-F]+|0[0-7]*|[1-9][0-9]*)([uUlL]*)$")
