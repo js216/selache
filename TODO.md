@@ -174,3 +174,14 @@
    and selas made to match (EXAMINER found most simulator-vs-chip
    deviations there); and a small independent ISA model in Rust as a
    third opinion beside selsim and the board.
+
+160. [perf] Firmware DSP load up from c258970ae to 254fc916b: the
+   firmware's daily trial built the same DSP source with both; both
+   pass the self-tests and run every heavy set-up cleanly, but the
+   peak DSP load rose in 10 of 11 set-ups, by 0.8 points on average
+   and 2.0 at most (one reading each; repeat readings of one build
+   differ by up to 1.8).  21 of the 170 commits between them touch
+   selcc or libsel.  Find the functions whose cycles grew (per-
+   function cycle counts and disassembly from the firmware session)
+   and the commit, and regain the loss without losing the gain the
+   change was made for.
