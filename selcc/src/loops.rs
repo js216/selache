@@ -581,7 +581,17 @@ fn find_loops(ops: &[IrOp], nested_ok: bool) -> Vec<Loop> {
 /// constants, copies, ANDs, ORs and XORs, shifts by a constant, a byte of
 /// a 64-bit value and an unsigned bit field, for vregs set once.
 pub fn drop_known_masks(ops: &[IrOp]) -> Vec<IrOp> {
-    let defs = def_counts(ops);
+    let mut defs = def_counts(ops);
+    // A read the one write does not dominate holds something else: an
+    // earlier pass's value, a parameter's, or nothing set at all.  Taking
+    // the write's bits there argued in a circle that `v.f1 = 0` on a
+    // struct read before it was first written cleared nothing.
+    let once: HashSet<VReg> = defs.counts.iter().filter(|(_, &c)| c == 1).map(|(&v, _)| v).collect();
+    let unsure = reads_not_dominated(ops, &once, true);
+    for v in &unsure {
+        defs.counts.insert(*v, 2);
+        defs.imms.remove(v);
+    }
     let mut may: HashMap<VReg, u32> = HashMap::default();
     let get = |may: &HashMap<VReg, u32>, v: VReg| may.get(&v).copied().unwrap_or(u32::MAX);
     let shift = |m: u32, n: i64, arith: bool| -> u32 {
@@ -2766,6 +2776,13 @@ fn copies_held(ops: &[IrOp], held: &[(usize, VReg, VReg)], to: &HashMap<VReg, VR
 /// not dominate the read but reaches it again: the value of an earlier
 /// pass of a loop.
 fn read_before_written(ops: &[IrOp], watched: &HashSet<VReg>) -> HashSet<VReg> {
+    reads_not_dominated(ops, watched, false)
+}
+
+/// [`read_before_written`], with `any` every read the write does not
+/// dominate, also one before any write at all: what such a read holds is
+/// not what the write makes.
+fn reads_not_dominated(ops: &[IrOp], watched: &HashSet<VReg>, any: bool) -> HashSet<VReg> {
     let n = ops.len();
     let mut early = HashSet::default();
     if n == 0 || watched.is_empty() {
@@ -2914,7 +2931,7 @@ fn read_before_written(ops: &[IrOp], watched: &HashSet<VReg>) -> HashSet<VReg> {
             let Some(&p) = def_at.get(&v) else { continue };
             let bp = block_of[p];
             let undominated = if bp == bu { u <= p } else { order[bp] == NONE || !dominates(bp, bu) };
-            if undominated && reaches(bp, bu) {
+            if undominated && (any || reaches(bp, bu)) {
                 early.insert(v);
             }
         }
@@ -8774,6 +8791,31 @@ mod tests {
         assert_eq!(out[6], IrOp::Copy(7, 5));
         assert_eq!(out[8], IrOp::BitAnd(9, 2, 8));
         assert_eq!(out[10], IrOp::BitAnd(14, 13, 6));
+    }
+
+    /// A struct word read before its one write: the mask on it is not
+    /// known to keep everything, however the write is masked.  The
+    /// read holds what the register had, not the write's bits.
+    #[test]
+    fn a_read_before_the_one_write_keeps_its_mask() {
+        let ops = vec![
+            IrOp::LoadImm(1, 0xF0),
+            IrOp::Copy(4, 9),
+            IrOp::BitAnd(5, 4, 1),
+            IrOp::Copy(9, 5),
+            IrOp::Ret(Some(5)),
+        ];
+        assert_eq!(drop_known_masks(&ops), ops);
+        // Written first, the same mask goes.
+        let after = vec![
+            IrOp::LoadImm(1, 0xF0),
+            IrOp::LoadImm(2, 0x30),
+            IrOp::Copy(9, 2),
+            IrOp::Copy(4, 9),
+            IrOp::BitAnd(5, 4, 1),
+            IrOp::Ret(Some(5)),
+        ];
+        assert_eq!(drop_known_masks(&after)[4], IrOp::Copy(5, 4));
     }
 
     /// A constant bound set in the loop's own test, as it stands when

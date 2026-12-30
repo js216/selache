@@ -3132,6 +3132,64 @@ fn a_call_in_a_conditional_arm_forgets_a_global_member() {
     assert_eq!(exec(src), 0);
 }
 
+/// Two structs of bit fields each read before they are first written,
+/// the second where the first was: storing a field reads the word
+/// around it, and the mask of `v.f1 = 0` was found to clear nothing by
+/// reasoning from the struct's one later write (a fuzz case of the
+/// bitfield generator, with some passes turned off).
+#[test]
+fn a_struct_read_before_written_keeps_its_field_stores() {
+    let src = "
+        struct S {
+           unsigned int f0 : 12;
+           unsigned int f1 : 2;
+           unsigned int f2 : 12;
+           signed int f3 : 5;
+           signed int f4 : 1;
+        };
+        static int sink;
+        static void part0(void)
+        {
+           struct S v;
+           int a = 1;
+           v.f0 = 3728;
+           v.f1 = 2;
+           v.f2 = 3057;
+           v.f3 = 9;
+           v.f4 = 0;
+           (void)((a != 1) ? (v.f3 = -2) : (v.f3 = 13));
+           (void)((a != 1) ? (v.f1 = 1) : (v.f1 = 2));
+           (void)(a || (v.f0++));
+           if ((a == 1)) { v.f0 = 2871; }
+           sink += (int)v.f0 * 1 + (int)v.f1 * 8 + (int)v.f2 * 15 + (int)v.f3 * 22 + (int)v.f4 * 29;
+        }
+        static void part3(void)
+        {
+           struct S v;
+           int a = 1;
+           v.f0 = 4051;
+           v.f1 = 0;
+           v.f2 = 895;
+           v.f3 = -5;
+           v.f4 = -1;
+           v.f2 ^= 587u;
+           v.f2 += 2253u;
+           (void)((a != 1) && (v.f3 = -3));
+           v.f2 = 895;
+           (void)((a == 1) && (v.f3 = -6));
+           sink += (int)v.f0 * 1 + (int)v.f1 * 8 + (int)v.f2 * 15 + (int)v.f3 * 22 + (int)v.f4 * 29;
+        }
+        int main(void)
+        {
+           sink = 0;
+           part0();
+           part3();
+           return sink;
+        }
+    ";
+    assert_eq!(exec(src), 0x10327);
+}
+
 /// A `_Complex` parameter whose address is taken is copied from the
 /// stack into one two-word frame object: read through `(float *)&z`
 /// at an index the compiler cannot see, both halves must be there.
