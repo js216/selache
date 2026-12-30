@@ -1959,6 +1959,26 @@ pub struct Machine<'p> {
     /// Cycle count from which each DAG register (I0-I15, then M0-M15)
     /// can feed an address.
     dag_ready: [u64; 32],
+    /// The DAG registers whose `dag_ready` a conditional update's wait
+    /// for its condition's flags set last (`cond_dag_update`), not a
+    /// write: a miss at a use that eats that wait's last cycle does not
+    /// pay both (`wait_absorbed`).
+    dag_ready_by_cond: u32,
+    /// Those of them whose wait is for an exclusive access's flags
+    /// (`ex_flags_end`): a miss at the use does not pay again for the
+    /// rest of that wait (`dag_held_ex`).
+    dag_ready_by_ex: u32,
+    /// The running instruction's first cycle past its own and the
+    /// conflict misses counted then, for the hold before its DAG wait
+    /// (`dag_wait`).
+    entry_at: (u64, u64),
+    /// The cycle BIT TST or BIT XOR last set BTF, as `flags_cycle` dates
+    /// it, for `cond_dag_update`: a write of ASTAT, which sets BTF too,
+    /// does not hold a DAG update under TF.
+    bit_test_cycle: u64,
+    /// The cycle the last exclusive access ended, whose flags a DAG
+    /// update under a condition waits for (`cond_dag_update`).
+    ex_flags_end: u64,
     /// `dag_ready` as the instruction running now found it, for PEy's
     /// half in SIMD (`simd_y`).
     dag_ready_pre: [u64; 32],
@@ -2186,6 +2206,9 @@ pub struct Machine<'p> {
     l2_pm_same: u64,
     /// Cycles the running instruction waited for a DAG register.
     dag_held: u64,
+    /// Those of them waited for an exclusive access's flags
+    /// (`dag_ready_by_ex`).
+    dag_held_ex: u64,
     /// When the instruction before formed its address: the running one
     /// forms its own a cycle later at the soonest.
     prev_addr: u64,
@@ -3428,6 +3451,11 @@ impl<'p> Machine<'p> {
             cycles: 0,
             producers: [Producer::default(); 16],
             dag_ready: [0; 32],
+            dag_ready_by_cond: 0,
+            dag_ready_by_ex: 0,
+            entry_at: (0, 0),
+            bit_test_cycle: 0,
+            ex_flags_end: 0,
             dag_ready_pre: [0; 32],
             dag_written_at: [0; 32],
             dag_waited_on: 0,
@@ -3569,6 +3597,7 @@ impl<'p> Machine<'p> {
             l2_pm_late: true,
             l2_pm_same: 0,
             dag_held: 0,
+            dag_held_ex: 0,
             prev_addr: 0,
             pm_store_at: 0,
             pm_late_i_at: None,
@@ -8089,6 +8118,8 @@ impl<'p> Machine<'p> {
     fn dag_written(&mut self, k: usize, stall: u64) {
         self.dag_hid_hold[k] = None;
         self.dag_ready[k] = self.cycles + 1 + stall;
+        self.dag_ready_by_cond &= !(1 << k);
+        self.dag_ready_by_ex &= !(1 << k);
         self.dag_written_at[k] = self.instret;
     }
 
@@ -8102,6 +8133,8 @@ impl<'p> Machine<'p> {
         if let Some(a) = self.dag_hid_hold[k].take() {
             if self.instret - a <= 4 {
                 self.dag_ready[k] = self.dag_ready[k].max(self.cycles) + 1;
+                self.dag_ready_by_cond &= !(1 << k);
+        self.dag_ready_by_ex &= !(1 << k);
             }
         }
         self.addr_ready = self.addr_ready.max(self.dag_ready[k]);
@@ -8122,7 +8155,15 @@ impl<'p> Machine<'p> {
             for d in [2, 3] {
                 let Some(access) = self.instret.checked_sub(d) else { continue };
                 let due = access + 5;
-                if !(d == 3 && self.pm_late_i_at == Some(access)) && self.dag_written_at[k] < access && self.cache_due.iter().any(|c| c.0 == due && c.2 != u64::MAX) {
+                // Not a one-cycle wait for an exclusive access's flags (the
+                // board, 2026-12-29, grids g0 and g1: the pair of exclusive
+                // stores, the second waiting beside a miss, two
+                // instructions, then `IF SF USTAT2 = PM(I8, M9)` waiting a
+                // cycle for I8 pays the miss after it all the same; waiting
+                // three, with the second store's wait longer and no miss
+                // beside it, it does not).
+                let ex_wait = self.dag_ready_by_ex >> k & 1 != 0 && self.dag_ready[k] - self.cycles < 2;
+                if !ex_wait && !(d == 3 && self.pm_late_i_at == Some(access)) && self.dag_written_at[k] < access && self.cache_due.iter().any(|c| c.0 == due && c.2 != u64::MAX) {
                     self.wait_hid.push(due);
                     // The miss's cycle still holds a DAG register written
                     // since the access and not ready yet: a use up to
@@ -8145,7 +8186,48 @@ impl<'p> Machine<'p> {
                 }
             }
             self.cycles += wait;
+            // The whole pipeline waits: the flags the instruction just
+            // before sets come that much later for a conditional DAG
+            // update after (`cond_dag_update`; the board, 2026-12-29, by
+            // EMUCLK, grids g7 and g8: `I0 = R7`, none or one NOP, `COMP`
+            // or an exclusive store, then `IF EQ DM(I0, M0) = R1` waiting
+            // for I0 and `R2 = DM(I0, M0)` waits until the same cycle after
+            // the store's wait; with a NOP between the flags' setter and
+            // the store, or the setter before the transfer, as by the
+            // setter's own end).  So does the instruction's hold before the
+            // wait, conflict misses aside, which push the flags themselves;
+            // a cycle less where the wait is for the setter's own
+            // conditional update (grids g1 and g2: `IF GE PM(I8, M9) = S7
+            // (SW, EX)`, then `IF GE PM(I8, M8) = S7 (SW)` waiting four
+            // cycles for I8, or the same as an exclusive load, a cycle held
+            // after the store and three waiting, two instructions, then a
+            // PM access through I8 waits three cycles less than by the
+            // whole hold).
+            let (from, misses) = self.entry_at;
+            let missed = self.conflict_misses - misses;
+            let held = (self.cycles - wait).saturating_sub(from).saturating_sub(missed);
+            let push = (held + wait).saturating_sub(u64::from(self.dag_ready_by_cond >> k & 1 != 0));
+            self.entry_at = (self.cycles, self.conflict_misses);
+            let prev = self.instret.wrapping_sub(1);
+            for g in 0..self.flags_cycle.len() {
+                if self.flags_instret[g] == prev {
+                    if g == FLAGS_BTF && self.bit_test_cycle == self.flags_cycle[g] {
+                        self.bit_test_cycle += push;
+                    }
+                    self.flags_cycle[g] += push;
+                }
+            }
+            // An exclusive access's flags, which a miss does not push,
+            // the misses of the instruction too (grid g0: an EMUCLK read
+            // between the compute and the PM load before the pair, the
+            // store waiting two cycles beside a miss).
+            if self.ex_flags_at == prev {
+                self.ex_flags_end += push + missed;
+            }
             self.dag_held += wait;
+            if self.dag_ready_by_ex >> k & 1 != 0 {
+                self.dag_held_ex += wait;
+            }
             self.dag_waited_on = self.dag_waited_on.max(self.dag_written_at[k]);
         }
     }
@@ -8179,14 +8261,40 @@ impl<'p> Machine<'p> {
         // after `R1 = R1 + R5` or `R1 = LSHIFT R1 BY R5`, `IF SF R9 =
         // DM(I0, M1)`, `IF FLAG0_IN` or `IF TF` alike, then `DM(I0, M1) =
         // R11` waits nothing; after `BIT TST ASTATX 0x4`, `IF TF` five
-        // cycles).
+        // cycles).  A write of ASTATX, `ASTATX = R5` or `BIT SET ASTATX`,
+        // holds no condition's update, TF's neither (the board,
+        // 2026-12-29, by EMUCLK, grid g6: then `IF EQ`, `IF GE`, `IF MV`,
+        // `IF SZ`, `IF TF` or `IF NOT TF DM(I0, M0) = R1` and `R2 =
+        // DM(I0, M0)` right after it or two on cost what they do after a
+        // NOP there).
         let c = match cond & 15 {
-            13 => Some(self.flags_cycle[FLAGS_BTF] + 1),
+            13 => Some(self.bit_test_cycle + 1),
             9..=12 | 14 => None,
             _ => Self::cond_flags(cond).iter().map(|&g| self.flags_cycle[g]).max(),
         };
+        // An exclusive access's flags hold it as a compute's do, TF's
+        // too, from the access's end, SF's and the FLAG inputs' not:
+        // Types 3d and 14d, loads and stores, run or not, plain in L1
+        // (the board, 2026-12-29, by EMUCLK, grids g4 and g6: an
+        // exclusive store or load through I1, none to two instructions,
+        // `IF EQ`, `IF NE`, `IF GE`, `IF MV`, `IF SZ`, `IF TF` or `IF NOT TF
+        // DM(I0, M0) = R1`, run or not, none to three on, then `R2 =
+        // DM(I0, M0)` or `MODIFY (I0, M0)` waits until seven cycles after
+        // the exclusive access, `R2 = I0` four fewer; the same through I8
+        // by PM; with `IF SF` or `IF FLAG0_IN`, or the store
+        // unconditional, nothing; insn_fuzz seed 1447764504, block 71).
+        let ex = matches!(cond & 15, 0..=8 | 13) && c.is_none_or(|c| self.ex_flags_end > c);
+        let c = if ex { Some(self.ex_flags_end) } else { c };
         if let Some(c) = c {
-            self.dag_ready[k] = self.dag_ready[k].max(c + COND_TO_DAG);
+            if c + COND_TO_DAG > self.dag_ready[k] {
+                self.dag_ready[k] = c + COND_TO_DAG;
+                self.dag_ready_by_cond |= 1 << k;
+                if ex {
+                    self.dag_ready_by_ex |= 1 << k;
+                } else {
+                    self.dag_ready_by_ex &= !(1 << k);
+                }
+            }
         }
     }
 
@@ -12144,6 +12252,7 @@ impl<'p> Machine<'p> {
         }
         let entry = self.cycles;
         self.cycles += 1;
+        self.entry_at = (entry + 1, self.conflict_misses);
         let now = self.instret;
         self.due_early.retain(|&d| d >= now);
         self.start_cycle = self.cycles + self.due_early.len() as u64 - self.slot_lead();
@@ -12378,6 +12487,7 @@ impl<'p> Machine<'p> {
         self.cur_x = self.y_hist[2];
         self.cur_x0 = self.cur_x;
         self.dag_held = 0;
+        self.dag_held_ex = 0;
         self.addr_ready = 0;
         self.dag_waited_on = 0;
         self.compute_held = 0;
@@ -12710,7 +12820,17 @@ impl<'p> Machine<'p> {
                     }
                     if !uses(k) && (in_line || exited || late == Some(k)) {
                         self.dag_ready[k] += 1;
-                    } else if uses(k) && in_line && late != Some(k) && self.dag_ready[k] == self.cycles {
+                    } else if uses(k) && in_line && late != Some(k) && self.dag_ready[k] == self.cycles && self.dag_ready_by_cond >> k & 1 == 0 {
+                        // Not a wait for the flags of a conditional
+                        // update's condition (`cond_dag_update`): the miss
+                        // covers its last cycle (the board, 2026-12-29, by
+                        // EMUCLK: a compute setting GE's flags, a PM load,
+                        // `IF GE PM(I8, M8) = S7 (SW)`, run or not, two
+                        // instructions, then a PM access through I8 on
+                        // which an earlier PM load's miss falls costs what
+                        // it does after the store unconditional; with the
+                        // compute two nearer, the wait two cycles longer,
+                        // as selsim had it).
                         self.wait_absorbed = true;
                     }
                 }
@@ -13209,6 +13329,7 @@ impl<'p> Machine<'p> {
                 self.flags_instret[g] = self.instret;
             }
             self.ex_flags_at = self.instret;
+            self.ex_flags_end = self.cycles;
         }
         if Self::uses_pm_bus(&instr) {
             self.pm_bus_at = self.instret;
@@ -13231,8 +13352,18 @@ impl<'p> Machine<'p> {
         // so and 152 cycles slow otherwise, though set 112's jumps to the
         // next instruction pay both at one placement (pw_jump_c1_g1 and
         // _g2) and not at another; which is not established.  In a
-        // hardware loop the refetch takes it (set 106).
-        if std::mem::take(&mut self.wait_absorbed) || self.dag_held > 0 {
+        // hardware loop the refetch takes it (set 106).  A wait for an
+        // exclusive access's flags it overlaps (`dag_ready_by_ex`; the
+        // board, 2026-12-29, grid g2: an exclusive store, `IF GE PM(I8,
+        // M8) = S7 (SW)`, two instructions, then a PM access through I8
+        // waiting for the update, on which a miss falls, a cycle more
+        // than after a plain store, not two), not one for a compute's (a
+        // compute, a PM load, `IF GE PM(I8, M9) = S7 (SW)`, a NOP, then a
+        // PM store through I8 waiting four cycles for it pays the miss
+        // too), nor at a MODIFY, which accesses no memory (grid g9: `IF SF
+        // MODIFY (I8, M9)` in the access's place pays both).
+        let ex_held = if Self::accesses_memory(&instr) { self.dag_held_ex } else { 0 };
+        if std::mem::take(&mut self.wait_absorbed) || self.dag_held > ex_held {
             self.cycles += missed_in_line;
         }
         self.compute_waits += self.compute_held;
@@ -15543,6 +15674,8 @@ impl<'p> Machine<'p> {
                             }
                         } else {
                             self.dag_ready[n] = self.dag_ready[n].max(ready);
+                            self.dag_ready_by_cond &= !(1 << n);
+                            self.dag_ready_by_ex &= !(1 << n);
                             // The step comes on the board's clock, which
                             // a PM access's conflict miss still to be
                             // charged has already passed: when that miss
@@ -15632,6 +15765,7 @@ impl<'p> Machine<'p> {
                                 // six cycles more than with a NOP first).
                                 self.flags_cycle[FLAGS_BTF] = self.cycles.saturating_sub(1);
                                 self.flags_instret[FLAGS_BTF] = self.instret;
+                                self.bit_test_cycle = self.flags_cycle[FLAGS_BTF];
                             }
                             4 => self.set_ureg(reg, cur ^ data)?,
                             _ => return Err(format!("BIT op {op}")),
@@ -17297,6 +17431,62 @@ mod tests {
         assert_eq!(t(&["DM(I1,M1) = R6", sx]), 28);
         assert_eq!(t(&[lx; 8]), 177);
         assert_eq!(t(&[sx; 8]), 194);
+    }
+
+    /// A conditional DAG update waits for an exclusive access's flags as
+    /// for a compute's, TF's too, not for a write of ASTATX, and a miss
+    /// covers the last cycle of such a wait (insn_fuzz seed 1447764504,
+    /// block 71; the board's grids g4 to g6).
+    #[test]
+    fn a_conditional_dag_update_waits_for_an_exclusive_access_s_flags() {
+        let cycles = |x: &str, cond: &str, k: usize| {
+            let st = format!("IF {cond} DM(I0, M0) = R1");
+            let mut p = vec!["I0 = 0x2C0080", "I1 = 0x2C00A0", "M0 = 1", "R5 = ASTATX", "COMP(R4, R4)"];
+            p.extend(std::iter::repeat_n("NOP", 12));
+            p.extend([x, &st]);
+            p.extend(std::iter::repeat_n("NOP", k));
+            p.push("R2 = DM(I0, M0)");
+            run(&p).cycles
+        };
+        for cond in ["EQ", "NE", "GE", "MV", "SZ", "TF", "NOT TF"] {
+            for k in 0..3 {
+                let n = cycles("NOP", cond, k);
+                for ex in ["DM(I1, M0) = R3 (EX)", "R3 = DM(I1, M0) (EX)"] {
+                    assert_eq!(cycles(ex, cond, k), cycles("NOP", cond, 0) + 4, "{ex} {cond} {k}");
+                }
+                for x in ["DM(I1, M0) = R3", "ASTATX = R5"] {
+                    assert_eq!(cycles(x, cond, k), n, "{x} {cond} {k}");
+                }
+            }
+        }
+        for cond in ["SF", "FLAG0_IN"] {
+            assert_eq!(cycles("DM(I1, M0) = R3 (EX)", cond, 0), cycles("NOP", cond, 0), "{cond}");
+        }
+        // The flags a compute sets just before a PM load, then `IF GE
+        // PM(I8, M8) = S7`, two instructions and a PM access through I8,
+        // on which the load's miss falls: the miss covers the wait.
+        let pm = |store: &str| {
+            let mut p = vec!["I8 = 0x2C0080", "I9 = 0x2C0090", "M8 = 1", "M9 = -1"];
+            p.extend(std::iter::repeat_n("NOP", 12));
+            p.extend(["R5 = R2 - R11 + CI - 1", "USTAT2 = PM(M9, I9)", "NOP", store, "R3 = R3 AND R4", "R6 = R6 OR R7",
+                      "USTAT2 = PM(I8, M9)", "NOP"]);
+            run(&p).cycles
+        };
+        assert_eq!(pm("IF GE PM(I8, M8) = S7 (SW)"), pm("PM(I8, M8) = S7 (SW)"));
+        // The flags of the instruction right before one that waits for a
+        // DAG register come after that wait (grids g7 and g8).
+        let held = |x: &str, gap: usize| {
+            let mut p = vec!["I0 = 0x2C0080", "I1 = 0x2C00A0", "M0 = 1", "R7 = I0", "COMP(R4, R4)"];
+            p.extend(std::iter::repeat_n("NOP", 12));
+            p.extend(["I0 = R7", x]);
+            p.extend(std::iter::repeat_n("NOP", gap));
+            p.extend(["IF EQ DM(I0, M0) = R1", "R2 = DM(I0, M0)"]);
+            run(&p).cycles
+        };
+        for x in ["COMP(R4, R4)", "DM(I1, M0) = R3 (EX)"] {
+            assert_eq!(held(x, 0), held("NOP", 0) + 4, "{x}");
+            assert_eq!(held(x, 1), held("NOP", 1) + 1, "{x}");
+        }
     }
 
     /// A write of a B register loads its I register too, as on the board;
