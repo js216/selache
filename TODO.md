@@ -43,4 +43,16 @@
    likely hides it.  Still so with the selsims of items 122, 123 and
    124's clones.  Grids r9 and r10 in the triage-2 scratch notes.
 
+130. [perf] A function copies its by-value struct parameters into its
+   own frame: one taking two 40-word structs uses 136 words of stack
+   where gcc -O0 uses 49 (item 128's notes).  Read the parameters
+   where the caller pushed them, which today blocks inlining
+   (StackArgAddr); keep inlining working.
+
+131. [selcc] selcc peaks at about 2.4 GB (3.3 GB with the linear
+   allocator) compiling callmix seed 4137079398's case, where
+   run.py's comment says 700 MB is the most seen.  Find what grows
+   (per-function data kept for the whole unit, quadratic tables over
+   a 25 KB expression) and bring it down, then correct the comment.
+
 # New items (other)
