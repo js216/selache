@@ -190,6 +190,15 @@
    pipe_accel_poll (+9 instructions): a struct's base pointer is
    copied between r0, r1, r4, r8 and i12 and back to i4 before
    nearly every field load, where the pin kept it in i4.
+   Status: every code difference traced to its commit (94e332af0
+   sink_args: pipe_accel_poll +9, chain_rc -2; 2360fdbd0 spill_share:
+   adec -5, pipe_start -2, slots renumbered; fccf0ab11: section names
+   only); no hot function has more instructions, and the linked main
+   image keeps every section in its memory but one startup-only
+   function.  Fixed: pipe_accel_poll (now 182, was 203 at the pin) and
+   a volatile-order bug of sink_args.  Open: the firmware's load
+   measured on the instrument for 94e332af0, 2360fdbd0 and the fixes;
+   until then the cause of the 0.8 points is unknown.
 
 161. [sim] selsim -profile prints negative cycle counts as unsigned
    (18446744073709551607 at the top of the costliest-instructions
