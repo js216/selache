@@ -140,7 +140,7 @@
    the cycles, or one in a case nobody expected to touch, goes
    unseen today.
 
-153. [tooling] C99 constraint coverage: every Constraints paragraph
+151. [tooling] C99 constraint coverage: every Constraints paragraph
    of the C99 standard (N1256) listed with the reject cases that
    break it and the error selcc gives; each paragraph without one
    gets a case.  Feeds items 139 and 142.
