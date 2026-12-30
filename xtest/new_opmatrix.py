@@ -322,8 +322,9 @@ def operand(rnd, tag, role, with_float):
     if role == "count":
         return rnd.randint(0, 15)
     if role == "shifted":
-        return abs(randvals.small_int(rnd, tag, (1 << 15) - 1)) if signed or promoted(tag) == "si" \
-            else abs(randvals.edge_int(rnd, tag))
+        if signed or promoted(tag) == "si":
+            return rnd.randint(0, min(randvals.bounds(tag)[1], (1 << 15) - 1))
+        return randvals.edge_int(rnd, tag)
     if with_float and role == "divisor":
         v = 1 << rnd.randint(0, 7)
         return -v if signed and rnd.random() < 0.5 else v
