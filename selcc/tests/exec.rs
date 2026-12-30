@@ -3265,3 +3265,76 @@ fn nested_struct_calls_share_their_spill_slots() {
     let words = frame_words(&r.asm, "g");
     assert!(words <= 480, "g's frame is {words} words:\n{}", r.asm);
 }
+
+/// A function whose first parameters are read at its start only, then a
+/// divide's call in one arm of a branch (a yarpgen program, olevels with
+/// the linear allocator).  The linear allocator never lets go of a
+/// parameter's register and stored the dead first argument at that call;
+/// with spilled values sharing slots it took the slot of a value the
+/// branch still wanted.  The parameters keep slots of their own.
+#[test]
+fn a_dead_parameter_stored_at_a_call_keeps_its_own_slot() {
+    let src = "
+        #include <stddef.h>
+        extern unsigned char var_10;
+        extern unsigned short var_11;
+        extern unsigned char var_12;
+        extern unsigned short var_13;
+
+
+        unsigned long long int seed = 0;
+        void hash(unsigned long long int *seed, unsigned long long int const v) {
+            *seed ^= v + 0x9e3779b9 + ((*seed)<<6) + ((*seed)>>2);
+        }
+
+        _Bool var_0 = (_Bool)0;
+        unsigned int var_1 = 1649907528U;
+        _Bool var_2 = (_Bool)0;
+        short var_3 = (short)-2809;
+        unsigned char var_4 = (unsigned char)155;
+        int var_6 = 1166679138;
+        unsigned char var_7 = (unsigned char)119;
+        short var_8 = (short)18319;
+        unsigned long long int var_9 = 4202133975069319860ULL;
+        int zero = 0;
+        unsigned char var_10 = (unsigned char)238;
+        unsigned short var_11 = (unsigned short)14287;
+        unsigned char var_12 = (unsigned char)180;
+        unsigned short var_13 = (unsigned short)29817;
+        void init(void) {
+        }
+
+        void checksum(void) {
+            hash(&seed, var_10);
+            hash(&seed, var_11);
+            hash(&seed, var_12);
+            hash(&seed, var_13);
+        }
+        void test(_Bool var_0, unsigned int var_1, _Bool var_2, short var_3, unsigned char var_4, int var_6, unsigned char var_7, short var_8, unsigned long long int var_9, int zero);
+
+        int main(void) {
+            init();
+            test(var_0, var_1, var_2, var_3, var_4, var_6, var_7, var_8, var_9, zero);
+            checksum();
+            return (int)(seed ^ (seed >> 32));
+        }
+
+        #define max(a,b) ((a) > (b) ? (a) : (b))
+        #define min(a,b) ((a) < (b) ? (a) : (b))
+        void test(_Bool var_0, unsigned int var_1, _Bool var_2, short var_3, unsigned char var_4, int var_6, unsigned char var_7, short var_8, unsigned long long int var_9, int zero) {
+            var_10 += ((/* implicit */unsigned char) ((((/* implicit */_Bool) max((var_1), (((/* implicit */unsigned int) max(((short)11553), (((/* implicit */short) (_Bool)1)))))))) ? (((((/* implicit */int) max((((/* implicit */unsigned short) var_8)), ((unsigned short)45193)))) * (((((/* implicit */int) var_0)) / (var_6))))) : (((/* implicit */int) var_0))));
+            var_11 = ((/* implicit */unsigned short) ((((/* implicit */unsigned long long int) ((/* implicit */int) var_0))) > (var_9)));
+            /* LoopNest 2 */
+            for (unsigned short i_0 = (unsigned short)0/*0*/; i_0 < ((((/* implicit */int) ((/* implicit */unsigned short) var_7))) - (100))/*19*/; i_0 += ((((/* implicit */int) ((/* implicit */unsigned short) ((((/* implicit */_Bool) ((((/* implicit */_Bool) ((((/* implicit */int) (short)11537)) ^ (-588880185)))) ? (((/* implicit */long long int) ((int) var_2))) : (((long long int) var_4))))) ? (((/* implicit */int) var_8)) : (((/* implicit */int) ((((/* implicit */int) (short)-11554)) == (((((/* implicit */_Bool) var_3)) ? (((/* implicit */int) var_3)) : (((/* implicit */int) (_Bool)1))))))))))) + (4))/*4*/) 
+            {
+                for (unsigned int i_1 = ((((/* implicit */unsigned int) var_8)) - (18315U))/*4*/; i_1 < ((((/* implicit */unsigned int) var_9)) - (580608674U))/*18*/; i_1 += 1U/*1*/) 
+                {
+                    {
+                        var_12 = ((/* implicit */unsigned char) (!(((/* implicit */_Bool) (unsigned short)48498))));
+                        var_13 = ((/* implicit */unsigned short) (!(((/* implicit */_Bool) max(((unsigned short)5954), (((/* implicit */unsigned short) (short)-11552)))))));
+                    }
+                } 
+            } 
+        }";
+    assert_eq!(exec(src), 0xac99a22c);
+}

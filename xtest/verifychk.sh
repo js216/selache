@@ -14,7 +14,8 @@
 # while another value in it is still wanted.  The linear allocator
 # (SELCC_REGALLOC=linear) has its register map checked: the map it carries
 # out of an instruction must be the map every successor expects, over the
-# real CFG -- hardware-loop back edges included.
+# real CFG -- hardware-loop back edges included -- and each spill slot it
+# reaches only where its value was given the slot.
 #
 # This needs no board, no expected answer and no second compiler: a
 # violation is a compiler bug the moment it compiles.  It found the
@@ -37,10 +38,10 @@ for c in "$DIR"/*.c; do
    # Only a map violation is this tool's business; a case that simply does
    # not compile is the build's problem and is reported as such elsewhere.
    case $err in
-      *"register map disagrees"*|*"colours collide"*)
+      *"register map disagrees"*|*"colours collide"*|*"outside its stretch"*)
          bad=$((bad + 1))
          echo "VIOLATION $c"
-         echo "$err" | grep -A2 "register map disagrees\|colours collide" | sed 's/^/   /'
+         echo "$err" | grep -A2 "register map disagrees\|colours collide\|outside its stretch" | sed 's/^/   /'
          ;;
    esac
 done

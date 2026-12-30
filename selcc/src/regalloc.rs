@@ -75,6 +75,7 @@ pub fn allocate(
     if alloc.share_spills {
         alloc.stretch = spill_stretches(instrs, num_params, label_positions);
     }
+    alloc.verify_stretches = std::env::var("SELCC_VERIFY").is_ok();
     let mut out = Vec::new();
     let mut index_map = Vec::with_capacity(instrs.len());
 
@@ -227,6 +228,9 @@ struct Allocator {
     held: Vec<Vec<(usize, usize)>>,
     /// Whether values never wanted at once share spill slots.
     share_spills: bool,
+    /// `SELCC_VERIFY`: whether each spill access is checked against its
+    /// value's stretch.
+    verify_stretches: bool,
     /// Liveness across the boundary currently being rewritten: the set
     /// of vregs live-out of the instruction `allocate` is about to hand
     /// to `rewrite`. The Branch jump-source flush stores only vregs in
@@ -968,17 +972,21 @@ fn compute_successors(instrs: &[MachInstr], label_positions: &[(u32, usize)]) ->
 }
 
 /// Where each vreg's spill slot may hold its value: from the first group
-/// that names it to the last, a parameter from the entry, widened over the
-/// loops it overlaps (`gra::spill_stretch`).  The allocator stores a vreg
-/// only while it holds it, alive, and reloads it only where it is read.
+/// that names it to the last, widened over the loops it overlaps
+/// (`gra::spill_stretch`).  The allocator stores a vreg only while it
+/// holds it, alive, and reloads it only where it is read; but it never
+/// lets go of a parameter or a return register's vreg, which it stores
+/// at any call wherever its last use was, so those get no stretch and
+/// keep slots of their own.
 fn spill_stretches(instrs: &[MachInstr], num_params: u32, label_positions: &[(u32, usize)]) -> BTreeMap<u32, (usize, usize)> {
     if instrs.is_empty() {
         return BTreeMap::new();
     }
-    let mut seen: BTreeMap<u32, (usize, usize)> = (0..num_params).map(|p| (p, (0, 0))).collect();
+    let held_always = |v: u32| v < num_params || v == target::RETURN_REG_VREG || v == target::RETURN_REG_HI_VREG;
+    let mut seen: BTreeMap<u32, (usize, usize)> = BTreeMap::new();
     for (i, mi) in instrs.iter().enumerate() {
         let refs = collect_mach_refs(mi);
-        for &v in refs.uses.iter().chain(&refs.defs) {
+        for &v in refs.uses.iter().chain(&refs.defs).filter(|&&v| !held_always(v)) {
             let at = seen.entry(v).or_insert((i, i));
             *at = (at.0.min(i), at.1.max(i));
         }
@@ -1123,6 +1131,7 @@ impl Allocator {
             stretch: BTreeMap::new(),
             held: Vec::new(),
             share_spills: false,
+            verify_stretches: false,
             live_at_branch: BTreeSet::new(),
             branch_liveness_valid: false,
             use_positions: BTreeMap::new(),
@@ -1130,8 +1139,21 @@ impl Allocator {
         }
     }
 
+    /// `SELCC_VERIFY`: a spill slot is reached only within the stretch its
+    /// value was given, else a value sharing the slot may be overwritten.
+    fn check_stretch(&self, vreg: u32) {
+        if let Some(&(a, b)) = self.stretch.get(&vreg).filter(|_| self.verify_stretches) {
+            assert!(
+                (a..=b).contains(&self.cur_index),
+                "regalloc: spill slot of vreg {vreg} reached at {} outside its stretch {a}..={b}",
+                self.cur_index
+            );
+        }
+    }
+
     /// `vreg`'s slot: the lowest one no value wanted at once with it holds.
     fn spill_slot_for(&mut self, vreg: u32) -> u32 {
+        self.check_stretch(vreg);
         if let Some(&slot) = self.spill_map.get(&vreg) {
             slot
         } else {
@@ -1352,6 +1374,7 @@ impl Allocator {
     /// store convention (see `spill_caller_saved` for the rationale).
     fn emit_reload(&self, vreg: u32, phys: u8, spill_instrs: &mut Vec<MachInstr>) {
         if let Some(&slot) = self.spill_map.get(&vreg) {
+            self.check_stretch(vreg);
             emit_spill_access(spill_instrs, slot, phys as u32, false);
         }
     }
@@ -2618,6 +2641,34 @@ mod tests {
         let err = check(BTreeMap::from([(5, 3)])).expect_err("a moved vreg on the back edge");
         let msg = err.downcast_ref::<String>().expect("a formatted message");
         assert!(msg.contains("edge 2 -> 1") && msg.contains("loop back edge"), "{msg}");
+    }
+
+    /// The linear allocator stores a parameter, which it never lets go
+    /// of, at any call after its last use, so a parameter gets no stretch
+    /// and keeps a slot of its own; a value it lets go of when dead is
+    /// wanted from its first mention to its last.  With a parameter
+    /// sharing, a yarpgen program stored its first argument at a divide's
+    /// call over a value another branch had left in the slot.
+    #[test]
+    fn a_parameter_gets_no_spill_stretch() {
+        let pass = |rn: u32, rx: u32| plain(alu(AluOp::Pass { rn, rx }));
+        let instrs = vec![pass(5, 0), load(6, 1), pass(7, 5), pass(8, 6), pass(target::RETURN_REG_VREG, 7)];
+        let st = spill_stretches(&instrs, 1, &[]);
+        assert_eq!(st.get(&0), None);
+        assert_eq!(st.get(&target::RETURN_REG_VREG), None);
+        assert_eq!(st.get(&5), Some(&(0, 2)));
+        assert_eq!(st.get(&6), Some(&(1, 3)));
+        let mut alloc = Allocator::new(1, false, false);
+        alloc.share_spills = true;
+        alloc.stretch = st;
+        let a = alloc.spill_slot_for(5);
+        alloc.cur_index = 3;
+        assert_ne!(alloc.spill_slot_for(0), a, "a parameter shares no slot");
+        assert_eq!(alloc.spill_slot_for(7), alloc.spill_slot_for(7));
+        alloc.verify_stretches = true;
+        alloc.cur_index = 4;
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| alloc.check_stretch(5)));
+        assert!(caught.is_err(), "SELCC_VERIFY catches a slot reached past its stretch");
     }
 
     #[test]
