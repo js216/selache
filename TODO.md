@@ -83,18 +83,6 @@
 # New items (other)
 
 
-125. [tooling] The board C fuzzer (run.py fuzz --forever) draws only
-   from csmith's profiles and yarpgen, and has found one failure in
-   the last five days.  The directed generators beside it
-   (new_abi, new_varargs, new_aggregate, new_bitfield, new_returns,
-   new_fnptr, new_switch, new_promote, new_divmod, new_convmatrix
-   and the rest of xtest/new_*.py) only make fixed corpus cases.
-   Give each a seeded random mode and put them in the fuzz rotation.
-   Then cover what none of them reaches: volatile accesses and
-   interrupt handlers, mixed calling conventions with struct passing
-   and returns, and the same program at every optimisation level
-   compared against each other on the board.
-
 127. [libsel] A libsel fuzzer.  A memcmp that compares bytes as signed
    char was found outside our own tests; nothing of ours fuzzes
    libsel.  First check memcmp on main for that bug.  Fuzz every
