@@ -1,11 +1,3 @@
-136. [correctness] selas accepts `R1 = BITEXT -0x1` and encodes it
-   as 0x0f01ffffffff, though BITEXT has no form with that operand: an
-   out-of-range or negative field is taken instead of refused.  Found
-   by asm_fuzz (seed 9575080822961, both ISA and VISA).  Check every
-   immediate operand of every shifter and bit-FIFO form for the same
-   range check, and refuse what the Programming Reference gives no
-   encoding for.
-
 # New items (from fuzzing)
 
 134. [sim] A FIFO change beside a DM and a PM access to one block,
