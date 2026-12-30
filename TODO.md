@@ -1,7 +1,5 @@
 # New items (from fuzzing)
 
-# New items (from fuzzing)
-
 128. [selcc] Frames far past gcc's for nested struct calls.  A
    callmix function whose one 25 KB expression nests 49 calls that
    pass and return 140-word structs by value got a 166 KB frame,
@@ -93,5 +91,3 @@
    Grid r8 in the triage-2 scratch notes.
 
 # New items (other)
-
-
