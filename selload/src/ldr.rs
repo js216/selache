@@ -236,39 +236,17 @@ const L1_BW: std::ops::Range<u32> = 0x0024_0000..0x003A_0000;
 /// address, and non-zero size.  Applies word-width conversion and
 /// byte-swap as appropriate for the boot ROM.
 fn collect_sections(elf_data: &[u8], header: &elf::Elf32Header) -> Result<Vec<LoadableSection>> {
-    let endian = header.ei_data;
-    let shnum = header.shnum;
-    let shoff = header.e_shoff as usize;
-    let shentsz = header.e_shentsize as usize;
+    let shdrs = elf::section_headers(elf_data, header)?;
 
-    // Read shstrtab for section name lookup.
-    let shstrtab = if header.shstrndx < shnum {
-        let idx_off = shoff + header.shstrndx * shentsz;
-        if idx_off + shentsz <= elf_data.len() {
-            let st_shdr = elf::parse_section_header(&elf_data[idx_off..], endian);
-            let st_off = st_shdr.sh_offset as usize;
-            let st_sz = st_shdr.sh_size as usize;
-            if st_off + st_sz <= elf_data.len() {
-                Some(&elf_data[st_off..st_off + st_sz])
-            } else {
-                None
-            }
-        } else {
-            None
-        }
-    } else {
-        None
-    };
+    // The shstrtab, for section names.
+    let shstrtab = shdrs.get(header.shstrndx).and_then(|st| {
+        let st_off = st.sh_offset as usize;
+        elf_data.get(st_off..st_off.checked_add(st.sh_size as usize)?)
+    });
 
     let mut sections = Vec::new();
 
-    for i in 0..shnum {
-        let off = shoff + i * shentsz;
-        if off + shentsz > elf_data.len() {
-            return Err(Error::InvalidElf("section header out of bounds".into()));
-        }
-        let shdr = elf::parse_section_header(&elf_data[off..], endian);
-
+    for shdr in &shdrs {
         if shdr.sh_type != SHT_PROGBITS {
             continue;
         }
@@ -305,7 +283,7 @@ fn collect_sections(elf_data: &[u8], header: &elf::Elf32Header) -> Result<Vec<Lo
         // the address gave byte data outside L1 and L2 (external memory)
         // the conversion of normal words, which took one byte in five
         // out.
-        let width = match selelf::memmap::section_layout(&shdr) {
+        let width = match selelf::memmap::section_layout(shdr) {
             SectionLayout::VisaCode => WordWidth::SwCode,
             SectionLayout::IsaCode => WordWidth::IvCode,
             SectionLayout::NormalWords => WordWidth::NormalWord,
@@ -1074,6 +1052,20 @@ mod tests {
             0,
         );
         assert!(generate_boot_stream(&elf, &default_opts()).is_err());
+    }
+
+    /// Section headers of the wrong size, or none in the file where the
+    /// header says they are, are refused: 0-byte headers at the end of
+    /// the file were read past it (a fuzzer's find).
+    #[test]
+    fn test_bad_section_header_table_rejected() {
+        let good = make_test_elf(0x2000_0000, &[1, 2, 3, 4]);
+        for (shentsize, shoff) in [(0u16, good.len() as u32), (8, 52), (40, good.len() as u32)] {
+            let mut elf = good.clone();
+            elf[46..48].copy_from_slice(&shentsize.to_le_bytes());
+            elf[32..36].copy_from_slice(&shoff.to_le_bytes());
+            assert!(generate_boot_stream(&elf, &default_opts()).is_err(), "{shentsize} {shoff}");
+        }
     }
 
     /// A long run of zero words becomes a fill block with no payload; the

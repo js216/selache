@@ -149,18 +149,21 @@ pub fn dump_program_headers(
         writeln!(w, "(empty)")?;
         return Ok(());
     }
+    let phdrs = match elf::program_headers(data, header) {
+        Ok(p) => p,
+        Err(e) => {
+            writeln!(w, "\n== program headers ==\n")?;
+            writeln!(w, "error: {e}")?;
+            return Ok(());
+        }
+    };
     writeln!(w, "\n== program headers ==\n")?;
     writeln!(
         w,
         "    type    offset  virtaddr  physaddr  filesize   memsize    flg     align"
     )?;
     writeln!(w)?;
-    for i in 0..header.e_phnum as usize {
-        let off = header.e_phoff as usize + i * header.e_phentsize as usize;
-        if off + header.e_phentsize as usize > data.len() {
-            break;
-        }
-        let phdr = elf::parse_program_header(&data[off..], header.ei_data);
+    for phdr in phdrs {
         let type_name = elf::phdr_type_name(phdr.p_type).to_lowercase();
         let flags = format_phdr_flags(phdr.p_flags);
         writeln!(
@@ -1401,6 +1404,22 @@ mod tests {
         assert!(s.contains(".text"));
         assert!(s.contains(".symtab"));
         assert!(s.contains("symtab"));
+    }
+
+    /// Program headers smaller than an ELF32 one are reported, not read
+    /// past the file.
+    #[test]
+    fn test_short_program_headers_reported() {
+        let mut data = selelf::testutil::make_elf_object(0x85, elf::ELFDATA2LSB, &[]);
+        let at = data.len() as u32 - 8;
+        data[28..32].copy_from_slice(&at.to_le_bytes()); // e_phoff
+        data[42..44].copy_from_slice(&8u16.to_le_bytes()); // e_phentsize
+        data[44..46].copy_from_slice(&1u16.to_le_bytes()); // e_phnum
+        let header = elf::parse_header(&data).unwrap();
+        let mut out = Vec::new();
+        dump_program_headers(&data, &header, &mut out).unwrap();
+        let s = String::from_utf8(out).unwrap();
+        assert!(s.contains("program headers of 8 bytes, not 32"), "{s}");
     }
 
     #[test]

@@ -30,6 +30,13 @@ pub fn replace_section(elf_data: &[u8], section_name: &str, new_data: &[u8]) -> 
     let old_sz = target_shdr.sh_size as usize;
     let new_sz = new_data.len();
     let delta = new_sz as i64 - old_sz as i64;
+    // A section with no contents in the file (SHT_NOBITS, or empty) is
+    // not checked against the file's size by `section_headers`.
+    if target_shdr.sh_type == elf::SHT_NOBITS || old_off.checked_add(old_sz).is_none_or(|end| end > elf_data.len()) {
+        return Err(Error::Shared(selelf::error::Error::InvalidElf(format!(
+            "section `{section_name}` has no contents in the file to replace"
+        ))));
+    }
 
     // Build the output by splicing: everything before the section data,
     // the new section data, then everything after.
@@ -159,33 +166,23 @@ fn parse_hex_char(c: u8) -> Result<u8> {
 /// Find a named section in the ELF, returning its index and parsed header.
 fn find_section(elf_data: &[u8], section_name: &str) -> Result<(usize, elf::Elf32Shdr)> {
     let hdr = elf::parse_header(elf_data)?;
-    let e = hdr.ei_data;
-    let shent = hdr.e_shentsize as usize;
-    let shoff = hdr.e_shoff as usize;
+    let sections = elf::section_headers(elf_data, &hdr)?;
+    // Program headers are rewritten with the sections: checked here too.
+    elf::program_headers(elf_data, &hdr)?;
 
-    if hdr.shnum == 0 || hdr.shstrndx == 0 {
+    if sections.is_empty() || hdr.shstrndx == 0 {
         return Err(Error::SectionNotFound(section_name.into()));
     }
 
-    // Load the section name string table.
-    let strtab_hdr_off = shoff + hdr.shstrndx * shent;
-    if strtab_hdr_off + shent > elf_data.len() {
+    // The section name string table.
+    let Some(strtab) = sections.get(hdr.shstrndx).and_then(|st| {
+        let off = st.sh_offset as usize;
+        elf_data.get(off..off.checked_add(st.sh_size as usize)?)
+    }) else {
         return Err(Error::SectionNotFound(section_name.into()));
-    }
-    let strtab_shdr = elf::parse_section_header(&elf_data[strtab_hdr_off..], e);
-    let strtab_off = strtab_shdr.sh_offset as usize;
-    let strtab_sz = strtab_shdr.sh_size as usize;
-    if strtab_off + strtab_sz > elf_data.len() {
-        return Err(Error::SectionNotFound(section_name.into()));
-    }
-    let strtab = &elf_data[strtab_off..strtab_off + strtab_sz];
+    };
 
-    for i in 0..hdr.shnum {
-        let off = shoff + i * shent;
-        if off + shent > elf_data.len() {
-            break;
-        }
-        let shdr = elf::parse_section_header(&elf_data[off..], e);
+    for (i, shdr) in sections.into_iter().enumerate() {
         let name = elf::read_string_at(strtab, shdr.sh_name);
         if name == section_name {
             return Ok((i, shdr));
@@ -206,6 +203,30 @@ mod tests {
         let data = extract_section(&elf, ".text").unwrap();
         // make_sharc_object creates .text with 4 zero bytes
         assert_eq!(data, vec![0u8; 4]);
+    }
+
+    /// A header table of the wrong entry size, or a section with no
+    /// contents in the file, is refused rather than read or cut past
+    /// the file's end.
+    #[test]
+    fn test_bad_tables_refused() {
+        let good = testutil::make_sharc_object(&["_main"]);
+        let mut elf = good.clone();
+        elf[46..48].copy_from_slice(&8u16.to_le_bytes()); // e_shentsize
+        assert!(extract_section(&elf, ".text").is_err());
+        assert!(replace_section(&elf, ".text", &[0; 4]).is_err());
+        let mut elf = good.clone();
+        elf[28..32].copy_from_slice(&52u32.to_le_bytes()); // e_phoff
+        elf[42..44].copy_from_slice(&8u16.to_le_bytes()); // e_phentsize
+        elf[44..46].copy_from_slice(&1u16.to_le_bytes()); // e_phnum
+        assert!(replace_section(&elf, ".text", &[0; 4]).is_err());
+        // .text made SHT_NOBITS: nothing in the file to splice out.
+        let (idx, _) = find_section(&good, ".text").unwrap();
+        let hdr = elf::parse_header(&good).unwrap();
+        let mut elf = good.clone();
+        let sh = hdr.e_shoff as usize + idx * 40;
+        elf[sh + 4..sh + 8].copy_from_slice(&elf::SHT_NOBITS.to_le_bytes());
+        assert!(replace_section(&elf, ".text", &[0; 4]).is_err());
     }
 
     #[test]

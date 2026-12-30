@@ -114,7 +114,7 @@ pub fn make_elf_object(machine: u16, endian: u8, symbols: &[(&str, bool)]) -> Ve
     // e_shoff
     write_u32(&mut out[32..], shtab_off as u32, is_le);
     // e_ehsize
-    write_u16(&mut out[44..], 52, is_le);
+    write_u16(&mut out[40..], 52, is_le);
     // e_shentsize
     write_u16(&mut out[46..], 40, is_le);
     // e_shnum
@@ -418,7 +418,7 @@ pub fn make_elf_with_symconstr(
     write_u16(&mut out[18..], 0x85, is_le);
     write_u32(&mut out[20..], 1, is_le);
     write_u32(&mut out[32..], shtab_off as u32, is_le);
-    write_u16(&mut out[44..], 52, is_le);
+    write_u16(&mut out[40..], 52, is_le);
     write_u16(&mut out[46..], 40, is_le);
     write_u16(&mut out[48..], num_sections, is_le);
     write_u16(&mut out[50..], 1, is_le);

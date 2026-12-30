@@ -489,6 +489,26 @@ impl<'a> ShndxTable<'a> {
     }
 }
 
+/// All program headers of a file, checked the way `section_headers`
+/// checks section headers: each the size of an ELF32 program header and
+/// within the file.
+pub fn program_headers(data: &[u8], hdr: &Elf32Header) -> Result<Vec<Elf32Phdr>> {
+    let ent = hdr.e_phentsize as usize;
+    let num = hdr.e_phnum as usize;
+    if num != 0 && ent != 32 {
+        return Err(Error::InvalidElf(format!("program headers of {ent} bytes, not 32")));
+    }
+    let mut phdrs = Vec::with_capacity(num.min(data.len() / 32 + 1));
+    for i in 0..num {
+        let off = (hdr.e_phoff as usize)
+            .checked_add(i * ent)
+            .filter(|off| off.checked_add(ent).is_some_and(|end| end <= data.len()))
+            .ok_or_else(|| Error::InvalidElf("program header out of bounds".into()))?;
+        phdrs.push(parse_program_header(&data[off..], hdr.ei_data));
+    }
+    Ok(phdrs)
+}
+
 pub fn parse_program_header(data: &[u8], endian: Endian) -> Elf32Phdr {
     let e = endian;
     Elf32Phdr {
@@ -794,5 +814,35 @@ mod tests {
         assert_eq!(phdr_type_name(PT_LOAD), "LOAD");
         assert_eq!(phdr_type_name(PT_NULL), "NULL");
         assert_eq!(phdr_type_name(0xffff_ffff), "UNKNOWN");
+    }
+
+    /// Program headers of the wrong size or past the file's end are
+    /// refused, not read past the data (a fuzzer's find, in selload's
+    /// section headers, and the same class here).
+    #[test]
+    fn test_program_headers_checked() {
+        let obj = crate::testutil::make_sharc_object(&["_main"]);
+        let mut hdr = parse_header(&obj).unwrap();
+        assert!(program_headers(&obj, &hdr).unwrap().is_empty());
+        hdr.e_phnum = 1;
+        hdr.e_phoff = 52;
+        hdr.e_phentsize = 8;
+        assert!(program_headers(&obj, &hdr).is_err());
+        hdr.e_phentsize = 32;
+        assert_eq!(program_headers(&obj, &hdr).unwrap().len(), 1);
+        hdr.e_phoff = obj.len() as u32 - 16;
+        assert!(program_headers(&obj, &hdr).is_err());
+        hdr.e_phoff = u32::MAX;
+        assert!(program_headers(&obj, &hdr).is_err());
+    }
+
+    /// The same for section headers: 0 bytes each, at the file's end.
+    #[test]
+    fn test_section_headers_checked() {
+        let obj = crate::testutil::make_sharc_object(&["_main"]);
+        let mut hdr = parse_header(&obj).unwrap();
+        hdr.e_shentsize = 0;
+        hdr.e_shoff = obj.len() as u32;
+        assert!(section_headers(&obj, &hdr).is_err());
     }
 }
