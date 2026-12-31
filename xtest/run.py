@@ -31,15 +31,19 @@ fuzz    endless random programs, case INDEX from master seed SEED (random
         switch off but those that bring back wrong code, and with two
         random sets of them off, each run as a case of its own (logged
         p=olevels o=BASE/VARIANT), and emi_fuzz.py's mutants of corpus
-        cases (emi), which must keep their parent's answer.  A fraction F
+        cases (emi), which must keep their parent's answer, and the
+        programs of new_reify.py (reify) and new_creal.py (creal), whose
+        answer the generator computed as it built them (no host compiler
+        but in a sampled self-check).  A fraction F
         of the cases but olevels' (--place; 0.25, with --sim all) is
         linked a second time at a random other placement (placement.py:
         the memories' starts, blocks, rule order, alignments, pads, the
         order of functions and data) and run as a case of its own
         (logged p=place o=PROFILE/PSEED@LEVEL), which must return and
         print what the first did; one that fits nowhere is a REJECT.
-        gcc and clang settle the answer, selcc builds it, selsim and the
-        board must agree.  Each case appends one line to FUZZ_LOG (default fuzz.log):
+        gcc and clang settle the answer (reify and creal: the generator),
+        selcc builds it, selsim and the board must agree.  Each case
+        appends one line to FUZZ_LOG (default fuzz.log):
         time, selcc commit, m=SEED n=INDEX, the case's seed and profile, verdict, board and selsim cycles,
         why= for a failure; nothing else is kept.  Stops at the first
         failure unless --forever.  -1 runs one case (with -s and -n,
@@ -175,15 +179,16 @@ PANIC = 101
 # csmith's three lanes, new_initcase.py's random initializers,
 # new_yarpgen.py's YARPGen programs, a directed generator, the volatile
 # and handler programs, the mixed calls, one program at several sets of
-# optimisations, and emi_fuzz.py's corpus mutants.
+# optimisations, emi_fuzz.py's corpus mutants, and the two generators
+# whose programs carry their answer: new_reify.py's and new_creal.py's.
 PROFILES = ("aggregate", "hard", "max", "init", "yarpgen", "directed", "volatile", "callmix", "olevels",
-            "emi")
+            "emi", "reify", "creal")
 # What `directed` draws from: new_directed.py's generators but the two
 # with a lane of their own.
 DIRECTED = sorted(set(new_directed.GENS) - {"volatile", "callmix"})
 # What olevels builds again: a program of any profile but csmith's two
 # largest, whose builds take longest.
-OLEVEL_BASES = sorted({"aggregate", "init", "yarpgen", *new_directed.GENS})
+OLEVEL_BASES = sorted({"aggregate", "init", "yarpgen", "reify", "creal", *new_directed.GENS})
 
 
 def capped():
@@ -488,6 +493,8 @@ def generator(profile, seed):
         return f"cctest_yarpgen_{stem}", ["new_yarpgen.py", "--report", "--seed", str(seed)]
     if profile == "emi":
         return f"cctest_emi_{stem}", ["emi_fuzz.py", "--report", "--seed", str(seed)]
+    if profile in ("reify", "creal"):
+        return f"cctest_{profile}_{stem}", [f"new_{profile}.py", "--report", "--seed", str(seed)]
     if profile in new_directed.GENS:
         return f"cctest_{profile}_{stem}", ["new_directed.py", "--report", "--seed", str(seed), "--gen", profile]
     return f"cctest_csmith_{stem}", ["new_csmith.py", "--report", "--seed", str(seed), "--profile", profile]
