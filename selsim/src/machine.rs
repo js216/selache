@@ -2340,6 +2340,10 @@ pub struct Machine<'p> {
     landed: bool,
     /// A CJUMP from L2 code to L1 has not come back to L2 yet.
     cjumped_out_of_l2: bool,
+    /// The last instruction run in L1 code was an RTS: an entry into L2
+    /// right after it is a return (L2B_BACK_RTS), one after a jump (an
+    /// L2 function's L1 entry stub) a call.
+    l1_rts: bool,
     /// The last branch run in L2 was a return (L2B_RETURN_RUNON).
     l2b_ret: bool,
     /// The lines of the current run (L2B_RUN_LINES), oldest first.
@@ -3222,7 +3226,8 @@ const L2B_FAR: u64 = 1024;
 /// that straddles a 4 KB boundary is no costly straddle: a burst never
 /// crosses one.  A refill into L2 from L1 to a line the buffer does not
 /// hold costs L2B_FROM_L1 more, one to a held line L2B_BACK when it
-/// returns from a call or CJUMP that left L2 for L1.  The board, in
+/// returns from a call or CJUMP that left L2 for L1, L2B_FROM_L1_WARM
+/// otherwise.  The board, in
 /// probes: a small L2 function called from L1 stays warm with two other
 /// small L2 functions or 40 parcels of other L2 code run between its
 /// calls and goes cold with three, or with 56 parcels (six lines gave
@@ -3274,7 +3279,22 @@ const L2B_PORT: u64 = 12;
 const L2B_FILL_AHEAD: u64 = 19;
 const L2B_FILL_DEMAND: u64 = 36;
 const L2B_FROM_L1: u64 = 6;
-const L2B_BACK: u64 = 8;
+/// A refill into L2 from L1 to a line the buffer holds, not back from a
+/// call out of L2: a call from L1 into a warm L2 function and its return
+/// cost the board L2B_FROM_L1_WARM more than the line's ready time
+/// gives (xtest/simcal_mb.py set 403, ten kinds of C function at all 32
+/// placements of their line, called from block 0: selsim 4 to 9 % short
+/// on most kinds, the empty one 4 to 6 cycles a call at every placement
+/// but the line-crossing ones; set 397 run again with the buffer on, an
+/// L1 caller of an L2 leaf -7.8 % -> 0.0 %).  L2B_BACK, the return into
+/// L2 from such a call out, was 8 (fitted before the start-up turned
+/// the buffer on, 2026-12-02): set 397's L2 callers of a block 0 leaf
+/// +4.6 % and +5.4 % -> +0.1 % and +1.4 %.  Set 403 with both (and
+/// l1_rts): 269 of 320 placements 2 % or more off -> 121, mean error
+/// 5.3 % -> 2.9 %; its DO loop (-10.7 %, a body of three whose top
+/// straddles a line up to 29 % short) is still open (item 188).
+const L2B_FROM_L1_WARM: u64 = 5;
+const L2B_BACK: u64 = 5;
 /// A return into a held L2 line by a non-delayed RTS after a call from
 /// L2 into L1 (item 73's c6 probe: a CALL to L1 and back from an L2
 /// loop, 10 cycles a pass more than the delayed return).
@@ -3692,6 +3712,7 @@ impl<'p> Machine<'p> {
             l2b_pending: None,
             prev_in_l2: false,
             landed: false,
+            l1_rts: false,
             cjumped_out_of_l2: false,
             l2b_ret: false,
             l2b_run_lines: Vec::new(),
@@ -12616,7 +12637,8 @@ impl<'p> Machine<'p> {
                     extra += ready.saturating_sub(now + extra) + match (cold, from_l2) {
                         (true, false) => L2B_FROM_L1,
                         (false, false) if back => L2B_BACK,
-                        (false, false) if back_rts => L2B_BACK_RTS,
+                        (false, false) if back_rts && self.l1_rts => L2B_BACK_RTS,
+                        (false, false) => L2B_FROM_L1_WARM,
                         _ => 0,
                     };
                     self.l2b_seg_start = now;
@@ -12675,6 +12697,8 @@ impl<'p> Machine<'p> {
             self.l2_last_pc = pc;
             self.cycles += self.l2_fetch_part / 16;
             self.l2_fetch_part %= 16;
+        } else {
+            self.l1_rts = matches!(dec.instr, Ok(Instruction::Return { .. }));
         }
         let y = self.cycles;
         if self.refill {
@@ -19335,6 +19359,35 @@ mod tests {
         };
         // The IDLE there, fetched from L2: a refill of 14 and its own 7.
         assert_eq!(to(0xb8_0100) - to(0x12_0100), 21);
+    }
+
+    /// An L2 function's entry stub in L1 ends on a jump: entered from it
+    /// after a call out of L2 (one L2 function calling another), L2 is
+    /// entered as by any warm call (L2B_FROM_L1_WARM), not as an RTS back
+    /// from L1 (L2B_BACK_RTS): xtest/simcal_mb.py set 403's L2 callers of
+    /// an L2 leaf, +5.7 % -> +0.9 % of the board.
+    #[test]
+    fn a_stub_entry_after_a_call_out_of_l2_is_no_return() {
+        let to = |call: bool| {
+            let (a, s) = (0xb8_0400u32, 0x12_0100u32);
+            let first = format!("I12 = {a:#x}");
+            let mut p = program_at(0x12_0000, &["M13 = 0", first.as_str(), "NOP", "NOP", "JUMP (M13, I12)"]);
+            p.code.remove(&0x12_0005);
+            let out = format!("{} {s:#x} (DB)", if call { "CJUMP" } else { "JUMP" });
+            let l2 = program_laid_out(a, &[out.as_str(), "NOP", "NOP"]);
+            let b = *l2.code.keys().max().unwrap();
+            p.code.extend(l2.code);
+            let stub = format!("I12 = {b:#x}");
+            let mut st = program_at(s, &[stub.as_str(), "NOP", "NOP", "JUMP (M13, I12)"]);
+            st.code.remove(&(s + 4));
+            p.code.extend(st.code);
+            let p = Box::leak(Box::new(p));
+            let mut m = zeroed(p);
+            m.mmr.insert(SYSCTL, 1 << 13);
+            assert!(matches!(m.run(1000), Stop::Halted));
+            m.cycles
+        };
+        assert_eq!(to(true), to(false));
     }
 
     /// With the IPORT buffer on, a one-instruction segment entered by a
