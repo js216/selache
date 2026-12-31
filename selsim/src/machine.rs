@@ -509,6 +509,10 @@ struct HwLoop {
     recreated: bool,
     /// The instruction count when the loop began: one run of it.
     run: u64,
+    /// The cycle and instruction counts when this pass began (at the DO
+    /// or the last loop back): a pass takes a cycle an instruction at
+    /// least, whatever credit its loop back takes.
+    pass_at: (u64, u64),
 }
 
 impl HwLoop {
@@ -8148,6 +8152,7 @@ impl<'p> Machine<'p> {
             laddr: Some(0),
             recreated: true,
             run: self.instret,
+            pass_at: (self.cycles, self.instret),
         }
     }
 
@@ -14804,9 +14809,17 @@ impl<'p> Machine<'p> {
                         // comment): the next pass may start sooner, so the
                         // last instruction's hidden fetch charge too.
                         if lp.start % 4 == 2 {
-                            self.cycles = self.cycles.saturating_sub(L2B_DO_TOP_EARLY);
+                            // Never below a cycle an instruction for the
+                            // pass: one of a single instruction costs less
+                            // than the credit, and the count ran backwards,
+                            // the fetch engine standing still meanwhile
+                            // while each loop back still moved F1 a body
+                            // back, until F1 was behind the loop's own top.
+                            let floor = lp.pass_at.0 + (self.instret - lp.pass_at.1).max(1);
+                            let back = self.cycles.saturating_sub(floor).min(L2B_DO_TOP_EARLY);
+                            self.cycles -= back;
                             if let Some((ready, charge)) = self.l2b_pending {
-                                self.l2b_pending = Some((ready.saturating_sub(16 * L2B_DO_TOP_EARLY), charge));
+                                self.l2b_pending = Some((ready.saturating_sub(16 * back), charge));
                             }
                         }
                         if l2b_straddles(lp.start) {
@@ -14821,6 +14834,7 @@ impl<'p> Machine<'p> {
                     self.fetch_addr -= (self.fetch_addr - lp.start) % 3;
                     if let Some(top) = self.loops.last_mut() {
                         top.first = None;
+                        top.pass_at = (self.cycles, self.instret);
                         (top.stat_at, top.stat_writes, top.stat_other) = (0, 0, false);
                     }
                 }
@@ -17107,6 +17121,7 @@ impl<'p> Machine<'p> {
             laddr: None,
             recreated: false,
             run: self.instret,
+            pass_at: (self.cycles, self.instret),
         });
         Ok(())
     }
@@ -19586,6 +19601,43 @@ mod tests {
         // charge (L2B_HIDDEN_16THS), up to two cycles of it.
         let straddle = pass(30) - pass(26);
         assert!((L2B_DO_TOP_MISS - 2..=L2B_DO_TOP_MISS).contains(&straddle), "{straddle}");
+    }
+
+    /// A DO loop of one instruction in L2, its top at word offset 2:
+    /// each pass took L2B_DO_TOP_EARLY back from the count, more than
+    /// the pass cost, so the count ran backwards.  The fetch engine,
+    /// ahead of it, stood still while every loop back moved F1 a body
+    /// back, until F1 was behind the loop's own top (an overflow in
+    /// selsim, a panic with overflow checks on; run.py fuzz yarpgen,
+    /// m=15012830 n=154).  The count only grows, and F1 stays ahead.
+    #[test]
+    fn a_one_instruction_do_loop_in_l2_keeps_f1_ahead_of_its_top() {
+        let body = "R2 = 0x12345678";
+        let lp = format!("LCNTR = R11, DO (PC, {}) UNTIL LCE", 3);
+        let pre = ["R11 = 200", lp.as_str()];
+        let len = |b: &[&str]| b.iter().map(|s| laid_out_len(s)).sum::<u32>();
+        let top = 0xb8_0400 + 26;
+        let start = top - len(&pre);
+        let src: Vec<&str> = pre.iter().copied().chain([body, "R3 = 1"]).collect();
+        let jump = format!("I12 = {start:#x}");
+        let mut p = program_at(0x12_0000, &["M13 = 0", jump.as_str(), "NOP", "NOP", "JUMP (M13, I12)"]);
+        p.code.remove(&0x12_0005);
+        p.code.extend(program_laid_out(start, &src).code);
+        let p = Box::leak(Box::new(p));
+        let mut m = zeroed(p);
+        m.mmr.insert(SYSCTL, 1 << 13);
+        let (mut passes, mut last) = (0, 0);
+        while m.step().expect("runs") {
+            assert!(m.cycles > last, "the count went from {last} to {}", m.cycles);
+            last = m.cycles;
+            if m.pc.get() == top {
+                passes += 1;
+                assert!(m.fetch_addr >= top, "pass {passes}: F1 {:#x} behind the top {top:#x}", m.fetch_addr);
+            }
+            assert!(m.instret < 100_000);
+        }
+        assert_eq!(m.rf(3), 1);
+        assert!(passes >= 199, "{passes} passes");
     }
 
     /// With the IPORT buffer on, a jump loop's top test pays for its top's
