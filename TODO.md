@@ -1,3 +1,16 @@
+203. [correctness] A volatile short read with every SELCC_NO switch
+   off (run.py fuzz's olevels `none` build, and one random set `r1`)
+   is a load of the whole word holding it and a shift: `vo.s.h[1] +=
+   n` on a `volatile unsigned short h[2]` reads h[0]'s word at byte
+   40, an access to an object the source does not touch (C99
+   5.1.2.3p2, 6.7.3p6); the volatile lane's order check says "group 2
+   wants R42, got R40"; a store to h[1] there begins with a read of
+   that word too ("group 0 wants W42, got R40", n=448, `none` and
+   `r2`).  The base build reads and writes the short alone.  Find the
+   switches whose fallback widens the access and make every path load
+   and store a short as one 16-bit access.  Found-by: run.py fuzz
+   olevels m=15012830 n=198 (also n=378, n=448), item 143's lane run.
+
 # New items (from fuzzing)
 
 193. [sim] selsim has no L1 instruction cache: with SHL1C_CFG = 0x41
