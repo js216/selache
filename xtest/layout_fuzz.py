@@ -2,33 +2,31 @@
 # SPDX-License-Identifier: GPL-3.0
 # layout_fuzz.py --- Compare selcc's struct layout with the host's
 # Copyright (c) 2026 Jakob Kastelic
-"""Check `sizeof` and every member offset of a random struct against gcc.
+"""usage: layout_fuzz.py [-s SEED] [-n COUNT] [--forever] [-l LOG] [-v]
 
-Layout is what the csmith corpus leans on hardest -- a packed struct with a
-64-bit member at an odd offset is the shape that has produced the most bugs
-here -- and it can be compared without a board: `sizeof` and `offsetof` are
-constant expressions, so both compilers fold them and the answers can be
-read straight out of the emitted assembly.
+Checks `sizeof` and every member offset of random structs and unions
+against gcc -m32.  Layout is what the csmith corpus leans on hardest -- a
+packed struct with a 64-bit member at an odd offset is the shape that
+has produced the most bugs here -- and it can be compared without a
+board: `sizeof` and `offsetof` are constant expressions, so a case puts
+all of its questions in one static array, the host program prints it,
+and selcc's copy is read out of the `.VAR` words of the assembly.
 
 The generator sticks to what C fully determines: scalar members, nested
-structs and arrays of them, and `#pragma pack(N)`.  Bitfields are left out
-because their placement is implementation-defined.
+structs and arrays of them, unions, and `#pragma pack(N)`.  Bitfields
+are left out because their placement is implementation-defined.
 
-usage: layout_fuzz.py <workdir> [count] [seed]
+The loop, the seeds and the log are fuzzloop.py's (lane layout);
+verdicts PASS, MISMATCH (the first question that differs), SKIP (gcc
+refuses it), REJECTED (selcc refused what gcc takes), CRASH, TIMEOUT.
 """
-import os
-import random
-import re
-import subprocess
-import sys
 
-SEL = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-# A runaway allocation in the compiler must fail the child, not reach the
-# global OOM killer, so honour a capped selcc when one is pointed at us.
-CC = os.environ.get("SELCC") or os.path.join(SEL, "target", "release", "selcc")
-W = sys.argv[1]
-N = int(sys.argv[2]) if len(sys.argv) > 2 else 200
-os.makedirs(W, exist_ok=True)
+import random
+import sys
+import tempfile
+from pathlib import Path
+
+import fuzzloop as fl
 
 SCALARS = ["char", "signed char", "unsigned char", "short", "unsigned short",
            "int", "unsigned int", "long", "unsigned long", "long long",
@@ -72,66 +70,42 @@ def gen_structs(r):
     return "\n".join(src), paths
 
 
-def value_of(src_prefix, expr, path):
-    """Fold `expr` with both compilers; return (host, selcc) or None."""
-    open(path, "w").write(
-        src_prefix + f"\nint f(void) {{ return (int)({expr}); }}\n")
-    main = os.path.join(W, "m.c")
-    open(main, "w").write('#include <stdio.h>\nextern int f(void);\n'
-                          'int main(void){ printf("%d\\n", f()); return 0; }\n')
-    exe = os.path.join(W, "a.out")
-    r = subprocess.run(["gcc", "-m32", "-msse2", "-mfpmath=sse", "-w", "-std=c99", "-o", exe, path, main],
-                       capture_output=True)
-    if r.returncode != 0:
-        return None
-    p = subprocess.run([exe], capture_output=True, timeout=10)
-    if p.returncode != 0:
-        return None
-    host = int(p.stdout.split()[0])
 
-    s = os.path.join(W, "f.s")
-    r = subprocess.run([CC, "-proc", "ADSP-21565", "-char-size-8", "-S", "-o", s, path],
-                       capture_output=True)
-    if r.returncode != 0:
-        return ("SELCC-REJECTED", host)
-    body, seen, reg, val = [], False, None, None
-    for line in open(s):
-        t = line.strip()
-        if t.startswith("f.:"):
-            seen = True
-            continue
-        if not seen:
-            continue
-        if "RFRAME" in t:
-            break
-        m = re.match(r"^(R\d+) = (-?0x[0-9A-Fa-f]+);$", t)
-        if m:
-            reg, val = m.group(1), int(m.group(2), 16)
-            continue
-        if reg and t == f"R0 = PASS {reg};":
-            return (host, val)
-    return None
+def one(seed, d):
+    r = random.Random(f"layout:{seed}")
+    src, paths = gen_structs(r)
+    qs = [f"sizeof({kind} {name})" if member is None else f"offsetof({kind} {name}, {member})"
+          for kind, name, member in paths]
+    text = ("#include <stddef.h>\n" + src
+            + "\nunsigned q[] = {\n" + ",\n".join(f"   {q}" for q in qs) + "\n};\n")
+    h = d / "h.c"
+    h.write_text(text + '#include <stdio.h>\nint main(void){\n'
+                 '   for (unsigned i = 0; i < sizeof q / sizeof q[0]; i++) printf("%u ", q[i]);\n'
+                 '   return 0; }\n')
+    out = fl.host_run(["gcc", *fl.HOST, "-w"], [h], d / "h.exe")
+    if out is None:
+        raise fl.Skip("gcc refuses it")
+    want = [int(x) for x in out.split()]
+    c = d / "c.c"
+    c.write_text(text)
+    p = fl.selcc([*fl.PROC, "-S", "-o", d / "c.s", c], text)
+    if p is None:
+        raise fl.Fail("REJECTED", "selcc refused what gcc takes", text)
+    data = fl.var_bytes((d / "c.s").read_text(), "q")
+    if data is None or len(data) < 4 * len(qs):
+        raise fl.Fail("NOVALUE", "selcc laid down no constant for q", text)
+    got = [int.from_bytes(data[4 * i:4 * i + 4], "little") for i in range(len(qs))]
+    for q, w, g in zip(qs, want, got):
+        if w != g:
+            raise fl.Fail("MISMATCH", f"{q}: host {w} selcc {g}", text)
+    return "PASS"
 
 
-rnd = random.Random(int(sys.argv[3]) if len(sys.argv) > 3 else 1)
-path = os.path.join(W, "s.c")
-checked = bad = 0
-for _ in range(N):
-    src, paths = gen_structs(rnd)
-    prefix = "#include <stddef.h>\n" + src
-    for kind, sname, member in paths:
-        expr = (f"sizeof({kind} {sname})" if member is None
-                else f"offsetof({kind} {sname}, {member})")
-        got = value_of(prefix, expr, path)
-        if got is None:
-            continue
-        host, sel = got
-        checked += 1
-        if host != sel:
-            bad += 1
-            print(f"MISMATCH {expr}: host={host} selcc={sel}\n{src}\n")
-            if bad >= 5:
-                break
-    if bad >= 5:
-        break
-print(f"checked {checked} layout questions, {bad} wrong")
+def main(argv):
+    a = fl.parse(fl.options(__doc__, 200), argv)
+    with tempfile.TemporaryDirectory(prefix="layout_fuzz_") as td:
+        return fl.loop(a, "layout", lambda s: one(s, Path(td)))
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

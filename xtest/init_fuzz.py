@@ -3,35 +3,43 @@
 # init_fuzz.py --- Compare the bytes selcc lays down for a static
 # initializer with the bytes the host lays down
 # Copyright (c) 2026 Jakob Kastelic
-"""Check every initialized byte of a random static aggregate against gcc.
+"""usage: init_fuzz.py [-s SEED] [-n COUNT] [--forever] [-l LOG] [-v] [-k KIND]
 
-Static initializers are resolved entirely at compile time, so this needs no
-board: the host program prints the bytes of its own copy of the object, and
-selcc's copy is read out of the `.VAR` words in the emitted assembly (four
-little-endian bytes each).  Only bytes inside a named leaf member are
-compared -- padding between members is unspecified, so a difference there
-is not a bug.
+Static initializers are resolved entirely at compile time, so this needs
+no board: the host program (gcc -m32, signed plain char as selcc has it)
+prints the bytes of its own copy of the object, and selcc's copy is read
+out of the `.VAR` words in the emitted assembly (four little-endian
+bytes each).
 
-The generator covers what has broken before: partial initializers whose
-tail must be zeroed, designated initializers in and out of order, string
-initializers with and without room for the terminator, and nested braces
-against a flattened list.
+Each case is one of two kinds, picked by its seed (-k KIND for one):
 
-usage: init_fuzz.py <workdir> [count] [seed]
+  struct  a static struct of scalars, arrays and nested structs and
+          unions, with a full initializer list, a short one whose tail
+          must be zeroed, designators in and out of order, a flat list
+          that elides the braces, and strings with and without room for
+          the terminator.  Only bytes inside a named leaf member are
+          compared: padding between members is unspecified.
+  string  a char array (plain, signed or unsigned) from a string literal
+          with every escape form including hex and octal, an embedded
+          NUL, an array exactly as long as the text so the terminator is
+          dropped (C99 6.7.8p14), a longer one whose tail is zeroed, and
+          an unsized one taking its length from the literal; every byte
+          is compared.
+
+The loop, the seeds and the log are fuzzloop.py's (lane init); verdicts
+PASS, SKIP (the object holds an address, not a value), MISMATCH, SIZE
+(selcc laid down fewer bytes than the object's size), REJECTED (selcc
+refused what gcc takes), CRASH, TIMEOUT.
 """
-import os
-import random
-import re
-import subprocess
-import sys
 
-SEL = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-# A runaway allocation in the compiler must fail the child, not reach the
-# global OOM killer, so honour a capped selcc when one is pointed at us.
-CC = os.environ.get("SELCC") or os.path.join(SEL, "target", "release", "selcc")
-W = sys.argv[1]
-N = int(sys.argv[2]) if len(sys.argv) > 2 else 200
-os.makedirs(W, exist_ok=True)
+import random
+import sys
+import tempfile
+from pathlib import Path
+
+import fuzzloop as fl
+
+# ---- aggregates
 
 # `long` is 32-bit on both sides here; `double` is left out because the
 # host writes 8 bytes and the SHARC's `double` is a different width.
@@ -40,13 +48,11 @@ SCALARS = [("char", 1), ("signed char", 1), ("unsigned char", 1),
            ("int", 4), ("unsigned int", 4), ("long", 4), ("unsigned long", 4),
            ("long long", 8), ("unsigned long long", 8), ("float", 4)]
 
-
 def scalar_value(r, ty):
     if ty == "float":
         return r.choice(["0.0f", "1.5f", "-2.25f", "3.0f", "-0.5f"])
     return str(r.choice([0, 1, -1, 7, 127, -128, 255, 32767, -32768,
                          65535, 0x7FFFFFFF, -0x7FFFFFFF - 1, 0x12345678]))
-
 
 class Member:
     """One member of the generated struct: a scalar, an array of them, or
@@ -75,7 +81,6 @@ class Member:
             return each * (self.count or 1)
         return self.count or 1
 
-
 def gen_struct(r):
     members = []
     for i in range(r.randint(1, 5)):
@@ -92,7 +97,6 @@ def gen_struct(r):
         members.append(Member(f"m{i}", ty, count))
     return members
 
-
 def leaf_types(members):
     """The scalar type of every leaf, in the order a flat initializer
     list fills them."""
@@ -107,7 +111,6 @@ def leaf_types(members):
         else:
             out.append(m.ty)
     return out
-
 
 def gen_init(r, members):
     """Return the initializer text for `members`, exercising one of the
@@ -163,57 +166,6 @@ def gen_init(r, members):
             parts.append(f"{prefix}{scalar_value(r, m.ty)}")
     return "{" + ", ".join(parts) + "}"
 
-
-def selcc_bytes(path, size):
-    """The bytes selcc lays down for `g`, or None if it did not compile."""
-    s = os.path.join(W, "g.s")
-    r = subprocess.run([CC, "-proc", "ADSP-21565", "-char-size-8", "-S",
-                        "-o", s, path], capture_output=True)
-    if r.returncode != 0:
-        return None
-    words, seen = [], False
-    for line in open(s):
-        t = line.strip()
-        if t.startswith(".VAR g. ="):
-            seen = True
-        elif not seen:
-            continue
-        elif not t.startswith(".VAR"):
-            break
-        m = re.match(r"^\.VAR (?:g\. )?= (0x[0-9A-Fa-f]+);$", t)
-        if not m:
-            return None                  # a symbol reference, not a value
-        words.append(int(m.group(1), 16))
-    out = bytearray()
-    for w in words:
-        out += w.to_bytes(4, "little")
-    return bytes(out[:size]) if len(out) >= size else None
-
-
-def host_layout(decl, init):
-    """(size, bytes, [(offset, size)]) for the host's copy of `g`."""
-    src = os.path.join(W, "h.c")
-    open(src, "w").write(
-        decl + f"\nstruct S g = {init};\n"
-        '#include <stdio.h>\n#include <stddef.h>\n'
-        'int main(void){ unsigned char *p = (unsigned char *)&g;\n'
-        '  printf("%d\\n", (int)sizeof g);\n'
-        '  for (size_t i = 0; i < sizeof g; i++) printf("%d ", p[i]);\n'
-        '  printf("\\n"); return 0; }\n')
-    exe = os.path.join(W, "h.exe")
-    r = subprocess.run(["gcc", "-m32", "-msse2", "-mfpmath=sse", "-std=c99", "-w", "-o", exe, src],
-                       capture_output=True)
-    if r.returncode != 0:
-        return None
-    p = subprocess.run([exe], capture_output=True, timeout=10)
-    if p.returncode != 0:
-        return None
-    lines = p.stdout.decode().split("\n")
-    size = int(lines[0])
-    data = bytes(int(x) for x in lines[1].split())
-    return size, data
-
-
 def leaf_exprs(members):
     """Every scalar leaf of `g`, as a C expression.  Padding between and
     inside members is unspecified in C, so only these are compared."""
@@ -232,52 +184,102 @@ def leaf_exprs(members):
             out.append(f"g.{m.name}")
     return out
 
+# ---- strings
 
-def leaf_ranges(W, decl, members):
-    """[(offset, size)] for every scalar leaf, from the host."""
-    src = os.path.join(W, "o.c")
-    body = ""
-    for leaf in leaf_exprs(members):
-        body += (f'   printf("%d %d\\n", (int)((char *)&{leaf} - (char *)&g),'
-                 f' (int)sizeof({leaf}));\n')
-    open(src, "w").write(decl + "\nstruct S g;\n#include <stdio.h>\n"
-                         "int main(void){\n" + body + "   return 0; }\n")
-    exe = os.path.join(W, "o.exe")
-    r = subprocess.run(["gcc", "-m32", "-msse2", "-mfpmath=sse", "-std=c99", "-w", "-o", exe, src],
-                       capture_output=True)
-    if r.returncode != 0:
+# (source spelling, byte it stands for).  `\0` is included deliberately: a
+# string may hold a NUL and the array still runs to its declared length.
+PIECES = [(c, ord(c)) for c in "abcXYZ019 !#%&()*+,-./:;<=>?@[]^_{|}~"] + [
+    ("\\n", 10), ("\\t", 9), ("\\r", 13), ("\\f", 12), ("\\v", 11),
+    ("\\a", 7), ("\\b", 8), ("\\\\", 92), ("\\\"", 34), ("\\'", 39),
+    ("\\0", 0), ("\\1", 1), ("\\12", 10), ("\\101", 65), ("\\377", 255),
+    ("\\x41", 65), ("\\x7f", 127), ("\\xff", 255), ("\\x0", 0),
+]
+
+def gen_string(r):
+    """Return (source text, the bytes it denotes)."""
+    src, out = "", bytearray()
+    for _ in range(r.randint(0, 12)):
+        spelling, value = r.choice(PIECES)
+        # An octal or hex escape swallows any following digit, so only
+        # append one where the next piece cannot extend it.  Simplest is
+        # to end the string there.
+        if spelling.startswith("\\x") or (
+            spelling.startswith("\\") and spelling[1:2].isdigit()
+        ):
+            src += spelling
+            out.append(value)
+            break
+        src += spelling
+        out.append(value)
+    return src, bytes(out)
+
+# ---- the harness
+
+def host_dump(d, text, sym, leaves):
+    """(size, bytes, [(offset, size)] of each leaf) of the host's `sym`,
+    or None if gcc refuses it."""
+    body = "".join(f'   printf("%d %d\\n", (int)((char *)&{x} - (char *)&{sym}), (int)sizeof({x}));\n'
+                   for x in leaves)
+    src = d / "h.c"
+    src.write_text(text + '\n#include <stdio.h>\n'
+                   f'int main(void){{ const unsigned char *p = (const unsigned char *)&{sym};\n'
+                   f'   printf("%d\\n", (int)sizeof {sym});\n'
+                   f'   for (int i = 0; i < (int)sizeof {sym}; i++) printf("%d ", p[i]);\n'
+                   f'   printf("\\n");\n{body}   return 0; }}\n')
+    out = fl.host_run(["gcc", *fl.HOST, "-pedantic-errors"], [src], d / "h.exe")
+    if out is None:
         return None
-    p = subprocess.run([exe], capture_output=True, timeout=10)
-    if p.returncode != 0:
-        return None
-    return [tuple(int(x) for x in ln.split())
-            for ln in p.stdout.decode().split("\n") if ln.strip()]
+    lines = out.split("\n")
+    size = int(lines[0])
+    data = bytes(int(x) for x in lines[1].split())
+    ranges = [tuple(int(x) for x in ln.split()) for ln in lines[2:] if ln.strip()]
+    return size, data, ranges or [(0, size)]
 
-
-rnd = random.Random(int(sys.argv[3]) if len(sys.argv) > 3 else 1)
-checked = bad = 0
-for _ in range(N):
-    members = gen_struct(rnd)
+def struct_case(r):
+    members = gen_struct(r)
     decl = "struct S {\n" + "\n".join(m.decl() for m in members) + "\n};"
-    init = gen_init(rnd, members)
-    host = host_layout(decl, init)
-    if host is None:
-        continue
-    size, hdata = host
-    ranges = leaf_ranges(W, decl, members)
-    if ranges is None:
-        continue
-    src = os.path.join(W, "g.c")
-    open(src, "w").write(decl + f"\nstruct S g = {init};\n")
-    sdata = selcc_bytes(src, size)
+    return f"{decl}\nstruct S g = {gen_init(r, members)};\n", "g", leaf_exprs(members)
+
+def string_case(r):
+    text, want = gen_string(r)
+    elem = r.choice(["char", "unsigned char", "signed char"])
+    shape = r.choice(["exact", "longer", "unsized"])
+    n = len(want)
+    dim = {"exact": str(n or 1), "longer": str(n + r.randint(1, 5)), "unsized": ""}[shape]
+    return f'{elem} s[{dim}] = "{text}";\n', "s", []
+
+KINDS = {"struct": struct_case, "string": string_case}
+
+def one(seed, d, only):
+    r = random.Random(f"init:{seed}")
+    kind = only or r.choice(sorted(KINDS))
+    text, sym, leaves = KINDS[kind](r)
+    h = host_dump(d, text, sym, leaves)
+    if h is None:
+        raise fl.Skip(f"{kind}: gcc refuses it")
+    size, hdata, ranges = h
+    src = d / "g.c"
+    src.write_text(text)
+    p = fl.selcc([*fl.PROC, "-S", "-o", d / "g.s", src], text)
+    if p is None:
+        raise fl.Fail("REJECTED", f"{kind}: selcc refused what gcc takes", text)
+    sdata = fl.var_bytes((d / "g.s").read_text(), sym)
     if sdata is None:
-        continue
-    checked += 1
+        raise fl.Skip(f"{kind}: no plain data")
+    if len(sdata) < size:
+        raise fl.Fail("SIZE", f"{kind}: selcc laid down {len(sdata)} bytes of {size}", text)
     for off, sz in ranges:
         if hdata[off:off + sz] != sdata[off:off + sz]:
-            bad += 1
-            print(f"MISMATCH at +{off} ({sz} bytes)\n  {decl}\n  = {init}\n"
-                  f"  host={hdata[off:off + sz].hex()} "
-                  f"selcc={sdata[off:off + sz].hex()}")
-            break
-print(f"checked {checked} initializers, {bad} wrong")
+            raise fl.Fail("MISMATCH", f"{kind} at +{off} ({sz} bytes): host {hdata[off:off + sz].hex()}"
+                          f" selcc {sdata[off:off + sz].hex()}", text)
+    return "PASS"
+
+def main(argv):
+    ap = fl.options(__doc__, 200)
+    ap.add_argument("-k", choices=sorted(KINDS), default=None)
+    a = fl.parse(ap, argv)
+    with tempfile.TemporaryDirectory(prefix="init_fuzz_") as td:
+        return fl.loop(a, "init", lambda s: one(s, Path(td), a.k))
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

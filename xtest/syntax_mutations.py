@@ -3,6 +3,7 @@
 # syntax_mutations.py --- C99's syntax rules, by programs one token off a valid one
 # Copyright (c) 2026 Jakob Kastelic
 """usage: syntax_mutations.py [-j N] [-n PER_CASE] [-k] [CASE...]
+       syntax_mutations.py --forever | -s SEED [-n COUNT] [-l LOG] [-v] [-k]
 
 Takes the corpus cases with no #include that gcc and clang take (or the
 CASEs given), and for each makes PER_CASE (default 6) programs one token
@@ -10,10 +11,17 @@ off it: a token deleted, doubled, swapped with the next, or replaced by
 one of a few punctuators and keywords.  Each is compiled with gcc and
 clang (-m32 -std=c99 -pedantic-errors -fsyntax-only) and with selcc, and
 each that selcc takes where both refuse it, or refuses where both take
-it, is listed with the change made.  The programs follow from the case's name, the same every
-run.  -k keeps each listed program in build/syntax_mutations/.  Exit
-status 1 if any is listed but those in EXPECTED, where C99 decides
-against gcc and clang.  selcc is $CARGO_TARGET_DIR/release/selcc.
+it, is listed with the change made.  The programs follow from the case's
+name, the same every run.  -k keeps each listed program in
+build/syntax_mutations/.  Exit status 1 if any is listed but those in
+EXPECTED, where C99 decides against gcc and clang.  selcc is
+$CARGO_TARGET_DIR/release/selcc.
+
+With --forever or -s, fuzzloop.py's loop instead (lane syntax): case i
+is one program one token off a corpus case, both drawn from SEED+i; a
+case whose original gcc or clang refuses, or on whose mutant they
+disagree, is a SKIP.  Verdicts PASS, SKIP, ACCEPTED (selcc takes what
+both refuse), REFUSED (selcc refuses what both take), CRASH, TIMEOUT.
 """
 import concurrent.futures
 import hashlib
@@ -65,8 +73,11 @@ def tokens(text):
 
 
 def mutants(name, text, count):
-    spans = tokens(text)
     rng = random.Random(int.from_bytes(hashlib.sha256(name.encode()).digest()[:8], "little"))
+    return mutate(rng, name, text, tokens(text), count)
+
+
+def mutate(rng, name, text, spans, count):
     out = []
     for k in range(count):
         if len(spans) < 2:
@@ -114,13 +125,60 @@ def judge(item, tmp, keep):
     return f"{name} ({what}): gcc and clang {'take' if gcc else 'refuse'} it, selcc {'takes' if selcc else 'refuses'} it"
 
 
+def corpus():
+    return sorted(p for p in (HERE / "cases").glob("*/*.c")
+                  if "-reject" not in p.parent.name and "#include" not in p.read_text(errors="replace"))
+
+
+def forever(argv):
+    """fuzzloop's loop: one mutant of a random corpus case a seed."""
+    import fuzzloop as fl
+    ap = fl.options(__doc__, 200)
+    ap.add_argument("-k", action="store_true")
+    a = fl.parse(ap, argv)
+    files = corpus()
+    clean = {}
+
+    def one(seed, tmp):
+        rng = random.Random(f"syntax:{seed}")
+        f = rng.choice(files)
+        if f not in clean:
+            clean[f] = status(["gcc", *HOST, str(f)]) and status(["clang", *HOST, str(f)])
+        if not clean[f]:
+            raise fl.Skip("the case itself is refused")
+        text = f.read_text()
+        m = mutate(rng, f.stem, text, tokens(text), 1)
+        if not m:
+            raise fl.Skip("too few tokens")
+        name, what, new = m[0]
+        path = pathlib.Path(tmp) / "m.c"
+        path.write_text(new)
+        gcc = status(["gcc", *HOST, str(path)])
+        if gcc != status(["clang", *HOST, str(path)]):
+            raise fl.Skip("gcc and clang disagree")
+        p = fl.selcc(["-proc", "ADSP-21565", "-S", "-o", os.devnull, path], f"{f.name}, {what}:\n{new}",
+                     timeout=60)
+        if (p is not None) == gcc or name in EXPECTED:
+            return "PASS"
+        if a.k:
+            KEEP.mkdir(parents=True, exist_ok=True)
+            (KEEP / f"{name}_{seed}.c").write_text(new)
+        if gcc:
+            raise fl.Fail("REFUSED", f"{f.name} {what}: gcc and clang take it, selcc refuses it", new)
+        raise fl.Fail("ACCEPTED", f"{f.name} {what}: gcc and clang refuse it, selcc takes it", new)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        return fl.loop(a, "syntax", lambda s: one(s, tmp))
+
+
 def main(argv):
+    if "--forever" in argv or "-s" in argv:
+        return forever(argv)
     jobs = int(argv[argv.index("-j") + 1]) if "-j" in argv else 2
     per = int(argv[argv.index("-n") + 1]) if "-n" in argv else 6
     keep = "-k" in argv
     named = [a for i, a in enumerate(argv) if not a.startswith("-") and (i == 0 or argv[i - 1] not in ("-j", "-n"))]
-    files = [pathlib.Path(a) for a in named] or sorted(
-        p for p in (HERE / "cases").glob("*/*.c") if "-reject" not in p.parent.name and "#include" not in p.read_text())
+    files = [pathlib.Path(a) for a in named] or corpus()
     with tempfile.TemporaryDirectory() as tmp, concurrent.futures.ThreadPoolExecutor(jobs) as pool:
         # A case gcc or clang refuses as it is says nothing one token off.
         def clean(f):

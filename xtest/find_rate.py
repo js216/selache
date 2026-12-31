@@ -29,6 +29,9 @@ is the file's name.  The forms read are those the fuzzers write:
 
 A tally line, "DATE TIME tally after N: ...", gives a run's case count so
 far; logs without them (older asm, asmdir and obj logs) show cases as ?.
+The fuzzers on xtest/fuzzloop.py (pp, fold, init, layout, syntax,
+linktwice, genaudit) write both, a line a case and a tally now and then;
+the cases are counted once.
 A failure whose text is the machine's, not the code's (I/O errors, an
 unreachable board), is counted under infra, never as a find.
 
@@ -110,6 +113,7 @@ class Reader:
         self.lanes, self.lane = lanes, lane
         self.pending = None   # (lane, day, verdict, seed, reason or None)
         self.tally = 0
+        self.since = 0        # cases counted from their own lines since the last tally
         self.runpy = False
 
     def get(self, name):
@@ -153,8 +157,11 @@ class Reader:
             n = int(m.group(3))
             ln = self.get(self.lane)
             ln.counted = True
-            ln.cases[m.group(1)] += n - self.tally if n >= self.tally else n
-            self.tally = n
+            # A log with a line a case as well as tallies (fuzzloop.py's)
+            # has counted those cases already.
+            ran = n - self.tally if n >= self.tally else n
+            ln.cases[m.group(1)] += max(0, ran - self.since)
+            self.tally, self.since = n, 0
             return
         m = SEED.match(s)
         if m:
@@ -169,6 +176,7 @@ class Reader:
             if re.fullmatch(r"[A-Z]+", st) and st not in ("ISA", "VISA"):
                 ln.counted = True
                 ln.cases[day] += 1
+                self.since += 1
                 if st in OK:
                     return
                 self.pending = (self.lane, day, st, seed, rest.strip() or None)
@@ -225,8 +233,12 @@ INFER = [
     (r"obj_fuzz|object (interop )?fuzzer|foreign-objects fuzz", "obj"),
     (r"invalid_fuzz", "invalid"),
     (r"cargo[- ]fuzz", "cargo-fuzz"),
-    (r"fold_fuzz|foldfuzz", "fold"),
+    (r"fold_fuzz|foldfuzz|stmt_fuzz|blockfuzz", "fold"),
+    (r"init_fuzz|str_fuzz", "init"),
     (r"layout_fuzz", "layout"),
+    (r"syntax_mutations", "syntax"),
+    (r"\blinktwice\b", "linktwice"),
+    (r"\bgenaudit\b", "genaudit"),
     (r"pp_?fuzz", "pp"),
     (r"\bemi_fuzz|\bEMI\b", "c/emi"),
     (r"\bcsmith\b", "c/csmith"),
@@ -253,6 +265,9 @@ def finder(text):
     m = re.match(r"(\w+?)_?fuzz\b", t)
     if m and m.group(1) not in ("cargo", "run"):
         return {"ins": "insn"}.get(m.group(1), m.group(1))
+    m = re.match(r"(syntax)_mutations\b|(linktwice|genaudit)\b", t)
+    if m:
+        return m.group(1) or m.group(2)
     m = re.match(r"cargo-fuzz", t)
     if m:
         return "cargo-fuzz"

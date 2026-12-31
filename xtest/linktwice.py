@@ -3,6 +3,7 @@
 # linktwice.py --- seld's output is a function of its inputs
 # Copyright (c) 2026 Jakob Kastelic
 """usage: linktwice.py [-j N] [--seld PATH] [CASE...]
+       linktwice.py [--seld PATH] [-d DIR]... --forever | -s SEED [-n COUNT] [-l LOG] [-v]
 
 Links every corpus case (or the CASEs given) twice from the objects
 `run.py build` left in build/sel/ and the harness archive, each link in
@@ -16,16 +17,24 @@ objects, or whose objects no longer link (a stale build), is skipped.
 seld is $CARGO_TARGET_DIR/release/seld (default target/release) unless
 --seld is given.  Prints one line for each case that differs and a
 tally; exits 1 if any case linked differently from the same inputs.
+
+With --forever or -s, fuzzloop.py's loop instead (lane linktwice): case
+i is a case's objects drawn by SEED+i from the DIRs (default build/sel,
+which `run.py build` fills, and build/fuzz/cases, which run.py fuzz
+keeps refilling), copied and linked twice as above and, if it has
+several objects, twice more with them in an order drawn from the seed;
+verdicts PASS, SKIP (no objects, or they do not link), DIFFERS, TIMEOUT.
 """
 import argparse
 import concurrent.futures as cf
 import os
-import subprocess
+import random
 import sys
 import tempfile
 from pathlib import Path
 
 import caselist
+import fuzzloop
 from run import ARCHIVE, LDF, PROC, REL
 
 SEL = ARCHIVE.parent
@@ -34,8 +43,9 @@ SEL = ARCHIVE.parent
 def link(seld, objs, work, tag):
     """The image and map seld makes of objs, or None if it fails."""
     dxe, mp = work / f"{tag}.dxe", work / f"{tag}.map"
-    p = subprocess.run([seld, "-proc", PROC, "-T", LDF, "-Map", mp, "-o", dxe, *objs, ARCHIVE],
-                       capture_output=True)
+    p = fuzzloop.run([seld, "-proc", PROC, "-T", LDF, "-Map", mp, "-o", dxe, *objs, ARCHIVE], timeout=300)
+    if p is None:
+        raise fuzzloop.Fail("TIMEOUT", f"seld ran over 300 s on {objs[0].stem}")
     if p.returncode != 0:
         return None
     return dxe.read_bytes(), mp.read_bytes()
@@ -43,6 +53,13 @@ def link(seld, objs, work, tag):
 
 def check(seld, name):
     """(name, verdict) for one case."""
+    try:
+        return check1(seld, name)
+    except fuzzloop.Fail as e:
+        return name, e.verdict
+
+
+def check1(seld, name):
     objs = [SEL / f"{name}.doj", *sorted(SEL.glob(f"{name}__*.doj"))]
     if not objs[0].exists():
         return name, "skip"
@@ -62,7 +79,52 @@ def check(seld, name):
     return name, "same"
 
 
+def forever(argv):
+    fl = fuzzloop
+    ap = fl.options(__doc__, 100)
+    ap.add_argument("--seld", default=str(REL / "seld"))
+    ap.add_argument("-d", action="append", default=None)
+    a = fl.parse(ap, argv)
+    dirs = [Path(d) for d in a.d] if a.d else [SEL, SEL.parent / "fuzz" / "cases"]
+
+    def one(seed):
+        # Listed afresh each case: run.py fuzz keeps replacing its builds.
+        found = sorted(p for d in dirs for p in d.glob("cctest_*.doj") if "__" not in p.name)
+        if not found:
+            raise fl.Skip("no objects in " + " ".join(map(str, dirs)))
+        rng = random.Random(f"linktwice:{seed}")
+        main = rng.choice(found)
+        with tempfile.TemporaryDirectory(prefix="linktwice_") as d:
+            work = Path(d)
+            # Copies, so that a build replaced under us cannot look like
+            # a link that differs.
+            objs = []
+            try:
+                for o in [main, *sorted(main.parent.glob(f"{main.stem}__*.doj"))]:
+                    objs.append(work / o.name)
+                    objs[-1].write_bytes(o.read_bytes())
+            except OSError:
+                raise fl.Skip(f"{main.stem}: gone")
+            first = link(a.seld, objs, work, "a")
+            if first is None:
+                raise fl.Skip(f"{main.stem}: does not link")
+            if link(a.seld, objs, work, "b") != first:
+                raise fl.Fail("DIFFERS", f"{main.stem}: the same link twice differs")
+            if len(objs) > 1:
+                order = objs[:]
+                rng.shuffle(order)
+                other = link(a.seld, order, work, "c")
+                if other is None or link(a.seld, order, work, "d") != other:
+                    raise fl.Fail("DIFFERS", f"{main.stem}: the same link twice differs, objects in the order "
+                                  + " ".join(o.name for o in order))
+        return "PASS"
+
+    return fl.loop(a, "linktwice", one)
+
+
 def main():
+    if "--forever" in sys.argv or "-s" in sys.argv:
+        return forever(sys.argv[1:])
     ap = argparse.ArgumentParser(usage=__doc__.splitlines()[0][7:])
     ap.add_argument("-j", type=int, default=os.cpu_count())
     ap.add_argument("--seld", default=str(REL / "seld"))
