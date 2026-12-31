@@ -96,6 +96,17 @@ struct Parser {
 }
 
 impl Parser {
+    /// True when the token at `at` follows the `.` before it with no
+    /// space between: the next piece of a dotted name such as
+    /// `seg_auto_data.f.x.`, not a name of its own after one that ends in
+    /// a dot.
+    fn glued_to_dot(&self, at: usize) -> bool {
+        match (at.checked_sub(1).and_then(|d| self.tokens.get(d)), self.tokens.get(at)) {
+            (Some(d), Some(t)) => d.tok == Token::Dot && t.loc.line == d.loc.line && t.loc.col == d.loc.col + 1,
+            _ => false,
+        }
+    }
+
     fn peek(&self) -> &Token {
         self.tokens
             .get(self.pos)
@@ -306,7 +317,7 @@ impl Parser {
         while matches!(self.peek(), Token::Dot) {
             self.advance();
             match self.peek().clone() {
-                Token::Ident(ext) => {
+                Token::Ident(ext) if self.glued_to_dot(self.pos) => {
                     self.advance();
                     result.push('.');
                     result.push_str(&ext);
@@ -707,9 +718,13 @@ impl Parser {
                             Token::Dot => {
                                 self.advance();
                                 name.push('.');
-                                if let Token::Ident(more) = self.peek().clone() {
-                                    self.advance();
-                                    name.push_str(&more);
+                                match self.peek().clone() {
+                                    Token::Ident(more) if self.glued_to_dot(self.pos) => {
+                                        self.advance();
+                                        name.push_str(&more);
+                                    }
+                                    Token::Star | Token::Dot if self.glued_to_dot(self.pos) => {}
+                                    _ => break,
                                 }
                             }
                             Token::Star => {
@@ -811,10 +826,10 @@ impl Parser {
         let mut end = self.pos + 1;
         while matches!(self.tokens.get(end).map(|s| &s.tok), Some(Token::Dot)) {
             end += 1;
-            if matches!(self.tokens.get(end).map(|s| &s.tok), Some(Token::Ident(_))) {
-                end += 1;
-            } else {
-                break;
+            match self.tokens.get(end).map(|s| &s.tok) {
+                Some(Token::Ident(_)) if self.glued_to_dot(end) => end += 1,
+                Some(Token::Dot) if self.glued_to_dot(end) => {}
+                _ => break,
             }
         }
         matches!(self.tokens.get(end).map(|s| &s.tok), Some(Token::Equals))
@@ -827,11 +842,13 @@ impl Parser {
         while matches!(self.peek(), Token::Dot) {
             self.advance();
             name.push('.');
-            if let Token::Ident(part) = self.peek().clone() {
-                self.advance();
-                name.push_str(&part);
-            } else {
-                break;
+            match self.peek().clone() {
+                Token::Ident(part) if self.glued_to_dot(self.pos) => {
+                    self.advance();
+                    name.push_str(&part);
+                }
+                Token::Dot if self.glued_to_dot(self.pos) => {}
+                _ => break,
             }
         }
         Ok(name)
@@ -1157,6 +1174,27 @@ mod tests {
         );
         let sec = &ldf.processors[0].sections[0].input_sections[0].sections;
         assert_eq!(sec, &["seg_auto_swco.*", "seg.x", "plain"]);
+    }
+
+    /// A piece of a dotted name may start with a digit or be empty: selcc
+    /// names a block-scope static's section `seg_auto_data.f.x.0.`, by its
+    /// scope's counter, and a string literal's `seg_auto_data..str0.`, and
+    /// a placement that names one must get that name, not a number or a
+    /// stray dot after it.  The same for a script symbol.
+    #[test]
+    fn dotted_names_with_numbered_pieces() {
+        let ldf = parse_str(
+            "PROCESSOR p0 { SECTIONS { a BW { INPUT_SECTIONS( $OBJECTS(seg_auto_data._f.x.0. s.12k.0x1 a..b.. 7_x) ) \
+             x.0. = 1; y..s0. = 2; } > m } }",
+        );
+        let out = &ldf.processors[0].sections[0];
+        assert_eq!(out.input_sections[0].sections, &["seg_auto_data._f.x.0.", "s.12k.0x1", "a..b..", "7_x"]);
+        assert!(parse("$O = a.o, lib.0.a ;", &BTreeMap::new()).is_ok());
+        assert!(parse("$O = a. o ;", &BTreeMap::new()).is_err());
+        let tokens = crate::ldf_lex::tokenize("x. = 0x10 + 4K; .0", &BTreeMap::new()).unwrap();
+        assert!(tokens.iter().any(|t| t.tok == crate::ldf_lex::Token::Number(16)));
+        assert!(tokens.iter().any(|t| t.tok == crate::ldf_lex::Token::Number(4096)));
+        assert!(tokens.iter().any(|t| t.tok == crate::ldf_lex::Token::Number(0)));
     }
 
     #[test]

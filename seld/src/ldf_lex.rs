@@ -545,6 +545,23 @@ impl<'a> Lexer<'a> {
                 });
             }
 
+            // A piece of a dotted name that starts with a digit, as in
+            // `seg_auto_data.f.x.0.`, selcc's section for a block-scope
+            // static (its scope's counter): a name, not a number, where the
+            // dot is glued to a name before it.
+            if ch.is_ascii_digit()
+                && self.pos >= 2
+                && self.src[self.pos - 1] == b'.'
+                && (self.src[self.pos - 2].is_ascii_alphanumeric() || self.src[self.pos - 2] == b'_')
+            {
+                let start = self.pos;
+                let piece = self.read_ident_from(start);
+                return Ok(Spanned {
+                    tok: Token::Ident(piece),
+                    loc,
+                });
+            }
+
             // Number
             if ch.is_ascii_digit() {
                 let start = self.pos;
