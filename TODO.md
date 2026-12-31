@@ -1,12 +1,3 @@
-205. [correctness] libsel math functions returned values C99 Annex F
-   forbids: expf of 88.38 to 88.72 was infinite (and set ERANGE), of
-   -87.34 to -87.33 zero, though FLT_MAX and FLT_MIN bound both;
-   `powf(-5.8e-11f, 2.9e22f)` was -0 for an even power; `powf(x, 1)`
-   flushed FLT_MIN to zero; `ldexpf(1, INT_MAX)` was 0 (the exponent
-   sum overflowed an int); tanf returned a subnormal argument's bits
-   unflushed; `powf(-0, inf)` set EDOM and powf's overflow past
-   exp's own range set no ERANGE.  Found by math_ulp.py (item 148).
-
 # New items (from fuzzing)
 
 193. [sim] selsim has no L1 instruction cache: with SHL1C_CFG = 0x41
@@ -82,12 +73,6 @@
    read by binutils' readelf -a -W (already installed with gcc):
    any warning or error about the ELF structure is a bug in the
    tool that wrote it.
-
-148. [tooling] libsel math accuracy: new_math.py checks float-grade
-   tolerances (4e-6).  Measure each math function's error in ULPs
-   against the host's long double over dense and edge inputs
-   (subnormals, near-overflow, poles, odd and even symmetry), and
-   enforce a stated bound per function.
 
 152. [tooling] Code baselines (as lcc's testbed keeps them): store
    each corpus case's generated code (a hash and size per function)
