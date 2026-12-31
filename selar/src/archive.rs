@@ -19,6 +19,12 @@ const AR_FMAG: &[u8; 2] = b"`\n";
 
 /// Write an archive to bytes.
 pub fn write(archive: &Archive) -> Result<Vec<u8>> {
+    write_stamped(archive, current_timestamp()?)
+}
+
+/// Write an archive to bytes, `now` the date of the members selar makes
+/// itself (the symbol index and the long names).
+fn write_stamped(archive: &Archive, now: u64) -> Result<Vec<u8>> {
     if let Some(m) = archive.members.iter().find(|m| !selelf::archive::member_name_ok(&m.name)) {
         return Err(selelf::error::Error::CorruptArchive(format!("no member can be named {:?}", m.name)).into());
     }
@@ -114,7 +120,6 @@ pub fn write(archive: &Archive) -> Result<Vec<u8>> {
     // with a NUL *inside* the member and the padded size declared,
     // where an external `\n` pad would leave the size odd.  The layout
     // is the same either way; the bytes are not.
-    let now = current_timestamp();
     let mut symtab_content = symtab_content;
     if !symtab_content.len().is_multiple_of(2) {
         symtab_content.push(0);
@@ -249,15 +254,44 @@ fn pad_to_even(out: &mut Vec<u8>) {
     }
 }
 
-fn current_timestamp() -> u64 {
-    SystemTime::now()
+/// The time the build fixes, from `SOURCE_DATE_EPOCH` (the convention
+/// of reproducible builds: whole seconds since 1970), or None when it
+/// is unset.  A value that is no such number is an error, not a
+/// silent fall back to the clock.
+fn source_date_epoch() -> Result<Option<u64>> {
+    parse_source_date_epoch(std::env::var_os("SOURCE_DATE_EPOCH").as_deref())
+}
+
+fn parse_source_date_epoch(v: Option<&std::ffi::OsStr>) -> Result<Option<u64>> {
+    let Some(v) = v else { return Ok(None) };
+    let text = v.to_str().unwrap_or("");
+    match text.parse::<u64>() {
+        // An archive header's date has 12 digits.
+        Ok(t) if !text.starts_with('+') && t <= 999_999_999_999 => Ok(Some(t)),
+        _ => Err(crate::error::Error::BadSourceDateEpoch(v.to_string_lossy().into_owned())),
+    }
+}
+
+/// The date selar stamps on what it makes itself: the build's fixed
+/// time when there is one, else the clock's.  Without the fixed time
+/// the symbol index of two archives of the same objects, made a second
+/// apart, differs.
+fn current_timestamp() -> Result<u64> {
+    if let Some(t) = source_date_epoch()? {
+        return Ok(t);
+    }
+    Ok(SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
-        .unwrap_or(0)
+        .unwrap_or(0))
 }
 
 /// Standard file mode: regular file + rw-rw-rw- (0o100666).
 const MEMBER_FILE_MODE: u32 = 0o100666;
+
+/// A member's mode when the build fixes its time: regular file +
+/// rw-r--r--, what a file made under the usual umask 022 has.
+const MEMBER_FIXED_MODE: u32 = 0o100644;
 
 /// Print the member list.
 pub fn print_members(archive: &Archive, writer: &mut dyn Write) -> io::Result<()> {
@@ -315,8 +349,16 @@ pub fn replace_members(archive: &mut Archive, new_members: &[Member]) -> Result<
 
 /// Load object files from filesystem paths, stripping to base name.
 pub fn load_members_from_files(paths: &[String]) -> Result<Vec<Member>> {
+    load_members(paths, source_date_epoch()?)
+}
+
+/// The members for `paths`, `fixed` the build's fixed time if it has one.
+fn load_members(paths: &[String], fixed: Option<u64>) -> Result<Vec<Member>> {
     let mut members = Vec::new();
-    let now = current_timestamp();
+    let now = match fixed {
+        Some(t) => t,
+        None => current_timestamp()?,
+    };
 
     for path_str in paths {
         // Expand wildcards using read_dir + pattern match
@@ -352,8 +394,13 @@ pub fn load_members_from_files(paths: &[String]) -> Result<Vec<Member>> {
             // The member keeps the file's own modification time and
             // mode.  Stamping the current time instead loses the dates
             // and makes the same inputs produce a different archive
-            // every run; a fixed 0o100666 loses the permissions.
-            let meta = fs::metadata(path).ok();
+            // every run; a fixed 0o100666 loses the permissions.  A
+            // build that fixes its time (SOURCE_DATE_EPOCH) wants the
+            // archive to follow the files' contents alone: then every
+            // member carries that time and MEMBER_FIXED_MODE, so neither
+            // when the objects were made nor the umask they were made
+            // under reaches the archive.
+            let meta = if fixed.is_some() { None } else { fs::metadata(path).ok() };
             let timestamp = meta
                 .as_ref()
                 .and_then(|m| m.modified().ok())
@@ -363,7 +410,7 @@ pub fn load_members_from_files(paths: &[String]) -> Result<Vec<Member>> {
             let mode = meta
                 .as_ref()
                 .map(|m| 0o100000 | (m.permissions().mode() & 0o7777))
-                .unwrap_or(MEMBER_FILE_MODE);
+                .unwrap_or(if fixed.is_some() { MEMBER_FIXED_MODE } else { MEMBER_FILE_MODE });
             members.push(Member {
                 name,
                 timestamp,
@@ -454,6 +501,62 @@ mod tests {
         assert_eq!(parsed.members[1].name, "gamma.doj");
         assert_eq!(parsed.members[0].data, obj1);
         assert_eq!(parsed.members[1].data, obj2);
+    }
+
+    /// A build that fixes its time gets the same archive whenever and
+    /// under whatever umask its objects were made: the index, the long
+    /// names and every member carry the fixed time, and the members one
+    /// mode.
+    #[test]
+    fn a_fixed_build_time_fixes_every_date_and_mode() {
+        let dir = std::env::temp_dir().join(format!("selar_sde_{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let obj = testutil::make_sharc_object(&["_f"]);
+        let mut out = Vec::new();
+        for (mode, age) in [(0o600, 1), (0o644, 1_000_000)] {
+            let p = dir.join("a_member_with_a_long_name.doj");
+            fs::write(&p, &obj).unwrap();
+            fs::set_permissions(&p, fs::Permissions::from_mode(mode)).unwrap();
+            let t = SystemTime::now() - std::time::Duration::from_secs(age);
+            fs::File::options().write(true).open(&p).unwrap().set_modified(t).unwrap();
+            let members = load_members(&[p.to_string_lossy().into_owned()], Some(1_767_225_600)).unwrap();
+            assert_eq!(members[0].timestamp, 1_767_225_600);
+            assert_eq!(members[0].mode, MEMBER_FIXED_MODE);
+            let mut archive = Archive::new();
+            archive.members = members;
+            out.push(write_stamped(&archive, 1_767_225_600).unwrap());
+        }
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(out[0], out[1]);
+        let text = String::from_utf8_lossy(&out[0]);
+        assert_eq!(text.matches("1767225600").count(), 3, "index, long names and member");
+    }
+
+    /// Without a fixed time a member keeps its file's date and mode.
+    #[test]
+    fn without_a_fixed_time_a_member_keeps_its_files_date_and_mode() {
+        let dir = std::env::temp_dir().join(format!("selar_nosde_{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("m.doj");
+        fs::write(&p, testutil::make_sharc_object(&["_g"])).unwrap();
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o600)).unwrap();
+        let t = UNIX_EPOCH + std::time::Duration::from_secs(1_600_000_000);
+        fs::File::options().write(true).open(&p).unwrap().set_modified(t).unwrap();
+        let members = load_members(&[p.to_string_lossy().into_owned()], None).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(members[0].timestamp, 1_600_000_000);
+        assert_eq!(members[0].mode, 0o100600);
+    }
+
+    #[test]
+    fn source_date_epoch_must_be_whole_seconds() {
+        use std::ffi::OsStr;
+        assert_eq!(parse_source_date_epoch(None).unwrap(), None);
+        assert_eq!(parse_source_date_epoch(Some(OsStr::new("0"))).unwrap(), Some(0));
+        assert_eq!(parse_source_date_epoch(Some(OsStr::new("1767225600"))).unwrap(), Some(1_767_225_600));
+        for bad in ["", "-1", "+5", "1.5", "12x", " 1", "1000000000000"] {
+            assert!(parse_source_date_epoch(Some(OsStr::new(bad))).is_err(), "{bad:?}");
+        }
     }
 
     #[test]
