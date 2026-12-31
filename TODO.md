@@ -1,3 +1,9 @@
+187. [correctness] A complex compound assignment evaluates its target
+   twice: `float _Complex z[3]; z[i++] += 4.0f;` reads z[i], stores
+   the sum in z[i+1] and steps i by two (C99 6.5.16.2p3); a target
+   with a call, `*at() += w`, is refused.  Found while fixing the
+   invalid-C lane's complex probe (item 139).
+
 186. [correctness] A packed struct's float member at a sub-word offset,
    initialized by position from an integer constant, holds the
    integer's bits: under `#pragma pack(1)`, `struct P { char c; float
