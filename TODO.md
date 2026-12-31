@@ -38,8 +38,18 @@
    more than selsim charges; a call from L2 out to L1 and back about 3
    less.  Set 397 again with the buffer on: an L1 caller of an L2 leaf
    -7.8 %, an L2 caller of an L1 leaf +4.6 %.  The firmware (item 160)
-   saw the effect: aligning its L2 functions to a line was 0.8 % faster
-   in selsim and 1.4 % slower on the instrument.  Found by item 160.
+   saw the effect (its load figures since withdrawn: the meter was
+   wrong).  Found by item 160.
+   Status: entries from L1 fitted (set 403: 269 -> 121 cases 2 % off,
+   mean 5.3 -> 2.9 %).  Open: DO loops in L2.  Board probes (DO loops
+   of 3-parcel instructions, top at all 32 parcels, 9 and 36 passes):
+   a straight pass costs 3 x floor(((top + 2) % 4 + len + 1) / 4)
+   cycles (len in parcels), a straddling top 18 to 19 more; selsim's
+   word-offset-2 discount of 4 is gone on the board.  A pass with a
+   taken jump forward inside costs 5 more than selsim has, and 25 more
+   with its top straddling.  A fit of the straight case (patches kept
+   in the item's scratch) took cctest_gcc_struct_ret_1 from +0.2 % to
+   +2.1 % of the board, so the jump case has to come with it.
 
 134. [sim] Two rows of item 129's grid g1 (`ll`/`ls A n1 clk`): a
    PM store, then `BITDEP R4 BY R2, R2 = DM(I0, M1)` beside a PM
