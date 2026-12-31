@@ -8206,11 +8206,14 @@ fn expr_type(expr: &Expr, ctx: &LowerCtx) -> Option<Type> {
         // SHARC and we model it as `Int` here (matches the wide-string
         // lowering elsewhere in this file).
         Expr::WideStringLit(chars) => Some(Type::Array(Arc::new(Type::Int), Some(chars.len() + 1))),
+        // An enumeration constant has type int (C99 6.7.2.2p3): without
+        // a type here `*E1` and the like passed every operand check.
         Expr::Ident(name) => ctx
             .local_types
             .get(name)
             .cloned()
-            .or_else(|| ctx.globals.get(name).cloned()),
+            .or_else(|| ctx.globals.get(name).cloned())
+            .or_else(|| ctx.enum_constants.contains_key(name).then_some(Type::Int)),
         Expr::Cast(ty, inner) => {
             // C99 6.7.8p22: a compound literal whose declared type is an
             // array of unknown size takes its size from the initializer
@@ -9293,9 +9296,10 @@ fn lower_expr_inner(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
             }
             // Reject implicit function declarations (C99 requirement).
             // Only checked when known_functions is populated (production builds).
+            // A reserved name is no exception: `__asm__("nop")` called
+            // a function `__asm__`.
             if !ctx.known_functions.is_empty()
                 && !name.starts_with("__builtin_")
-                && !name.starts_with("__")
                 && !ctx.known_functions.contains(name)
                 && !ctx.globals.contains_key(name)
                 && !ctx.locals.contains_key(name)
@@ -15224,14 +15228,18 @@ fn lower_compound_assign(
     // A complex compound assignment is `z = z op w` over both halves.
     // Everything below works a word at a time, so it reached only the
     // real one and left the imaginary half of `z += w` untouched.  The
-    // target is read twice, which is why a call in it is refused rather
-    // than evaluated twice.
-    if target_ty.as_ref().is_some_and(|t| t.is_complex()) {
-        if expr_contains_call(target) {
-            return Err(Error::NotImplemented(
-                "complex compound assignment to a target containing a call".to_string(),
-            ));
-        }
+    // target is read twice, so one with a side effect, `*f() += w`, is
+    // found once and reached through its address (C99 6.5.16.2p3).
+    if let Some(tty) = target_ty.as_ref().filter(|t| t.is_complex()) {
+        let target = if expr_has_runtime_side_effect(target) || expr_contains_call(target) {
+            let addr = lower_lvalue_addr(ctx, target)?;
+            let name = format!("\u{1}lvalue{}", ctx.next_vreg);
+            ctx.locals.insert(name.clone(), LocalStorage::Reg(addr));
+            ctx.local_types.insert(name.clone(), Type::Pointer(Arc::new(tty.clone())));
+            Expr::Deref(SubExpr::new(Expr::Ident(name)))
+        } else {
+            target.clone()
+        };
         let combined = Expr::Binary {
             op,
             lhs: SubExpr::new(target.clone()),
@@ -15240,7 +15248,7 @@ fn lower_compound_assign(
         return lower_expr(
             ctx,
             &Expr::Assign {
-                target: SubExpr::new(target.clone()),
+                target: SubExpr::new(target),
                 value: SubExpr::new(combined),
             },
         );
@@ -15260,10 +15268,46 @@ fn lower_compound_assign(
     if let Some(tty) = target_ty.as_ref().filter(|t| ty_is_double(t, ctx) || value_is_double || wide_quotient) {
         let target = if expr_has_runtime_side_effect(target) || tty.has_volatile_object() {
             if member_bitfield_info(target, ctx).is_some() {
-                return Err(Error::NotImplemented(
-                    "compound assignment done in `double` or `long long` to a bitfield with side effects in its lvalue"
-                        .into(),
-                ));
+                // The object holding the bit-field is found once, its
+                // address kept, and the bit-field reached through that
+                // (C99 6.5.16.2p3: E1 is evaluated only once).
+                let (holder, field) = match target {
+                    Expr::Member(base, field) => {
+                        let ty = expr_type(base, ctx).map(|t| Type::Pointer(Arc::new(t)));
+                        (ty.map(|t| (t, lower_lvalue_addr(ctx, base))), field)
+                    }
+                    Expr::Arrow(base, field) => {
+                        let ty = expr_type(base, ctx).map(|t| match resolve_type_chain(&t, ctx).unqualified() {
+                            Type::Array(elem, _) => Type::Pointer(elem.clone()),
+                            _ => t,
+                        });
+                        (ty.map(|t| (t, lower_expr(ctx, base))), field)
+                    }
+                    _ => unreachable!("member_bitfield_info answers only for a member"),
+                };
+                let Some((ptr_ty, addr)) = holder else {
+                    return Err(Error::NotImplemented(
+                        "compound assignment done in `double` or `long long` to a bitfield with side effects in its lvalue"
+                            .into(),
+                    ));
+                };
+                let addr = addr?;
+                let name = format!("\u{1}lvalue{}", ctx.next_vreg);
+                ctx.locals.insert(name.clone(), LocalStorage::Reg(addr));
+                ctx.local_types.insert(name.clone(), ptr_ty);
+                let target = Expr::Arrow(SubExpr::new(Expr::Ident(name)), field.clone());
+                let combined = Expr::Binary {
+                    op,
+                    lhs: SubExpr::new(target.clone()),
+                    rhs: SubExpr::new(value.clone()),
+                };
+                return lower_expr(
+                    ctx,
+                    &Expr::Assign {
+                        target: SubExpr::new(target),
+                        value: SubExpr::new(combined),
+                    },
+                );
             }
             let addr = lower_lvalue_addr(ctx, target)?;
             let name = format!("\u{1}lvalue{}", ctx.next_vreg);

@@ -2696,11 +2696,22 @@ fn place_subword_sym(
 ) -> Result<()> {
     let fsize = crate::types::size_bytes_ctx(fty, tctx);
     if fsize != 4 {
-        return Err(Error::Compile {
-            msg: format!(
-                "field {field}: a {fsize}-byte field at a sub-word offset cannot hold an address"
-            ),
-        });
+        // A constant of a wider scalar, a double or a float _Complex,
+        // goes down byte by byte, its words as a word boundary has them.
+        let words = build_init_words(value, fsize, tctx, Some(fty), ictx)?;
+        if !words.iter().all(|w| matches!(w, InitWord::Num(_))) {
+            return Err(Error::Compile {
+                msg: format!("field {field}: a {fsize}-byte field at a sub-word offset cannot hold an address"),
+            });
+        }
+        for (k, w) in words.iter().enumerate() {
+            let InitWord::Num(n) = w else { unreachable!("all checked to be numbers") };
+            let at = 4 * k as u32;
+            if at < fsize {
+                place_const_int_bytes(v, field, byte_off + at, (fsize - at).min(4), u64::from(*n))?;
+            }
+        }
+        return Ok(());
     }
     // Build it as the word it would be on a word boundary -- that arm
     // knows every form a pointer initializer takes, string literals and
@@ -3773,7 +3784,13 @@ fn build_init_words(
                                         flatten_const_aggregate_bytes(
                                             &mut v, &fname, other, fty, byte_off, tctx, ictx,
                                         )?;
-                                    } else if let Some(n) = float_init_as_integer(other, fty, tctx).or_else(|| eval_i64(other, Some(tctx))) {
+                                    } else if let Some(n) = float_init_as_integer(other, fty, tctx)
+                                        .or_else(|| eval_i64(other, Some(tctx)))
+                                        // A floating member converts the
+                                        // integer (C99 6.7.8p11): `2` is
+                                        // 2.0f there, not the bits of 2.
+                                        .filter(|_| !strip_type(fty, tctx).is_float() && !strip_type(fty, tctx).is_complex())
+                                    {
                                         place_const_int_bytes(
                                             &mut v, &fname, byte_off, fsize, n as u64,
                                         )?;

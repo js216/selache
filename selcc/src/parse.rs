@@ -541,6 +541,9 @@ struct Parser<'a> {
     block_typedefs: Vec<crate::det_hash::HashSet<String>>,
     /// What each file-scope ordinary identifier declared so far names.
     file_kinds: crate::det_hash::HashMap<String, OrdinaryKind>,
+    /// Whether each name with linkage, declared at any scope, is an
+    /// object or a function (C99 6.2.2p2: they denote one entity).
+    linked_kinds: crate::det_hash::HashMap<String, OrdinaryKind>,
     /// The composite type of each object with linkage, from every
     /// declaration of it so far, file-scope and block-scope `extern`.
     linked_types: crate::det_hash::HashMap<String, Type>,
@@ -725,6 +728,7 @@ impl<'a> Parser<'a> {
             block_tags: Vec::new(),
             object_types: vec![crate::det_hash::HashMap::default()],
             file_kinds: crate::det_hash::HashMap::default(),
+            linked_kinds: crate::det_hash::HashMap::default(),
             enum_tags: crate::det_hash::HashSet::default(),
             enum_scopes: vec![crate::det_hash::HashSet::default()],
             block_typedefs: Vec::new(),
@@ -1381,6 +1385,8 @@ impl<'a> Parser<'a> {
                         return Err(self.err(format!("tag `{n}` used as both a structure or union and an enumeration (C99 6.7.2.3p2)")));
                     }
                     return Err(self.err(format!("`enum {n}` before its enumerators (C99 6.7.2.3p2)")));
+                } else if name.is_none() {
+                    return Err(self.err("`enum` with neither a tag nor an enumerator list (C99 6.7.2.2p1)".to_string()));
                 }
                 Type::Enum { name }
             }
@@ -4118,6 +4124,7 @@ impl<'a> Parser<'a> {
         // The function declared is the file's one of that name, whose
         // other declarations it must agree with (C99 6.2.2p4, 6.7p4).
         if !self.object_types.iter().skip(1).any(|scope| scope.contains_key(&name)) {
+            self.note_linked_kind(&name, OrdinaryKind::Function)?;
             self.note_return_type(&name, &ret)?;
             let types: Vec<Type> = pl.params.iter().map(|(_, t)| t.clone()).collect();
             self.check_fn_shape(&name, &types, !pl.is_kr && (!types.is_empty() || pl.void_list), pl.is_variadic)?;
@@ -4977,6 +4984,9 @@ impl<'a> Parser<'a> {
         if depth > 0 && !self.in_for_init && self.block_typedefs.last().is_some_and(|scope| scope.contains(name)) {
             return Err(self.err(format!("`{name}` declared twice in one scope, a typedef name the first time (C99 6.7p3)")));
         }
+        if depth > 0 && storage == Storage::Extern {
+            self.note_linked_kind(name, OrdinaryKind::Object)?;
+        }
         if depth == 0 || storage == Storage::Extern {
             // Every declaration of one object agrees, whatever its scope
             // (C99 6.2.7p2).
@@ -5352,6 +5362,17 @@ impl<'a> Parser<'a> {
     fn declare_file_kind(&mut self, name: &str, kind: OrdinaryKind) -> Result<(), Error> {
         match self.file_kinds.insert(name.to_string(), kind) {
             Some(old) if old != kind => Err(self.err(format!("`{name}` redeclared as a different kind of symbol (C99 6.7p3, 6.7p4)"))),
+            _ if matches!(kind, OrdinaryKind::Object | OrdinaryKind::Function) => self.note_linked_kind(name, kind),
+            _ => Ok(()),
+        }
+    }
+
+    /// The declarations of a name with linkage, file scope or block
+    /// scope, all declare an object or all a function (C99 6.2.2p2,
+    /// 6.7p4): `int sf(int); void f(void) { extern int sf; }` was taken.
+    fn note_linked_kind(&mut self, name: &str, kind: OrdinaryKind) -> Result<(), Error> {
+        match self.linked_kinds.insert(name.to_string(), kind) {
+            Some(old) if old != kind => Err(self.err(format!("`{name}` declared with linkage both as an object and as a function (C99 6.2.2p2, 6.7p4)"))),
             _ => Ok(()),
         }
     }
@@ -5455,6 +5476,14 @@ impl<'a> Parser<'a> {
         };
         if clash {
             return Err(self.err(format!("conflicting types for `{name}`: its prototypes differ in `...`, or one with no prototype meets one it cannot (C99 6.7p4, 6.7.5.3p15)")));
+        }
+        // Two prototypes agree in their number of parameters and their
+        // types (6.7.5.3p15), `(void)` a list of none: `int f(void);
+        // int f(int);` was taken.
+        if let (true, Some((old, _))) = (prototyped, &proto) {
+            if !self.params_agree(old, types) {
+                return Err(self.err(format!("conflicting types for `{name}`: its parameters differ from an earlier prototype's (C99 6.7p4)")));
+            }
         }
         if prototyped {
             if let Some(kr) = self.kr_defined.get(name) {
@@ -10083,6 +10112,32 @@ mod tests {
     #[test]
     fn binary_constants_are_refused() {
         assert!(parse("int x = 0b101;").is_err());
+    }
+
+    /// An `enum` names a tag or lists its enumerators (C99 6.7.2.2p1,
+    /// A.2.2); two prototypes of a function agree in their parameters,
+    /// `(void)` a list of none (6.7p4, 6.7.5.3p15).
+    #[test]
+    fn a_bare_enum_and_prototypes_of_other_parameters_are_refused() {
+        for src in ["int f(double d) { return (enum)d; }", "enum x;", "int f(void); int f(int);",
+                    "int f(int); int f(void);", "int f(int); int f(int, int);", "int f(int *); int f(long *);"] {
+            assert!(parse(src).is_err(), "accepted: {src}");
+        }
+        // A name with linkage is an object or a function wherever it is
+        // declared (C99 6.2.2p2, 6.7p4).
+        for src in ["int sf(int); void f(void) { extern int sf; }", "int gv; void f(void) { extern int gv(void); }",
+                    "void f(void) { extern int q(void); } int q;", "void f(void) { extern int q; } int q(void);",
+                    "void f(void) { extern int q; } void g(void) { int q(void); }"] {
+            assert!(parse(src).is_err(), "accepted: {src}");
+        }
+        for src in ["int sf(int); void f(void) { int sf; sf = 1; }", "int q; void f(void) { extern int q; }",
+                    "int h(void); void f(void) { int h(void); }", "typedef int T; void f(void) { extern int T; }"] {
+            assert!(parse(src).is_ok(), "refused: {src}");
+        }
+        for src in ["enum E { A }; int f(double d) { return (enum E)d; }", "int f(int); int f(int a);",
+                    "int g(); int g(int);", "int h(void); int h();", "int k(const int); int k(int);"] {
+            assert!(parse(src).is_ok(), "refused: {src}");
+        }
     }
 
     /// `__FUNCTION__` is GCC's; C99 names the function `__func__`.

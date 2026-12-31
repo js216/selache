@@ -4006,3 +4006,46 @@ fn every_volatile_read_is_made() {
         assert_eq!(loads, n, "{f} makes {loads} loads, not {n}:\n{body}");
     }
 }
+
+/// A compound assignment done in double to a bit-field whose lvalue has
+/// a side effect evaluates that lvalue once (C99 6.5.16.2p3): the
+/// holder's address is kept, through `.` and `->` alike.
+#[test]
+fn a_double_compound_assignment_to_a_bit_field_evaluates_its_lvalue_once() {
+    let src = "struct S { unsigned lo : 3; unsigned bf : 5; int n; };
+               struct S sa[3] = { { 1, 2, 0 }, { 1, 3, 0 }, { 1, 4, 0 } };
+               int calls;
+               struct S *at(int k) { calls++; return &sa[k]; }
+               volatile double h = 1.5;
+               int main(void) {
+                 int i = 0;
+                 sa[i++].bf += 2.5;
+                 at(2)->bf *= h;
+                 sa[i++].bf -= 1LL;
+                 return sa[0].bf * 10000 + sa[1].bf * 1000 + sa[2].bf * 100 + i * 10 + calls
+                        + (sa[0].lo + sa[1].lo + sa[2].lo == 3 ? 0 : 5000000);
+               }";
+    let run = run(src);
+    assert_eq!(run.r0, 4 * 10000 + 2 * 1000 + 6 * 100 + 20 + 1, "{}", run.asm);
+}
+
+/// A complex compound assignment evaluates its target once (C99
+/// 6.5.16.2p3), a call in it or another side effect: `*at() += w` was
+/// refused, `z[i++] += w` stepped i twice.
+#[test]
+fn a_complex_compound_assignment_evaluates_its_target_once() {
+    let src = "float _Complex z[3];
+               int calls;
+               float _Complex *at(int k) { calls++; return &z[k]; }
+               int main(void) {
+                 int i = 0;
+                 z[0] = 1.0f; z[1] = 2.0f; z[2] = 3.0f;
+                 z[i++] += 4.0f;
+                 *at(2) *= 2.0f;
+                 at(1)[0] -= 1.0f;
+                 float *re = (float *)z;
+                 return (int)re[0] * 1000 + (int)re[2] * 100 + (int)re[4] * 10 + i + calls * 10000;
+               }";
+    let run = run(src);
+    assert_eq!(run.r0, 2 * 10000 + 5 * 1000 + 100 + 60 + 1, "{}", run.asm);
+}

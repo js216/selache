@@ -514,6 +514,9 @@ impl Preprocessor {
                             msg: format!("#undef {name} (C99 6.10.8p4)"),
                         });
                     }
+                    if name == "__VA_ARGS__" {
+                        return Err(Error::Preprocess { file: current_filename.clone(), line: current_line, msg: VA_ARGS_OUTSIDE.to_string() });
+                    }
                     self.defines.remove(name);
                     output.push('\n');
                     continue;
@@ -631,6 +634,9 @@ impl Preprocessor {
             }
 
             // Regular line: expand macros and emit (use comment-stripped version).
+            if names_va_args(&line) {
+                return Err(Error::Preprocess { file: current_filename.clone(), line: current_line, msg: VA_ARGS_OUTSIDE.to_string() });
+            }
             let expanded = self.expand_macros(&line, &current_filename, current_line)?;
             if expanded.contains(PRAGMA_OPEN) {
                 for (k, part) in expanded.split(PRAGMA_OPEN).enumerate() {
@@ -810,6 +816,9 @@ impl Preprocessor {
         }
         if is_reserved_macro_name(name) {
             return Err(Error::Preprocess { file: filename.to_string(), line, msg: format!("#define {name} (C99 6.10.8p4)") });
+        }
+        if name == "__VA_ARGS__" {
+            return Err(Error::Preprocess { file: filename.to_string(), line, msg: VA_ARGS_OUTSIDE.to_string() });
         }
 
         // Function-like macro: name immediately followed by '('.
@@ -1461,7 +1470,8 @@ impl Preprocessor {
                 if let Some(def) = self.defines.get(ident) {
                     match def.clone() {
                         MacroDef::Object(value) => {
-                            let value = paste_object_body(&value);
+                            let value = paste_object_body(&value)
+                                .map_err(|msg| Error::Preprocess { file: filename.to_string(), line: line_num, msg })?;
                             let mut new_expanding = expanding.clone();
                             new_expanding.insert(Macros::key(ident).into_owned());
                             let expanded = self.expand_macros_inner(
@@ -1560,7 +1570,8 @@ impl Preprocessor {
                                     &args,
                                     &expanded_args,
                                     variadic,
-                                );
+                                )
+                                .map_err(|msg| Error::Preprocess { file: filename.to_string(), line: line_num, msg })?;
                                 let mut new_expanding = expanding.clone();
                                 new_expanding.insert(Macros::key(ident).into_owned());
                                 let expanded = self.expand_macros_inner(
@@ -2096,6 +2107,28 @@ fn is_c_keyword_or_type(ident: &str) -> bool {
     )
 }
 
+const VA_ARGS_OUTSIDE: &str = "__VA_ARGS__ outside the replacement list of a variadic macro (C99 6.10.3p5)";
+
+/// Whether `line` names `__VA_ARGS__` outside its literals.
+fn names_va_args(line: &str) -> bool {
+    let b = line.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        if matches!(b[i], b'"' | b'\'') {
+            i = literal_end(b, i);
+        } else if ident_start(b[i]) {
+            let n = b[i..].iter().take_while(|&&c| ident_byte(c)).count();
+            if &line[i..i + n] == "__VA_ARGS__" {
+                return true;
+            }
+            i += n;
+        } else {
+            i += 1;
+        }
+    }
+    false
+}
+
 /// C99 6.10.8p4: `defined` and the predefined macro names of 6.10.8.
 fn is_reserved_macro_name(name: &str) -> bool {
     matches!(
@@ -2544,7 +2577,7 @@ fn substitute_params(
     args: &[String],
     expanded_args: &[String],
     variadic: bool,
-) -> String {
+) -> std::result::Result<String, String> {
     // Build the variadic argument text (trailing args beyond named params).
     let va_args_text = if variadic && args.len() > params.len() {
         args[params.len()..].join(", ")
@@ -2688,7 +2721,7 @@ fn literal_end(b: &[u8], i: usize) -> usize {
 
 /// An object-like macro's replacement list with each of its `##` (or
 /// `%:%:`) operators applied (C99 6.10.3.3p3).
-fn paste_object_body(body: &str) -> String {
+fn paste_object_body(body: &str) -> std::result::Result<String, String> {
     let b = body.as_bytes();
     let mut marked = String::with_capacity(body.len());
     let mut i = 0;
@@ -2707,10 +2740,13 @@ fn paste_object_body(body: &str) -> String {
     paste(&marked)
 }
 
-/// `subst` joined across each PASTE, its placemarkers then dropped.
-fn paste(subst: &str) -> String {
+/// `subst` joined across each PASTE, its placemarkers then dropped; an
+/// error when a paste makes no single preprocessing token (C99
+/// 6.10.3.3p3: `"a" ## "b"` and `+ ## -` are undefined, and gcc and
+/// clang refuse them).
+fn paste(subst: &str) -> std::result::Result<String, String> {
     if !subst.contains(PASTE) {
-        return drop_placemarkers(subst);
+        return Ok(drop_placemarkers(subst));
     }
     let mut result = String::new();
     let sb = subst.as_bytes();
@@ -2747,6 +2783,18 @@ fn paste(subst: &str) -> String {
                 // The pasted token is the left's last and the right's
                 // first; the right's next token stays its own (C99
                 // 6.10.3.3p3): `1.0e ## +1` is `1.0e+` and `1`.
+                if let Some(at) = last_token_start(&result) {
+                    let joined = format!("{}{}", &result[at..], &subst[i..i + n]);
+                    // GNU's `, ## __VA_ARGS__` keeps the comma before
+                    // the arguments as its own token.
+                    if &result[at..] != "," && !pastes_into_one(&joined, result.len() - at) {
+                        return Err(format!(
+                            "`{}` ## `{}` makes `{joined}`, which is no single preprocessing token (C99 6.10.3.3p3)",
+                            &result[at..],
+                            &subst[i..i + n]
+                        ));
+                    }
+                }
                 result.push_str(&subst[i..i + n]);
                 i += n;
                 if subst[i..].chars().next().is_some_and(|c| joins(&result, c)) {
@@ -2758,7 +2806,40 @@ fn paste(subst: &str) -> String {
         }
     }
 
-    drop_placemarkers(&result)
+    Ok(drop_placemarkers(&result))
+}
+
+/// Where the last pp-token of `text` starts, white space and the
+/// preprocessor's own markers passed over.
+fn last_token_start(text: &str) -> Option<usize> {
+    let b = text.as_bytes();
+    let (mut i, mut last) = (0, None);
+    while i < b.len() {
+        if b[i].is_ascii_whitespace() || (1..=6).contains(&b[i]) {
+            i += 1;
+            continue;
+        }
+        last = Some(i);
+        i += match first_token_len(b, i) {
+            Some(n) if n > 0 => n,
+            _ => text[i..].chars().next().map_or(1, char::len_utf8),
+        };
+    }
+    last
+}
+
+/// Whether the paste `text`, its left operand the first `left` bytes,
+/// begins with one preprocessing token that takes in more than the left
+/// operand: `+` and `=` make `+=`, `+` and `-` stay two.  The right
+/// operand is known here only as the text it starts, so `l ## 1` before
+/// `.a` is `l1` and `.a`, as it is.  A wide literal's `L` and its quotes
+/// are one.
+fn pastes_into_one(text: &str, left: usize) -> bool {
+    let b = text.as_bytes();
+    if b.len() > 1 && b[0] == b'L' && matches!(b[1], b'"' | b'\'') {
+        return left == 1 && literal_end(b, 1) == b.len();
+    }
+    first_token_len(b, 0).is_some_and(|n| n > left)
 }
 
 /// The length of the pp-token at `b[i]`, when it is one of an identifier,
@@ -3021,14 +3102,16 @@ fn pp_char_unit(bytes: &[u8], i: &mut usize) -> u32 {
 /// The bytes of a narrow character constant whose opening quote is just
 /// before `bytes[*i]`, in one int as the lexer gathers them, and how many
 /// there were; `*i` moves past the closing quote.
-fn pp_char_constant(bytes: &[u8], i: &mut usize) -> (u32, usize) {
+/// None for one with no closing quote or no character (C99 6.4.4.4p1).
+fn pp_char_constant(bytes: &[u8], i: &mut usize) -> Option<(u32, usize)> {
     let (mut v, mut n) = (0u32, 0usize);
     while *i < bytes.len() && bytes[*i] != b'\'' {
         v = (v << 8) | (pp_char_unit(bytes, i) & 0xFF);
         n += 1;
     }
+    let closed = *i < bytes.len();
     *i = (*i + 1).min(bytes.len());
-    (v, n)
+    (closed && n > 0).then_some((v, n))
 }
 
 /// A wide character constant's value: the code point of its last
@@ -3138,8 +3221,12 @@ fn tokenize_expr(expr: &str) -> Vec<ExprToken> {
             // (C99 6.10.1p3, 6.4.4.4p10): one char a signed plain char's,
             // several their bytes in an int, `'ab'` 0x6162.
             b'\'' => {
+                let start = i;
                 i += 1;
-                let (chars, n) = pp_char_constant(bytes, &mut i);
+                let Some((chars, n)) = pp_char_constant(bytes, &mut i) else {
+                    tokens.push(ExprToken::Bad(String::from_utf8_lossy(&bytes[start..i]).into_owned()));
+                    continue;
+                };
                 let val = match n {
                     1 => i64::from(chars as u8 as i8),
                     _ => i64::from(chars as u32 as i32),
@@ -4071,6 +4158,40 @@ mod tests {
         let result = pp.process(src, "test.c").unwrap();
         assert!(result.contains("int a_only = 1;"));
         assert!(!result.contains("int ab = 1;"));
+    }
+
+    /// A paste makes one preprocessing token or the program is refused
+    /// (C99 6.10.3.3p3); `__VA_ARGS__` stands only in a variadic
+    /// macro's replacement list (6.10.3p5); a character constant in
+    /// `#if` is closed and holds a character (6.4.4.4p1); the bytes the
+    /// preprocessor marks with are no placemarkers in the source.
+    #[test]
+    fn pastes_va_args_char_constants_and_marker_bytes() {
+        let refused = |src: &str, why: &str| {
+            let e = Preprocessor::new().process(src, "t.c").expect_err(src);
+            assert!(e.to_string().contains(why), "{src}: {e}");
+        };
+        refused("#define P(a, b) a ## b\nint x = P(\"a\", \"b\");\n", "(C99 6.10.3.3p3)");
+        refused("#define P(a, b) a ## b\nint x = 1 P(+, -) 2;\n", "(C99 6.10.3.3p3)");
+        refused("#define P(a, b) a ## b\nint x = 1 P(/, /) 2;\n", "(C99 6.10.3.3p3)");
+        refused("#define Q \"a\" ## \"b\"\nchar *q = Q;\n", "(C99 6.10.3.3p3)");
+        refused("#define __VA_ARGS__ 1\n", "(C99 6.10.3p5)");
+        refused("#undef __VA_ARGS__\n", "(C99 6.10.3p5)");
+        refused("int __VA_ARGS__;\n", "(C99 6.10.3p5)");
+        refused("#if 'ab\n#endif\n", "(C99 6.10.1p2)");
+        refused("#if ''\n#endif\n", "(C99 6.10.1p2)");
+        let ok = |src: &str| Preprocessor::new().process(src, "t.c").expect(src);
+        let out = ok("#define P(a, b) a ## b\nint P(x, 1) = P(1, 2); char *w = P(L, \"w\");\nP(<, <=)\n");
+        assert!(out.contains("int x1 = 12; char *w = L\"w\";") && out.contains("<<="), "{out}");
+        // The right operand is the argument alone: `l ## 1` before `.a`
+        // is `l1` and `.a` (tinycc's 131_return_struct_in_reg).
+        assert!(ok("#define M(S) l##S.a\nint x = M(1);\n").contains("l1.a"));
+        assert!(ok("char *s = \"__VA_ARGS__\";\n").contains("\"__VA_ARGS__\""));
+        assert!(ok("#if 'a' == 97\nint a;\n#endif\n").contains("int a;"));
+        // A raw control byte 1 in a literal is that byte, outside one a
+        // stray backslash: it stood for a placemarker and vanished.
+        assert!(ok("char s[] = \"a\u{1}b\";\n").contains("\"a\\001b\""));
+        assert!(ok("int x\u{1};\n").contains("x\\001"));
     }
 
     #[test]

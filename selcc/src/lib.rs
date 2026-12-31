@@ -24544,6 +24544,21 @@ mod tests {
     /// refused even in a static function that a pass inlines into one
     /// below the declaration; a prototype or a block-scope extern above
     /// the use declares it.
+    /// A reserved name is declared before its call like any other
+    /// (C99 6.5.1p2, 6.5.2.2): `__asm__("nop")` was a call to a function
+    /// `__asm__`.  An enumeration constant has type int (6.7.2.2p3), so
+    /// that `*E1` is refused as `*1` is.
+    #[test]
+    fn reserved_names_are_declared_and_enumerators_are_ints() {
+        for src in ["int f(int i) { __asm__(\"nop\"); return i; }", "int f(int i) { return __foo(i); }",
+                    "enum E { E0, E1 }; int f(void) { return *E1; }", "enum E { E0, E1 }; int f(void) { return E1[0]; }",
+                    "enum E { E0, E1 }; int f(void) { return E1.a; }", "enum E { E0, E1 }; int f(void) { return E1 = 2; }"] {
+            assert!(crate::compile_to_asm(src, "r.c", &Default::default()).is_err(), "accepted: {src}");
+        }
+        crate::compile_to_asm("enum E { E0, E1 }; int __g(int);\nint f(int i) { return __g(E1 + i * E0) + ~E1 + -E1 + !E0; }",
+                              "r.c", &Default::default()).expect("valid");
+    }
+
     #[test]
     fn names_are_in_scope_from_their_declaration_on() {
         let refused = |src: &str, why: &str| {
@@ -26270,6 +26285,26 @@ mod tests {
             ".VAR i. = 0x5F800000;", ".VAR k. = 0xD3800000;", ".VAR j. = 0x00000000;\n.VAR = 0x43F00000;",
             ".VAR l. = 0x00000000;\n.VAR = 0x43F00000;", ".VAR s. = 0x4F32D05E;", ".VAR e. = 0x53800000;",
             ".VAR n. = 0x4B800000;", ".VAR m. = 0x4F32D05E;",
+        ] {
+            assert!(asm.contains(line), "{line}: {asm}");
+        }
+    }
+
+    /// A packed floating member at a sub-word offset holds its value as
+    /// the member's type (C99 6.7.8p11): `2` by position is 2.0f, not
+    /// the bits of 2, and a double or a float _Complex constant goes
+    /// down byte by byte instead of being refused.
+    #[test]
+    fn a_packed_floating_member_holds_its_converted_value() {
+        let asm = asm_of(
+            "#pragma pack(1)\nstruct P { char c; float f; } q = { 1, 2 };\nstruct D { char c; double d; } r = { 1, 2.5 };\n\
+             struct Z { char c; float _Complex z; } z = { 1, 2.0f };\nstruct E { char c; float f; } e = { .c = 1, .f = 2 };\n#pragma pack()\n",
+        );
+        for line in [
+            ".VAR q. = 0x00000001;\n.VAR = 0x00000040;",
+            ".VAR r. = 0x00000001;\n.VAR = 0x04000000;\n.VAR = 0x00000040;",
+            ".VAR z. = 0x00000001;\n.VAR = 0x00000040;\n.VAR = 0x00000000;",
+            ".VAR e. = 0x00000001;\n.VAR = 0x00000040;",
         ] {
             assert!(asm.contains(line), "{line}: {asm}");
         }
