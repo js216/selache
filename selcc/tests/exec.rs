@@ -4212,3 +4212,49 @@ fn a_later_designator_inside_an_earlier_list() {
         }";
     assert_eq!(exec(src), 0x55);
 }
+
+/// An address taken inside a call's argument list: the callee stores
+/// through it, so the local is read back from memory after the call.
+#[test]
+fn an_address_passed_in_a_call_is_read_back() {
+    let src = "static int set(int *p, int k) { *p = k; return 0; }
+        static int add(int a, int b) { return a + b; }
+        int main(void) { int x = 1, y = 2; int r = add(set(&x, 40), set(&y, 3)); return x + y + r; }";
+    assert_eq!(exec(src), 43);
+}
+
+/// A call the compiler works out at compile time keeps what the callee
+/// stores through a pointer argument (item 206): the caller reads it.
+#[test]
+fn a_store_through_an_argument_of_a_folded_call() {
+    let src = "struct T { int a, b; };
+        static int put(int *p, int k) { *p = k; return 7; }
+        static int g;
+        static struct T mk(int k) { g = k; struct T t = { k, k + 1 }; return t; }
+        int main(void) { int x = 1; put(&x, 40); int y = 2; int r = put(&y, 3); struct T t = mk(5); return x * 1000 + y * 100 + r * 10 + t.b - g; }";
+    assert_eq!(exec(src), 40000 + 300 + 70 + 1);
+}
+
+/// Calls the compiler works out at compile time keep every side effect
+/// the caller can see (item 206): stores through pointer arguments, to
+/// globals, statics and volatile objects, in calls nested in arguments
+/// and in other calls, each in the order the program makes them.
+#[test]
+fn folded_calls_keep_their_side_effects() {
+    let v = [
+        ("int g; static int put(int k) { g = k; return 0; } int main(void) { put(40); return g; }", 40),
+        ("static int put(int k) { static int s; s += k; return s; } int main(void) { put(40); return put(2); }", 42),
+        ("volatile int vg; static int put(int k) { vg = k; return 0; } int main(void) { put(40); return vg; }", 40),
+        ("static int put(int *p, int k) { *p += k; return *p; } int main(void) { int a[3] = {1,2,3}; put(&a[1], 40); put(a, 5); return a[0] * 100 + a[1] + a[2]; }", 645),
+        ("static int in(int *p) { *p = 9; return 1; } static int out(int *p) { return in(p) + *p; } int main(void) { int x = 1; int r = out(&x); return x * 100 + r; }", 910),
+        ("static int put(int *p, int k) { *p = k; return 0; } int main(void) { int x = 1; int r = put(&x, 4) + put(&x, x + 1); return x * 10 + r; }", 50),
+        ("struct S { int a; }; static int put(struct S *p, int k) { p->a = k; return 0; } int main(void) { struct S s = { 1 }; put(&s, 40); return s.a; }", 40),
+        ("static int put(int *p, int k) { *p = k; return 0; } int main(void) { int x = 1; int *q = &x; put(q, 40); return *q + x; }", 80),
+        ("static int bump(int *p) { return (*p)++; } int main(void) { int x = 5; int r = bump(&x) + bump(&x); return x * 100 + r; }", 711),
+        ("static int put(char *p) { p[0] = 'a'; p[1] = 0; return 0; } int main(void) { char b[4] = \"xyz\"; put(b); return b[0] + b[2]; }", 97 + 122),
+        ("static int put(int *p) { *p = 3; return 0; } static int twice(int *p) { put(p); return *p * 2; } int main(void) { int x = 1; return twice(&x) + x; }", 9),
+    ];
+    for (src, want) in v {
+        assert_eq!(exec(src), want, "{src}");
+    }
+}

@@ -8054,7 +8054,13 @@ fn eval_const_scalar_function_call_exprs_within(
             .last_mut()?
             .insert("__sel_va_args".to_string(), bound);
     }
+    // The body runs on a copy of the caller's scopes, taken again now
+    // that the arguments' own side effects are in them: what it stores
+    // through a pointer argument is the caller's own object, so the
+    // copy goes back once the body is done (item 206).
+    call_scopes[..scopes.len()].clone_from_slice(scopes);
     let value = eval_const_scalar_block_stmts(&function.body, &mut call_scopes, ctx)??;
+    scopes.clone_from_slice(&call_scopes[..scopes.len()]);
     Some(eval_integer_cast(&resolve_optimizer_typedefs(&function.return_type, ctx.typedefs), value))
 }
 
@@ -8280,8 +8286,11 @@ fn eval_const_struct_function_call_within(
             },
         );
     }
+    call_scopes[..scopes.len()].clone_from_slice(scopes);
     call_scopes.push(params);
     let values = eval_const_struct_block_stmts(&function.body, &ret_ty, &mut call_scopes, ctx)?;
+    // As for a scalar call: the caller sees what the body stored.
+    scopes.clone_from_slice(&call_scopes[..scopes.len()]);
     Some((ret_ty, values))
 }
 
