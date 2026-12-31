@@ -1197,6 +1197,14 @@ struct ConflictCache {
     /// The entries each set has taken since it was last empty, the
     /// first three (`other_since_empty`).
     since_empty: [[Option<u32>; 3]; 16],
+    /// Whether the access's fetch put off was one a taken branch at most
+    /// three instructions after the access flushed, and whether each
+    /// entry was filled so (`share_full`).
+    squash: bool,
+    squashed: [[bool; 2]; 16],
+    /// The way each set's fills take next, as `lru` but not moved by
+    /// hits (`share_full`).
+    next_fill: [u8; 16],
 }
 
 /// The mark of a loop's virtual entry (`ConflictCache::fetch`).
@@ -1260,6 +1268,28 @@ impl ConflictCache {
         self.sets[Self::set(addr)].iter().all(|e| e.is_some_and(|e| isa(e) == isa(addr)))
     }
 
+    /// Whether the address's set is full (`set_full`) for an adjacent
+    /// pair's second to share the first's miss (see `straight_pm`).
+    /// Not where the way the set's fills take next, hits not counted
+    /// (`next_fill`), holds an entry filled for a fetch a taken branch
+    /// soon after its access flushed (`squash`): that entry is no
+    /// fetch's, as if the way were free (the board,
+    /// 2026-12-30, item 134's grids g17 to g20: after FLUSH CACHE two PM
+    /// loads 48 short words apart, a jump to code in L1 block 1 and
+    /// back, then an adjacent pair keyed in their set: with the jump
+    /// right after the first load, or right after the second and a load
+    /// in block 1 code replacing the first, the pair pays both misses;
+    /// with the jump after the second alone, or the block 1 load in the
+    /// first's way and the second after the jump, it shares; item 129's
+    /// grid g1, the harness's printf load replacing an earlier block's
+    /// first key, its second key two before the jump out, the same; so
+    /// two such keys of earlier blocks; but one beside an entry of the
+    /// harness's that its loops hit after, the pair sharing).
+    fn share_full(&self, addr: u32) -> bool {
+        let k = Self::set(addr);
+        self.set_full(addr) && !self.squashed[k][self.next_fill[k] as usize]
+    }
+
     /// Whether a lookup right after a branch finds the address's set
     /// full (see where `Machine` charges the conflict misses due): both
     /// ways hold an entry, or one entry a later run of the loop that
@@ -1300,6 +1330,7 @@ impl ConflictCache {
                     self.mru[k] = None;
                 }
                 self.proven[k][w] = false;
+                self.squashed[k][w] = false;
             }
         }
     }
@@ -1343,6 +1374,7 @@ impl ConflictCache {
             }
             self.lru[k] = 1 - w as u8;
             self.proven[k][w] = true;
+            self.squashed[k][w] = false;
             // Only a hardware loop's hit makes the way the set's last
             // used: a jump loop's does not keep a later loop of one
             // instruction from replacing it (the board, 2026-12-27, item
@@ -1385,7 +1417,9 @@ impl ConflictCache {
                 self.sets[k][1 - w] = Some(unit);
                 self.reused[k][1 - w] = false;
                 self.proven[k][1 - w] = false;
+                self.squashed[k][1 - w] = false;
                 self.lru[k] = w as u8;
+                self.next_fill[k] = w as u8;
                 if self.clock < self.filled_at[k] + 4 && (!self.last_pass || one) && !cold {
                     return false;
                 }
@@ -1459,7 +1493,9 @@ impl ConflictCache {
         self.note_fill(k, unit);
         self.sets[k][w] = Some(unit);
         self.reused[k][w] = false;
+        self.squashed[k][w] = self.squash && unit & 0x8000_0000 == 0;
         self.lru[k] = 1 - w as u8;
+        self.next_fill[k] = 1 - w as u8;
         // The virtual entry of an adjacent pair's paying second (see
         // `straight_pm`) is the one its set replaces next, the first's own kept,
         // where the pair ends its run of PM accesses (the board,
@@ -1481,6 +1517,7 @@ impl ConflictCache {
         // (grid c49), the key stays).
         if unit & 0x8000_0000 != 0 && self.run_end && !self.weak[k] {
             self.lru[k] = w as u8;
+            self.next_fill[k] = w as u8;
         }
         // One pass of a loop of three instructions, its access not the
         // body's first, leaves a second entry in the free way, one no
@@ -1495,7 +1532,9 @@ impl ConflictCache {
             self.sets[k][1 - w] = Some(unit | LOOP_VIRTUAL);
             self.reused[k][1 - w] = false;
             self.proven[k][1 - w] = false;
+            self.squashed[k][1 - w] = false;
             self.lru[k] = 1 - w as u8;
+            self.next_fill[k] = 1 - w as u8;
         }
         self.filled_at[k] = self.clock;
         self.fill_epoch[k] = self.epoch;
@@ -12971,6 +13010,9 @@ impl<'p> Machine<'p> {
             self.conflict_cache.body = tiny;
             self.conflict_cache.set_place(place);
             self.conflict_cache.branched = key & 0x8000_0000 != 0 && !in_line && near_branch;
+            // Not for a jump closing a loop over the access: its next
+            // pass fetches the unit (`squash`).
+            self.conflict_cache.squash = !in_line && near_branch && (forward || !(self.jumps_at(self.branch_pc) && self.on_path(pc, key)));
             // The access two to four instructions before a conditional
             // branch that waited for flags set before the access.
             // An exclusive access whose own flags the branch waited for
@@ -13002,6 +13044,7 @@ impl<'p> Machine<'p> {
                 self.conflict_cache.fetch(key)
             };
             self.conflict_cache.branched = false;
+            self.conflict_cache.squash = false;
             if let Some(i) = self.no_fill.iter().position(|&u| u == key) {
                 self.no_fill.swap_remove(i);
                 self.conflict_cache.forget(key);
@@ -14032,7 +14075,7 @@ impl<'p> Machine<'p> {
                         // seen late; item 97's e10: a jump loop of two PM
                         // loads, the branch two on, pays both every pass).
                         let held = self.conflict_cache.holds(unit_end + 3) && !(1..=2).any(|n| self.changes_flow(self.ahead_of(pc, n)));
-                        if at + 1 == self.instret && !isa && phase != 0 && fits && (self.conflict_cache.set_full(unit_end + 3) || held) {
+                        if at + 1 == self.instret && !isa && phase != 0 && fits && (self.conflict_cache.share_full(unit_end + 3) || held) {
                             k = prev;
                             shared = true;
                             self.pm_shared_at = self.instret;
@@ -22542,6 +22585,75 @@ mod tests {
         };
         assert_eq!(t(false), (16, 16));
         assert_eq!(t(true), (8, 16));
+    }
+
+    /// An entry filled for a fetch that a taken branch right after its
+    /// PM access flushed does not make its set full for a pair's sharing
+    /// where it is the way the set replaces next: after FLUSH CACHE, a PM
+    /// load with a jump to code in L1 block 1 right after it, back, a
+    /// second load keyed in the set, then an adjacent pair keyed there
+    /// pays both misses; with a load in the block 1 code filling the free
+    /// way, replaced by the second, it shares (the board, 2026-12-30,
+    /// item 134's grid g20: 8 and 7 cycles).
+    #[test]
+    fn a_branch_flushed_entry_next_out_does_not_fill_its_set() {
+        let t = |away_load: bool| {
+            // Entered by a jump, as the grid's blocks are.
+            let head = ["I8 = 0x2C2B10", "M9 = 0", "I9 = 0x2C2B20", "M8 = 0", "I0 = 0x2C2AF8", "M1 = 0", "I1 = 0x2C2AF0", "M0 = 0",
+                        "R2 = 8", "JUMP (PC, 3)", "I12 = 0x2C2B00", "FLUSH CACHE", "NOP"];
+            assert_eq!(laid_out_len("JUMP (PC, 3)"), 3);
+            // The first load keyed 0x121CD1, the second 0x121D11.
+            let ld = 0x12_1CC7;
+            let base = ld - head.iter().map(|s| laid_out_len(s)).sum::<u32>();
+            let load = "R12 = PM(I8, M9)";
+            let back_to = ld + laid_out_len(load) + 3;
+            let away = format!("JUMP (PC, 0x{:X})", 0x16_0000 - (ld + laid_out_len(load)));
+            assert_eq!(laid_out_len(away.as_str()), 3);
+            let mut v = head.to_vec();
+            v.extend([load, away.as_str()]);
+            v.extend(["NOP"; 61]);
+            v.push(load);
+            v.extend(["NOP"; 40]);
+            v.extend(["R14 = EMUCLK", "R13 = DM(M0, I1)", "PM(I9, M8) = R3 (SW)", "BITDEP R4 BY R2, R2 = DM(I0, M1), R3 = PM(I8, M9)",
+                      "R6 = BFFWRP", "R15 = EMUCLK"]);
+            let mut p = program_laid_out(base, &v);
+            // In block 1, keyed 0x160021 where it loads.
+            let mut w = vec!["NOP"; 24];
+            w.push(if away_load { "R1 = PM(0x1E, I12)" } else { "NOP" });
+            w.extend(["NOP"; 8]);
+            let end = 0x16_0000 + w.iter().map(|s| laid_out_len(s)).sum::<u32>();
+            let back = format!("JUMP (PC, -0x{:X})", end - back_to);
+            w.push(back.as_str());
+            p.code.extend(program_laid_out(0x16_0000, &w).code);
+            let p = Box::leak(Box::new(p));
+            let mut m = zeroed(p);
+            assert_eq!(m.run(10_000), Stop::Halted);
+            m.rf(15).wrapping_sub(m.rf(14))
+        };
+        assert_eq!(t(false), 8);
+        assert_eq!(t(true), 7);
+    }
+
+    /// Hits do not move the way that test looks at: an entry of a loop's
+    /// beside one so filled, hit after that fill, leaves the set full for
+    /// the sharing; two so filled do not (the board, item 129's grid g1,
+    /// as `share_full` says).
+    #[test]
+    fn hits_leave_the_way_a_branch_flushed_entry_is_judged_by() {
+        let (a, b, c) = (0x18_04BC, 0x12_1CDC, 0x12_1CEC);
+        let mut x = ConflictCache::default();
+        assert!(!x.fetch(a));
+        x.squash = true;
+        assert!(!x.fetch(b));
+        x.squash = false;
+        for _ in 0..3 {
+            assert!(x.fetch(a));
+        }
+        assert!(x.share_full(c));
+        let mut y = ConflictCache { squash: true, ..ConflictCache::default() };
+        assert!(!y.fetch(b));
+        assert!(!y.fetch(b + 16));
+        assert!(!y.share_full(c));
     }
 
     /// In SIMD each element's AC condition read from an ASTAT written
