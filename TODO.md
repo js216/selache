@@ -80,11 +80,6 @@
    (subnormals, near-overflow, poles, odd and even symmetry), and
    enforce a stated bound per function.
 
-149. [tooling] Placement: the same program linked at other addresses,
-   alignments and memory blocks must give the same results on the
-   board and in selsim (only cycles may differ).  Run each fuzz case
-   at a second, randomly chosen placement.
-
 152. [tooling] Code baselines (as lcc's testbed keeps them): store
    each corpus case's generated code (a hash and size per function)
    and report every case whose code changed with each selcc commit.
