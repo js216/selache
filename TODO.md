@@ -42,6 +42,16 @@
 
 # New items (other)
 
+199. [tooling] Diagnostics past the parser are placed at their
+   statement's first line, not at the operand: an `if` whose second
+   line compares a void call is reported on the `if` line
+   (gcc_reject_pr56989), and a macro call spanning lines puts what
+   follows it on its first line (gcc_reject_cpp_separate_1, a stray
+   `,` after a call of an empty macro).  Their @error states selcc's
+   line for now.  Give expressions (or the preprocessor's joined
+   lines) a place of their own, then move those two annotations to
+   the operand's line.
+
 137. [perf] selsim speed.  Every fuzz case, corpus A/B and exec test
    runs through selsim, and both machines are CPU-bound (what share
    of that is selsim is not yet measured).  Measure first: that
@@ -59,17 +69,6 @@
    runs the workspace tests and a short run of each fuzzer lane.  A
    change nothing detects is a gap: file it with what test would
    catch it.
-
-142. [tooling] Reject cases check only that selcc refuses with some
-   diagnostic (run.py's @rejects).  Like gcc's dg-error, each case
-   should name the line and a pattern of the expected error, so a
-   refusal on the wrong line or for the wrong reason fails.  The
-   expected text is selcc's own wording, checked by hand per case
-   class against the C standard's constraint.  Also a lane comparing
-   selcc's warnings with gcc's and clang's on the same programs
-   (differential warning testing found 60 gcc and 39 clang bugs).
-   invalid_fuzz.py's log gives selcc's first error per breaker and
-   form, a start for the expected text per case class.
 
 143. [tooling] Fuzz with overflow checks: Cargo.toml has no [profile],
    so the release builds the fuzzers use wrap integer overflow
