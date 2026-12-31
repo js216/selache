@@ -27,7 +27,7 @@
 
 # New items (from fuzzing)
 
-191. [sim] selsim has no L1 instruction cache: with SHL1C_CFG = 0x41
+193. [sim] selsim has no L1 instruction cache: with SHL1C_CFG = 0x41
    then 0x1 the board runs L2 code 1.3-3.9x faster (set 403 kinds;
    a firmware's stream_kick 356 -> 228 cycles a call, a 12-line cold
    sweep 1715 -> 438), and selsim runs it as uncached.  selsim also
