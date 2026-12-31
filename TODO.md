@@ -90,11 +90,6 @@
    change nothing detects is a gap: file it with what test would
    catch it.
 
-141. [tooling] Find rate per lane: a report of new failures per fuzzer
-   lane per day, from the logs here and on the second machine.  A
-   lane with no find for a week gets its generator extended or
-   replaced (as csmith and yarpgen were by the directed lanes).
-
 142. [tooling] Reject cases check only that selcc refuses with some
    diagnostic (run.py's @rejects).  Like gcc's dg-error, each case
    should name the line and a pattern of the expected error, so a
@@ -465,3 +460,41 @@
    item 144's round trip).  Encode every compute that fits Type 2b in
    it, check the board runs it the same (insn_fuzz, item 162), and
    measure the code size and cycles it saves on the corpus.
+
+194. [tooling] boot_fuzz has found no failure since its log began
+   (2026-12-23, 340k images; find_rate.py).  The lane runs only
+   --offline, so nothing it makes is booted in selsim or on the
+   board, and its images hold no NO_INIT or ZERO_INIT section,
+   nothing in L1 blocks 0 and 1, at most 12 sections, and only the
+   one -proc of $SEL_PROC.  Run it part time with --sim and make
+   those.  Found-by: find_rate.py (item 141).
+
+195. [tooling] csmith's aggregate lane (run.py fuzz p=aggregate) has
+   shown no new kind of failure since 2026-12-18 (126k cases in the
+   last week; find_rate.py).  new_csmith.py's CSMITH_FLAGS keep
+   pointers and bitfields out of it, and csmith writes no float
+   without --float, so it never makes a pointer to a struct or a
+   member, a bitfield member (only a union read through another
+   member depends on its allocation unit), or a float or double
+   member.  Give the lane draws with those.  Found-by: find_rate.py
+   (item 141).
+
+196. [tooling] The yarpgen lane has shown no new kind of failure
+   since 2026-12-18 (142k cases in the last week; find_rate.py),
+   and those were an LDF error every lane showed that day.
+   new_yarpgen.py runs YARPGen with --max-array-dims=2 and no
+   alignment attributes, and YARPGen writes only integer loop nests
+   over arrays: no float, struct, pointer or call but the test
+   function.  Raise the array dimensions to what YARPGen takes and
+   the static data to what the board holds, and give the directed
+   lanes loop nests of the kinds it leaves out.  Found-by:
+   find_rate.py (item 141).
+
+197. [tooling] link_fuzz has shown no new kind of failure since
+   2026-12-23 and none at all since 2026-12-24 (429k cases in the
+   last week; find_rate.py).  Its descriptions never use KEEP or
+   FILL values but 0x1, its links never pass -e (seld's section
+   elimination in gc.rs), and its fuzz objects are all assembly
+   given on the command line: none comes from an archive member
+   pulled by reference, and none from selcc.  Make those, with the
+   model's rules for each.  Found-by: find_rate.py (item 141).
