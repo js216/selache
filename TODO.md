@@ -1,12 +1,3 @@
-185. [correctness] A static float or double initialized from an
-   unsigned or a 64-bit integer constant gets the wrong value: `float
-   a = 3000000000u;` stores -1294967296.0, `float d = 0xffffffffu;`
-   -1.0, `float b = 1LL << 40;` 0, `double j = 18446744073709551615ull;`
-   -1.0, in a member or an element too (C99 6.3.1.4p2, 6.7.8p11).
-   selcc also takes `float x = (float)(int)&g;`, which is no constant
-   (6.6p8), and stores g's address as x.  Found by the invalid-C lane
-   (item 139, xtest/invalid_fuzz.py seed 2275, the address form).
-
 # New items (from fuzzing)
 
 164. [correctness] A local initialized from a volatile read and never
