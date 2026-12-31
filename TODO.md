@@ -393,6 +393,9 @@
    seld refused it (rightly) as data in a code section, logged as
    BUILDFAIL.  Insert mutations before a pragma, not between it and
    its declaration.  Found by run.py fuzz --sim m=4175675390 n=389.
+   Probably fixed since by 72831ecaa (mutations insert above a
+   pragma, found by another seed of the same class): replay this seed
+   on main first and drop the item if it builds.
 
 183. [tooling] pp_fuzz.py and ppfuzz.py (item 145) report as selcc
    errors programs only GNU C takes: a variadic macro called with no
