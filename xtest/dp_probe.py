@@ -33,7 +33,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-REL = Path(os.environ.get("CARGO_TARGET_DIR", HERE.parent / "target")) / "release"
+REL = Path(os.environ.get("CARGO_TARGET_DIR", HERE.parent / "target")) / os.environ.get("SELACHE_PROFILE", "release")
 OUT = HERE / "build" / "dp_probe"
 LIB = HERE / "build" / "sel" / "libxtest_sel.dlb"
 BOARD = Path(os.environ.get("BOARD_PY", HERE / "board.py"))

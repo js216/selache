@@ -83,7 +83,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
-REL = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")) / "release"
+REL = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")) / os.environ.get("SELACHE_PROFILE", "release")
 PROC = os.environ.get("SEL_PROC", "ADSP-21565")
 BAUD_DIV = os.environ.get("BAUD_DIV", "928")
 LDF = ROOT / "libsel" / "link.ldf"

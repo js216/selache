@@ -29,7 +29,7 @@ import volorder
 
 ROOT = Path(__file__).resolve().parent.parent
 # The tools run.py builds with, where CARGO_TARGET_DIR puts them.
-SIM = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")) / "release" / "selsim"
+SIM = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")) / os.environ.get("SELACHE_PROFILE", "release") / "selsim"
 CCLK_PER_SCLK = 8
 SIM_ERR = re.compile(r"@sim_err\s+([0-9]+)(?![0-9.])")
 

@@ -11,7 +11,8 @@ CARGO_TARGET_ROOT := $(R)/$(CARGO_TARGET_DIR)
 else
 CARGO_TARGET_ROOT := $(CARGO_TARGET_DIR)
 endif
-CARGO_RELEASE_DIR := $(CARGO_TARGET_ROOT)/release
+# SELACHE_PROFILE=checked: the tools of cargo --profile checked.
+CARGO_RELEASE_DIR := $(CARGO_TARGET_ROOT)/$(or $(SELACHE_PROFILE),release)
 
 SELCC    ?= $(CARGO_RELEASE_DIR)/selcc
 SELAS    ?= $(CARGO_RELEASE_DIR)/selas

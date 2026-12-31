@@ -26,7 +26,7 @@ import sys
 import tempfile
 
 HERE = pathlib.Path(__file__).resolve().parent
-SELCC = pathlib.Path(os.environ.get("CARGO_TARGET_DIR", HERE.parent / "target")) / "release" / "selcc"
+SELCC = pathlib.Path(os.environ.get("CARGO_TARGET_DIR", HERE.parent / "target")) / os.environ.get("SELACHE_PROFILE", "release") / "selcc"
 HOST = ["-m32", "-std=c99", "-pedantic-errors", "-fsyntax-only"]
 KEEP = HERE / "build" / "syntax_mutations"
 TOKEN = re.compile(r"""

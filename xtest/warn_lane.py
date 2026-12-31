@@ -43,7 +43,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
-REL = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")) / "release"
+REL = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")) / os.environ.get("SELACHE_PROFILE", "release")
 PROC = os.environ.get("SEL_PROC", "ADSP-21565")
 SELCC = [str(REL / "selcc"), "-proc", PROC, "-char-size-8", f"-I{ROOT / 'libsel' / 'include'}"]
 # Compiled, not -fsyntax-only: gcc finds a non-void function's end

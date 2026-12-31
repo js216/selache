@@ -70,7 +70,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
-REL = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")) / "release"
+REL = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")) / os.environ.get("SELACHE_PROFILE", "release")
 PROC = os.environ.get("SEL_PROC", "ADSP-21565")
 # The ADSP-2156x has no exclusive access (the Programming Reference's
 # semaphores give it to the SC57x/58x/59x; on the 2156x board an (EX)

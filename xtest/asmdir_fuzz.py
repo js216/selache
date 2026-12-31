@@ -113,7 +113,7 @@ import asm_words
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
-REL = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")) / "release"
+REL = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")) / os.environ.get("SELACHE_PROFILE", "release")
 PROC = os.environ.get("SEL_PROC", "ADSP-21569")
 
 R_ADDR32, R_PM24, R_PM32, R_PCREL24 = 0x01, 0x0B, 0x0C, 0x0F

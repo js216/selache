@@ -14,3 +14,13 @@ members = [
     "selsyms",
 ]
 resolver = "2"
+
+# Release code with integer overflow checks and debug assertions on, for
+# the tests and fuzz lanes that look for arithmetic bugs the release
+# build wraps silently.  Build with --profile checked; the binaries land
+# in $CARGO_TARGET_DIR/checked, which the xtest tools use when
+# SELACHE_PROFILE=checked.
+[profile.checked]
+inherits = "release"
+overflow-checks = true
+debug-assertions = true

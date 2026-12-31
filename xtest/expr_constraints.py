@@ -24,7 +24,7 @@ import tempfile
 import new_csmith
 
 HERE = pathlib.Path(__file__).resolve().parent
-SELCC = pathlib.Path(os.environ.get("CARGO_TARGET_DIR", HERE.parent / "target")) / "release" / "selcc"
+SELCC = pathlib.Path(os.environ.get("CARGO_TARGET_DIR", HERE.parent / "target")) / os.environ.get("SELACHE_PROFILE", "release") / "selcc"
 HOST = ["-m32", "-std=c99", "-pedantic-errors", *new_csmith.POINTER_WARNINGS, "-fsyntax-only"]
 
 # selcc refuses: double _Complex (README, 4p6), and _Bool += pointer,
