@@ -1,5 +1,20 @@
 # New items (from fuzzing)
 
+212. [sim] insn_fuzz found two selsim-vs-board differences on main
+   (b5766fefc, 2026-12-31).  Seed 1502600862, block 78 (ISA): I0
+   board 0x88, selsim 0x8c.  Seed 537174199, block 19: ASTATX board
+   0x508c, selsim 0x488c; ASTATY board 0x886, selsim 0x86; BFFY0
+   board 0xc4c40000, selsim 0xc4c00000 (a bit FIFO and PEy flags
+   after FUNPACK/FDEP/BIT TGL ASTATX in a DO UNTIL NOT TF loop).
+   Rerun with xtest/insn_fuzz.py -s SEED, reduce each to its
+   instruction, fix selsim and sweep the class.
+
+213. [tooling] The EMI lane now and then makes a mutant gcc refuses
+   (cctest_tf_i64_to_f64: `k` undeclared; gcc_dg_tree_ssa_20040121_1:
+   pointer and int compared): 2 of the day's emi cases on the host
+   lanes.  The mutator must only make programs that still compile;
+   find which rewrite breaks scope or types and fix it.
+
 193. [sim] selsim has no L1 instruction cache: with SHL1C_CFG = 0x41
    then 0x1 the board runs L2 code 1.3-3.9x faster (set 403 kinds;
    a firmware's stream_kick 356 -> 228 cycles a call, a 12-line cold
