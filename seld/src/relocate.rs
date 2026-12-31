@@ -618,6 +618,19 @@ mod tests {
         compute_reloc_value(rela, SymAddr::absolute(sym), SymAddr::absolute(pc), false, "sec", "obj")
     }
 
+    /// DATA6 and DATA7 write their field and keep the byte's other bits.
+    #[test]
+    fn short_data_fields_keep_their_neighbours() {
+        for (ty, want) in [(R_SHARC_DATA6, 0xC0 | 0x2A), (R_SHARC_DATA7, 0x80 | 0x2A)] {
+            let mut data = [0xFFu8, 0x55];
+            patch_reloc(&mut data, 0, ty, 0xFFFF_FF2A, RelocEffect::Write);
+            assert_eq!(data, [want, 0x55], "type {ty}");
+            let mut data = [0x00u8];
+            patch_reloc(&mut data, 0, ty, 0x15, RelocEffect::Write);
+            assert_eq!(data, [0x15], "type {ty}");
+        }
+    }
+
     #[test]
     fn compute_addr32() {
         let rela = Elf32Rela {
@@ -627,6 +640,19 @@ mod tests {
         };
         let val = call(&rela, 0x1000, 0).unwrap();
         assert_eq!(val, 0x1004);
+    }
+
+    /// A 32-bit field takes any value a signed or an unsigned word holds,
+    /// the negative ones as their bits, and nothing past either end.
+    #[test]
+    fn compute_addr32_limits() {
+        let at = |sym: u32, addend: i32| {
+            call(&Elf32Rela { r_offset: 0, r_info: R_SHARC_ADDR32, r_addend: addend }, sym, 0)
+        };
+        assert_eq!(at(0x10, -0x20).ok(), Some(0xFFFF_FFF0));
+        assert_eq!(at(0, i32::MIN).ok(), Some(0x8000_0000));
+        assert_eq!(at(0xFFFF_FFF0, 0xF).ok(), Some(0xFFFF_FFFF));
+        assert!(at(0xFFFF_FFF0, 0x10).is_err());
     }
 
     #[test]

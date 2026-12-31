@@ -944,6 +944,25 @@ mod tests {
         ));
     }
 
+    // Type 15b holds a seven-bit signed offset: -64 and 63 take the
+    // 32-bit form, one past either end does not.
+    #[test]
+    fn stack_access_offset_limits() {
+        let at = |offset: i32| {
+            let instr = Instruction::UregMemAccess { pm: false, i_reg: 6, write: true, lw: false, ureg: 0x76, offset };
+            let isa = encode_isa(&instr);
+            match visa_encode(&instr, &isa) {
+                VisaEncoded::W32(w) => Some(w),
+                _ => None,
+            }
+        };
+        assert_eq!(at(-1), Some(0x9d083b7f));
+        assert_eq!(at(63).map(|w| w & 0x7F), Some(0x3F));
+        assert_eq!(at(-64).map(|w| w & 0x7F), Some(0x40));
+        assert_eq!(at(64), None);
+        assert_eq!(at(-65), None);
+    }
+
     #[test]
     fn load_imm32_stays_48() {
         let instr = Instruction::LoadImm {

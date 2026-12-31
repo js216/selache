@@ -14360,6 +14360,39 @@ mod tests {
         assert!(try_fuse_multifunction(&mul, &load).is_some());
     }
 
+    /// A delayed branch's two slots hold two instructions: neither slot's
+    /// instruction fuses with a neighbour, inside the slots or past them,
+    /// or what runs in the slots changes.
+    #[test]
+    fn delay_slot_instructions_do_not_fuse() {
+        let mul = Instruction::Compute {
+            cond: target::COND_TRUE,
+            compute: ComputeOp::Mul(selinstr::encode::MulOp::FMul { rn: 1, rx: 4, ry: 6 }),
+        };
+        let load = Instruction::UregDagMove {
+            pm: false,
+            write: false,
+            ureg: 3,
+            i_reg: 3,
+            m_reg: 0,
+            cond: target::COND_TRUE,
+            compute: None,
+            post_modify: true,
+            lw: false,
+        };
+        let ret = Instruction::Return { interrupt: false, cond: target::COND_TRUE, delayed: true, lr: false, els: false, compute: None };
+        let mi = |instr: &Instruction| MachInstr { instr: instr.clone(), reloc: None };
+        // The pair fuses on its own.
+        let alone = pack_multifunction(&[mi(&mul), mi(&load)], &mut HashMap::default());
+        assert_eq!(alone.len(), 1);
+        // The second slot and the instruction past it; the first slot and
+        // the second.
+        for code in [[mi(&ret), mi(&Instruction::Nop), mi(&mul), mi(&load)], [mi(&ret), mi(&mul), mi(&load), mi(&Instruction::Nop)]] {
+            let packed = pack_multifunction(&code, &mut HashMap::default());
+            assert_eq!(packed.len(), 4, "{packed:?}");
+        }
+    }
+
     /// `R1 = PASS R1` sets the flags an `IF EQ` reads: it is a test, not
     /// a copy, unless an OR that produced R1 left the flags just so.
     #[test]

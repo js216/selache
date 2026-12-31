@@ -4143,3 +4143,72 @@ fn a_complex_compound_assignment_evaluates_its_target_once() {
     let run = run(src);
     assert_eq!(run.r0, 2 * 10000 + 5 * 1000 + 100 + 60 + 1, "{}", run.asm);
 }
+
+/// A `for` whose condition is false at its first test is dropped before
+/// the loop is lowered, its condition worked out from the init's value;
+/// each of these is true at first, and every operator of that working
+/// out must give C's answer, or a loop that runs is dropped.
+#[test]
+fn loops_true_at_their_first_test_stay() {
+    let src = "struct S { int i; unsigned u; } s;
+        int main(void) {
+            int n = 0, i;
+            for (s.i = 1; s.i < 5 && s.i > 0; s.i++) n++;
+            for (i = 2; i != 0 || i == 7; i--) n += 10;
+            for (s.u = 3; !(s.u == 0) && ((s.u & 1) | 2); s.u--) n += 100;
+            for (i = 6; i % 4 == 2 && i / 2 == 3; i++) n += 1000;
+            for (i = -3; -i > 0 && ~i == 2 && i * 2 == -6 && (-i << 1) == 6
+                         && i - 1 == -4 && (i ^ 1) == -4 && i + 3 <= 0 && i >= -3; i++)
+                n += 10000;
+            return n;
+        }";
+    assert_eq!(exec(src), 4 + 20 + 300 + 1000 + 10000);
+}
+
+/// A structure initialized by a whole structure (C99 6.7.8p13), the
+/// object's name a parameter's in an earlier function: the parameter's
+/// scope ends with its function, and the name is the global structure
+/// again, not an int that would take the first member alone.
+#[test]
+fn a_parameter_name_ends_with_its_function() {
+    let src = "struct In { int a, b; };
+        struct Out { struct In in; int c; };
+        struct In g = { 1, 2 };
+        int f(int g) { return g + 1; }
+        int main(void) {
+            struct Out o = { g, 3 };
+            return o.in.a * 100 + o.in.b * 10 + o.c + f(0) - 1;
+        }";
+    assert_eq!(exec(src), 123);
+}
+
+/// Members of a constant structure array read at compile time, bit-fields
+/// among them: each reads back what the member holds, its initializer
+/// converted to the field's width (C99 6.3.1.3p2 for the unsigned one).
+#[test]
+fn constant_bit_field_members_read_their_width() {
+    let src = "struct B { unsigned u : 3; int s : 4; };
+        static const struct B t[2] = { { 5, -3 }, { 9, 7 } };
+        int main(void) {
+            return t[0].u * 1000 + (t[0].s + 8) * 100 + t[1].u * 10 + t[1].s;
+        }";
+    assert_eq!(exec(src), 5517);
+}
+
+/// A designator that goes inside a member a braced list initialized
+/// earlier overrides that one element and keeps the rest, and the
+/// positional items after the list keep their places (C99 6.7.8p19).
+#[test]
+fn a_later_designator_inside_an_earlier_list() {
+    let src = "struct S { int a[2]; int b, c; };
+        struct T { struct S s; int d; };
+        int main(void) {
+            struct S x = { { 1, 2 }, 3, 4, .a[1] = 9 };
+            static struct T y = { { { 5, 6 }, 7, 8 }, 10, .s.a[0] = 11 };
+            struct T z = { { { 5, 6 }, 7, 8 }, 10, .s.b = 12 };
+            return x.a[0] == 1 && x.a[1] == 9 && x.b == 3 && x.c == 4
+                && y.s.a[0] == 11 && y.s.a[1] == 6 && y.s.b == 7 && y.s.c == 8 && y.d == 10
+                && z.s.a[0] == 5 && z.s.a[1] == 6 && z.s.b == 12 && z.s.c == 8 && z.d == 10 ? 0x55 : 0xAA;
+        }";
+    assert_eq!(exec(src), 0x55);
+}
