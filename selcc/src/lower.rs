@@ -5082,6 +5082,7 @@ fn lower_stmt_inner(ctx: &mut LowerCtx, stmt: &Stmt) -> Result<()> {
                             byte_size,
                             src_aligned,
                             dst_aligned,
+                            false,
                         );
                         ctx.emit(IrOp::Ret(Some(dst_addr)));
                         return Ok(());
@@ -5094,7 +5095,7 @@ fn lower_stmt_inner(ctx: &mut LowerCtx, stmt: &Stmt) -> Result<()> {
                         let slot = ctx.alloc_frame(num_words) + num_words - 1;
                         let tmp = ctx.alloc_vreg_ptr();
                         ctx.emit(IrOp::FrameAddr(tmp, slot as i32));
-                        emit_struct_copy_exact_aligned(ctx, tmp, src_addr, byte_size, false, true);
+                        emit_struct_copy_exact_aligned(ctx, tmp, src_addr, byte_size, false, true, false);
                         tmp
                     } else {
                         src_addr
@@ -6781,10 +6782,11 @@ fn narrow_normalize_load(ctx: &mut LowerCtx, val: VReg, ty: &Type) -> VReg {
 /// because `(char *)&int + 1` aims into the middle of a packed word;
 /// the DM DAG fetches whole 32-bit parcels, so the software
 /// byte-extract is what makes a `char *` deref satisfy C99 6.3.2.3 p7.
-fn emit_byte_load(ctx: &mut LowerCtx, addr: VReg, signed: bool) -> VReg {
+fn emit_byte_load(ctx: &mut LowerCtx, addr: VReg, signed: bool, vol: bool) -> VReg {
     // The part's (BW) and (BWSE) moves read the byte itself.
-    // SELCC_NO=sub_word: the word read and the lane taken out of it.
-    if !crate::switches::off("sub_word") {
+    // SELCC_NO=sub_word: the word read and the lane taken out of it,
+    // but never for a volatile byte, whose neighbours it would read.
+    if vol || !crate::switches::off("sub_word") {
         let dst = ctx.alloc_vreg();
         ctx.emit(IrOp::LoadSub(dst, addr, 0, crate::ir::SubWidth { bytes: 1, signed }));
         return dst;
@@ -6990,9 +6992,11 @@ fn emit_64bit_byte_extract(ctx: &mut LowerCtx, value: VReg, byte_index: VReg) ->
 ///   placed    = (val & 0xFF) << shift
 ///   new       = cleared | placed
 ///   store(word_addr, 0) = new
-fn emit_byte_store(ctx: &mut LowerCtx, addr: VReg, val: VReg) {
-    // (BW) writes the byte alone; SELCC_NO=sub_word: the read-modify-write.
-    if !crate::switches::off("sub_word") {
+fn emit_byte_store(ctx: &mut LowerCtx, addr: VReg, val: VReg, vol: bool) {
+    // (BW) writes the byte alone; SELCC_NO=sub_word: the read-modify-write,
+    // but never for a volatile byte, whose neighbours it would read and
+    // write back.
+    if vol || !crate::switches::off("sub_word") {
         ctx.emit(IrOp::StoreSub(val, addr, 0, crate::ir::SubWidth { bytes: 1, signed: false }));
         return;
     }
@@ -7039,8 +7043,9 @@ fn emit_byte_store(ctx: &mut LowerCtx, addr: VReg, val: VReg) {
 /// `addr`, zero-extended by default and sign-extended if `signed`.
 ///
 /// Odd packed-struct fields must use `emit_unaligned_short_load` instead.
-fn emit_short_load(ctx: &mut LowerCtx, addr: VReg, signed: bool) -> VReg {
-    if !crate::switches::off("sub_word") {
+fn emit_short_load(ctx: &mut LowerCtx, addr: VReg, signed: bool, vol: bool) -> VReg {
+    // SELCC_NO=sub_word: as emit_byte_load.
+    if vol || !crate::switches::off("sub_word") {
         let dst = ctx.alloc_vreg();
         ctx.emit(IrOp::LoadSub(dst, addr, 0, crate::ir::SubWidth { bytes: 2, signed }));
         return dst;
@@ -7087,8 +7092,9 @@ fn emit_short_load(ctx: &mut LowerCtx, addr: VReg, signed: bool) -> VReg {
 /// the other half-word of the containing 32-bit word.
 ///
 /// Odd packed-struct fields must use `emit_unaligned_short_store` instead.
-fn emit_short_store(ctx: &mut LowerCtx, addr: VReg, val: VReg) {
-    if !crate::switches::off("sub_word") {
+fn emit_short_store(ctx: &mut LowerCtx, addr: VReg, val: VReg, vol: bool) {
+    // SELCC_NO=sub_word: as emit_byte_store.
+    if vol || !crate::switches::off("sub_word") {
         ctx.emit(IrOp::StoreSub(val, addr, 0, crate::ir::SubWidth { bytes: 2, signed: false }));
         return;
     }
@@ -7125,10 +7131,10 @@ fn emit_short_store(ctx: &mut LowerCtx, addr: VReg, val: VReg) {
     ctx.emit(IrOp::Store(new_word, word_addr, 0));
 }
 
-fn emit_unaligned_short_load(ctx: &mut LowerCtx, addr: VReg, signed: bool) -> VReg {
-    let low = emit_byte_load(ctx, addr, false);
+fn emit_unaligned_short_load(ctx: &mut LowerCtx, addr: VReg, signed: bool, vol: bool) -> VReg {
+    let low = emit_byte_load(ctx, addr, false, vol);
     let high_addr = add_byte_offset(ctx, addr, 1);
-    let high = emit_byte_load(ctx, high_addr, false);
+    let high = emit_byte_load(ctx, high_addr, false, vol);
     let shift8 = ctx.alloc_vreg();
     ctx.emit(IrOp::LoadImm(shift8, 8));
     let high_shifted = ctx.alloc_vreg();
@@ -7149,22 +7155,22 @@ fn emit_unaligned_short_load(ctx: &mut LowerCtx, addr: VReg, signed: bool) -> VR
     down
 }
 
-fn emit_unaligned_short_store(ctx: &mut LowerCtx, addr: VReg, val: VReg) {
-    emit_byte_store(ctx, addr, val);
+fn emit_unaligned_short_store(ctx: &mut LowerCtx, addr: VReg, val: VReg, vol: bool) {
+    emit_byte_store(ctx, addr, val, vol);
 
     let neg8 = ctx.alloc_vreg();
     ctx.emit(IrOp::LoadImm(neg8, -8));
     let high = ctx.alloc_vreg();
     ctx.emit(IrOp::Lshr(high, val, neg8));
     let high_addr = add_byte_offset(ctx, addr, 1);
-    emit_byte_store(ctx, high_addr, high);
+    emit_byte_store(ctx, high_addr, high, vol);
 }
 
-fn emit_unaligned_word_load(ctx: &mut LowerCtx, addr: VReg) -> VReg {
+fn emit_unaligned_word_load(ctx: &mut LowerCtx, addr: VReg, vol: bool) -> VReg {
     let mut acc: Option<VReg> = None;
     for byte_idx in 0..4 {
         let byte_addr = add_byte_offset(ctx, addr, byte_idx);
-        let byte = emit_byte_load(ctx, byte_addr, false);
+        let byte = emit_byte_load(ctx, byte_addr, false, vol);
         let placed = if byte_idx == 0 {
             byte
         } else {
@@ -7186,7 +7192,7 @@ fn emit_unaligned_word_load(ctx: &mut LowerCtx, addr: VReg) -> VReg {
     acc.expect("word load always emits four byte loads")
 }
 
-fn emit_unaligned_word_store(ctx: &mut LowerCtx, addr: VReg, val: VReg) {
+fn emit_unaligned_word_store(ctx: &mut LowerCtx, addr: VReg, val: VReg, vol: bool) {
     for byte_idx in 0..4 {
         let byte = if byte_idx == 0 {
             val
@@ -7198,24 +7204,24 @@ fn emit_unaligned_word_store(ctx: &mut LowerCtx, addr: VReg, val: VReg) {
             shifted
         };
         let byte_addr = add_byte_offset(ctx, addr, byte_idx);
-        emit_byte_store(ctx, byte_addr, byte);
+        emit_byte_store(ctx, byte_addr, byte, vol);
     }
 }
 
-fn emit_unaligned_longlong_load(ctx: &mut LowerCtx, addr: VReg, double: bool) -> VReg {
-    let lo = emit_unaligned_word_load(ctx, addr);
+fn emit_unaligned_longlong_load(ctx: &mut LowerCtx, addr: VReg, double: bool, vol: bool) -> VReg {
+    let lo = emit_unaligned_word_load(ctx, addr, vol);
     let hi_addr = add_byte_offset(ctx, addr, 4);
-    let hi = emit_unaligned_word_load(ctx, hi_addr);
+    let hi = emit_unaligned_word_load(ctx, hi_addr, vol);
     let pair = ctx.alloc_pair_for(double);
     ctx.emit(IrOp::Copy(pair, lo));
     ctx.emit(IrOp::Copy(pair + 1, hi));
     pair
 }
 
-fn emit_unaligned_longlong_store(ctx: &mut LowerCtx, addr: VReg, val: VReg) {
-    emit_unaligned_word_store(ctx, addr, val);
+fn emit_unaligned_longlong_store(ctx: &mut LowerCtx, addr: VReg, val: VReg, vol: bool) {
+    emit_unaligned_word_store(ctx, addr, val, vol);
     let hi_addr = add_byte_offset(ctx, addr, 4);
-    emit_unaligned_word_store(ctx, hi_addr, val + 1);
+    emit_unaligned_word_store(ctx, hi_addr, val + 1, vol);
 }
 
 fn lvalue_static_byte_offset(expr: &Expr, ctx: &LowerCtx) -> Option<u32> {
@@ -8935,6 +8941,13 @@ fn volatile_object(ty: &Type, ctx: &LowerCtx, depth: u32) -> bool {
     }
 }
 
+/// Whether the lvalue `place` is, or lies inside, a volatile object: its
+/// byte and short accesses must touch it alone, even under
+/// SELCC_NO=sub_word, as must its unaligned accesses' bytes.
+fn volatile_place(place: &Expr, ctx: &LowerCtx) -> bool {
+    expr_type(place, ctx).is_some_and(|ty| volatile_object(&ty, ctx, 0))
+}
+
 /// Each load lowered since `start`, but for those of the expressions
 /// inside it, `inner`, noted as volatile: one of those that is a volatile
 /// access was noted as its own.
@@ -9633,6 +9646,7 @@ fn lower_expr_inner(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
                     byte_size,
                     src_aligned,
                     dst_aligned,
+                    volatile_place(target, ctx),
                 );
                 let result = ctx.alloc_vreg();
                 ctx.emit(IrOp::Load(result, dst_addr, 0));
@@ -9718,7 +9732,7 @@ fn lower_expr_inner(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
                         if lvalue_needs_unaligned_word_access(target, ctx) =>
                     {
                         let addr = lower_lvalue_addr(ctx, target)?;
-                        emit_unaligned_longlong_store(ctx, addr, val);
+                        emit_unaligned_longlong_store(ctx, addr, val, volatile_place(target, ctx));
                     }
                     _ => {
                         let addr = lower_lvalue_addr(ctx, target)?;
@@ -9791,7 +9805,7 @@ fn lower_expr_inner(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
                         .cloned();
                     if let Some(ref pt) = pt {
                         if is_byte_scalar(pt, ctx) {
-                            emit_byte_store(ctx, ptr, val);
+                            emit_byte_store(ctx, ptr, val, volatile_place(target, ctx));
                             return Ok(val);
                         }
                         // As the load does: one 16-bit store where the
@@ -9800,9 +9814,9 @@ fn lower_expr_inner(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
                         // packed type may have put it anywhere.
                         if is_short_scalar(pt, ctx) {
                             if lvalue_short_access_may_be_unaligned(target, ctx) {
-                                emit_unaligned_short_store(ctx, ptr, val);
+                                emit_unaligned_short_store(ctx, ptr, val, volatile_place(target, ctx));
                             } else {
-                                emit_short_store(ctx, ptr, val);
+                                emit_short_store(ctx, ptr, val, volatile_place(target, ctx));
                             }
                             return Ok(val);
                         }
@@ -9829,15 +9843,15 @@ fn lower_expr_inner(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
                     ctx.emit(IrOp::Add(addr, base_addr, scaled));
                     if let Some(ref et) = elem_ty_opt {
                         if is_byte_scalar(et, ctx) {
-                            emit_byte_store(ctx, addr, val);
+                            emit_byte_store(ctx, addr, val, volatile_place(target, ctx));
                             return Ok(val);
                         }
                         // As the Deref store above.
                         if is_short_scalar(et, ctx) {
                             if lvalue_short_access_may_be_unaligned(target, ctx) {
-                                emit_unaligned_short_store(ctx, addr, val);
+                                emit_unaligned_short_store(ctx, addr, val, volatile_place(target, ctx));
                             } else {
-                                emit_short_store(ctx, addr, val);
+                                emit_short_store(ctx, addr, val, volatile_place(target, ctx));
                             }
                             return Ok(val);
                         }
@@ -9867,22 +9881,22 @@ fn lower_expr_inner(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
                         }
                         return Ok(bitfield_value(ctx, val, &info));
                     } else if target_ty.as_ref().is_some_and(|ty| is_byte_scalar(ty, ctx)) {
-                        emit_byte_store(ctx, addr, val);
+                        emit_byte_store(ctx, addr, val, volatile_place(target, ctx));
                     } else if target_ty
                         .as_ref()
                         .is_some_and(|ty| is_short_scalar(ty, ctx))
                     {
                         if lvalue_short_access_may_be_unaligned(target, ctx) {
-                            emit_unaligned_short_store(ctx, addr, val);
+                            emit_unaligned_short_store(ctx, addr, val, volatile_place(target, ctx));
                         } else {
-                            emit_short_store(ctx, addr, val);
+                            emit_short_store(ctx, addr, val, volatile_place(target, ctx));
                         }
                     } else {
                         if target_ty.as_ref().is_some_and(|ty| {
                             is_plain_32bit_scalar(ty, ctx)
                                 && lvalue_needs_unaligned_word_access(target, ctx)
                         }) {
-                            emit_unaligned_word_store(ctx, addr, val);
+                            emit_unaligned_word_store(ctx, addr, val, volatile_place(target, ctx));
                         } else {
                             ctx.emit(IrOp::Store(val, addr, 0));
                         }
@@ -9944,7 +9958,7 @@ fn lower_expr_inner(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
             if let Some(ref pt) = pointee {
                 if is_byte_scalar(pt, ctx) {
                     let signed = !resolve_type(pt, ctx).is_unsigned();
-                    return Ok(emit_byte_load(ctx, ptr, signed));
+                    return Ok(emit_byte_load(ctx, ptr, signed, volatile_place(expr, ctx)));
                 }
                 if is_short_scalar(pt, ctx) {
                     // Short pointee: one 16-bit load where the short is
@@ -9954,9 +9968,9 @@ fn lower_expr_inner(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
                     // negative values correctly through the int-promote.
                     let signed = !resolve_type(pt, ctx).is_unsigned();
                     if !lvalue_short_access_may_be_unaligned(expr, ctx) {
-                        return Ok(emit_short_load(ctx, ptr, signed));
+                        return Ok(emit_short_load(ctx, ptr, signed, volatile_place(expr, ctx)));
                     }
-                    return Ok(emit_unaligned_short_load(ctx, ptr, signed));
+                    return Ok(emit_unaligned_short_load(ctx, ptr, signed, volatile_place(expr, ctx)));
                 }
             }
             // C99 6.3.2.1p3: when the pointee is itself an aggregate
@@ -10053,7 +10067,7 @@ fn lower_expr_inner(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
                     // zero-extends; see the matching note in the Deref
                     // branch above.
                     let signed = !resolve_type(et, ctx).is_unsigned();
-                    return Ok(emit_byte_load(ctx, addr, signed));
+                    return Ok(emit_byte_load(ctx, addr, signed, volatile_place(expr, ctx)));
                 }
                 if is_short_scalar(et, ctx) {
                     // Short element: as the Deref branch above.
@@ -10061,9 +10075,9 @@ fn lower_expr_inner(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
                     // `int16_t` element promotes correctly.
                     let signed = !resolve_type(et, ctx).is_unsigned();
                     if !lvalue_short_access_may_be_unaligned(expr, ctx) {
-                        return Ok(emit_short_load(ctx, addr, signed));
+                        return Ok(emit_short_load(ctx, addr, signed, volatile_place(expr, ctx)));
                     }
-                    return Ok(emit_unaligned_short_load(ctx, addr, signed));
+                    return Ok(emit_unaligned_short_load(ctx, addr, signed, volatile_place(expr, ctx)));
                 }
             }
             // A long-long element occupies two memory words; emit a
@@ -10127,7 +10141,7 @@ fn lower_expr_inner(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
             }
             if let Some(ref mty) = member_ty {
                 if is_byte_scalar(mty, ctx) {
-                    return Ok(emit_byte_load(ctx, addr, !ty_is_unsigned(mty, ctx)));
+                    return Ok(emit_byte_load(ctx, addr, !ty_is_unsigned(mty, ctx), volatile_place(expr, ctx)));
                 }
                 if is_short_scalar(mty, ctx) {
                     if lvalue_short_access_may_be_unaligned(expr, ctx) {
@@ -10135,9 +10149,10 @@ fn lower_expr_inner(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
                             ctx,
                             addr,
                             !ty_is_unsigned(mty, ctx),
+                            volatile_place(expr, ctx),
                         ));
                     }
-                    return Ok(emit_short_load(ctx, addr, !ty_is_unsigned(mty, ctx)));
+                    return Ok(emit_short_load(ctx, addr, !ty_is_unsigned(mty, ctx), volatile_place(expr, ctx)));
                 }
             }
             // A long-long member spans two words; emit Load64.
@@ -10145,7 +10160,7 @@ fn lower_expr_inner(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
                 if ty_is_wide(mty, ctx) {
                     if lvalue_needs_unaligned_word_access(expr, ctx) {
                         let double = ty_is_double(mty, ctx);
-                        return Ok(emit_unaligned_longlong_load(ctx, addr, double));
+                        return Ok(emit_unaligned_longlong_load(ctx, addr, double, volatile_place(expr, ctx)));
                     } else {
                         let dst = alloc_wide(ctx, mty);
                         ctx.emit(IrOp::Load64(dst, addr, 0));
@@ -10156,7 +10171,7 @@ fn lower_expr_inner(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
             if let Some(ref mty) = member_ty {
                 if is_plain_32bit_scalar(mty, ctx) && lvalue_needs_unaligned_word_access(expr, ctx)
                 {
-                    return Ok(emit_unaligned_word_load(ctx, addr));
+                    return Ok(emit_unaligned_word_load(ctx, addr, volatile_place(expr, ctx)));
                 }
             }
             // A float-typed member (including reads through a union
@@ -14890,7 +14905,7 @@ fn lower_inc_dec_64(
             let old_val = if matches!(operand, Expr::Member(..) | Expr::Arrow(..))
                 && lvalue_needs_unaligned_word_access(operand, ctx)
             {
-                emit_unaligned_longlong_load(ctx, addr, false)
+                emit_unaligned_longlong_load(ctx, addr, false, volatile_place(operand, ctx))
             } else {
                 let old_val = ctx.alloc_vreg_pair();
                 ctx.emit(IrOp::Load64(old_val, addr, 0));
@@ -14900,7 +14915,7 @@ fn lower_inc_dec_64(
             if matches!(operand, Expr::Member(..) | Expr::Arrow(..))
                 && lvalue_needs_unaligned_word_access(operand, ctx)
             {
-                emit_unaligned_longlong_store(ctx, addr, new_val);
+                emit_unaligned_longlong_store(ctx, addr, new_val, volatile_place(operand, ctx));
             } else {
                 ctx.emit(IrOp::Store64(new_val, addr, 0));
             }
@@ -15109,17 +15124,17 @@ fn lower_inc_dec(ctx: &mut LowerCtx, operand: &Expr, is_inc: bool, is_pre: bool)
                 emit_bitfield_load(ctx, addr, info)
             } else if let Some(ref ty) = operand_ty {
                 if is_byte_scalar(ty, ctx) {
-                    emit_byte_load(ctx, addr, !ty_is_unsigned(ty, ctx))
+                    emit_byte_load(ctx, addr, !ty_is_unsigned(ty, ctx), volatile_place(operand, ctx))
                 } else if is_short_scalar(ty, ctx) {
                     if lvalue_short_access_may_be_unaligned(operand, ctx) {
-                        emit_unaligned_short_load(ctx, addr, !ty_is_unsigned(ty, ctx))
+                        emit_unaligned_short_load(ctx, addr, !ty_is_unsigned(ty, ctx), volatile_place(operand, ctx))
                     } else {
-                        emit_short_load(ctx, addr, !ty_is_unsigned(ty, ctx))
+                        emit_short_load(ctx, addr, !ty_is_unsigned(ty, ctx), volatile_place(operand, ctx))
                     }
                 } else if is_plain_32bit_scalar(ty, ctx)
                     && lvalue_needs_unaligned_word_access(operand, ctx)
                 {
-                    emit_unaligned_word_load(ctx, addr)
+                    emit_unaligned_word_load(ctx, addr, volatile_place(operand, ctx))
                 } else {
                     let old_val = ctx.alloc_vreg();
                     ctx.emit(IrOp::Load(old_val, addr, 0));
@@ -15155,17 +15170,17 @@ fn lower_inc_dec(ctx: &mut LowerCtx, operand: &Expr, is_inc: bool, is_pre: bool)
             }
             if let Some(ref ty) = operand_ty {
                 if is_byte_scalar(ty, ctx) {
-                    emit_byte_store(ctx, addr, new_val);
+                    emit_byte_store(ctx, addr, new_val, volatile_place(operand, ctx));
                 } else if is_short_scalar(ty, ctx) {
                     if lvalue_short_access_may_be_unaligned(operand, ctx) {
-                        emit_unaligned_short_store(ctx, addr, new_val);
+                        emit_unaligned_short_store(ctx, addr, new_val, volatile_place(operand, ctx));
                     } else {
-                        emit_short_store(ctx, addr, new_val);
+                        emit_short_store(ctx, addr, new_val, volatile_place(operand, ctx));
                     }
                 } else if is_plain_32bit_scalar(ty, ctx)
                     && lvalue_needs_unaligned_word_access(operand, ctx)
                 {
-                    emit_unaligned_word_store(ctx, addr, new_val);
+                    emit_unaligned_word_store(ctx, addr, new_val, volatile_place(operand, ctx));
                 } else {
                     ctx.emit(IrOp::Store(new_val, addr, 0));
                 }
@@ -15656,17 +15671,17 @@ fn lower_compound_assign(
                 if let Some(ref info) = bitfield {
                     emit_bitfield_load(ctx, addr, info)
                 } else if is_byte_scalar(ty, ctx) {
-                    emit_byte_load(ctx, addr, !ty_is_unsigned(ty, ctx))
+                    emit_byte_load(ctx, addr, !ty_is_unsigned(ty, ctx), volatile_place(target, ctx))
                 } else if is_short_scalar(ty, ctx) {
                     if lvalue_short_access_may_be_unaligned(target, ctx) {
-                        emit_unaligned_short_load(ctx, addr, !ty_is_unsigned(ty, ctx))
+                        emit_unaligned_short_load(ctx, addr, !ty_is_unsigned(ty, ctx), volatile_place(target, ctx))
                     } else {
-                        emit_short_load(ctx, addr, !ty_is_unsigned(ty, ctx))
+                        emit_short_load(ctx, addr, !ty_is_unsigned(ty, ctx), volatile_place(target, ctx))
                     }
                 } else if is_plain_32bit_scalar(ty, ctx)
                     && lvalue_needs_unaligned_word_access(target, ctx)
                 {
-                    emit_unaligned_word_load(ctx, addr)
+                    emit_unaligned_word_load(ctx, addr, volatile_place(target, ctx))
                 } else if target_is_float {
                     let lhs = ctx.alloc_vreg_float();
                     ctx.emit(IrOp::Load(lhs, addr, 0));
@@ -15700,20 +15715,20 @@ fn lower_compound_assign(
             }
             if let Some(ref ty) = target_ty {
                 if is_byte_scalar(ty, ctx) {
-                    emit_byte_store(ctx, addr, result);
+                    emit_byte_store(ctx, addr, result, volatile_place(target, ctx));
                     return Ok(result);
                 }
                 if is_short_scalar(ty, ctx) {
                     if lvalue_short_access_may_be_unaligned(target, ctx) {
-                        emit_unaligned_short_store(ctx, addr, result);
+                        emit_unaligned_short_store(ctx, addr, result, volatile_place(target, ctx));
                     } else {
-                        emit_short_store(ctx, addr, result);
+                        emit_short_store(ctx, addr, result, volatile_place(target, ctx));
                     }
                     return Ok(result);
                 }
                 if is_plain_32bit_scalar(ty, ctx) && lvalue_needs_unaligned_word_access(target, ctx)
                 {
-                    emit_unaligned_word_store(ctx, addr, result);
+                    emit_unaligned_word_store(ctx, addr, result, volatile_place(target, ctx));
                     return Ok(result);
                 }
             }
@@ -15846,7 +15861,7 @@ fn lower_compound_assign_64(
             let use_unaligned = matches!(target, Expr::Member(..) | Expr::Arrow(..))
                 && lvalue_needs_unaligned_word_access(target, ctx);
             let lhs = if use_unaligned {
-                emit_unaligned_longlong_load(ctx, addr, false)
+                emit_unaligned_longlong_load(ctx, addr, false, volatile_place(target, ctx))
             } else {
                 let lhs = ctx.alloc_vreg_pair();
                 ctx.emit(IrOp::Load64(lhs, addr, 0));
@@ -15855,7 +15870,7 @@ fn lower_compound_assign_64(
             let rhs = load_rhs(ctx)?;
             let result = emit_compound_op_64(ctx, op, lhs, rhs, is_unsigned)?;
             if use_unaligned {
-                emit_unaligned_longlong_store(ctx, addr, result);
+                emit_unaligned_longlong_store(ctx, addr, result, volatile_place(target, ctx));
             } else {
                 ctx.emit(IrOp::Store64(result, addr, 0));
             }
@@ -16816,7 +16831,7 @@ fn lower_subword_aggregate_init(
                         let val = ctx.alloc_vreg();
                         ctx.emit(IrOp::LoadImm(val, byte as i64));
                         let addr = add_byte_offset(ctx, base_addr, byte_base + i as u32);
-                        emit_byte_store(ctx, addr, val);
+                        emit_byte_store(ctx, addr, val, false);
                     }
                     return Ok(());
                 }
@@ -16865,12 +16880,12 @@ fn lower_subword_aggregate_init(
             let bytes = crate::types::size_bytes_ctx(&resolved, ctx);
             let addr = add_byte_offset(ctx, base_addr, byte_base);
             if bytes == 1 {
-                emit_byte_store(ctx, addr, val);
+                emit_byte_store(ctx, addr, val, false);
             } else if bytes == 2 {
                 if !byte_base.is_multiple_of(2) {
-                    emit_unaligned_short_store(ctx, addr, val);
+                    emit_unaligned_short_store(ctx, addr, val, false);
                 } else {
-                    emit_short_store(ctx, addr, val);
+                    emit_short_store(ctx, addr, val, false);
                 }
             } else if ty_is_wide(&resolved, ctx) {
                 if byte_base.is_multiple_of(4) {
@@ -16878,7 +16893,7 @@ fn lower_subword_aggregate_init(
                     let next = add_byte_offset(ctx, base_addr, byte_base + 4);
                     ctx.emit(IrOp::Store(val + 1, next, 0));
                 } else {
-                    emit_unaligned_longlong_store(ctx, addr, val);
+                    emit_unaligned_longlong_store(ctx, addr, val, false);
                 }
             } else if bytes == 4 {
                 // A float is four bytes like any other word here: the
@@ -16890,7 +16905,7 @@ fn lower_subword_aggregate_init(
                 if byte_base.is_multiple_of(4) {
                     ctx.emit(IrOp::Store(val, addr, 0));
                 } else {
-                    emit_unaligned_word_store(ctx, addr, val);
+                    emit_unaligned_word_store(ctx, addr, val, false);
                 }
             } else if byte_base.is_multiple_of(4) {
                 ctx.emit(IrOp::Store(val, addr, 0));
@@ -17132,7 +17147,7 @@ fn lower_struct_init(
             let base_addr = ctx.alloc_vreg_ptr();
             ctx.emit(IrOp::FrameAddr(base_addr, (slot_base + num_words - 1) as i32));
             let dst_addr = add_byte_offset(ctx, base_addr, byte_off);
-            emit_struct_copy_exact_aligned(ctx, dst_addr, src_addr, byte_size, src_aligned, byte_off % 4 == 0);
+            emit_struct_copy_exact_aligned(ctx, dst_addr, src_addr, byte_size, src_aligned, byte_off % 4 == 0, false);
             cursor = fidx + 1;
             continue;
         }
@@ -17214,7 +17229,7 @@ fn lower_struct_init(
                 (slot_base + num_words - 1) as i32,
             ));
             let addr = add_byte_offset(ctx, base_addr, byte_off);
-            emit_unaligned_short_store(ctx, addr, val);
+            emit_unaligned_short_store(ctx, addr, val, false);
         } else if ty_is_wide(fty, ctx) && !byte_off.is_multiple_of(4) {
             let base_addr = ctx.alloc_vreg_ptr();
             ctx.emit(IrOp::FrameAddr(
@@ -17222,7 +17237,7 @@ fn lower_struct_init(
                 (slot_base + num_words - 1) as i32,
             ));
             let addr = add_byte_offset(ctx, base_addr, byte_off);
-            emit_unaligned_longlong_store(ctx, addr, val);
+            emit_unaligned_longlong_store(ctx, addr, val, false);
         } else if fbytes == 4 && !byte_off.is_multiple_of(4) {
             // A float is four bytes like any other word: the store
             // writes the object representation either way.  Excluding it
@@ -17235,7 +17250,7 @@ fn lower_struct_init(
                 (slot_base + num_words - 1) as i32,
             ));
             let addr = add_byte_offset(ctx, base_addr, byte_off);
-            emit_unaligned_word_store(ctx, addr, val);
+            emit_unaligned_word_store(ctx, addr, val, false);
         } else if fbytes == 1 {
             // Char-width field: merge into the containing word via
             // byte-extract store, preserving any neighbouring bytes
@@ -17464,26 +17479,26 @@ fn lower_designator_or_scalar(
                 let base_addr = ctx.alloc_vreg_ptr();
                 ctx.emit(IrOp::FrameAddr(base_addr, leaf_slot as i32));
                 let addr = add_byte_offset(ctx, base_addr, byte_lane);
-                emit_byte_store(ctx, addr, val);
+                emit_byte_store(ctx, addr, val, false);
             } else if fbytes == 2 {
                 let base_addr = ctx.alloc_vreg_ptr();
                 ctx.emit(IrOp::FrameAddr(base_addr, leaf_slot as i32));
                 let addr = add_byte_offset(ctx, base_addr, byte_lane);
                 if byte_lane.is_multiple_of(2) {
-                    emit_short_store(ctx, addr, val);
+                    emit_short_store(ctx, addr, val, false);
                 } else {
-                    emit_unaligned_short_store(ctx, addr, val);
+                    emit_unaligned_short_store(ctx, addr, val, false);
                 }
             } else if ty_is_wide(target_ty, ctx) && byte_lane != 0 {
                 let base_addr = ctx.alloc_vreg_ptr();
                 ctx.emit(IrOp::FrameAddr(base_addr, leaf_slot as i32));
                 let addr = add_byte_offset(ctx, base_addr, byte_lane);
-                emit_unaligned_longlong_store(ctx, addr, val);
+                emit_unaligned_longlong_store(ctx, addr, val, false);
             } else if fbytes == 4 && !resolved_target.is_float() && byte_lane != 0 {
                 let base_addr = ctx.alloc_vreg_ptr();
                 ctx.emit(IrOp::FrameAddr(base_addr, leaf_slot as i32));
                 let addr = add_byte_offset(ctx, base_addr, byte_lane);
-                emit_unaligned_word_store(ctx, addr, val);
+                emit_unaligned_word_store(ctx, addr, val, false);
             } else {
                 emit_frame_slot_store_indirect(ctx, leaf_slot, val);
                 if ty_is_wide(target_ty, ctx) && inner_words > 1 {
@@ -17929,9 +17944,11 @@ fn emit_struct_copy_exact_aligned(
     byte_size: u32,
     src_aligned: bool,
     dst_aligned: bool,
+    dst_vol: bool,
 ) {
     let mut byte_off = 0;
-    // A volatile source is read whether the copy is used or not.
+    // A volatile source is read whether the copy is used or not.  Its
+    // bytes and shorts, and a volatile destination's, are accessed alone.
     let keep = std::mem::take(&mut ctx.copy_volatile);
     while byte_off + 4 <= byte_size {
         let src = add_byte_offset(ctx, src_addr, byte_off);
@@ -17941,7 +17958,7 @@ fn emit_struct_copy_exact_aligned(
             ctx.emit(IrOp::Load(v, src, 0));
             v
         } else {
-            emit_unaligned_word_load(ctx, src)
+            emit_unaligned_word_load(ctx, src, keep)
         };
         if keep {
             ctx.emit(IrOp::KeepAlive(val));
@@ -17949,28 +17966,28 @@ fn emit_struct_copy_exact_aligned(
         if dst_aligned {
             ctx.emit(IrOp::Store(val, dst, 0));
         } else {
-            emit_unaligned_word_store(ctx, dst, val);
+            emit_unaligned_word_store(ctx, dst, val, dst_vol);
         }
         byte_off += 4;
     }
     if byte_off + 2 <= byte_size {
         let src = add_byte_offset(ctx, src_addr, byte_off);
         let dst = add_byte_offset(ctx, dst_addr, byte_off);
-        let val = emit_unaligned_short_load(ctx, src, false);
+        let val = emit_unaligned_short_load(ctx, src, false, keep);
         if keep {
             ctx.emit(IrOp::KeepAlive(val));
         }
-        emit_unaligned_short_store(ctx, dst, val);
+        emit_unaligned_short_store(ctx, dst, val, dst_vol);
         byte_off += 2;
     }
     if byte_off < byte_size {
         let src = add_byte_offset(ctx, src_addr, byte_off);
         let dst = add_byte_offset(ctx, dst_addr, byte_off);
-        let val = emit_byte_load(ctx, src, false);
+        let val = emit_byte_load(ctx, src, false, keep);
         if keep {
             ctx.emit(IrOp::KeepAlive(val));
         }
-        emit_byte_store(ctx, dst, val);
+        emit_byte_store(ctx, dst, val, dst_vol);
     }
 }
 
@@ -18092,6 +18109,7 @@ fn lower_struct_expr_addr_of(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
                     byte_size,
                     src_aligned,
                     dst_aligned,
+                    volatile_place(target, ctx),
                 );
                 return Ok(dst_addr);
             }
@@ -19570,6 +19588,40 @@ mod tests {
         assert_eq!(loads.len(), 2, "{:?}", r.ops);
         assert!(loads.iter().all(|d| r.volatile_loads.contains(d)), "{:?} {:?}", r.ops, r.volatile_loads);
         assert!(!r.saw_volatile);
+    }
+
+    /// The IR loads and stores of `src`'s first function, built with
+    /// SELCC_NO=sub_word: (word accesses but the frame's, byte and short
+    /// ones).
+    fn word_and_sub_accesses_without_sub_word(src: &str) -> (usize, usize) {
+        let unit = parse::parse(src).unwrap();
+        let r = crate::switches::with_off("sub_word", || {
+            lower_function(&unit.functions[0], &HashMap::default(), &unit.struct_defs, &unit.enum_constants, &unit.typedefs)
+                .unwrap()
+        });
+        // Base 0: a frame slot, where the parameters are kept.
+        let words = r.ops.iter().filter(|op| matches!(op, IrOp::Load(_, b, _) | IrOp::Store(_, b, _) if *b != 0)).count();
+        let subs = r.ops.iter().filter(|op| matches!(op, IrOp::LoadSub(..) | IrOp::StoreSub(..))).count();
+        (words, subs)
+    }
+
+    #[test]
+    fn a_volatile_byte_or_short_is_accessed_alone_without_sub_word() {
+        // SELCC_NO=sub_word reads a byte or short as its word and writes
+        // it by a read-modify-write of the word, which for a volatile one
+        // reads and writes its neighbours too (the olevels lanes' probe
+        // saw `q->h[1]` read at the word of h[0]).  A volatile one keeps
+        // its own access; a plain one still takes the word.
+        let src = |q: &str| {
+            format!(
+                "struct S {{ unsigned x; unsigned short h[2]; unsigned char b[4]; }};\n\
+                 unsigned f({q} struct S *s, {q} unsigned short *p, {q} unsigned char *c)\n\
+                 {{ s->h[1] = 7; s->b[2] += 3; p[1]++; *c = 1; return s->h[0] + p[3] + c[2]; }}"
+            )
+        };
+        assert_eq!(word_and_sub_accesses_without_sub_word(&src("volatile")), (0, 9));
+        let (words, subs) = word_and_sub_accesses_without_sub_word(&src(""));
+        assert!(words > 0 && subs == 0, "{words} {subs}");
     }
 
     #[test]
