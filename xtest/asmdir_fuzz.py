@@ -615,6 +615,14 @@ class Module:
                 sym, n, txt = self.symref(bits=32 if typ == R_PM32 else 23 if how == "do" else 24)
             self.emit(t.replace("{S}", txt) + ";", "code:" + key)
             ins = self.insn(t)
+            # A word names a symbol only where the line reads as no
+            # instruction (asm_words): `Rn = BITEXT - N` is BITEXT with a
+            # negative bit count, which no encoding has, so selas refuses
+            # it.  Of the words and offsets written here, only this one
+            # reads as an instruction (every word's `sym`, `sym + N` and
+            # `sym - N` checked in every template).
+            if sym.upper() == "BITEXT" and n < 0 and key == "T17" and t.startswith("R"):
+                self.bad = self.bad or "bitext"
             if how == "do":
                 self.open_loops.append(sym)
             self.later.append(lambda: self.symop(ins, sym, n, t, typ, how))

@@ -6,8 +6,10 @@
 (Table 13-1) as notation only: none is kept from naming a symbol, and
 the line's syntax tells the name from the keyword (`DM(uf + 12)`).  Only
 a register's name is no symbol's, since a register stands where a value
-does (`R0 = PX`).  The fuzzers name symbols with these words now and
-then, in any case."""
+does (`R0 = PX`), and a line that reads as an instruction is that
+instruction: `R0 = BITEXT - 1` is BITEXT with a bit count of -1, which
+has no encoding, not a load of a symbol bitext less one.  The fuzzers
+name symbols with these words now and then, in any case."""
 
 # Conditions and loop terminations.
 CONDITIONS = ["eq", "ne", "lt", "ge", "le", "gt", "ac", "av", "mv", "ms", "sv", "sz", "tf", "bm", "lce",
