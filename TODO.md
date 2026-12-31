@@ -11,20 +11,6 @@
    is required (C99 5.1.2.3p2).  Found by item 163's order probe
    (volatile and callmix lanes).
 
-187. [correctness] A complex compound assignment evaluates its target
-   twice: `float _Complex z[3]; z[i++] += 4.0f;` reads z[i], stores
-   the sum in z[i+1] and steps i by two (C99 6.5.16.2p3); a target
-   with a call, `*at() += w`, is refused.  Found while fixing the
-   invalid-C lane's complex probe (item 139).
-
-186. [correctness] A packed struct's float member at a sub-word offset,
-   initialized by position from an integer constant, holds the
-   integer's bits: under `#pragma pack(1)`, `struct P { char c; float
-   f; } q = { 1, 2 };` stores 2, not 2.0f (C99 6.7.8p11); `{ .f = 2 }`
-   is right.  A double or float _Complex member there is refused ("cannot
-   hold an address") though its initializer is a constant.  Found by
-   the invalid-C lane's valid probes (item 139).
-
 # New items (from fuzzing)
 
 193. [sim] selsim has no L1 instruction cache: with SHL1C_CFG = 0x41
@@ -96,15 +82,6 @@
    output identical, and the workspace tests pass.  Report the speed
    before and after on the same set.
 
-139. [tooling] Generated invalid C.  Every C generator makes only valid
-   programs (a case they can't check is dropped), and the reject
-   corpus (core-reject, gcc-reject, llvm-reject, 1200 files) is
-   fixed.  A generator that breaks one constraint of the C standard at
-   a time (types, lvalues, declarations, initializers, constant
-   expressions, labels, qualifiers) in otherwise valid programs, with
-   gcc and clang -pedantic-errors as the oracle: selcc must refuse
-   what both refuse, with an error, and never crash.
-
 140. [tooling] Mutation testing: measure how strong the tests are, not
    how many.  A script (no new tool) that makes small changes to
    selcc, selas, seld and selsim one at a time (an operator, a
@@ -126,6 +103,8 @@
    class against the C standard's constraint.  Also a lane comparing
    selcc's warnings with gcc's and clang's on the same programs
    (differential warning testing found 60 gcc and 39 clang bugs).
+   invalid_fuzz.py's log gives selcc's first error per breaker and
+   form, a start for the expected text per case class.
 
 143. [tooling] Fuzz with overflow checks: Cargo.toml has no [profile],
    so the release builds the fuzzers use wrap integer overflow
@@ -179,6 +158,12 @@
    of the C99 standard (N1256) listed with the reject cases that
    break it and the error selcc gives; each paragraph without one
    gets a case.  Feeds items 139 and 142.
+   Item 139's breakers (invalid_fuzz.py --list) name the paragraph
+   each case breaks, and its log (-l) holds selcc's first error for
+   each breaker and every host split; 20000 cases gave 145 splits
+   (for_decl, external_def, enum_value, utf8_ident, qualifier_use,
+   param_list, init_constant, pp_define, inline_use, pp_other,
+   init_excess) for this table to settle by C99's text.
 
 154. [tooling] Per-pass translation validation (Alive2 found 47 new
    LLVM miscompiles in unit tests that already passed): an
@@ -405,6 +390,11 @@
    a generator that reaches it (items 139, 151); a message no valid
    or invalid program can reach is dead and goes.  Found by the
    coverage survey, item 138.
+   Item 139's lane (xtest/invalid_fuzz.py, --cover LOG MSGS) reaches
+   28 of the 112 selcc messages of the list with more than placeholders
+   in 20000 cases; the rest are mostly the static initializer's field
+   refusals, internal errors and the driver's, which take no generated
+   C program.
 
 180. [tooling] Refusals of the other tools.  Coverage survey (item
    138): never printed are about 34 of selas's errors, 38 of selinstr's
