@@ -460,3 +460,36 @@ fn noreturn_calls_end_a_path() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A build that fixes its time (SOURCE_DATE_EPOCH) gets that time for
+/// __DATE__ and __TIME__, in UTC whatever the time zone, so the same
+/// source preprocesses to the same text whenever it is built; a value
+/// that is no number of seconds is an error where they are used, and
+/// none where they are not.
+#[test]
+fn source_date_epoch_fixes_date_and_time() {
+    let work = make_workdir("sde");
+    std::fs::write(work.join("d.c"), "const char *d = __DATE__, *t = __TIME__;\n").unwrap();
+    std::fs::write(work.join("n.c"), "int n = 1;\n").unwrap();
+    let pp = |sde: &str, file: &str| {
+        Command::new(selcc_bin())
+            .current_dir(&work)
+            .env("SOURCE_DATE_EPOCH", sde)
+            .env("TZ", "Pacific/Kiritimati")
+            .args(["-E", file])
+            .output()
+            .unwrap()
+    };
+    let out = pp("1767311999", "d.c");
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(text.contains(r#"d = "Jan  1 2026", *t = "23:59:59";"#), "{text}");
+    for bad in ["soon", "-1", "1.5", ""] {
+        let out = pp(bad, "d.c");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{bad:?}");
+        assert!(err.contains("SOURCE_DATE_EPOCH must be whole seconds since 1970 for __DATE__"), "{err}");
+        assert!(pp(bad, "n.c").status.success(), "{bad:?}");
+    }
+    let _ = std::fs::remove_dir_all(&work);
+}

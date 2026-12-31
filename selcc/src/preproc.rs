@@ -67,6 +67,9 @@ pub struct Preprocessor {
     include_dirs: Vec<String>,
     date: String,
     time: String,
+    /// SOURCE_DATE_EPOCH's value when it is no number of seconds: an
+    /// error where __DATE__ or __TIME__ is used.
+    bad_epoch: Option<String>,
     no_std_inc: bool,
     /// Every header actually opened from disk, in the order first seen.  The
     /// built-in headers are not files, so they never appear here, which is
@@ -115,11 +118,19 @@ fn paren_end(b: &[u8], open: usize) -> Option<usize> {
 
 impl Preprocessor {
     pub fn new() -> Self {
-        let now = std::time::SystemTime::now();
-        let secs = now
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs();
+        // A build that fixes its time (SOURCE_DATE_EPOCH, as reproducible
+        // builds do) gets that time for __DATE__ and __TIME__, so the same
+        // source compiles to the same bytes whenever it is compiled.
+        let (fixed, bad_epoch) = match source_date_epoch(std::env::var_os("SOURCE_DATE_EPOCH").as_deref()) {
+            Ok(t) => (t, None),
+            Err(v) => (None, Some(v)),
+        };
+        let secs = fixed.unwrap_or_else(|| {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs()
+        });
         let (date, time) = format_date_time(secs);
 
         let mut pp = Preprocessor {
@@ -129,6 +140,7 @@ impl Preprocessor {
             sections: HashMap::default(),
             date,
             time,
+            bad_epoch,
             no_std_inc: false,
         };
         // Selache compiler identity.
@@ -1477,6 +1489,16 @@ impl Preprocessor {
                         result.push_str(filename);
                         result.push('"');
                         continue;
+                    }
+                    "__DATE__" | "__TIME__" if self.bad_epoch.is_some() => {
+                        return Err(Error::Preprocess {
+                            file: filename.to_string(),
+                            line: line_num,
+                            msg: format!(
+                                "SOURCE_DATE_EPOCH must be whole seconds since 1970 for {ident}, not {:?}",
+                                self.bad_epoch.as_deref().unwrap_or("")
+                            ),
+                        });
                     }
                     "__DATE__" => {
                         result.push('"');
@@ -3702,6 +3724,18 @@ fn parse_primary(tokens: &[ExprToken], pos: &mut usize, filename: &str, line: u3
 }
 
 /// Format epoch seconds into ("Mmm dd yyyy", "HH:MM:SS").
+/// The time SOURCE_DATE_EPOCH's value `v` fixes, None when it is unset,
+/// or the value when it is no whole number of seconds since 1970 (up to
+/// the end of year 9999, the last a four-digit __DATE__ can show).
+fn source_date_epoch(v: Option<&std::ffi::OsStr>) -> std::result::Result<Option<u64>, String> {
+    let Some(v) = v else { return Ok(None) };
+    let text = v.to_str().unwrap_or("");
+    match text.parse::<u64>() {
+        Ok(t) if !text.starts_with('+') && t <= 253_402_300_799 => Ok(Some(t)),
+        _ => Err(v.to_string_lossy().into_owned()),
+    }
+}
+
 fn format_date_time(epoch_secs: u64) -> (String, String) {
     let secs_per_day: u64 = 86400;
     let days = epoch_secs / secs_per_day;
