@@ -2201,6 +2201,10 @@ def check(items, visa, d, seed, cov):
             if c.reloc and cands and len(w) > 3 and c.reloc not in w[3] and \
                     (c.reloc[0], c.reloc[1] & M32) not in w[3]:
                 why = f"no relocation against {c.reloc[0]} + {c.reloc[1]}: {sorted(w[3])}"
+        if isinstance(w, str) and "panicked at" in w:
+            # A refusal must be a diagnostic: a panic passed as one for
+            # every form selas is to refuse.
+            why = f"selas panicked: {w[:300]}"
         if why:
             pass
         elif not cands:
