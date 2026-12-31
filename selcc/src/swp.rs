@@ -1034,7 +1034,8 @@ fn slots(op: &IrOp) -> Option<Vec<usize>> {
         IrOp::Dag(DagOp::Load { .. } | DagOp::Store { .. } | DagOp::Modify { .. }) => vec![DM, PM],
         IrOp::FMul(..) => vec![MUL],
         IrOp::FAdd(..) | IrOp::FSub(..) => vec![ALU],
-        IrOp::Copy(..) => vec![],
+        // A KeepAlive, which anchors a volatile load, makes no instruction.
+        IrOp::Copy(..) | IrOp::KeepAlive(_) => vec![],
         IrOp::LoadImm(..) => vec![DM, PM, MUL, ALU],
         // SELCC_NO=compare_loops: a loop with a compare is not pipelined.
         IrOp::Cmp(..) | IrOp::UCmp(..) | IrOp::FCmp(..) | IrOp::CondMove(..) if !crate::switches::off("compare_loops") => {
@@ -1905,9 +1906,10 @@ fn pipeline_loop(ops: &[IrOp], facts: &dyn Facts, h: usize, e: usize, end: Label
             mii = mii.max((e.lat + e.dist - 1) / e.dist);
         }
     }
-    // The body as it stands takes about one cycle an operation: only a
-    // schedule shorter than that is worth the prologue and epilogue.
-    let plain = body.iter().filter(|op| !matches!(op, IrOp::Copy(..))).count() as i64;
+    // The body as it stands takes about one cycle an operation (none for
+    // a copy or a KeepAlive): only a schedule shorter than that is worth
+    // the prologue and epilogue.
+    let plain = body.iter().filter(|op| !matches!(op, IrOp::Copy(..) | IrOp::KeepAlive(_))).count() as i64;
     // A schedule whose values the registers cannot hold spills more than
     // the overlap gains: a longer ii holds fewer at once.
     // SELCC_NO=late_loads: loads among the rest, each as early as it can

@@ -6406,7 +6406,8 @@ fn schedule_body(ops: &[IrOp], lo: usize, hi: usize) -> Option<Vec<IrOp>> {
         return None;
     }
     // Flags pass from a compare to its reader with nothing between; a
-    // label or a call keeps its place.
+    // label or a call keeps its place.  A KeepAlive, which anchors a
+    // volatile load, only reads it: the loads keep their order anyway.
     if (lo..hi).any(|i| {
         matches!(
             ops[i],
@@ -6419,7 +6420,6 @@ fn schedule_body(ops: &[IrOp], lo: usize, hi: usize) -> Option<Vec<IrOp>> {
                 | IrOp::CondMove(..)
                 | IrOp::Label(_)
                 | IrOp::Call(..)
-                | IrOp::KeepAlive(_)
                 | IrOp::AsmOut(..)
         )
     }) {

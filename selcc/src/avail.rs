@@ -667,6 +667,24 @@ fn writes_memory(op: &IrOp) -> bool {
     }
 }
 
+/// Whether `op` may write memory, as `writes_memory` has it but for the
+/// KeepAlive of a loaded value: lowering's anchor of a volatile read, which
+/// lets no address escape (a frame address's KeepAlive does).
+fn writes(op: &IrOp, al: &Alias) -> bool {
+    match op {
+        IrOp::KeepAlive(v) => !al.defs.get(v).is_some_and(|ds| {
+            !ds.is_empty()
+                && ds.iter().all(|&k| {
+                    matches!(
+                        al.ops[k],
+                        IrOp::Load(..) | IrOp::LoadSub(..) | IrOp::Load64(..) | IrOp::ReadGlobal(..) | IrOp::ReadGlobal64(..) | IrOp::Dag(crate::ir::DagOp::Load { .. })
+                    )
+                })
+        }),
+        _ => writes_memory(op),
+    }
+}
+
 thread_local! {
     /// How many loads `Held::Leave` or `Held::Mark` has kept since the
     /// count was last taken.
@@ -780,7 +798,7 @@ fn step(st: &mut State, op: &IrOp, r: &Reuse, cx: &mut Facts, al: &mut Alias) ->
         return op.clone();
     }
     if st.simd {
-        if writes_memory(op) {
+        if writes(op, al) {
             st.kill_memory(cx);
         }
         for d in dest_vregs(op) {
@@ -888,7 +906,7 @@ fn step(st: &mut State, op: &IrOp, r: &Reuse, cx: &mut Facts, al: &mut Alias) ->
             return known(st, cx, d, key).unwrap_or_else(|| op.clone());
         }
     }
-    if writes_memory(op) {
+    if writes(op, al) {
         st.kill_memory(cx);
     }
     for d in dest_vregs(op) {

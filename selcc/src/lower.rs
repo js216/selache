@@ -280,6 +280,9 @@ struct LowerCtx<'u> {
     saw_volatile: bool,
     /// See `LowerResult::volatile_loads`.
     volatile_loads: Vec<VReg>,
+    /// Set by `lower_struct_expr_addr` for a volatile source, taken by
+    /// the copy that reads it, which anchors its loads.
+    copy_volatile: bool,
     /// The ops each expression being lowered made through `lower_expr`
     /// for the expressions inside it, by position, innermost last.
     inner_spans: Vec<Vec<(usize, usize)>>,
@@ -516,6 +519,7 @@ impl LowerCtx<'_> {
             temp_scope: None,
             scope: 0,
             saw_volatile: false,
+            copy_volatile: false,
             warned: std::cell::RefCell::default(),
             volatile_loads: Vec::new(),
             inner_spans: Vec::new(),
@@ -5762,6 +5766,17 @@ fn qualify_member_from_base(base: &Type, member: Type, ctx: &LowerCtx) -> Type {
     out
 }
 
+/// Whether `expr` reads a volatile scalar object itself: a name, `*p`,
+/// `a[i]`, `s.m` or `p->m` of a volatile type that is not an aggregate,
+/// whose value is the load.
+fn reads_volatile_scalar(expr: &Expr, ctx: &LowerCtx) -> bool {
+    matches!(expr, Expr::Ident(_) | Expr::Deref(_) | Expr::Index(..) | Expr::Member(..) | Expr::Arrow(..))
+        && expr_type(expr, ctx).is_some_and(|ty| {
+            let t = resolve_type_chain(&ty, ctx);
+            t.is_volatile() && !matches!(t.unqualified(), Type::Array(..) | Type::Struct { .. } | Type::Union { .. })
+        })
+}
+
 fn discarded_expr_reads_volatile(expr: &Expr, ctx: &LowerCtx) -> bool {
     match expr {
         Expr::Cast(_, inner) => discarded_expr_reads_volatile(inner, ctx),
@@ -8735,6 +8750,22 @@ fn lower_expr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
     let inner = ctx.inner_spans.pop().unwrap_or_default();
     if object {
         note_volatile_loads(ctx, start, &inner);
+    }
+    // A read of a volatile object is a side effect (C99 5.1.2.3p2), done
+    // whether or not its value is used: anchored here, where it is made,
+    // as nothing that uses the value may outlive dead-code elimination
+    // (`unsigned t = v[1];` with `t` never read lost its load).
+    // The load itself is anchored, not the value widened from it, so that
+    // the anchor can go again once something live reads the load
+    // (ir_opt::drop_needless_keepalives).
+    if let Ok(v) = r {
+        if reads_volatile_scalar(expr, ctx) {
+            let load = (start..ctx.ops.len()).rev().filter(|k| !inner.iter().any(|&(a, b)| (a..b).contains(k))).find_map(|k| match ctx.ops[k] {
+                IrOp::Load(d, ..) | IrOp::LoadSub(d, ..) | IrOp::Load64(d, ..) | IrOp::ReadGlobal(d, _) | IrOp::ReadGlobal64(d, _) => Some(d),
+                _ => None,
+            });
+            ctx.emit(IrOp::KeepAlive(load.unwrap_or(v)));
+        }
     }
     let end = ctx.ops.len();
     if let Some(outer) = ctx.inner_spans.last_mut() {
@@ -12472,6 +12503,8 @@ pub(crate) fn stmt_exprs<'a>(stmt: &'a Stmt, out: &mut Vec<&'a Expr>) {
 /// statement is a join or a branch, and starts and ends with no facts;
 /// an `if` or `while` condition's dereferences hold in its body.
 fn lower_stmt(ctx: &mut LowerCtx, stmt: &Stmt) -> Result<()> {
+    // A volatile source whose copy never came keeps no other copy's loads.
+    ctx.copy_volatile = false;
     let straight = matches!(
         stmt,
         Stmt::Expr(_)
@@ -17657,6 +17690,7 @@ fn emit_struct_copy(ctx: &mut LowerCtx, dst_addr: VReg, src_addr: VReg, num_word
     };
     let mut src_word_addr = src_addr;
     let mut dst_word_addr = dst_addr;
+    let keep = std::mem::take(&mut ctx.copy_volatile);
     for i in 0..num_words {
         // Keep the indirect Load/Store offset at zero. The isel path
         // carries non-zero indirect offsets through an i8 instruction
@@ -17664,6 +17698,9 @@ fn emit_struct_copy(ctx: &mut LowerCtx, dst_addr: VReg, src_addr: VReg, num_word
         // large aggregate copies.
         let tmp = ctx.alloc_vreg();
         ctx.emit(IrOp::Load(tmp, src_word_addr, 0));
+        if keep {
+            ctx.emit(IrOp::KeepAlive(tmp));
+        }
         ctx.emit(IrOp::Store(tmp, dst_word_addr, 0));
         if i + 1 < num_words {
             let stride = stride.expect("stride exists for multi-word copy");
@@ -17696,6 +17733,8 @@ fn emit_struct_copy_exact_aligned(
     dst_aligned: bool,
 ) {
     let mut byte_off = 0;
+    // A volatile source is read whether the copy is used or not.
+    let keep = std::mem::take(&mut ctx.copy_volatile);
     while byte_off + 4 <= byte_size {
         let src = add_byte_offset(ctx, src_addr, byte_off);
         let dst = add_byte_offset(ctx, dst_addr, byte_off);
@@ -17706,6 +17745,9 @@ fn emit_struct_copy_exact_aligned(
         } else {
             emit_unaligned_word_load(ctx, src)
         };
+        if keep {
+            ctx.emit(IrOp::KeepAlive(val));
+        }
         if dst_aligned {
             ctx.emit(IrOp::Store(val, dst, 0));
         } else {
@@ -17717,6 +17759,9 @@ fn emit_struct_copy_exact_aligned(
         let src = add_byte_offset(ctx, src_addr, byte_off);
         let dst = add_byte_offset(ctx, dst_addr, byte_off);
         let val = emit_unaligned_short_load(ctx, src, false);
+        if keep {
+            ctx.emit(IrOp::KeepAlive(val));
+        }
         emit_unaligned_short_store(ctx, dst, val);
         byte_off += 2;
     }
@@ -17724,6 +17769,9 @@ fn emit_struct_copy_exact_aligned(
         let src = add_byte_offset(ctx, src_addr, byte_off);
         let dst = add_byte_offset(ctx, dst_addr, byte_off);
         let val = emit_byte_load(ctx, src, false);
+        if keep {
+            ctx.emit(IrOp::KeepAlive(val));
+        }
         emit_byte_store(ctx, dst, val);
     }
 }
@@ -17810,6 +17858,17 @@ fn lower_struct_return_call_into_frame(
 }
 
 fn lower_struct_expr_addr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
+    // A copy out of a volatile object reads it, used or not: the copy
+    // that follows anchors its loads (emit_struct_copy).  Said after the
+    // address is lowered, for this source alone, whatever the
+    // expressions inside it said.
+    let vol = expr_type(expr, ctx).is_some_and(|ty| volatile_object(&ty, ctx, 0));
+    let r = lower_struct_expr_addr_of(ctx, expr);
+    ctx.copy_volatile = vol;
+    r
+}
+
+fn lower_struct_expr_addr_of(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
     mark_escapes(ctx, expr);
     match expr {
         Expr::Ident(_) | Expr::Member(..) | Expr::Arrow(..) | Expr::Deref(..) | Expr::Index(..) => {

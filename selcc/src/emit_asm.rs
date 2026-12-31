@@ -6797,6 +6797,7 @@ fn emit_function_with(
     ir = if graph { crate::loops::sink_to_copies(&ir) } else { ir };
     ir = if graph { crate::loops::dag_gathers(&ir) } else { ir };
     crate::ir::check_frame_base(&ir, "after the IR passes")?;
+    ir = crate::ir_opt::drop_needless_keepalives(&ir);
     let numbered = crate::ir::renumber_vregs(&ir, num_params as u32)?;
     // The kernels' cycles of a multiply and ALU operations under their
     // results' new numbers: renumbering maps each operation to the one in

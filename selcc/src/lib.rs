@@ -372,6 +372,8 @@ fn compile_to_asm_in(
         if skip_all || skip.contains(name) {
             continue;
         }
+        // Afresh for each pass: one may bring in names (inlining).
+        note_volatile_names(&unit);
         run(&mut unit);
     }
     let module = emit_asm::emit_module_sections(&mut unit, sections)?;
@@ -19126,11 +19128,116 @@ fn substitute_inline_stmt(
     }
 }
 
+thread_local! {
+    /// The names of the unit the AST passes work on whose type carries
+    /// `volatile` anywhere, a member's or a pointee's included, and its
+    /// typedefs: reading through such a name, or through a cast to such
+    /// a type, may be a volatile access, a side effect (C99 5.1.2.3p2)
+    /// that no pass may drop (`unsigned t = !v[1];` with `t` unused lost
+    /// its read).  A name of a volatile type in one scope counts in all.
+    static VOLATILE_NAMES: std::cell::RefCell<(crate::det_hash::HashSet<String>, HashMap<String, types::Type>, HashMap<String, Vec<(String, types::Type)>>)> = std::cell::RefCell::default();
+}
+
+/// Notes `unit`'s volatile names (VOLATILE_NAMES).
+fn note_volatile_names(unit: &ast::TranslationUnit) {
+    let mut typedefs: HashMap<String, types::Type> = unit.typedefs.iter().cloned().collect();
+    let structs: HashMap<String, Vec<(String, types::Type)>> = unit.struct_defs.iter().cloned().collect();
+    let mut decls: Vec<(&String, &types::Type)> = unit.globals.iter().map(|g| (&g.name, &g.ty)).collect();
+    fn walk<'a>(stmts: &'a [ast::Stmt], decls: &mut Vec<(&'a String, &'a types::Type)>, typedefs: &mut HashMap<String, types::Type>) {
+        for stmt in stmts {
+            match stmt {
+                ast::Stmt::VarDecl { name, ty, .. } => decls.push((name, ty)),
+                ast::Stmt::Typedef { name, ty, .. } => {
+                    typedefs.insert(name.clone(), ty.clone());
+                }
+                ast::Stmt::If { then_body, else_body, .. } => {
+                    walk(then_body, decls, typedefs);
+                    if let Some(body) = else_body {
+                        walk(body, decls, typedefs);
+                    }
+                }
+                ast::Stmt::While { body, .. }
+                | ast::Stmt::DoWhile { body, .. }
+                | ast::Stmt::Block(body)
+                | ast::Stmt::DeclGroup(body)
+                | ast::Stmt::Switch { body, .. } => walk(body, decls, typedefs),
+                ast::Stmt::For { init, body, .. } => {
+                    if let Some(init) = init {
+                        walk(std::slice::from_ref(init.as_ref()), decls, typedefs);
+                    }
+                    walk(body, decls, typedefs);
+                }
+                ast::Stmt::Label(_, inner) => walk(std::slice::from_ref(inner.as_ref()), decls, typedefs),
+                _ => {}
+            }
+        }
+    }
+    for f in &unit.functions {
+        decls.extend(f.params.iter().map(|(n, t)| (n, t)));
+        walk(&f.body, &mut decls, &mut typedefs);
+    }
+    let names = decls
+        .into_iter()
+        .filter(|(_, ty)| type_carries_volatile(ty, &typedefs, &structs, 0))
+        .map(|(n, _)| n.clone())
+        .collect();
+    VOLATILE_NAMES.with(|v| *v.borrow_mut() = (names, typedefs, structs));
+}
+
+/// Whether `ty` carries `volatile` anywhere: itself, an element, a member
+/// (a struct named by its tag looked up in `structs`) or a pointee.
+fn type_carries_volatile(
+    ty: &types::Type,
+    typedefs: &HashMap<String, types::Type>,
+    structs: &HashMap<String, Vec<(String, types::Type)>>,
+    depth: u32,
+) -> bool {
+    use types::Type;
+    if depth > 8 {
+        return false;
+    }
+    let again = |t: &Type| type_carries_volatile(t, typedefs, structs, depth + 1);
+    match ty {
+        Type::Volatile(_) => true,
+        Type::Typedef(name) => typedefs.get(name).is_some_and(again),
+        Type::Const(inner)
+        | Type::Restrict(inner)
+        | Type::Unsigned(inner)
+        | Type::Pointer(inner)
+        | Type::Array(inner, _)
+        | Type::Bitfield(inner, _)
+        | Type::Complex(inner)
+        | Type::Imaginary(inner) => again(inner),
+        Type::FunctionPtr { return_type, params, .. } => again(return_type) || params.iter().any(again),
+        Type::Struct { name, fields, .. } | Type::Union { name, fields, .. } => {
+            fields.iter().any(|(_, f)| again(f))
+                || (fields.is_empty() && name.as_ref().and_then(|n| structs.get(n)).is_some_and(|fs| fs.iter().any(|(_, f)| again(f))))
+        }
+        _ => false,
+    }
+}
+
+/// Whether `name` is one of VOLATILE_NAMES.
+fn names_volatile(name: &str) -> bool {
+    VOLATILE_NAMES.with(|v| v.borrow().0.contains(name))
+}
+
+/// Whether a cast to `ty` makes a pointer or object that carries
+/// `volatile`, as `*(volatile unsigned *)0x1000` does.
+fn casts_to_volatile(ty: &types::Type) -> bool {
+    VOLATILE_NAMES.with(|v| {
+        let v = v.borrow();
+        type_carries_volatile(ty, &v.1, &v.2, 0)
+    })
+}
+
 fn expr_side_effect_free(expr: &ast::Expr) -> bool {
     use ast::Expr::*;
     match expr {
-        IntLit(..) | FloatLit(_) | DoubleLit(_) | ImagLit(_) | StringLit(_) | WideStringLit(_) | CharLit(_)
-        | Ident(_) => true,
+        IntLit(..) | FloatLit(_) | DoubleLit(_) | ImagLit(_) | StringLit(_) | WideStringLit(_) | CharLit(_) => true,
+        // Through a volatile name, a read may be a volatile access.
+        Ident(name) => !names_volatile(name),
+        Cast(ty, _) if casts_to_volatile(ty) => false,
         Unary { operand, .. } | Cast(_, operand) => {
             expr_side_effect_free(operand)
         }

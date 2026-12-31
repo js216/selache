@@ -3951,3 +3951,58 @@ fn volatile_args_keep_their_order() {
         assert!(first.is_some() && first < second, "p[1] read before p[0]:\n{}", r.asm);
     }
 }
+
+/// Every volatile read is made, its value used or not (C99 5.1.2.3p2):
+/// an unused local's initializer, through pointers, of chars, shorts,
+/// members and whole structs, under `!` and `&&`, in a comma, as a
+/// dead store's value and as an unused call's argument (item 164:
+/// `unsigned t = v[1];` with `t` never read made no load).
+#[test]
+fn every_volatile_read_is_made() {
+    let src = "
+        volatile unsigned v[4];
+        volatile unsigned char vc[4];
+        struct S { unsigned a; unsigned short h; unsigned char c; };
+        volatile struct S vs;
+        volatile unsigned long long vl;
+        unsigned g;
+        static unsigned id(unsigned x) { return x; }
+        __attribute__((noinline)) void r_init(void) { unsigned t = v[1]; }
+        __attribute__((noinline)) void r_char(void) { unsigned char t = vc[1]; }
+        __attribute__((noinline)) void r_member(void) { unsigned t = vs.h; }
+        __attribute__((noinline)) void r_arrow(volatile struct S *p) { unsigned t = p->a; }
+        __attribute__((noinline)) void r_deref(volatile unsigned *p) { unsigned t = *p; }
+        __attribute__((noinline)) void r_dead_store(void) { unsigned t = v[1]; t = 5u; g = t; }
+        __attribute__((noinline)) void r_sum(void) { v[1] + 1u; }
+        __attribute__((noinline)) void r_comma(void) { (void)(v[1], v[2]); }
+        __attribute__((noinline)) void r_call(void) { id(v[1]); }
+        __attribute__((noinline)) void r_wide(void) { unsigned long long t = vl; }
+        __attribute__((noinline)) void r_struct(void) { struct S t = vs; }
+        __attribute__((noinline)) void r_times_zero(void) { unsigned t = v[1] * 0u; }
+        __attribute__((noinline)) void r_not(void) { unsigned t = !v[1]; }
+        __attribute__((noinline)) void r_and(void) { unsigned t = v[1] && v[2]; }
+        __attribute__((noinline)) void r_cond(void) { unsigned t = v[1] ? 1u : 2u; }
+        __attribute__((noinline)) void r_cast(void) { unsigned t = *(volatile unsigned *)&g; }
+        __attribute__((noinline)) unsigned r_sizeof(void) { unsigned t = sizeof v[1]; return t; }
+
+        int main(void)
+        {
+           r_init(); r_char(); r_member(); r_arrow(&vs); r_deref(&v[0]); r_dead_store(); r_sum(); r_comma();
+           r_call(); r_wide(); r_struct(); r_times_zero(); r_not(); r_and(); r_cond(); r_cast();
+           return (int)r_sizeof();
+        }";
+    let r = run(src);
+    assert_eq!(r.r0, 4, "{}", r.asm);
+    let want = [
+        ("r_init", 1), ("r_char", 1), ("r_member", 1), ("r_arrow", 1), ("r_deref", 1), ("r_dead_store", 1),
+        ("r_sum", 1), ("r_comma", 2), ("r_call", 1), ("r_wide", 2), ("r_struct", 2), ("r_times_zero", 1),
+        ("r_not", 1), ("r_and", 2), ("r_cond", 1), ("r_cast", 1), ("r_sizeof", 0),
+    ];
+    for (f, n) in want {
+        let body = r.asm.split(&format!("\n{f}.:")).nth(1).unwrap_or_else(|| panic!("no {f}:\n{}", r.asm));
+        let body = &body[..body.find(".SECTION").unwrap_or(body.len())];
+        // Loads of data, not the frame's (`DM (-n,I6)`, `DM (M7,I6)`).
+        let loads = body.lines().filter(|l| (l.contains("=DM (") || l.contains("=PM (")) && !l.contains(",I6)") && !l.contains("I6,")).count();
+        assert_eq!(loads, n, "{f} makes {loads} loads, not {n}:\n{body}");
+    }
+}

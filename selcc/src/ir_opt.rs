@@ -1671,6 +1671,44 @@ pub fn dead_code_eliminate(ops: &[IrOp]) -> Vec<IrOp> {
     current
 }
 
+/// `ops` without the KeepAlives of loads that something else keeps:
+/// a load's KeepAlive (lowering's anchor for a volatile read, see
+/// `reads_volatile_scalar`) only has to hold the load while dead code
+/// elimination may still delete it.  Run after the last IR pass, it lets
+/// instruction selection count a used load's uses as they are.
+pub fn drop_needless_keepalives(ops: &[IrOp]) -> Vec<IrOp> {
+    let loads: HashSet<VReg> = ops
+        .iter()
+        .filter_map(|op| match op {
+            IrOp::Load(d, ..)
+            | IrOp::LoadSub(d, ..)
+            | IrOp::Load64(d, ..)
+            | IrOp::ReadGlobal(d, _)
+            | IrOp::ReadGlobal64(d, _)
+            | IrOp::Dag(crate::ir::DagOp::Load { dst: d, .. }) => Some(*d),
+            _ => None,
+        })
+        .collect();
+    let anchor = |op: &IrOp| matches!(op, IrOp::KeepAlive(v) if loads.contains(v));
+    if !ops.iter().any(anchor) {
+        return ops.to_vec();
+    }
+    // What survives with no anchor at all is read by live code, whatever
+    // else goes.
+    let bare: Vec<IrOp> = ops.iter().filter(|op| !anchor(op)).cloned().collect();
+    let cmoves = !crate::switches::off("dead_cmoves");
+    let mut read: HashSet<VReg> = HashSet::default();
+    for op in dead_code_eliminate(&bare) {
+        match op {
+            IrOp::CondMove(_, s, _) if cmoves => {
+                read.insert(s);
+            }
+            _ => read.extend(source_vregs(&op)),
+        }
+    }
+    ops.iter().filter(|op| !matches!(op, IrOp::KeepAlive(v) if anchor(op) && read.contains(v))).cloned().collect()
+}
+
 /// `ops` without the operations whose results nothing reads, or None
 /// when every one is read.
 fn dead_code_eliminate_once(ops: &[IrOp]) -> Option<Vec<IrOp>> {
