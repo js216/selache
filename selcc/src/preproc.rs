@@ -229,8 +229,13 @@ impl Preprocessor {
             });
         }
 
+        // The characters that are the preprocessor's own marks, written in
+        // the source, are taken as no marks (a fuzzer's find: a U+E000 or
+        // a \x01 the source wrote was read as one and cut, or dropped).
+        let source = escape_marks(source);
+
         // Translation phase 1: replace trigraph sequences (C99 5.2.1.1).
-        let source = replace_trigraphs(source);
+        let source = replace_trigraphs(&source);
 
         // Normalize line endings and join line continuations.
         let source = source.replace("\r\n", "\n").replace('\r', "\n");
@@ -2211,6 +2216,31 @@ fn collect_macro_args(text: &str, open: usize) -> Result<(Vec<String>, usize)> {
     Ok((args, i))
 }
 
+/// Is `c` one of the characters the preprocessor marks its text with?
+fn is_mark(c: char) -> bool {
+    // PRAGMA_OPEN is PLACEMARKER.
+    matches!(c, PLACEMARKER | PRAGMA_CLOSE | PAINT | APART | PASTE | PASSED | UCN)
+}
+
+/// Each mark character of the source written as an escape of it: an
+/// octal escape for a control character, a UCN for U+E000.  In a literal
+/// the escape names the same character; elsewhere neither is a token,
+/// so the lexer refuses the escape as it would have the character.
+fn escape_marks(source: &str) -> std::borrow::Cow<'_, str> {
+    if !source.chars().any(is_mark) {
+        return std::borrow::Cow::Borrowed(source);
+    }
+    let mut out = String::with_capacity(source.len() + 8);
+    for c in source.chars() {
+        match c {
+            UCN => out.push_str("\\uE000"),
+            c if is_mark(c) => out.push_str(&format!("\\{:03o}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    std::borrow::Cow::Owned(out)
+}
+
 /// Wrap argument text in double quotes, escaping each double quote and each
 /// backslash of a string or character literal (C99 6.10.3.2p2).
 /// Marks a character written as a UCN, before it: the character makes the
@@ -3121,8 +3151,10 @@ fn tokenize_expr(expr: &str) -> Vec<ExprToken> {
             // an integer constant expression (C99 6.10.1p1): the parser
             // refuses it.
             _ => {
-                tokens.push(ExprToken::Op((bytes[i] as char).to_string()));
-                i += 1;
+                // The whole character, a multibyte one too.
+                let c = expr[i..].chars().next().expect("i is at a character");
+                tokens.push(ExprToken::Op(c.to_string()));
+                i += c.len_utf8();
             }
         }
     }
@@ -3705,6 +3737,17 @@ fn line_marker(line: u32, file: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The preprocessor's mark characters in the source are no marks: a
+    /// `U+E000` or `\x01` in a literal keeps its value (a fuzzer's find).
+    #[test]
+    fn mark_characters_in_the_source_are_escaped() {
+        let r = Preprocessor::new().process("char *s = \"a\u{e000}b\u{1}2\";\n", "test.c").unwrap();
+        assert!(r.contains("char *s = \"a\\uE000b\\0012\";"), "{r}");
+        for text in ["#pragma \u{1}41\u{2}x\n", "\u{1}zz\u{2}\n", "#if 1 \u{e000}\n#endif\n"] {
+            let _ = Preprocessor::new().process(text, "test.c");
+        }
+    }
 
     /// A multibyte character a few bytes into a `#if` is no cut through
     /// a character when looking for `defined` there (a fuzzer's find).

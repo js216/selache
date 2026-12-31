@@ -664,15 +664,11 @@ fn extract_extra_label_addends(rhs: &str, primary: &str) -> Vec<(String, i64)> {
             continue;
         }
         // Read identifier or number token.
+        // By characters: a byte of a multibyte character read as a char
+        // of its own was a Latin-1 letter, and the slice below cut the
+        // character.
         let start = i;
-        while i < bytes.len() {
-            let b = bytes[i];
-            if is_ident_char(char::from(b)) {
-                i += 1;
-            } else {
-                break;
-            }
-        }
+        i += rhs[i..].chars().take_while(|&c| is_ident_char(c)).map(char::len_utf8).sum::<usize>();
         if start == i {
             // Unrecognised character — bail to keep behaviour conservative.
             return Vec::new();
@@ -9883,6 +9879,10 @@ mod tests {
         }
         // A name after one, where IF and ELSE are names, is still one.
         assert!(lines("JUMP \u{e9}lse;\n").is_ok());
+        // A symbol of letters beyond ASCII among a constant's symbols is
+        // read whole, not cut through a character.
+        let one = lines("R0 = a + \u{405}b;\n").unwrap();
+        assert_eq!(one[0].extra_label_refs.iter().map(|(n, k)| (n.as_str(), *k)).collect::<Vec<_>>(), [("\u{405}b", 1)]);
     }
 
     #[test]

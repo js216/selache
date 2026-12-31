@@ -307,7 +307,9 @@ fn split_directive(body: &str) -> (&str, &str) {
 /// Remove `//` and `/* ... */` comments from a single line.
 fn strip_line_comments(s: &str) -> String {
     let bytes = s.as_bytes();
-    let mut out = String::with_capacity(s.len());
+    // Bytes, not chars: a byte of a multibyte character pushed as a char
+    // would be a character of its own.
+    let mut out = Vec::with_capacity(s.len());
     let mut i = 0;
     while i < bytes.len() {
         if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'/' {
@@ -322,13 +324,13 @@ fn strip_line_comments(s: &str) -> String {
             if i + 1 < bytes.len() {
                 i += 2;
             }
-            out.push(' ');
+            out.push(b' ');
             continue;
         }
-        out.push(bytes[i] as char);
+        out.push(bytes[i]);
         i += 1;
     }
-    out
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// Parse `#include "path"` or `#include <path>` argument.
@@ -906,6 +908,13 @@ mod tests {
     fn pp(src: &str) -> String {
         let mut p = Preproc::new();
         p.preprocess(src, Path::new("."), "<test>").unwrap()
+    }
+
+    /// A comment-stripped line keeps its characters beyond ASCII: each
+    /// of their bytes was pushed as a char of its own.
+    #[test]
+    fn multibyte_text_survives_comment_stripping() {
+        assert_eq!(strip_line_comments("\"d\u{e9}j\u{e0}.doj\" /* x */ // y"), "\"d\u{e9}j\u{e0}.doj\"   ");
     }
 
     fn pp_with(src: &str, defs: &[(&str, &str)]) -> String {

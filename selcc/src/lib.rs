@@ -25923,6 +25923,10 @@ mod tests {
         // UTF-8 text in a literal is its bytes, once each.
         let asm = asm_of("const char v[] = \"\u{e9}\";\n");
         assert!(asm.contains("v. = 0x0000A9C3"), "{asm}");
+        // So are the characters the preprocessor marks its text with
+        // (U+E000 was dropped, \x01 read as a pragma's start).
+        let asm = asm_of("const char w[] = \"\u{e000}\u{1}\";\n");
+        assert!(asm.contains("w. = 0x018080EE"), "{asm}");
     }
 
     /// `NAN` is the quiet NaN, in a float and converted to a double.

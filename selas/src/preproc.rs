@@ -700,7 +700,9 @@ impl Preprocessor {
 
     fn expand_simple(&self, name: &str, def: &MacroDef, text: &str) -> Option<String> {
         // Find the macro name as a whole word
-        let mut result = String::new();
+        // Bytes, not chars: a byte of a multibyte character pushed as a
+        // char would be a character of its own.
+        let mut result = Vec::new();
         let mut pos = 0;
         let bytes = text.as_bytes();
         let name_bytes = name.as_bytes();
@@ -714,24 +716,22 @@ impl Preprocessor {
                 let after_ok = after_pos >= bytes.len() || !is_ident_char(bytes[after_pos]);
 
                 if before_ok && after_ok {
-                    result.push_str(&def.body);
+                    result.extend_from_slice(def.body.as_bytes());
                     pos += name_bytes.len();
                     did_replace = true;
                     continue;
                 }
             }
-            result.push(bytes[pos] as char);
+            result.push(bytes[pos]);
             pos += 1;
         }
         // Append remaining bytes
         if pos < bytes.len() {
-            for &b in &bytes[pos..] {
-                result.push(b as char);
-            }
+            result.extend_from_slice(&bytes[pos..]);
         }
 
         if did_replace {
-            Some(result)
+            Some(String::from_utf8_lossy(&result).into_owned())
         } else {
             None
         }
@@ -740,7 +740,7 @@ impl Preprocessor {
     fn expand_parameterized(&self, name: &str, def: &MacroDef, text: &str) -> Option<String> {
         let params = def.params.as_ref()?;
 
-        let mut result = String::new();
+        let mut result = Vec::new();
         let mut pos = 0;
         let bytes = text.as_bytes();
         let name_bytes = name.as_bytes();
@@ -768,7 +768,7 @@ impl Preprocessor {
                         if let Some((args, end)) = parse_macro_args(text, paren_pos) {
                             if args.len() == params.len() {
                                 let expanded = substitute_params(&def.body, params, &args);
-                                result.push_str(&expanded);
+                                result.extend_from_slice(expanded.as_bytes());
                                 pos = end;
                                 did_replace = true;
                                 continue;
@@ -777,12 +777,12 @@ impl Preprocessor {
                     }
                 }
             }
-            result.push(bytes[pos] as char);
+            result.push(bytes[pos]);
             pos += 1;
         }
 
         if did_replace {
-            Some(result)
+            Some(String::from_utf8_lossy(&result).into_owned())
         } else {
             None
         }
@@ -975,29 +975,29 @@ fn parse_macro_args(text: &str, paren_start: usize) -> Option<(Vec<String>, usiz
 
     let mut args = Vec::new();
     let mut depth = 1i32;
-    let mut current = String::new();
+    let mut current = Vec::new();
     let mut i = paren_start + 1;
 
     while i < bytes.len() && depth > 0 {
         match bytes[i] {
             b'(' => {
                 depth += 1;
-                current.push('(');
+                current.push(b'(');
             }
             b')' => {
                 depth -= 1;
                 if depth == 0 {
-                    args.push(current.trim().to_string());
+                    args.push(String::from_utf8_lossy(&current).trim().to_string());
                 } else {
-                    current.push(')');
+                    current.push(b')');
                 }
             }
             b',' if depth == 1 => {
-                args.push(current.trim().to_string());
-                current = String::new();
+                args.push(String::from_utf8_lossy(&current).trim().to_string());
+                current.clear();
             }
             _ => {
-                current.push(bytes[i] as char);
+                current.push(bytes[i]);
             }
         }
         i += 1;
@@ -1015,7 +1015,7 @@ fn substitute_params(body: &str, params: &[String], args: &[String]) -> String {
     let mut result = body.to_string();
     for (param, arg) in params.iter().zip(args.iter()) {
         // Replace parameter as whole word
-        let mut new = String::new();
+        let mut new = Vec::new();
         let bytes = result.as_bytes();
         let param_bytes = param.as_bytes();
         let mut pos = 0;
@@ -1028,20 +1028,18 @@ fn substitute_params(body: &str, params: &[String], args: &[String]) -> String {
                 let after_pos = pos + param_bytes.len();
                 let after_ok = after_pos >= bytes.len() || !is_ident_char(bytes[after_pos]);
                 if before_ok && after_ok {
-                    new.push_str(arg);
+                    new.extend_from_slice(arg.as_bytes());
                     pos += param_bytes.len();
                     continue;
                 }
             }
-            new.push(bytes[pos] as char);
+            new.push(bytes[pos]);
             pos += 1;
         }
         if pos < bytes.len() {
-            for &b in &bytes[pos..] {
-                new.push(b as char);
-            }
+            new.extend_from_slice(&bytes[pos..]);
         }
-        result = new;
+        result = String::from_utf8_lossy(&new).into_owned();
     }
     result
 }
@@ -1094,6 +1092,18 @@ mod tests {
         let mut pp = Preprocessor::new(None, &[], &[]);
         let out = pp.process("#if 0\n#pragma once\n#frob\n#endif\nNOP;\n#\n", "t.s").unwrap();
         assert!(out.contains("NOP;"));
+    }
+
+    /// Text beyond ASCII on a line a macro is expanded in keeps its
+    /// characters: each of its bytes was pushed as a char of its own,
+    /// so `\u{e9}` came out as two Latin-1 letters.
+    #[test]
+    fn test_expansion_keeps_multibyte_text() {
+        let mut pp = Preprocessor::new(None, &[], &[]);
+        let src = "#define X 1\n#define F(a) a + 2\n.VAR s = X \"\u{e9}\";\nR0 = F(\u{e9}l);\n";
+        let out = pp.process(src, "t.s").unwrap();
+        assert!(out.contains(".VAR s = 1 \"\u{e9}\";"), "{out}");
+        assert!(out.contains("R0 = \u{e9}l + 2;"), "{out}");
     }
 
     #[test]
