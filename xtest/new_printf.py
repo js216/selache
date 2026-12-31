@@ -83,7 +83,9 @@ def one_call(rnd, k):
         width = "*"
         extra.append(str(rnd.randint(-12, 12)))
     elif rnd.random() < 0.5:
-        width = str(rnd.randint(0, 14))
+        # A width never starts with 0: that 0 is the 0 flag, undefined
+        # with %c and %s (C99 7.19.6.1p6), and the flags have it already.
+        width = str(rnd.randint(1, 14))
 
     prec = ""
     if conv != "c":
