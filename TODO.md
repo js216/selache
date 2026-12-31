@@ -1,20 +1,3 @@
-204. [correctness] The parser's constant folding took an enumerator
-   for a name an object in an inner scope hides, and the reverse: with
-   `enum { E = 1 };` at file scope, `int E = 5; char a[E];` in a
-   function made a 1-byte array (sizeof a 1, not 5) and `case E:` was
-   taken as case 1; with `long E[10];` at file scope, `sizeof E` under
-   a block's `enum { E = 1 };` was 40, not 4.  Found while fixing item
-   145 (the sizeof operands of folded constants).
-
-202. [correctness] A static initializer's `!` and `(_Bool)` cast of a
-   long long tested only its low word: `int a = !0x100000000LL;` and
-   `long long g = !(1ULL << 63);` stored 1, `int b =
-   (_Bool)0x100000000LL;` 0, `long long k = !(unsigned char)32768ULL;`
-   0; and `double d = !1LL;` was refused.  The initializer's 32-bit
-   evaluator ran where the typed one gave up, and an integer cast
-   passed its operand through unconverted.  Found by fold_fuzz seeds
-   1780904263 and 574203207 (item 145).
-
 203. [correctness] A volatile short read with every SELCC_NO switch
    off (run.py fuzz's olevels `none` build, and one random set `r1`)
    is a load of the whole word holding it and a shift: `vo.s.h[1] +=
@@ -106,18 +89,6 @@
    a build with overflow-checks and debug-assertions on, and fix
    every overflow or assertion they hit (or make the wrap explicit
    where it is the intended arithmetic).
-
-145. [tooling] Twelve test tools in xtest run in no rotation and have
-   no --forever: pp_fuzz.py and ppfuzz.py (preprocessor against the
-   host), fold_fuzz.py, foldfuzz.py, stmt_fuzz.py and blockfuzz.py
-   (constant folding), str_fuzz.py and init_fuzz.py (bytes laid down
-   for strings and static initializers), layout_fuzz.py (struct
-   layout), syntax_mutations.py (programs one token off a valid one),
-   linktwice.py (seld's output a function of its inputs) and
-   genaudit.py (generators' output under UBSan).  Give each a
-   --forever mode and a log, merge the near-duplicate pairs after
-   checking what each covers, and run them all continuously on the
-   second machine.
 
 146. [tooling] Determinism of every tool, not only seld (linktwice)
    and libsel's archive (localechk): selcc, selas, selar, seld and
