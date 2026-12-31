@@ -1,9 +1,3 @@
-208. [correctness] A 64-bit value converted to `_Bool` by assignment,
-   initialization, compound assignment, return or a store through a
-   member, element or pointer looks at its low word only: `_Bool b =
-   0xFFFFFF8000000000uLL;` is 0 (a cast was right).  Found by item
-   155's reify generator (run.py fuzz reify s=2514750927).
-
 # New items (from fuzzing)
 
 193. [sim] selsim has no L1 instruction cache: with SHL1C_CFG = 0x41
