@@ -37,9 +37,7 @@
    or more off.  A warm entry from L1 costs the board about 5 cycles
    more than selsim charges; a call from L2 out to L1 and back about 3
    less.  Set 397 again with the buffer on: an L1 caller of an L2 leaf
-   -7.8 %, an L2 caller of an L1 leaf +4.6 %.  The firmware (item 160)
-   saw the effect (its load figures since withdrawn: the meter was
-   wrong).  Found by item 160.
+   -7.8 %, an L2 caller of an L1 leaf +4.6 %.  Found by item 160.
    Status: entries from L1 fitted (set 403: 269 -> 121 cases 2 % off,
    mean 5.3 -> 2.9 %).  Open: DO loops in L2.  Board probes (DO loops
    of 3-parcel instructions, top at all 32 parcels, 9 and 36 passes):
@@ -165,36 +163,6 @@
    and selas made to match (EXAMINER found most simulator-vs-chip
    deviations there); and a small independent ISA model in Rust as a
    third opinion beside selsim and the board.
-
-160. [perf] Firmware DSP load up from c258970ae to 254fc916b: the
-   firmware's daily trial built the same DSP source with both; both
-   pass the self-tests and run every heavy set-up cleanly, but the
-   peak DSP load rose in 10 of 11 set-ups, by 0.8 points on average
-   and 2.0 at most (one reading each; repeat readings of one build
-   differ by up to 1.8).  21 of the 170 commits between them touch
-   selcc or libsel.  Find the functions whose cycles grew (per-
-   function cycle counts and disassembly from the firmware session)
-   and the commit, and regain the loss without losing the gain the
-   change was made for.  The firmware session's data: 29 of 570
-   sections differ, hot code has equal instruction mixes but
-   renumbered stack slots and other registers; one clear regression,
-   pipe_accel_poll (+9 instructions): a struct's base pointer is
-   copied between r0, r1, r4, r8 and i12 and back to i4 before
-   nearly every field load, where the pin kept it in i4.
-   Status: every code difference traced to its commit (94e332af0
-   sink_args: pipe_accel_poll +9, chain_rc -2; 2360fdbd0 spill_share:
-   adec -5, pipe_start -2, slots renumbered; fccf0ab11: section names
-   only); no hot function has more instructions, and the linked main
-   image keeps every section in its memory but one startup-only
-   function.  Fixed: pipe_accel_poll (now 182, was 203 at the pin) and
-   a volatile-order bug of sink_args.  The 64-byte L2
-   code alignment of 13b22d664 is reverted (the board: no line offset
-   suits all functions).  The firmware session withdrew every load
-   figure (its meter subtracted the shortest pass since boot, so a
-   cheaper idle pass read as more load); only "the images differ in
-   timing" stands.  Open, waiting for their remeasurement with the
-   fixed meter (pin, 2360fdbd0, k0, k16, s8, s16, I-cache build);
-   until then cause, size and sign of the difference are unknown.
 
 161. [sim] selsim -profile prints negative cycle counts as unsigned
    (18446744073709551607 at the top of the costliest-instructions
