@@ -12,11 +12,11 @@
 /* { dg-do compile } */
 /* { dg-options "-g" } */
 
-static int w[]; /* { dg-warning "array 'w' assumed to have one element" } */
+static int w[]; /* { dg-warning "array 'w' assumed to have one element" } */ /* @error "`w`, of internal linkage, tentatively defined as an array of unknown size.*\(C99 6\.9\.2p3\)" */
 void
 f (void)
 {
-  extern int w[] = { 1, 2 }; /* { dg-error "has both" } */ /* @error "an initializer in a.*\(C99 6\.7\.8p5\)" */
+  extern int w[] = { 1, 2 }; /* { dg-error "has both" } */
 }
 
 int x[]; /* { dg-warning "array 'x' assumed to have one element" } */

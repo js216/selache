@@ -32,10 +32,14 @@ the oracle:
   ... or cites no paragraph of the breaker's       WRONGWHY   a finding
     subclauses (a syntax error stands for one
     of its grammar)
-  gcc and clang disagree                           HOSTSPLIT  no finding
+  gcc and clang disagree on a form SETTLED names,  SETTLED    no finding
+    selcc does what C99 has (if not, ACCEPTED or REFUSED)
+  gcc and clang disagree on any other form         HOSTSPLIT  no finding
 
-A HOSTSPLIT is no selcc finding: it is logged on its own, for the
-constraint-coverage table to settle by C99's text.  A finding the C
+A HOSTSPLIT is no selcc finding: it is logged on its own, for C99's text
+to settle.  The splits settled so far are in SETTLED, each with what
+selcc must do (a SETTLED verdict when it does, ACCEPTED or REFUSED when
+not) and why; xtest/c99_constraints.py tabulates them.  A finding the C
 standard explains (selcc's documented limits, undefined behaviour that
 gcc and clang take) belongs in KNOWN, with the reason.
 
@@ -94,8 +98,60 @@ KNOWN = {
         "selcc spells inline assembly asm, not __asm__ (README, Additions to C99)",
     ("*", "REFUSED", r"double _Complex|_Complex double"):
         "selcc's complex type is float _Complex alone (README, Implementation-defined, 4p6)",
+    ("token", "REFUSED", r"offsetof: an index that is not an integer constant"):
+        "&(t.m[i]) with i an object's value is no address constant (C99 6.6p9), "
+        "which offsetof's arguments make (7.17p3): undefined, which selcc refuses",
     ("init_constant", "REFUSED", r"= cg;"):
         "a const object's value is no constant expression (C99 6.6p7, 6.7.8p4); gcc and clang fold it",
+}
+
+
+# The host splits C99's text settles (item 151): breaker key (* any), a
+# pattern of the program, and (what selcc must do, why).  "refuse": the
+# form breaks a constraint, so the host that takes it is wrong, or its
+# behaviour is undefined, so both conform and selcc refuses it; "take":
+# what selcc's documented choices define.  A split none of these
+# explains stays a HOSTSPLIT.
+SETTLED = {
+    ("enum_value", r"= 2147483647, Y"):
+        ("refuse", "the next enumerator's value, the previous plus one, is no int "
+                   "(C99 6.7.2.2p3, 6.6p4); gcc is right"),
+    ("for_decl", r"for \((?:struct|union|enum) \w+ \{"):
+        ("refuse", "a for's declaration declares a tag, no object (C99 6.8.5p3); gcc is right"),
+    ("init_constant", r"= \(\d+, \d+\);"):
+        ("refuse", "a comma operator in a constant expression (C99 6.6p3); gcc is right"),
+    ("inline_use", r"inline int f\d+\(void\) \{ static int s"):
+        ("refuse", "an external inline definition defines a modifiable static "
+                   "(C99 6.7.4p3); gcc is right"),
+    ("qualifier_use", r"typedef int G\d+\(void\); (?:const|volatile) G"):
+        ("refuse", "a qualified function type is undefined (C99 6.7.3p8): both conform; "
+                   "selcc refuses it, as gcc"),
+    ("param_list", r"\(void x\d*\);"):
+        ("refuse", "a parameter of type void has no constraint and no semantics (DR 295), "
+                   "so is undefined (C99 4p2): both conform; selcc refuses it, as clang"),
+    ("pp_define", r"#(?:define|undef) (?:__FILE__|__LINE__|__DATE__|__TIME__|__STDC\w*|defined)\b"):
+        ("refuse", "a predefined macro name defined or undefined is undefined "
+                   "(C99 6.10.8p4): both conform; selcc refuses it, as clang"),
+    ("pp_other", r"#pragma STDC (?!FENV_ACCESS ON)"):
+        ("refuse", "a standard pragma in none of its forms is undefined (C99 6.10.6p2): "
+                   "both conform; selcc refuses it, as clang"),
+    ("complit_value", r"= \((?:struct S|int)\)\{"):
+        ("refuse", "a compound literal's value is no constant expression (C99 6.6p7-9), "
+                   "which a static initializer is (6.7.8p4); gcc is right"),
+    ("constant_overflow", r"-2147483647 - 2|2147483647 \* 2"):
+        ("refuse", "a constant expression's value outside its type (C99 6.6p4); gcc is right"),
+    ("pp_space", r"#(?:define|if) [^\n]*[\f\v]"):
+        ("refuse", "a form feed or vertical tab inside a directive (C99 6.10p5); gcc is right"),
+    ("empty_decl", r"static struct S;"):
+        ("refuse", "a tag in view, with a storage class, is not declared anew (C99 6.7.2.3p7, "
+                   "p8), so the declaration declares nothing (6.7p2); gcc is right"),
+    ("*", r"static int a\d+\[\];"):
+        ("refuse", "an internal-linkage tentative definition of an incomplete type is "
+                   "undefined (C99 6.9.2p3): both conform; selcc refuses it, as gcc"),
+    ("*", r"'[\x80-\xff]'"):
+        ("take", "how source bytes map to characters is the implementation's "
+                 "(C99 5.1.1.2p1); selcc's, as gcc's, keeps a byte no UTF-8 "
+                 "sequence holds as that byte (README), as gcc; clang reads UTF-8 only"),
 }
 
 
@@ -122,7 +178,7 @@ CATS = {
           "ll", "'x'", "sizeof s", "(short)i"],
     "F": ["d", "f", "gd", "s.d", "1.5", "(d * 2)", "2.0f"],
     "P": ["p", "gp", "&i", "a", "ps", "(p + 1)", "cp", "\"ab\""],
-    "S": ["s", "gs", "*ps", "sret()", "cs"],
+    "S": ["s", "gs", "(*ps)", "sret()", "cs"],
     "U": ["un"],
     # Modifiable scalar lvalues.
     "M": ["i", "g", "a[2]", "s.a", "*p", "ps->b", "d", "(i)", "gd", "p[1]", "un.i"],
@@ -173,17 +229,27 @@ NESTS = [("", ""), ("{ ", " }"), ("if (i == 0) { ", " }"), ("if (i) ; else { ", 
 FLAT = [("", ""), ("{ ", " }"), ("if (i == 0) { ", " }")]
 
 
-def program(r, parts, flat=False):
+def program(r, parts, flat=False, where=None):
     """The base program with the breaker's parts in place: `top` before
     it, `file` after its declarations, `stmt` in test_main's body and
-    `eof` at the end, no line break after it."""
-    out = [parts.get("top", "")]
+    `eof` at the end, no line break after it.  `where`, if given, gets
+    the lines each part is on."""
+    out = []
+
+    def put(k, text):
+        if where is not None and parts.get(k):
+            part = parts[k].strip("\n")
+            at = "".join(out) + text[:text.index(part)]
+            first = at.count("\n") + 1
+            where[k] = set(range(first, first + part.count("\n") + 1))
+        out.append(text)
+    put("top", parts.get("top", ""))
     out.append(BASE.format(g_qual=r.choice(["", "", "static ", "volatile "]),
                            g_init=r.choice(["", " = 1", " = -4"])))
     if r.random() < 0.5:
         out.append(r.choice(["static int helper(int *q) { return *q; }\n", "extern int ext;\n",
                              "typedef struct S SS;\n", "static double h2(double x) { return x * 2; }\n"]))
-    out.append(parts.get("file", "") + "\n")
+    put("file", parts.get("file", "") + "\n")
     out.append("int test_main(void)\n{\n")
     loc = LOCALS[:]
     out.extend("    " + l + "\n" for l in loc)
@@ -191,11 +257,11 @@ def program(r, parts, flat=False):
         out.append("    " + r.choice(FILLERS) + "\n")
     if "stmt" in parts:
         o, c = r.choice(FLAT if flat else NESTS)
-        out.append("    " + o + parts["stmt"] + c + "\n")
+        put("stmt", "    " + o + parts["stmt"] + c + "\n")
     for _ in range(r.randint(0, 2)):
         out.append("    " + r.choice(FILLERS) + "\n")
     out.append("    return i + g + a[0] + s.a + (int)d + un.i + (int)ll;\n}\n")
-    out.append(parts.get("eof", ""))
+    put("eof", parts.get("eof", ""))
     return "".join(out)
 
 
@@ -338,13 +404,13 @@ def _(r, n):
 @breaker("member_type", "6.5.2.3p1 6.5.2.3p2")
 def _(r, n):
     return alt(r,
-               (S(ex(r, f"{n.pick('I')}.a")), S(ex(r, f"{n.pick('S')}.a"))),
+               (S(ex(r, f"({n.pick('I')}).a")), S(ex(r, f"{n.pick('S')}.a"))),
                (S(ex(r, f"{n.pick('P')}.a")), S(ex(r, "un.f"))),
                (S(ex(r, f"{n.pick('S')}->a")), S(ex(r, "ps->a"))),
                (S(ex(r, "p->a")), S(ex(r, "(&s)->b"))),
                (S(ex(r, f"{n.pick('S')}.zz{n.k}")), S(ex(r, f"{n.pick('S')}.d"))),
                (S(ex(r, f"ps->zz{n.k}")), S(ex(r, "ps->bf"))),
-               (S(ex(r, f"{n.pick('I')}->a")), S(ex(r, "(*ps).a"))))
+               (S(ex(r, f"({n.pick('I')})->a")), S(ex(r, "(*ps).a"))))
 
 
 @breaker("subscript_type", "6.5.2.1p1")
@@ -812,7 +878,9 @@ def _(r, n):
                (F(f"int x{n.k} = {{ }};"), F(f"int x{n.k} = {{ 0 }};")),
                (F(f"int x{n.k}[] = {{ }};"), F(f"int x{n.k}[] = {{ 0 }};")),
                (F(f"char c{n.k}[1][2] = {{ \"abc\" }};"), F(f"char c{n.k}[2][2] = {{ \"a\", \"b\" }};")),
-               (F(f"int x{n.k} = {{ {{ 1 }} }}; int y{n.k} = {{ {{ 1 }}, 2 }};"), F(f"int x{n.k} = {{ {{ 1 }} }};")))
+               # A scalar's initializer braced twice is undefined (6.7.8p11),
+               # no twin.
+               (F(f"int x{n.k} = {{ {{ 1 }} }}; int y{n.k} = {{ {{ 1 }}, 2 }};"), F(f"int x{n.k} = {{ 1 }};")))
 
 
 @breaker("init_designator", "6.7.8p6 6.7.8p7")
@@ -968,7 +1036,7 @@ def _(r, n):
                (F(f"int f{n.k}(int a) int a; {{ return a; }}"), F(f"int f{n.k}() {{ return 0; }}")))
 
 
-@breaker("external_def", "6.9p3 6.9p5 6.9.2p2 6.2.2p7")
+@breaker("external_def", "6.9p3 6.9p5 6.9.2p2 6.9.2p3 6.2.2p7")
 def _(r, n):
     return alt(r,
                (F(f"int x{n.k} = 1; int x{n.k} = 2;"), F(f"int x{n.k}; int x{n.k} = 2;")),
@@ -980,8 +1048,171 @@ def _(r, n):
                 F(f"static int f{n.k}(void); int u{n.k}(void) {{ return sizeof f{n.k}(); }}")),
                (S(f"int x{n.k}; extern int x{n.k};"),
                 S(f"extern int x{n.k}; extern int x{n.k};")),
-               (F(f"static int a{n.k}[]; "), F(f"static int a{n.k}[]; static int a{n.k}[2];")),
+               (F(f"static int a{n.k}[]; " + r.choice(["", f"static int a{n.k}[2];"])),
+                F(f"static int a{n.k}[2]; static int a{n.k}[];")),
                (F(f"int x{n.k} = 1; extern int x{n.k} = 1;"), F(f"int x{n.k} = 1; extern int x{n.k};")))
+
+
+# Constraints no breaker above broke (item 151's table).
+
+@breaker("complit_excess", "6.5.2.5p2 6.7.8p2")
+def _(r, n):
+    return alt(r,
+               (S(ex(r, "(int [2]){ 1, 2, 3 }[0]")), S(ex(r, "(int [2]){ 1, 2 }[0]"))),
+               (S(ex(r, "(int []){ 1, [3] = 2 }[0]")), S(ex(r, "(int [4]){ 1, [3] = 2 }[0]"))),
+               (S(ex(r, "(struct S){ 1, 2, 3, 4, 5 }.a")), S(ex(r, "(struct S){ 1, 2, 3, 4 }.a"))),
+               (S(ex(r, "(char [2]){ \"abc\" }[0]")), S(ex(r, "(char [3]){ \"abc\" }[0]"))))
+
+
+@breaker("complit_static", "6.5.2.5p3 6.7.8p4 6.6p7")
+def _(r, n):
+    return alt(r,
+               (F(f"int *q{n.k} = (int [1]){{ g }};"), F(f"int *q{n.k} = (int [1]){{ 4 }};")),
+               (F(f"struct S *q{n.k} = &(struct S){{ g }};"), F(f"struct S *q{n.k} = &(struct S){{ 3 }};")),
+               (F(f"int *q{n.k} = (int []){{ 1, sf(2) }};"), F(f"int *q{n.k} = (int []){{ 1, sizeof sf(2) }};")))
+
+
+@breaker("complit_value", "6.7.8p4 6.6p7")
+def _(r, n):
+    return alt(r,
+               (F(f"struct S v{n.k} = (struct S){{ 1 }};"), F(f"struct S *v{n.k} = &(struct S){{ 1 }};")),
+               (F(f"int v{n.k} = (int){{ 3 }};"), F(f"int *v{n.k} = &(int){{ 3 }};")),
+               (F(f"int v{n.k} = (int []){{ 1, 2 }}[1];"), F(f"int *v{n.k} = &(int []){{ 1, 2 }}[1];")))
+
+
+@breaker("cast_needed", "6.5.4p3 6.5.16.1p1")
+def _(r, n):
+    return alt(r,
+               (S("p = i;"), S("p = (int *)i;")),
+               (S("i = p;"), S("i = (int)p;")),
+               (S("gp = ll;"), S("gp = (int *)ll;")),
+               (S(f"int *q{n.k} = u; (void)q{n.k};"), S(f"int *q{n.k} = (int *)u; (void)q{n.k};")))
+
+
+@breaker("typedef_vm", "6.7.7p2 6.7.5.2p2")
+def _(r, n):
+    return alt(r,
+               (F(f"typedef int V{n.k}[g];"), F(f"typedef int V{n.k}[4];")),
+               (F(f"typedef int (*V{n.k})[cg + g];"), F(f"typedef int (*V{n.k})[3];")))
+
+
+@breaker("constant_range", "6.4.4p2 6.4.4.1p5")
+def _(r, n):
+    return alt(r,
+               (S(ex(r, "0x1ffffffffffffffff")), S(ex(r, "0xffffffffffffffff"))),
+               (S(ex(r, "99999999999999999999")), S(ex(r, "9999999999999999999u"))),
+               (S(ex(r, "077777777777777777777777")), S(ex(r, "01777777777777777777777"))))
+
+
+@breaker("compound_other", "6.5.16.2p2")
+def _(r, n):
+    return alt(r,
+               (S("d <<= 1;"), S("i <<= 1;")),
+               (S("p *= 2;"), S("i *= 2;")),
+               (S("d %= 2;"), S("i %= 2;")),
+               (S("f |= 1;"), S("u |= 1;")),
+               (S("s.d ^= 1;"), S("s.a ^= 1;")),
+               (S("p /= 2;"), S("d /= 2;")))
+
+
+@breaker("constant_ops", "6.6p3 6.6p6 6.7.2.2p2 6.7.8p4 6.8.4.2p3 6.7.2.1p3")
+def _(r, n):
+    return alt(r,
+               (T(f"enum {{ X{n.k} = (1, 2) }};"), T(f"enum {{ X{n.k} = (1 ? 2 : 3) }};")),
+               (F(f"int x{n.k} = sf(1);"), F(f"int x{n.k} = sizeof sf(1);")),
+               (S("switch (i) { case (g = 1): break; }"), S("switch (i) { case sizeof (g = 1): break; }")),
+               (F(f"struct B{n.k} {{ int f : (1, 2); }};"), F(f"struct B{n.k} {{ int f : (0 ? 1 : 2); }};")),
+               (F(f"static int x{n.k} = g++;"), F(f"static int x{n.k} = sizeof g++;")))
+
+
+@breaker("constant_overflow", "6.6p4 6.7.2.2p2 6.8.4.2p3 6.7.5.2p1")
+def _(r, n):
+    return alt(r,
+               (T(f"enum {{ X{n.k} = 2147483647 + 1 }};"), T(f"enum {{ X{n.k} = 2147483646 + 1 }};")),
+               (S("switch (i) { case 2147483647 * 2: break; }"), S("switch (i) { case 2147483647u * 2: break; }")),
+               (F(f"int x{n.k} = -2147483647 - 2;"), F(f"int x{n.k} = -2147483647 - 1;")),
+               (F(f"int a{n.k}[1 << 31 >> 30];"), F(f"int a{n.k}[1u << 31 >> 30];")))
+
+
+@breaker("empty_decl", "6.7p2")
+def _(r, n):
+    return alt(r,
+               (F("int;"), F(f"int x{n.k};")),
+               (F("const unsigned long;"), F(f"const unsigned long x{n.k} = 1;")),
+               (S("double;"), S(f"double x{n.k}; (void)x{n.k};")),
+               (F("static struct S;"), F("struct S;")))
+
+
+@breaker("enum_incomplete", "6.7.2.3p3")
+def _(r, n):
+    return alt(r,
+               (F(f"enum Z{n.k} *pz{n.k};"), F(f"enum E *pz{n.k};")),
+               (F(f"enum Z{n.k}; enum Z{n.k} {{ Z{n.k}A }};"), F(f"enum Z{n.k} {{ Z{n.k}A }}; enum Z{n.k} z{n.k};")),
+               (S(f"(void)sizeof (enum Z{n.k});"), S("(void)sizeof (enum E);")))
+
+
+@breaker("fnspec_object", "6.7.4p2")
+def _(r, n):
+    return alt(r,
+               (F(f"inline int v{n.k};"), F(f"static inline int v{n.k}(void) {{ return 1; }}")),
+               (F(f"typedef inline int T{n.k}(void);"), F(f"typedef int T{n.k}(void);")),
+               (S(f"inline int v{n.k} = 0; (void)v{n.k};"), S(f"int v{n.k} = 0; (void)v{n.k};")),
+               (F(f"struct I{n.k} {{ inline int m; }};"), F(f"struct I{n.k} {{ int m; }};")))
+
+
+@breaker("idlist_decl", "6.7.5.3p3")
+def _(r, n):
+    return alt(r,
+               (F(f"int h{n.k}(a, b);"), F(f"int h{n.k}(a, b) int a, b; {{ return a + b; }}")),
+               (F(f"int (*hp{n.k})(x);"), F(f"int (*hp{n.k})();")))
+
+
+@breaker("param_incomplete", "6.7.5.3p4 6.9.1p3")
+def _(r, n):
+    return alt(r,
+               (F(f"int h{n.k}(struct Inc x) {{ return 0; }}"), F(f"int h{n.k}(struct Inc *x) {{ return x != 0; }}")),
+               (F(f"int h{n.k}(int a, union W{n.k} w) {{ return a; }}"), F(f"int h{n.k}(int a, union W{n.k} *w) {{ return a; }}")))
+
+
+@breaker("switch_vm", "6.8.4.2p2", flat=True)
+def _(r, n):
+    return alt(r,
+               (S("switch (i) { int v[i + 1]; case 0: v[0] = 0; break; }"),
+                S("{ int v[i + 1]; switch (i) { case 0: v[0] = 0; break; } }")),
+               (S("switch (i) { case 0: ; int v[i + 1]; default: break; }"),
+                S("switch (i) { case 0: { int v[i + 1]; v[0] = 0; } default: break; }")))
+
+
+@breaker("pp_space", "6.10p5")
+def _(r, n):
+    return alt(r,
+               (T(f"#define X{n.k}\f 1"), T(f"#define X{n.k} 1")),
+               (T(f"#define X{n.k} 1 +\v 2"), T(f"#define X{n.k} 1 + 2")),
+               (T(f"#if 1\f\n#endif"), T(f"#if 1 \n#endif")))
+
+
+@breaker("pp_if_token", "6.10.1p2")
+def _(r, n):
+    return alt(r,
+               (T("#if 1.2.3\n#endif"), T("#if 1\n#endif")),
+               (T("#if 0x\n#endif"), T("#if 0x1\n#endif")),
+               (T(f"#define Q{n.k} 1e\n#if Q{n.k}\n#endif"), T(f"#define Q{n.k} 1\n#if Q{n.k}\n#endif")))
+
+
+@breaker("pp_line_string", "6.10.4p1")
+def _(r, n):
+    # At the end, where the numbering it sets moves no other line.
+    return alt(r,
+               ({"eof": "#line 5 L\"x.c\"\n"}, {"eof": "#line 5 \"x.c\"\n"}),
+               ({"eof": "#line 7 L\"\"\n"}, {"eof": "#line 7\n"}))
+
+
+@breaker("pp_obj_space", "6.10.3p3")
+def _(r, n):
+    return alt(r,
+               (T(f"#define X{n.k}+1"), T(f"#define X{n.k} +1")),
+               (T(f"#define X{n.k}\"a\""), T(f"#define X{n.k} \"a\"")),
+               (T(f"#define X{n.k}-"), T(f"#define X{n.k}(a) -")))
 
 
 # 6.4 Lexical elements.
@@ -1337,19 +1568,6 @@ def first_error(out):
     return ""
 
 
-def placed(text, parts):
-    """The lines of `text` that `parts` wrote, each part's text found
-    where program() put it."""
-    lines = set()
-    for k in ("top", "file", "stmt", "eof"):
-        part = parts.get(k, "").strip("\n")
-        at = text.find(part) if part else -1
-        if at >= 0:
-            first = text.count("\n", 0, at) + 1
-            lines.update(range(first, first + part.count("\n") + 1))
-    return lines
-
-
 # The other rules a breaker's forms break, besides its tag's, by the
 # reason C99 gives: a subclause, or "syntax" for an error of its grammar.
 ALSO = {
@@ -1432,9 +1650,12 @@ def make(seed, only=None):
     variant = "good" if bad is None or r.random() < 0.25 else "bad"
     parts = good if variant == "good" else bad
     form = " | ".join(parts[k] for k in ("top", "file", "stmt", "eof") if k in parts)
-    # The parts the breaker changed: where its error has to be.
-    changed = {k: v for k, v in parts.items() if variant == "bad" and good.get(k) != v}
-    return key, tag, variant, program(r, parts, flat), form.replace("\n", "\\n"), changed
+    # The lines of the parts the breaker changed: where its error has to be.
+    where = {}
+    text = program(r, parts, flat, where)
+    changed = set().union(*(where.get(k, set()) for k, v in parts.items()
+                            if variant == "bad" and good.get(k) != v))
+    return key, tag, variant, text, form.replace("\n", "\\n"), changed
 
 
 def judge(seed, tmp, only=None):
@@ -1445,23 +1666,33 @@ def judge(seed, tmp, only=None):
     c, cerr = host("clang", path)
     st, out = sel(path)
     err = first_error(out)
-    if g != c:
+    settled = g != c and next(((k, d, why) for (k, pat), (d, why) in SETTLED.items()
+                               if k in (key, "*") and re.search(pat, text)), None)
+    if st in ("crash", "hang", "nodiag"):
+        verdict = st.upper()
+        why = [l for l in out.splitlines() if "panicked" in l][:1] or out.splitlines()[-1:] or [""]
+        why = why[0][:200]
+    elif settled:
+        _, decision, reason = settled
+        if decision == "refuse" and st == "ok":
+            verdict, why = "ACCEPTED", f"C99 has it refused ({reason}); selcc takes it"
+        elif decision == "take" and st == "error":
+            verdict, why = "REFUSED", f"C99 has it taken ({reason}); selcc: {err}"
+        else:
+            verdict, why = "SETTLED", reason
+    elif g != c:
         verdict = "HOSTSPLIT"
         why = f"gcc {'takes' if g else 'refuses'} it, clang {'takes' if c else 'refuses'} it; selcc {st}"
         if not g:
             why += "; gcc: " + first_error(gerr)
         if not c:
             why += "; clang: " + first_error(cerr)
-    elif st in ("crash", "hang", "nodiag"):
-        verdict = st.upper()
-        why = [l for l in out.splitlines() if "panicked" in l][:1] or out.splitlines()[-1:] or [""]
-        why = why[0][:200]
     elif g and st == "error":
         verdict, why = "REFUSED", f"gcc and clang take it; selcc: {err}"
     elif not g and st == "ok":
         verdict, why = "ACCEPTED", f"gcc and clang refuse it ({first_error(gerr)}); selcc takes it"
     elif not g and st == "error" and changed:
-        verdict, why = why_wrong(tag, placed(text, changed), out, key) or ("PASS", "")
+        verdict, why = why_wrong(tag, changed, out, key) or ("PASS", "")
     else:
         verdict, why = "PASS", ""
     for (k, v, pat), reason in KNOWN.items():

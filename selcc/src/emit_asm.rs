@@ -3361,6 +3361,12 @@ fn is_anonymous_bitfield_entry(entry: &StructFieldEntry<'_>) -> bool {
     entry.0.starts_with("__anon") && entry.4.is_some()
 }
 
+/// A static object's compound literal, whose list's elements must be
+/// constant expressions as the object's own (C99 6.5.2.5p3, 6.7.8p4).
+fn outside_function_literal(e: Error) -> Error {
+    e.map_msg(|m| m.replacen("(C99 6.7.8p4", "(C99 6.5.2.5p3, 6.7.8p4", 1))
+}
+
 /// Evaluate a const-initializer expression to a flat list of 32-bit words.
 ///
 /// `ty`, when supplied, drives designated-initializer resolution: struct
@@ -3528,7 +3534,7 @@ fn build_init_words(
             };
             let size = crate::types::size_bytes_ctx(&lit_ty, tctx);
             let (values, subword_syms) =
-                build_nested_entry_words(inner, size, tctx, Some(&lit_ty), ictx)?;
+                build_nested_entry_words(inner, size, tctx, Some(&lit_ty), ictx).map_err(outside_function_literal)?;
             ictx.extra_data.push(DataEntry {
                 name: name.clone(),
                 values,
@@ -4862,7 +4868,7 @@ fn eval_init_word(
                 *ictx.complit_counter += 1;
                 let size = crate::types::size_bytes_ctx(ty, tctx);
                 let (values, subword_syms) =
-                    build_nested_entry_words(init_inner, size, tctx, Some(ty), ictx)?;
+                    build_nested_entry_words(init_inner, size, tctx, Some(ty), ictx).map_err(outside_function_literal)?;
                 ictx.extra_data.push(DataEntry {
                     name: name.clone(),
                     values,
@@ -4883,7 +4889,7 @@ fn eval_init_word(
                 let name = format!(".complit{}", *ictx.complit_counter);
                 *ictx.complit_counter += 1;
                 let (values, subword_syms) =
-                    build_nested_entry_words(inner, 4, tctx, None, ictx)?;
+                    build_nested_entry_words(inner, 4, tctx, None, ictx).map_err(outside_function_literal)?;
                 ictx.extra_data.push(DataEntry {
                     name: name.clone(),
                     values,

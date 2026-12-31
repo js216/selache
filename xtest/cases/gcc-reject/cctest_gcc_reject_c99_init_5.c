@@ -11,6 +11,6 @@
 /* { dg-do compile } */
 /* { dg-options "-std=iso9899:1999 -pedantic-errors" } */
 
-char g[] = { [7] = "abcd" }; /* { dg-error "initial" } */ /* @error "a pointer converted to.*\(C99 6\.5\.16\.1p1\)" */
+char g[] = { [7] = "abcd" }; /* { dg-error "initial" } */ /* @error "a pointer converted to.*\(C99 6\.5\.16\.1p1, 6\.5\.4p3\)" */
 char h[10][10] = { [1][1] = "abcd" }; /* { dg-error "initial" } */
 char i[10][10] = { [1] = "abcd" };

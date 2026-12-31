@@ -738,8 +738,9 @@ impl Preprocessor {
     /// initialiser).  `pack()`, `pack(N)`, `pack(push)`, `pack(push, N)`
     /// and `pack(pop)` leave a marker statement that the parser's
     /// translation-unit loop consumes.  Any other form of these two is an
-    /// error, not dropped.  A pragma selcc does not know is ignored, as C99
-    /// 6.10.6p1 has it, with a warning.
+    /// error, not dropped, and so is a `STDC` pragma in none of the forms
+    /// C99 6.10.6p2 lists.  A pragma selcc does not know is ignored, as
+    /// C99 6.10.6p1 has it, with a warning.
     fn pragma(
         &self,
         rest: &str,
@@ -810,6 +811,11 @@ impl Preprocessor {
             {
                 Ok(String::new())
             }
+            // Any other STDC pragma but FENV_ACCESS ON, a form C99 has and
+            // selcc ignores, is in none of the forms 6.10.6p2 allows.
+            "STDC" if !matches!(after.split_whitespace().collect::<Vec<_>>()[..], ["FENV_ACCESS", "ON"]) => Err(bad(
+                "a standard pragma is FP_CONTRACT, FENV_ACCESS or CX_LIMITED_RANGE and ON, OFF or DEFAULT (C99 6.10.6p2)",
+            )),
             _ => {
                 eprintln!("selcc: {file}:{line}: warning: #pragma {rest} ignored");
                 Ok(String::new())
@@ -4412,6 +4418,19 @@ mod tests {
         let src = "#error \"bad config\"\n";
         let result = pp.process(src, "test.c");
         assert!(result.is_err());
+    }
+
+    /// A standard pragma is one of the forms C99 6.10.6p2 lists, or an
+    /// error; FENV_ACCESS ON is one of them, and only warned of.
+    #[test]
+    fn a_standard_pragma_of_no_form_is_an_error() {
+        for src in ["#pragma STDC FP_CONTRACT MAYBE\n", "#pragma STDC\n", "#pragma STDC FOO ON\n", "#pragma STDC FP_CONTRACT ON OFF\n"] {
+            let e = Preprocessor::new().process(src, "t.c").unwrap_err();
+            assert!(e.to_string().contains("(C99 6.10.6p2)"), "{src}: {e}");
+        }
+        for src in ["#pragma STDC FP_CONTRACT OFF\n", "#pragma STDC CX_LIMITED_RANGE DEFAULT\n", "#pragma STDC FENV_ACCESS ON\n"] {
+            assert!(Preprocessor::new().process(src, "t.c").is_ok(), "{src}");
+        }
     }
 
     #[test]

@@ -115,7 +115,8 @@ so they link with code from other C compilers for the part:
 - 3.10: a diagnostic is a `selcc: ... error: ...` line and exit status 1
 - 4: freestanding; of the complex types (4p6) only `float _Complex`
 - 5.2.4.1: an object holds at most 16 MiB, an array 2^24 elements
-- 5.1.1.2: source files are UTF-8; phase 3 keeps white space
+- 5.1.1.2: source files are UTF-8, a byte no UTF-8 sequence holds being
+  that byte (in a literal, its value); phase 3 keeps white space
 - 5.1.2.1: startup calls `main(void)` with `argc` 0 and `argv` null
 - 5.1.2.1: termination halts the core; `main` returning skips `atexit`
 - 5.1.2.3: no interactive devices

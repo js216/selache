@@ -56,6 +56,20 @@ impl Error {
             },
         }
     }
+
+    /// The diagnostic with its message rewritten by `f`: a rule the
+    /// context adds to what the place that found it knows.
+    #[must_use]
+    pub fn map_msg(self, f: impl FnOnce(String) -> String) -> Error {
+        match self {
+            Error::Lex { line, col, msg } => Error::Lex { line, col, msg: f(msg) },
+            Error::Parse { line, col, msg } => Error::Parse { line, col, msg: f(msg) },
+            Error::Preprocess { file, line, msg } => Error::Preprocess { file, line, msg: f(msg) },
+            Error::Compile { msg } => Error::Compile { msg: f(msg) },
+            Error::InFile { file, inner } => Error::InFile { file, inner: Box::new(inner.map_msg(f)) },
+            other => other,
+        }
+    }
 }
 
 impl fmt::Display for Error {

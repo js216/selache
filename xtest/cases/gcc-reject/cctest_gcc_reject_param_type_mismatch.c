@@ -15,7 +15,7 @@ extern int callee_1 (int one, const char *two, float three); /* { dg-line callee
 
 int test_1 (int first, int second, float third)
 {
-  return callee_1 (first, second, third); /* { dg-warning "passing argument 2 of 'callee_1' makes pointer from integer without a cast" }  */ /* @error "argument 2 of callee_1.*\(C99 6\.5\.16\.1p1\)" */
+  return callee_1 (first, second, third); /* { dg-warning "passing argument 2 of 'callee_1' makes pointer from integer without a cast" }  */ /* @error "argument 2 of callee_1.*\(C99 6\.5\.16\.1p1, 6\.5\.4p3\)" */
   /* { dg-begin-multiline-output "" }
    return callee_1 (first, second, third);
                            ^~~~~~

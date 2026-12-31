@@ -10,7 +10,7 @@ use crate::token::Token;
 use crate::types::{struct_field_layout_ctx, Type};
 
 /// selcc's complex types have `float` parts only.
-pub const NO_COMPLEX_DOUBLE: &str = "`double _Complex` is not implemented: selcc's complex types are `float _Complex`";
+pub const NO_COMPLEX_DOUBLE: &str = "`double _Complex` is not implemented: selcc's complex types are `float _Complex` (C99 6.7.2p3, 4p6)";
 
 /// The `*`s of a declarator, first first, each with its `(const,
 /// volatile)`.
@@ -266,6 +266,16 @@ impl VmJumps {
 }
 
 /// The operands of `e`, in order.
+/// Whether an lvalue chain (`.m`, `[i]`, `->m`, `*`) starts at a
+/// compound literal.
+fn complit_root(e: &Expr) -> bool {
+    match e {
+        Expr::Cast(_, inner) => matches!(inner.as_ref(), Expr::InitList(_)) || complit_root(inner),
+        Expr::Member(a, _) | Expr::Index(a, _) | Expr::Arrow(a, _) | Expr::Deref(a) | Expr::AddrOf(a) => complit_root(a),
+        _ => false,
+    }
+}
+
 fn expr_children(e: &Expr) -> Vec<&Expr> {
     match e {
         Expr::Unary { operand: a, .. }
@@ -687,6 +697,10 @@ struct Parser<'a> {
     empty_struct_tags: crate::det_hash::HashSet<String>,
     /// Whether each tag seen names a structure (true) or a union.
     tag_kinds: crate::det_hash::HashMap<String, bool>,
+    /// The last tag specifier read was a reference to a tag in view, no
+    /// list and no new tag: with no declarator it declares nothing
+    /// unless it is the bare `struct s;` (C99 6.7.2.3p7, p8, 6.7p2).
+    tag_ref_only: bool,
     /// `noinline` seen in an attribute of the declaration being parsed.
     pending_noinline_attr: bool,
     /// Functions declared or defined `noinline`.
@@ -824,6 +838,7 @@ impl<'a> Parser<'a> {
             defining_tags: Vec::new(),
             empty_struct_tags: crate::det_hash::HashSet::default(),
             tag_kinds: crate::det_hash::HashMap::default(),
+            tag_ref_only: false,
             pending_noinline_attr: false,
             noinline_names: crate::det_hash::HashSet::default(),
             pending_noreturn_attr: false,
@@ -1385,6 +1400,8 @@ impl<'a> Parser<'a> {
                 } else {
                     None
                 };
+                // No list: a reference, the enumeration complete (6.7.2.3p3).
+                let ref_only = self.current != Token::LBrace;
                 if self.current == Token::LBrace {
                     if self.in_for_init {
                         return Err(self.err("enumerators declared in a for clause (C99 6.8.5p3)".to_string()));
@@ -1471,6 +1488,8 @@ impl<'a> Parser<'a> {
                 } else if name.is_none() {
                     return Err(self.err("`enum` with neither a tag nor an enumerator list (C99 6.7.2.2p1)".to_string()));
                 }
+                // After the list, whose values' tags set it too.
+                self.tag_ref_only = ref_only;
                 Type::Enum { name }
             }
             Token::Ident(name) if self.typedef_names.contains(name) => {
@@ -2204,8 +2223,21 @@ impl<'a> Parser<'a> {
         if !matches!(ty.unqualified(), Type::Struct { name: Some(_), .. } | Type::Union { name: Some(_), .. } | Type::Enum { .. }) {
             return Err(self.err("a declaration that declares nothing (C99 6.7p2)".to_string()));
         }
+        // A storage class came: `typedef struct s;`, `extern struct s;`.
+        self.check_tag_redeclared(true)?;
         self.advance()?;
         Ok(true)
+    }
+
+    /// A declaration of no declarator that names a tag in view, with a
+    /// storage class or a qualifier (`classed`): it is not `struct s;`,
+    /// which declares the tag anew (C99 6.7.2.3p7), and the tag it refers
+    /// to (p8) it does not declare, so it declares nothing (6.7p2).
+    fn check_tag_redeclared(&self, classed: bool) -> Result<(), Error> {
+        if classed && self.tag_ref_only {
+            return Err(self.err("a declaration of no declarator whose tag, one in view, it does not declare anew: it declares nothing (C99 6.7p2, 6.7.2.3p7, p8)".to_string()));
+        }
+        Ok(())
     }
 
     /// The declarators of a typedef after its specifiers, `ty`, to the
@@ -2219,7 +2251,7 @@ impl<'a> Parser<'a> {
                 if let Some(why) = vla.exprs().find_map(|d| self.why_no_constant(d)) {
                     return Err(self.prev_at.error(why));
                 }
-                return Err(self.prev_at.error(format!("typedef `{alias}` of a variably modified type at file scope (C99 6.7.5.2p2)")));
+                return Err(self.prev_at.error(format!("typedef `{alias}` of a variably modified type at file scope (C99 6.7.7p2, 6.7.5.2p2)")));
             }
             typedefs.push((alias, alias_ty));
         }
@@ -3026,6 +3058,7 @@ impl<'a> Parser<'a> {
                 if matches!(ty.unqualified(), Type::Struct { name: None, .. } | Type::Union { name: None, .. }) {
                     return Err(self.err("a structure or union with no tag and no declarator, which declares nothing (C99 6.7p2)".to_string()));
                 }
+                self.check_tag_redeclared(is_static || is_extern || ty.is_const() || ty.is_volatile() || ty.is_restrict() || matches!(ty, Type::Enum { .. }))?;
                 self.advance()?;
                 continue;
             }
@@ -3685,6 +3718,7 @@ impl<'a> Parser<'a> {
         let visible = |p: &Self, n: &str| {
             p.block_tags.iter().any(|scope| scope.contains_key(n)) || p.tag_kinds.contains_key(n) || p.enum_tags.contains(n)
         };
+        let ref_only = !defining && name.as_ref().is_some_and(|n| visible(self, n));
         let name = match name {
             Some(n) if !self.block_tags.is_empty() && (defining || declaring || !visible(self, &n)) => {
                 let scope = self.block_tags.last().expect("a block");
@@ -3865,6 +3899,8 @@ impl<'a> Parser<'a> {
         } else {
             Vec::new()
         };
+        // After the members, whose own tags set it too.
+        self.tag_ref_only = ref_only;
         self.pending_aligned = outer_aligned;
         let packed = if fields.is_empty() {
             // A tag-only reference, e.g. `struct S0 f2;` inside another
@@ -4885,6 +4921,12 @@ impl<'a> Parser<'a> {
         let mut params = Vec::new();
         let mut variadic = false;
         let mut void_list = false;
+        // A name that is no type's opens an identifier list, which only a
+        // definition's declarator takes (C99 6.7.5.3p3); this one is a
+        // pointer's, a cast's or a parameter's.
+        if matches!(&self.current, Token::Ident(name) if !is_type_start(&self.current) && !self.typedef_names.contains(name)) {
+            return Err(self.err("an identifier list in a function declarator that is no part of a definition (C99 6.7.5.3p3)".to_string()));
+        }
         if self.current != Token::RParen {
             loop {
                 if self.current == Token::Ellipsis {
@@ -5419,6 +5461,39 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// A compound literal whose value, not address, a static object's
+    /// initializer takes: `= (struct s){1}`, `= (int){3}`.  No constant
+    /// expression reads an object (C99 6.6p7-9), so the initializer is
+    /// none (6.7.8p4); `&(T){...}` and an array literal that becomes a
+    /// pointer are address constants.  `addr`: under a `&`.
+    fn check_literal_values(&self, name: &str, e: &Expr, addr: bool) -> Result<(), Error> {
+        let bad = || Err(self.err(format!("the value of a compound literal in the initializer of `{name}`, a static object: no constant expression (C99 6.7.8p4, 6.6p7)")));
+        match e {
+            Expr::Cast(ty, inner) if matches!(inner.as_ref(), Expr::InitList(_)) => {
+                if addr || matches!(self.resolve_typedefs(ty).unqualified(), Type::Array(..)) {
+                    Ok(())
+                } else {
+                    bad()
+                }
+            }
+            Expr::Sizeof(_) => Ok(()),
+            Expr::AddrOf(a) => self.check_literal_values(name, a, true),
+            // `.m`, `[i]`, `->m` and `*` read the literal unless a `&`
+            // takes the lvalue they give.
+            Expr::Member(a, _) | Expr::Index(a, _) | Expr::Arrow(a, _) | Expr::Deref(a)
+                if !addr && complit_root(a) =>
+            {
+                bad()
+            }
+            Expr::Member(a, _) | Expr::Arrow(a, _) | Expr::Deref(a) => self.check_literal_values(name, a, addr),
+            Expr::Index(a, i) => {
+                self.check_literal_values(name, a, addr)?;
+                self.check_literal_values(name, i, false)
+            }
+            _ => expr_children(e).into_iter().try_for_each(|c| self.check_literal_values(name, c, false)),
+        }
+    }
+
     /// An integer division by a constant zero in what must be a constant
     /// expression (C99 6.6p4), a floating one being how INFINITY is
     /// spelled, or a comma operator (6.6p3); not inside `sizeof`, whose
@@ -5695,6 +5770,7 @@ impl<'a> Parser<'a> {
     /// `name`, whose declarator precedes it (C99 6.2.1p7, 6.5.1p2), and
     /// divides no integer by zero (C99 6.6p4).
     fn check_file_scope_initializer(&self, name: &str, e: &Expr, is_function: impl Fn(&str) -> bool) -> Result<(), Error> {
+        self.check_literal_values(name, e, false)?;
         self.check_constant_division(e)?;
         self.check_constant_range(e)?;
         let mut names = crate::det_hash::HashSet::default();
@@ -5809,6 +5885,12 @@ impl<'a> Parser<'a> {
         if is_static && !initialized && kind == OrdinaryKind::Object {
             if let Some((tag, n)) = self.incomplete_tag(ty) {
                 return Err(self.err(format!("storage size of `{name}` isn't known: `{tag} {n}` is incomplete (C99 6.9.2p3)")));
+            }
+            // `static int a[];`, unless an earlier declaration gave the
+            // length: the type declared is then the composite, complete.
+            let no_length = |t: &Type| matches!(self.resolve_typedefs(t).unqualified(), Type::Array(_, None));
+            if no_length(ty) && self.linked_types.get(name).is_none_or(no_length) {
+                return Err(self.err(format!("`{name}`, of internal linkage, tentatively defined as an array of unknown size, an incomplete type (C99 6.9.2p3)")));
             }
         }
         self.declare_object(name, ty, if is_static { Storage::Static } else { Storage::Extern })
@@ -6290,7 +6372,9 @@ impl<'a> Parser<'a> {
         }
         let decl_base_ty = self.parse_type()?;
         let mut is_static = is_static;
+        let mut had_class = classed;
         if let Some(class) = self.type_storage.take() {
+            had_class = true;
             if classed {
                 return Err(self.err("two storage classes in one declaration (C99 6.7.1p2)".to_string()));
             }
@@ -6332,6 +6416,9 @@ impl<'a> Parser<'a> {
         if self.current == Token::Semicolon {
             if let Some(w) = self.fn_spec() {
                 return Err(self.err(format!("{w} in a declaration of no function (C99 6.7.4p2)")));
+            }
+            if matches!(base_ty.unqualified(), Type::Struct { .. } | Type::Union { .. } | Type::Enum { .. }) {
+                self.check_tag_redeclared(had_class || is_const || is_volatile || base_ty.is_const() || base_ty.is_volatile() || matches!(base_ty, Type::Enum { .. }))?;
             }
             self.advance()?;
             match base_ty.unqualified() {
@@ -7396,7 +7483,10 @@ impl<'a> Parser<'a> {
                             (Type::Array(elem, None), Expr::InitList(items)) => self.sized_by_list(elem, items),
                             _ => ty,
                         };
-                        self.check_initializer("the compound literal", &ty, &init)?;
+                        // Its list's constraints are an initializer's
+                        // (C99 6.5.2.5p7), p2 its own.
+                        self.check_initializer("the compound literal", &ty, &init)
+                            .map_err(|e| e.map_msg(|m| m.replacen("(C99 6.7.8p2", "(C99 6.5.2.5p2, 6.7.8p2", 1)))?;
                         if let Some(leaf) = first_scalar_initializer(&mut init) {
                             let bounds = self.type_name_bounds(vm_from);
                             let value = std::mem::replace(leaf, Expr::IntLit(0, crate::token::IntSuffix::None));
@@ -10299,6 +10389,54 @@ mod tests {
         assert!(matches!(&body[..], [Stmt::CaseLabel(_), Stmt::If { then_body, .. }] if then_body.len() == 3), "{body:?}");
         assert!(matches!(unit.functions[0].body[1], Stmt::Expr(_)), "{:?}", unit.functions[0].body);
         assert!(parse("int f(int x) { enum { A = 1, B }; switch (x) { case A: case B: return 1; case 3: case 4: return 2; } return 0; }").is_ok());
+    }
+
+    /// Item 151's constraints: a static tentative definition of an array
+    /// of unknown size (C99 6.9.2p3), a compound literal's value as a
+    /// static initializer (6.7.8p4), a tag in view redeclared with a
+    /// storage class (6.7p2), an identifier list in a pointer's
+    /// declarator (6.7.5.3p3), and the paragraphs a compound literal's
+    /// list errors cite (6.5.2.5p2).
+    #[test]
+    fn item_151_constraints_are_refused() {
+        for (src, why) in [
+            ("static int a[];", "(C99 6.9.2p3)"),
+            ("static int a[]; static int a[2];", "(C99 6.9.2p3)"),
+            ("typedef int A[]; static A a;", "(C99 6.9.2p3)"),
+            ("struct s { int a; } v = (struct s){ 1 };", "(C99 6.7.8p4, 6.6p7)"),
+            ("int x = (int){ 3 };", "(C99 6.7.8p4, 6.6p7)"),
+            ("int y = (int []){ 1, 2 }[1];", "(C99 6.7.8p4, 6.6p7)"),
+            ("struct s { int a; }; struct t { struct s m; } w = { (struct s){ 1 } };", "(C99 6.7.8p4, 6.6p7)"),
+            ("struct s { int a; }; static struct s;", "(C99 6.7p2, 6.7.2.3p7, p8)"),
+            ("struct s { int a; }; extern struct s;", "(C99 6.7p2, 6.7.2.3p7, p8)"),
+            ("struct s { int a; }; typedef struct s;", "(C99 6.7p2, 6.7.2.3p7, p8)"),
+            ("struct s { int a; }; void f(void) { const struct s; }", "(C99 6.7p2, 6.7.2.3p7, p8)"),
+            ("enum e { A }; enum e;", "(C99 6.7p2, 6.7.2.3p7, p8)"),
+            ("int (*hp)(x);", "(C99 6.7.5.3p3)"),
+            ("void k(void) { (void)(int (*)(z))0; }", "(C99 6.7.5.3p3)"),
+            ("int *f(void) { return (int [2]){ 1, 2, 3 }; }", "(C99 6.5.2.5p2, 6.7.8p2, p6)"),
+        ] {
+            let msg = format!("{:?}", parse(src).unwrap_err());
+            assert!(msg.contains(why), "{src}: {msg}");
+        }
+        for src in [
+            "static int a[2]; static int a[];",
+            "int b[];",
+            "static struct z;",
+            "struct s { int a; }; struct s;",
+            "struct s { int a; }; void f(void) { struct s; }",
+            "static struct q { int b; };",
+            "struct s { int a; }; struct s *p = &(struct s){ 1 };",
+            "int *q = (int []){ 1, 2 } + 1;",
+            "int *r = &(int []){ 1, 2 }[1];",
+            "int z = sizeof (int){ 1 };",
+            "int (*hp)(int x);",
+            "typedef int T; int (*hp)(T);",
+            "struct s { int a; }; enum { X = sizeof (struct s) * 3 }; int x[X];",
+            "struct s { int a; }; struct t { struct s m; };",
+        ] {
+            parse(src).unwrap_or_else(|e| panic!("{src}: {e:?}"));
+        }
     }
 
     /// `(...)` alone, a parameter of type void or with a storage class

@@ -566,7 +566,13 @@ def selcc_asm(d, src, text):
 # kind: (generator of [(probe, source)], the function to read)
 def expr_probes(r):
     e = x_expr(r)
-    return [(what, shape.format(e=e)) for what, shape in PROBES.items()], "f"
+    # A comma operator is in no constant expression (C99 6.6p3), which a
+    # static object's initializer is (6.7.8p4): gcc and clang take it, as
+    # an extension, and selcc refuses it, as C99 has it.  x_expr writes
+    # its commas `(c), (b)`, and evaluates every one.
+    static = "), (" not in e
+    return [(what, shape.format(e=e)) for what, shape in PROBES.items()
+            if static or not what.endswith("_init")], "f"
 
 KINDS = {
     "expr": expr_probes,

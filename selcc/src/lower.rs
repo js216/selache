@@ -2551,6 +2551,18 @@ fn check_constraints(ctx: &LowerCtx, expr: &Expr) -> Result<()> {
     if !ctx.check_constraints {
         return Ok(());
     }
+    // A compound literal's list initializes its object as a
+    // declaration's does (C99 6.5.2.5p7): each scalar as by assignment
+    // (6.7.8p11, 6.5.16.1p1).
+    if let Expr::Cast(lit_ty, list) = expr {
+        if matches!(list.as_ref(), Expr::InitList(_)) {
+            let mut leaves = Vec::new();
+            init_leaves(ctx, lit_ty, list, &mut leaves);
+            if let Some(why) = leaves.into_iter().find_map(|(t, v)| assignment_violation(ctx, &t, v).map(|why| initializer_violation(ctx, &t, why))) {
+                return Err(Error::Compile { msg: why.to_string() });
+            }
+        }
+    }
     let is_function = |n: &str| ctx.function_return_types.contains_key(n) || ctx.declared_functions.contains(n);
     // A function's name used as a value is its address; expr_type gives
     // it the function's return type.
@@ -3234,10 +3246,10 @@ fn assignment_violation(ctx: &LowerCtx, to: &Type, value: &Expr) -> Option<&'sta
     let (to_u, from_u) = (to.unqualified(), from.unqualified());
     // A _Bool takes a pointer (6.5.16.1p1), but a pointer no _Bool.
     if pointer(to_u) && from_u.is_integer() {
-        return (const_i64_expr(value) != Some(0)).then_some("an integer converted to a pointer without a cast (C99 6.5.16.1p1)");
+        return (const_i64_expr(value) != Some(0)).then_some("an integer converted to a pointer without a cast (C99 6.5.16.1p1, 6.5.4p3)");
     }
     if integer(to_u) && pointer(from_u) {
-        return Some("a pointer converted to an integer without a cast (C99 6.5.16.1p1)");
+        return Some("a pointer converted to an integer without a cast (C99 6.5.16.1p1, 6.5.4p3)");
     }
     let floating = |t: &Type| t.is_float() || matches!(t, Type::Complex(_) | Type::Imaginary(_));
     if (pointer(to_u) && floating(from_u)) || (floating(to_u) && pointer(from_u)) {
@@ -14544,7 +14556,8 @@ fn collect_case_labels(stmts: &[Stmt], out: &mut Vec<CaseKind>) {
 }
 
 fn lower_switch(ctx: &mut LowerCtx, expr: &Expr, body: &[Stmt]) -> Result<()> {
-    if expr_type(expr, ctx).is_some_and(|t| !resolve_type(&t, ctx).unqualified().is_integer()) {
+    // operand_type, not expr_type: a function designator is a pointer.
+    if operand_type(ctx, expr).is_some_and(|t| !resolve_type(&t, ctx).unqualified().is_integer()) {
         return Err(Error::Compile { msg: "a switch on a value of no integer type (C99 6.8.4.2p1)".into() });
     }
     let switch_val = lower_expr(ctx, expr)?;

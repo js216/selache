@@ -5,7 +5,7 @@
 /* @rejects */
 
 int n = 3;
-typedef int T[n]; /* @error "typedef.*\(C99 6\.7\.5\.2p2\)" */
+typedef int T[n]; /* @error "typedef.*\(C99 6\.7\.7p2, 6\.7\.5\.2p2\)" */
 
 int test_main(void)
 {
