@@ -202,7 +202,30 @@ impl std::fmt::Debug for SubExpr {
 #[derive(Debug, Clone, PartialEq)]
 pub enum SizeofArg {
     Expr(Expr),
-    Type(Type),
+    /// A type name, or an expression operand whose type the parser
+    /// fixed, the expression kept (`Kept`) for its constraints alone.
+    Type(Type, Kept),
+}
+
+/// The operand `sizeof expr` had before the parser made it `sizeof (T)`:
+/// unevaluated (C99 6.5.3.4p2), but its constraints hold all the same
+/// (`sizeof sizeof (void)`, `sizeof (a = a)` of an array), so the
+/// constraint check reads it.  Nothing else does: it is equal to every
+/// other and shows as `_`, so the operand changes neither what the AST
+/// passes compare nor anything printed from the tree.
+#[derive(Clone, Default)]
+pub struct Kept(pub Option<Expr>);
+
+impl PartialEq for Kept {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl std::fmt::Debug for Kept {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("_")
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -313,7 +336,7 @@ pub fn expr_depth(e: &Expr) -> u32 {
         Expr::InitList(items) => list(items),
         Expr::Sizeof(arg) => match arg.as_ref() {
             SizeofArg::Expr(e) => expr_depth(e),
-            SizeofArg::Type(_) => 0,
+            SizeofArg::Type(..) => 0,
         },
     };
     below.saturating_add(1)

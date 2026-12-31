@@ -290,7 +290,7 @@ fn expr_children(e: &Expr) -> Vec<&Expr> {
         Expr::CallIndirect { func_expr, args } => std::iter::once(func_expr.as_ref()).chain(args).collect(),
         Expr::Sizeof(arg) => match arg.as_ref() {
             crate::ast::SizeofArg::Expr(a) => vec![a],
-            crate::ast::SizeofArg::Type(_) => Vec::new(),
+            crate::ast::SizeofArg::Type(..) => Vec::new(),
         },
         _ => Vec::new(),
     }
@@ -1676,6 +1676,22 @@ impl<'a> Parser<'a> {
         self.const_eval_typed(expr).map(|(v, _)| v)
     }
 
+    /// Whether `e` takes the size of void, in what a sizeof's operand
+    /// held before the parser gave it its type too: `sizeof sizeof
+    /// (void)` breaks the constraint as `sizeof (void)` does (C99
+    /// 6.5.3.4p1), and an enumerator, case label, bit-field width or
+    /// array length is never lowered, where the constraints of the rest
+    /// are checked.
+    fn sizeof_of_void(&self, e: &Expr) -> bool {
+        if let Expr::Sizeof(arg) = e {
+            if let SizeofArg::Type(t, kept) = arg.as_ref() {
+                return matches!(self.resolve_typedefs(t).unqualified(), Type::Void)
+                    || kept.0.as_ref().is_some_and(|k| self.sizeof_of_void(k));
+            }
+        }
+        expr_children(e).into_iter().any(|c| self.sizeof_of_void(c))
+    }
+
     /// The value of an integer constant expression with its promoted type.
     /// The arithmetic is done in that type, as the generated code does it
     /// (C99 6.3.1.8), so `-1 < 0u` is 0 and `0xFFFFFFFFu + 1` is 0.
@@ -1867,9 +1883,12 @@ impl<'a> Parser<'a> {
                 Some((crate::eval_integer_cast(ty, v), ConstTy::of(ty)))
             }
             Expr::Sizeof(arg) => match arg.as_ref() {
-                SizeofArg::Type(ty) => {
+                SizeofArg::Type(ty, _) => {
                     let ctx = self.type_ctx();
-                    if Self::tag_is_unknown(ty, &ctx) || self.names_vla_typedef(ty) {
+                    if self.sizeof_of_void(expr) {
+                        self.const_why.set(Some("sizeof of void (C99 6.5.3.4p1)"));
+                        self.overflowed()
+                    } else if Self::tag_is_unknown(ty, &ctx) || self.names_vla_typedef(ty) {
                         None
                     } else {
                         Some((i64::from(crate::types::size_bytes_ctx(ty, &ctx)), CONST_SIZE))
@@ -4084,7 +4103,8 @@ impl<'a> Parser<'a> {
                                 self.current.describe()
                             )));
                         }
-                        if self.current == Token::Register {
+                        let lead = self.current == Token::Register;
+                        if lead {
                             self.advance()?;
                         }
                         let outer_specs = self.take_fn_specs();
@@ -4092,6 +4112,10 @@ impl<'a> Parser<'a> {
                         if let Some(w) = self.restore_fn_specs(outer_specs) {
                             return Err(self.err(format!("{w} on a parameter (C99 6.7.4p2)")));
                         }
+                        self.check_param_storage(
+                            lead,
+                            "a storage class in a parameter's declaration, where register is the only one (C99 6.9.1p6)",
+                        )?;
                         if self.current == Token::Semicolon {
                             return Err(self.err("a declaration among a function's parameter declarations with no declarator (C99 6.9.1p6)".to_string()));
                         }
@@ -4109,7 +4133,14 @@ impl<'a> Parser<'a> {
                                 (name, self.decay_parameter_type(ty))
                             } else {
                                 let name = self.expect_declarator_name()?;
-                                if self.current == Token::LBracket {
+                                if self.current == Token::LParen {
+                                    // `int g(void);`: a parameter of function
+                                    // type is a pointer to it, as in a
+                                    // prototype (C99 6.9.1p6, 6.7.5.3p8).
+                                    let (fparams, variadic, void_list) = self.parse_fnptr_params()?;
+                                    let fty = Type::FunctionPtr { return_type: Arc::new(kr_ty), params: fparams, variadic, void_list };
+                                    (name, self.decay_parameter_type(fty))
+                                } else if self.current == Token::LBracket {
                                     // The run-time lengths of its rows, as a
                                     // prototype's parameter keeps them.
                                     let (ty, vla) = self.parse_param_array_decay(kr_ty)?;
@@ -4180,7 +4211,8 @@ impl<'a> Parser<'a> {
                             }
                             // Only register is a parameter's storage class
                             // (C99 6.7.5.3p2).
-                            if self.current == Token::Register {
+                            let lead = self.current == Token::Register;
+                            if lead {
                                 self.advance()?;
                             }
                             let outer_specs = self.take_fn_specs();
@@ -4188,9 +4220,7 @@ impl<'a> Parser<'a> {
                             if let Some(w) = self.restore_fn_specs(outer_specs) {
                                 return Err(self.err(format!("{w} on a parameter (C99 6.7.4p2)")));
                             }
-                            if self.type_storage.take().is_some_and(|c| c != Token::Register) {
-                                return Err(self.err("a parameter's only storage class is register (C99 6.7.5.3p2)".to_string()));
-                            }
+                            self.check_param_storage(lead, "a parameter's only storage class is register (C99 6.7.5.3p2)")?;
                             let pty = self.parse_pointer_type(pty)?;
                             let restrict = self.pointer_restrict;
                             // C89/C99 6.7.5.3/10: `(void)` as the sole
@@ -4835,7 +4865,10 @@ impl<'a> Parser<'a> {
                     variadic = true;
                     break;
                 }
-                if matches!(self.current, Token::Register | Token::Auto) {
+                // Only register is a parameter's storage class (C99
+                // 6.7.5.3p2): an `auto` goes to parse_type, and is refused.
+                let lead = self.current == Token::Register;
+                if lead {
                     self.advance()?;
                 }
                 let outer_specs = self.take_fn_specs();
@@ -4843,6 +4876,7 @@ impl<'a> Parser<'a> {
                 if let Some(w) = self.restore_fn_specs(outer_specs) {
                     return Err(self.err(format!("{w} on a parameter (C99 6.7.4p2)")));
                 }
+                self.check_param_storage(lead, "a parameter's only storage class is register (C99 6.7.5.3p2)")?;
                 let pty = self.parse_pointer_type(pty)?;
                 if matches!(self.resolve_typedefs(&pty).unqualified(), Type::Void) {
                     // `(void)` as the list says there are none; a void
@@ -4876,11 +4910,11 @@ impl<'a> Parser<'a> {
                     let param_ty = self.finish_paren_ptr_type(pty, stars, has_brackets, array_dim)?;
                     params.push(self.decay_parameter_type(param_ty));
                 } else {
-                    // Skip optional parameter name.
-                    if let Token::Ident(name) = &self.current {
-                        if !self.typedef_names.contains(name) {
-                            self.advance()?;
-                        }
+                    // Skip optional parameter name.  The type is already
+                    // read, so a typedef name here is the name the
+                    // parameter declares: `x x` (C99 6.7.2p2, 6.2.1p4).
+                    if let Token::Ident(_) = &self.current {
+                        self.advance()?;
                     }
                     // A parameter of function type is a pointer to it (C99
                     // 6.7.5.3p8): `int g(void)`.
@@ -5098,6 +5132,11 @@ impl<'a> Parser<'a> {
             {
                 if !dims.is_empty() {
                     return Err(self.err("static or a qualifier in an array bound past a parameter's first (C99 6.7.5.2p1)".to_string()));
+                }
+                // The qualifiers may repeat (C99 6.7.3p4), `static` may not:
+                // the grammar has it once (C99 6.7.5p1).
+                if saw_static && self.current == Token::Static {
+                    return Err(self.err("`static` twice in an array bound (C99 6.7.5p1)".to_string()));
                 }
                 saw_static |= self.current == Token::Static;
                 quals.0 |= self.current == Token::Const;
@@ -5415,10 +5454,10 @@ impl<'a> Parser<'a> {
     /// a[0])`.
     fn sizeof_expr(&self, expr: Expr) -> Expr {
         match self.operand_type_here(&expr) {
-            Some(t) if !self.length_unknown(&t) => Expr::Sizeof(Box::new(crate::ast::SizeofArg::Type(t))),
+            Some(t) if !self.length_unknown(&t) => Expr::Sizeof(Box::new(crate::ast::SizeofArg::Type(t, crate::ast::Kept(Some(expr))))),
             Some(t) if has_side_effects(&expr) => match (expr, t) {
                 (Expr::Deref(p), Type::Typedef(n)) if self.vla_typedef_names.contains(&n) => {
-                    Expr::Comma(p, SubExpr::new(Expr::Sizeof(Box::new(crate::ast::SizeofArg::Type(Type::Typedef(n))))))
+                    Expr::Comma(p, SubExpr::new(Expr::Sizeof(Box::new(crate::ast::SizeofArg::Type(Type::Typedef(n), crate::ast::Kept::default())))))
                 }
                 // `sizeof a[i++]` for `int a[n][m]`: i++, then the size
                 // of a row, which no index changes.
@@ -6081,6 +6120,19 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// A parameter's storage class, `register` read before its type
+    /// (`lead`) or among its specifiers (`type_storage`): one at most
+    /// (C99 6.7.1p2), and no other (`other`, C99 6.7.5.3p2, 6.9.1p6).
+    /// `register register int a` had the first read by the caller and
+    /// the second by parse_type, and neither saw the other.
+    fn check_param_storage(&mut self, lead: bool, other: &str) -> Result<(), Error> {
+        match self.type_storage.take() {
+            Some(c) if c != Token::Register => Err(self.err(other.to_string())),
+            Some(_) if lead => Err(self.err("two storage classes in one declaration (C99 6.7.1p2)".to_string())),
+            _ => Ok(()),
+        }
+    }
+
     /// A type name's specifiers are no storage class (C99 6.7.6p1).
     fn check_type_name_specifiers(&mut self) -> Result<(), Error> {
         if self.type_storage.take().is_some() {
@@ -6165,10 +6217,6 @@ impl<'a> Parser<'a> {
         Ok(if objects.is_empty() { Stmt::Block(Vec::new()) } else { Stmt::DeclGroup(objects) })
     }
 
-    fn parse_var_decl(&mut self) -> Result<Stmt, Error> {
-        self.parse_var_decl_static(false)
-    }
-
     fn parse_var_decl_static(&mut self, is_static: bool) -> Result<Stmt, Error> {
         self.parse_var_decl_classed(is_static, is_static)
     }
@@ -6191,6 +6239,12 @@ impl<'a> Parser<'a> {
         if let Some(class) = self.type_storage.take() {
             if classed {
                 return Err(self.err("two storage classes in one declaration (C99 6.7.1p2)".to_string()));
+            }
+            if self.in_for_init && !matches!(class, Token::Register | Token::Auto) {
+                return Err(self.err(format!(
+                    "{} in a for statement's declaration, which declares auto or register objects alone (C99 6.8.5p3)",
+                    class.describe()
+                )));
             }
             if matches!(class, Token::Typedef | Token::Extern) {
                 let ty = if is_volatile { Type::Volatile(Arc::new(decl_base_ty)) } else { decl_base_ty };
@@ -6559,11 +6613,20 @@ impl<'a> Parser<'a> {
         } else if self.is_type_token()
             || matches!(self.current, Token::Register | Token::Auto)
         {
-            if matches!(self.current, Token::Register | Token::Auto) {
+            // A storage class before the type is one, and another after it
+            // is two (C99 6.7.1p2), as in a block's declaration.
+            let lead = matches!(self.current, Token::Register | Token::Auto);
+            let register = self.current == Token::Register;
+            if lead {
                 self.advance()?;
+                if matches!(self.current, Token::Static | Token::Register | Token::Auto | Token::Extern | Token::Typedef) {
+                    return Err(self.err("two storage classes in one declaration (C99 6.7.1p2)".to_string()));
+                }
             }
             self.in_for_init = true;
-            let decl = self.parse_var_decl();
+            self.decl_register = register;
+            let decl = self.parse_var_decl_classed(false, lead);
+            self.decl_register = false;
             self.in_for_init = false;
             Some(Box::new(decl?))
         } else {
@@ -7173,7 +7236,7 @@ impl<'a> Parser<'a> {
                                 (Type::Array(elem, None), Expr::InitList(items)) => self.sized_by_list(elem, items),
                                 _ => ty,
                             };
-                            return Ok(Expr::Sizeof(Box::new(crate::ast::SizeofArg::Type(ty))));
+                            return Ok(Expr::Sizeof(Box::new(crate::ast::SizeofArg::Type(ty, crate::ast::Kept::default()))));
                         }
                         if vla_dim.is_none()
                             && !self.names_vla_typedef(&ty)
@@ -7197,7 +7260,7 @@ impl<'a> Parser<'a> {
                                 )),
                             });
                         }
-                        Ok(Expr::Sizeof(Box::new(crate::ast::SizeofArg::Type(ty))))
+                        Ok(Expr::Sizeof(Box::new(crate::ast::SizeofArg::Type(ty, crate::ast::Kept::default()))))
                     } else {
                         self.sizeof_operand = Some(true);
                         let expr = self.parse_expr();
@@ -7469,7 +7532,7 @@ fn try_const_eval(expr: &Expr) -> Option<i64> {
             }
         }
         Expr::Sizeof(arg) => match arg.as_ref() {
-            SizeofArg::Type(ty) => {
+            SizeofArg::Type(ty, _) => {
                 // The parser has no view of later-declared struct_defs,
                 // so a tag-only aggregate's layout is unknowable here.
                 // Returning its bogus zero-byte size would silently
@@ -9163,7 +9226,7 @@ mod tests {
             Stmt::Return(Some(Expr::Sizeof(arg))) => {
                 assert!(matches!(
                     arg.as_ref(),
-                    crate::ast::SizeofArg::Type(Type::Int)
+                    crate::ast::SizeofArg::Type(Type::Int, _)
                 ));
             }
             other => panic!("expected sizeof, got {other:?}"),

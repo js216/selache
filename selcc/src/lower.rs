@@ -2537,6 +2537,16 @@ pub struct LowerUnitCtx<'a> {
 /// The constraints of C99 6.5 an expression's operand types decide, held
 /// where the expression is lowered: what an assignment, `&`, `sizeof`, a
 /// call and the arithmetic, shift and equality operators may take.
+/// Whether `e` yields a function: designates one, or is a comma or a
+/// conditional whose value is one.
+fn yields_function(ctx: &LowerCtx, e: &Expr) -> bool {
+    match e {
+        Expr::Comma(_, r) => yields_function(ctx, r),
+        Expr::Ternary { then_expr, else_expr, .. } => yields_function(ctx, then_expr) && yields_function(ctx, else_expr),
+        _ => function_designator(ctx, e),
+    }
+}
+
 fn check_constraints(ctx: &LowerCtx, expr: &Expr) -> Result<()> {
     if !ctx.check_constraints {
         return Ok(());
@@ -2684,8 +2694,41 @@ fn check_constraints(ctx: &LowerCtx, expr: &Expr) -> Result<()> {
                 return bad("unary * of what is no pointer (C99 6.5.3.2p2)");
             }
         }
-        Expr::Sizeof(arg) => match arg.as_ref() {
-            crate::ast::SizeofArg::Expr(e) => {
+        Expr::Sizeof(arg) => {
+            // A type name, or the type the parser gave an expression
+            // operand, and then that operand as it was written.
+            if let crate::ast::SizeofArg::Type(t, _) = arg.as_ref() {
+                let t = resolve_type(t, ctx);
+                if matches!(t.unqualified(), Type::Void) {
+                    return bad("sizeof of void (C99 6.5.3.4p1)");
+                }
+                if matches!(t.unqualified(), Type::Bitfield(..)) {
+                    return bad("sizeof of a bit-field (C99 6.5.3.4p1)");
+                }
+                if matches!(t.unqualified(), Type::Struct { .. } | Type::Union { .. })
+                    && resolve_struct_fields(&t, ctx).is_none_or(|f| f.is_empty())
+                {
+                    return bad("sizeof of an incomplete type (C99 6.5.3.4p1)");
+                }
+            }
+            // An operand the parser gave its type has had that type
+            // checked above: here only its names, its own operands
+            // checked where they are.
+            if let crate::ast::SizeofArg::Type(_, crate::ast::Kept(Some(e))) = arg.as_ref() {
+                let mut names = HashSet::default();
+                collect_expr_idents(e, &mut names);
+                if let Some(n) = names.iter().find(|n| {
+                    !(ctx.locals.contains_key(n.as_str())
+                        || ctx.local_types.contains_key(n.as_str())
+                        || ctx.globals.contains_key(n.as_str())
+                        || ctx.enum_constants.contains_key(n.as_str())
+                        || ctx.known_functions.contains(n.as_str())
+                        || is_function(n))
+                }) {
+                    return Err(undeclared(n));
+                }
+            }
+            if let crate::ast::SizeofArg::Expr(e) = arg.as_ref() {
                 // The operand is not evaluated, but its names must be
                 // declared (C99 6.5.1p2).
                 let mut names = HashSet::default();
@@ -2703,7 +2746,9 @@ fn check_constraints(ctx: &LowerCtx, expr: &Expr) -> Result<()> {
                 if matches!(ty(e).as_ref().map(Type::unqualified), Some(Type::Bitfield(..))) {
                     return bad("sizeof of a bit-field (C99 6.5.3.4p1)");
                 }
-                if is_void(&ty(e)) {
+                // A function a comma or a conditional yields is a pointer
+                // (C99 6.3.2.1p4), whatever type its name is filed under.
+                if is_void(&ty(e)) && !yields_function(ctx, e) {
                     return bad("sizeof of void (C99 6.5.3.4p1)");
                 }
                 if let Some(t) = ty(e).map(|t| resolve_type(&t, ctx)) {
@@ -2720,18 +2765,7 @@ fn check_constraints(ctx: &LowerCtx, expr: &Expr) -> Result<()> {
                     }
                 }
             }
-            crate::ast::SizeofArg::Type(t) => {
-                let t = resolve_type(t, ctx);
-                if matches!(t.unqualified(), Type::Void) {
-                    return bad("sizeof of void (C99 6.5.3.4p1)");
-                }
-                if matches!(t.unqualified(), Type::Struct { .. } | Type::Union { .. })
-                    && resolve_struct_fields(&t, ctx).is_none_or(|f| f.is_empty())
-                {
-                    return bad("sizeof of an incomplete type (C99 6.5.3.4p1)");
-                }
-            }
-        },
+        }
         Expr::Unary { op, operand } => {
             let ot = ty(operand);
             if is_void(&ot) {
@@ -3591,8 +3625,9 @@ fn check_constraints_within(ctx: &LowerCtx, expr: &Expr) -> Result<()> {
             inner.push(func_expr);
             inner.extend(args);
         }
+        // An operand the parser replaced by its type is still checked.
         Expr::Sizeof(arg) => {
-            if let SizeofArg::Expr(e) = arg.as_ref() {
+            if let SizeofArg::Expr(e) | SizeofArg::Type(_, crate::ast::Kept(Some(e))) = arg.as_ref() {
                 inner.push(e);
             }
         }
@@ -6086,7 +6121,7 @@ fn collect_local_struct_defs(stmts: &[Stmt], defs: &mut Vec<(String, Vec<(String
 pub(crate) fn collect_expr_type_defs(e: &Expr, defs: &mut Vec<(String, Vec<(String, Type)>)>) {
     match e {
         Expr::Sizeof(arg) => match arg.as_ref() {
-            SizeofArg::Type(t) => collect_type_defs(t, defs),
+            SizeofArg::Type(t, _) => collect_type_defs(t, defs),
             SizeofArg::Expr(x) => collect_expr_type_defs(x, defs),
         },
         Expr::Cast(t, x) => {
@@ -6486,7 +6521,7 @@ fn expr_is_static_template_safe(expr: &Expr) -> bool {
                 && expr_is_static_template_safe(then_expr)
                 && expr_is_static_template_safe(else_expr)
         }
-        Expr::Sizeof(arg) => matches!(arg.as_ref(), SizeofArg::Type(_)),
+        Expr::Sizeof(arg) => matches!(arg.as_ref(), SizeofArg::Type(..)),
         Expr::InitList(items) => items.iter().all(expr_is_static_template_safe),
         Expr::DesignatedInit { value, .. } => expr_is_static_template_safe(value),
         Expr::ArrayDesignator { index, value } => {
@@ -10137,7 +10172,7 @@ fn lower_expr_inner(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
         }
         Expr::Sizeof(arg) => {
             match arg.as_ref() {
-                SizeofArg::Type(ty) => {
+                SizeofArg::Type(ty, _) => {
                     // `sizeof(row_t)` where row_t is a VLA typedef: the size
                     // is the captured count times the element, not the 0 an
                     // unsized array reports.
@@ -13053,7 +13088,7 @@ fn expr_has_runtime_side_effect(expr: &Expr) -> bool {
         }
         Expr::Sizeof(arg) => match arg.as_ref() {
             SizeofArg::Expr(inner) => expr_has_runtime_side_effect(inner),
-            SizeofArg::Type(_) => false,
+            SizeofArg::Type(..) => false,
         },
         Expr::InitList(items) => items.iter().any(expr_has_runtime_side_effect),
         Expr::DesignatedInit { value, .. } => expr_has_runtime_side_effect(value),
@@ -13237,7 +13272,7 @@ fn expr_uses_alias_only_as_const_index(name: &str, expr: &Expr) -> bool {
         }
         Expr::Sizeof(arg) => match arg.as_ref() {
             SizeofArg::Expr(inner) => expr_uses_alias_only_as_const_index(name, inner),
-            SizeofArg::Type(_) => true,
+            SizeofArg::Type(..) => true,
         },
         Expr::InitList(items) => items
             .iter()

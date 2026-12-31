@@ -7025,7 +7025,7 @@ fn scoped_const_sizeof_arg(
     ctx: &ConstScalarCtx<'_>,
 ) -> Option<i64> {
     match arg {
-        ast::SizeofArg::Type(ty) => {
+        ast::SizeofArg::Type(ty, _) => {
             let ty = resolve_scoped_const_type(ty, scopes, ctx);
             Some(i64::from(types::size_bytes_ctx(&ty, ctx)))
         }
@@ -7600,7 +7600,7 @@ fn scoped_const_expr_has_float(
         }
         Expr::Sizeof(inner) => match inner.as_ref() {
             ast::SizeofArg::Expr(inner) => scoped_const_expr_has_float(inner, scopes),
-            ast::SizeofArg::Type(_) => false,
+            ast::SizeofArg::Type(..) => false,
         },
         Expr::InitList(items) => items
             .iter()
@@ -9838,7 +9838,7 @@ fn init_contains_designator(expr: &ast::Expr) -> bool {
         }
         Expr::Sizeof(arg) => match arg.as_ref() {
             ast::SizeofArg::Expr(inner) => init_contains_designator(inner),
-            ast::SizeofArg::Type(_) => false,
+            ast::SizeofArg::Type(..) => false,
         },
         Expr::Assign { target, value } | Expr::CompoundAssign { target, value, .. } => {
             init_contains_designator(target) || init_contains_designator(value)
@@ -11211,7 +11211,7 @@ fn expr_contains_call_expr(expr: &ast::Expr) -> bool {
         }
         Expr::Sizeof(inner) => match inner.as_ref() {
             ast::SizeofArg::Expr(inner) => expr_contains_call_expr(inner),
-            ast::SizeofArg::Type(_) => false,
+            ast::SizeofArg::Type(..) => false,
         },
         Expr::InitList(items) => items.iter().any(expr_contains_call_expr),
         Expr::DesignatedInit { value, .. } => expr_contains_call_expr(value),
@@ -16127,7 +16127,7 @@ fn expr_contains_suffixed_int_lit(expr: &ast::Expr) -> bool {
         | Expr::PostDec(base) => expr_contains_suffixed_int_lit(base),
         Expr::Sizeof(inner) => match inner.as_ref() {
             ast::SizeofArg::Expr(inner) => expr_contains_suffixed_int_lit(inner),
-            ast::SizeofArg::Type(_) => false,
+            ast::SizeofArg::Type(..) => false,
         },
         Expr::InitList(items) => items.iter().any(expr_contains_suffixed_int_lit),
         Expr::DesignatedInit { value, .. } => expr_contains_suffixed_int_lit(value),
@@ -17589,7 +17589,7 @@ fn names_in_expr(e: &ast::Expr, out: &mut HashSet<String>) {
             args.iter().for_each(|a| names_in_expr(a, out));
         }
         Expr::Sizeof(arg) => match arg.as_ref() {
-            ast::SizeofArg::Type(ty) => typedef_names_in_type(ty, out),
+            ast::SizeofArg::Type(ty, _) => typedef_names_in_type(ty, out),
             ast::SizeofArg::Expr(e) => names_in_expr(e, out),
         },
         Expr::Cast(ty, e) => {

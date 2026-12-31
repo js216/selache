@@ -4478,7 +4478,7 @@ fn subst_init_consts(
             // context, so an unfolded one reached it as a Sizeof node and
             // the object was refused as not constant.  The positional
             // path never saw this because it evaluates with the context.
-            crate::ast::SizeofArg::Type(ty) => Expr::IntLit(
+            crate::ast::SizeofArg::Type(ty, _) => Expr::IntLit(
                 i64::from(crate::types::size_bytes_ctx(ty, tctx)),
                 crate::token::IntSuffix::None,
             ),
@@ -5575,7 +5575,7 @@ fn eval_const_expr(expr: &Expr, tctx: &dyn crate::types::TypeCtx) -> Result<i32>
         }
         Expr::Cast(_, inner) => eval_const_expr(inner, tctx),
         Expr::Sizeof(arg) => match arg.as_ref() {
-            crate::ast::SizeofArg::Type(ty) => Ok(crate::types::size_bytes_ctx(ty, tctx) as i32),
+            crate::ast::SizeofArg::Type(ty, _) => Ok(crate::types::size_bytes_ctx(ty, tctx) as i32),
             // `subst_init_consts` folds every operand whose type it knows;
             // what is left is undeclared or not typed here, and a guessed
             // size would be a wrong constant.
