@@ -78,13 +78,6 @@
    change nothing detects is a gap: file it with what test would
    catch it.
 
-143. [tooling] Fuzz with overflow checks: Cargo.toml has no [profile],
-   so the release builds the fuzzers use wrap integer overflow
-   silently.  Run the simulator-only lanes and the workspace tests on
-   a build with overflow-checks and debug-assertions on, and fix
-   every overflow or assertion they hit (or make the wrap explicit
-   where it is the intended arithmetic).
-
 146. [tooling] Determinism of every tool, not only seld (linktwice)
    and libsel's archive (localechk): selcc, selas, selar, seld and
    selload give byte-identical output across runs, both machines,
