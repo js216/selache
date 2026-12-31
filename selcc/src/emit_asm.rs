@@ -3843,9 +3843,27 @@ fn build_init_words(
         other => {
             let words = size_bytes.div_ceil(4).max(1);
             let mut v: Vec<InitWord> = vec![InitWord::Num(0); words as usize];
+            // An integer constant initializing a floating object converts
+            // by its own value, in its own type (C99 6.3.1.4p2, 6.7.8p11):
+            // `float a = 3000000000u;` is 3e9, not the bits of -1294967296
+            // read as an int, and `float b = 1LL << 40;` keeps its high word.
+            if let Some(t) = ty.map(|t| strip_type(t, tctx)).filter(|t| t.is_float()) {
+                if !is_floating_const_expr(other) {
+                    if let Some(x) = integer_constant_value(other, tctx) {
+                        if t.is_double() && words >= 2 {
+                            let bits = (x as f64).to_bits();
+                            v[0] = InitWord::Num(bits as u32);
+                            v[1] = InitWord::Num((bits >> 32) as u32);
+                        } else {
+                            v[0] = InitWord::Num((x as f32).to_bits());
+                        }
+                        return Ok(v);
+                    }
+                }
+            }
             if ty.is_some_and(|t| matches!(strip_type(t, tctx), Type::Double { .. })) {
                 let f = eval_const_float(other).ok_or_else(|| Error::Compile {
-                    msg: format!("non-constant initializer for a double: {other:?}"),
+                    msg: "an initializer of a double that is no arithmetic constant (C99 6.6p8, 6.7.8p4)".to_string(),
                 })?;
                 let bits = f.to_bits();
                 v[0] = InitWord::Num(bits as u32);
@@ -3895,7 +3913,11 @@ fn build_init_words(
                     return Ok(v);
                 }
             }
-            v[0] = convert_init_word_to(eval_init_word(other, tctx, ictx)?, other, ty, tctx);
+            let word = eval_init_word(other, tctx, ictx)?;
+            if ty.is_some_and(|t| strip_type(t, tctx).is_float()) && !matches!(word, InitWord::Num(_)) {
+                return Err(Error::Compile { msg: ADDRESS_AS_FLOATING.to_string() });
+            }
+            v[0] = convert_init_word_to(word, other, ty, tctx);
             Ok(v)
         }
     }
@@ -4881,9 +4903,15 @@ fn eval_init_word(
                 None => eval_init_word(inner, tctx, ictx),
             }
         }
-        Expr::Cast(ty, inner) if ty.is_float() => match eval_const_float(inner) {
-            Some(v) => Ok(InitWord::Num((v as f32).to_bits())),
-            None => eval_init_word(inner, tctx, ictx),
+        Expr::Cast(ty, inner) if ty.is_float() => match integer_constant_value(inner, tctx) {
+            Some(x) => Ok(InitWord::Num((x as f32).to_bits())),
+            None => match eval_const_float(inner) {
+                Some(v) => Ok(InitWord::Num((v as f32).to_bits())),
+                None => match eval_init_word(inner, tctx, ictx)? {
+                    InitWord::Num(n) => Ok(InitWord::Num(n)),
+                    _ => Err(Error::Compile { msg: ADDRESS_AS_FLOATING.to_string() }),
+                },
+            },
         },
         // An address cast to an integer is a constant selcc takes only as
         // the whole address (C99 6.6p10): a narrower or a wider integer
@@ -5018,6 +5046,18 @@ fn const_i64_words(expr: &Expr, tctx: &dyn crate::types::TypeCtx) -> Option<(u32
 /// initialisers are implemented; extending the set is mechanical.
 fn eval_const_expr_i64(expr: &Expr) -> Option<i64> {
     eval_i64(expr, None)
+}
+
+const ADDRESS_AS_FLOATING: &str = "an address converted to a floating type, in a constant initializer (C99 6.6p8, 6.6p9)";
+
+/// The value of an integer constant expression, exact: an `unsigned long
+/// long` above `LLONG_MAX` is no negative number here.
+fn integer_constant_value(expr: &Expr, tctx: &dyn crate::types::TypeCtx) -> Option<i128> {
+    if is_floating_const_expr(expr) {
+        return None;
+    }
+    let (v, kind) = eval_typed(expr, Some(tctx))?;
+    Some(if kind.wide && kind.unsigned { i128::from(v as u64) } else { i128::from(v) })
 }
 
 fn eval_i64(expr: &Expr, tctx: Option<&dyn crate::types::TypeCtx>) -> Option<i64> {
@@ -5253,6 +5293,11 @@ fn eval_const_real(expr: &Expr) -> Option<(f64, RealKind)> {
     match expr {
         Expr::FloatLit(f) => Some((f64::from(*f as f32), RealKind::Float)),
         Expr::DoubleLit(f) => Some((*f, RealKind::Double)),
+        // An `unsigned long long` above LLONG_MAX is held as a negative
+        // i64; its value is the unsigned one (C99 6.3.1.4p2).
+        Expr::IntLit(n, suffix) if crate::lower::int_literal_type(*n, *suffix).is_unsigned() => {
+            Some((*n as u64 as f64, RealKind::Int))
+        }
         Expr::IntLit(n, _) => Some((*n as f64, RealKind::Int)),
         Expr::CharLit(n) => Some((*n as f64, RealKind::Int)),
         Expr::Unary {

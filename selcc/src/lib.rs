@@ -26064,6 +26064,46 @@ mod tests {
         }
     }
 
+    /// An integer constant converts to a static float or double by its
+    /// value in its own type (C99 6.3.1.4p2): an unsigned one above
+    /// INT_MAX or LLONG_MAX is no negative number, and a long long keeps
+    /// its high word.  In a member and an element the same.
+    #[test]
+    fn an_integer_initializer_of_a_floating_object_converts_by_its_value() {
+        let asm = asm_of(
+            "float a = 3000000000u;\nfloat b = 1LL << 40;\nfloat d = 0xffffffffu;\nfloat h = (unsigned)-1;\n\
+             float i = 18446744073709551615ull;\nfloat k = -(1LL << 40);\ndouble j = 18446744073709551615ull;\n\
+             double l = (double)18446744073709551615ull;\nstruct { float f; } s = { 3000000000u };\n\
+             float e[1] = { 1LL << 40 };\nfloat n = 16777217;\nfloat m = (float)3000000000u;\n",
+        );
+        for line in [
+            ".VAR a. = 0x4F32D05E;", ".VAR b. = 0x53800000;", ".VAR d. = 0x4F800000;", ".VAR h. = 0x4F800000;",
+            ".VAR i. = 0x5F800000;", ".VAR k. = 0xD3800000;", ".VAR j. = 0x00000000;\n.VAR = 0x43F00000;",
+            ".VAR l. = 0x00000000;\n.VAR = 0x43F00000;", ".VAR s. = 0x4F32D05E;", ".VAR e. = 0x53800000;",
+            ".VAR n. = 0x4B800000;", ".VAR m. = 0x4F32D05E;",
+        ] {
+            assert!(asm.contains(line), "{line}: {asm}");
+        }
+    }
+
+    /// An address converted to a floating type is no constant (C99
+    /// 6.6p8, p9), however many casts it goes through; it was stored as
+    /// the address.
+    #[test]
+    fn an_address_converted_to_a_floating_type_is_no_initializer() {
+        for src in [
+            "int g;\nfloat x = (float)(int)&g;\n",
+            "int g;\nint x = (int)(float)(int)&g;\n",
+            "int g;\nfloat x = (int)&g;\n",
+            "int g;\nstruct { float f; } x = { (int)&g };\n",
+            "int g[2];\nfloat x[1] = { (int)g };\n",
+            "int g;\ndouble x = (long)&g;\n",
+        ] {
+            let e = crate::compile_to_asm(src, "f.c", &Default::default()).expect_err(src);
+            assert!(e.to_string().contains("could not build the initializer of: x"), "{src}: {e}");
+        }
+    }
+
     /// A floating constant converts to an unsigned integer by its value,
     /// wrapping into the type, not saturated at the signed range.
     #[test]
