@@ -1,3 +1,12 @@
+202. [correctness] A static initializer's `!` and `(_Bool)` cast of a
+   long long tested only its low word: `int a = !0x100000000LL;` and
+   `long long g = !(1ULL << 63);` stored 1, `int b =
+   (_Bool)0x100000000LL;` 0, `long long k = !(unsigned char)32768ULL;`
+   0; and `double d = !1LL;` was refused.  The initializer's 32-bit
+   evaluator ran where the typed one gave up, and an integer cast
+   passed its operand through unconverted.  Found by fold_fuzz seeds
+   1780904263 and 574203207 (item 145).
+
 203. [correctness] A volatile short read with every SELCC_NO switch
    off (run.py fuzz's olevels `none` build, and one random set `r1`)
    is a load of the whole word holding it and a shift: `vo.s.h[1] +=
