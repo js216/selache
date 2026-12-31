@@ -3241,20 +3241,25 @@ const L2B_TOP_WORD: [u64; 4] = [4, 2, 0, 0];
 const L2B_TOP_WORD_RUN: u32 = 2;
 /// A hardware loop's pass in L2 goes back to the top with no refill:
 /// the sequencer fetches the top again after the end with no break, as
-/// in L1.  But the top's place in the fetch still shows (2026-12-24 board
-/// probes: DO loops of 4 to 14 3-parcel instructions, a mixed 20-parcel
-/// body, a body with a taken jump forward inside and libsel's own %f
-/// digit copy loop verbatim, each at all 32 placements of its top in a
-/// line, 9 and 36 passes): a top whose 3-parcel unit straddles a 64-byte
-/// line costs L2B_DO_TOP_MISS a pass (16 to 19 on the board), and a top
-/// at offset 2 of its 64-bit word makes a pass L2B_DO_TOP_EARLY cheaper
-/// than at the other three (3 to 5; the pass's fetch charges as selsim
-/// has them fit the other three).  libsel's %f conversion runs two such
-/// loops nine passes a chunk of nine digits: the fraction's, at offset 30
-/// of its line, 70 cycles a pass on the board where selsim had 58, and
-/// the integer part's, at offset 10, 3 to 5 a pass under selsim's.
-const L2B_DO_TOP_MISS: u64 = 16;
+/// in L1.  But the top's place in the fetch still shows.  A straight
+/// pass, no jump taken inside (2026-12-30 board probes, xtest/
+/// simcal_mb.py set 404 and bodies of 6, 8, 11 and 14 3-parcel
+/// instructions, the top at all 32 placements in a line, 9 and 36
+/// passes, multiplies and loads in the body or not), costs
+/// L2B_DO_WORD a fetch word, the words counted as
+/// floor(((top + 2) % 4 + len + 1) / 4) for a body of len parcels, in
+/// place of the fetch charges it ran up (L2B_FETCH_16THS, 3 a word of 4
+/// parcels on average), and L2B_DO_TOP_MISS more with its top's
+/// 3-parcel unit straddling a line (18 to 19 on the board, less the up
+/// to two cycles of hidden fetch charge the wait overlaps).  A pass
+/// that took a jump forward inside keeps the 2026-12-24 fit: a top at
+/// offset 2 of its 64-bit word L2B_DO_TOP_EARLY cheaper, a straddling
+/// top L2B_DO_JUMP_TOP_MISS more (the board's is 5 to 25 more than
+/// selsim's by where the jump and its target fall: item 188).
+const L2B_DO_TOP_MISS: u64 = 21;
+const L2B_DO_WORD: u64 = 3;
 const L2B_DO_TOP_EARLY: u64 = 4;
+const L2B_DO_JUMP_TOP_MISS: u64 = 16;
 const L2B_REFILL: u64 = 6;
 /// A jump over more than L2B_FAR parcels is far (L2B_RUNON_HOLD).
 const L2B_FAR: u64 = 1024;
@@ -14806,9 +14811,24 @@ impl<'p> Machine<'p> {
                 } else {
                     if self.l2b_on && is_l2_code(lp.start) {
                         // The top's place in the fetch (L2B_DO_TOP_MISS'
-                        // comment): the next pass may start sooner, so the
-                        // last instruction's hidden fetch charge too.
-                        if lp.start % 4 == 2 {
+                        // comment).  A pass that jumped forward inside the body (the
+                        // fetch's origin, the last jump target, inside it)
+                        // fetches by other rules than a straight one.
+                        let jumped = self.l2b_origin > lp.start && self.l2b_origin < next;
+                        let (words, flat) = if jumped {
+                            let early = if lp.start % 4 == 2 { L2B_DO_TOP_EARLY } else { 0 };
+                            (0, early)
+                        } else {
+                            let len = u64::from(next.wrapping_sub(lp.start));
+                            (L2B_DO_WORD * ((u64::from((lp.start + 2) % 4) + len + 1) / 4), (L2B_DO_WORD * len + 2) / 4)
+                        };
+                        // The pass's hidden fetch charge moves with it.
+                        if words >= flat {
+                            self.cycles += words - flat;
+                            if let Some((ready, charge)) = self.l2b_pending {
+                                self.l2b_pending = Some((ready + 16 * (words - flat), charge));
+                            }
+                        } else {
                             // Never below a cycle an instruction for the
                             // pass: one of a single instruction costs less
                             // than the credit, and the count ran backwards,
@@ -14816,14 +14836,14 @@ impl<'p> Machine<'p> {
                             // while each loop back still moved F1 a body
                             // back, until F1 was behind the loop's own top.
                             let floor = lp.pass_at.0 + (self.instret - lp.pass_at.1).max(1);
-                            let back = self.cycles.saturating_sub(floor).min(L2B_DO_TOP_EARLY);
+                            let back = self.cycles.saturating_sub(floor).min(flat - words);
                             self.cycles -= back;
                             if let Some((ready, charge)) = self.l2b_pending {
                                 self.l2b_pending = Some((ready.saturating_sub(16 * back), charge));
                             }
                         }
                         if l2b_straddles(lp.start) {
-                            self.cycles += L2B_DO_TOP_MISS;
+                            self.cycles += if jumped { L2B_DO_JUMP_TOP_MISS } else { L2B_DO_TOP_MISS };
                         }
                     }
                     self.pc = SeqAddr::new(lp.start);
@@ -19568,10 +19588,9 @@ mod tests {
 
     /// With the IPORT buffer on, a DO loop's pass in L2 pays for its top's
     /// place (L2B_DO_TOP_MISS' comment): a body of four 3-parcel
-    /// instructions with its top at line offset 26 (word offset 2) pays
-    /// L2B_DO_TOP_EARLY a pass less than at 28 (word offset 0), and one at
-    /// 30 (word offset 2, its unit straddling) L2B_DO_TOP_MISS more than at
-    /// 26.
+    /// instructions pays as much a pass with its top at line offset 24, 26
+    /// or 27 (word offsets 0, 2, 3), 3 more at 25 (word offset 1) and 19
+    /// more at 30 (its unit straddling the line), as on the board.
     #[test]
     fn a_do_loop_in_l2_pays_for_its_top_place_each_pass() {
         let pass = |top: u32| {
@@ -19596,11 +19615,10 @@ mod tests {
             };
             (run(36) - run(9)) / 27
         };
-        assert_eq!(pass(28) - pass(26), L2B_DO_TOP_EARLY);
-        // The straddle's wait overlaps the last instruction's hidden fetch
-        // charge (L2B_HIDDEN_16THS), up to two cycles of it.
-        let straddle = pass(30) - pass(26);
-        assert!((L2B_DO_TOP_MISS - 2..=L2B_DO_TOP_MISS).contains(&straddle), "{straddle}");
+        assert_eq!(pass(26), pass(24));
+        assert_eq!(pass(27), pass(24));
+        assert_eq!(pass(25) - pass(24), 3);
+        assert_eq!(pass(30) - pass(24), 19);
     }
 
     /// A DO loop of one instruction in L2, its top at word offset 2:
