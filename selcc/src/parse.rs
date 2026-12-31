@@ -549,6 +549,10 @@ struct Parser<'a> {
     /// The enumerators declared in each block being parsed, innermost
     /// last, for constant expressions after their declaration.
     block_enums: Vec<Vec<(String, i64)>>,
+    /// The `object_types` scope each of `block_enums` is in, to tell
+    /// which of an enumerator and an object of one name hides the
+    /// other (`visible_enum`).
+    block_enum_depths: Vec<usize>,
     /// The struct and union tags each open block defines, by the name the
     /// source gives them, to the name they go by: a tag defined in a
     /// block is its own type, hiding an outer one of the same name only
@@ -765,6 +769,7 @@ impl<'a> Parser<'a> {
             vla_star_at: None,
             pending_block_enum_consts: Vec::new(),
             block_enums: Vec::new(),
+            block_enum_depths: Vec::new(),
             block_tags: Vec::new(),
             object_types: vec![crate::det_hash::HashMap::default()],
             file_kinds: crate::det_hash::HashMap::default(),
@@ -1672,6 +1677,29 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// The value of the enumerator `name` names here, if it names one:
+    /// an object declared in a scope within the enumerator's hides it,
+    /// and an enumerator within an object's scope hides the object
+    /// (C99 6.2.1p4): under `enum { E = 1 };`, `int E = 5; char a[E];`
+    /// has five elements.
+    fn visible_enum(&self, name: &str) -> Option<i64> {
+        let object = self.storage_of(name).map(|(d, _)| d);
+        let seen = |depth: usize, v: i64| (!object.is_some_and(|o| o > depth)).then_some(v);
+        let find = |s: &[(String, i64)]| s.iter().rev().find(|(n, _)| n == name).map(|(_, v)| *v);
+        if let Some(v) = find(&self.pending_block_enum_consts) {
+            return seen(self.object_types.len() - 1, v);
+        }
+        if let Some(v) = self.proto_enums.iter().rev().find_map(|s| find(s)) {
+            return Some(v);
+        }
+        for (k, s) in self.block_enums.iter().enumerate().rev() {
+            if let Some(v) = find(s) {
+                return seen(self.block_enum_depths.get(k).copied().unwrap_or(0), v);
+            }
+        }
+        find(&self.enum_constants).and_then(|v| seen(0, v))
+    }
+
     fn try_const_eval_with_enums(&self, expr: &Expr) -> Option<i64> {
         self.const_eval_typed(expr).map(|(v, _)| v)
     }
@@ -1714,24 +1742,7 @@ impl<'a> Parser<'a> {
 
     fn const_eval_typed(&self, expr: &Expr) -> Option<(i64, ConstTy)> {
         if let Expr::Ident(name) = expr {
-            if let Some((_, v)) = self
-                .pending_block_enum_consts
-                .iter()
-                .rev()
-                .find(|(n, _)| n == name)
-            {
-                return Some((*v, CONST_INT));
-            }
-            if let Some((_, v)) = self.proto_enums.iter().rev().flat_map(|s| s.iter().rev()).find(|(n, _)| n == name) {
-                return Some((*v, CONST_INT));
-            }
-            if let Some((_, v)) = self.block_enums.iter().rev().flat_map(|s| s.iter().rev()).find(|(n, _)| n == name) {
-                return Some((*v, CONST_INT));
-            }
-            if let Some((_, v)) = self.enum_constants.iter().rev().find(|(n, _)| n == name) {
-                return Some((*v, CONST_INT));
-            }
-            return None;
+            return self.visible_enum(name).map(|v| (v, CONST_INT));
         }
         let bool_int = |b: bool| Some((i64::from(b), CONST_INT));
         match expr {
@@ -2119,7 +2130,7 @@ impl<'a> Parser<'a> {
             _ => None,
         };
         let constant = |t: &Expr| match t {
-            Expr::Ident(n) => self.object_types.iter().rev().find_map(|s| s.get(n)).is_some_and(|(ty, _)| ty.is_const() || self.resolve_typedefs(ty).is_const()),
+            Expr::Ident(n) => self.object_here(n).is_some_and(|(ty, _)| ty.is_const() || self.resolve_typedefs(ty).is_const()),
             _ => false,
         };
         target.is_some_and(constant) || expr_children(e).into_iter().any(|c| self.modifies_const(c))
@@ -2133,7 +2144,7 @@ impl<'a> Parser<'a> {
         match e {
             Expr::FloatLit(_) | Expr::DoubleLit(_) | Expr::ImagLit(_) => true,
             Expr::Cast(t, _) => !self.resolve_typedefs(t).unqualified().is_integer(),
-            Expr::Ident(n) => self.object_types.iter().rev().find_map(|s| s.get(n)).is_some_and(|(t, _)| {
+            Expr::Ident(n) => self.object_here(n).is_some_and(|(t, _)| {
                 matches!(self.resolve_typedefs(t).unqualified(), Type::Float | Type::Double { .. } | Type::Pointer(_) | Type::Array(..))
             }),
             Expr::Unary { op: UnaryOp::LogNot, .. } => false,
@@ -2155,7 +2166,7 @@ impl<'a> Parser<'a> {
     fn of_pointer_type(&self, e: &Expr) -> bool {
         match e {
             Expr::Cast(t, _) => matches!(self.resolve_typedefs(t).unqualified(), Type::Pointer(_) | Type::FunctionPtr { .. }),
-            Expr::Ident(n) => self.object_types.iter().rev().find_map(|s| s.get(n)).is_some_and(|(t, _)| {
+            Expr::Ident(n) => self.object_here(n).is_some_and(|(t, _)| {
                 matches!(self.resolve_typedefs(t).unqualified(), Type::Pointer(_) | Type::Array(..))
             }),
             Expr::AddrOf(_) | Expr::StringLit(_) => true,
@@ -5315,6 +5326,20 @@ impl<'a> Parser<'a> {
     }
 
     /// The storage of the object `name` names where it is read.
+    /// The object `name` names here, unless an enumerator hides it.
+    fn object_here(&self, name: &str) -> Option<&(Type, Storage)> {
+        if self.visible_enum(name).is_some() {
+            return None;
+        }
+        self.object_types.iter().rev().find_map(|s| s.get(name))
+    }
+
+    /// `storage_of` the object `name` names here, unless an enumerator
+    /// hides it.
+    fn storage_here(&self, name: &str) -> Option<(usize, Storage)> {
+        self.visible_enum(name).is_none().then(|| self.storage_of(name)).flatten()
+    }
+
     fn storage_of(&self, name: &str) -> Option<(usize, Storage)> {
         self.object_types.iter().enumerate().rev().find_map(|(d, s)| s.get(name).map(|(_, st)| (d, *st)))
     }
@@ -5367,7 +5392,7 @@ impl<'a> Parser<'a> {
     /// (C99 6.7.8p4); `sizeof` evaluates nothing.
     fn reads_automatic(&self, e: &Expr) -> bool {
         match e {
-            Expr::Ident(n) => matches!(self.storage_of(n), Some((d, Storage::Auto | Storage::Register)) if d > 0),
+            Expr::Ident(n) => matches!(self.storage_here(n), Some((d, Storage::Auto | Storage::Register)) if d > 0),
             // A compound literal in a block is automatic (C99 6.5.2.5p6).
             Expr::Cast(_, inner) if matches!(inner.as_ref(), Expr::InitList(_)) => self.block_depth > 0,
             Expr::Sizeof(_) => false,
@@ -5416,12 +5441,7 @@ impl<'a> Parser<'a> {
     fn integer_constant_shape(&self, e: &Expr) -> bool {
         match e {
             Expr::IntLit(..) | Expr::CharLit(_) | Expr::Sizeof(_) => true,
-            Expr::Ident(n) => {
-                self.pending_block_enum_consts.iter().any(|(c, _)| c == n)
-                    || self.block_enums.iter().flatten().any(|(c, _)| c == n)
-                    || self.proto_enums.iter().flatten().any(|(c, _)| c == n)
-                    || self.enum_constants.iter().any(|(c, _)| c == n)
-            }
+            Expr::Ident(n) => self.visible_enum(n).is_some(),
             Expr::Cast(ty, inner) => {
                 self.resolve_typedefs(ty).unqualified().is_integer()
                     && (matches!(inner.as_ref(), Expr::FloatLit(_) | Expr::DoubleLit(_)) || self.integer_constant_shape(inner))
@@ -5490,6 +5510,11 @@ impl<'a> Parser<'a> {
     fn operand_type_here(&self, e: &Expr) -> Option<Type> {
         match e {
             Expr::Ident(n) => {
+                // An enumerator is an int (C99 6.4.4.3p2), and may hide
+                // an object: `sizeof E` under `enum { E = 1 };` is 4.
+                if self.visible_enum(n).is_some() {
+                    return Some(Type::Int);
+                }
                 if self.file_kinds.get(n) == Some(&OrdinaryKind::Function) && self.storage_of(n).is_some_and(|(d, _)| d == 0) {
                     return None;
                 }
@@ -5898,6 +5923,7 @@ impl<'a> Parser<'a> {
         self.enum_scopes.push(crate::det_hash::HashSet::default());
         self.block_typedefs.push(crate::det_hash::HashSet::default());
         self.object_types.push(crate::det_hash::HashMap::default());
+        self.block_enum_depths.push(self.object_types.len() - 1);
         self.open_ordinary_scope();
         let mut stmts = Vec::new();
         while self.current != Token::RBrace {
@@ -5910,6 +5936,7 @@ impl<'a> Parser<'a> {
         self.expect(&Token::RBrace)?;
         self.block_depth -= 1;
         self.block_enums.pop();
+        self.block_enum_depths.pop();
         self.block_tags.pop();
         self.enum_scopes.pop();
         self.block_typedefs.pop();
@@ -6978,13 +7005,13 @@ impl<'a> Parser<'a> {
                     base = inner;
                 }
                 if let Expr::Ident(n) = base {
-                    if matches!(self.storage_of(n), Some((_, Storage::Register))) {
+                    if matches!(self.storage_here(n), Some((_, Storage::Register))) {
                         return Err(self.err(format!("& of `{n}`, a register object, or of a member of it (C99 6.5.3.2p1)")));
                     }
                 }
                 // `extern void v;` declares no object for `&v` to designate.
                 if let Expr::Ident(n) = &operand {
-                    let ty = self.object_types.iter().rev().find_map(|s| s.get(n)).map(|(t, _)| t.clone());
+                    let ty = self.object_here(n).map(|(t, _)| t.clone());
                     if ty.is_some_and(|t| matches!(self.resolve_typedefs(&t).unqualified(), Type::Void)) {
                         return Err(self.err(format!("& of `{n}`, of type void, which designates no object (C99 6.5.3.2p1)")));
                     }
@@ -7111,7 +7138,7 @@ impl<'a> Parser<'a> {
                     None => false,
                 };
                 if !whole_operand {
-                    let register_array = self.object_types.iter().rev().find_map(|s| s.get(&name)).is_some_and(|(t, st)| {
+                    let register_array = self.object_here(&name).is_some_and(|(t, st)| {
                         *st == Storage::Register && matches!(self.resolve_typedefs(t).unqualified(), Type::Array(..))
                     });
                     if register_array {
