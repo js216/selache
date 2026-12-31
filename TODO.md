@@ -468,3 +468,14 @@
    given on the command line: none comes from an archive member
    pulled by reference, and none from selcc.  Make those, with the
    model's rules for each.  Found-by: find_rate.py (item 141).
+
+198. [perf] b44702946 (item 192) keeps two moves out of one instruction
+   whenever both may be volatile, judged per function: lowering knows
+   only that the function touches a volatile object, not which access
+   does.  So cctest_perf_l2_gather4 lost a pairing of a non-volatile
+   load (+1.7 %, @exp_ticks raised 0x40e8 -> 0x4202) and put_ab its
+   pairing (+2.6 %).  Mark volatility on each IR and machine memory
+   operation, let pack and the SIMD regions refuse only the marked
+   ones, and put l2_gather4's budget back to 0x40e8.  The volatile
+   lane and item 192's exec test must still pass.
+   Found by: item 192's A/B.
