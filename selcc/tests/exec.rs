@@ -3952,6 +3952,39 @@ fn volatile_args_keep_their_order() {
     }
 }
 
+/// A short stored through a pointer or a subscript is one 16-bit store,
+/// as its load is one 16-bit load: C99 6.3.2.3p7 keeps it aligned.  Two
+/// byte stores tore a volatile one into two accesses.
+#[test]
+fn an_aligned_short_store_is_one_access() {
+    let src = "
+        struct S { unsigned a; unsigned short h[2]; };
+        volatile struct S s;
+        volatile unsigned short varr[4];
+        unsigned short plain[4];
+
+        static __attribute__((noinline)) void put(unsigned short *p, volatile unsigned short *q, unsigned short v, int i)
+        {
+           p[1] = v;
+           *q = (unsigned short)(v + 1u);
+           varr[i] = (unsigned short)(v + 2u);
+           s.h[i - 1] = (unsigned short)(v + 3u);
+        }
+
+        int main(void)
+        {
+           put(plain, &varr[3], 0x1234, 2);
+           return (int)(plain[1] + varr[3] + varr[2] + s.h[1] + plain[0] + varr[1] + s.h[0]);
+        }";
+    let r = run(src);
+    assert_eq!(r.r0, 4 * 0x1234 + 6, "{}", r.asm);
+    let body = r.asm.split("\nput.:").nth(1).unwrap();
+    let body = &body[..body.find("RTS").unwrap_or(body.len())];
+    assert!(!body.contains("(BW)"), "a short went out as bytes:\n{body}");
+    let stores = body.lines().filter(|l| l.contains("DM (") && l.contains(")=R") && l.contains("(SW)")).count();
+    assert_eq!(stores, 4, "{body}");
+}
+
 /// Every volatile read is made, its value used or not (C99 5.1.2.3p2):
 /// an unused local's initializer, through pointers, of chars, shorts,
 /// members and whole structs, under `!` and `&&`, in a comma, as a

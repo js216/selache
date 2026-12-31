@@ -9654,8 +9654,16 @@ fn lower_expr_inner(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
                             emit_byte_store(ctx, ptr, val);
                             return Ok(val);
                         }
+                        // As the load does: one 16-bit store where the
+                        // short is aligned, which a volatile one needs
+                        // to be a single access, two bytes only where a
+                        // packed type may have put it anywhere.
                         if is_short_scalar(pt, ctx) {
-                            emit_unaligned_short_store(ctx, ptr, val);
+                            if lvalue_short_access_may_be_unaligned(target, ctx) {
+                                emit_unaligned_short_store(ctx, ptr, val);
+                            } else {
+                                emit_short_store(ctx, ptr, val);
+                            }
                             return Ok(val);
                         }
                     }
@@ -9684,8 +9692,13 @@ fn lower_expr_inner(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
                             emit_byte_store(ctx, addr, val);
                             return Ok(val);
                         }
+                        // As the Deref store above.
                         if is_short_scalar(et, ctx) {
-                            emit_unaligned_short_store(ctx, addr, val);
+                            if lvalue_short_access_may_be_unaligned(target, ctx) {
+                                emit_unaligned_short_store(ctx, addr, val);
+                            } else {
+                                emit_short_store(ctx, addr, val);
+                            }
                             return Ok(val);
                         }
                     }

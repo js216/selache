@@ -1,9 +1,3 @@
-191. [correctness] An aligned short stored through a pointer or a
-   subscript (`*p = v`, `a[i] = v`, `s.h[i] = v`) goes out as two byte
-   stores, though its load is one 16-bit access: a volatile short store
-   is torn into two accesses (C99 6.7.3p6).  Found by item 163's order
-   probe (volatile lane).
-
 192. [correctness] Two volatile reads may be paired into one dual-move
    instruction in swapped order (`R0 = DM(I4,M5), R4 = PM(I12,M13)`
    with the PM access first in the source), and stores through a
