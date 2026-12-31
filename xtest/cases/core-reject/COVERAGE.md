@@ -8,6 +8,11 @@ as selcc gives them); where they disagree the text of C99 decides, and
 the line says so.  A clause is done when every form here is refused or
 taken as C99 has it.
 
+C99_TABLE.txt beside this file lists every Constraints paragraph with
+the cases and invalid_fuzz.py breakers that break it, and the host
+splits C99 settles; xtest/c99_constraints.py writes it (--check tells
+whether it is current).
+
 ## 6.6 Constant expressions
 
 Contexts: a file-scope and a block static initializer, a file-scope
