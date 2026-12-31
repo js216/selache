@@ -4213,6 +4213,48 @@ fn a_later_designator_inside_an_earlier_list() {
     assert_eq!(exec(src), 0x55);
 }
 
+/// A counted loop whose body only steps objects up and down becomes one
+/// addition for each object: the steps of each are summed apart.
+#[test]
+fn a_loop_of_steps_sums_each_object_apart() {
+    let src = "volatile int v = 0;
+        int main(void) {
+            int a = v, b = v + 100, c = v + 7, i;
+            for (i = 0; i < 10; i++) { a++; b--; a++; --c; ++b; b--; }
+            return a * 10000 + b * 10 + c + 3;
+        }";
+    assert_eq!(exec(src), 20 * 10000 + 90 * 10);
+}
+
+/// A call with constant arguments worked out at compile time: each
+/// decrement steps its object down, the postfix one giving the old value.
+#[test]
+fn decrements_in_a_call_worked_out_at_compile_time() {
+    let src = "static int down(int n) { int x = n; x--; x--; int y = x--; return x * 100 + y * 10 + n; }
+        int main(void) { return down(5) + down(9) * 1000; }";
+    assert_eq!(exec(src), 679235);
+}
+
+/// A packed bit-field across two words, stored from a value known at run
+/// time: its high bits go into the second word and the field above it
+/// there keeps its bits.
+#[test]
+fn a_bit_field_across_words_keeps_its_neighbours() {
+    let src = "#pragma pack(1)
+        struct B { unsigned a : 30; unsigned b : 6; unsigned c : 20; };
+        #pragma pack()
+        volatile unsigned v = 0;
+        int main(void) {
+            struct B s;
+            s.a = 1 + v; s.c = 0xABCDE + v; s.b = 0x2A + v;
+            struct B t = s;
+            t.b = 0x15 + v;
+            return s.a == 1 && s.b == 0x2A && s.c == 0xABCDE
+                && t.a == 1 && t.b == 0x15 && t.c == 0xABCDE ? 0x55 : 0xAA;
+        }";
+    assert_eq!(exec(src), 0x55);
+}
+
 /// An address taken inside a call's argument list: the callee stores
 /// through it, so the local is read back from memory after the call.
 #[test]
@@ -4221,6 +4263,35 @@ fn an_address_passed_in_a_call_is_read_back() {
         static int add(int a, int b) { return a + b; }
         int main(void) { int x = 1, y = 2; int r = add(set(&x, 40), set(&y, 3)); return x + y + r; }";
     assert_eq!(exec(src), 43);
+}
+
+/// A constant assigned to a signed bit-field is cut to the field's width
+/// and sign-extended from it: the assignment's value is the field's.
+#[test]
+fn a_constant_cut_to_a_signed_bit_field() {
+    let src = "struct S { int f : 3; unsigned g : 3; } s;
+        int main(void) { int a = (s.f = 5); int b = (s.g = 13); return 1000 + a * 100 + b * 10 + s.f; }";
+    assert_eq!(exec(src), 1000 - 300 + 50 - 3);
+}
+
+/// `&&` of locals known at compile time: 1 and 1 is 1, 2 and 0 is 0.
+#[test]
+fn logical_and_of_known_locals() {
+    let src = "volatile int v;
+        int main(void) { int a = 1, b = 1, c = 2, d = 0; int x = a && b; int y = c && d; int z = c && a; return x * 100 + y * 10 + z + v; }";
+    assert_eq!(exec(src), 101);
+}
+
+/// A packed struct initialised in a local with a short at an odd byte
+/// offset: the short lands at its offset in the object itself.
+#[test]
+fn a_packed_local_with_an_odd_short_initialised() {
+    let src = "#pragma pack(1)
+        struct Q { char c; short s; int t; char d; short u; };
+        #pragma pack()
+        volatile int v = 3;
+        int main(void) { int pad = v; struct Q q = { v, v + 1000, v + 5, v + 1, v + 2000 }; return q.c + q.s + q.t + q.d + q.u + pad * 0; }";
+    assert_eq!(exec(src), 3 + 1003 + 8 + 4 + 2003);
 }
 
 /// A call the compiler works out at compile time keeps what the callee
