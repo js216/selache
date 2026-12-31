@@ -47,11 +47,6 @@
    output identical, and the workspace tests pass.  Report the speed
    before and after on the same set.
 
-138. [tooling] Source coverage of the tools under every test and
-   simulator-only fuzzer lane (selcc, selas, seld, selar, selload,
-   selsim built with coverage instrumentation): list the code nothing
-   executes and file the larger gaps as items.  Survey under way.
-
 139. [tooling] Generated invalid C.  Every C generator makes only valid
    programs (a case they can't check is dropped), and the reject
    corpus (core-reject, gcc-reject, llvm-reject, 1200 files) is
@@ -232,3 +227,189 @@
    other volatile accesses between it and the call, extend them to
    cover the order of every volatile access around calls, and check
    that the extended lane fails on 02a96426f's parent.
+
+170. [tooling] Inline asm in generated C.  About 660 lines of selcc
+   no lane runs (coverage survey, item 138): the arms of regalloc.rs's
+   rewrite, rewrite_alu, rewrite_falu, rewrite_shift and rewrite_mul,
+   gra.rs's compute_fields and map_compute, and emit_asm.rs's
+   peephole matchers (swap_sources, shift_writes_reg and kin) for the
+   compute forms selcc's own selection never makes: FDEP, FEXT, OR
+   LSHIFT/ASHIFT, ROT, BCLR/BSET/BTGL by register, FIX/FLOAT/TRUNC BY,
+   MIN/MAX, PASS with CI, the dual add/sub multiplies, the exclusive
+   moves.  Only an `asm` statement with operands brings them (selcc
+   parses its text into instructions and allocates its operands), and
+   no generator writes one.  A directed generator of extended asm
+   statements, every compute form of selinstr's tables with `=d`/`d`
+   operands among live C values, its answer from selsim and the board
+   (as insn_fuzz judges); arms still unreached after it go (item 179).
+   Found by the coverage survey, item 138.
+
+171. [tooling] Static and local initializer shapes no generator
+   makes.  Coverage survey (item 138): emit_asm.rs's
+   flatten_subword_aggregate_const_int (192 lines) never ran; with
+   build_init_words, eval_init_word and the static evaluators beside
+   it, 550 lines of emit_asm.rs, 220 of lower.rs's designated and
+   aggregate local initializers and 260 of lib.rs's scoped constant
+   arrays, merged_init_value and settle_union_members are unreached: a
+   nested aggregate of char and short leaves at a sub-word offset of
+   its word, designators into anonymous members and promoted fields,
+   one member designated twice (C99 6.7.8p19, the last wins), unions
+   initialized through several designators, compound literals in
+   file-scope initializers, `[i] =` over nested aggregates.  Extend
+   new_initcase.py and new_initializer.py to draw these, and
+   init_fuzz.py (item 145) to lay their bytes beside the host's.
+   Found by the coverage survey, item 138.
+
+172. [tooling] Statement and expression kinds in selcc's tree
+   walkers.  Coverage survey (item 138): lib.rs's inliner
+   (substitute_inline_stmt and _expr: labels, case labels, indirect
+   calls), count_ident_uses, expr_mentions_any_name,
+   switch_label_group_matches (never ran), fold_const_switch_returns,
+   pointer_like_params_used_as_values_only, lower.rs's
+   expr_uses_alias_only_as_const_index (ternaries, for loops) and
+   parse.rs's try_const_eval (`&&`, `||`, `%`) have arms no lane
+   takes, some 340 lines: the walkers see only the shapes the
+   generators make.  Extend new_inline.py, new_switch.py and the
+   directed generators to put every statement and expression kind
+   (labels and gotos, case labels in nested blocks, indirect calls,
+   ternaries, comma expressions, loops) inside inlined functions,
+   constant switches and constant-index aliases.  Found by the
+   coverage survey, item 138.
+
+173. [tooling] double, long long and _Complex in the forms the
+   lowering treats apart.  Coverage survey (item 138): lower.rs's
+   64-bit and float compound assignment to a local held in a
+   register (the LocalStorage::Reg arms), `&&` and `||` on floats,
+   complex locals and the negation of a complex constant
+   (eval_const_complex), emit_const_64bit_byte_extract (a byte of a
+   long long at a constant index, never ran), and CLIP with
+   falu_builtins off are unreached; csmith makes no floating point,
+   and the math and promote generators no such mixes.  A directed
+   generator of compound assignments, logical operators and byte
+   extraction over double, long long and _Complex locals, globals
+   and fields.  Found by the coverage survey, item 138.
+
+174. [tooling] Tool options.  Coverage survey (item 138): about 470
+   lines of option handling no test runs: selcc's drive_link (selcc
+   linking itself, never ran), write_depfile, parse_args' options and
+   the stack-limit raise; selas -D forms and -E to standard output;
+   seld response files (@file) and -trace; selsim -trace-pc, -dai,
+   -uart-in, -uart-at, -uart-log and print_profile (never ran; item
+   161 is a bug there); selar -i, member wildcards, -version and
+   printing chosen members; selload -verbose; selhex and selpatch
+   usage errors.  One test per documented option of each tool, and
+   for each a missing value and an unreadable file checked for its
+   error.  Found by the coverage survey, item 138.
+
+175. [tooling] SELCC_SKIP_PEEPHOLE is used by no lane.  It compiles
+   a program with one post-allocation peephole (or all) skipped, so
+   the two builds can be run against each other with no oracle, but
+   olevels draws only SELCC_NO switches.  pack_multifunction (49
+   lines) runs only under it and never ran in the coverage survey
+   (item 138).  Let olevels also draw a peephole to skip.  Found by
+   the coverage survey, item 138.
+
+176. [tooling] The assembler's and the linker's preprocessors.
+   Coverage survey (item 138): selas's #include (handle_include,
+   resolve_include) never ran, nor its directive line continuation,
+   #ifndef, comparisons in #if and `##`; seld's LDF #include never
+   ran, nor its block comments, macro expansion in the lexer, the
+   `[`, `]`, `==`, `!=`, `<=`, `>=`, `&&` and `||` tokens, and its
+   #elif/#else/#endif misuse errors: 160 and 257 lines.  asmdir_fuzz
+   and link_fuzz write no preprocessor directives.  Make asmdir_fuzz
+   emit them (an included generated file, #if over every operator,
+   continued lines, `##`), checked against the host cpp where the
+   rules agree, and link_fuzz write its LDF through #include,
+   #define and #if with every operator, plus each misuse the
+   preprocessors must refuse.  Found by the coverage survey, item
+   138.
+
+177. [tooling] seldump on images, archives and foreign sections.
+   Coverage survey (item 138): 638 of seldump's 1990 lines never
+   ran: all DWARF dumping (no tool writes .debug_ sections),
+   program headers, notes, REL and RELA tables, the archive dump.
+   obj_fuzz runs seldump -all only on objects and -arall only on
+   broken archives.  Run seldump on every image and archive the
+   lanes make, and give obj_fuzz objects with synthetic .debug_,
+   note and REL sections (written by selas's .SECTION, bytes from a
+   small DWARF writer in the fuzzer).  Found by the coverage survey,
+   item 138.
+
+178. [tooling] selsim's peripherals and register transfers.
+   Coverage survey (item 138): 177 lines of fir.rs, sport.rs,
+   mdma.rs and uartdma.rs (DMA register reads, STAT writes, 2D and
+   stop modes, Sports::group on DAI0_GBL_SP_EN never ran, FIR
+   completion), and machine.rs's transfer and transfer_now: the
+   Type 5a register-to-register move (URegMove) never ran in any
+   lane, nor the PX-half moves it models.  A directed generator of
+   peripheral programs (each MDMA mode, SPORT group enable, FIR
+   chains), judged on the board; insn_fuzz to draw Type 5a moves
+   with PX, PX1, PX2 and USTAT operands.  Found by the coverage
+   survey, item 138.
+
+179. [tooling] selcc refusals no case reaches.  The coverage survey
+   (item 138) lists about 117 selcc error messages never printed: type
+   errors (`~` on a double, invalid operands to double, member
+   access on a non-struct, `->` on a non-pointer, no such field, not
+   an lvalue, va_start outside a variadic function, a compound
+   literal without initializer), lexical ones (an invalid universal
+   character name, an unterminated wide string, a byte that is not
+   UTF-8 in an identifier), some 30 initializer refusals (a field
+   reaching past its object, a bit-field crossing a word, an address
+   in a sub-word field) and the driver's (-c on an object, linking
+   without -T, an unknown input type).  Each needs a reject case or
+   a generator that reaches it (items 139, 151); a message no valid
+   or invalid program can reach is dead and goes.  Found by the
+   coverage survey, item 138.
+
+180. [tooling] Refusals of the other tools.  Coverage survey (item
+   138): never printed are about 34 of selas's errors, 38 of selinstr's
+   encoder refusals (out-of-range registers, offsets past 24 bits, a
+   condition where the form has none), 48 of seld's (a relocation
+   expression leaving values unstored or naming a symbol past the
+   table, RESERVE or an output section in an unknown memory, layout
+   overflow, a second ARCHITECTURE or SECTIONS), 91 of selsim's
+   run-time stops (the stack past its reserve, a return with a
+   hardware loop active, unmodelled PX and DMA modes, FIR limits),
+   and the parse errors of selar, selhex, selload and selpatch.  Byte
+   fuzzing (item 144) will reach few: add structure-aware breakage
+   (obj_fuzz corrupting relocation expressions and symbol indices,
+   link_fuzz breaking each LDF rule) and an insn_fuzz mode building
+   programs selsim must stop on, each with its expected message.
+   Found by the coverage survey, item 138.
+
+181. [tooling] Dead code.  selas's assemble_file_visa has no caller;
+   lower.rs's `%` arms for floats (an fmod expansion, in binary
+   operations and compound assignment) can't be reached, as selcc
+   refuses `%` and `%=` on floating operands first (C99 6.5.5p2,
+   checked).  Remove them, and once items 170-178 are in, run the
+   coverage survey again and remove what nothing reaches then.
+   Found by the coverage survey, item 138.
+
+182. [tooling] emi_fuzz.py puts a mutation's `static const volatile`
+   object right after a `#pragma section`, so the pragma places the
+   object, not the function after it: run.py fuzz --sim, m=4175675390
+   n=389 (emi of cctest_fnptr_from_l2) put data in seg_l2_swco, and
+   seld refused it (rightly) as data in a code section, logged as
+   BUILDFAIL.  Insert mutations before a pragma, not between it and
+   its declaration.  Found by run.py fuzz --sim m=4175675390 n=389.
+
+183. [tooling] pp_fuzz.py and ppfuzz.py (item 145) report as selcc
+   errors programs only GNU C takes: a variadic macro called with no
+   variadic argument (C99 6.10.3p4) and `, ## __VA_ARGS__`, which
+   selcc refuses as C99 asks; their host check runs gcc without
+   -std=c99 -pedantic-errors.  Check the host with both and drop what
+   either refuses, before they join a rotation.  Found by the
+   coverage survey, item 138 (pp_fuzz: 5 of 104 programs).
+
+184. [tooling] The coverage survey as a script: build the tools with
+   -C instrument-coverage, run the tests, the corpus in selsim and
+   each simulator-only lane for a set time, merge, and report per
+   crate and lane with test modules left out, so it can be rerun
+   after items 170-181.  At 7770af062 all tests and lanes together
+   ran 92.3 % of the tools' lines and 91.7 % of their regions (test
+   modules left out); the workspace tests alone 87.4 % of lines, all
+   lanes but the tests 86.0 %.  Under the instrumented build
+   ir_opt::tests::many_counted_loops_after_refused_ones_convert_at_once
+   fails its CPU-time bound (7.3 s); make that bound hold on a slow
+   build too.  Found by the coverage survey, item 138.
