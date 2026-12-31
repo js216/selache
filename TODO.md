@@ -81,17 +81,6 @@
    the cycles, or one in a case nobody expected to touch, goes
    unseen today.
 
-151. [tooling] C99 constraint coverage: every Constraints paragraph
-   of the C99 standard (N1256) listed with the reject cases that
-   break it and the error selcc gives; each paragraph without one
-   gets a case.  Feeds items 139 and 142.
-   Item 139's breakers (invalid_fuzz.py --list) name the paragraph
-   each case breaks, and its log (-l) holds selcc's first error for
-   each breaker and every host split; 20000 cases gave 145 splits
-   (for_decl, external_def, enum_value, utf8_ident, qualifier_use,
-   param_list, init_constant, pp_define, inline_use, pp_other,
-   init_excess) for this table to settle by C99's text.
-
 154. [tooling] Per-pass translation validation (Alive2 found 47 new
    LLVM miscompiles in unit tests that already passed): an
    interpreter of selcc's IR that runs each function before and after
