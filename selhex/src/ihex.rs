@@ -157,18 +157,17 @@ fn parse_hex_bytes(hex: &str, line_num: usize) -> Result<Vec<u8>> {
             msg: "odd number of hex characters".to_string(),
         });
     }
-    let mut bytes = Vec::with_capacity(hex.len() / 2);
-    let mut i = 0;
-    while i < hex.len() {
-        let pair = &hex[i..i + 2];
-        let byte = u8::from_str_radix(pair, 16).map_err(|_| Error::Parse {
-            line: line_num,
-            msg: format!("invalid hex byte: {pair}"),
-        })?;
-        bytes.push(byte);
-        i += 2;
-    }
-    Ok(bytes)
+    // Pairs of bytes, not of characters: a pair of a multibyte character
+    // is no hex byte, and slicing the text there would cut the character.
+    hex.as_bytes()
+        .chunks(2)
+        .map(|pair| {
+            std::str::from_utf8(pair).ok().and_then(|p| u8::from_str_radix(p, 16).ok()).ok_or_else(|| Error::Parse {
+                line: line_num,
+                msg: format!("invalid hex byte: {}", String::from_utf8_lossy(pair)),
+            })
+        })
+        .collect()
 }
 
 /// Validate the two's complement checksum of a parsed record.
@@ -183,6 +182,15 @@ fn validate_checksum(bytes: &[u8], line_num: usize) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A multibyte character among the hex digits is an error, not a
+    /// slice through the character (a fuzzer's find in selcc's
+    /// preprocessor; the same byte-pair slicing was here).
+    #[test]
+    fn test_multibyte_hex_refused() {
+        assert!(parse_ihex(":01000000a\u{e9}b0\n").is_err());
+        assert!(parse_hex_bytes("a\u{e9}b", 1).is_err());
+    }
 
     #[test]
     fn test_simple_data_record() {

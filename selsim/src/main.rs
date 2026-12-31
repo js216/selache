@@ -214,7 +214,7 @@ fn parse_session(text: &str) -> Result<Vec<(u64, u8)>, String> {
         let bad = || format!("line {}: `{line}`", n + 1);
         match f[..] {
             [] => {}
-            [at, hex] if hex.len() % 2 == 0 => {
+            [at, hex] if hex.len() % 2 == 0 && hex.is_ascii() => {
                 let at: u64 = at.parse().map_err(|_| bad())?;
                 for k in (0..hex.len()).step_by(2) {
                     out.push((at, u8::from_str_radix(&hex[k..k + 2], 16).map_err(|_| bad())?));
@@ -286,6 +286,8 @@ mod tests {
         assert_eq!(s, [(100, 0x41), (100, 0x42), (250, 0xFF)]);
         assert!(super::parse_session("100 414\n").is_err());
         assert!(super::parse_session("x 41\n").is_err());
+        // A multibyte character is refused, not cut in two.
+        assert!(super::parse_session("100 a\u{e9}b\n").is_err());
     }
 
     #[test]

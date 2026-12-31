@@ -1627,7 +1627,7 @@ impl Preprocessor {
         let mut i = 0;
 
         while i < bytes.len() {
-            if i + 7 <= bytes.len() && &expr[i..i + 7] == "defined" {
+            if bytes[i..].starts_with(b"defined") {
                 // Check that it's a word boundary.
                 let before_ok =
                     i == 0 || !ident_byte(bytes[i - 1]);
@@ -3705,6 +3705,15 @@ fn line_marker(line: u32, file: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A multibyte character a few bytes into a `#if` is no cut through
+    /// a character when looking for `defined` there (a fuzzer's find).
+    #[test]
+    fn multibyte_character_in_if_is_no_panic() {
+        for text in ["#if abcde\u{e000}fgh\n#endif\n", "#if 0\n#elif 1 && x \u{e000}Kas\n#endif\n", "#if 1 \u{e9}\u{e9}\u{e9}\u{e9}\n#endif\n"] {
+            let _ = Preprocessor::new().process(text, "test.c");
+        }
+    }
 
     /// A wide literal's `L` is part of its token, not a macro name.
     #[test]
