@@ -13931,7 +13931,10 @@ impl<'p> Machine<'p> {
             // puts off a unit past the one before's, never one an access
             // earlier in the run put off: in a run of three to five each
             // pays (the board, 2026-12-25, grid g9; selsim had a third
-            // whose key was the first's hit on its entry).
+            // whose key was the first's hit on its entry).  The unit is
+            // a fetch: three short words in VISA code, one instruction in
+            // ISA code (the board, 2026-12-30, grid g1; selsim's three
+            // there ran a long run's keys past its own code).
             let mut shared = false;
             let key = match key {
                 Some(k) if !in_loop && l1 && self.mode2 & MODE2_CADIS == 0 => {
@@ -13960,7 +13963,7 @@ impl<'p> Machine<'p> {
                             shared = true;
                             self.pm_shared_at = self.instret;
                         } else if k <= prev {
-                            k = prev + 3;
+                            k = prev + if isa { 1 } else { 3 };
                             // The second of a pair that does not share
                             // fills its first's set, not the next one: an
                             // entry that no fetch matches (the board,
@@ -26494,6 +26497,43 @@ mod tests {
         for d in 1..=4 {
             assert_eq!(u("R7 = PM(I8, M8) (EX)", d), u("R7 = DM(I0, M1) (EX)", d) + u32::from(d == 1), "d {d}");
         }
+    }
+
+    /// In ISA code, where each fetch is one instruction, an access of a
+    /// run of PM accesses that does not share puts off the fetch one
+    /// instruction past the one before's, not three: the run's entries
+    /// stay with its own code, and an access further on pays its own
+    /// miss whatever ran before it (the board, 2026-12-30, grid g1: from
+    /// FLUSH CACHE, runs of one, three and seven PM loads, 0 to 11 NOPs,
+    /// then a PM load timed by EMUCLK pays its miss in every row; selsim
+    /// had a run of three or more fill entries the later load hit;
+    /// insn_fuzz seed 1816537279, block 142: a run of seven PM accesses
+    /// right before the block, laid out ahead of it, gave two of its PM
+    /// loads hits the board does not have, so a store after an `IF NOT
+    /// SF` load stepped by I8 as not stepped).
+    #[test]
+    fn an_isa_run_of_pm_accesses_fills_no_entry_ahead_of_its_own_code() {
+        let t = |run: &str, n: usize, gap: usize, probe: &str| {
+            let mut v = vec!["I8 = 0x2C0010", "M8 = 0", "M9 = 0", "I0 = 0x2C2AF8", "M0 = 0", "NOP", "NOP"];
+            v.extend(std::iter::repeat_n(run, n));
+            v.extend(std::iter::repeat_n("NOP", gap));
+            v.push(probe);
+            v.extend(std::iter::repeat_n("NOP", 8));
+            let p = Box::leak(Box::new(program_at(0x9_0000, &v)));
+            let mut m = zeroed(p);
+            assert!(matches!(m.run(1000), Stop::Halted));
+            m.cycles
+        };
+        let mut bad = vec![];
+        for n in 1..=7 {
+            for gap in 0..14 {
+                let cost = |run| t(run, n, gap, "R7 = PM(I8, M8)") - t(run, n, gap, "R7 = DM(I0, M0)");
+                if cost("R6 = PM(I8, M8)") != cost("R6 = DM(I0, M0)") {
+                    bad.push((n, gap, cost("R6 = PM(I8, M8)"), cost("R6 = DM(I0, M0)")));
+                }
+            }
+        }
+        assert!(bad.is_empty(), "{bad:?}");
     }
 
     /// Two PM accesses in straight VISA code, the second right after the
