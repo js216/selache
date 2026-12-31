@@ -437,3 +437,18 @@
    ir_opt::tests::many_counted_loops_after_refused_ones_convert_at_once
    fails its CPU-time bound (7.3 s); make that bound hold on a slow
    build too.  Found by the coverage survey, item 138.
+
+189. [tooling] Open warnings: (a) the cargo-fuzz selcc targets print
+   three libFuzzer "Failed to find function __sanitizer_*" warnings,
+   because they are built without ASan: an ASan build of selcc needed
+   more than the 4 GB cap item 144 gave it (three tries killed); find
+   what the build needs (measure it on aerlien, which has room) or
+   make the ASan build of selcc lighter, and build the targets with
+   ASan; (b) selelf's clippy warnings (pre-existing, seen in item 144).
+   Fix each at its root; none may be silenced.
+
+190. [perf] selas's VISA encoder never chooses the 32-bit Type 2b form
+   for a multifunction compute, though the decoder reads it (seen by
+   item 144's round trip).  Encode every compute that fits Type 2b in
+   it, check the board runs it the same (insn_fuzz, item 162), and
+   measure the code size and cycles it saves on the corpus.
