@@ -137,15 +137,9 @@ PROCESSOR p0
          ldf_l2_bss_length = . - ldf_l2_bss_space;
       } > mem_l2
 
-      // L2 code runs from the core's fetch through a prefetch buffer of
-      // 64-byte lines: where a function starts against a line sets what
-      // its fetch costs.  Each starts on a line, so its cost does not
-      // move with the size of the code before it (item 160: 6 bytes less
-      // code moved a firmware's every L2 function 8 bytes, and the time
-      // of its per-pass L2 functions by up to 15 % either way).
       l2_sw_code SW
       {
-         INPUT_SECTION_ALIGN(64)
+         INPUT_SECTION_ALIGN(2)
          FILL(0x1)
          INPUT_SECTIONS( $OBJECTS(seg_l2_swco seg_l2_pmco) )
       } > mem_l2
@@ -266,10 +260,9 @@ PROCESSOR p0
          INPUT_SECTIONS( $OBJECTS(seg_auto_swco.*) )
       } > mem_l1_block1
 
-      // On a fetch line each, as l2_sw_code's.
       l2_auto_code SW
       {
-         INPUT_SECTION_ALIGN(64)
+         INPUT_SECTION_ALIGN(2)
          FILL(0x1)
          INPUT_SECTIONS( $OBJECTS(FIXED_CODE) )
          INPUT_SECTIONS( $OBJECTS(seg_auto_swco.*) )
