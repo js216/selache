@@ -41,15 +41,16 @@
    less.  Set 397 again with the buffer on: an L1 caller of an L2 leaf
    -7.8 %, an L2 caller of an L1 leaf +4.6 %.  Found by item 160.
    Status: entries from L1 fitted (set 403: 269 -> 121 cases 2 % off,
-   mean 5.3 -> 2.9 %).  Open: DO loops in L2.  Board probes (DO loops
-   of 3-parcel instructions, top at all 32 parcels, 9 and 36 passes):
-   a straight pass costs 3 x floor(((top + 2) % 4 + len + 1) / 4)
-   cycles (len in parcels), a straddling top 18 to 19 more; selsim's
-   word-offset-2 discount of 4 is gone on the board.  A pass with a
-   taken jump forward inside costs 5 more than selsim has, and 25 more
-   with its top straddling.  A fit of the straight case (patches kept
-   in the item's scratch) took cctest_gcc_struct_ret_1 from +0.2 % to
-   +2.1 % of the board, so the jump case has to come with it.
+   mean 5.3 -> 2.9 %); straight DO loop passes in L2 fitted (set 404,
+   every pass within 0.1; set 403's "hw" -10.0 -> -4.4 %).  Open: DO
+   loop passes that take a jump forward inside.  Board probes (a body
+   a instructions, a jump over s, b after its target, (a, s, b) from
+   (0, 2, 3) to (1, 6, 2), the top at all 32 parcels): selsim is 0 to
+   5 a pass short where neither top nor target straddles a line, by
+   where top, jump and target fall in their 64-bit words, and up to 25
+   short (or 17 over) where one does; no count of fetch words per
+   segment fits them all.  cctest_gcc_struct_ret_1's loops are of this
+   kind; fitting the straight rule to them took it +0.2 -> +2.1 %.
 
 # New items (other)
 
