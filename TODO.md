@@ -1,3 +1,11 @@
+204. [correctness] The parser's constant folding took an enumerator
+   for a name an object in an inner scope hides, and the reverse: with
+   `enum { E = 1 };` at file scope, `int E = 5; char a[E];` in a
+   function made a 1-byte array (sizeof a 1, not 5) and `case E:` was
+   taken as case 1; with `long E[10];` at file scope, `sizeof E` under
+   a block's `enum { E = 1 };` was 40, not 4.  Found while fixing item
+   145 (the sizeof operands of folded constants).
+
 202. [correctness] A static initializer's `!` and `(_Bool)` cast of a
    long long tested only its low word: `int a = !0x100000000LL;` and
    `long long g = !(1ULL << 63);` stored 1, `int b =
