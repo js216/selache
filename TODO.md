@@ -14,6 +14,23 @@
 
 # New items (from fuzzing)
 
+188. [sim] Code in L2 (IPORT prefetch buffer on, as libsel starts it)
+   runs slower on the board than in selsim, and by an amount that moves
+   with where a function falls in its 64-byte line.  xtest/simcal_mb.py
+   set 403: ten C functions in L2 (straight computes, struct loads and
+   stores, a DO loop, a jump loop, calls to an L1 and an L2 leaf, a
+   poll of fields, an empty one), each at all 32 parcel offsets of a
+   line, called 64 times from block 0.  selsim is short by 4 to 13 %
+   on average per kind (the DO loop -13 %, the empty function -9 %,
+   two struct loads -4.5 %), up to 30 % on one placement (the DO loop
+   at byte 12: board 337 cycles a call, selsim 235); 269 of 320 are 2 %
+   or more off.  A warm entry from L1 costs the board about 5 cycles
+   more than selsim charges; a call from L2 out to L1 and back about 3
+   less.  Set 397 again with the buffer on: an L1 caller of an L2 leaf
+   -7.8 %, an L2 caller of an L1 leaf +4.6 %.  The firmware (item 160)
+   saw the effect: aligning its L2 functions to a line was 0.8 % faster
+   in selsim and 1.4 % slower on the instrument.  Found by item 160.
+
 164. [correctness] A local initialized from a volatile read and never
    used loses the read: `unsigned t = v[1];` (also through a pointer,
    and of a short) makes no load at all, while `(void)v[1];` and
