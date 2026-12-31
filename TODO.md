@@ -36,18 +36,6 @@
    in the item's scratch) took cctest_gcc_struct_ret_1 from +0.2 % to
    +2.1 % of the board, so the jump case has to come with it.
 
-134. [sim] Two rows of item 129's grid g1 (`ll`/`ls A n1 clk`): a
-   PM store, then `BITDEP R4 BY R2, R2 = DM(I0, M1)` beside a PM
-   access in one block, then `R6 = BFFWRP`, straight code: selsim
-   shares the pair's miss (the set two units on full of earlier
-   blocks' keys) and reads the pointer as before; the board pays two
-   misses (8 cycles, selsim 7) and reads it as changed.  In one block
-   from FLUSH CACHE every fill tried (two loads, two pair firsts, two
-   phase-0 seconds, mixed) agrees, 12 of 12 (item 134's grid g12), so
-   the set's state comes from the harness run between blocks.  The
-   jump loop rows of item 134 (g2, g4, g5, g7, g8) are fixed.
-   Found by: board grid (item 129).
-
 # New items (other)
 
 199. [tooling] Diagnostics past the parser are placed at their
