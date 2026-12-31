@@ -1,3 +1,16 @@
+191. [correctness] An aligned short stored through a pointer or a
+   subscript (`*p = v`, `a[i] = v`, `s.h[i] = v`) goes out as two byte
+   stores, though its load is one 16-bit access: a volatile short store
+   is torn into two accesses (C99 6.7.3p6).  Found by item 163's order
+   probe (volatile lane).
+
+192. [correctness] Two volatile reads may be paired into one dual-move
+   instruction in swapped order (`R0 = DM(I4,M5), R4 = PM(I12,M13)`
+   with the PM access first in the source), and stores through a
+   volatile pointer may be made SIMD pairs: one access each, in order,
+   is required (C99 5.1.2.3p2).  Found by item 163's order probe
+   (volatile and callmix lanes).
+
 187. [correctness] A complex compound assignment evaluates its target
    twice: `float _Complex z[3]; z[i++] += 4.0f;` reads z[i], stores
    the sum in z[i+1] and steps i by two (C99 6.5.16.2p3); a target
