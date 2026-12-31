@@ -1,5 +1,12 @@
 # New items (from fuzzing)
 
+164. [correctness] A local initialized from a volatile read and never
+   used loses the read: `unsigned t = v[1];` (also through a pointer,
+   and of a short) makes no load at all, while `(void)v[1];` and
+   `t = v[1];` keep theirs (C99 5.1.2.3p2, 6.7.3p6: every volatile
+   access is a side effect).  Found by item 163's order probe in its
+   first volatile and callmix cases.
+
 134. [sim] A FIFO change beside a DM and a PM access to one block,
    in a jump loop whose top has two instructions before a PM access
    right before the change, and the loop's `R9 = R9 - 1; IF NE JUMP`
