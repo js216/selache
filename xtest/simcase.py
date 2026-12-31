@@ -25,6 +25,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import volorder
+
 ROOT = Path(__file__).resolve().parent.parent
 # The tools run.py builds with, where CARGO_TARGET_DIR puts them.
 SIM = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")) / "release" / "selsim"
@@ -45,13 +47,18 @@ SIM_MAX_INSTR = 103_000_000_000
 SIM_WALL_S = 10 * 3600
 
 
-def simulate(dxe):
+def simulate(dxe, src=None):
     """selsim's (got, cycles, all cycles) for the case, or None and the
     SIMFAIL fields; and what it sent on UART0.  The cycles are the
     harness's, its UART waits counted out (xtest_timer.h); all cycles,
-    selsim's whole run, waits and all, tell how long the case takes."""
+    selsim's whole run, waits and all, tell how long the case takes.
+    Given the case's source with an @vorder tag (volorder.py), its
+    volatile accesses must come in the order the tag says, or the run
+    fails with sim=VORDER."""
+    order = volorder.parse(src) if src else None
+    vlog = ["-vlog", f"vo:{volorder.SIZE}"] if order is not None else []
     try:
-        p = subprocess.run([str(SIM), "-stats", "-max", str(SIM_MAX_INSTR), str(dxe)], capture_output=True, text=True, errors="replace",
+        p = subprocess.run([str(SIM), "-stats", *vlog, "-max", str(SIM_MAX_INSTR), str(dxe)], capture_output=True, text=True, errors="replace",
                            timeout=SIM_WALL_S)
         out = p.stdout + p.stderr
     except subprocess.TimeoutExpired:
@@ -60,8 +67,22 @@ def simulate(dxe):
     if not m:
         why = (p.stderr.strip() or p.stdout.strip() or f"exit {p.returncode}").splitlines()[-1][:160]
         return None, f'sim=NOANSWER why="{why}"', p.stdout
+    if order is not None:
+        why = vorder_fault(order, p.stderr)
+        if why:
+            return None, f'sim=VORDER why="{why[:160]}"', p.stdout
     whole = re.search(r"selsim: \d+ instructions, (\d+) cycles", p.stderr)
     return (int(m.group(1), 16), int(m.group(2), 16), int(whole.group(1)) if whole else None), None, p.stdout
+
+
+def vorder_fault(order, err):
+    """Why selsim's -vlog lines in `err` break `order`, or None."""
+    base = re.search(r"^vlog base ([0-9a-f]+)$", err, re.M)
+    if not base:
+        return "no vlog base"
+    at = int(base.group(1), 16)
+    log = [f"{k}{int(a, 16) - at}" for k, a in re.findall(r"^vlog ([RW]) ([0-9a-f]+) \d+$", err, re.M)]
+    return volorder.check(order, log)
 
 
 def judge(sim, expect, ticks=None, src=None):
@@ -96,7 +117,7 @@ def main():
     dxe, expect = sys.argv[1], int(sys.argv[2], 0)
     ticks = int(sys.argv[3]) if len(sys.argv) > 3 and sys.argv[3] else None
     src = Path(sys.argv[4]).read_text(encoding="latin-1") if len(sys.argv) > 4 else None
-    fields, verdict = judge(simulate(dxe), expect, ticks, src)
+    fields, verdict = judge(simulate(dxe, src), expect, ticks, src)
     print(f"{fields} {verdict}")
     # An answer checked with no board ticks to judge the error by passes.
     return 0 if verdict == "SIMOK" else 1

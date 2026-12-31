@@ -213,15 +213,6 @@
    which ones it cannot and why), add the 32 to asm_fuzz, and make
    coverage.py's count part of the fuzzers' regular check.
 
-163. [tooling] The volatile lane missed a wrong-code bug for two days:
-   94e332af0 moved a volatile argument load to its push, past later
-   volatile reads (fixed in 02a96426f); the firmware's disassembly
-   found it, no fuzzer did.  Find why xtest's volatile and callmix
-   generators never make a volatile read passed as an argument with
-   other volatile accesses between it and the call, extend them to
-   cover the order of every volatile access around calls, and check
-   that the extended lane fails on 02a96426f's parent.
-
 170. [tooling] Inline asm in generated C.  About 660 lines of selcc
    no lane runs (coverage survey, item 138): the arms of regalloc.rs's
    rewrite, rewrite_alu, rewrite_falu, rewrite_shift and rewrite_mul,

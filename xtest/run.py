@@ -362,7 +362,7 @@ def prepare_corpus(key, src, board_too, evb=False):
     if evb and not build_evb(p, sources, EVB.build / "sel"):
         return p
     if board_too:
-        p.sim = simcase.simulate(p.dxe)
+        p.sim = simcase.simulate(p.dxe, text)
     return p
 
 
@@ -496,6 +496,7 @@ def build_fuzz(p, out, evb, off=None):
     """Build a generated case into `out`, selcc with the SELCC_NO switches
     `off`, and run it in selsim."""
     t0 = time.monotonic()
+    text = p.src.read_text(encoding="latin-1")
     p.ldr, p.log = build_sel(p.src, p.expect, out, off=off)
     p.extra["b"] = time.monotonic() - t0
     if p.ldr is None:
@@ -513,7 +514,7 @@ def build_fuzz(p, out, evb, off=None):
         if not ok:
             return p
     t0 = time.monotonic()
-    p.sim = simcase.simulate(p.dxe)
+    p.sim = simcase.simulate(p.dxe, text)
     p.extra["m"] = time.monotonic() - t0
     return p
 

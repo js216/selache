@@ -41,6 +41,7 @@ import sys
 
 import case_header
 import new_csmith
+import volorder
 
 SCRIPT_DIR = pathlib.Path(__file__).resolve().parent
 DRAFT_DIR = SCRIPT_DIR / "draft_cases"
@@ -327,7 +328,9 @@ class Case:
 
 
 def make_case(rnd):
-    return Case(rnd).text()
+    # With an order probe: the order of volatile accesses around calls,
+    # which no answer shows (volorder.py).
+    return volorder.add(Case(rnd).text())
 
 
 def main():
