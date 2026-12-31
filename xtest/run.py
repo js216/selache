@@ -3,7 +3,8 @@
 # run.py --- build, check and run cases on the board, the board never waiting
 # Copyright (c) 2026 Jakob Kastelic
 """usage: run.py corpus [--evb] [-r] [-f FROM] [-l LOG] [CASE...]
-       run.py fuzz [--evb] [--forever] [--sim] [-s SEED] [-n INDEX] [-c COUNT] [-1] [-p PROFILE]
+       run.py fuzz [--evb] [--forever] [--sim] [--place F] [-s SEED] [-n INDEX] [-c COUNT] [-1]
+                   [-p PROFILE]
        run.py build [CASE...]
 
 A CASE is a corpus case's name or the path of any case file, e.g.
@@ -30,9 +31,15 @@ fuzz    endless random programs, case INDEX from master seed SEED (random
         switch off but those that bring back wrong code, and with two
         random sets of them off, each run as a case of its own (logged
         p=olevels o=BASE/VARIANT), and emi_fuzz.py's mutants of corpus
-        cases (emi), which must keep their parent's answer.  gcc and clang
-        settle the answer, selcc builds it, selsim and the board must
-        agree.  Each case appends one line to FUZZ_LOG (default fuzz.log):
+        cases (emi), which must keep their parent's answer.  A fraction F
+        of the cases but olevels' (--place; 0.25, with --sim all) is
+        linked a second time at a random other placement (placement.py:
+        the memories' starts, blocks, rule order, alignments, pads, the
+        order of functions and data) and run as a case of its own
+        (logged p=place o=PROFILE/PSEED@LEVEL), which must return and
+        print what the first did; one that fits nowhere is a REJECT.
+        gcc and clang settle the answer, selcc builds it, selsim and the
+        board must agree.  Each case appends one line to FUZZ_LOG (default fuzz.log):
         time, selcc commit, m=SEED n=INDEX, the case's seed and profile, verdict, board and selsim cycles,
         why= for a failure; nothing else is kept.  Stops at the first
         failure unless --forever.  -1 runs one case (with -s and -n,
@@ -98,6 +105,7 @@ import caselist
 import fits_part
 import new_csmith
 import new_directed
+import placement
 import simcase
 
 HERE = Path(__file__).resolve().parent
@@ -229,10 +237,16 @@ def build_sel(src, expect, out, sources=(), t=BOARD, off=None):
         if selcc(f, s, log, t, off) != 0 or not tool([REL / "selas", "-proc", t.proc, "-o", doj, s], log):
             return None, "".join(log)
         objs.append(doj)
-    ok = (tool([REL / "seld", "-proc", t.proc, "-T", LDF, "-o", dxe, *objs, t.archive], log)
-          and tool([REL / "selload", "-proc", t.proc, "-b", "UARTHOST", "-f", "ascii", "-Width", "8",
-                    "-o", ldr, dxe], log))
+    ok = link(objs, LDF, dxe, ldr, t, log)
     return (ldr if ok else None), "".join(log)
+
+
+def link(objs, ldf, dxe, ldr, t, log):
+    """seld with `ldf` and selload: `objs` and t's harness into `dxe` and
+    the boot stream `ldr`.  True when both succeeded."""
+    return (tool([REL / "seld", "-proc", t.proc, "-T", ldf, "-o", dxe, *objs, t.archive], log)
+            and tool([REL / "selload", "-proc", t.proc, "-b", "UARTHOST", "-f", "ascii", "-Width", "8",
+                      "-o", ldr, dxe], log))
 
 
 def printed(raw):
@@ -285,6 +299,7 @@ class Prepared:
         self.evb_ldr = None          # the ADSP-21569 build, with --evb
         self.evb_out = ""
         self.extra = {}
+        self.base = None             # a placement variant's case, whose output it must print
 
 
 def crashed(rc):
@@ -496,9 +511,10 @@ def olevel_variants(seed):
     return out
 
 
-def prepare_fuzz(i, master, profile, evb=False):
+def prepare_fuzz(i, master, profile, evb=False, place=0.0):
     """Case i of the fuzz run: a Prepared, or for olevels a list of them,
-    one a build."""
+    one a build; with its placement variant after it (a list again) for
+    the fraction `place` of the cases."""
     seed = fuzz_seed(master, i)
     stem = f"{seed:08x}"
     out = HERE / "build" / "fuzz" / "cases"
@@ -528,7 +544,10 @@ def prepare_fuzz(i, master, profile, evb=False):
     p.expect = rep["expect"]
     p.src = out / f"{p.name}.c"
     if profile != "olevels":
-        return build_fuzz(p, out, evb)
+        p = build_fuzz(p, out, evb)
+        if p.verdict or random.Random(f"place:{seed}").random() >= place:
+            return p
+        return [p, build_place(p, out, evb)]
     # Each build from a copy of its own, so each cleans up after itself.
     builds = []
     text = p.src.read_text()
@@ -567,6 +586,58 @@ def build_fuzz(p, out, evb, off=None):
     p.sim = simcase.simulate(p.dxe, text)
     p.extra["m"] = time.monotonic() - t0
     return p
+
+
+# The fraction of the fuzz cases run again at another placement on the
+# board (--place); with --sim, all.
+PLACE_BOARD = 0.25
+# How much of a placement variant may move, tried in turn until one fits.
+PLACE_LEVELS = (1.0, 0.6, 0.3, 0.0)
+
+
+def build_place(p, out, evb):
+    """The objects of the built case `p` linked again at a random other
+    placement (placement.py), for the board and with `evb` the evb, and
+    run in selsim: a Prepared of its own, logged as p=place
+    o=PROFILE/PSEED@LEVEL, which must give p's answer and output.
+    REJECT when no variant fits, BUILDFAIL when seld or selload fail
+    otherwise."""
+    pseed = random.Random(f"place:{p.extra['seed']}:seed").randrange(1 << 32)
+    q = Prepared(p.key, f"{p.name}_pl")
+    q.expect, q.src, q.base = p.expect, p.src, p
+    q.extra = {**p.extra, "profile": "place", "o": f"{p.extra['profile']}/{pseed:08x}",
+               "rp": p.extra["profile"], "g": 0.0}
+    t0 = time.monotonic()
+    builds = [(BOARD, out)] + ([(EVB, EVB.build / "fuzz" / "cases")] if evb else [])
+    for level in PLACE_LEVELS:
+        log = []
+        ldf = out / f"{q.name}.ldf"
+        text, moved = placement.variant(pseed, [out / f"{p.name}.doj"], level)
+        q.extra["moved"] = f"placement.py -l {level} {pseed:#x} OBJ: {moved}"
+        ldf.write_text(text)
+        ldrs = []
+        for t, d in builds:
+            ldr = d / f"{q.name}.{q.expect:#x}.ldr"
+            ldrs.append(ldr if link([d / f"{p.name}.doj"], ldf, d / f"{q.name}.dxe", ldr, t, log) else None)
+        if all(ldrs):
+            q.extra["o"] += f"@{level}"
+            break
+        if not fits_part.OVERFLOW.search("".join(log)):
+            q.verdict, q.why = "BUILDFAIL", first_error("".join(log))
+            return q
+    else:
+        q.verdict, q.why = "REJECT", "no placement fits"
+        return q
+    q.ldr, q.log = ldrs[0], "".join(log)
+    q.evb_ldr = ldrs[1] if evb else None
+    q.dxe = out / f"{q.name}.dxe"
+    q.extra["b"] = time.monotonic() - t0
+    t0 = time.monotonic()
+    q.sim = simcase.simulate(q.dxe, p.src.read_text(encoding="latin-1"))
+    q.extra["m"] = time.monotonic() - t0
+    if q.sim[0] and p.sim[0] and printed(q.sim[2]) != printed(p.sim[2]):
+        q.verdict, q.why = "SIMFAIL", "sim=WRONGOUT why=printed other than at the first placement"
+    return q
 
 
 def mem_available_kb():
@@ -914,6 +985,7 @@ def commit_id():
 
 def fuzz(args):
     forever, count, seed, index, profile, sim_only, use_evb = False, None, None, 0, None, False, False
+    place = None
     it = iter(args)
     for a in it:
         if a == "--evb":
@@ -932,12 +1004,16 @@ def fuzz(args):
             index = int(next(it))
         elif a == "-p":
             profile = next(it)
+        elif a == "--place":
+            place = float(next(it))
         else:
             print(__doc__, file=sys.stderr)
             return 2
     os.chdir(HERE)
     if seed is None:
         seed = random.SystemRandom().randrange(1 << 32)
+    if place is None:
+        place = 1.0 if sim_only else PLACE_BOARD
     commit = commit_id()
     logf = open(FUZZ_LOG, "a")
     feed = None if sim_only else BoardFeed()
@@ -961,9 +1037,12 @@ def fuzz(args):
         print(f"{line} {why}"[:200], flush=True)
         if status not in ("PASS", "REJECT"):
             n["fail"] += 1
-            print(f"  reproduce: ./run.py fuzz -s {seed} -n {p.key} -p {e['profile']} -1", flush=True)
+            print(f"  reproduce: ./run.py fuzz -s {seed} -n {p.key} -p {e.get('rp', e['profile'])} -1"
+                  f"{' --place 1' if 'rp' in e else ''}", flush=True)
             if e.get("off"):
                 print(f"  this build: SELCC_NO={e['off']}", flush=True)
+            if e.get("moved"):
+                print(f"  this placement: {e['moved']}", flush=True)
 
     def clean(p):
         for d in (HERE / "build" / "fuzz" / "cases", EVB.build / "fuzz" / "cases"):
@@ -980,6 +1059,9 @@ def fuzz(args):
         """True when the case passed: on the board, in selsim, and on the
         evaluation board with --evb."""
         verdict = field(res, "status")
+        if verdict == "PASS" and p.base and p.base.board_out and printed(p.board_out) != printed(p.base.board_out):
+            verdict, res = "WRONGOUT", re.sub(r"status=\w+", "status=WRONGOUT", res) + \
+                " why=the board printed other than at the first placement"
         cyc = field(res, "cyc")
         fields, simv = simcase.judge(p.sim, p.expect, int(cyc) if cyc else None)
         sim_cyc = field(fields, "sim_cyc")
@@ -1019,7 +1101,7 @@ def fuzz(args):
           f"{'selsim only' if sim_only else 'board ' + feed.board.host}{' and the evb' if evbfeed else ''}, "
           f"selcc {commit}", flush=True)
     try:
-        for p in (q for got, _ in pipeline(jobs(), lambda i, m, pr: prepare_fuzz(i, m, pr, use_evb))
+        for p in (q for got, _ in pipeline(jobs(), lambda i, m, pr: prepare_fuzz(i, m, pr, use_evb, place))
                   for q in (got if isinstance(got, list) else [got])):
             if p.verdict:
                 clean(p)

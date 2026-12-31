@@ -250,8 +250,8 @@ INFER = [
     (r"board (grid|benchmark|fuzzer)", "board"),
     (r"xtest/coverage|coverage\.py", "coverage"),
 ]
-C_LANES = {"aggregate", "hard", "max", "init", "yarpgen", "csmith", "emi", "olevels", "returns", "volatile",
-           "callmix", "math", "printf", "stackloop", "stackcall", "opmatrix", "convmatrix", "unarymatrix",
+C_LANES = {"aggregate", "hard", "max", "init", "yarpgen", "csmith", "emi", "olevels", "place", "returns",
+           "volatile", "callmix", "math", "printf", "stackloop", "stackcall", "opmatrix", "convmatrix", "unarymatrix",
            "ptrwalk", "initcase", "initializer", "directed", "divmod", "fnptr", "inline", "limits",
            "pressure", "promote", "stdlib", "string", "switch", "varargs", "abi", "bitfield"}
 
