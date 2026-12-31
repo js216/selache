@@ -280,6 +280,8 @@ struct LowerCtx<'u> {
     saw_volatile: bool,
     /// See `LowerResult::volatile_loads`.
     volatile_loads: Vec<VReg>,
+    /// See `LowerResult::touches_volatile`.
+    touches_volatile: u8,
     /// Set by `lower_struct_expr_addr` for a volatile source, taken by
     /// the copy that reads it, which anchors its loads.
     copy_volatile: bool,
@@ -519,6 +521,7 @@ impl LowerCtx<'_> {
             temp_scope: None,
             scope: 0,
             saw_volatile: false,
+            touches_volatile: 0,
             copy_volatile: false,
             warned: std::cell::RefCell::default(),
             volatile_loads: Vec::new(),
@@ -2418,6 +2421,15 @@ pub struct LowerResult {
     /// The registers loads of volatile objects load into: load reuse
     /// leaves those be.
     pub volatile_loads: Vec<VReg>,
+    /// Whether the function reads (VOLATILE_READ) or writes
+    /// (VOLATILE_WRITE) a volatile object other than by a scalar global's
+    /// name (whose access is by its absolute address, which no
+    /// instruction makes beside another): through a pointer, a
+    /// subscript, a member.  No instruction then makes two accesses that
+    /// may both be such at once (`pack`, SIMD regions), as which goes
+    /// first is not the source's to say, and the IR does not mark which
+    /// accesses are volatile.
+    pub touches_volatile: u8,
     /// Frame slots allocated: every frame slot the body names is below it.
     pub frame_size: u32,
     /// Whether the function passes a floating argument where no
@@ -4295,6 +4307,7 @@ pub fn lower_function_with_known(
         frame_objects: ctx.frame_objects,
         saw_volatile: ctx.saw_volatile,
         volatile_loads: ctx.volatile_loads,
+        touches_volatile: ctx.touches_volatile,
         frame_size: ctx.frame_size,
         floating_vararg: ctx.floating_vararg,
         double_objects: ctx.double_objects,
@@ -8735,6 +8748,11 @@ fn lower_lvalue_addr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
     }
 }
 
+/// `LowerResult::touches_volatile`: a volatile object is read.
+pub const VOLATILE_READ: u8 = 1;
+/// `LowerResult::touches_volatile`: a volatile object is written.
+pub const VOLATILE_WRITE: u8 = 2;
+
 /// Lower an expression, returning the vreg that holds the result.  The
 /// loads of one that names a volatile object are noted (volatile_loads),
 /// for load reuse to leave be.  SELCC_NO=volatile_loads: any volatile
@@ -8745,6 +8763,20 @@ fn lower_expr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
     let vol = !names_scalar_global(expr, ctx) && expr_type(expr, ctx).is_some_and(|ty| mentions_volatile(&ty, ctx, 0));
     if vol && crate::switches::off("volatile_loads") {
         ctx.saw_volatile = true;
+    }
+    if ctx.touches_volatile != VOLATILE_READ | VOLATILE_WRITE && !names_scalar_global(expr, ctx) {
+        let object = |e: &Expr, ctx: &LowerCtx| expr_type(e, ctx).is_some_and(|ty| volatile_object(&ty, ctx, 0));
+        ctx.touches_volatile |= match expr {
+            Expr::Assign { target, .. } if object(target, ctx) => VOLATILE_WRITE,
+            Expr::CompoundAssign { target, .. } | Expr::PreInc(target) | Expr::PreDec(target) | Expr::PostInc(target) | Expr::PostDec(target)
+                if object(target, ctx) =>
+            {
+                VOLATILE_READ | VOLATILE_WRITE
+            }
+            Expr::Assign { .. } | Expr::CompoundAssign { .. } | Expr::PreInc(_) | Expr::PreDec(_) | Expr::PostInc(_) | Expr::PostDec(_) => 0,
+            e if object(e, ctx) => VOLATILE_READ,
+            _ => 0,
+        };
     }
     let object = vol && !crate::switches::off("volatile_loads") && expr_type(expr, ctx).is_some_and(|ty| volatile_object(&ty, ctx, 0));
     let start = ctx.ops.len();
@@ -17920,6 +17952,9 @@ fn lower_struct_expr_addr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
     // address is lowered, for this source alone, whatever the
     // expressions inside it said.
     let vol = expr_type(expr, ctx).is_some_and(|ty| volatile_object(&ty, ctx, 0));
+    if vol {
+        ctx.touches_volatile |= VOLATILE_READ;
+    }
     let r = lower_struct_expr_addr_of(ctx, expr);
     ctx.copy_volatile = vol;
     r

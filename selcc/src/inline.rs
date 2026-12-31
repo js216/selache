@@ -621,6 +621,7 @@ pub fn inline_calls(fns: &mut [Fn], address_taken: &HashSet<String>, plain: &dyn
                     .wide_strings
                     .extend(callee.wide_strings.iter().cloned());
                 caller.saw_volatile |= callee.saw_volatile;
+                caller.touches_volatile |= callee.touches_volatile;
                 caller.volatile_loads.extend(callee.volatile_loads.iter().map(|v| v + site.vbase));
                 vbase += max_vreg(&callee.ops) + 2 + callee_words(callee) + 2;
                 lbase += crate::ir::label_past(&callee.ops) + 1;
@@ -736,6 +737,7 @@ mod tests {
             asm_blocks: Vec::new(),
             frame_objects: Vec::new(),
             saw_volatile: false,
+            touches_volatile: 0,
             volatile_loads: Vec::new(),
             frame_size,
             floating_vararg: false,

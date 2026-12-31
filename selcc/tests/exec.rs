@@ -3952,6 +3952,67 @@ fn volatile_args_keep_their_order() {
     }
 }
 
+/// Two volatile accesses never share an instruction: a dual move or a
+/// SIMD access makes both at once, in its buses' order rather than the
+/// source's (C99 5.1.2.3p2).
+#[test]
+fn volatile_accesses_are_made_one_at_a_time() {
+    let src = "
+        volatile int va[64];
+        int pa[64];
+        volatile float vf[64];
+        float pf[64];
+
+        static __attribute__((noinline)) int sum(volatile int *p, volatile int *q, int n)
+        {
+           int s = 0;
+           for (int i = 0; i < n; i++) {
+              s += q[i];
+              s ^= p[i];
+           }
+           return s;
+        }
+
+        static __attribute__((noinline)) void put(void)
+        {
+           for (int i = 0; i < 64; i++)
+              va[i] = pa[i];
+        }
+
+        static __attribute__((noinline)) void scale(volatile float *p, float *q)
+        {
+           for (int i = 0; i < 64; i++)
+              p[i] = q[i] * 2.0f;
+        }
+
+        int main(void)
+        {
+           for (int i = 0; i < 64; i++) {
+              pa[i] = i;
+              pf[i] = (float)i;
+           }
+           put();
+           scale(vf, pf);
+           return sum(va, va + 32, 32) + (int)vf[63];
+        }";
+    let r = run(src);
+    let mut s = 0u32;
+    for i in 0..32 {
+        s += 32 + i;
+        s ^= i;
+    }
+    assert_eq!(r.r0, s + 126, "{}", r.asm);
+    for f in ["sum", "put", "scale"] {
+        let body = r.asm.split(&format!("\n{f}.:")).nth(1).unwrap();
+        let body = &body[..body.find("RTS").unwrap_or(body.len())];
+        for l in body.lines() {
+            let moves = l.matches("DM").count() + l.matches("PM").count();
+            assert!(moves < 2, "{f}: two accesses in one instruction: {l}\n{body}");
+            assert!(!l.contains("MODE1"), "{f}: a SIMD region: {l}\n{body}");
+        }
+    }
+}
+
 /// A short stored through a pointer or a subscript is one 16-bit store,
 /// as its load is one 16-bit load: C99 6.3.2.3p7 keeps it aligned.  Two
 /// byte stores tore a volatile one into two accesses.

@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0xfe5bc3e3 */
-/* @exp_ticks 0x40e8 */
+/* @exp_ticks 0x4202 */
 /* @sim_err 2659 */
 
 /* Four sample streams sit in L2; each pass of the loop scales one sample
@@ -15,7 +15,11 @@
    PM load from L2 right after a PM store to L1.  An earlier selsim had
    that load ask late, four cycles a pass more than with every load on PM
    and every store on DM; on the board the two take the same 52 cycles a
-   pass, as selsim now has.  The budget keeps the loop at that. */
+   pass, as selsim now has.  The streams are volatile, so the factor's
+   load no longer pairs either: no instruction makes two reads in a
+   function that reads a volatile object through a pointer, as nothing
+   marks which read is the volatile one.  The budget keeps the loop at
+   that. */
 
 #include <stdint.h>
 

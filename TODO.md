@@ -1,10 +1,3 @@
-192. [correctness] Two volatile reads may be paired into one dual-move
-   instruction in swapped order (`R0 = DM(I4,M5), R4 = PM(I12,M13)`
-   with the PM access first in the source), and stores through a
-   volatile pointer may be made SIMD pairs: one access each, in order,
-   is required (C99 5.1.2.3p2).  Found by item 163's order probe
-   (volatile and callmix lanes).
-
 # New items (from fuzzing)
 
 193. [sim] selsim has no L1 instruction cache: with SHL1C_CFG = 0x41

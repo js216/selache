@@ -19,6 +19,20 @@ use crate::ir::Label;
 use crate::mach::MachInstr;
 use crate::target;
 
+thread_local! {
+    /// How the function being packed reaches a volatile object through
+    /// a pointer (`LowerResult::touches_volatile`): no instruction then
+    /// makes two data moves that may both be volatile accesses, two
+    /// reads where it reads one, two writes where it writes one, a read
+    /// and a write where it does both.  Two volatile accesses in one
+    /// instruction go in the order of its DM and PM buses, not the
+    /// source's (`t2 = p[0]; t3 = q->x;` read q->x first), and the moves
+    /// carry no mark of which access is volatile.  A frame slot's,
+    /// through I6 or I7, is none's but a volatile local's, whose order
+    /// nothing outside the function sees.
+    pub static ONE_MOVE: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+}
+
 /// A data move of a data register.
 #[derive(Clone, Copy, Debug)]
 enum Move {
@@ -29,6 +43,14 @@ enum Move {
     /// Pre-modify `DM|PM(Mm, Ii)`, I unchanged (a gather off a fixed
     /// base, `loops::dag_gathers`): one move with a compute, as Type 3.
     Pre { pm: bool, write: bool, i: u8, m: u8, dreg: u32 },
+}
+
+/// Whether `m` is of the frame or the stack: through I6 or I7.
+fn frame_move(m: &Move) -> bool {
+    match *m {
+        Move::Post { pm, i, .. } | Move::Pre { pm, i, .. } => !pm && (i == 6 || i == 7),
+        Move::Offset { access, .. } => !access.pm && (access.i_reg == 6 || access.i_reg == 7),
+    }
 }
 
 /// What an instruction does, in the parts a merged one can hold.
@@ -216,6 +238,19 @@ fn build(p: &Parts, flags_dead: bool, apart: Option<&HashSet<(u8, u8)>>) -> Opti
     // SELCC_NO=multifunction: one compute and one data move at most.
     if crate::switches::off("multifunction") && (p.computes.len() > 1 || p.moves.len() > 1) {
         return None;
+    }
+    let vol = ONE_MOVE.with(std::cell::Cell::get);
+    if vol != 0 {
+        let kind = |m: &Move| match *m {
+            Move::Post { write, .. } | Move::Pre { write, .. } => write,
+            Move::Offset { access, .. } => access.write,
+        };
+        let may = |m: &&Move| {
+            !frame_move(m) && vol & if kind(m) { crate::lower::VOLATILE_WRITE } else { crate::lower::VOLATILE_READ } != 0
+        };
+        if p.moves.iter().filter(may).count() > 1 {
+            return None;
+        }
     }
     let compute = match p.computes[..] {
         [] => None,

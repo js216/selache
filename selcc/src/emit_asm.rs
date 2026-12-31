@@ -6641,7 +6641,11 @@ fn emit_function_with(
     } else {
         ir
     };
-    // SELCC_NO=pair_lanes: no SIMD regions.
+    // SELCC_NO=pair_lanes: no SIMD regions.  Nor in a function that
+    // reaches a volatile object through a pointer (touches_volatile): a
+    // SIMD access makes two elements' at once, and the IR does not say
+    // which accesses are volatile.
+    let regions_ok = regions_ok && lower_result.touches_volatile == 0 && !lower_result.saw_volatile;
     ir = if run("pair_lanes") && graph && regions_ok && !off("pair_lanes") { crate::simd::pair_lanes(&ir) } else { ir };
     // SELCC_NO=jam_passes: an outer loop's passes one at a time.
     ir = match run("pair_lanes") && graph && simd && !off("pair_lanes") && !off("jam_passes") {
@@ -6849,6 +6853,8 @@ fn emit_function_with(
     let volatile_now: HashSet<crate::ir::VReg> = volatile.iter().filter_map(|v| renamed.get(v).copied()).collect();
     let volatile_known = volatile_now.len() == volatile.len() && volatile_loads_known(&ir, &volatile_now);
     isel::SINK_ARGS.with(|s| s.set(!lower_result.saw_volatile && volatile_known));
+    let all = crate::lower::VOLATILE_READ | crate::lower::VOLATILE_WRITE;
+    crate::pack::ONE_MOVE.with(|s| s.set(if lower_result.saw_volatile { all } else { lower_result.touches_volatile }));
     isel::SINK_VOLATILE.with(|v| *v.borrow_mut() = volatile_now.into_iter().collect());
     let mut isel_result = isel::select_with_name(
         &ir,
