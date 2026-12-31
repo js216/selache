@@ -4562,7 +4562,8 @@ fn const_address_plus_offset(
             return None;
         };
         let stride = i64::from(crate::types::size_bytes_ctx(&pointee, tctx).max(1));
-        let off = off.checked_add((if neg { -disp } else { disp }).checked_mul(stride)?)?;
+        let disp = if neg { disp.checked_neg()? } else { disp };
+        let off = off.checked_add(disp.checked_mul(stride)?)?;
         (off > -(1 << 31) && off < (1 << 32)).then_some((root, off))
     };
     if let Some(r) = inner(lhs, rhs, op == BinaryOp::Sub) {
@@ -4625,7 +4626,7 @@ fn const_address_plus_offset(
         },
     };
     let stride = i64::from(crate::types::size_bytes_ctx(&pointee, tctx).max(1));
-    let signed = if op == BinaryOp::Sub { -disp } else { disp };
+    let signed = if op == BinaryOp::Sub { disp.checked_neg()? } else { disp };
     let off = i64::from(byte_off).checked_add(signed.checked_mul(stride)?)?;
     // Before the object (C99 6.5.6p8 leaves it undefined, but gcc
     // folds it) or within it, each as a 32-bit displacement.
@@ -5479,6 +5480,14 @@ fn float_to_integer(v: f64, ty: &crate::types::Type) -> i64 {
     }
 }
 
+/// The 32-bit word a static initializer stores.  Its operands are
+/// already that word's bits (a literal too wide for it, such as the
+/// `2147483648` of `-2147483648L`, which is a `long long`, is cut to
+/// its low 32), and the value ends up converted to the 32-bit object,
+/// which keeps it modulo 2^32 (C99 6.3.1.3).  So the arithmetic wraps:
+/// `-` of the cut literal is the right word, 0x80000000, and an
+/// overflow the C types forbid has been refused by the front end
+/// (C99 6.6p4) before this is reached.
 fn eval_const_expr(expr: &Expr, tctx: &dyn crate::types::TypeCtx) -> Result<i32> {
     if is_floating_const_expr(expr) {
         if let Some(v) = eval_const_float(expr) {
@@ -5492,7 +5501,7 @@ fn eval_const_expr(expr: &Expr, tctx: &dyn crate::types::TypeCtx) -> Result<i32>
         Expr::Unary {
             op: UnaryOp::Neg,
             operand,
-        } => Ok(-eval_const_expr(operand, tctx)?),
+        } => Ok(eval_const_expr(operand, tctx)?.wrapping_neg()),
         Expr::Binary {
             op: BinaryOp::Add,
             lhs,
@@ -5517,7 +5526,7 @@ fn eval_const_expr(expr: &Expr, tctx: &dyn crate::types::TypeCtx) -> Result<i32>
             if r == 0 {
                 Ok(0)
             } else {
-                Ok(eval_const_expr(lhs, tctx)? / r)
+                Ok(eval_const_expr(lhs, tctx)?.wrapping_div(r))
             }
         }
         Expr::Binary {
@@ -5529,7 +5538,7 @@ fn eval_const_expr(expr: &Expr, tctx: &dyn crate::types::TypeCtx) -> Result<i32>
             if r == 0 {
                 Ok(0)
             } else {
-                Ok(eval_const_expr(lhs, tctx)? % r)
+                Ok(eval_const_expr(lhs, tctx)?.wrapping_rem(r))
             }
         }
         Expr::Binary {
@@ -5546,12 +5555,12 @@ fn eval_const_expr(expr: &Expr, tctx: &dyn crate::types::TypeCtx) -> Result<i32>
             op: BinaryOp::Shl,
             lhs,
             rhs,
-        } => Ok(eval_const_expr(lhs, tctx)? << eval_const_expr(rhs, tctx)?),
+        } => Ok(eval_const_expr(lhs, tctx)?.wrapping_shl(eval_const_expr(rhs, tctx)? as u32)),
         Expr::Binary {
             op: BinaryOp::Shr,
             lhs,
             rhs,
-        } => Ok(eval_const_expr(lhs, tctx)? >> eval_const_expr(rhs, tctx)?),
+        } => Ok(eval_const_expr(lhs, tctx)?.wrapping_shr(eval_const_expr(rhs, tctx)? as u32)),
         Expr::Comma(_l, r) => eval_const_expr(r, tctx),
         Expr::DesignatedInit { value, .. } => eval_const_expr(value, tctx),
         Expr::ArrayDesignator { value, .. } => eval_const_expr(value, tctx),
@@ -15333,6 +15342,42 @@ mod tests {
             "expected the difference folded to 4, got:\n{}",
             m.text
         );
+    }
+
+    /// `-2147483648L` negates a `long long` 2147483648, which the
+    /// initializer word holds cut to 0x80000000; negating that word
+    /// overflowed i32 (a panic with overflow checks on) instead of
+    /// wrapping to the word the object stores.
+    #[test]
+    fn a_negated_word_wide_literal_initializes_its_word() {
+        for e in ["-2147483648L", "-2147483648LL", "(long)-2147483648LL",
+                  "-(long long)0x80000000u", "~-2147483648L"] {
+            let src = format!("static const long v[] = {{ {e} }};\n\
+                               long g(void) {{ return v[0]; }}\n");
+            let asm = crate::compile_to_asm(&src, "t.c", &crate::cli::Options::default())
+                .unwrap_or_else(|err| panic!("{e}: {err:?}"));
+            let want = if e.starts_with('~') { "0x7FFFFFFF" } else { "0x80000000" };
+            assert!(
+                asm.contains(&format!(".VAR v. = {want};")),
+                "{e}: expected .VAR v. = {want}, got:\n{asm}"
+            );
+        }
+    }
+
+    /// An address constant minus LLONG_MIN negated the displacement
+    /// in i64, which overflows (a panic with overflow checks on).  The
+    /// offset is out of every object's range, so it is no address
+    /// constant: a diagnostic, never a panic.
+    #[test]
+    fn an_address_minus_llong_min_is_refused_not_a_panic() {
+        for e in ["a - (-9223372036854775807LL - 1)",
+                  "(a + 2) - (-9223372036854775807LL - 1)",
+                  "&a[1] - (-9223372036854775807LL - 1)"] {
+            let src = format!("static int a[4];\nstatic int *p = {e};\n\
+                               int *g(void) {{ return p; }}\n");
+            let r = crate::compile_to_asm(&src, "t.c", &crate::cli::Options::default());
+            assert!(r.is_err(), "{e}: compiled, want a diagnostic");
+        }
     }
 
     /// A pointer into a zero-filled global needs its interior label
