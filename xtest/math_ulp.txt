@@ -1,0 +1,39 @@
+math_ulp.txt --- the largest error math_ulp.py lets each libsel function have
+
+In ULPs of the result's type, the ULP of the binade the true value lies
+in; a true value below FLT_MIN may come back as FLT_MIN or the zero of
+its sign (the part flushes subnormals).  0 means exact: the bits of the
+true value, sign of zero included.  Found is the largest error
+math_ulp.py --table found over every edge argument and 20000 random ones
+a function (seeds 13 to 16), in selsim.
+
+| function  | bound | found | why the bound                                    |
+|-----------|-------|-------|--------------------------------------------------|
+| sinf      | 1     | 0.69  | r to 2^-30 of itself, kernel 2^-31, one rounding |
+| cosf      | 1     | 0.68  | as sinf                                          |
+| tanf      | 1.5   | 0.83  | two kernels' pairs, quotient corrected           |
+| asinf     | 1     | 0.62  | atan of a pair ratio, sqrt(1-x^2) as a pair      |
+| acosf     | 1     | 0.58  | as asinf, pi less it as a pair                   |
+| atanf     | 1     | 0.58  | reduced argument and pi/4, pi/2 as pairs         |
+| atan2f    | 1     | 0.59  | as atanf, the ratio as a pair                    |
+| expf      | 1     | 0.52  | 2^(i/32) table of pairs, one rounding            |
+| logf      | 1     | 0.80  | float polynomial in s, exponent part as a pair   |
+| log2f     | 1     | 0.50  | ln as a pair to 2^-33 times 1/ln2 as a pair      |
+| log10f    | 1     | 0.50  | as log2f                                         |
+| powf      | 1     | 0.55  | ln to 2^-33, y ln x as a pair, exp of the pair   |
+| sqrtf     | 0.5   | 0.50  | correctly rounded                                |
+| cabsf     | 1     | 0.50  | squares summed as a pair, root corrected         |
+| floorf    | 0     | 0     | exact                                            |
+| ceilf     | 0     | 0     | exact                                            |
+| truncf    | 0     | 0     | exact                                            |
+| roundf    | 0     | 0     | exact                                            |
+| fmodf     | 0     | 0     | exact (C99 7.12.10.1)                            |
+| frexpf    | 0     | 0     | exact                                            |
+| ldexpf    | 0     | 0     | exact                                            |
+| modff     | 0     | 0     | exact                                            |
+| fminf     | 0     | 0     | exact                                            |
+| fmaxf     | 0     | 0     | exact                                            |
+| copysignf | 0     | 0     | exact                                            |
+| fabsf     | 0     | 0     | exact                                            |
+| fabs      | 0     | 0     | exact                                            |
+| copysign  | 0     | 0     | exact                                            |

@@ -19,7 +19,7 @@ is the file's name.  The forms read are those the fuzzers write:
   run.py fuzz       one line a case; the lane is c/ and its p= (lane
                     names given are ignored); REJECT and GENFAIL are not
                     counted as cases
-  insn_fuzz, link_fuzz, libsel_fuzz, boot_fuzz
+  insn_fuzz, link_fuzz, libsel_fuzz, boot_fuzz, math_ulp
                     "DATE TIME seed[= ]N VERDICT", detail lines after it
   invalid_fuzz      "seed=N VERDICT key=...", and tally lines
   asm_fuzz          a line per difference, and tally lines

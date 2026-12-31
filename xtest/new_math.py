@@ -24,6 +24,10 @@ and past it only invariants are asserted: sinf must return something in
 [-1, 1] or a NaN, never an infinity, and fmodf must return something
 smaller than its second argument.
 
+Each function's accuracy in ULPs, held to a stated bound, is
+math_ulp.py's (math_ulp.txt holds the bounds); these cases pin values
+the host and the board must agree on.
+
 usage: new_math.py [count] [seed]
 """
 
