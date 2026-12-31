@@ -1028,6 +1028,13 @@ def one(seed, harness, proc, board=False, keep=None, verbose=False):
         shutil.rmtree(work, ignore_errors=True)
 
 
+def tally(log, done, bad):
+    """A dated count of the cases run so far, for find_rate.py."""
+    Path(log).parent.mkdir(parents=True, exist_ok=True)
+    with open(log, "a") as f:
+        f.write(f"{time.strftime('%F %T')} tally after {done}: differences={bad}\n")
+
+
 def main():
     ap = argparse.ArgumentParser(usage=__doc__.splitlines()[0][7:])
     ap.add_argument("-s", "--seed", type=int)
@@ -1055,6 +1062,8 @@ def main():
         elif a.v:
             print(f"case {s}: ok", flush=True)
         i += 1
+        if a.forever and i % 100 == 0:
+            tally(a.log, i, bad)
     print(f"obj_fuzz: {i} cases, {bad} failed", flush=True)
     return 1 if bad else 0
 

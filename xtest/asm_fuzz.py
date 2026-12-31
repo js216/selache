@@ -2386,6 +2386,13 @@ def universe():
     return u
 
 
+def tally(log, done, bad):
+    """A dated count of the cases run so far, for find_rate.py."""
+    Path(log).parent.mkdir(parents=True, exist_ok=True)
+    with open(log, "a") as f:
+        f.write(f"{time.strftime('%F %T')} tally after {done}: differences={bad}\n")
+
+
 def main(argv):
     ap = argparse.ArgumentParser(add_help=False)
     ap.add_argument("-s", type=int, default=None)
@@ -2423,6 +2430,7 @@ def main(argv):
                         f.write(line + "\n")
             if args.forever and total % 100000 < per:
                 print(f"{total} statements, {bad_n} differences", flush=True)
+                tally(args.l, total, bad_n)
     print(f"{total} statements, each in 48 bits and as VISA "
           f"({', '.join(f'{widths[k]} in {8 * k} bits' for k in sorted(widths))}), {bad_n} differences", flush=True)
     missing = 0

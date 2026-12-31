@@ -1089,6 +1089,13 @@ def report(seed, k, visa, src, why, log):
             f.write(text)
 
 
+def tally(log, done, bad):
+    """A dated count of the cases run so far, for find_rate.py."""
+    Path(log).parent.mkdir(parents=True, exist_ok=True)
+    with open(log, "a") as f:
+        f.write(f"{time.strftime('%F %T')} tally after {done}: differences={bad}\n")
+
+
 def main(argv):
     ap = argparse.ArgumentParser(add_help=False)
     ap.add_argument("-s", type=int, default=None)
@@ -1130,6 +1137,7 @@ def main(argv):
                 report(*dd, args.l if args.forever else None)
             if args.forever and total % 5000 < per:
                 print(f"{total} modules, {bad_n} differences", flush=True)
+                tally(args.l, total, bad_n)
     print(f"{total} modules, {bad_n} differences", flush=True)
     missing = 0
     if args.cover:
