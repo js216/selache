@@ -236,9 +236,14 @@
    only); no hot function has more instructions, and the linked main
    image keeps every section in its memory but one startup-only
    function.  Fixed: pipe_accel_poll (now 182, was 203 at the pin) and
-   a volatile-order bug of sink_args.  Open: the firmware's load
-   measured on the instrument for 94e332af0, 2360fdbd0 and the fixes;
-   until then the cause of the 0.8 points is unknown.
+   a volatile-order bug of sink_args.  The 64-byte L2
+   code alignment of 13b22d664 is reverted (the board: no line offset
+   suits all functions).  The firmware session withdrew every load
+   figure (its meter subtracted the shortest pass since boot, so a
+   cheaper idle pass read as more load); only "the images differ in
+   timing" stands.  Open, waiting for their remeasurement with the
+   fixed meter (pin, 2360fdbd0, k0, k16, s8, s16, I-cache build);
+   until then cause, size and sign of the difference are unknown.
 
 161. [sim] selsim -profile prints negative cycle counts as unsigned
    (18446744073709551607 at the top of the costliest-instructions
