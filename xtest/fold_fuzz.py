@@ -551,7 +551,7 @@ def host_value(d, src, fn):
     wrap.write_text(WRAP.format(f=fn))
     vals = set()
     for cc in HOSTS:
-        out = fl.host_run([*cc, *fl.HOST, "-w"], [src, wrap], d / "a.out")
+        out = fl.host_run([*cc, *fl.HOST, "-w", "-pedantic-errors"], [src, wrap], d / "a.out")
         if out is None or not out.split():
             return None
         vals.add(int(out.split()[0]) & 0xFFFFFFFF)

@@ -108,7 +108,32 @@ def status(cmd):
         return False
 
 
-def judge(item, tmp, keep):
+def warnings(stderr):
+    """selcc's warnings, without their places."""
+    return {m.group(1) for m in re.finditer(r": warning: (.*)", stderr)}
+
+
+def selcc_run(path):
+    """(whether selcc takes `path`, its warnings), or None on a hang."""
+    try:
+        p = subprocess.run([str(SELCC), "-proc", "ADSP-21565", "-S", "-o", os.devnull, str(path)],
+                           capture_output=True, text=True, timeout=60)
+    except subprocess.TimeoutExpired:
+        return None
+    return p.returncode == 0, warnings(p.stderr)
+
+
+def diagnosed(warned, before):
+    """Whether selcc warned of something the case had not: a diagnostic
+    is all C99 asks for a broken constraint (5.1.1.3), and selcc only
+    warns for some (pointers that differ in sign, compared pointers to
+    different types) where gcc and clang, -pedantic-errors, refuse.
+    Where the change is, the warning may not be: a declaration changed
+    warns where the object is used."""
+    return bool(warned - before)
+
+
+def judge(item, tmp, keep, before):
     name, what, text = item
     path = pathlib.Path(tmp) / f"{name}.c"
     path.write_text(text)
@@ -116,8 +141,9 @@ def judge(item, tmp, keep):
     clang = status(["clang", *HOST, str(path)])
     if gcc != clang:
         return None
-    selcc = status([str(SELCC), "-proc", "ADSP-21565", "-S", "-o", os.devnull, str(path)])
-    if selcc == gcc or name in EXPECTED:
+    got = selcc_run(path)
+    selcc = bool(got and got[0])
+    if selcc == gcc or name in EXPECTED or (selcc and not gcc and diagnosed(got[1], before.get(name.rsplit(".", 1)[0], set()))):
         return None
     if keep:
         KEEP.mkdir(parents=True, exist_ok=True)
@@ -137,7 +163,7 @@ def forever(argv):
     ap.add_argument("-k", action="store_true")
     a = fl.parse(ap, argv)
     files = corpus()
-    clean = {}
+    clean, before = {}, {}
 
     def one(seed, tmp):
         rng = random.Random(f"syntax:{seed}")
@@ -160,6 +186,12 @@ def forever(argv):
                      timeout=60)
         if (p is not None) == gcc or name in EXPECTED:
             return "PASS"
+        if p is not None and not gcc:
+            if f not in before:
+                was = selcc_run(f)
+                before[f] = was[1] if was else set()
+            if diagnosed(warnings(fl.text(p.stderr)), before[f]):
+                return "PASS"
         if a.k:
             KEEP.mkdir(parents=True, exist_ok=True)
             (KEEP / f"{name}_{seed}.c").write_text(new)
@@ -185,7 +217,8 @@ def main(argv):
             return status(["gcc", *HOST, str(f)]) and status(["clang", *HOST, str(f)])
         files = [f for f, ok in zip(files, pool.map(clean, files)) if ok]
         items = [m for f in files for m in mutants(f.stem, f.read_text(), per)]
-        bad = [r for r in pool.map(lambda i: judge(i, tmp, keep), items) if r]
+        before = {f.stem: (w[1] if w else set()) for f, w in zip(files, pool.map(selcc_run, files))}
+        bad = [r for r in pool.map(lambda i: judge(i, tmp, keep, before), items) if r]
     for line in sorted(bad):
         print(line)
     print(f"syntax_mutations: {len(items)} programs from {len(files)} cases, {len(bad)} listed")
