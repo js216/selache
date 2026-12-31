@@ -5787,6 +5787,9 @@ fn eval_const_scalar_switch_control_body(
             ast::Stmt::CaseLabel(_) | ast::Stmt::DefaultLabel => {}
             stmt => match eval_const_scalar_goto_stmt(stmt, scopes, ctx)? {
                 ConstScalarControl::Next => {}
+                // A `break` in a block or `if` of the body ends this
+                // switch, not the loop around it (C99 6.8.6.3).
+                ConstScalarControl::Break => return Some(ConstScalarControl::Next),
                 control => return Some(control),
             },
         }

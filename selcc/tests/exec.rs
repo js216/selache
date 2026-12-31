@@ -4361,3 +4361,18 @@ fn a_long_long_to_bool_reads_both_words() {
             return r; }";
     assert_eq!(exec(src), 0x3FFF);
 }
+
+/// A `break` inside a block or `if` of a switch body ends the switch,
+/// not the loop around it (C99 6.8.6.3).  The pass that works out a
+/// function's constant return took such a break for the loop's own and
+/// folded `f1` to 31.
+#[test]
+fn a_break_in_a_block_of_a_switch_leaves_the_switch_only() {
+    let src = "static volatile int v = 7;
+        static int f1(void) { for (int i = 0; i < 5; i++) { switch (10) { default: { if (i) return v; break; } } } return 31; }
+        static int f2(void) { int n = 0; for (int i = 0; i < 5; i++) { switch (10) { case 10: if (i < 9) { n += 2; break; } n += 100; } } return n; }
+        static int f3(void) { int n = 0, i = 0; while (i < 5) { switch (10) { default: { if (i > 9) n += 100; else { n += 3; break; } } n += 100; } i++; } return n; }
+        static int f4(void) { int n = 0, i = 0; do { switch (10) { case 10: { { n += 4; break; } } } i++; } while (i < 5); return n; }
+        int main(void) { return f1() * 0x1000 + f2() * 0x100 + f3() * 0x10 + f4(); }";
+    assert_eq!(exec(src), 0x7000 + 10 * 0x100 + 15 * 0x10 + 20);
+}
