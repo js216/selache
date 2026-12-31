@@ -2560,6 +2560,9 @@ pub struct Machine<'p> {
     pub watch_store: Option<u32>,
     /// Report every store on stderr.
     pub log_stores: bool,
+    /// Report every load and store that touches these addresses on
+    /// stderr, in the order the program makes them: `vlog R|W addr bytes`.
+    pub log_range: Option<std::ops::Range<u32>>,
     /// I7 wrapped in this instruction.
     stack_wrapped: bool,
     /// The lowest I7 inside the stack's buffer.
@@ -3720,6 +3723,7 @@ impl<'p> Machine<'p> {
             watch: Watch(None),
             watch_store: None,
             log_stores: false,
+            log_range: None,
             stack_wrapped: false,
             stack_low: u32::MAX,
         };
@@ -3883,8 +3887,18 @@ impl<'p> Machine<'p> {
         }
     }
 
+    /// The access of `k` bytes at `a`, if it touches `log_range`.
+    fn log_access(&mut self, kind: char, a: u32, k: u32) {
+        if let Some(r) = &self.log_range {
+            if a < r.end && r.start < a + k {
+                self.note(format_args!("vlog {kind} {a:08x} {k}"));
+            }
+        }
+    }
+
     pub fn read32(&mut self, a: u32) -> Result<u32, String> {
         let a = mmr_alias(self.implicit(a));
+        self.log_access('R', a, 4);
         if self.fir.busy() {
             self.fir_advance()?;
         }
@@ -4679,6 +4693,7 @@ impl<'p> Machine<'p> {
 
     pub fn write32(&mut self, a: u32, v: u32) -> Result<(), String> {
         let a = mmr_alias(self.implicit(a));
+        self.log_access('W', a, 4);
         if self.log_stores {
             let pc = self.pc;
             self.note(format_args!("store {a:08x} {v:08x} pc {pc:x}"));
@@ -7691,6 +7706,7 @@ impl<'p> Machine<'p> {
             let w = w?;
             return Ok((w >> (8 * (a & 3))) & (u32::MAX >> (32 - 8 * k)));
         };
+        self.log_access('R', a, k);
         if is_l1_alias(a) {
             self.data_blocks |= DATA_ELSEWHERE;
             self.void_read(a, a, k);
@@ -7744,6 +7760,7 @@ impl<'p> Machine<'p> {
             let old = self.mmr.get(&w).copied().unwrap_or(0);
             return self.write32(w, old & !mask | (v << sh) & mask);
         };
+        self.log_access('W', a, k);
         self.check_code_store(p, k)?;
         self.note_block(p);
         if is_l2(p) {

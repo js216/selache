@@ -16,6 +16,9 @@ Runs the program, writing the bytes it sends UART0 on stdout as they are.
   -stats   print instructions and cycles on stderr
   -watch A report every store to hex address A on stderr
   -stores  report every store on stderr
+  -vlog SYM:BYTES
+           report every load and store touching the BYTES bytes from
+           symbol SYM on stderr, in order: `vlog R|W ADDR BYTES`
   -profile print the cycles spent per function and the costliest
            instructions on stderr, each charged until the next begins
   -dai BENCH
@@ -42,6 +45,7 @@ fn main() {
     let mut max: u64 = 200_000_000;
     let mut file = None;
     let mut watch = None;
+    let mut vlog: Option<(String, u32)> = None;
     let mut stores = false;
     let mut profile = false;
     let mut bench = None;
@@ -61,6 +65,15 @@ fn main() {
                 trace_pc = match args.next().as_deref().and_then(|v| v.split_once('-')).map(|(lo, hi)| (hex(lo), hex(hi))) {
                     Some((Some(lo), Some(hi))) => Some(lo..hi),
                     _ => {
+                        eprintln!("{USAGE}");
+                        process::exit(1);
+                    }
+                }
+            }
+            "-vlog" => {
+                vlog = match args.next().and_then(|v| v.rsplit_once(':').and_then(|(s, n)| Some((s.to_owned(), n.parse::<u32>().ok()?)))) {
+                    Some(v) => Some(v),
+                    None => {
                         eprintln!("{USAGE}");
                         process::exit(1);
                     }
@@ -167,6 +180,14 @@ fn main() {
     m.trace_pc = trace_pc;
     m.watch_store = watch;
     m.log_stores = stores;
+    if let Some((sym, n)) = &vlog {
+        let Some(&at) = prog.symbols.get(sym.as_str()).or_else(|| prog.symbols.get(&format!("{sym}."))) else {
+            eprintln!("selsim: {file}: no symbol {sym}");
+            process::exit(1);
+        };
+        eprintln!("vlog base {at:08x}");
+        m.log_range = Some(at..at.saturating_add(*n));
+    }
     let stop = m.run(max);
     if let Err(e) = write_uart(&mut std::io::stdout(), &m.uart) {
         eprintln!("selsim: stdout: {e}");
