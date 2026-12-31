@@ -1,12 +1,15 @@
 /* SPDX-License-Identifier: MIT */
-/* asinf.c --- Arcsine via atan2 identity */
+/* asinf.c --- Arcsine as the arctangent of x / sqrt(1 - x^2) */
 /* Copyright (c) 2026 Jakob Kastelic */
 
 #include "math.h"
 #include <errno.h>
+#include "atan_internal.h"
 
 float asinf(float x)
 {
+	float a, s, sl, r, lo;
+
 	if (isnan(x))
 		return x;
 	if (x < -1.0f || x > 1.0f) {
@@ -15,16 +18,14 @@ float asinf(float x)
 	}
 	if (x == 0.0f)
 		return copysignf(0.0f, x);
-
-	/* `1 - x*x` cancels as |x| approaches one: at x = 0.9999 the
-	   subtraction throws away thirteen bits before the square root
-	   halves what is left.  `(1-|x|)*(1+|x|)` is the same quantity
-	   with no cancellation at all -- for 0.5 <= |x| <= 2 the
-	   subtraction `1 - |x|` is exact by Sterbenz's lemma, so only the
-	   final multiply rounds. */
-	{
-		float a = fabsf(x);
-
-		return atan2f(x, sqrtf((1.0f - a) * (1.0f + a)));
-	}
+	a = fabsf(x);
+	if (a == 1.0f)
+		return x > 0.0f ? atan_pi2_hi : -atan_pi2_hi;
+	/* atan(|x| / sqrt(1 - x^2)), the root as a pair: atan2f(x,
+	   sqrtf((1 - a) * (1 + a))) rounded the radicand, the root and the
+	   quotient each, 2.8 ulp in all. */
+	s = atan_cos_of(a, &sl);
+	r = atan_frac(a, 0.0f, s, sl, &lo);
+	r += lo;
+	return x < 0.0f ? -r : r;
 }

@@ -20,6 +20,13 @@ float ldexpf(float x, int exp)
 		conv.u &= 0x80000000u;
 		return conv.f;
 	}
+	/* Clamped first: `e + exp` overflowed an int for an exp near
+	   INT_MAX, so ldexpf(1.0f, INT_MAX) came back as zero.  Past 300
+	   either way the answer is the same as at 300. */
+	if (exp > 300)
+		exp = 300;
+	if (exp < -300)
+		exp = -300;
 	e = (int)((conv.u >> 23) & 0xFF) + exp;
 
 	if (e >= 255) {

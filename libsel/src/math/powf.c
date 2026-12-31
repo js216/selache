@@ -5,40 +5,37 @@
 #include "math.h"
 #include <errno.h>
 
-#include "log_internal.h"
+#include "exp_internal.h"
+#include "fp_internal.h"
+#include "log_pair_internal.h"
+
+/* 0 if y is no integer, 1 if an even one, 2 if odd.  From the bits:
+   fmodf, which this used, sets errno for an infinite y, so powf(-0.0f,
+   INFINITY) left EDOM behind it with a right answer. */
+static int int_kind(float y)
+{
+	union { float f; unsigned u; } c;
+	int e;
+
+	c.f = y;
+	e = (int)((c.u >> 23) & 0xFFu) - 127;
+	if (e == 128 || (e < 0 && (c.u & 0x7FFFFFFFu) != 0))
+		return 0;
+	if ((c.u & 0x7FFFFFFFu) == 0 || e > 23)
+		return 1;
+	if (c.u & (0x7FFFFFu >> e))
+		return 0;
+	return ((((c.u & 0x7FFFFFu) | 0x800000u) >> (23 - e)) & 1u) ? 2 : 1;
+}
 
 static int is_odd_int(float y)
 {
-	float t = truncf(y);
-	if (t != y)
-		return 0;
-	return fmodf(fabsf(t), 2.0f) == 1.0f;
+	return int_kind(y) == 2;
 }
 
 static int is_int(float y)
 {
-	return truncf(y) == y;
-}
-
-/* Dekker's exact product.  `2^12 + 1` splits a 24-bit significand into
-   two 12-bit halves, so each partial product is exact and the four of
-   them recover the bits `a * b` had to round away.  The target has no
-   wider type to borrow and no fused multiply-add, so this is how the
-   residual is had. */
-static void two_product(float a, float b, float *p, float *e)
-{
-	const float split = 4097.0f;
-	float c, d, ah, al, bh, bl;
-
-	c = split * a;
-	ah = c - (c - a);
-	al = a - ah;
-	d = split * b;
-	bh = d - (d - b);
-	bl = b - bh;
-
-	*p = a * b;
-	*e = ((ah * bh - *p) + ah * bl + al * bh) + al * bl;
+	return int_kind(y) != 0;
 }
 
 /* x**n for finite positive x and an integer n, |n| <= 2^16, by repeated
@@ -125,19 +122,18 @@ __attribute__((noinline)) static int pow_int_pos(float x, float y, float *out)
  * log is multiplied by y before it is exponentiated, so it lands in the
  * answer as a relative error |y*log(x)| times as large.  Carrying the
  * log and the product each as a pair holds the exponent argument to
- * about twice a float's precision, and exp(hi + lo) is exp(hi)*(1 + lo)
- * to well inside a last bit once |lo| is down at 1e-7.
+ * about twice a float's precision.
  */
 static float pow_pos(float x, float y)
 {
 	float lhi, llo, phi, perr, thi, tlo, s;
 
-	lhi = log_ext(x, &llo);
+	lhi = log_pair(x, &llo);
 
 	/* Dekker's split overflows past about 8e34, and an exponent that
 	   large gives zero or infinity whatever the precision, so the
 	   plain form answers those. */
-	if (!(fabsf(y) < 8.0e34f) || !(fabsf(lhi) < 8.0e34f))
+	if (!(fabsf(y) < 8.0e34f))
 		return expf(y * lhi);
 
 	two_product(y, lhi, &phi, &perr);
@@ -148,7 +144,13 @@ static float pow_pos(float x, float y)
 	tlo = (phi - s) + tlo;
 	thi = s;
 
-	return expf(thi) * (1.0f + tlo);
+	/* tlo goes into exp's reduced argument, where it is not lost and
+	   where the scaling by 2^n comes after it: expf(thi) * (1 + tlo)
+	   rounded twice and flushed a product that would have been
+	   FLT_MIN, and for a thi past 2^24, whose residual tlo can be above
+	   1, made powf(-5.8e-11f, 2.9e22f) -0.0f where an even power is
+	   +0.0f.  exp_tail answers such a thi from its bounds alone. */
+	return exp_tail(thi, tlo);
 }
 
 /* x**y for finite positive x: an integer power exactly where pow_int
@@ -164,7 +166,21 @@ static float pow_any(float x, float y)
 	return pow_pos(x, y);
 }
 
+static float pow_finite(float x, float y);
+
+/* C99 7.12.1p4: a result that overflows is a range error; for finite x
+   and y only pow_finite's own arithmetic can make one, expf's errno
+   covering only the part of it that went through expf. */
 float powf(float x, float y)
+{
+	float r = pow_finite(x, y);
+
+	if (isinf(r) && !isinf(x) && !isinf(y) && x != 0.0f)
+		errno = ERANGE;
+	return r;
+}
+
+static float pow_finite(float x, float y)
 {
 	if (y == 0.0f)
 		return 1.0f;

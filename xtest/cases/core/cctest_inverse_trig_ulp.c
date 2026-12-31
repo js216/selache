@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x0 */
-/* @exp_ticks 0x5ff7 */
+/* @exp_ticks 0x6e31 */
 /* @sim_err 3931 */
 
 /* asinf computed `atan2f(x, sqrtf(1 - x*x))`, and `1 - x*x` cancels as

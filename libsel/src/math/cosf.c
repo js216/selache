@@ -8,7 +8,7 @@
 
 float cosf(float x)
 {
-	float r;
+	float hi, lo;
 	int q;
 
 	if (isnan(x))
@@ -25,7 +25,7 @@ float cosf(float x)
 	   sin(x)^2 + cos(x)^2 came to 1.0002.  Reducing x directly and
 	   taking the next quadrant costs nothing and keeps the two in
 	   step. */
-	q = trig_reduce(x, &r);
+	q = trig_reduce(x, &hi, &lo);
 
-	return trig_select((q + 1) & 3, r);
+	return trig_select((q + 1) & 3, hi, lo);
 }

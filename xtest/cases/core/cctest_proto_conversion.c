@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 /* @expect 0x0 */
-/* @exp_ticks 0xe8 */
+/* @exp_ticks 0xee */
 /* @sim_err 38 */
 
 /* `powf(2, 3)` passed the integer 2 and the integer 3 where the callee

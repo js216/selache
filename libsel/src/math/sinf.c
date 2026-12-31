@@ -8,7 +8,7 @@
 
 float sinf(float x)
 {
-	float r;
+	float hi, lo;
 	int q;
 
 	if (isnan(x))
@@ -20,7 +20,7 @@ float sinf(float x)
 	if (x == 0.0f)
 		return copysignf(0.0f, x);
 
-	q = trig_reduce(x, &r);
+	q = trig_reduce(x, &hi, &lo);
 
-	return trig_select(q, r);
+	return trig_select(q, hi, lo);
 }
