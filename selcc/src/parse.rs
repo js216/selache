@@ -600,6 +600,11 @@ struct Parser<'a> {
     const_overflow: std::cell::Cell<bool>,
     /// Why the last overflow was, where it was no value out of range.
     const_why: std::cell::Cell<Option<&'static str>>,
+    /// The operands of the sizeofs parsed since the last statement or
+    /// file-scope declaration, outside parameter lists: a constant
+    /// expression the parser folds to a number keeps them nowhere else,
+    /// and they are checked where they were (`checked_sizeof`).
+    sizeof_operands: std::cell::RefCell<Vec<Expr>>,
     /// Constraint errors that stop no parse, reported with the checks
     /// after it so that the earliest in the source comes first.
     deferred: Vec<Error>,
@@ -789,6 +794,7 @@ impl<'a> Parser<'a> {
             in_for_init: false,
             const_overflow: std::cell::Cell::new(false),
             const_why: std::cell::Cell::new(None),
+            sizeof_operands: std::cell::RefCell::default(),
             deferred: Vec::new(),
             sizeof_operand: None,
             initialized_globals: crate::det_hash::HashSet::default(),
@@ -2852,7 +2858,13 @@ impl<'a> Parser<'a> {
             crate::det_hash::HashSet::default();
         let mut declared_param_types: crate::det_hash::HashMap<String, Vec<Type>> =
             crate::det_hash::HashMap::default();
+        // The sizeof operands of each declaration, filed as the next
+        // begins, at the declaration they were in.
+        let mut folded_operands = Vec::new();
+        let mut decl_at = None;
         while self.current != Token::Eof {
+            folded_operands.extend(self.take_sizeof_operands().into_iter().map(|e| (globals.len(), decl_at.clone(), e)));
+            decl_at = Some(self.here());
             self.decl_seq += 1;
             // The `__vm` typedefs a cast in a parameter's bound made: no
             // statement precedes the function's entry, where the bound is
@@ -3450,6 +3462,7 @@ impl<'a> Parser<'a> {
                 self.noreturn_names.insert(name.to_string());
             }
         }
+        folded_operands.extend(self.take_sizeof_operands().into_iter().map(|e| (globals.len(), decl_at.clone(), e)));
         declared_functions.extend(self.pending_block_functions.drain());
         for f in &mut functions {
             f.is_noinline |= self.noinline_names.contains(&f.name);
@@ -3508,7 +3521,13 @@ impl<'a> Parser<'a> {
             asm_specs: std::mem::take(&mut self.asm_specs),
             aligned: std::mem::take(&mut self.aligned_names),
             noreturn_functions: std::mem::take(&mut self.noreturn_names),
+            folded_operands,
         })
+    }
+
+    /// The sizeof operands parsed since the last call.
+    fn take_sizeof_operands(&self) -> Vec<Expr> {
+        std::mem::take(&mut *self.sizeof_operands.borrow_mut())
     }
 
     /// `asm [volatile] ( template [: outputs [: inputs [: clobbers]]] ) ;`
@@ -5474,7 +5493,14 @@ impl<'a> Parser<'a> {
     /// a[0])`.
     fn sizeof_expr(&self, expr: Expr) -> Expr {
         match self.operand_type_here(&expr) {
-            Some(t) if !self.length_unknown(&t) => Expr::Sizeof(Box::new(crate::ast::SizeofArg::Type(t, crate::ast::Kept(Some(expr))))),
+            Some(t) if !self.length_unknown(&t) => {
+                // A name or a literal breaks no constraint the parser
+                // has not checked in giving it its type.
+                if self.param_depth == 0 && !matches!(expr, Expr::Ident(_) | Expr::IntLit(..) | Expr::StringLit(..)) {
+                    self.sizeof_operands.borrow_mut().push(expr.clone());
+                }
+                Expr::Sizeof(Box::new(crate::ast::SizeofArg::Type(t, crate::ast::Kept(Some(expr)))))
+            }
             Some(t) if has_side_effects(&expr) => match (expr, t) {
                 (Expr::Deref(p), Type::Typedef(n)) if self.vla_typedef_names.contains(&n) => {
                     Expr::Comma(p, SubExpr::new(Expr::Sizeof(Box::new(crate::ast::SizeofArg::Type(Type::Typedef(n), crate::ast::Kept::default())))))
@@ -5932,6 +5958,7 @@ impl<'a> Parser<'a> {
             }
             stmts.push(Stmt::Line(self.here()));
             stmts.push(self.parse_stmt()?);
+            stmts.extend(self.take_sizeof_operands().into_iter().map(checked_sizeof));
         }
         self.expect(&Token::RBrace)?;
         self.block_depth -= 1;
@@ -6625,6 +6652,16 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_for(&mut self) -> Result<Stmt, Error> {
+        // What the for declares is out of scope after it, where its
+        // sizeof operands would be checked: they are left to its own
+        // lowering, and to the blocks within it.
+        let outer = self.sizeof_operands.borrow().len();
+        let stmt = self.parse_for_in();
+        self.sizeof_operands.borrow_mut().truncate(outer);
+        stmt
+    }
+
+    fn parse_for_in(&mut self) -> Result<Stmt, Error> {
         self.expect(&Token::For)?;
         self.expect(&Token::LParen)?;
 
@@ -6752,6 +6789,7 @@ impl<'a> Parser<'a> {
         while self.current != Token::RBrace {
             body.push(Stmt::Line(self.here()));
             body.push(self.parse_stmt()?);
+            body.extend(self.take_sizeof_operands().into_iter().map(checked_sizeof));
         }
         self.expect(&Token::RBrace)?;
         Ok(body)
@@ -7582,6 +7620,14 @@ fn try_const_eval(expr: &Expr) -> Option<i64> {
 }
 
 /// Parse a C source string into a translation unit.
+/// A statement that checks `e`, a sizeof operand, for the constraints
+/// of any expression and does nothing: `sizeof (int)` with `e` kept
+/// beside its type, which the constraint pass checks and the rest take
+/// for the constant it is.
+fn checked_sizeof(e: Expr) -> Stmt {
+    Stmt::Expr(Expr::Sizeof(Box::new(SizeofArg::Type(Type::Int, crate::ast::Kept(Some(e))))))
+}
+
 pub fn parse(src: &str) -> Result<TranslationUnit, Error> {
     let (mut unit, deferred) = parse_located(src)?;
     crate::emit_asm::earliest(deferred)?;

@@ -257,6 +257,59 @@ pub fn check_scopes(unit: &TranslationUnit) -> Result<()> {
             }
         }
     }
+    // The operands of the sizeofs in a file-scope constant expression
+    // the parser folded: checked in the scope of their declaration.
+    let mut scope = Scope::default();
+    let mut next_fn = 0;
+    for (i, at, e) in &unit.folded_operands {
+        scope.take_globals(unit, &global_types, &first_decl, (*i).min(unit.globals.len()));
+        while let Some(f) = by_place.get(next_fn).filter(|f| f.globals_before < *i) {
+            scope.known.insert(f.name.clone());
+            next_fn += 1;
+        }
+        let (in_scope, known) = (&scope.types, &scope.known);
+        let probe = crate::ast::Function {
+            name: "\u{1}sizeof".to_string(),
+            return_type: crate::types::Type::Void,
+            params: Vec::new(),
+            param_vla_dims: Vec::new(),
+            is_variadic: false,
+            body: at
+                .iter()
+                .map(|l| crate::ast::Stmt::Line(l.clone()))
+                .chain([crate::ast::Stmt::Expr(crate::ast::Expr::Sizeof(Box::new(crate::ast::SizeofArg::Type(
+                    crate::types::Type::Int,
+                    crate::ast::Kept(Some(e.clone())),
+                ))))])
+                .collect(),
+            is_static: true,
+            is_noinline: false,
+            is_cold: false,
+            globals_before: *i,
+            block_externs: Vec::new(),
+            restrict_params: Vec::new(),
+            seq: 0,
+        };
+        let lower_unit = lower::LowerUnitCtx {
+            known_functions: known,
+            declared_functions: &unit.declared_functions,
+            noreturn_functions: &unit.noreturn_functions,
+            function_return_types: &function_return_types,
+            function_param_types: &function_param_types,
+            returns: &returns,
+            prototyped: &unit.prototyped,
+            variadic_functions: &unit.variadic_functions,
+            check_constraints: true,
+            struct_packs: &unit.struct_packs,
+            packs_to_bytes: unit.packs_to_bytes,
+            asm_specs: &unit.asm_specs,
+        };
+        if let Err(e) = lower::lower_function_with_known(&probe, in_scope, &unit.struct_defs, &unit.enum_constants, &unit.typedefs, &lower_unit) {
+            if constraint_error(&e) {
+                found.push(e);
+            }
+        }
+    }
     earliest(found)
 }
 

@@ -510,10 +510,17 @@ pub fn strip_locs(unit: &mut TranslationUnit) {
     for f in &mut unit.functions {
         strip_locs_in(&mut f.body);
     }
+    unit.folded_operands.clear();
 }
 
+/// The checks of folded sizeof operands go with the place markers: a
+/// statement that is a sizeof of no variable length does nothing, and
+/// left in it would count as work to the passes that weigh a body.
 fn strip_locs_in(stmts: &mut Vec<Stmt>) {
-    stmts.retain(|s| !matches!(s, Stmt::Line(_)));
+    stmts.retain(|s| {
+        !matches!(s, Stmt::Line(_))
+            && !matches!(s, Stmt::Expr(Expr::Sizeof(arg)) if matches!(arg.as_ref(), SizeofArg::Type(_, Kept(Some(_)))))
+    });
     for s in stmts {
         strip_locs_at(s);
     }
@@ -701,6 +708,13 @@ pub struct TranslationUnit {
     /// here.  Control does not come back from a call to one.  Only the
     /// end-of-function warning uses it.
     pub noreturn_functions: crate::det_hash::HashSet<String>,
+    /// The operands of the sizeofs a file-scope constant expression
+    /// held that the parser folded to a number (an array length, an
+    /// enumerator, a bit-field width), each with how many globals were
+    /// declared before it and where it was: never lowered, they are
+    /// checked for the constraints of any expression (C99 6.5.3.4p1),
+    /// `sizeof (a = a)` for an array a breaking 6.5.16p2.
+    pub folded_operands: Vec<(usize, Option<Loc>, Expr)>,
     /// Parameter types of the functions this unit only declares.  The
     /// definitions carry their own in `Function::params`; a declaration
     /// is filed in `globals` under its return type alone, so without
