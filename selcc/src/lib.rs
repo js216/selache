@@ -4365,6 +4365,8 @@ fn fold_const_scalar_block_returns(unit: &mut ast::TranslationUnit) {
             const_fn_returns: &const_fn_returns,
             const_functions: &const_functions,
             tu_functions: &tu_functions,
+            budget: std::cell::Cell::new(CONST_SCALAR_BUDGET),
+            depth: std::cell::Cell::new(0),
         };
         // Propagating file-scope statics into a body needs proof that
         // nothing wrote them first, which this pass cannot establish.
@@ -4681,6 +4683,41 @@ struct ConstScalarCtx<'a> {
     /// these is not the library function whose name it shares, however
     /// well known the name is.
     tu_functions: &'a HashSet<String>,
+    /// The work this evaluation may still do (`CONST_SCALAR_BUDGET`) and
+    /// the calls it is inside now (`CONST_SCALAR_CALL_DEPTH`).
+    budget: std::cell::Cell<usize>,
+    depth: std::cell::Cell<usize>,
+}
+
+/// The work one function's evaluation may do, in loop iterations and in
+/// the scopes each call copies: past it the function is no constant and
+/// is compiled as written.  Without it a recursion that never ends (a
+/// fuzzer's find) or one that does so only after very long ran the
+/// compiler out of memory.
+const CONST_SCALAR_BUDGET: usize = 1 << 18;
+/// How deeply evaluated calls may nest; each holds a copy of the scopes
+/// of the calls around it.
+const CONST_SCALAR_CALL_DEPTH: usize = 1024;
+
+impl ConstScalarCtx<'_> {
+    /// Spend `n` of the budget: `None` once it is gone.
+    fn spend(&self, n: usize) -> Option<()> {
+        let left = self.budget.get().checked_sub(n.max(1))?;
+        self.budget.set(left);
+        Some(())
+    }
+
+    /// `f` one evaluated call deeper, with the scopes it copies paid for.
+    fn call<T>(&self, scopes: usize, f: impl FnOnce() -> Option<T>) -> Option<T> {
+        if self.depth.get() >= CONST_SCALAR_CALL_DEPTH {
+            return None;
+        }
+        self.spend(scopes)?;
+        self.depth.set(self.depth.get() + 1);
+        let out = f();
+        self.depth.set(self.depth.get() - 1);
+        out
+    }
 }
 
 impl types::TypeCtx for ConstScalarCtx<'_> {
@@ -5023,6 +5060,7 @@ fn eval_const_scalar_goto_stmt(
                 }
             }
             for _ in 0..CONST_SCALAR_LOOP_LIMIT {
+                ctx.spend(1)?;
                 if let Some(cond) = cond {
                     if eval_scoped_const_int_expr_mut(cond, scopes, ctx)? == 0 {
                         scopes.pop();
@@ -5056,6 +5094,7 @@ fn eval_const_scalar_goto_stmt(
         }
         ast::Stmt::While { cond, body } => {
             for _ in 0..CONST_SCALAR_LOOP_LIMIT {
+                ctx.spend(1)?;
                 if eval_scoped_const_int_expr_mut(cond, scopes, ctx)? == 0 {
                     return Some(ConstScalarControl::Next);
                 }
@@ -5071,6 +5110,7 @@ fn eval_const_scalar_goto_stmt(
         }
         ast::Stmt::DoWhile { body, cond } => {
             for _ in 0..CONST_SCALAR_LOOP_LIMIT {
+                ctx.spend(1)?;
                 match eval_const_scalar_goto_nested_stmts(body, scopes, ctx)? {
                     ConstScalarControl::Next => {}
                     ConstScalarControl::Continue => {}
@@ -5578,6 +5618,7 @@ fn eval_const_scalar_block_stmt(
                 }
             }
             for _ in 0..CONST_SCALAR_LOOP_LIMIT {
+                ctx.spend(1)?;
                 if let Some(cond) = cond {
                     if eval_scoped_const_int_expr_mut(cond, scopes, ctx)? == 0 {
                         scopes.pop();
@@ -5609,6 +5650,7 @@ fn eval_const_scalar_block_stmt(
         }
         ast::Stmt::While { cond, body } => {
             for _ in 0..CONST_SCALAR_LOOP_LIMIT {
+                ctx.spend(1)?;
                 if eval_scoped_const_int_expr_mut(cond, scopes, ctx)? == 0 {
                     return Some(None);
                 }
@@ -5623,6 +5665,7 @@ fn eval_const_scalar_block_stmt(
         }
         ast::Stmt::DoWhile { body, cond } => {
             for _ in 0..CONST_SCALAR_LOOP_LIMIT {
+                ctx.spend(1)?;
                 match eval_const_scalar_goto_nested_stmts(body, scopes, ctx)? {
                     ConstScalarControl::Next | ConstScalarControl::Continue => {}
                     ConstScalarControl::Break => return Some(None),
@@ -7875,6 +7918,15 @@ fn eval_const_scalar_function_call_exprs(
     scopes: &mut [HashMap<String, ConstScalarValue>],
     ctx: &ConstScalarCtx<'_>,
 ) -> Option<i64> {
+    ctx.call(scopes.len(), || eval_const_scalar_function_call_exprs_within(name, args, scopes, ctx))
+}
+
+fn eval_const_scalar_function_call_exprs_within(
+    name: &str,
+    args: &[ast::Expr],
+    scopes: &mut [HashMap<String, ConstScalarValue>],
+    ctx: &ConstScalarCtx<'_>,
+) -> Option<i64> {
     if args.is_empty() {
         if let Some(value) = ctx.const_fn_returns.get(name) {
             return Some(*value);
@@ -8179,6 +8231,15 @@ fn eval_const_struct_init_list_values(
 }
 
 fn eval_const_struct_function_call(
+    name: &str,
+    args: &[ast::Expr],
+    scopes: &mut [HashMap<String, ConstScalarValue>],
+    ctx: &ConstScalarCtx<'_>,
+) -> Option<(types::Type, Vec<i64>)> {
+    ctx.call(scopes.len(), || eval_const_struct_function_call_within(name, args, scopes, ctx))
+}
+
+fn eval_const_struct_function_call_within(
     name: &str,
     args: &[ast::Expr],
     scopes: &mut [HashMap<String, ConstScalarValue>],
@@ -25927,6 +25988,23 @@ mod tests {
         // (U+E000 was dropped, \x01 read as a pragma's start).
         let asm = asm_of("const char w[] = \"\u{e000}\u{1}\";\n");
         assert!(asm.contains("w. = 0x018080EE"), "{asm}");
+    }
+
+    /// Calls evaluated at compile time stop at a budget: a recursion that
+    /// never ends ran the compiler out of memory (a fuzzer's find); the
+    /// function is then compiled as written.
+    #[test]
+    fn endless_constant_recursion_is_compiled_as_written() {
+        let asm_of = |src: &'static str| crate::on_compile_stack(move || crate::compile_to_asm(src, "c.c", &Default::default())).unwrap();
+        let asm = asm_of(
+            "static int odd(int n);\nstatic int even(int n) { if (n == 1) return 1; return odd(n - 1); }\n\
+             static int odd(int n) { if (n == 0) return 0; return even(n - 1); }\n\
+             int test_main(void) { return even(4) + odd(3); }\n",
+        );
+        assert!(asm.contains("test_main.:"), "{asm}");
+        // One that ends inside the budget still folds.
+        let asm = asm_of("static int sum(int n) { return n ? n + sum(n - 1) : 0; }\nint g(void) { return sum(500); }\n");
+        assert!(asm.contains("0x1E942"), "{asm}");
     }
 
     /// `NAN` is the quiet NaN, in a float and converted to a double.
