@@ -1,9 +1,3 @@
-214. [correctness] A `break` inside a block or `if` of a switch body
-   inside a loop was taken for the loop's own by the pass that folds a
-   function's constant return: `for (...) switch (10) { default: { if
-   (i) return v; break; } }` returned what follows the loop.  Found by
-   item 155's reify generator (run.py fuzz reify s=408858369).
-
 # New items (from fuzzing)
 
 212. [sim] insn_fuzz found two selsim-vs-board differences on main
