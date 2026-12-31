@@ -1,3 +1,11 @@
+186. [correctness] A packed struct's float member at a sub-word offset,
+   initialized by position from an integer constant, holds the
+   integer's bits: under `#pragma pack(1)`, `struct P { char c; float
+   f; } q = { 1, 2 };` stores 2, not 2.0f (C99 6.7.8p11); `{ .f = 2 }`
+   is right.  A double or float _Complex member there is refused ("cannot
+   hold an address") though its initializer is a constant.  Found by
+   the invalid-C lane's valid probes (item 139).
+
 # New items (from fuzzing)
 
 164. [correctness] A local initialized from a volatile read and never
