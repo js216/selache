@@ -1,3 +1,13 @@
+206. [correctness] selcc drops a store a called function makes through
+   a pointer argument when the call is worked out at compile time:
+   `static int put(int *p, int k) { *p = k; return 0; }
+   int main(void) { int x = 1; put(&x, 40); return x; }` returns 1,
+   not 40 (SELCC_SKIP_PASSES=fold_const_scalar_block_returns gives
+   40).  The evaluator runs the callee on a copy of the caller's
+   scopes and throws the copy away (lib.rs
+   eval_const_scalar_function_call_exprs_within, and the struct
+   variant too).  Found by item 140 (a test written for mutant 42).
+
 # New items (from fuzzing)
 
 193. [sim] selsim has no L1 instruction cache: with SHL1C_CFG = 0x41
