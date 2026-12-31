@@ -304,6 +304,15 @@ POINTER_WARNINGS = ["-Wpointer-sign", "-Wno-error=pointer-sign",
                     "-Wcompare-distinct-pointer-types",
                     "-Wno-error=compare-distinct-pointer-types"]
 
+# A host build that stands in for selcc must run the program's own
+# definition of a library function: a case may define its own floorf or
+# memcpy, as selcc's libsel cases do, and gcc and clang would otherwise
+# fold or inline a call to it as the C library's.  The host then checks
+# nothing of that definition (an EMI mutant that narrowed a mask inside
+# a case's floorf kept the parent's answer on the host and lost it on
+# the board), and gcov reports the definition as never run.
+OWN_LIBC = ["-fno-builtin"]
+
 # CPU seconds a generated case may run on the host before it is discarded.
 #
 # A hang catch, not a complexity limit, and it cannot be derived from the

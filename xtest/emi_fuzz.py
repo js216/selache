@@ -53,7 +53,8 @@ def host_answer(src_text, workdir, coverage=False):
     """Compile and run on the host; return (checksum, gcda_dir) or (None, _)."""
     c = workdir / "p.c"
     c.write_text(src_text + MAIN)
-    cmd = ["gcc", "-w", "-O0", "-o", str(workdir / "p"), str(c)]
+    cmd = ["gcc", "-w", "-O0", *mutate.new_csmith.OWN_LIBC,
+           "-o", str(workdir / "p"), str(c)]
     if coverage:
         cmd[1:1] = ["--coverage"]
     if subprocess.run(cmd, cwd=workdir, capture_output=True).returncode:

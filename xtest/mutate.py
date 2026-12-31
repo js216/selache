@@ -851,7 +851,8 @@ def conversions(text, wd):
     w.write_text('#include <stdio.h>\nextern int test_main(void);\n'
                  'int main(void){printf("got %x\\n",test_main());return 0;}\n')
     p = subprocess.run(["clang", "-m32", "-std=c99", "-w", "-O0",
-                        "-fsanitize=implicit-conversion", "-o", str(exe),
+                        *new_csmith.OWN_LIBC, "-fsanitize=implicit-conversion",
+                        "-o", str(exe),
                         str(c), str(w), "-lm"], capture_output=True, text=True,
                        timeout=120)
     if p.returncode:
@@ -886,7 +887,8 @@ def host_eval(text):
     speaks, or either fails."""
     flags = ["-m32", "-msse2", "-mfpmath=sse", "-std=c99", "-pedantic-errors",
              *new_csmith.POINTER_WARNINGS, "-Wno-strict-prototypes",
-             "-Wno-deprecated-non-prototype", "-O0", "-fsanitize=undefined",
+             "-Wno-deprecated-non-prototype", *new_csmith.OWN_LIBC, "-O0",
+             "-fsanitize=undefined",
              "-fno-sanitize-recover=undefined"]
     got = {}
     with tempfile.TemporaryDirectory(prefix="mut_host_") as td:
@@ -1002,6 +1004,12 @@ def selftest():
     assert check(SAMPLE, narrow, want, True), "a value-changing narrowing passed"
     uninit = SAMPLE.replace("   z = add(x, 4);\n", "")
     assert check(SAMPLE, uninit, want, False), "an uninitialised read passed"
+    # The host runs a case's own definition of a library function, so a
+    # mutant that breaks it is refused, not passed on gcc's floorf.
+    own = ("#include <math.h>\n"
+           "float floorf(float x) { return x; }\n"
+           "int test_main(void) { return floorf(2.5f) == 2.0f ? 0x55 : 0xaa; }\n")
+    assert host_eval(own) == 0xaa, "the host ran its own floorf, not the case's"
     print("mutate: self-test passed")
 
 

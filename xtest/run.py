@@ -129,7 +129,7 @@ BOARD = Target(PROC, BAUD_DIV, HERE / "build")
 EVB = Target(os.environ.get("EVB_PROC", "ADSP-21569"), os.environ.get("EVB_BAUD_DIV", "197"),
              HERE / "build" / "evb", ["-DBOARD_SELF_RESET"])
 HOST_FLAGS = ["-m32", "-msse2", "-mfpmath=sse", "-std=c99", "-pedantic-errors",
-              *new_csmith.POINTER_WARNINGS, "-Wno-strict-prototypes", "-Wno-deprecated-non-prototype", "-O0"]
+              *new_csmith.POINTER_WARNINGS, *new_csmith.OWN_LIBC, "-Wno-strict-prototypes", "-Wno-deprecated-non-prototype", "-O0"]
 READY_MAX = 10
 # The most a corpus case takes in selcc is 630 MiB (cctest_l1_block3_data,
 # 98 000 words of initializers); the largest fuzz case seen, a callmix unit

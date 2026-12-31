@@ -17,6 +17,7 @@ usage: corpusub.py
 import pathlib, re, subprocess, sys, tempfile, threading
 from concurrent.futures import ThreadPoolExecutor
 import caselist
+import new_csmith
 
 CASES = caselist.paths()
 WRAP = ('#include <stdio.h>\nextern int test_main(void);\n'
@@ -30,7 +31,7 @@ def check(path):
         (d / "m.c").write_text(WRAP)
     cc = subprocess.run(
         ["gcc", "-m32", "-msse2", "-mfpmath=sse", "-funsigned-char", "-std=c99", "-O0",
-         "-fsanitize=undefined", "-fno-sanitize-recover=all", "-w",
+         *new_csmith.OWN_LIBC, "-fsanitize=undefined", "-fno-sanitize-recover=all", "-w",
          "-o", str(d / "a"), str(path), str(d / "m.c"), "-lm"],
         capture_output=True, text=True)
     if cc.returncode != 0:
