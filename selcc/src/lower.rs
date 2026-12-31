@@ -11327,6 +11327,11 @@ fn narrow_or_convert_from_64(ctx: &mut LowerCtx, val: VReg, expr: &Expr, dst_ty:
     if ctx.is_double_vreg(val) {
         return emit_from_double(ctx, val, dst_ty);
     }
+    // C99 6.3.1.2: a `_Bool` is 1 for any value not 0, both words of it
+    // looked at; the low word alone made 0x100000000 false.
+    if is_bool_type(dst_ty, ctx) {
+        return lower_to_bool(ctx, val);
+    }
     if ty_is_double(dst_ty, ctx) {
         return emit_to_double_for(ctx, val, expr);
     }
@@ -11340,6 +11345,16 @@ fn narrow_or_convert_from_64(ctx: &mut LowerCtx, val: VReg, expr: &Expr, dst_ty:
     let tmp = ctx.alloc_vreg();
     ctx.emit(IrOp::LongLongToInt(tmp, val));
     tmp
+}
+
+/// True for `_Bool`, qualified or through typedefs, and a `_Bool`
+/// bit-field.
+fn is_bool_type(ty: &Type, ctx: &LowerCtx) -> bool {
+    match resolve_type_chain(ty, ctx).unqualified() {
+        Type::Bool => true,
+        Type::Bitfield(base, _) => matches!(resolve_type_chain(&base, ctx).unqualified(), Type::Bool),
+        _ => false,
+    }
 }
 
 /// Bring a 32-bit value to a 64-bit pair for a destination of `dst_ty`.
@@ -15447,7 +15462,14 @@ fn lower_compound_assign(
     let wide_quotient = matches!(op, BinaryOp::Div | BinaryOp::Mod)
         && expr_type(value, ctx).is_some_and(|t| ty_is_long_long(&t, ctx))
         && !target_ty.as_ref().is_some_and(|t| ty_is_long_long(t, ctx) || resolve_type_chain(t, ctx).is_float());
-    if let Some(tty) = target_ty.as_ref().filter(|t| ty_is_double(t, ctx) || value_is_double || wide_quotient) {
+    // A `_Bool` target is 1 for any result not 0 (C99 6.3.1.2), all 64
+    // bits of one done in `long long` looked at, not its low word.
+    let wide_bool = target_ty.as_ref().is_some_and(|t| is_bool_type(t, ctx))
+        && expr_type(value, ctx).is_some_and(|t| ty_is_long_long(&t, ctx));
+    if let Some(tty) = target_ty
+        .as_ref()
+        .filter(|t| ty_is_double(t, ctx) || value_is_double || wide_quotient || wide_bool)
+    {
         let target = if expr_has_runtime_side_effect(target) || tty.has_volatile_object() {
             if member_bitfield_info(target, ctx).is_some() {
                 // The object holding the bit-field is found once, its
@@ -18605,7 +18627,9 @@ fn coerce_call_arg_to_param(
     if param_ty.is_float() && !ctx.is_float_vreg(val) {
         return emit_int_to_float_for(ctx, val, arg);
     }
-    if val_is_64 && !param_is_64 {
+    if val_is_64 && is_bool_type(param_ty, ctx) {
+        lower_to_bool(ctx, val)
+    } else if val_is_64 && !param_is_64 {
         let tmp = ctx.alloc_vreg();
         ctx.emit(IrOp::LongLongToInt(tmp, val));
         coerce_vreg(ctx, tmp, param_ty)
@@ -19193,6 +19217,9 @@ fn coerce_scalar_to_type(ctx: &mut LowerCtx, val: VReg, src_expr: &Expr, dst_ty:
         } else {
             emit_float_to_int64(ctx, val)
         };
+    }
+    if val_is_64 && is_bool_type(dst_ty, ctx) {
+        return lower_to_bool(ctx, val);
     }
     let val = if dst_is_64 && !val_is_64 {
         widen_to_64(ctx, val, src_expr)

@@ -4329,3 +4329,35 @@ fn folded_calls_keep_their_side_effects() {
         assert_eq!(exec(src), want, "{src}");
     }
 }
+
+/// A `long long` converted to `_Bool` is 1 when either word is not 0
+/// (C99 6.3.1.2): by initialization, assignment, compound assignment,
+/// return, argument and stores through a member, bit-field, element and
+/// pointer.  All but the cast once looked at the low word alone.
+#[test]
+fn a_long_long_to_bool_reads_both_words() {
+    let src = "struct S { _Bool f; _Bool b : 1; };
+        volatile unsigned long long big = 0xFFFFFF8000000000uLL;
+        volatile long long sbig = -0x100000000LL;
+        _Bool g;
+        static __attribute__((noinline)) _Bool ret64(void) { return big; }
+        static __attribute__((noinline)) int takes(_Bool b) { return b; }
+        int main(void) {
+            unsigned long long x = big;
+            int r = 0, k = 0;
+            _Bool a = x;                 r |= a << k++;
+            _Bool c; c = x;              r |= c << k++;
+            g = sbig;                    r |= g << k++;
+            _Bool d = 0; d += x;         r |= d << k++;
+            _Bool e = 0; e |= x;         r |= e << k++;
+            _Bool f = 0; f ^= sbig;      r |= f << k++;
+            r |= ret64() << k++;
+            r |= takes(x) << k++;
+            struct S s = {0, 0}; s.f = x; s.b = x; r |= s.f << k++; r |= s.b << k++;
+            _Bool arr[2]; arr[1] = x;    r |= arr[1] << k++;
+            _Bool *p = &arr[0]; *p = sbig; r |= arr[0] << k++;
+            _Bool i = 1; i *= x;         r |= i << k++;
+            _Bool j = (_Bool)x;          r |= j << k++;
+            return r; }";
+    assert_eq!(exec(src), 0x3FFF);
+}
