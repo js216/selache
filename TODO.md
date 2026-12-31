@@ -65,16 +65,6 @@
    lines) a place of their own, then move those two annotations to
    the operand's line.
 
-137. [perf] selsim speed.  Every fuzz case, corpus A/B and exec test
-   runs through selsim, and both machines are CPU-bound (what share
-   of that is selsim is not yet measured).  Measure first: that
-   share, simulated cycles per second on a fixed set of
-   corpus cases (short and long ones), and a perf profile of where
-   the time goes.  Then make the hot paths faster without changing
-   any result: the corpus A/B must show every case's cycles and
-   output identical, and the workspace tests pass.  Report the speed
-   before and after on the same set.
-
 140. [tooling] Mutation testing: measure how strong the tests are, not
    how many.  A script (no new tool) that makes small changes to
    selcc, selas, seld and selsim one at a time (an operator, a
