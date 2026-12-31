@@ -14,11 +14,15 @@ cargo-fuzz = true
 [workspace]
 members = ["."]
 
+# selcc is one crate too large to build with AddressSanitizer in the 4 GB
+# a fuzz build may take: its two targets are built on their own, with the
+# feature and without the sanitizer (see README.md).
+
 [dependencies]
 libfuzzer-sys = "0.4"
 selar = { path = "../selar" }
 selas = { path = "../selas" }
-selcc = { path = "../selcc" }
+selcc = { path = "../selcc", optional = true }
 seld = { path = "../seld" }
 selelf = { path = "../selelf" }
 selload = { path = "../selload" }
@@ -28,6 +32,7 @@ seldump = { path = "../seldump" }
 [[bin]]
 name = "selcc_parse"
 path = "fuzz_targets/selcc_parse.rs"
+required-features = ["selcc"]
 test = false
 doc = false
 bench = false
@@ -35,6 +40,7 @@ bench = false
 [[bin]]
 name = "selcc_compile"
 path = "fuzz_targets/selcc_compile.rs"
+required-features = ["selcc"]
 test = false
 doc = false
 bench = false
