@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-void a[2];
+void a[2]; /* @error "an array of void.*\(C99 6\.7\.5\.2p1\)" */
 
 int test_main(void)
 {

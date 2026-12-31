@@ -9,7 +9,7 @@
 /* { dg-do compile } */
 /* { dg-options "" } */
 
-union U { char a[]; int i; };
+union U { char a[]; int i; }; /* @error "a union cannot have.*\(C99 6\.7\.2\.1p2\)" */
 union U u[1] = { { "12345" } };			/* { dg-error "initialization of flexible array member in a nested context" } */
 union U v[1] = { { .a = "6789" } };		/* { dg-error "initialization of flexible array member in a nested context" } */
 union U w[1] = { { { 1, 2, 3, 4, 5, 6 } } };	/* { dg-error "initialization of flexible array member in a nested context" } */

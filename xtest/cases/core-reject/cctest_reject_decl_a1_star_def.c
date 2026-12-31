@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-void f(int n, int a[*]) { }
+void f(int n, int a[*]) { } /* @error "in the definition of.*\(C99 6\.7\.5\.2p4\)" */
 
 int test_main(void)
 {

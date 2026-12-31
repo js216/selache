@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-#define F(x) #y
+#define F(x) #y /* @error "# not followed by.*\(C99 6\.10\.3\.2p1\)" */
 int v;
 
 int test_main(void)

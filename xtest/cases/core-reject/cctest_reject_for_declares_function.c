@@ -6,7 +6,7 @@
 
 int test_main(void)
 {
-    for (int g(void);;)
+    for (int g(void);;) /* @error "function.*\(C99 6\.8\.5p3\)" */
         break;
     return 0;
 }

@@ -17,5 +17,5 @@ void g(int *);
 void f(void) 
 { 
   register int x;
-  g(&x);	/* { dg-error "address of register variable" } */
+  g(&x);	/* { dg-error "address of register variable" } */ /* @error "& of.*\(C99 6\.5\.3\.2p1\)" */
 } 

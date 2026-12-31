@@ -13,6 +13,6 @@ foo (int i)
 {
   switch (i)
   {
-  case 0: T x > /* { dg-error "(label|unknown type|expected)" } */
+  case 0: T x > /* { dg-error "(label|unknown type|expected)" } */ /* @error "expected `;`, got `x`" */
   }
 } /* { dg-error "expected" } */

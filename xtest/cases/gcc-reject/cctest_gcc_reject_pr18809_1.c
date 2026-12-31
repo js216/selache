@@ -10,7 +10,7 @@
 
 /* { dg-do compile } */
 
-void foo(enum E e) {}   /* { dg-error "forward ref" "forward" } */
+void foo(enum E e) {}   /* { dg-error "forward ref" "forward" } */ /* @error "before its enumerators.*\(C99 6\.7\.2\.3p3\)" */
 			/* { dg-warning "declared" "declared" { target *-*-* } .-1 } */
 			/* { dg-error "incomplete" "incomplete" { target *-*-* } .-2 } */
 void bar() { foo(0); }

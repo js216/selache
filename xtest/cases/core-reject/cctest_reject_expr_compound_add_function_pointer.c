@@ -8,6 +8,6 @@ int (*fp)(int);
 
 int test_main(void)
 {
-    fp += 1;
+    fp += 1; /* @error "a compound assignment its.*\(C99 6\.5\.16\.2p1, p2\)" */
     return 0;
 }

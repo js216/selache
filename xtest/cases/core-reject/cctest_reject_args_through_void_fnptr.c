@@ -4,4 +4,4 @@
 
 /* @rejects */
 
-void f(void (*g)(void)) { g(1); }
+void f(void (*g)(void)) { g(1); } /* @error "too many arguments to.*\(C99 6\.5\.2\.2p2\)" */

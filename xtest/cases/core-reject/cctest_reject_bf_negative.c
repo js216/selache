@@ -4,4 +4,4 @@
 
 /* @rejects */
 
-struct S { int f : -1; };
+struct S { int f : -1; }; /* @error "bitfield width -1 is.*\(C99 6\.7\.2\.1p3\)" */

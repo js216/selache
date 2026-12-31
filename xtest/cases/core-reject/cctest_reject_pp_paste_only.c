@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-#define A ##
+#define A ## /* @error "## at an end.*\(C99 6\.10\.3\.3p1\)" */
 int v;
 
 int test_main(void)

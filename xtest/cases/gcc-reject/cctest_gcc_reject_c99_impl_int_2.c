@@ -12,5 +12,5 @@
 /* { dg-do compile } */
 /* { dg-options "-std=iso9899:1999 -pedantic-errors" } */
 
-void foo (a) { } /* { dg-bogus "warning" "warning in place of error" } */
+void foo (a) { } /* { dg-bogus "warning" "warning in place of error" } */ /* @error "parameter.*\(C99 6\.9\.1p6\)" */
 /* { dg-error "defaults" "C99 implicit int parameter error" { target *-*-* } .-1 } */

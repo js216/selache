@@ -9,5 +9,5 @@ struct S { int a; };
 int test_main(void)
 {
     struct S s = {1};
-    return s.b;
+    return s.b; /* @error "of a member the.*\(C99 6\.5\.2\.3p1\)" */
 }

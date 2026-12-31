@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-int f(a) typedef int a; { return 0; }
+int f(a) typedef int a; { return 0; } /* @error "in a.*\(C99 6\.9\.1p6\)" */
 
 int test_main(void)
 {

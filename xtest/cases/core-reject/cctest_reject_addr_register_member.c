@@ -9,6 +9,6 @@ struct s { int a; };
 int test_main(void)
 {
     register struct s x = {0};
-    int *p = &x.a;
+    int *p = &x.a; /* @error "& of.*\(C99 6\.5\.3\.2p1\)" */
     return *p;
 }

@@ -12,4 +12,4 @@ PATTERN:
 */
 
 int
-test_main(
+test_main( /* @error "expected a type, got the end of the file" */

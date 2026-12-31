@@ -15,7 +15,7 @@ void
 fa0 (void)
 {
   int a0; /* { dg-message "note: previous declaration" } */
-  int a0; /* { dg-error "redeclaration" } */
+  int a0; /* { dg-error "redeclaration" } */ /* @error "declared twice in one.*\(C99 6\.7p3\)" */
 }
 
 void

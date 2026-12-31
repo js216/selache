@@ -6,4 +6,4 @@
 /* @rejects */
 
 /* Tests error recovery for invalid code.  */
-__attribute__((foo)  int f (){} /* { dg-error "(parse error|syntax error|expected '\\)') before 'int'" } */
+__attribute__((foo)  int f (){} /* { dg-error "(parse error|syntax error|expected '\\)') before 'int'" } */ /* @error "`__attribute__` list not closed before the end of the file" */

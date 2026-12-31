@@ -7,6 +7,6 @@
 int test_main(void)
 {
     int y = 1;
-    static int z = y;
+    static int z = y; /* @error "a static object.*\(C99 6\.7\.8p4\)" */
     return z;
 }

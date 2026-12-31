@@ -8,5 +8,5 @@ struct s { int a; } st;
 
 int test_main(void)
 {
-    return (st + 1) != 0;
+    return (st + 1) != 0; /* @error "\+ of operands it.*\(C99 6\.5\.6p2\)" */
 }

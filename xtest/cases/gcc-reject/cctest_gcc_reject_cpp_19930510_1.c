@@ -10,5 +10,5 @@
 extern void exit (int);
 
 #define ugly 3
-#ugly "foobar" 3	/* { dg-error "invalid" "invalid directive" } */
+#ugly "foobar" 3	/* { dg-error "invalid" "invalid directive" } */ /* @error "#ugly.*\(C99 6\.10\)" */
 int main() { exit (0); }

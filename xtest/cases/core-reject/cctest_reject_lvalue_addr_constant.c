@@ -6,6 +6,6 @@
 
 int test_main(void)
 {
-    int *p = &5;
+    int *p = &5; /* @error "& of what is.*\(C99 6\.5\.3\.2p1\)" */
     return p != 0;
 }

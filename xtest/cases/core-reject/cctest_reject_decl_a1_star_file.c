@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-int a[*];
+int a[*]; /* @error "outside a function prototype.*\(C99 6\.7\.5\.2p4\)" */
 
 int test_main(void)
 {

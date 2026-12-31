@@ -218,7 +218,11 @@ fn compile_to_asm_deps_here(
 /// character, so a byte that is not UTF-8 -- Latin-1 `"\xff"` written raw
 /// in a literal -- is spelled as its octal escape: the same byte in a
 /// literal, text in a comment, and as invalid as it was anywhere else.
+/// A UTF-8 byte order mark that starts the file marks its encoding and is
+/// no character of the source (the mapping of translation phase 1, C99
+/// 5.1.1.2p1).
 pub fn source_text(bytes: &[u8]) -> String {
+    let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
     let mut out = String::with_capacity(bytes.len());
     for chunk in bytes.utf8_chunks() {
         out.push_str(chunk.valid());
@@ -267,7 +271,7 @@ fn compile_to_asm_in(
         return Err(crate::error::Error::Compile { msg: "a translation unit with no external declaration (C99 6.9p1)".to_string() });
     }
     let source = format!("{BUILTIN_PROTOTYPES}# 1 \"{filename}\"\n{processed}");
-    let mut unit = parse::parse(&source)?;
+    let (mut unit, deferred) = parse::parse_located(&source)?;
     // The AST optimizer, as an ordered table rather than a call list.  A
     // pass named in SELCC_SKIP_PASSES is not run, which is how a miscompile
     // gets bisected to the pass that causes it in a few builds instead of an
@@ -277,13 +281,17 @@ fn compile_to_asm_in(
     // initializer builder cannot read an elided initializer, so skipping this
     // would make selcc reject valid C.  It runs before the table and is not
     // in it, so no triage run can turn it off.
-    normalize_elided_initializers(&mut unit)?;
+    if let Err(e) = normalize_elided_initializers(&mut unit) {
+        return Err(emit_asm::earliest(deferred.into_iter().chain([e]).collect()).expect_err("one error at least"));
+    }
     if !switches::off("inline_float_class") {
         float_classification_as_macros(&mut unit);
     }
-    check_call_arity(&unit)?;
-    emit_asm::check_scopes(&unit)?;
-    check_static_functions_defined(&mut unit)?;
+    // The constraint checks over the whole unit: their earliest error.
+    let checks = [check_call_arity(&unit), emit_asm::check_scopes(&unit), check_static_functions_defined(&mut unit)];
+    emit_asm::earliest(deferred.into_iter().chain(checks.into_iter().filter_map(Result::err)).collect())?;
+    // The checks are done: no pass after them sees a place marker.
+    ast::strip_locs(&mut unit);
     // Past the constraints, `+x` is `x` and `__func__` its string
     // everywhere their types are not asked for.
     for f in &mut unit.functions {
@@ -482,7 +490,7 @@ fn fold_const_div_family_inits_in_stmt(stmt: &mut ast::Stmt, tu_functions: &Hash
         | Stmt::Break
         | Stmt::Continue
         | Stmt::Goto(_)
-        | Stmt::EnumDecl(_)
+        | Stmt::Line(_) | Stmt::EnumDecl(_)
         | Stmt::Typedef { .. } => {}
     }
 }
@@ -1773,7 +1781,7 @@ fn fold_stmt_constants(stmt: &mut ast::Stmt, tu_functions: &HashSet<String>) {
         | Break
         | Continue
         | Goto(_)
-        | EnumDecl(_)
+        | Line(_) | EnumDecl(_)
         | Typedef { .. } => {}
         VarDecl { init, vla_dim, .. } => {
             if let Some(e) = init {
@@ -2381,8 +2389,15 @@ fn check_static_functions_defined(unit: &mut ast::TranslationUnit) -> Result<()>
             source_forms(e, &mut note);
         }
     }
+    // At its declaration: the use is fine, the definition missing.
     match used {
-        Some(n) => Err(crate::error::Error::Compile { msg: format!("`{n}`, a static function, used but never defined (C99 6.9p3)") }),
+        Some(n) => {
+            let msg = format!("`{n}`, a static function, used but never defined (C99 6.9p3)");
+            Err(match unit.globals.iter().find(|g| g.name == n).and_then(|g| g.loc.as_ref()) {
+                Some(at) => at.error(msg),
+                None => crate::error::Error::Compile { msg },
+            })
+        }
         None => Ok(()),
     }
 }
@@ -2572,7 +2587,7 @@ fn float_class_stmt(stmt: &mut ast::Stmt, scopes: &mut FloatScopes, typedefs: &H
             }
         }
         Stmt::Return(None)
-        | Stmt::EnumDecl(_)
+        | Stmt::Line(_) | Stmt::EnumDecl(_)
         | Stmt::Typedef { .. }
         | Stmt::DefaultLabel
         | Stmt::Break
@@ -3887,7 +3902,7 @@ fn fold_simple_inc_dec_counted_loops_in_stmts(
             | Stmt::Break
             | Stmt::Continue
             | Stmt::Goto(_)
-            | Stmt::EnumDecl(_)
+            | Stmt::Line(_) | Stmt::EnumDecl(_)
             | Stmt::Typedef { .. } => {}
         }
     }
@@ -4271,7 +4286,7 @@ fn fold_const_switch_returns_in_stmts(stmts: &mut [ast::Stmt], enum_env: &HashMa
             | Stmt::Break
             | Stmt::Continue
             | Stmt::Goto(_)
-            | Stmt::EnumDecl(_)
+            | Stmt::Line(_) | Stmt::EnumDecl(_)
             | Stmt::Typedef { .. } => {}
         }
     }
@@ -4440,7 +4455,7 @@ fn collect_const_scalar_local_struct_defs(
             | ast::Stmt::Break
             | ast::Stmt::Continue
             | ast::Stmt::Goto(_)
-            | ast::Stmt::EnumDecl(_)
+            | ast::Stmt::Line(_) | ast::Stmt::EnumDecl(_)
             | ast::Stmt::Typedef { .. } => {}
         }
     }
@@ -4563,7 +4578,7 @@ fn collect_local_decl_counts_stmt(stmt: &ast::Stmt, counts: &mut HashMap<String,
         | ast::Stmt::Break
         | ast::Stmt::Continue
         | ast::Stmt::Goto(_)
-        | ast::Stmt::EnumDecl(_)
+        | ast::Stmt::Line(_) | ast::Stmt::EnumDecl(_)
         | ast::Stmt::Typedef { .. } => {}
     }
 }
@@ -10036,7 +10051,7 @@ fn collect_decayed_array_idents_in_stmt(
         | Stmt::Break
         | Stmt::Continue
         | Stmt::Goto(_)
-        | Stmt::EnumDecl(_)
+        | Stmt::Line(_) | Stmt::EnumDecl(_)
         | Stmt::Typedef { .. } => {}
     }
 }
@@ -10255,7 +10270,7 @@ fn substitute_const_global_aggregate_reads_in_stmts(
             | Stmt::Break
             | Stmt::Continue
             | Stmt::Goto(_)
-            | Stmt::EnumDecl(_)
+            | Stmt::Line(_) | Stmt::EnumDecl(_)
             | Stmt::Typedef { .. } => {}
         }
     }
@@ -10618,7 +10633,7 @@ fn substitute_const_global_fnptr_array_calls_in_stmts(
             | Stmt::Break
             | Stmt::Continue
             | Stmt::Goto(_)
-            | Stmt::EnumDecl(_)
+            | Stmt::Line(_) | Stmt::EnumDecl(_)
             | Stmt::Typedef { .. } => {}
         }
     }
@@ -10980,7 +10995,7 @@ fn substitute_const_string_array_indices_in_stmts(
             | Stmt::Break
             | Stmt::Continue
             | Stmt::Goto(_)
-            | Stmt::EnumDecl(_)
+            | Stmt::Line(_) | Stmt::EnumDecl(_)
             | Stmt::Typedef { .. } => {}
         }
     }
@@ -11154,7 +11169,7 @@ fn stmt_contains_call_expr(stmt: &ast::Stmt) -> bool {
         | Stmt::Break
         | Stmt::Continue
         | Stmt::Goto(_)
-        | Stmt::EnumDecl(_)
+        | Stmt::Line(_) | Stmt::EnumDecl(_)
         | Stmt::Typedef { .. } => false,
     }
 }
@@ -11372,7 +11387,7 @@ fn substitute_const_char_pointer_aliases_in_stmts(
             | Stmt::Break
             | Stmt::Continue
             | Stmt::Goto(_)
-            | Stmt::EnumDecl(_)
+            | Stmt::Line(_) | Stmt::EnumDecl(_)
             | Stmt::Typedef { .. } => {}
         }
     }
@@ -11705,7 +11720,7 @@ fn simplify_const_local_conditions_in_stmts(
             | Stmt::Break
             | Stmt::Continue
             | Stmt::Goto(_)
-            | Stmt::EnumDecl(_)
+            | Stmt::Line(_) | Stmt::EnumDecl(_)
             | Stmt::Typedef { .. } => {}
         }
         if !env.is_empty() && !matches!(stmt, Stmt::Label(..)) && label_entered_from_outside(stmt, gotos) {
@@ -11913,7 +11928,7 @@ fn simplify_loop_body_known_conditions_in_stmts(stmts: &mut [ast::Stmt]) {
             | Stmt::Break
             | Stmt::Continue
             | Stmt::Goto(_)
-            | Stmt::EnumDecl(_)
+            | Stmt::Line(_) | Stmt::EnumDecl(_)
             | Stmt::Typedef { .. } => {}
         }
     }
@@ -12027,7 +12042,7 @@ fn replace_expr_in_stmts(stmts: &mut [ast::Stmt], needle: &ast::Expr, replacemen
             | Stmt::Break
             | Stmt::Continue
             | Stmt::Goto(_)
-            | Stmt::EnumDecl(_)
+            | Stmt::Line(_) | Stmt::EnumDecl(_)
             | Stmt::Typedef { .. } => {}
         }
     }
@@ -12173,7 +12188,7 @@ fn substitute_bool_locals_in_stmts(
             | Stmt::Break
             | Stmt::Continue
             | Stmt::Goto(_)
-            | Stmt::EnumDecl(_)
+            | Stmt::Line(_) | Stmt::EnumDecl(_)
             | Stmt::Typedef { .. } => {}
             Stmt::VarDecl { name, ty, init, is_static, .. } => {
                 invalidate_bool_env(env, &changed);
@@ -12423,7 +12438,7 @@ fn substitute_single_use_pure_locals_in_stmts(
             | ast::Stmt::Break
             | ast::Stmt::Continue
             | ast::Stmt::Goto(_)
-            | ast::Stmt::EnumDecl(_)
+            | ast::Stmt::Line(_) | ast::Stmt::EnumDecl(_)
             | ast::Stmt::Typedef { .. } => {}
         }
     }
@@ -13082,7 +13097,7 @@ fn collect_local_decl_names(
             | ast::Stmt::Break
             | ast::Stmt::Continue
             | ast::Stmt::Goto(_)
-            | ast::Stmt::EnumDecl(_)
+            | ast::Stmt::Line(_) | ast::Stmt::EnumDecl(_)
             | ast::Stmt::Typedef { .. } => {}
         }
     }
@@ -13192,7 +13207,7 @@ fn collect_stmt_address_taken_idents(
         | ast::Stmt::Break
         | ast::Stmt::Continue
         | ast::Stmt::Goto(_)
-        | ast::Stmt::EnumDecl(_)
+        | ast::Stmt::Line(_) | ast::Stmt::EnumDecl(_)
         | ast::Stmt::Typedef { .. } => {}
     }
 }
@@ -13316,7 +13331,7 @@ fn collect_stmt_live_seed(stmt: &ast::Stmt, live: &mut crate::det_hash::HashSet<
         | ast::Stmt::Break
         | ast::Stmt::Continue
         | ast::Stmt::Goto(_)
-        | ast::Stmt::EnumDecl(_)
+        | ast::Stmt::Line(_) | ast::Stmt::EnumDecl(_)
         | ast::Stmt::Typedef { .. } => {}
     }
 }
@@ -13567,7 +13582,7 @@ fn collect_nested_local_decl_names(stmt: &ast::Stmt, out: &mut crate::det_hash::
         | ast::Stmt::Break
         | ast::Stmt::Continue
         | ast::Stmt::Goto(_)
-        | ast::Stmt::EnumDecl(_)
+        | ast::Stmt::Line(_) | ast::Stmt::EnumDecl(_)
         | ast::Stmt::Typedef { .. } => {}
     }
 }
@@ -13619,7 +13634,7 @@ fn collect_shadowing_local_decl_names(
         | ast::Stmt::Break
         | ast::Stmt::Continue
         | ast::Stmt::Goto(_)
-        | ast::Stmt::EnumDecl(_)
+        | ast::Stmt::Line(_) | ast::Stmt::EnumDecl(_)
         | ast::Stmt::Typedef { .. } => {}
     }
 }
@@ -13839,7 +13854,7 @@ fn stmt_contains_pointer_store(stmt: &ast::Stmt) -> bool {
         | Stmt::Break
         | Stmt::Continue
         | Stmt::Goto(_)
-        | Stmt::EnumDecl(_)
+        | Stmt::Line(_) | Stmt::EnumDecl(_)
         | Stmt::Typedef { .. } => false,
     }
 }
@@ -14104,7 +14119,7 @@ fn collect_same_level_local_facts(
         | ast::Stmt::Break
         | ast::Stmt::Continue
         | ast::Stmt::Goto(_)
-        | ast::Stmt::EnumDecl(_)
+        | ast::Stmt::Line(_) | ast::Stmt::EnumDecl(_)
         | ast::Stmt::Typedef { .. } => {}
     }
 }
@@ -14262,7 +14277,7 @@ fn collect_stmt_all_ident_mentions(stmt: &ast::Stmt, out: &mut crate::det_hash::
         | ast::Stmt::Break
         | ast::Stmt::Continue
         | ast::Stmt::Goto(_)
-        | ast::Stmt::EnumDecl(_)
+        | ast::Stmt::Line(_) | ast::Stmt::EnumDecl(_)
         | ast::Stmt::Typedef { .. } => {}
     }
 }
@@ -14334,7 +14349,7 @@ fn substitute_single_use_pure_locals_in_stmt_header(
         | ast::Stmt::Break
         | ast::Stmt::Continue
         | ast::Stmt::Goto(_)
-        | ast::Stmt::EnumDecl(_)
+        | ast::Stmt::Line(_) | ast::Stmt::EnumDecl(_)
         | ast::Stmt::Typedef { .. } => {}
     }
 }
@@ -14729,7 +14744,7 @@ fn simplify_signed_char_unsigned_range_compares_in_stmts(
             | ast::Stmt::Break
             | ast::Stmt::Continue
             | ast::Stmt::Goto(_)
-            | ast::Stmt::EnumDecl(_)
+            | ast::Stmt::Line(_) | ast::Stmt::EnumDecl(_)
             | ast::Stmt::Typedef { .. } => {}
         }
     }
@@ -15271,7 +15286,7 @@ fn collect_stmt_address_taken_names(stmt: &ast::Stmt, out: &mut crate::det_hash:
         | Stmt::Break
         | Stmt::Continue
         | Stmt::Goto(_)
-        | Stmt::EnumDecl(_)
+        | Stmt::Line(_) | Stmt::EnumDecl(_)
         | Stmt::Typedef { .. } => {}
     }
 }
@@ -15349,7 +15364,7 @@ fn collect_stmt_assigned_names(stmt: &ast::Stmt, out: &mut Vec<String>) {
         | Stmt::Break
         | Stmt::Continue
         | Stmt::Goto(_)
-        | Stmt::EnumDecl(_)
+        | Stmt::Line(_) | Stmt::EnumDecl(_)
         | Stmt::Typedef { .. } => {}
     }
 }
@@ -15538,7 +15553,7 @@ fn prune_unused_side_effect_free_local_inits_in_stmts(
             | Stmt::Break
             | Stmt::Continue
             | Stmt::Goto(_)
-            | Stmt::EnumDecl(_)
+            | Stmt::Line(_) | Stmt::EnumDecl(_)
             | Stmt::Typedef { .. } => {}
         }
     }
@@ -15694,7 +15709,7 @@ fn collect_stmt_ident_uses(stmt: &ast::Stmt, out: &mut HashMap<String, ()>) {
         | Stmt::Break
         | Stmt::Continue
         | Stmt::Goto(_)
-        | Stmt::EnumDecl(_)
+        | Stmt::Line(_) | Stmt::EnumDecl(_)
         | Stmt::Typedef { .. } => {}
     }
 }
@@ -16693,7 +16708,7 @@ fn fold_const_switch_calls_in_stmt(
         | Break
         | Continue
         | Goto(_)
-        | EnumDecl(_)
+        | Line(_) | EnumDecl(_)
         | Typedef { .. } => {}
         VarDecl { init, vla_dim, .. } => {
             if let Some(e) = init {
@@ -16927,7 +16942,7 @@ fn collect_all_ident_uses_in_stmt(stmt: &ast::Stmt, uses: &mut crate::det_hash::
         | ast::Stmt::Break
         | ast::Stmt::Continue
         | ast::Stmt::Goto(_)
-        | ast::Stmt::EnumDecl(_)
+        | ast::Stmt::Line(_) | ast::Stmt::EnumDecl(_)
         | ast::Stmt::Typedef { .. } => {}
     }
 }
@@ -17299,7 +17314,7 @@ fn transform_guarded_stmt(
         | Continue
         | Goto(_)
         | DefaultLabel
-        | EnumDecl(_)
+        | Line(_) | EnumDecl(_)
         | Typedef { .. } => {}
         VarDecl { init, vla_dim, .. } => {
             if let Some(e) = init {
@@ -17554,7 +17569,7 @@ fn names_in_stmts(stmts: &[ast::Stmt], out: &mut HashSet<String>) {
             }
             Stmt::Block(body) | Stmt::DeclGroup(body) => names_in_stmts(body, out),
             Stmt::Label(_, inner) => names_in_stmts(std::slice::from_ref(inner.as_ref()), out),
-            Stmt::EnumDecl(_) | Stmt::Return(None) | Stmt::DefaultLabel | Stmt::Break | Stmt::Continue | Stmt::Goto(_) => {}
+            Stmt::Line(_) | Stmt::EnumDecl(_) | Stmt::Return(None) | Stmt::DefaultLabel | Stmt::Break | Stmt::Continue | Stmt::Goto(_) => {}
         }
     }
 }
@@ -17848,7 +17863,8 @@ pub(crate) fn check_call_arity(unit: &ast::TranslationUnit) -> Result<()> {
             defined.insert(&f.name, (k, f.params.len(), f.is_variadic));
         }
     }
-    let mut bad: Option<String> = None;
+    let bad: std::cell::RefCell<Option<String>> = std::cell::RefCell::new(None);
+    let mut bad_at: Option<ast::Loc> = None;
     for (at, func) in unit.functions.iter().enumerate() {
         let mut check = |name: &str, n: usize| {
             let want = declared.get(name).copied().or_else(|| {
@@ -17856,22 +17872,32 @@ pub(crate) fn check_call_arity(unit: &ast::TranslationUnit) -> Result<()> {
             });
             if let Some((want, variadic)) = want {
                 let ok = if variadic { n >= want } else { n == want };
-                if !ok && bad.is_none() {
-                    bad = Some(format!(
-                        "too {} arguments to function '{name}': {n} given, {}{want} expected",
+                if !ok && bad.borrow().is_none() {
+                    *bad.borrow_mut() = Some(format!(
+                        "too {} arguments to function '{name}': {n} given, {}{want} expected (C99 6.5.2.2p2)",
                         if n < want { "few" } else { "many" },
                         if variadic { "at least " } else { "" }
                     ));
                 }
             }
         };
-        for stmt in &func.body {
-            count_stmt_calls(stmt, &mut check);
-        }
+        // Each statement's own expressions, at its place.
+        ast::walk_placed(&func.body, &mut None, &mut |s, place| {
+            if bad.borrow().is_some() {
+                return;
+            }
+            for e in ast::own_exprs(s) {
+                count_expr_calls(e, &mut check);
+            }
+            if bad.borrow().is_some() {
+                bad_at = place.cloned();
+            }
+        });
     }
-    match bad {
-        Some(msg) => Err(crate::error::Error::Compile { msg }),
-        None => Ok(()),
+    match (bad.into_inner(), bad_at) {
+        (Some(msg), Some(at)) => Err(at.error(msg)),
+        (Some(msg), None) => Err(crate::error::Error::Compile { msg }),
+        _ => Ok(()),
     }
 }
 
@@ -17944,7 +17970,7 @@ fn count_stmt_calls(stmt: &ast::Stmt, counts: &mut dyn FnMut(&str, usize)) {
         | Break
         | Continue
         | Goto(_)
-        | EnumDecl(_)
+        | Line(_) | EnumDecl(_)
         | Typedef { .. } => {}
         VarDecl { init, vla_dim, .. } => {
             if let Some(e) = init {
@@ -18212,7 +18238,7 @@ fn inline_stmt(
             inline_void_fns,
             function_names,
         ),
-        DefaultLabel | Break | Continue | Goto(_) | EnumDecl(_) | Typedef { .. } => {}
+        DefaultLabel | Break | Continue | Goto(_) | Line(_) | EnumDecl(_) | Typedef { .. } => {}
     }
 }
 
@@ -18650,7 +18676,7 @@ fn inlineable_no_call_void_stmt(stmt: &ast::Stmt) -> bool {
         | ast::Stmt::Return(Some(_))
         | ast::Stmt::Goto(_)
         | ast::Stmt::Label(_, _)
-        | ast::Stmt::EnumDecl(_)
+        | ast::Stmt::Line(_) | ast::Stmt::EnumDecl(_)
         | ast::Stmt::Typedef { .. } => false,
         ast::Stmt::Expr(expr) | ast::Stmt::CaseLabel(expr) => !expr_contains_call(expr),
         ast::Stmt::VarDecl {
@@ -18882,7 +18908,7 @@ fn prune_unused_byte_pointer_alias_inits_in_stmts(
             | ast::Stmt::Break
             | ast::Stmt::Continue
             | ast::Stmt::Goto(_)
-            | ast::Stmt::EnumDecl(_)
+            | ast::Stmt::Line(_) | ast::Stmt::EnumDecl(_)
             | ast::Stmt::Typedef { .. } => {}
         }
     }
@@ -19109,6 +19135,7 @@ fn substitute_inline_stmt(
             Box::new(substitute_inline_stmt(inner, subst)),
         ),
         EnumDecl(items) => EnumDecl(items.clone()),
+        Line(l) => Line(l.clone()),
         Typedef { name, ty, vla_dim } => Typedef {
             name: name.clone(),
             ty: ty.clone(),
@@ -19448,7 +19475,7 @@ fn stmt_names_any(stmt: &ast::Stmt, f: &mut dyn FnMut(&str) -> bool) -> bool {
         | Break
         | Continue
         | Goto(_)
-        | EnumDecl(_)
+        | Line(_) | EnumDecl(_)
         | Typedef { .. } => false,
         VarDecl { init, vla_dim, .. } => {
             init.as_ref().is_some_and(|e| expr_names_any(e, f))
@@ -20114,7 +20141,7 @@ fn collect_stmt_refs(
         }
         CaseLabel(e) => collect_expr_refs(e, fns, out),
         Label(_, inner) => collect_stmt_refs(inner, fns, out),
-        DefaultLabel | Break | Continue | Goto(_) | EnumDecl(_) | Typedef { .. } => {}
+        DefaultLabel | Break | Continue | Goto(_) | Line(_) | EnumDecl(_) | Typedef { .. } => {}
     }
 }
 
@@ -25950,6 +25977,91 @@ mod tests {
         ] {
             assert!(compile(src).is_ok(), "refused: {src}: {:?}", compile(src).err());
         }
+    }
+
+    /// A refusal names the rule broken, at the line where it is broken:
+    /// the first in the source of all the checks find, an operand's
+    /// before its operator's, a declarator's line, not its initializer's.
+    #[test]
+    fn errors_name_their_rule_at_their_line() {
+        let compile = |src: &str| crate::compile_to_asm(src, "c.c", &Default::default());
+        let mut bad = Vec::new();
+        for (src, line, why) in [
+            // Constraints, not syntax errors.
+            ("int f(void) = 0;", 1, "a function, given an initializer (C99 6.7.8p3)"),
+            ("int f(void)[2];", 1, "function returning an array (C99 6.7.5.3p1)"),
+            ("int f(void)(void);", 1, "function returning a function (C99 6.7.5.3p1)"),
+            ("int f { return 0; }", 1, "declares no function (C99 6.9.1p2)"),
+            ("typedef int F(void);\nF f { return 0; }", 2, "from a typedef name, not its declarator (C99 6.9.1p2)"),
+            ("typedef int f(void) { return 0; }", 1, "storage class typedef (C99 6.9.1p4)"),
+            ("typedef int T = 1;", 1, "a typedef name, given an initializer"),
+            ("int f(int a) int a; { return a; }", 1, "declaration list after"),
+            ("void g(void) { extern int e = 1; }", 1, "(C99 6.7.8p5)"),
+            ("struct s { int f(void); };", 1, "a member of function type (C99 6.7.2.1p2)"),
+            ("struct s { int a; void x[2]; };", 1, "an array of void (C99 6.7.5.2p1)"),
+            ("int;", 1, "declares nothing (C99 6.7p2)"),
+            ("static int;", 1, "declares nothing (C99 6.7p2)"),
+            ("_Bool _Complex b;", 1, "(C99 6.7.2p2)"),
+            ("long enum e { A } x;", 1, "(C99 6.7.2p2)"),
+            ("const x = 1;", 1, "no type specifier (C99 6.7.2p2)"),
+            ("int f(const);", 1, "with no type specifier, before `)` (C99 6.7.2p2)"),
+            ("int f(a) int; { return 0; }", 1, "no declarator (C99 6.9.1p6)"),
+            ("int f(a) int a = 1; { return a; }", 1, "an initializer for parameter `a` (C99 6.9.1p6)"),
+            ("int f(a) extern int a; { return a; }", 1, "register is the only storage class (C99 6.9.1p6)"),
+            ("int f(x) int x[](); { return 0; }", 1, "an array of functions (C99 6.7.5.2p1)"),
+            ("int (a[2])(void);", 1, "an array of functions (C99 6.7.5.2p1)"),
+            ("int f(a, b);", 1, "that is no part of a definition (C99 6.7.5.3p3)"),
+            ("void g(void) { for (static int i = 0; i < 2; i++) ; }", 1, "(C99 6.8.5p3)"),
+            ("int a[*];", 1, "outside a function prototype (C99 6.7.5.2p4)"),
+            ("void f(int a[static]);", 1, "with no size (C99 6.7.5p1)"),
+            ("void f(int a[static *]);", 1, "with no size (C99 6.7.5p1)"),
+            ("int g(void) { return (int (void))0; }", 1, "function type (C99 6.5.4p2"),
+            ("void g(void) { int h(void) { return 1; } }", 1, "defined inside a function"),
+            // Lines: the first error in the source, wherever it is found.
+            ("void f(void);\nvoid g(void) {\n  (void)sizeof (f);\n  (void)sizeof (void (void));\n}", 3, "sizeof of a function"),
+            ("int g(void)\n{\n  int c;\n  int\n    c\n    = 1;\n  return c;\n}", 5, "declared twice in one scope (C99 6.7p3)"),
+            ("typedef char a[N];", 1, "'N' undeclared (C99 6.5.1p2)"),
+            ("int a[POS2];", 1, "'POS2' undeclared (C99 6.5.1p2)"),
+            // Reasons.
+            ("int g(void) { int a; a = &5; return a; }", 1, "& of what is no lvalue (C99 6.5.3.2p1)"),
+            ("int g(int *p, int *q) { return (p + 1) + (q + 1); }", 1, "(C99 6.5.6p2)"),
+            ("int g(void) { return ++5; }", 1, "prefix increment or decrement of what is no lvalue (C99 6.5.3.1p1)"),
+            ("int g(void) { return 5--; }", 1, "postfix increment or decrement of what is no lvalue (C99 6.5.2.4p1)"),
+            ("enum { E1 }; int g(void) { return ++E1; }", 1, "no lvalue (C99 6.5.3.1p1)"),
+            ("void sf(void); void g(void) { sf++; }", 1, "increment or decrement of a function"),
+            ("int x = -1 << 0;", 1, "a left shift of a negative value"),
+            ("int g(int i) { switch (i) { case 65536 * 65536: return 0; } return 1; }", 1, "(C99 6.6p4)"),
+            ("struct S { int a; }; void g(void) { struct S s = 1; (void)s; }", 1, "(C99 6.7.8p13)"),
+            ("int a = { .x = 1 };", 1, "for an object of no structure or union type (C99 6.7.8p7)"),
+            ("void g(void) { int a = { .x = 1 }; (void)a; }", 1, "for an object of no structure or union type (C99 6.7.8p7)"),
+            ("void g(void) { int a = { [0] = 1 }; (void)a; }", 1, "for an object of no array type (C99 6.7.8p6)"),
+            ("float _Complex z; int g(void) { return z < z; }", 1, "(C99 6.5.8p2)"),
+            ("int g(int n) { __builtin_va_start_sel(); return n; }", 1, "(C99 7.15.1.4p4)"),
+            ("#if 1 += 2\n#endif\nint x;", 1, "(C99 6.6p3, 6.10.1p1)"),
+            ("#if \"0\"\n#endif\nint x;", 1, "a string literal, in #if"),
+            ("#if '\\x'\n#endif\nint x;", 1, "(C99 6.4.4.4p1)"),
+            ("#include \"\"\nint x;", 1, "an empty header name"),
+            ("#line 5 L\"x.c\"\nint x;", 1, "(C99 6.10.4p1)"),
+            ("int x = 1 # 2;", 1, "outside a preprocessing directive"),
+            ("int x = 1 %: 2;", 1, "outside a preprocessing directive"),
+        ] {
+            let msg = compile(src).map(|_| String::new()).unwrap_or_else(|e| e.to_string());
+            if !(msg.contains(why) && msg.contains(&format!("c.c:{line}:"))) {
+                bad.push(format!("{src}: {msg}"));
+            }
+        }
+        assert!(bad.is_empty(), "{}", bad.join("\n"));
+        for src in [
+            // Compatible: the earlier declaration's size left out.
+            "int (*f1(void))[];\nint (*f1(void))[5];",
+            // A tag a definition's parameter list declares is in scope in
+            // its body (C99 6.2.1p4).
+            "int foo(struct S { int i; } s) { struct S t = s; return t.i + (int)sizeof(struct S); }",
+        ] {
+            compile(src).unwrap_or_else(|e| panic!("{src}: {e}"));
+        }
+        // A UTF-8 byte order mark is no character of the source.
+        assert_eq!(crate::source_text(b"\xef\xbb\xbfint x;"), "int x;");
     }
 
     #[test]

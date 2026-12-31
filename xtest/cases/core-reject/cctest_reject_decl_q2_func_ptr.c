@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-int (*restrict f)(void);
+int (*restrict f)(void); /* @error "restrict on a pointer.*\(C99 6\.7\.3p2\)" */
 
 int test_main(void)
 {

@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-struct s { inline int a; };
+struct s { inline int a; }; /* @error "a storage class or.*\(C99 6\.7\.2\.1p1, 6\.7\.4p2\)" */
 
 int test_main(void)
 {

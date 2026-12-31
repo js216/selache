@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-int f(a) int a = 1; { return a; }
+int f(a) int a = 1; { return a; } /* @error "an initializer for parameter.*\(C99 6\.9\.1p6\)" */
 
 int test_main(void)
 {

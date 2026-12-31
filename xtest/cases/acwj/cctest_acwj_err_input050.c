@@ -10,5 +10,5 @@
 int main() {
  char *a;
  char *b;
- a= a + b;
+ a= a + b; /* @error "\+ of operands it.*\(C99 6\.5\.6p2\)" */
 }

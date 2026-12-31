@@ -5,4 +5,4 @@
 /* @rejects */
 
 double g(double);
-long double (*fp)(long double) = g;
+long double (*fp)(long double) = g; /* @error "pointers to incompatible types.*\(C99 6\.5\.16\.1p1\)" */

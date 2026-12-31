@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-int f(void)(void);
+int f(void)(void); /* @error "declared a function returning.*\(C99 6\.7\.5\.3p1\)" */
 
 int test_main(void)
 {

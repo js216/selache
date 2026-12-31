@@ -4,4 +4,4 @@
 
 /* @rejects */
 
-int char x;
+int char x; /* @error "is not a type.*\(C99 6\.7\.2p2\)" */

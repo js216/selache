@@ -16,7 +16,7 @@ struct s1
   struct
   {
     int x; /* { dg-error "duplicate member" } */
-  };
+  }; /* @error "a member declaration declares no member: C99 has no anonymous structs or unions" */
 };
 
 struct s2

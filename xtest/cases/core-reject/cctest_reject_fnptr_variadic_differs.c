@@ -5,7 +5,7 @@
 /* @rejects */
 
 int h(int, ...);
-int (*p)(int) = h;
+int (*p)(int) = h; /* @error "pointers to incompatible types.*\(C99 6\.5\.16\.1p1\)" */
 
 int test_main(void)
 {

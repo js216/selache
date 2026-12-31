@@ -7,4 +7,4 @@
 
 /* { dg-do compile } */
 /* { dg-options "" } */
-_Bool b = --0i == 0; /* { dg-error "lvalue required as decrement operand" } */
+_Bool b = --0i == 0; /* { dg-error "lvalue required as decrement operand" } */ /* @error "a preprocessing number that.*\(C99 6\.4p2, 6\.4\.8\)" */

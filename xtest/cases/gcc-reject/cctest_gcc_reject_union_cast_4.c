@@ -7,7 +7,7 @@
 
 /* PR c/35748 */
 
-union U { void x[1]; }; /* { dg-error "array of voids" } */
+union U { void x[1]; }; /* { dg-error "array of voids" } */ /* @error "an array of void.*\(C99 6\.7\.5\.2p1\)" */
 
 void foo()
 {

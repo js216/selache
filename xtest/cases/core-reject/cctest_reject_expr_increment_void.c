@@ -8,6 +8,6 @@ extern void ve;
 
 int test_main(void)
 {
-    ve++;
+    ve++; /* @error "increment or decrement of.*\(C99 6\.5\.2\.4p1, 6\.5\.3\.1p1\)" */
     return 0;
 }

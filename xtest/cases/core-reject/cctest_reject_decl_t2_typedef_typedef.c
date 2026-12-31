@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-typedef int T; typedef int U; T U x;
+typedef int T; typedef int U; T U x; /* @error "redeclared as a different.*\(C99 6\.7p3, 6\.7p4\)" */
 
 int test_main(void)
 {

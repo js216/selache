@@ -7,5 +7,5 @@
 int test_main(void)
 {
     return 0;
-    return;
+    return; /* @error "with no value in.*\(C99 6\.8\.6\.4p1\)" */
 }

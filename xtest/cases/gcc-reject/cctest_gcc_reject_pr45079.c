@@ -11,7 +11,7 @@
 void
 foo (const char *p, int cond, int a, int b)
 {
-  p[cond ? a : b] = '\0';	/* { dg-error "assignment of read-only location" } */
+  p[cond ? a : b] = '\0';	/* { dg-error "assignment of read-only location" } */ /* @error "assignment to a const.*\(C99 6\.5\.16p2\)" */
 }
 
 /* { dg-bogus "not supported by" "" { target *-*-* } 0 } */

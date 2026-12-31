@@ -5,4 +5,4 @@
 /* @rejects */
 
 long double g(void);
-double (*h(void))(void) { return g; }
+double (*h(void))(void) { return g; } /* @error "pointers to incompatible types.*\(C99 6\.5\.16\.1p1\)" */

@@ -7,7 +7,7 @@
 int test_main(void)
 {
     int n = 3;
-    goto l;
+    goto l; /* @error "goto l in test_main.*\(C99 6\.8\.6\.1p1\)" */
     {
         int a[n];
     l:  a[0] = 1;

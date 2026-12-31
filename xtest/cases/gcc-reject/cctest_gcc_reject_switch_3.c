@@ -14,6 +14,6 @@ int foo(int i)
   switch (i)
     case 3:
       return 1;
-    case 4:      /* { dg-error "not within a switch statement" } */
+    case 4:      /* { dg-error "not within a switch statement" } */ /* @error "case outside a switch.*\(C99 6\.8\.1p2\)" */
       return 1;
 }

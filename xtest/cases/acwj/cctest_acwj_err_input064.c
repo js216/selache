@@ -5,4 +5,4 @@
 
 /* @rejects */
 
-enum fred var3;
+enum fred var3; /* @error "before its enumerators.*\(C99 6\.7\.2\.3p3\)" */

@@ -10,7 +10,7 @@
 
 void foo()
 {
-   +;  /* { dg-error "expected expression" } */
+   +;  /* { dg-error "expected expression" } */ /* @error "expected an expression, got `;`" */
    +;  /* { dg-error "expected expression" } */
 }
 

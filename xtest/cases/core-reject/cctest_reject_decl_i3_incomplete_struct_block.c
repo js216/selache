@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-struct t; void f(void) { struct t x = { 0 }; }
+struct t; void f(void) { struct t x = { 0 }; } /* @error "has.*\(C99 6\.7p7\)" */
 
 int test_main(void)
 {

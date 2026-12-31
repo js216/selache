@@ -13,7 +13,7 @@ main ()
 {
 #pragma unknown
   {
-    error;
+    error; /* @error "undeclared.*\(C99 6\.5\.1p2\)" */
   /* { dg-error "undeclared" "undeclared-variable message" { target *-*-* } .-1 } */
   /* { dg-message "function it appears in" "reminder message" { target *-*-* } .-2 } */ 
   }

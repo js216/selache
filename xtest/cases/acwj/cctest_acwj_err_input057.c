@@ -6,4 +6,4 @@
 /* @rejects */
 
 struct fred { int x;  } ;
-struct fred { char y; } ;
+struct fred { char y; } ; /* @error "tag.*\(C99 6\.7\.2\.3p1\)" */

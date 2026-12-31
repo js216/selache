@@ -9,6 +9,6 @@
 /* { dg-do compile } */
 /* { dg-options "" } */
 
-enum E e;  /* { dg-error "storage size of 'e' isn't known" } */
+enum E e;  /* { dg-error "storage size of 'e' isn't known" } */ /* @error "before its enumerators.*\(C99 6\.7\.2\.3p3\)" */
 int a[10];
 int i = a[e]; /* { dg-error "has an incomplete type" } */

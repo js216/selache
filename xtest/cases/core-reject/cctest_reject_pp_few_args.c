@@ -5,4 +5,4 @@
 /* @rejects */
 
 #define f(a, b) a
-int x = f(1);
+int x = f(1); /* @error "macro.*\(C99 6\.10\.3p4\)" */

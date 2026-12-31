@@ -12,6 +12,6 @@
 void
 foo (void)
 {
-  __attribute__ ((__vector_size__ (4 * sizeof (unsigned)))) __int128 b;	/* { dg-error "is not supported on this target" } */
+  __attribute__ ((__vector_size__ (4 * sizeof (unsigned)))) __int128 b;	/* { dg-error "is not supported on this target" } */ /* @error "expected `;`, got `__int128`" */
   0 != b;
 }

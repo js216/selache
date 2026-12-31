@@ -9,7 +9,7 @@ int g(void);
 int test_main(void)
 {
     switch (0) {
-    case g():
+    case g(): /* @error "a case label that.*\(C99 6\.8\.4\.2p3\)" */
         break;
     }
     return 0;

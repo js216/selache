@@ -13,4 +13,4 @@
 /* { dg-options "" } */
 
 void foo (void);
-void bar (void) { ((long (*)(int))foo) (); } /* { dg-error "too few arguments to function" } */
+void bar (void) { ((long (*)(int))foo) (); } /* { dg-error "too few arguments to function" } */ /* @error "too few arguments to.*\(C99 6\.5\.2\.2p2\)" */

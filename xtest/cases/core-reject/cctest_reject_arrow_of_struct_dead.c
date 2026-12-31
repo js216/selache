@@ -11,7 +11,7 @@ struct s {
 static int f(struct s b)
 {
     if (0)
-        return b->x;
+        return b->x; /* @error "of what is no.*\(C99 6\.5\.2\.3p2\)" */
     return 0;
 }
 

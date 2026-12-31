@@ -4,5 +4,5 @@
 
 /* @rejects */
 
-typedef unsigned __attribute__((__vector_size__(8))) V;
+typedef unsigned __attribute__((__vector_size__(8))) V; /* @error "__attribute__\(\(vector_size\)\) is not supported" */
 V f(V a) { return a; }

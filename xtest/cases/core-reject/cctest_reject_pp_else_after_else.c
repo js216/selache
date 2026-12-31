@@ -6,6 +6,6 @@
 
 #if 1
 #else
-#else
+#else /* @error "#else after #else.*\(C99 6\.10p1\)" */
 #endif
 int x;

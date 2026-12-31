@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-static int k; inline int f(void) { return k; } int g(void) { return f(); }
+static int k; inline int f(void) { return k; } int g(void) { return f(); } /* @error "inline definition of.*\(C99 6\.7\.4p3\)" */
 
 int test_main(void)
 {

@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-int f { return 0; }
+int f { return 0; } /* @error "a function body after.*\(C99 6\.9\.1p2\)" */
 
 int test_main(void)
 {

@@ -12,5 +12,5 @@ PATTERN:
 .
 */
 
-#define M(x) x##
+#define M(x) x## /* @error "## at an end.*\(C99 6\.10\.3\.3p1\)" */
 #define N(x) ##x

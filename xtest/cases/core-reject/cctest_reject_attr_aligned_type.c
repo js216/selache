@@ -4,5 +4,5 @@
 
 /* @rejects */
 
-typedef struct x { int a; int b; } __attribute__((aligned(16))) X;
+typedef struct x { int a; int b; } __attribute__((aligned(16))) X; /* @error "__attribute__\(\(aligned\)\) on a type, a member or a local is not supported: selcc aligns" */
 X xs[2];

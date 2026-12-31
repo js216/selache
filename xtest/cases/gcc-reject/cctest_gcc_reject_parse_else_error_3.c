@@ -11,7 +11,7 @@
 int f()
 {
 
-  else  /* { dg-error "'else' without a previous 'if'" } */
+  else  /* { dg-error "'else' without a previous 'if'" } */ /* @error "expected an expression, got `else`" */
     {
       return 0;
     }

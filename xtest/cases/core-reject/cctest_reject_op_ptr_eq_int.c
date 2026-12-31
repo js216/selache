@@ -8,5 +8,5 @@ int test_main(void)
 {
     int x;
     int *p = &x;
-    return p == 5;
+    return p == 5; /* @error "a pointer compared with.*\(C99 6\.5\.9p2\)" */
 }

@@ -12,5 +12,5 @@ static int g(int x)
 int main(void)
 {
     int (*p)(int) = g;
-    return (&p)(1);
+    return (&p)(1); /* @error "a call of what.*\(C99 6\.5\.2\.2p1\)" */
 }

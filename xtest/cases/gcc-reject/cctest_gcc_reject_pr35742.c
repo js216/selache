@@ -14,7 +14,7 @@ void
 foo ()
 {
   for (;;)
-    ({break;})();	/* { dg-error "is not a function" } */
+    ({break;})();	/* { dg-error "is not a function" } */ /* @error "`\(\{ \.\.\. \}\)` is a GNU statement expression, not C99" */
   for (;;)
     ({continue;})();	/* { dg-error "is not a function" } */
 }

@@ -11,4 +11,4 @@
 /* { dg-options "" } */
 int main(void)
 {
-int a; /* { dg-error "expected" } */
+int a; /* { dg-error "expected" } */ /* @error "expected an expression, got the end of the file" */

@@ -4,4 +4,4 @@
 
 /* @rejects */
 
-int \u0041x;
+int \u0041x; /* @error "a universal character name.*\(C99 6\.4\.3p2\)" */

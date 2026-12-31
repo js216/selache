@@ -8,6 +8,6 @@ int test_main(void)
 {
     char *p;
     int i = 0;
-    p = i;
+    p = i; /* @error "an integer converted to.*\(C99 6\.5\.16\.1p1\)" */
     return p != 0;
 }

@@ -11,7 +11,7 @@
 struct A
 {
   int i;
-  void x[1];  /* { dg-error "array of voids" } */
+  void x[1];  /* { dg-error "array of voids" } */ /* @error "an array of void.*\(C99 6\.7\.5\.2p1\)" */
 };
 
 void foo(struct A a) {}

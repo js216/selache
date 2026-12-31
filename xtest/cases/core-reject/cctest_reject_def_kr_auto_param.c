@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-int f(a) auto int a; { return a; }
+int f(a) auto int a; { return a; } /* @error "in a.*\(C99 6\.9\.1p6\)" */
 
 int test_main(void)
 {

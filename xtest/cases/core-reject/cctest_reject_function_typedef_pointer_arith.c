@@ -14,5 +14,5 @@ static int g(int x)
 int main(void)
 {
     F *p = g;
-    return (p + 1) != 0;
+    return (p + 1) != 0; /* @error "\+ of operands it.*\(C99 6\.5\.6p2\)" */
 }

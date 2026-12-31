@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-static int f(int a[2][static 3])
+static int f(int a[2][static 3]) /* @error "static or a qualifier.*\(C99 6\.7\.5\.2p1\)" */
 {
     return a[0][0];
 }

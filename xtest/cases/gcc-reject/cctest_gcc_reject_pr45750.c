@@ -13,7 +13,7 @@ struct S
   int i;
 };
 
-int invalid[] = 0; /* { dg-error "invalid initializer" } */
+int invalid[] = 0; /* { dg-error "invalid initializer" } */ /* @error "an array initialized from.*\(C99 6\.7\.8p16\)" */
 
 void foo (void)
 {

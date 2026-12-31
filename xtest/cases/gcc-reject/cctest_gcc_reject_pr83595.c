@@ -12,5 +12,5 @@
 void
 foo ()
 {
-  (())((int){0);	/* { dg-error "expected expression before" } */
+  (())((int){0);	/* { dg-error "expected expression before" } */ /* @error "expected an expression, got `\)`" */
 }

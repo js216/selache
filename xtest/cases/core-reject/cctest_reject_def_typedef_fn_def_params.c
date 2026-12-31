@@ -5,7 +5,7 @@
 /* @rejects */
 
 typedef int F(int);
-F f { return 0; }
+F f { return 0; } /* @error "defined with its function.*\(C99 6\.9\.1p2\)" */
 
 int test_main(void)
 {

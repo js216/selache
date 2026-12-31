@@ -14,5 +14,5 @@ int a;
 void fun ()
 {
 	a = 0;
-	a = ({}); /* { dg-error "invalid use of void expression" "void stmt expr" } */
+	a = ({}); /* { dg-error "invalid use of void expression" "void stmt expr" } */ /* @error "`\(\{ \.\.\. \}\)` is a GNU statement expression, not C99" */
 }

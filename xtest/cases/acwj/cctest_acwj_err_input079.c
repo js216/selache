@@ -10,7 +10,7 @@ int main() {
   switch(x) {
     case 1: { x= 2; }
     case 2: { x= 2; }
-    case 1: { x= 2; }
+    case 1: { x= 2; } /* @error "case 1 twice in.*\(C99 6\.8\.4\.2p3\)" */
     default: { x= 2; }
   }
 }

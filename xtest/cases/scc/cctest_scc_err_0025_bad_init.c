@@ -11,7 +11,7 @@ PATTERN:
 .
 */
 
-char s2[2] = "foo";
+char s2[2] = "foo"; /* @error "a string of 3.*\(C99 6\.7\.8p2\)" */
 
 int
 test_main(void)

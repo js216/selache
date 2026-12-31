@@ -5,4 +5,4 @@
 /* @rejects */
 
 struct s { int a; };
-int f(struct s v) { return v < 1; }
+int f(struct s v) { return v < 1; } /* @error "a relation of a.*\(C99 6\.5\.8p2\)" */

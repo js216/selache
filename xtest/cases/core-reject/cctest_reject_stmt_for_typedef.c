@@ -5,7 +5,7 @@
 /* @rejects */
 
 struct s { int a; }; union u { int a; }; void v(void); int arr[2]; float fl; float _Complex z; int *p; unsigned char uc; long long ll;
-void f(void) { for (typedef int T; ; ) break; }
+void f(void) { for (typedef int T; ; ) break; } /* @error "in a for.*\(C99 6\.8\.5p3\)" */
 
 int test_main(void)
 {

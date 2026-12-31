@@ -15,7 +15,7 @@
 int
 foo (char *m, int i)
 {
-  if (isdigit (m[0])) /* { dg-error "implicit declaration of function" } */
+  if (isdigit (m[0])) /* { dg-error "implicit declaration of function" } */ /* @error "implicit declaration of function.*\(C99 6\.5\.1p2, 6\.5\.2\.2p1\)" */
   /* { dg-begin-multiline-output "" }
    11 |   if (isdigit (m[0]))
       |       ^~~~~~~

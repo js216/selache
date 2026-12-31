@@ -4,4 +4,4 @@
 
 /* @rejects */
 
-int t(char *p, signed char *q) { return (int)(p - q); }
+int t(char *p, signed char *q) { return (int)(p - q); } /* @error "a difference of pointers.*\(C99 6\.5\.6p3\)" */

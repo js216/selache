@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-int v = 08;
+int v = 08; /* @error "an octal constant with.*\(C99 6\.4\.4\.1p1\)" */
 
 int test_main(void)
 {

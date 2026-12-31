@@ -15,7 +15,7 @@
 
 int test_1 (const char *p, const char *q)
 {
-  return (p + 1) + (q + 1); /* { dg-error "invalid operands" } */
+  return (p + 1) + (q + 1); /* { dg-error "invalid operands" } */ /* @error "\+ of operands it.*\(C99 6\.5\.6p2\)" */
 /* { dg-begin-multiline-output "" }
    return (p + 1) + (q + 1);
           ~~~~~~~ ^ ~~~~~~~

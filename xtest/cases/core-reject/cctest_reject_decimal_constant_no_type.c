@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-unsigned long long v = 9223372036854775808;
+unsigned long long v = 9223372036854775808; /* @error "a decimal constant past.*\(C99 6\.4\.4p2, 6\.4\.4\.1p5\)" */
 
 int test_main(void)
 {

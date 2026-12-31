@@ -5,7 +5,7 @@
 /* @rejects */
 
 struct x {
-    char *(*bar)(...);
+    char *(*bar)(...); /* @error "with no parameter before.*\(C99 6\.7\.5\)" */
 };
 
 int test_main(void)

@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-int static extern a;
+int static extern a; /* @error "two storage classes in.*\(C99 6\.7\.1p2\)" */
 
 int test_main(void)
 {

@@ -11,5 +11,5 @@ PATTERN:
 .
 */
 
-#define X(
+#define X( /* @error "unterminated parameter list in #define" */
 

@@ -5,4 +5,4 @@
 /* @rejects */
 
 int g(void);
-int f(int *p) { return p == g; }
+int f(int *p) { return p == g; } /* @error "== or != of.*\(C99 6\.5\.9p2\)" */

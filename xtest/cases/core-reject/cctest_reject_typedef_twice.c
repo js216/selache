@@ -5,4 +5,4 @@
 /* @rejects */
 
 typedef int T;
-typedef int T;
+typedef int T; /* @error "typedef.*\(C99 6\.7p3\)" */

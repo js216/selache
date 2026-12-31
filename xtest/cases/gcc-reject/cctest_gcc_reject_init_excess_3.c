@@ -11,7 +11,7 @@
 /* { dg-options "" } */
 
 
-char s0[] = {"abc",1}; /* { dg-error "'char..' initializer|near init" } */
+char s0[] = {"abc",1}; /* { dg-error "'char..' initializer|near init" } */ /* @error "a pointer converted to.*\(C99 6\.5\.16\.1p1\)" */
 char s1[] = {"abc","a"}; /* { dg-error "'char..' initializer|near init" } */
 char s2[] = {1,"abc"}; /* { dg-error "'char..' initializer|near init|computable at load time" } */
 /* { dg-error "integer from pointer without a cast" "" { target *-*-* } .-1 } */

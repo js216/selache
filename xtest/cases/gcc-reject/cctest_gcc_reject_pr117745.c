@@ -10,6 +10,6 @@
 /* { dg-options "" } */
 
 static int foo (void);
-void bar (void) { sizeof (int [0 ? foo () : 1); }	/* { dg-error "expected" } */
+void bar (void) { sizeof (int [0 ? foo () : 1); }	/* { dg-error "expected" } */ /* @error "expected `\]`, got `\)`" */
 static int baz (void);
 void qux (void) { sizeof (sizeof (int[baz ()])); }

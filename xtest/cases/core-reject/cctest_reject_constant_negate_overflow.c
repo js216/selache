@@ -7,7 +7,7 @@
 int test_main(void)
 {
     switch (0) {
-    case -(-2147483647 - 1):
+    case -(-2147483647 - 1): /* @error "a constant expression whose.*\(C99 6\.6p4\)" */
         break;
     }
     return 0;

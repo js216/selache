@@ -9,7 +9,7 @@
 /* { dg-do compile } */
 /* { dg-options "" } */
 
-enum E e; /* { dg-error "storage size" } */
+enum E e; /* { dg-error "storage size" } */ /* @error "before its enumerators.*\(C99 6\.7\.2\.3p3\)" */
 
 void bar (int [e]); /* { dg-error "has an incomplete type" } */
 void bar2 (int [][e]); /* { dg-error "has an incomplete type" } */

@@ -11,5 +11,5 @@
 void foo()
 {
   int i();
-  i += 0;  /* { dg-error "lvalue required" } */
+  i += 0;  /* { dg-error "lvalue required" } */ /* @error "assignment to a function.*\(C99 6\.5\.16p2\)" */
 }

@@ -36,7 +36,7 @@ test_main(void)
 {
 	int (*fp)();
 
-	fp = f1;
+	fp = f1; /* @error "pointers to incompatible types.*\(C99 6\.5\.16\.1p1\)" */
 	fp = f2;
 	fp = f3;
 

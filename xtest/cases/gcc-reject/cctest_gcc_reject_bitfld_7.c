@@ -12,4 +12,4 @@
 
 struct { int a:1; } x;
 
-typeof (x.a) z; /* { dg-error "9:applied to a bit-field" "typeof" } */
+typeof (x.a) z; /* { dg-error "9:applied to a bit-field" "typeof" } */ /* @error "a declaration of.*\(C99 6\.7\.2p2\)" */

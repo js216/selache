@@ -6,6 +6,6 @@
 
 int test_main(void)
 {
-    int x = { 1, 2 };
+    int x = { 1, 2 }; /* @error "2 initializers for the.*\(C99 6\.7\.8p11\)" */
     return x;
 }

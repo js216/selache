@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-int a = { 1, 2 };
+int a = { 1, 2 }; /* @error "2 initializers for the.*\(C99 6\.7\.8p11\)" */
 
 int test_main(void)
 {

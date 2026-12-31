@@ -10,6 +10,6 @@
 
 void foo()
 {
-  sizeof(,); /* { dg-error "expected expression before" } */
+  sizeof(,); /* { dg-error "expected expression before" } */ /* @error "expected an expression, got `,`" */
 }
 

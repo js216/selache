@@ -5,4 +5,4 @@
 /* @rejects */
 
 struct t;
-struct t x = { 0 };
+struct t x = { 0 }; /* @error "x.*\(C99 6\.7\.8p3\)" */

@@ -6,7 +6,7 @@
 
 void f(void)
 {
-    (void){0};
+    (void){0}; /* @error "a compound literal of.*\(C99 6\.5\.2\.5p1\)" */
 }
 
 int test_main(void)

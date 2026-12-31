@@ -5,7 +5,7 @@
 /* @rejects */
 
 int g(void);
-enum { A = 1 || g() };
+enum { A = 1 || g() }; /* @error "enumerator A is not.*\(C99 6\.7\.2\.2p2\)" */
 
 int test_main(void)
 {

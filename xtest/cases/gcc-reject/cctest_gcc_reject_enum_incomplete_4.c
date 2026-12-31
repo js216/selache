@@ -9,7 +9,7 @@
 /* { dg-do compile } */
 /* { dg-options "" } */
 
-extern enum e ve;
+extern enum e ve; /* @error "before its enumerators.*\(C99 6\.7\.2\.3p3\)" */
 
 int
 f0 (int i)

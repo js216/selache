@@ -12,5 +12,5 @@
 void
 foo ()
 {
-  ({ int i; i; })();	/* { dg-error "is not a function" } */
+  ({ int i; i; })();	/* { dg-error "is not a function" } */ /* @error "`\(\{ \.\.\. \}\)` is a GNU statement expression, not C99" */
 }

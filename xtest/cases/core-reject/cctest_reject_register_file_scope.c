@@ -4,4 +4,4 @@
 
 /* @rejects */
 
-register int r0;
+register int r0; /* @error "register or auto at.*\(C99 6\.9p2\)" */

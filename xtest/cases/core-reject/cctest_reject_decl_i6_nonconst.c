@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-void f(int n) { int a[3] = { [n] = 1 }; }
+void f(int n) { int a[3] = { [n] = 1 }; } /* @error "an array designator that.*\(C99 6\.7\.8p6\)" */
 
 int test_main(void)
 {

@@ -8,7 +8,7 @@ int test_main(void)
 {
     switch (0) {
     case 0:
-        int a = 0;
+        int a = 0; /* @error "a case or default.*\(C99 6\.8\.1p1\)" */
         return a;
     }
     return 0;

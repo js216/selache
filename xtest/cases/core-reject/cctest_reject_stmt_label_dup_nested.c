@@ -5,7 +5,7 @@
 /* @rejects */
 
 struct s { int a; }; union u { int a; }; void v(void); int arr[2]; float fl; float _Complex z; int *p; unsigned char uc; long long ll;
-void f(void) { { L: ; } { L: ; } }
+void f(void) { { L: ; } { L: ; } } /* @error "label L defined twice.*\(C99 6\.8\.1p3\)" */
 
 int test_main(void)
 {

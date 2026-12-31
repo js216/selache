@@ -11,7 +11,7 @@
 /* { dg-options "" } */
 
 extern float crealf (float _Complex);
-extern double creal (double _Complex);
+extern double creal (double _Complex); /* @error "`double _Complex` is not implemented: selcc's complex types are `float _Complex`" */
 extern long double creall (long double _Complex);
 
 extern float cimagf (float _Complex);

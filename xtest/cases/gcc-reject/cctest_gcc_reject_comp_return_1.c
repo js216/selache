@@ -31,7 +31,7 @@ void
 g (void)
 {
   a10 *x;
-  x = f1 (); /* { dg-error "incompatible" "f1" } */
+  x = f1 (); /* { dg-error "incompatible" "f1" } */ /* @error "pointers to incompatible types.*\(C99 6\.5\.16\.1p1\)" */
   x = f2 (); /* { dg-error "incompatible" "f2" } */
   x = f3 (); /* { dg-error "incompatible" "f3" } */
   x = f4 (); /* { dg-error "incompatible" "f4" } */

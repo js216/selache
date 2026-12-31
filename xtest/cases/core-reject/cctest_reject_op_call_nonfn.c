@@ -7,5 +7,5 @@
 int test_main(void)
 {
     int x = 1;
-    return x();
+    return x(); /* @error "called.*\(C99 6\.5\.2\.2p1\)" */
 }

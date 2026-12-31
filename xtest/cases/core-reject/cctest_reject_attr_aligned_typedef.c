@@ -4,5 +4,5 @@
 
 /* @rejects */
 
-typedef int T __attribute__((aligned(8)));
+typedef int T __attribute__((aligned(8))); /* @error "__attribute__\(\(aligned\)\) on a type, a member or a local is not supported: selcc aligns" */
 T t[3];

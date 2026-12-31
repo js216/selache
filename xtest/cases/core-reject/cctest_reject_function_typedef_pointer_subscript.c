@@ -14,5 +14,5 @@ static int g(int x)
 int main(void)
 {
     F *p = g;
-    return p[0] != 0;
+    return p[0] != 0; /* @error "a subscript of a.*\(C99 6\.5\.2\.1p1\)" */
 }

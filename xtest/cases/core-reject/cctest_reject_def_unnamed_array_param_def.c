@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-int f(int []) { return 0; }
+int f(int []) { return 0; } /* @error "a parameter of.*\(C99 6\.9\.1p5\)" */
 
 int test_main(void)
 {

@@ -4,4 +4,4 @@
 
 /* @rejects */
 
-int c = '';
+int c = ''; /* @error "an empty character constant.*\(C99 6\.4\.4\.4p1\)" */

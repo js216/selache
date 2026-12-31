@@ -13,5 +13,5 @@ struct S s;	/* { dg-error "storage size of 's' isn't known" } */
 void
 foo ()
 {
-  s a;	/* { dg-error "has an incomplete type|expected" } */
+  s a;	/* { dg-error "has an incomplete type|expected" } */ /* @error "expected `;`, got `a`" */
 }

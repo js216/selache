@@ -5,7 +5,7 @@
 /* @rejects */
 
 struct s;
-struct s f(void) { }
+struct s f(void) { } /* @error "defined returning.*\(C99 6\.9\.1p3\)" */
 
 int test_main(void)
 {

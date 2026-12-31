@@ -4,4 +4,4 @@
 
 /* @rejects */
 
-struct S { int d[]; };
+struct S { int d[]; }; /* @error "flexible array member.*\(C99 6\.7\.2\.1p2\)" */

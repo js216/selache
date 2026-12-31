@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-int x = '\x';
+int x = '\x'; /* @error "a.*\(C99 6\.4\.4\.4p1\)" */
 
 int test_main(void)
 {

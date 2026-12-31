@@ -4,4 +4,4 @@
 
 /* @rejects */
 
-int big = 99999999999999999999 != 0;
+int big = 99999999999999999999 != 0; /* @error "an integer constant too.*\(C99 6\.4\.4\.1p6\)" */

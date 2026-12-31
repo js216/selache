@@ -4,5 +4,5 @@
 
 /* @rejects */
 
-#define f(x) #y
+#define f(x) #y /* @error "# not followed by.*\(C99 6\.10\.3\.2p1\)" */
 int x;

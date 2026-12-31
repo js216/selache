@@ -30,7 +30,7 @@ wchar_t a4[] = L"foo";
 const wchar_t a5[3] = L"foo";
 volatile ushrt a6[] = L"foo";
 
-schar a7[] = "foo"; /* { dg-error "string constant" "a7" } */
+schar a7[] = "foo"; /* { dg-error "string constant" "a7" } */ /* @error "a string literal for.*\(C99 6\.7\.8p14, 6\.5\.16\.1p1\)" */
 uchar a8[] = "foo"; /* { dg-error "string constant" "a8" } */
 const schar a9[] = "foo"; /* { dg-error "string constant" "a9" } */
 short a10[] = L"foo"; /* { dg-error "string constant" "a10" } */

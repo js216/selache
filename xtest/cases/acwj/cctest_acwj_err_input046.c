@@ -7,4 +7,4 @@
 
 #include <stdio.h>
 
-int main() { int a; a= *5; }
+int main() { int a; a= *5; } /* @error "unary \* of what.*\(C99 6\.5\.3\.2p2\)" */

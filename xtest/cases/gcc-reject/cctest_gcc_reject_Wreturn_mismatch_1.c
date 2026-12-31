@@ -25,7 +25,7 @@ f3 (void)
 void
 f4 (void)
 {
-  return 1; /* { dg-warning "'return' with a value\[^\n\r\]*-Wreturn-mismatch" } */
+  return 1; /* { dg-warning "'return' with a value\[^\n\r\]*-Wreturn-mismatch" } */ /* @error "an expression returned from.*\(C99 6\.8\.6\.4p1\)" */
 }
 
 void

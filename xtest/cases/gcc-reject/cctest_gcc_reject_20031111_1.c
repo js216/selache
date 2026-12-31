@@ -12,7 +12,7 @@
 void foo(void)
 {
   if (0)
-    break;		/* { dg-error "" } */
+    break;		/* { dg-error "" } */ /* @error "break outside a loop.*\(C99 6\.8\.6\.3\)" */
   if (1)
     ;
   else

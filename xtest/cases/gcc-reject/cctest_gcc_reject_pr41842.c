@@ -11,6 +11,6 @@
 void
 f ()
 {
-  char x[g (h)];	/* { dg-error "undeclared" } */
+  char x[g (h)];	/* { dg-error "undeclared" } */ /* @error "implicit declaration of function.*\(C99 6\.5\.1p2, 6\.5\.2\.2p1\)" */
 /* { dg-message "undeclared identifier is reported only once" "reminder" { target *-*-* } .-1 } */
 }

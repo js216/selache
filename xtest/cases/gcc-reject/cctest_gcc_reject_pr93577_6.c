@@ -14,5 +14,5 @@
 void *
 f (void)
 {
-  return &(const bad_type) { [0] = 0 }; /* { dg-error "unknown type name" } */
+  return &(const bad_type) { [0] = 0 }; /* { dg-error "unknown type name" } */ /* @error "a declaration of.*\(C99 6\.7\.2p2\)" */
 }

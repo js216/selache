@@ -29,7 +29,7 @@ g (int a)
 {
   f0();
   x.f0();
-  f0(a); /* { dg-error "too many arguments to function 'f0'" } */
+  f0(a); /* { dg-error "too many arguments to function 'f0'" } */ /* @error "too many arguments to.*\(C99 6\.5\.2\.2p2\)" */
   x.f0(a); /* { dg-error "too many arguments to function 'x.f0'" } */
   f0(a, a); /* { dg-error "too many arguments to function 'f0'" } */
   x.f0(a, a); /* { dg-error "too many arguments to function 'x.f0'" } */

@@ -13,7 +13,7 @@
 void
 foo (void)
 {
-  bar (); /* { dg-bogus "warning" "warning in place of error" } */
+  bar (); /* { dg-bogus "warning" "warning in place of error" } */ /* @error "implicit declaration of function.*\(C99 6\.5\.1p2, 6\.5\.2\.2p1\)" */
  /* { dg-error "implicit" "C99 implicit declaration error" { target *-*-* } .-1 } */
 }
 

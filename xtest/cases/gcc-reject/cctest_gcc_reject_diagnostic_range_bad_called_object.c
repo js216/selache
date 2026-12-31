@@ -11,7 +11,7 @@
 
 void call_of_non_function_ptr (char **argP, char **argQ)
 {
-  (argP - argQ)(); /* { dg-error "called object is not a function or function pointer" } */
+  (argP - argQ)(); /* { dg-error "called object is not a function or function pointer" } */ /* @error "a call of what.*\(C99 6\.5\.2\.2p1\)" */
 
 /* { dg-begin-multiline-output "" }
    (argP - argQ)();

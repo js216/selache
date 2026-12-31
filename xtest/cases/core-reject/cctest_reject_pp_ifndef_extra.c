@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-#ifndef A B
+#ifndef A B /* @error "#ifndef takes one identifier.*\(C99 6\.10p1\)" */
 #endif
 int v;
 

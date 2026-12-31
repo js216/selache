@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-void v = 0;
+void v = 0; /* @error "an object of type.*\(C99 6\.2\.5p19, 6\.7\.8p3, 6\.9\.2p2\)" */
 
 int test_main(void)
 {

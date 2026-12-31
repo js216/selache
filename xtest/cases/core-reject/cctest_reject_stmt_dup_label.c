@@ -7,6 +7,6 @@
 int test_main(void)
 {
 l:  ;
-l:  ;
+l:  ; /* @error "label l defined twice.*\(C99 6\.8\.1p3\)" */
     return 0;
 }

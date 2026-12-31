@@ -4,4 +4,4 @@
 
 /* @rejects */
 
-void f(int c, int *p) { (void)(c ? p : 1.0); }
+void f(int c, int *p) { (void)(c ? p : 1.0); } /* @error "\?.*\(C99 6\.5\.15p3\)" */

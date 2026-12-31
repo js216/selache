@@ -6,4 +6,4 @@
 /* @rejects */
 
 struct foo { int x; };
-struct mary var1;
+struct mary var1; /* @error "storage size of.*\(C99 6\.9\.2p2\)" */

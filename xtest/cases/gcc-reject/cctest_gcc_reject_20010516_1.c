@@ -11,5 +11,5 @@ void
 foo()
 {
       char d;
-      __asm volatile ( "" :: "m"(&d)); /* { dg-error "34:" "non-lvalue" } */
+      __asm volatile ( "" :: "m"(&d)); /* { dg-error "34:" "non-lvalue" } */ /* @error "expected `;`, got `volatile`" */
 }

@@ -10,7 +10,7 @@
 /* { dg-do compile } */
 /* { dg-options "" } */
 
-char bar () = {};	/* { dg-error "function 'bar' is initialized like a variable" } */
+char bar () = {};	/* { dg-error "function 'bar' is initialized like a variable" } */ /* @error "a function.*\(C99 6\.7\.8p3\)" */
 			/* { dg-error "invalid initializer" "" { target *-*-* } .-1 } */
 			/* { dg-message "near initialization for 'bar'" "" { target *-*-* } .-2 } */
 char baz () = { 1 };	/* { dg-error "function 'baz' is initialized like a variable" } */

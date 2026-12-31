@@ -11,6 +11,6 @@ PATTERN:
 .
 */
 
-#ifdef FOO
+#ifdef FOO /* @error "an #if with no.*\(C99 6\.10p1\)" */
 
 

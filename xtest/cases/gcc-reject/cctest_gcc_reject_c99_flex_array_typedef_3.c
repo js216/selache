@@ -20,7 +20,7 @@ union rf4 { union rf2 a; int b; };
 /* The above structure and unions may not be members of structures or
    elements of arrays (6.7.2.1#2).  */
 
-struct t0 { struct flex a; }; /* { dg-error "invalid use of structure" } */
+struct t0 { struct flex a; }; /* { dg-error "invalid use of structure" } */ /* @error "a struct with a.*\(C99 6\.7\.2\.1p2\)" */
 struct t1 { union rf1 a; }; /* { dg-error "invalid use of structure" } */
 struct t2 { union rf2 a; }; /* { dg-error "invalid use of structure" } */
 struct t3 { union rf3 a; }; /* { dg-error "invalid use of structure" } */

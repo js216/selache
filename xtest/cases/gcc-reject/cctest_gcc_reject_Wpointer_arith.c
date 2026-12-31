@@ -12,7 +12,7 @@ void *a;
 
 void *test(){
   int x=5;
-  if(a) a++; /* { dg-error "wrong type argument to increment" } */
+  if(a) a++; /* { dg-error "wrong type argument to increment" } */ /* @error "arithmetic on a pointer.*\(C99 6\.5\.6p2\)" */
   return a+x; /* { dg-error "pointer of type" } */
 }
 /* { dg-message "some warnings being treated as errors" "" {target "*-*-*"} 0 } */

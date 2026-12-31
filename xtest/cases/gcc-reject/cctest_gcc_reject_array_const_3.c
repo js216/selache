@@ -12,5 +12,5 @@
 /* { dg-options "-std=gnu99 -pedantic-errors" } */
 
 extern int i;
-int a[] = { [1 ? 1 : i] = 0 }; /* { dg-error "array index in initializer is not an integer constant expression" } */
+int a[] = { [1 ? 1 : i] = 0 }; /* { dg-error "array index in initializer is not an integer constant expression" } */ /* @error "an array designator that.*\(C99 6\.7\.8p6\)" */
 /* { dg-message "near initialization" "near init" { target *-*-* } .-1 } */

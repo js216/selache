@@ -10,7 +10,7 @@
 /* { dg-options "-std=iso9899:1999 -pedantic-errors" } */
 
 typedef int A[];
-struct s1 { A x; }; /* { dg-error "no named members" "members" } */
+struct s1 { A x; }; /* { dg-error "no named members" "members" } */ /* @error "flexible array member.*\(C99 6\.7\.2\.1p2\)" */
 struct s2 { int :1; A x; }; /* { dg-error "no named members" "members" } */
 struct s3 { A x; int y; }; /* { dg-error "not at end" "not at end" } */
 struct s4 { int x; A y; };

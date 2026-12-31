@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-typedef inline int T;
+typedef inline int T; /* @error "inline in a typedef.*\(C99 6\.7\.4p2\)" */
 
 int test_main(void)
 {

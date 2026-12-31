@@ -8,7 +8,7 @@
 /* { dg-do compile } */
 /* { dg-options "-std=gnu99 -fshow-column" } */
 
-double a = 1.ld;	/* { dg-error "12:invalid suffix" } */
+double a = 1.ld;	/* { dg-error "12:invalid suffix" } */ /* @error "a preprocessing number that.*\(C99 6\.4p2, 6\.4\.8\)" */
 double b = 1.fd;	/* { dg-error "12:invalid suffix" } */
 double c = 1.di;
 double d = 1.dj;

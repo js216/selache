@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-int f(int)
+int f(int) /* @error "a parameter of.*\(C99 6\.9\.1p5\)" */
 {
    return 0;
 }

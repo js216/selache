@@ -12,6 +12,6 @@ PATTERN:
 .
 */
 
-#if
+#if /* @error "preprocessor expression ends early" */
 #endif
 

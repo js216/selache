@@ -8,7 +8,7 @@
 /* { dg-do compile } */
 /* { dg-options "-fsyntax-only" } */
 
-static struct foo x;  /* { dg-error "storage size of 'x' isn't known" } */
+static struct foo x;  /* { dg-error "storage size of 'x' isn't known" } */ /* @error "storage size of.*\(C99 6\.9\.2p3\)" */
 static union bar y;  /* { dg-error "storage size of 'y' isn't known" } */
 
 typedef struct P p;

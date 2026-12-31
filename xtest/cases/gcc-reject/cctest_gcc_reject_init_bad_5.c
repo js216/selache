@@ -9,4 +9,4 @@
 /* { dg-do compile } */
 /* { dg-options "" } */
 
-int i = (struct A[]) {};  /* { dg-error "incomplete|empty|initialization" } */
+int i = (struct A[]) {};  /* { dg-error "incomplete|empty|initialization" } */ /* @error "an array of.*\(C99 6\.7\.5\.2p1\)" */

@@ -7,6 +7,6 @@
 int test_main(void)
 {
     const int c = 1;
-    c = 2;
+    c = 2; /* @error "assignment to a const.*\(C99 6\.5\.16p2\)" */
     return c;
 }

@@ -11,6 +11,6 @@
 int main()
 {
   int i;
-  +i = 1;	/* { dg-error "lvalue required as left operand of assignment" } */
+  +i = 1;	/* { dg-error "lvalue required as left operand of assignment" } */ /* @error "assignment to what is.*\(C99 6\.5\.16p2\)" */
   return 0;
 }

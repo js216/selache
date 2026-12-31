@@ -12,6 +12,6 @@ int
 foo (int p)
 {
   int a;
-  a ^= foo (,);	/* { dg-error "expected expression before|too many arguments" } */
+  a ^= foo (,);	/* { dg-error "expected expression before|too many arguments" } */ /* @error "expected an expression, got `,`" */
   return a;
 }

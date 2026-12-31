@@ -5,7 +5,7 @@
 /* @rejects */
 
 typedef int A[2];
-A (*g)(void);
+A (*g)(void); /* @error "a function returning a.*\(C99 6\.7\.5\.3p1\)" */
 
 int test_main(void)
 {

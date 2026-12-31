@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-#if defined(A
+#if defined(A /* @error "takes an identifier and.*\(C99 6\.10\.1p1\)" */
 #endif
 int v;
 

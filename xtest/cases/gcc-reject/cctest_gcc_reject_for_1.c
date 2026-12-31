@@ -10,5 +10,5 @@
 /* { dg-do compile } */
 /* { dg-options "" } */
 
-# 0 "for-1.c"
+# 0 "for-1.c" /* @error "#0.*\(C99 6\.10\)" */
 void foo() { for  /* { dg-error "at end of input" "" { target *-*-* } 0 } */

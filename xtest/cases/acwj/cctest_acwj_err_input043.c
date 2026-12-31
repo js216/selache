@@ -7,4 +7,4 @@
 
 #include <stdio.h>
 
-int main() { int a; a= b[4]; }
+int main() { int a; a= b[4]; } /* @error "undeclared.*\(C99 6\.5\.1p2\)" */

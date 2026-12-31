@@ -4,4 +4,4 @@
 
 /* @rejects */
 
-void a[3];
+void a[3]; /* @error "an array of void.*\(C99 6\.7\.5\.2p1\)" */

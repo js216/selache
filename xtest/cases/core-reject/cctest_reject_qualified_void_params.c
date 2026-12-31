@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-int f(const void);
+int f(const void); /* @error "a qualified void as.*\(C99 6\.7\.5\.3p10\)" */
 
 int test_main(void)
 {

@@ -8,6 +8,6 @@
 /* PR c/67432 */
 /* { dg-do compile } */
 
-enum {}; /* { dg-error "empty enum is invalid" } */
+enum {}; /* { dg-error "empty enum is invalid" } */ /* @error "an enum with no.*\(C99 6\.7\.2\.2p1\)" */
 enum E {}; /* { dg-error "empty enum is invalid" } */
 enum F {} e; /* { dg-error "empty enum is invalid" } */

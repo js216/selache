@@ -9,7 +9,7 @@
 /* { dg-do compile } */
 
 int
-foo (int p[2][]) /* { dg-error "array type has incomplete element type" } */
+foo (int p[2][]) /* { dg-error "array type has incomplete element type" } */ /* @error "an array of arrays.*\(C99 6\.7\.5\.2p1\)" */
 {
   return p[0][0];
 }

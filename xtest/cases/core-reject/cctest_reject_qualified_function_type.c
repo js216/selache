@@ -5,7 +5,7 @@
 /* @rejects */
 
 typedef int F(void);
-const F f;
+const F f; /* @error "has a qualified function.*\(C99 6\.7\.3p8\)" */
 
 int test_main(void)
 {

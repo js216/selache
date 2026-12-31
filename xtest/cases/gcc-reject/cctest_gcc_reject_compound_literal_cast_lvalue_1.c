@@ -11,6 +11,6 @@
    were not considered a non-lvalue. */
 
 int main() {
-        int *p = &(int) (int) {0}; /* { dg-error "lvalue" } */
+        int *p = &(int) (int) {0}; /* { dg-error "lvalue" } */ /* @error "& of what is.*\(C99 6\.5\.3\.2p1\)" */
         return 0;
 }

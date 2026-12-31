@@ -14,7 +14,7 @@ int foo (int);
 void
 bar (int i, int j, double k)
 {
-  foo (i && j) ();	/* { dg-error "\\(i != 0 \\&\\& j != 0\\)" } */
+  foo (i && j) ();	/* { dg-error "\\(i != 0 \\&\\& j != 0\\)" } */ /* @error "a call of what.*\(C99 6\.5\.2\.2p1\)" */
   foo (!i || !j) ();	/* { dg-error "\\(i == 0 \\|\\| j == 0\\)" } */
   foo (!i == !j) ();	/* { dg-error "\\(i != 0 \\^ j == 0\\)" } */
 }

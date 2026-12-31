@@ -5,4 +5,4 @@
 /* @rejects */
 
 int g(char *);
-int g(signed char *);
+int g(signed char *); /* @error "conflicting types for.*\(C99 6\.7p4\)" */

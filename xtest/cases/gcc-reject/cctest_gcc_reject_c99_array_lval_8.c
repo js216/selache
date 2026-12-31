@@ -26,7 +26,7 @@ f (void)
   struct {
     const int a[1];
   } t;
-  int *p3 = t.a; /* { dg-error "qualifier" } */
+  int *p3 = t.a; /* { dg-error "qualifier" } */ /* @error "a pointer conversion that.*\(C99 6\.5\.16\.1p1\)" */
   int *p4 = (a ? t : t).a; /* { dg-error "qualifier" } */
   /* The issue could also lead to code being wrongly accepted.  */
   const struct {

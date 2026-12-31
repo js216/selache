@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-struct s { int f(void); };
+struct s { int f(void); }; /* @error "a member of function.*\(C99 6\.7\.2\.1p2\)" */
 
 int test_main(void)
 {

@@ -6,6 +6,6 @@
 
 int test_main(void)
 {
-    extern int q = 1;
+    extern int q = 1; /* @error "an initializer in a.*\(C99 6\.7\.8p5\)" */
     return q;
 }

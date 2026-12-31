@@ -9,6 +9,6 @@
 /* { dg-do compile } */
 /* { dg-options "-std=c99 -pedantic-errors" } */
 
-struct Foo { int; }; /* { dg-bogus "unnamed" } */
+struct Foo { int; }; /* { dg-bogus "unnamed" } */ /* @error "a member declaration declares no member: C99 has no anonymous structs or unions" */
 /* { dg-error "declaration does not declare anything" "int;" { target *-*-* } .-1 } */
 /* { dg-error "struct has no members" "no members" { target *-*-* } .-2 } */

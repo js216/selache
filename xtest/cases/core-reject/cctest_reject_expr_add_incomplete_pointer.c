@@ -8,5 +8,5 @@ struct inc *ip;
 
 int test_main(void)
 {
-    return (ip + 1) != 0;
+    return (ip + 1) != 0; /* @error "\+ of operands it.*\(C99 6\.5\.6p2\)" */
 }

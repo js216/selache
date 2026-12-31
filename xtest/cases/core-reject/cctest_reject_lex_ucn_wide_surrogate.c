@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-int *p = (int *)L"\U0000DC00";
+int *p = (int *)L"\U0000DC00"; /* @error "a universal character name.*\(C99 6\.4\.3p2\)" */
 
 int test_main(void)
 {

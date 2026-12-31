@@ -11,4 +11,4 @@
 /* { dg-do compile } */
 /* { dg-options "-pedantic-errors" } */
 
-; /* { dg-error "ISO C does not allow extra ';' outside of a function" } */
+; /* { dg-error "ISO C does not allow extra ';' outside of a function" } */ /* @error "a.*\(C99 6\.9p1\)" */

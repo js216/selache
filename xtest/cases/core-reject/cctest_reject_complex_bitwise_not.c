@@ -7,6 +7,6 @@
 int test_main(void)
 {
     float _Complex z = 1;
-    z = ~z;
+    z = ~z; /* @error "~ of a complex.*\(C99 6\.5\.3\.3p1\)" */
     return 0;
 }

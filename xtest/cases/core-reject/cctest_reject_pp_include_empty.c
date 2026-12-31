@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-#include
+#include /* @error "invalid #include syntax: " */
 int v;
 
 int test_main(void)

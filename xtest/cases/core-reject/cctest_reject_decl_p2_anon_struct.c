@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-struct { int a; };
+struct { int a; }; /* @error "a structure or union.*\(C99 6\.7p2\)" */
 
 int test_main(void)
 {

@@ -10,7 +10,7 @@
 /* { dg-options "-w" } */
 struct a {
   int b
-} c() {
+} c() { /* @error "expected `;`, got `\}`" */
   struct a a; // { dg-note "" }
   a.b;
   d a; // { dg-error "" }

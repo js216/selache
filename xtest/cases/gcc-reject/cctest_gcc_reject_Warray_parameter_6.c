@@ -9,7 +9,7 @@
    { dg-do compile }
    { dg-options "-Wall" } */
 
-struct bm { };
+struct bm { }; /* @error "a struct or union.*\(C99 6\.7\.2\.1p1\)" */
 
 void ms (struct bm (*at)[1]) { }
 

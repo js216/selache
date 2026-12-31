@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-double v = 1.0u;
+double v = 1.0u; /* @error "a preprocessing number that.*\(C99 6\.4p2, 6\.4\.8\)" */
 
 int test_main(void)
 {

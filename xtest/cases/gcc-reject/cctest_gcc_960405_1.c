@@ -13,7 +13,7 @@ void exit (int);
 
 #define X  5.9486574767861588254287966331400356538172e4931L
 
-long double x = X + X;
+long double x = X + X; /* @error "a floating constant past.*\(C99 6\.4\.4p2\)" */
 long double y = 2.0L * X;
 
 int test_main (void)

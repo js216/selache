@@ -10,4 +10,4 @@
 
 extern int i;
 extern int i; /* { dg-message "previous declaration of 'i'" } */
-int i[] = { 0 }; /* { dg-error "conflicting types" } */
+int i[] = { 0 }; /* { dg-error "conflicting types" } */ /* @error "conflicting types for.*\(C99 6\.7p4, 6\.2\.7p2\)" */

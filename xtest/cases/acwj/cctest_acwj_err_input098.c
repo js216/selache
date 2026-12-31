@@ -5,4 +5,4 @@
 
 /* @rejects */
 
-int fred[3]= { 1, 2, 3, 4, 5 };
+int fred[3]= { 1, 2, 3, 4, 5 }; /* @error "an initializer for fred\[3\].*\(C99 6\.7\.8p2, p6\)" */

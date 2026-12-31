@@ -11,5 +11,5 @@
 /* { dg-do compile } */
 /* { dg-options "" } */
 
-int p = c; /* { dg-error "undeclared" } */
+int p = c; /* { dg-error "undeclared" } */ /* @error "undeclared.*\(C99 6\.5\.1p2\)" */
 struct s { int a; } x = { b }; /* { dg-error "undeclared" } */

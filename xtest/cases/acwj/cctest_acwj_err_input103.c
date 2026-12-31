@@ -7,5 +7,5 @@
 
 int main() {
   union foo { int p; };
-  int y= (union foo) x;
+  int y= (union foo) x; /* @error "a cast to a.*\(C99 6\.5\.4p2\)" */
 }

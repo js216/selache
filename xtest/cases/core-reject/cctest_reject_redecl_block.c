@@ -7,6 +7,6 @@
 int test_main(void)
 {
     int x;
-    float x;
+    float x; /* @error "declared twice in one.*\(C99 6\.7p3\)" */
     return 0;
 }

@@ -12,7 +12,7 @@
 
 enum e { E, F };
 struct s {
-  int a : (void *)4; /* { dg-error "bit-field 'a' width not an integer constant" } */
+  int a : (void *)4; /* { dg-error "bit-field 'a' width not an integer constant" } */ /* @error "bitfield width is not.*\(C99 6\.7\.2\.1p3\)" */
   int b : (enum e)F;
   int c : (_Bool)1;
 };

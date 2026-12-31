@@ -7,6 +7,6 @@
 int test_main(void)
 {
     register int r = 1;
-    int *p = &r;
+    int *p = &r; /* @error "& of.*\(C99 6\.5\.3\.2p1\)" */
     return *p;
 }

@@ -9,4 +9,4 @@
    Belyshev <ssb> on IRC.  */
 /* { dg-do compile } */
 /* { dg-options "" } */
-int f() { return 1); } /* { dg-error "parse|syntax|expected" } */
+int f() { return 1); } /* { dg-error "parse|syntax|expected" } */ /* @error "expected `;`, got `\)`" */

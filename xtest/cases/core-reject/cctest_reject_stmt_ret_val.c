@@ -6,5 +6,5 @@
 
 void f(void)
 {
-    return 1;
+    return 1; /* @error "an expression returned from.*\(C99 6\.8\.6\.4p1\)" */
 }

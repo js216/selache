@@ -8,5 +8,5 @@ int h(void);
 
 int test_main(void)
 {
-    return h[0] != 0;
+    return h[0] != 0; /* @error "a subscript of a.*\(C99 6\.5\.2\.1p1\)" */
 }

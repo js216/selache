@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-#define defined 1
+#define defined 1 /* @error "#define defined.*\(C99 6\.10\.8p4\)" */
 
 int test_main(void)
 {

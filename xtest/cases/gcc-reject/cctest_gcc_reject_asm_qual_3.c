@@ -9,7 +9,7 @@
 /* { dg-do compile } */
 /* { dg-options "-std=gnu99" } */
 
-asm const ("");    /* { dg-error {expected '\(' before 'const'} } */
+asm const ("");    /* { dg-error {expected '\(' before 'const'} } */ /* @error "a declaration of.*\(C99 6\.7\.2p2\)" */
 asm volatile (""); /* { dg-error {expected '\(' before 'volatile'} } */
 asm restrict (""); /* { dg-error {expected '\(' before 'restrict'} } */
 asm inline ("");   /* { dg-error {expected '\(' before 'inline'} } */

@@ -4,4 +4,4 @@
 
 /* @rejects */
 
-int x = 1 / 0;
+int x = 1 / 0; /* @error "an integer division by.*\(C99 6\.6p4\)" */

@@ -18,7 +18,7 @@ test_main(void)
 }
 
 int
-test_main()
+test_main() /* @error "function.*\(C99 6\.9p3, p5\)" */
 {
 	return 0;
 }

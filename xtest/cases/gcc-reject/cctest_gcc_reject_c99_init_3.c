@@ -11,5 +11,5 @@
 /* { dg-do compile } */
 /* { dg-options "-std=iso9899:1999 -pedantic-errors" } */
 
-int a[] = { [(void *)0] = 1 }; /* { dg-bogus "warning" "warning in place of error" } */
+int a[] = { [(void *)0] = 1 }; /* { dg-bogus "warning" "warning in place of error" } */ /* @error "an array designator of.*\(C99 6\.7\.8p6\)" */
 /* { dg-error "integer type|near init" "pointer designator"  { target *-*-* } .-1 } */

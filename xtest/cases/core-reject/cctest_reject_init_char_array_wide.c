@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-char a[] = L"x";
+char a[] = L"x"; /* @error "an array initialized from.*\(C99 6\.7\.8p14, p15\)" */
 
 int test_main(void)
 {

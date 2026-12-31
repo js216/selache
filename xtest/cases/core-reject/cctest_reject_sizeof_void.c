@@ -4,4 +4,4 @@
 
 /* @rejects */
 
-int f(void) { return (int)sizeof(void); }
+int f(void) { return (int)sizeof(void); } /* @error "sizeof of void.*\(C99 6\.5\.3\.4p1\)" */

@@ -7,6 +7,6 @@
 int test_main(void)
 {
     extern int q;
-    static int q;
+    static int q; /* @error "declared twice in one.*\(C99 6\.7p3\)" */
     return 0;
 }

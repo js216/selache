@@ -17,7 +17,7 @@ void f(void);
 void
 g (void)
 {
-  sizeof (v); /* { dg-error "invalid application of 'sizeof' to a void type" } */
+  sizeof (v); /* { dg-error "invalid application of 'sizeof' to a void type" } */ /* @error "sizeof of void.*\(C99 6\.5\.3\.4p1\)" */
   sizeof (void); /* { dg-error "invalid application of 'sizeof' to a void type" } */
   sizeof (f); /* { dg-error "invalid application of 'sizeof' to a function type" } */
   sizeof (void (void)); /* { dg-error "invalid application of 'sizeof' to a function type" } */

@@ -15,7 +15,7 @@ struct foo { int i; };
 int
 main ()
 {
-  struct foo f = (struct foo_typo) { };
+  struct foo f = (struct foo_typo) { }; /* @error "an empty initializer list.*\(C99 6\.7\.8p1\)" */
   /* { dg-error "invalid use of undefined type" "" { target *-*-* } .-1 } */
   /* { dg-error "ISO C forbids empty initializer braces" "" { target *-*-* } .-2 } */
 

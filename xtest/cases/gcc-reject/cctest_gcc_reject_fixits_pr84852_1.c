@@ -11,7 +11,7 @@
 
 /* { dg-options "-fdiagnostics-show-caret -pedantic-errors -Wno-implicit-function-declaration" } */
 
-#line 3482810481 /* { dg-error "line number out of range" } */
+#line 3482810481 /* { dg-error "line number out of range" } */ /* @error "#line 3482810481.*\(C99 6\.10\.4p3\)" */
 /* { dg-begin-multiline-output "" }
  #line 3482810481
        ^~~~~~~~~~

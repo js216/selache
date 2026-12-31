@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-int n = 2; int a[n];
+int n = 2; int a[n]; /* @error "a variable-length array.*\(C99 6\.7\.5\.2p2\)" */
 
 int test_main(void)
 {

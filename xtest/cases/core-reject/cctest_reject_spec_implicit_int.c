@@ -4,4 +4,4 @@
 
 /* @rejects */
 
-static x = 3;
+static x = 3; /* @error "a declaration of.*\(C99 6\.7\.2p2\)" */

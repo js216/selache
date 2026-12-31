@@ -15,6 +15,6 @@ int x, y, z;
 void
 foo (void)
 {
-  (x ? y : z) = 1; /* { dg-bogus "warning" "warning in place of error" } */
+  (x ? y : z) = 1; /* { dg-bogus "warning" "warning in place of error" } */ /* @error "assignment to what is.*\(C99 6\.5\.16p2\)" */
   /* { dg-error "lvalue" "conditional expression as lvalue" { target *-*-* } .-1 } */
 }

@@ -23,6 +23,6 @@ struct u
 int
 foo (struct u *uu)
 {
-  int i = ((unsigned int) ((uu->v) & 42)); /* { dg-error "invalid operands to binary" } */
+  int i = ((unsigned int) ((uu->v) & 42)); /* { dg-error "invalid operands to binary" } */ /* @error "a bitwise.*\(C99 6\.5\.5p2, 6\.5\.7p2, 6\.5\.10-12\)" */
   return i;
 }

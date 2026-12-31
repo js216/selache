@@ -12,5 +12,5 @@
 void foo()
 {
   return;
-  break;	/* { dg-error "break statement not within" } */
+  break;	/* { dg-error "break statement not within" } */ /* @error "break outside a loop.*\(C99 6\.8\.6\.3\)" */
 }

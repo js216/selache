@@ -9,7 +9,7 @@
 /* { dg-do compile } */
 
 void f (int fred,	/* { dg-message "note: previous definition" } */
-	int fred);	/* { dg-error "redefinition of parameter" } */
+	int fred);	/* { dg-error "redefinition of parameter" } */ /* @error "parameter.*\(C99 6\.7p3\)" */
 
 void f2 (int fred,	/* { dg-message "note: previous definition" } */
 	 int fred)	/* { dg-error "redefinition of parameter" } */

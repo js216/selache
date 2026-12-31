@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-int f(a, b)
+int f(a, b) /* @error "parameter.*\(C99 6\.9\.1p6\)" */
 int b;
 {
    return b;

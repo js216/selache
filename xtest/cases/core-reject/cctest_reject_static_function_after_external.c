@@ -5,7 +5,7 @@
 /* @rejects */
 
 int f(void);
-static int f(void);
+static int f(void); /* @error "declared with both internal.*\(C99 6\.2\.2p7\)" */
 
 int test_main(void)
 {

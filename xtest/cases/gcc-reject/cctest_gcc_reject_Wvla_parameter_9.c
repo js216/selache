@@ -19,7 +19,7 @@ void vf (void);
 /* Verify that a function redeclaration with an invalid VLA doesn't ICE.  */
 
 void f0 (int[]);
-void f0 (int[undeclared]);    // { dg-error "undeclared" }
+void f0 (int[undeclared]);    // { dg-error "undeclared" } /* @error "undeclared.*\(C99 6\.5\.1p2\)" */
 
 void f1 (int[]);
 void f1 (int[-1]);            // { dg-error "size" }

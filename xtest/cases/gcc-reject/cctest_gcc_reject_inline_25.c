@@ -16,7 +16,7 @@ int c = 6;
 inline int
 fn1 (void)
 {
-  return a;		/* { dg-error "used in inline" } */
+  return a;		/* { dg-error "used in inline" } */ /* @error "inline definition of.*\(C99 6\.7\.4p3\)" */
 }
 
 inline int

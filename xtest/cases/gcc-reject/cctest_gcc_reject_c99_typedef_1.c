@@ -10,4 +10,4 @@
 /* { dg-options "-std=iso9899:1999 -pedantic-errors" } */
 
 typedef int TI; /* { dg-message "previous declaration" } */
-typedef int TI; /* { dg-error "redefinition of typedef" } */
+typedef int TI; /* { dg-error "redefinition of typedef" } */ /* @error "typedef.*\(C99 6\.7p3\)" */

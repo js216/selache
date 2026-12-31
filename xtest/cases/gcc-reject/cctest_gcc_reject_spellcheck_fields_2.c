@@ -15,7 +15,7 @@ union u
 
 int test (union u *ptr)
 {
-  return ptr->colour; /* { dg-error "did you mean .color.?" } */
+  return ptr->colour; /* { dg-error "did you mean .color.?" } */ /* @error "of a member the.*\(C99 6\.5\.2\.3p2\)" */
 
 /* Verify that we get an underline and a fixit hint.  */
 /* { dg-begin-multiline-output "" }

@@ -4,4 +4,4 @@
 
 /* @rejects */
 
-f(void) { return 0; }
+f(void) { return 0; } /* @error "a declaration of.*\(C99 6\.7\.2p2\)" */

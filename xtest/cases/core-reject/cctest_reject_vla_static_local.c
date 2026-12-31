@@ -7,6 +7,6 @@
 int test_main(void)
 {
     int n = 3;
-    static int a[n];
+    static int a[n]; /* @error "a variable-length array.*\(C99 6\.7\.5\.2p2\)" */
     return 0;
 }

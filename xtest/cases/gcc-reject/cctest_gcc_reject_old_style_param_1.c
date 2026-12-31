@@ -8,4 +8,4 @@
 /* PR c/35750 */
 
 void foo(int[]);
-void foo(x) int x[](); {} /* { dg-error "array of functions" } */
+void foo(x) int x[](); {} /* { dg-error "array of functions" } */ /* @error "an array of functions.*\(C99 6\.7\.5\.2p1\)" */

@@ -8,6 +8,6 @@ void *vp;
 
 int test_main(void)
 {
-    (void)vp[0];
+    (void)vp[0]; /* @error "a subscript of a.*\(C99 6\.5\.2\.1p1\)" */
     return 0;
 }

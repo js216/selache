@@ -7,5 +7,5 @@
 void f(void)
 {
    if (0)
-      break;
+      break; /* @error "break outside a loop.*\(C99 6\.8\.6\.3\)" */
 }

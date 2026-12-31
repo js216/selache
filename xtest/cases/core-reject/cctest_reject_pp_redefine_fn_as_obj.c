@@ -5,7 +5,7 @@
 /* @rejects */
 
 #define F(x) x
-#define F x
+#define F x /* @error "macro F redefined differently.*\(C99 6\.10\.3p2\)" */
 int v;
 
 int test_main(void)

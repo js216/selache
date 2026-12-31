@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-int x; enum { A = x };
+int x; enum { A = x }; /* @error "enumerator A is not.*\(C99 6\.7\.2\.2p2\)" */
 
 int test_main(void)
 {

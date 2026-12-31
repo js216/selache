@@ -12,6 +12,6 @@
 int
 f (int a)
 {
-  int b = a + a + a + ff (a); /* { dg-error "23:implicit declaration of function" } */
+  int b = a + a + a + ff (a); /* { dg-error "23:implicit declaration of function" } */ /* @error "implicit declaration of function.*\(C99 6\.5\.1p2, 6\.5\.2\.2p1\)" */
   return b;
 }

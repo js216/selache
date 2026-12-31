@@ -16,5 +16,5 @@ struct foo { const int z; };
 void
 bar (void)
 {
-  t = s; /* { dg-error "assignment of read-only variable 't'" } */
+  t = s; /* { dg-error "assignment of read-only variable 't'" } */ /* @error "assignment to a const.*\(C99 6\.5\.16p2\)" */
 }

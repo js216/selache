@@ -17,6 +17,10 @@ pub struct Lexer<'a> {
     num_start: usize,
     /// Why the constant just read is no constant: `token` reports it.
     bad_number: Option<&'static str>,
+    /// Where the token last read starts: its line, its column and the
+    /// file the line is in (`file` may already be past it).
+    tok_line: u32,
+    tok_col: u32,
 }
 
 /// The code points C99 Annex D lets a universal character name in an
@@ -100,6 +104,12 @@ const DIGIT_UCNS: [(u32, u32); 14] = [
     (0x0ED0, 0x0ED9), (0x0F20, 0x0F33),
 ];
 
+/// A `#` or `##` past the preprocessor: a punctuator (C99 6.4.6p1), but
+/// one only a directive or a macro's replacement list takes.
+fn stray_hash(spelled: &str) -> String {
+    format!("`{spelled}` outside a preprocessing directive, where the syntax takes no such punctuator (C99 6.4.6p1, 6.10)")
+}
+
 impl<'a> Lexer<'a> {
     pub fn new(src: &'a str) -> Self {
         Lexer {
@@ -110,6 +120,8 @@ impl<'a> Lexer<'a> {
             file: None,
             num_start: 0,
             bad_number: None,
+            tok_line: 1,
+            tok_col: 1,
         }
     }
 
@@ -150,6 +162,11 @@ impl<'a> Lexer<'a> {
 
     pub fn col(&self) -> u32 {
         self.col
+    }
+
+    /// The line and column the token last read starts at.
+    pub fn token_start(&self) -> (u32, u32) {
+        (self.tok_line, self.tok_col)
     }
 
     /// Return the remaining unparsed bytes (used for lookahead probing).
@@ -845,7 +862,7 @@ impl<'a> Lexer<'a> {
                 }
                 let max = if wide { u32::MAX } else { 0xFF };
                 if !fits || val > max {
-                    return Err(Error::Lex { line, col, msg: "hex escape sequence out of range".to_string() });
+                    return Err(Error::Lex { line, col, msg: "hex escape sequence out of range (C99 6.4.4.4p9)".to_string() });
                 }
                 Ok(val)
             }
@@ -856,7 +873,7 @@ impl<'a> Lexer<'a> {
                 char::from_u32(val).map(u32::from).ok_or_else(|| Error::Lex {
                     line,
                     col,
-                    msg: format!("invalid universal character name: \\u{val:04X}"),
+                    msg: format!("invalid universal character name: \\u{val:04X} (C99 6.4.3p2)"),
                 })
             }
             // Universal character name \UXXXXXXXX (C99 6.4.3)
@@ -866,7 +883,7 @@ impl<'a> Lexer<'a> {
                 char::from_u32(val).map(u32::from).ok_or_else(|| Error::Lex {
                     line,
                     col,
-                    msg: format!("invalid universal character name: \\U{val:08X}"),
+                    msg: format!("invalid universal character name: \\U{val:08X} (C99 6.4.3p2)"),
                 })
             }
             Some(ch) => Err(Error::Lex {
@@ -938,10 +955,18 @@ impl<'a> Lexer<'a> {
     }
 
     fn token(&mut self) -> Result<Token, Error> {
+        let end_of_last = (self.line, self.col);
         self.skip_whitespace();
+        (self.tok_line, self.tok_col) = (self.line, self.col);
 
         let ch = match self.peek() {
-            None => return Ok(Token::Eof),
+            // The end of the file is where its last token ends: the lines
+            // after it are empty, and a diagnostic there names no line of
+            // the source.
+            None => {
+                (self.tok_line, self.tok_col) = end_of_last;
+                return Ok(Token::Eof);
+            }
             Some(ch) => ch,
         };
 
@@ -1052,6 +1077,11 @@ impl<'a> Lexer<'a> {
                     // Digraph %> -> }
                     self.advance();
                     Ok(Token::RBrace)
+                } else if self.peek() == Some(b':') {
+                    // Digraph %: is #, %:%: is ## (C99 6.4.6p3).
+                    self.advance();
+                    let spelled = if self.peek() == Some(b'%') && self.src.get(self.pos + 1) == Some(&b':') { "%:%:" } else { "%:" };
+                    Err(Error::Lex { line, col, msg: stray_hash(spelled) })
                 } else {
                     Ok(Token::Percent)
                 }
@@ -1170,10 +1200,14 @@ impl<'a> Lexer<'a> {
                     Ok(Token::Pipe)
                 }
             }
+            b'#' => {
+                let spelled = if self.peek() == Some(b'#') { "##" } else { "#" };
+                Err(Error::Lex { line, col, msg: stray_hash(spelled) })
+            }
             _ => Err(Error::Lex {
                 line,
                 col,
-                msg: format!("unexpected character: '{}'", ch as char),
+                msg: format!("unexpected character: '{}', which is no token (C99 6.4p2)", ch as char),
             }),
         }
     }

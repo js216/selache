@@ -6,6 +6,6 @@
 
 int test_main(void)
 {
-    static const char __func__[] = "x";
+    static const char __func__[] = "x"; /* @error "a declaration of __func__.*\(C99 6\.4\.2\.2p1, 6\.7p3\)" */
     return 0;
 }

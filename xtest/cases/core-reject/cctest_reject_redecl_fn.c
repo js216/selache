@@ -5,4 +5,4 @@
 /* @rejects */
 
 int f(int);
-int f(float);
+int f(float); /* @error "conflicting types for.*\(C99 6\.7p4\)" */

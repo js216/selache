@@ -12,7 +12,7 @@
 int
 foo (void)
 {
-  return;	/* { dg-error "with no value" } */
+  return;	/* { dg-error "with no value" } */ /* @error "with no value in.*\(C99 6\.8\.6\.4p1\)" */
 }		/* { dg-bogus "control reaches end" } */
 
 int

@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-int a = 1 << 40;
+int a = 1 << 40; /* @error "a shift count negative.*\(C99 6\.5\.7p3, 6\.6p4\)" */
 
 int test_main(void)
 {

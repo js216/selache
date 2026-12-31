@@ -6,6 +6,6 @@
 
 int f(const int a)
 {
-    a = 2;
+    a = 2; /* @error "assignment to a const.*\(C99 6\.5\.16p2\)" */
     return a;
 }

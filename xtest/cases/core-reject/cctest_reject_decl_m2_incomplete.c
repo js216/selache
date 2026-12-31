@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-struct t; struct s { struct t m; };
+struct t; struct s { struct t m; }; /* @error "field.*\(C99 6\.7\.2\.1p2\)" */
 
 int test_main(void)
 {

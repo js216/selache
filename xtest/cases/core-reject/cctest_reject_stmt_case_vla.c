@@ -9,7 +9,7 @@ int test_main(void)
     int n = 3;
     switch (n) {
         int a[n];
-    case 3:
+    case 3: /* @error "a case label in.*\(C99 6\.8\.4\.2p2\)" */
         a[0] = 1;
     }
     return 0;

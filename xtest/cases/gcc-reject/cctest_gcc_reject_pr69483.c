@@ -9,5 +9,5 @@
 /* { dg-do compile } */
 
 struct T { struct S *a; };
-struct S b; /* { dg-error "storage size of 'b' isn't known" } */
+struct S b; /* { dg-error "storage size of 'b' isn't known" } */ /* @error "storage size of.*\(C99 6\.9\.2p2\)" */
 struct T c = { &b };

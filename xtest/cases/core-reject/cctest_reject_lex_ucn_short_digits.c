@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-char *s = "\u12";
+char *s = "\u12"; /* @error "expected 4 hex digits in universal character name" */
 
 int test_main(void)
 {

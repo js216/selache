@@ -4,4 +4,4 @@
 
 /* @rejects */
 
-int f(double d) { switch (d) { default: return 1; } }
+int f(double d) { switch (d) { default: return 1; } } /* @error "a switch on a.*\(C99 6\.8\.4\.2p1\)" */

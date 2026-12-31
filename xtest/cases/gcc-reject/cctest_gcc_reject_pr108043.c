@@ -14,6 +14,6 @@ typedef void F (void);
 void
 foo (void)
 {
-  (F) {};		/* { dg-error "compound literal has function type" } */
+  (F) {};		/* { dg-error "compound literal has function type" } */ /* @error "a compound literal of.*\(C99 6\.5\.2\.5p1\)" */
   (F) { foo };		/* { dg-error "compound literal has function type" } */
 }

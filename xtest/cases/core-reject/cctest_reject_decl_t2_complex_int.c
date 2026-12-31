@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-int _Complex x;
+int _Complex x; /* @error "`int _Complex` is not a type \(C99 6\.7\.2p2\): a GNU complex integer type, which selcc does" */
 
 int test_main(void)
 {

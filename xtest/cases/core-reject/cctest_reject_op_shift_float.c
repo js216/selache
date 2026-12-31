@@ -7,5 +7,5 @@
 int test_main(void)
 {
     float f = 1.0f;
-    return f << 1;
+    return f << 1; /* @error "a bitwise.*\(C99 6\.5\.5p2, 6\.5\.7p2, 6\.5\.10-12\)" */
 }

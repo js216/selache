@@ -11,4 +11,4 @@
 /* { dg-do compile } */
 /* { dg-options "-Xassembler -dumpmachine" } */
 
-int int x; /* { dg-error "two or more data types" } */
+int int x; /* { dg-error "two or more data types" } */ /* @error "is not a type.*\(C99 6\.7\.2p2\)" */

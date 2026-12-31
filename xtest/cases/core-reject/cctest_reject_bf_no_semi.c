@@ -4,4 +4,4 @@
 
 /* @rejects */
 
-struct S { int a };
+struct S { int a }; /* @error "expected `;`, got `\}`" */

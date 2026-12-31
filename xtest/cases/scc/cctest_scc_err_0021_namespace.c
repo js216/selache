@@ -31,6 +31,6 @@ test_main(void)
 	return s.s.s + s.s.s1.s;
 	s:
 		{
-			s: return 0;
+			s: return 0; /* @error "label s defined twice.*\(C99 6\.8\.1p3\)" */
 		}
 }

@@ -5,7 +5,7 @@
 /* @rejects */
 
 int A;
-enum e { A };
+enum e { A }; /* @error "redeclared as a different.*\(C99 6\.7p3, 6\.7p4\)" */
 
 int test_main(void)
 {

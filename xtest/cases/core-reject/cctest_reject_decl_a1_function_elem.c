@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-typedef int F(void); F a[2];
+typedef int F(void); F a[2]; /* @error "an array of functions.*\(C99 6\.7\.5\.2p1\)" */
 
 int test_main(void)
 {

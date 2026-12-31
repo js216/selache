@@ -11,4 +11,4 @@
 /* { dg-options "" } */
 
 const int i = 1;
-void foo() { void *p = (char [][i]){ "" }; } /* { dg-error "compound literal has variable size" } */
+void foo() { void *p = (char [][i]){ "" }; } /* { dg-error "compound literal has variable size" } */ /* @error "a compound literal of.*\(C99 6\.5\.2\.5p1\)" */

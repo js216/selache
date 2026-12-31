@@ -14,6 +14,6 @@
 void
 foo ()
 {
-  va_arg (0, long);	/* { dg-error "first argument to 'va_arg' not of type 'va_list'" } */
+  va_arg (0, long);	/* { dg-error "first argument to 'va_arg' not of type 'va_list'" } */ /* @error "assignment to what is.*\(C99 6\.5\.16p2\)" */
   void *b[] = 0;	/* { dg-error "invalid initializer" } */
 }

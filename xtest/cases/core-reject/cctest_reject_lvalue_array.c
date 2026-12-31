@@ -7,6 +7,6 @@
 int test_main(void)
 {
     int a[2], b[2];
-    a = b;
+    a = b; /* @error "assignment to an array.*\(C99 6\.5\.16p2\)" */
     return 0;
 }

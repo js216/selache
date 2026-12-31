@@ -4,4 +4,4 @@
 
 /* @rejects */
 
-int f(void) { return (int)(void)0; }
+int f(void) { return (int)(void)0; } /* @error "a cast of a.*\(C99 6\.5\.4p2\)" */

@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-int a[(int)(1.5 + 1)];
+int a[(int)(1.5 + 1)]; /* @error "a variable-length array.*\(C99 6\.7\.5\.2p2\)" */
 
 int test_main(void)
 {

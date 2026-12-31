@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-x;
+x; /* @error "a declaration of.*\(C99 6\.7\.2p2\)" */
 
 int test_main(void)
 {

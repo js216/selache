@@ -14,7 +14,7 @@ void
 foo (int a)
 {
   switch (a) {
-    void bar1 (void) { break; } /* { dg-error "break statement" "break switch 1" } */
+    void bar1 (void) { break; } /* { dg-error "break statement" "break switch 1" } */ /* @error "defined inside a function.*\(C99 6\.8\.2p1, 6\.9p1\)" */
   }
   switch (a) {
   case 0:

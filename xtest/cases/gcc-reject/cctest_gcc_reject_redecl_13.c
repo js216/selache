@@ -13,4 +13,4 @@
 
 extern int a[];
 void f(void) { extern int a[10]; } /* { dg-message "note: previous declaration of 'a'" "note" } */
-extern int a[5]; /* { dg-error "conflicting types for 'a'" } */
+extern int a[5]; /* { dg-error "conflicting types for 'a'" } */ /* @error "conflicting types for.*\(C99 6\.7p4, 6\.2\.7p2\)" */

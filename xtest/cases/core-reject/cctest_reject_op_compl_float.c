@@ -7,5 +7,5 @@
 int test_main(void)
 {
     float f = 1.0f;
-    return ~f;
+    return ~f; /* @error "~ of a floating.*\(C99 6\.5\.3\.3p1\)" */
 }

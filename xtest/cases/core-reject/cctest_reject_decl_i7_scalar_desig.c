@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-int a = { .x = 1 };
+int a = { .x = 1 }; /* @error "designator \.x for an.*\(C99 6\.7\.8p7\)" */
 
 int test_main(void)
 {

@@ -7,5 +7,5 @@
 int test_main(void)
 {
     int a = 0;
-    return 1 ? a : a.x;
+    return 1 ? a : a.x; /* @error "of what is no.*\(C99 6\.5\.2\.3p1\)" */
 }

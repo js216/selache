@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-enum { A = (-2147483647 - 1) % -1 };
+enum { A = (-2147483647 - 1) % -1 }; /* @error "a constant expression whose.*\(C99 6\.6p4\)" */
 
 int test_main(void)
 {

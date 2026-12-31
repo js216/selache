@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-#include "no_such_header_xyz.h"
+#include "no_such_header_xyz.h" /* @error "cannot find include file.*\(C99 6\.10\.2p2\)" */
 int v;
 
 int test_main(void)

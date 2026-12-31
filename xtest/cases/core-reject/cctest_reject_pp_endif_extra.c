@@ -5,7 +5,7 @@
 /* @rejects */
 
 #if 1
-#endif junk
+#endif junk /* @error "tokens after #endif.*\(C99 6\.10p1\)" */
 int v;
 
 int test_main(void)

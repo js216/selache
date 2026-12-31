@@ -11,7 +11,7 @@
 /* ISO C99 flexible array members don't have a size.  GCC's zero-length
    array extension does.  */
 
-typedef int T0[0];
+typedef int T0[0]; /* @error "array size must be.*\(C99 6\.7\.5\.2p1\)" */
 typedef int T[];
 struct f { int w; T0 x; } f;
 struct g { int w; T x; } g;

@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-int a[2] = { 0, 2147483647 * 2 };
+int a[2] = { 0, 2147483647 * 2 }; /* @error "a constant expression whose.*\(C99 6\.6p4\)" */
 
 int test_main(void)
 {

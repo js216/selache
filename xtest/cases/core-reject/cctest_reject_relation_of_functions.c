@@ -9,5 +9,5 @@ int g(void);
 
 int test_main(void)
 {
-    return h < g;
+    return h < g; /* @error "a relation of pointers.*\(C99 6\.5\.8p2\)" */
 }

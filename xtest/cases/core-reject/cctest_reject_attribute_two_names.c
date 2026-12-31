@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-void __attribute__ ((noinline noinline)) f(void)
+void __attribute__ ((noinline noinline)) f(void) /* @error "`__attribute__` not followed by `\(\(`, a list of attributes and `\)\)`" */
 {
 }
 

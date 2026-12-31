@@ -8,5 +8,5 @@ int (*fp)(int);
 
 int test_main(void)
 {
-    return (int)(fp - fp);
+    return (int)(fp - fp); /* @error "- of operands it.*\(C99 6\.5\.6p3\)" */
 }

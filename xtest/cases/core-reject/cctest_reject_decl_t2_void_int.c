@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-void int x;
+void int x; /* @error "is not a type.*\(C99 6\.7\.2p2\)" */
 
 int test_main(void)
 {

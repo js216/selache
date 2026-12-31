@@ -6,6 +6,6 @@
 
 int test_main(void)
 {
-    static int *p = (int[]){1};
+    static int *p = (int[]){1}; /* @error "a static object.*\(C99 6\.7\.8p4\)" */
     return *p;
 }

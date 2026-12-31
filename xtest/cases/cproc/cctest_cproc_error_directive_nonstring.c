@@ -5,5 +5,5 @@
 
 /* @rejects */
 
-#error int +=
+#error int += /* @error "#error int \+=" */
 typedef int cctest_translation_unit;

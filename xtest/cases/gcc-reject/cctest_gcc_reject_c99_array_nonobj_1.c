@@ -15,7 +15,7 @@
 typedef void func (void);
 struct s;
 
-extern int a[][]; /* { dg-bogus "warning" "warning in place of error" } */
+extern int a[][]; /* { dg-bogus "warning" "warning in place of error" } */ /* @error "an array of arrays.*\(C99 6\.7\.5\.2p1\)" */
 /* { dg-error "array" "\[\]\[\] var" { target *-*-* } .-1 } */
 
 void f (int [][]); /* { dg-bogus "warning" "warning in place of error" } */

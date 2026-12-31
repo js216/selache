@@ -13,7 +13,7 @@ void func (void) { }
 
 void func2 (void)
 {
-  return func (); /* { dg-error "ISO C forbids 'return' with expression" } */
+  return func (); /* { dg-error "ISO C forbids 'return' with expression" } */ /* @error "an expression returned from.*\(C99 6\.8\.6\.4p1\)" */
 }
 
 void func3 (void)

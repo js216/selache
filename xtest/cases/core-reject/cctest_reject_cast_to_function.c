@@ -5,4 +5,4 @@
 /* @rejects */
 
 typedef int F(void);
-void f(void) { (F)0; }
+void f(void) { (F)0; } /* @error "a cast to a.*\(C99 6\.5\.4p2\)" */

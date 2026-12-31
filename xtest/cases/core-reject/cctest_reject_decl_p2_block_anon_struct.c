@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-void f(void) { struct { int a; }; }
+void f(void) { struct { int a; }; } /* @error "a declaration that declares.*\(C99 6\.7p2\)" */
 
 int test_main(void)
 {

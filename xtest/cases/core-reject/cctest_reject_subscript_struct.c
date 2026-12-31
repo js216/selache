@@ -5,4 +5,4 @@
 /* @rejects */
 
 struct s { int a; };
-int f(struct s v, int *p) { return p[v]; }
+int f(struct s v, int *p) { return p[v]; } /* @error "a subscript of no.*\(C99 6\.5\.2\.1p1\)" */

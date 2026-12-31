@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-struct f { int n; int a[]; }; struct f arr[2];
+struct f { int n; int a[]; }; struct f arr[2]; /* @error "an array of a.*\(C99 6\.7\.2\.1p2\)" */
 
 int test_main(void)
 {

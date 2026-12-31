@@ -29,7 +29,7 @@
 
 int test_1 (float a, int b)
 {
-  return M1(a, b); /* { dg-message "in expansion of macro 'M1'" } */
+  return M1(a, b); /* { dg-message "in expansion of macro 'M1'" } */ /* @error "a difference of pointers.*\(C99 6\.5\.6p3\)" */
 }
 
 /* { dg-begin-multiline-output "" }

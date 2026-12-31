@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-#if (1
+#if (1 /* @error "expected `\)` in preprocessor expression" */
 #endif
 int v;
 

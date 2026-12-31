@@ -6,6 +6,6 @@
 
 int test_main(void)
 {
-    int x = "abc";
+    int x = "abc"; /* @error "a pointer converted to.*\(C99 6\.5\.16\.1p1\)" */
     return x;
 }

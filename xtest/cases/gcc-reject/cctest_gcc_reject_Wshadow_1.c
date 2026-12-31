@@ -19,7 +19,7 @@ void foo (double decl1)		/* { dg-warning "shadows a global decl" } */
 
 void foo1 (int d)		/* { dg-message "note: previous definition" } */
 {
-  double d;	 /* { dg-bogus "warning" "warning in place of error" } */
+  double d;	 /* { dg-bogus "warning" "warning in place of error" } */ /* @error "declared twice in one.*\(C99 6\.7p3\)" */
   /* { dg-error "redeclared as different" "" { target *-*-* } .-1 } */
 }
 

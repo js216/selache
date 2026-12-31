@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-signed _Bool b;
+signed _Bool b; /* @error "after type specifiers it.*\(C99 6\.7\.2p2\)" */
 
 int test_main(void)
 {

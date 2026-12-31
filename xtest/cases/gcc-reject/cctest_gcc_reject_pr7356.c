@@ -7,7 +7,7 @@
 
 /* { dg-options "-fdiagnostics-show-caret" } */
 
-a /* { dg-line stray_token } */
+a /* { dg-line stray_token } */ /* @error "a declaration of.*\(C99 6\.7\.2p2\)" */
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>

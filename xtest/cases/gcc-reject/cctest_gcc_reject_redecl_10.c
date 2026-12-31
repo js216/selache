@@ -16,7 +16,7 @@ static int w[]; /* { dg-warning "array 'w' assumed to have one element" } */
 void
 f (void)
 {
-  extern int w[] = { 1, 2 }; /* { dg-error "has both" } */
+  extern int w[] = { 1, 2 }; /* { dg-error "has both" } */ /* @error "an initializer in a.*\(C99 6\.7\.8p5\)" */
 }
 
 int x[]; /* { dg-warning "array 'x' assumed to have one element" } */

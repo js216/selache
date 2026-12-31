@@ -4,4 +4,4 @@
 
 /* @rejects */
 
-struct S { int a; int a; };
+struct S { int a; int a; }; /* @error "member.*\(C99 6\.7p3\)" */

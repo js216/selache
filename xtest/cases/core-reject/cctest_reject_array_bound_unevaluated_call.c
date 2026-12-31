@@ -5,7 +5,7 @@
 /* @rejects */
 
 int g(void);
-int a[1 || g()];
+int a[1 || g()]; /* @error "a variable-length array.*\(C99 6\.7\.5\.2p2\)" */
 
 int test_main(void)
 {

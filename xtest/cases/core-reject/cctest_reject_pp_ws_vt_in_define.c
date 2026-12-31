@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-#define A1
+#define A1 /* @error "a vertical tab or.*\(C99 6\.10p5\)" */
 int v = A;
 
 int test_main(void)

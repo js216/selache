@@ -9,5 +9,5 @@
 
 int main() {
   int a;
-  a= $5.00;
+  a= $5.00; /* @error "unexpected character.*\(C99 6\.4p2\)" */
 }

@@ -5,7 +5,7 @@
 /* @rejects */
 
 struct s { int a[2]; };
-struct s x = { .a[2] = 1 };
+struct s x = { .a[2] = 1 }; /* @error "a designator \[2\] past.*\(C99 6\.7\.8p6\)" */
 
 int test_main(void)
 {

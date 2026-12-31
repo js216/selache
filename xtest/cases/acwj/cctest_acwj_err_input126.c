@@ -11,6 +11,6 @@ int ary[5];
 
 int main() {
   ary[3]= 2008;
-  ptr= &ary;
+  ptr= &ary; /* @error "undeclared.*\(C99 6\.5\.1p2\)" */
   return(0);
 }

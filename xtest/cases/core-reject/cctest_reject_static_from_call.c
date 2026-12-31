@@ -5,7 +5,7 @@
 /* @rejects */
 
 int g(void);
-int v = g();
+int v = g(); /* @error "a call.*\(C99 6\.6p3, 6\.7\.8p4\)" */
 
 int test_main(void)
 {

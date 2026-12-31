@@ -23,7 +23,7 @@ f (int a, int b)
 {
   switch (a) { /* { dg-warning "statement will never be executed" } */
     int v[b];
-  case 2: /* { dg-error "switch jumps into scope of identifier with variably modified type" } */
+  case 2: /* { dg-error "switch jumps into scope of identifier with variably modified type" } */ /* @error "a case label in.*\(C99 6\.8\.4\.2p2\)" */
   default: /* { dg-error "switch jumps into scope of identifier with variably modified type" } */
   switch (a)
     {

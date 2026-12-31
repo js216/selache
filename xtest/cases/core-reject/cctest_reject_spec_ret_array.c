@@ -5,4 +5,4 @@
 /* @rejects */
 
 typedef int A[2];
-A f(void);
+A f(void); /* @error "returns a function or.*\(C99 6\.7\.5\.3p1\)" */

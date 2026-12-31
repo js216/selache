@@ -5,4 +5,4 @@
 /* @rejects */
 
 struct s { int a; };
-int f(struct s v) { return v && 1; }
+int f(struct s v) { return v && 1; } /* @error "&& or \|\| with.*\(C99 6\.5\.13p2, 6\.5\.14p2\)" */

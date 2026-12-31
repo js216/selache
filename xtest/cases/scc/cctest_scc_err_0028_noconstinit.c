@@ -15,7 +15,7 @@ struct stk {
 int
 test_main(void)
 {
-	static struct stk s = {LLONG_MAX+1};
+	static struct stk s = {LLONG_MAX+1}; /* @error "a constant expression whose.*\(C99 6\.6p4\)" */
 
 	return s.f2;
 }

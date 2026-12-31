@@ -6,4 +6,4 @@
 /* @rejects */
 
 typedef int FOO;
-FLOO y;
+FLOO y; /* @error "a declaration of.*\(C99 6\.7\.2p2\)" */

@@ -12,7 +12,7 @@
 void
 foo (void)
 {			/* { dg-error "'a' undeclared" "err1" { target *-*-* } .+1 } */
-  int z = a + b + c + d;/* { dg-error "'b' undeclared" "err2" } */
+  int z = a + b + c + d;/* { dg-error "'b' undeclared" "err2" } */ /* @error "undeclared.*\(C99 6\.5\.1p2\)" */
 }			/* { dg-error "'c' undeclared" "err3" { target *-*-* } .-1 } */
 
 

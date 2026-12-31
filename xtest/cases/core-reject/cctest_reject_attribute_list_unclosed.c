@@ -8,4 +8,4 @@
    the file ends with it still open: a syntax error.  selcc read on past
    the end of the file and never finished (gcc.dg 20040910-1). */
 
-__attribute__((foo)  int f (){}
+__attribute__((foo)  int f (){} /* @error "`__attribute__` list not closed before the end of the file" */

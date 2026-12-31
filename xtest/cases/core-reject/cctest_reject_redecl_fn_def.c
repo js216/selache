@@ -5,4 +5,4 @@
 /* @rejects */
 
 static int f(void) { return 1; }
-static int f(void) { return 2; }
+static int f(void) { return 2; } /* @error "function.*\(C99 6\.9p3, p5\)" */

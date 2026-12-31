@@ -7,5 +7,5 @@
 
 int main() {
   int x;
-  x= x->foo;
+  x= x->foo; /* @error "of what is no.*\(C99 6\.5\.2\.3p2\)" */
 }

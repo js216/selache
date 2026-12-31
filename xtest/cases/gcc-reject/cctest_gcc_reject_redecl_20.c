@@ -12,5 +12,5 @@ void f ()
 {
   const struct { int a[1]; } b; // { dg-note "" }
   int *c = b.a;
-  int *b; // { dg-error "" }
+  int *b; // { dg-error "" } /* @error "declared twice in one.*\(C99 6\.7p3\)" */
 }

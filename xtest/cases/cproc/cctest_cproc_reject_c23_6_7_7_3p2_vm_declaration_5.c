@@ -7,4 +7,4 @@
 
 int x;
 /* a has internal linkage and static storage duration */
-static int (*a)[x = 1];
+static int (*a)[x = 1]; /* @error "a pointer to a.*\(C99 6\.7\.5\.2p2\)" */

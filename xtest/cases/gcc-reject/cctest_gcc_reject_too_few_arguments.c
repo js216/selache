@@ -13,7 +13,7 @@ extern void fn_f (const char *, ...); /* { dg-message "declared here" } */
 void test_known_fn (void)
 {
   fn_a ();
-  fn_b ();  /* { dg-error "too few arguments to function '\[^\n\r\]*'; expected 1, have 0" } */
+  fn_b ();  /* { dg-error "too few arguments to function '\[^\n\r\]*'; expected 1, have 0" } */ /* @error "too few arguments to.*\(C99 6\.5\.2\.2p2\)" */
   fn_c (42);/* { dg-error "too few arguments to function '\[^\n\r\]*'; expected 2, have 1" } */
   fn_f ();  /* { dg-error "too few arguments to function '\[^\n\r\]*'; expected at least 1, have 0" } */
 }

@@ -5,7 +5,7 @@
 /* @rejects */
 
 #define V(x, ...) x
-int v = V(1);
+int v = V(1); /* @error "macro.*\(C99 6\.10\.3p4\)" */
 
 int test_main(void)
 {

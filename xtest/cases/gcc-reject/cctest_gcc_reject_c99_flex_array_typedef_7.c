@@ -17,7 +17,7 @@ struct s a = { 0, "" }; /* { dg-error "initialization of a flexible array member
 /* { dg-message "near init" "near init" { target *-*-* } .-1 } */
 struct s b = { 0, { 0 } }; /* { dg-error "initialization of a flexible array member" } */
 /* { dg-message "near init" "near init" { target *-*-* } .-1 } */
-struct s c = { 0, { } }; /* { dg-error "ISO C forbids empty initializer braces" } */
+struct s c = { 0, { } }; /* { dg-error "ISO C forbids empty initializer braces" } */ /* @error "an empty initializer list.*\(C99 6\.7\.8p1\)" */
 struct s d = { .b = "" }; /* { dg-error "initialization of a flexible array member" } */
 /* { dg-message "near init" "near init" { target *-*-* } .-1 } */
 struct s e = { .b = { 0 } }; /* { dg-error "initialization of a flexible array member" } */

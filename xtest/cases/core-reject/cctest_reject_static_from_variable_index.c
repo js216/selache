@@ -6,7 +6,7 @@
 
 int x;
 int arr[4];
-int *p = &arr[x];
+int *p = &arr[x]; /* @error "an address or an.*\(C99 6\.6p7, p8\)" */
 
 int test_main(void)
 {

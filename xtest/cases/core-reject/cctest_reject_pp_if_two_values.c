@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-#if 1 2
+#if 1 2 /* @error "an operand where an.*\(C99 6\.10\.1p1\)" */
 #endif
 int v;
 

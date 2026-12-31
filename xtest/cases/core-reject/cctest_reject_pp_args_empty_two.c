@@ -5,7 +5,7 @@
 /* @rejects */
 
 #define G(x, y) 1
-int v = G();
+int v = G(); /* @error "macro.*\(C99 6\.10\.3p4\)" */
 
 int test_main(void)
 {

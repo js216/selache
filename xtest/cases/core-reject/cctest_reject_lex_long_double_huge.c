@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-long double v = 1e5000L;
+long double v = 1e5000L; /* @error "a floating constant past.*\(C99 6\.4\.4p2\)" */
 
 int test_main(void)
 {

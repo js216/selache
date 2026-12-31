@@ -29,7 +29,7 @@ void foo (void)
   if (&p == 0) /* { dg-warning "10:comparison will always evaluate as 'false'" } */
     bar();
 
-  if (p == 4) /* { dg-warning "9:comparison between pointer and integer" } */
+  if (p == 4) /* { dg-warning "9:comparison between pointer and integer" } */ /* @error "a pointer compared with.*\(C99 6\.5\.9p2\)" */
     bar();
 
   if (p < 0) /* { dg-warning "9:ordered comparison of pointer with" } */

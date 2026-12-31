@@ -5,4 +5,4 @@
 
 /* @rejects */
 
-unsigned long long x = L'\x100000000';
+unsigned long long x = L'\x100000000'; /* @error "hex escape sequence out.*\(C99 6\.4\.4\.4p9\)" */

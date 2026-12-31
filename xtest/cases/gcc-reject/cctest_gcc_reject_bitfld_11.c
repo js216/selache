@@ -12,4 +12,4 @@
 
 struct { int a : 1; } x;
 
-int r = __alignof (x.a); /* { dg-error "'__alignof' applied to a bit-field" } */
+int r = __alignof (x.a); /* { dg-error "'__alignof' applied to a bit-field" } */ /* @error "undeclared.*\(C99 6\.5\.1p2\)" */

@@ -16,7 +16,7 @@ test_main(void)
 {
 	int a;
 
-	(char) a = 1025;
+	(char) a = 1025; /* @error "assignment to what is.*\(C99 6\.5\.16p2\)" */
 
 	return (a == 1) ? 0 : 1;
 }

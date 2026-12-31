@@ -13,7 +13,7 @@ int test_main(void) {
     //SREJ (s1.i ? s1 : s2).i = 13;
     //SREJ (s1 = s2).i = 13;
     //SREJ (1, s2).i = 13;
-    ((struct S)s2).i = 13;
+    ((struct S)s2).i = 13; /* @error "a cast to a.*\(C99 6\.5\.4p2\)" */
   }
   {
     //SREJ a1 = b1;

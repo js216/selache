@@ -8,6 +8,6 @@
 #include <stdio.h>
 
 int fred(int a, int b) {
-  int a;
+  int a; /* @error "declared twice in one.*\(C99 6\.7p3\)" */
   return(a);
 }

@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-int f(int a) int a; { return a; }
+int f(int a) int a; { return a; } /* @error "a declaration list after.*\(C99 6\.9\.1p5\)" */
 
 int test_main(void)
 {

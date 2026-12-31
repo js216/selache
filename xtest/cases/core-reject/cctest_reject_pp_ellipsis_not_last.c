@@ -4,5 +4,5 @@
 
 /* @rejects */
 
-#define F(..., a) 1
+#define F(..., a) 1 /* @error "not last among the.*\(C99 6\.10p1\)" */
 int x;

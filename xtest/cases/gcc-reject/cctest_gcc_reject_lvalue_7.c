@@ -11,7 +11,7 @@
 /* { dg-options "-std=iso9899:1999 -pedantic-errors" } */
 
 extern void v;
-void f1 (void) { &v; } /* { dg-error "taking address of expression of type 'void'" } */
+void f1 (void) { &v; } /* { dg-error "taking address of expression of type 'void'" } */ /* @error "& of.*\(C99 6\.5\.3\.2p1\)" */
 
 extern void *pv;
 void f2 (void) { &*pv; } /* { dg-warning "dereferencing" } */

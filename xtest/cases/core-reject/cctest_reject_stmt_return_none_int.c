@@ -5,7 +5,7 @@
 /* @rejects */
 
 struct s { int a; }; union u { int a; }; void v(void); int arr[2]; float fl; float _Complex z; int *p; unsigned char uc; long long ll;
-int f(void) { return; }
+int f(void) { return; } /* @error "with no value in.*\(C99 6\.8\.6\.4p1\)" */
 
 int test_main(void)
 {

@@ -10,4 +10,4 @@
 
 #define glue(x, y) x ## y
 
-double d = glue(1.0e, +1);
+double d = glue(1.0e, +1); /* @error "an exponent with no.*\(C99 6\.4\.4\.2p1\)" */

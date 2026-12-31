@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-int a[const 2];
+int a[const 2]; /* @error "static or a qualifier.*\(C99 6\.7\.5\.2p1\)" */
 
 int test_main(void)
 {

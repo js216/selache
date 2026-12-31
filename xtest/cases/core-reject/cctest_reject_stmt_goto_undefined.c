@@ -5,7 +5,7 @@
 /* @rejects */
 
 struct s { int a; }; union u { int a; }; void v(void); int arr[2]; float fl; float _Complex z; int *p; unsigned char uc; long long ll;
-void f(void) { goto M; }
+void f(void) { goto M; } /* @error "goto M.*\(C99 6\.8\.6\.1p1\)" */
 
 int test_main(void)
 {

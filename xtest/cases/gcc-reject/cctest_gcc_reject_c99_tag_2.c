@@ -19,5 +19,5 @@ f (void)
 {
   /* This is a different struct s from the outer one.  */
   struct s { int a; } y;
-  x.p = &y; /* { dg-error "incompatible" } */
+  x.p = &y; /* { dg-error "incompatible" } */ /* @error "pointers to incompatible types.*\(C99 6\.5\.16\.1p1\)" */
 }

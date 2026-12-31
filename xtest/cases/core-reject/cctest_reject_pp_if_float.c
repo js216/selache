@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-#if 1.0
+#if 1.0 /* @error "a floating constant.*\(C99 6\.10\.1p1, 6\.6p6\)" */
 #endif
 int v;
 

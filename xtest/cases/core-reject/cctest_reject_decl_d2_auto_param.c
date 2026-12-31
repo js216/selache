@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-void f(auto int a);
+void f(auto int a); /* @error "a.*\(C99 6\.7\.5\.3p2\)" */
 
 int test_main(void)
 {

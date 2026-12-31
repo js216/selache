@@ -5,4 +5,4 @@
 /* @rejects */
 
 struct s { int a; };
-void f(struct s v) { ++v; }
+void f(struct s v) { ++v; } /* @error "increment or decrement of.*\(C99 6\.5\.2\.4p1, 6\.5\.3\.1p1\)" */

@@ -15,4 +15,4 @@ struct color * f(void)
     return (struct color *) &col;
 }
 
-struct color { int j; }; /* { dg-error "redefinition of" } */
+struct color { int j; }; /* { dg-error "redefinition of" } */ /* @error "tag.*\(C99 6\.7\.2\.3p1\)" */

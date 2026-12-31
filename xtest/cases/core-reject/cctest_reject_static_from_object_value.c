@@ -5,7 +5,7 @@
 /* @rejects */
 
 int *gp;
-int *p = gp;
+int *p = gp; /* @error "initializer element is not.*\(C99 6\.7\.8p4, 6\.6p7\)" */
 
 int test_main(void)
 {

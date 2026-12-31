@@ -6,5 +6,5 @@
 
 struct s {
    int x;
-   char x;
+   char x; /* @error "member.*\(C99 6\.7p3\)" */
 };

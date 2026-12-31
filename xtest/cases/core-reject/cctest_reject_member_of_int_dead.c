@@ -10,7 +10,7 @@ short c;
 int test_main(void)
 {
     for (; 0;) {
-        d.c;
+        d.c; /* @error "of what is no.*\(C99 6\.5\.2\.3p1\)" */
     }
     return 0;
 }

@@ -14,7 +14,7 @@ union U;
 int
 f1 (struct S *s)
 {
-  return s->a /* { dg-error "invalid use of undefined type .struct S." } */
+  return s->a /* { dg-error "invalid use of undefined type .struct S." } */ /* @error "into an incomplete structure.*\(C99 6\.5\.2\.3p2\)" */
 	 + s->b /* { dg-error "invalid use of undefined type .struct S." } */
 	 + s->c; /* { dg-error "invalid use of undefined type .struct S." } */
 }

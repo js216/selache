@@ -9,6 +9,6 @@
 
 void foo()
 {
-  switch (,) { } /* { dg-error "expected expression before" } */
+  switch (,) { } /* { dg-error "expected expression before" } */ /* @error "expected an expression, got `,`" */
 }
 

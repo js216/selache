@@ -10,7 +10,7 @@
 /* { dg-do compile } */
 /* { dg-options "-std=iso9899:1999 -pedantic-errors" } */
 
-extern foo; /* { dg-bogus "warning" "warning in place of error" } */
+extern foo; /* { dg-bogus "warning" "warning in place of error" } */ /* @error "a declaration of.*\(C99 6\.7\.2p2\)" */
 /* { dg-error "type defaults" "C99 implicit int error" { target *-*-* } .-1 } */
 bar (void) { } /* { dg-bogus "warning" "warning in place of error" } */
 /* { dg-error "return type defaults" "C99 implicit int error" { target *-*-* } .-1 } */

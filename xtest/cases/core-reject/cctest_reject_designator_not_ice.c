@@ -9,4 +9,4 @@
    1 ? 1 : i folds to 1.  selcc took it (gcc.dg array-const-3). */
 
 extern int i;
-int a[] = { [1 ? 1 : i] = 0 };
+int a[] = { [1 ? 1 : i] = 0 }; /* @error "an array designator that.*\(C99 6\.7\.8p6\)" */

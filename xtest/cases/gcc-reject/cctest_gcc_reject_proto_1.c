@@ -9,4 +9,4 @@
 /* { dg-do compile } */
 
 void foo() {}      /* { dg-message "note: previous" } */
-void foo(void[]);  /* { dg-error "array of voids" } */
+void foo(void[]);  /* { dg-error "array of voids" } */ /* @error "an array of void.*\(C99 6\.7\.5\.2p1\)" */

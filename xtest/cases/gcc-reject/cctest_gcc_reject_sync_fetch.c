@@ -14,7 +14,7 @@
 void test_add_undeclared_first_arg (void)
 {
   int a = 0;
-  __atomic_fetch_add (&a, &b, 0);   /* { dg-error ".b. undeclared" } */
+  __atomic_fetch_add (&a, &b, 0);   /* { dg-error ".b. undeclared" } */ /* @error "implicit declaration of function.*\(C99 6\.5\.1p2, 6\.5\.2\.2p1\)" */
 }
 
 void test_sub_undeclared_first_arg (void)

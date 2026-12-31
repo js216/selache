@@ -23,7 +23,7 @@ double *x6;
 signed *x7;
 unsigned *x8;
 _Bool *x9;
-_Complex *x10; /* { dg-error "" "_Complex" } */
+_Complex *x10; /* { dg-error "" "_Complex" } */ /* @error "is not a type.*\(C99 6\.7\.2p2\)" */
 type *x11;
 void void *x12; /* { dg-error "" "void void" } */
 void char *x13; /* { dg-error "" "void char" } */

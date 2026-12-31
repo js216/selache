@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-void f(int x) { static int y = x; }
+void f(int x) { static int y = x; } /* @error "a static object.*\(C99 6\.7\.8p4\)" */
 
 int test_main(void)
 {

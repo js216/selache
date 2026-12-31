@@ -10,4 +10,4 @@
 /* { dg-options "-std=iso9899:1999 -pedantic-errors" } */
 
 typedef char T[];
-union u { int a; T b; }; /* { dg-error "flexible array member in union" } */
+union u { int a; T b; }; /* { dg-error "flexible array member in union" } */ /* @error "a union cannot have.*\(C99 6\.7\.2\.1p2\)" */

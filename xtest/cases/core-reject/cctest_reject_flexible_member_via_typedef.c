@@ -10,4 +10,4 @@
 
 typedef int T[];
 struct flex { int a; T b; };
-struct t0 { struct flex a; };
+struct t0 { struct flex a; }; /* @error "a struct with a.*\(C99 6\.7\.2\.1p2\)" */

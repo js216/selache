@@ -12,7 +12,7 @@
 /* { dg-options "-std=iso9899:1999 -pedantic-errors" } */
 
 /* PR 29116.  */
-int n = 0, p[n * 0 + 1]; /* { dg-error "variabl" } */
+int n = 0, p[n * 0 + 1]; /* { dg-error "variabl" } */ /* @error "a variable-length array.*\(C99 6\.7\.5\.2p2\)" */
 
 /* PR 31871.  */
 extern int c[1 + ((__INTPTR_TYPE__) (void *) 0)]; /* { dg-error "variab" } */

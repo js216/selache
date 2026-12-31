@@ -16,7 +16,7 @@
 
 void f ()
 {
-	for (; int ; ); /* { dg-error "" } */
+	for (; int ; ); /* { dg-error "" } */ /* @error "expected an expression, got `int`" */
 }
 
 void foo ()

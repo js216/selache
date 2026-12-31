@@ -13,6 +13,6 @@
 void f(int x)
 {
   if (x > 1)
-    int ret = 1; /* { dg-error "expected expression before 'int'" } */
+    int ret = 1; /* { dg-error "expected expression before 'int'" } */ /* @error "a declaration is not.*\(C99 6\.8\)" */
 
 }

@@ -9,5 +9,5 @@
 /* { dg-do compile { target ia32 } } */
 /* { dg-options "" } */
 
-__int128 a; /* { dg-error "not supported" } */
+__int128 a; /* { dg-error "not supported" } */ /* @error "a declaration of.*\(C99 6\.7\.2p2\)" */
 _Float128x b; /* { dg-error "not supported" } */

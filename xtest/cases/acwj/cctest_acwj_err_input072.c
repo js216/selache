@@ -5,4 +5,4 @@
 
 /* @rejects */
 
-int main() { break; }
+int main() { break; } /* @error "break outside a loop.*\(C99 6\.8\.6\.3\)" */

@@ -7,6 +7,6 @@
 int test_main(void)
 {
     int A = 0;
-    enum e { A };
+    enum e { A }; /* @error "redeclared as an enumerator.*\(C99 6\.7p3\)" */
     return 0;
 }

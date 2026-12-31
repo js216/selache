@@ -19,7 +19,7 @@
    "register" and "auto" must not be used at file scope (C90 6.7, C99
    6.9#2).  */
 
-static static struct s; /* { dg-error "duplicate 'static'" } */
+static static struct s; /* { dg-error "duplicate 'static'" } */ /* @error "two storage classes in.*\(C99 6\.7\.1p2\)" */
 /* { dg-warning "useless storage class specifier in empty declaration" "static static" { target *-*-* } .-1 } */
 
 static extern struct t; /* { dg-error "multiple storage classes in declaration specifiers" } */

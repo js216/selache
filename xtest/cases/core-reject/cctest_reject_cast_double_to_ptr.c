@@ -4,4 +4,4 @@
 
 /* @rejects */
 
-int *f(double d) { return (int *)d; }
+int *f(double d) { return (int *)d; } /* @error "a cast between a.*\(C99 6\.3\.2\.3\)" */

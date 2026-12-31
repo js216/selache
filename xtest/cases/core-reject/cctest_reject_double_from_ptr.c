@@ -4,4 +4,4 @@
 
 /* @rejects */
 
-void f(int *p) { double d; d = p; (void)d; }
+void f(int *p) { double d; d = p; (void)d; } /* @error "a pointer and a.*\(C99 6\.5\.16\.1p1\)" */

@@ -17,7 +17,7 @@ extern int bar (void);
 
 int foo (void)
 {
-  if( i ) return; /* { dg-error "'return' with no value, in function returning non-void" } */
+  if( i ) return; /* { dg-error "'return' with no value, in function returning non-void" } */ /* @error "with no value in.*\(C99 6\.8\.6\.4p1\)" */
   else    return 1;
 }
 

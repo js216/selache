@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-int f(void x) { return 0; }
+int f(void x) { return 0; } /* @error "a parameter of type.*\(C99 6\.7\.5\.3p4, p10\)" */
 
 int test_main(void)
 {

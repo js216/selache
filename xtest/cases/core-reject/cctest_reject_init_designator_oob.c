@@ -4,4 +4,4 @@
 
 /* @rejects */
 
-int a[2] = { [5] = 1 };
+int a[2] = { [5] = 1 }; /* @error "a designator \[5\] past.*\(C99 6\.7\.8p6\)" */

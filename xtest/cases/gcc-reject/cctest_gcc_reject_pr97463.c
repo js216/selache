@@ -11,4 +11,4 @@
    { dg-options "-Wall" } */
 
 void f (void**);
-void f (int n) { }      // { dg-error "conflicting types" }
+void f (int n) { }      // { dg-error "conflicting types" } /* @error "conflicting types for.*\(C99 6\.7p4\)" */

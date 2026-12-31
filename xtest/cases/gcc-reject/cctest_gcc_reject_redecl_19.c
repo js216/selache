@@ -8,5 +8,5 @@
 /* We used to ICE in the gimplifier, PR 106764 */
 /* { dg-do compile } */
 /* { dg-options "-fpermissive -w" } */
-(*a)(); // { dg-note "" }
+(*a)(); // { dg-note "" } /* @error "expected a type, got `\(`" */
 b(){a()} a; // { dg-error "" }

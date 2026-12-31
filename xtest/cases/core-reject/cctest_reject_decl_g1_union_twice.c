@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-union u { int a; }; union u { int a; };
+union u { int a; }; union u { int a; }; /* @error "tag.*\(C99 6\.7\.2\.3p1\)" */
 
 int test_main(void)
 {

@@ -5,7 +5,7 @@
 /* @rejects */
 
 int a[2] = { 5, 7 };
-int j = (int)a[0] + 1;
+int j = (int)a[0] + 1; /* @error "an initializer that is.*\(C99 6\.6, 6\.7\.8p4\)" */
 
 int test_main(void)
 {

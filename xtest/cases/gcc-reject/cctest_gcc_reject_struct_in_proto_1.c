@@ -11,5 +11,5 @@ int foo(struct S { int i; } s) {
   return sizeof(struct S); /* { dg-bogus "incomplete type" "S visible here" } */
 }
 int bar(void) {
-  return sizeof(struct S); /* { dg-error "incomplete type" "not here" } */
+  return sizeof(struct S); /* { dg-error "incomplete type" "not here" } */ /* @error "sizeof of an incomplete.*\(C99 6\.5\.3\.4p1\)" */
 }

@@ -18,7 +18,7 @@
 int * restrict ipr;
 
 // Restrict only applies to object pointers.
-void (* restrict fp)(void); // expected-error {{pointer to function type 'void (void)' may not be 'restrict' qualified}}
+void (* restrict fp)(void); // expected-error {{pointer to function type 'void (void)' may not be 'restrict' qualified}} /* @error "restrict on a pointer.*\(C99 6\.7\.3p2\)" */
 
 typedef int *int_ptr;
 int_ptr restrict ipr2; // okay, still applied to the pointer.

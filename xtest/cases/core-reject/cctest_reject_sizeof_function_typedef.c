@@ -8,5 +8,5 @@ typedef int F(int);
 
 int test_main(void)
 {
-    return (int)sizeof(F);
+    return (int)sizeof(F); /* @error "sizeof of a function.*\(C99 6\.5\.3\.4p1\)" */
 }

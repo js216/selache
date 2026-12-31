@@ -12,5 +12,5 @@
    anonymous field.  */
 
 typedef struct { int a; } s1;
-struct s2 { s1; int s1; };		/* { dg-error "duplicate" } */
+struct s2 { s1; int s1; };		/* { dg-error "duplicate" } */ /* @error "a member declaration declares no member: C99 has no anonymous structs or unions" */
 int f(struct s2 *p) { return p->s1; }	/* { dg-error "incompatible" } */

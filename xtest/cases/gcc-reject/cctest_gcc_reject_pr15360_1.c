@@ -23,7 +23,7 @@ static int b;
 static int b;
 
 static int c; /* { dg-message "note: previous declaration" } */
-int c; /* { dg-error "non-static" "correct error" } */
+int c; /* { dg-error "non-static" "correct error" } */ /* @error "declared with both internal.*\(C99 6\.2\.2p7\)" */
 
 static int d; /* { dg-message "note: previous declaration" } */
 int d = 1; /* { dg-error "non-static" "correct error" } */

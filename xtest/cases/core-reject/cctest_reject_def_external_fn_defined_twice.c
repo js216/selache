@@ -5,7 +5,7 @@
 /* @rejects */
 
 int f(void) { return 0; }
-int f(void) { return 1; }
+int f(void) { return 1; } /* @error "function.*\(C99 6\.9p3, p5\)" */
 
 int test_main(void)
 {

@@ -11,5 +11,5 @@
 int
 foo (void)
 { 
-  __builtin_speculation_safe_value (1, x);	/* { dg-error "undeclared" } */
+  __builtin_speculation_safe_value (1, x);	/* { dg-error "undeclared" } */ /* @error "`__builtin_speculation_safe_value` is not supported: selcc has no GCC builtins" */
 }						/* { dg-message "each undeclared identifier is reported only once" "" { target *-*-* } .-1 } */

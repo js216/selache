@@ -9,5 +9,5 @@ struct S { int a; };
 int test_main(void)
 {
     struct S s = {1};
-    return (int)s;
+    return (int)s; /* @error "a cast of a.*\(C99 6\.5\.4p2\)" */
 }

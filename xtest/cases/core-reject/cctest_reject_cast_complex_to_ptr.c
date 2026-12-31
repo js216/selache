@@ -6,7 +6,7 @@
 
 int *f(_Complex float a)
 {
-    return (int *)a;
+    return (int *)a; /* @error "a cast between a.*\(C99 6\.3\.2\.3\)" */
 }
 
 int test_main(void)

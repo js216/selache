@@ -10,5 +10,5 @@
 /* { dg-do compile } */
 /* { dg-options "" } */
 
-struct { int i : 1999; } x; /* { dg-bogus "warning" "warning in place of error" } */
+struct { int i : 1999; } x; /* { dg-bogus "warning" "warning in place of error" } */ /* @error "bitfield width 1999 is.*\(C99 6\.7\.2\.1p3\)" */
 /* { dg-error "width" "bit-field too wide" { target *-*-* } .-1 } */

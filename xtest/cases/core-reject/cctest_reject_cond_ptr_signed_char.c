@@ -4,4 +4,4 @@
 
 /* @rejects */
 
-int t(int c, char *p, signed char *q) { return *(c ? p : q); }
+int t(int c, char *p, signed char *q) { return *(c ? p : q); } /* @error "\?.*\(C99 6\.5\.15p3\)" */

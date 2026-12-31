@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-unsigned float x;
+unsigned float x; /* @error "is not a type.*\(C99 6\.7\.2p2\)" */
 
 int test_main(void)
 {

@@ -4,4 +4,4 @@
 
 /* @rejects */
 
-int f(int a, int b) { return a[b]; }
+int f(int a, int b) { return a[b]; } /* @error "a subscript where neither.*\(C99 6\.5\.2\.1p1\)" */

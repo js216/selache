@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-enum { A = 2147483647, B };
+enum { A = 2147483647, B }; /* @error "enumerator B = 2147483648.*\(C99 6\.7\.2\.2p2, p3, 6\.6p4\)" */
 
 int test_main(void)
 {

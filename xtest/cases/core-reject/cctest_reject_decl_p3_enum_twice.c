@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-enum { A, A };
+enum { A, A }; /* @error "enumerator.*\(C99 6\.7p3\)" */
 
 int test_main(void)
 {

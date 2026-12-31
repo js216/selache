@@ -8,6 +8,6 @@ int test_main(void)
 {
     char b[4];
     void *p = b;
-    p = p + 1;
+    p = p + 1; /* @error "\+ of operands it.*\(C99 6\.5\.6p2\)" */
     return 0;
 }

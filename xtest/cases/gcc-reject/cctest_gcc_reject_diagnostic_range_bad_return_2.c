@@ -19,7 +19,7 @@ int *address_of_local (void)
 
 void surplus_return_when_void_1 (void)
 {
-  return 500; /* { dg-error "'return' with a value, in function returning void" } */
+  return 500; /* { dg-error "'return' with a value, in function returning void" } */ /* @error "an expression returned from.*\(C99 6\.8\.6\.4p1\)" */
 /* { dg-begin-multiline-output "" }
    return 500;
           ^~~

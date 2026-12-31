@@ -20,7 +20,7 @@ foo (void)
     struct s1 *x0;
     union u0;
     union u1 *x1;
-    enum e0; /* { dg-bogus "warning" "warning in place of error" } */
+    enum e0; /* { dg-bogus "warning" "warning in place of error" } */ /* @error "before its enumerators.*\(C99 6\.7\.2\.3p3\)" */
     /* { dg-error "forward" "enum forward 1" { target *-*-* } .-1 } */
     enum e1 *x2; /* { dg-bogus "warning" "warning in place of error" } */
     /* { dg-error "forward" "enum forward 2" { target *-*-* } .-1 } */

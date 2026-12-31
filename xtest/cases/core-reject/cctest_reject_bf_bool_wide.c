@@ -4,4 +4,4 @@
 
 /* @rejects */
 
-struct S { _Bool b : 2; };
+struct S { _Bool b : 2; }; /* @error "a _Bool bit-field of.*\(C99 6\.7\.2\.1p3\)" */

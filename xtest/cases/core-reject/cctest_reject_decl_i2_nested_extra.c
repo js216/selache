@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-int a[2][2] = { {1, 2, 3} };
+int a[2][2] = { {1, 2, 3} }; /* @error "an initializer for a\[2\].*\(C99 6\.7\.8p2, p6\)" */
 
 int test_main(void)
 {

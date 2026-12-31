@@ -10,7 +10,7 @@
 
 typedef char T[];
 struct foo { int x; T y; };
-struct bar { struct foo f; };
+struct bar { struct foo f; }; /* @error "a struct with a.*\(C99 6\.7\.2\.1p2\)" */
 struct baz { struct bar b; };
 
 struct foo a1 = { 1, "abc" };

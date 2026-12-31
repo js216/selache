@@ -14,7 +14,7 @@
 void
 foo (void)
 {
-  int a[2, 3]; /* { dg-error "parse|syntax|expected" "bad array declarator" } */
+  int a[2, 3]; /* { dg-error "parse|syntax|expected" "bad array declarator" } */ /* @error "expected `\]`, got `,`" */
   void b(int x[2, 3]); /* { dg-error "parse|syntax|expected" "bad array declarator" } */
   void c(int [2, 3]); /* { dg-error "parse|syntax|expected" "bad array declarator" } */
   void d(int *x[restrict 2, 3]); /* { dg-error "parse|syntax|expected" "bad array declarator" } */

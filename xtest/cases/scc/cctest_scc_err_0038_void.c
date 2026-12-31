@@ -26,7 +26,7 @@ too many errors
 */
 
 int
-f1(void, int a)
+f1(void, int a) /* @error "a parameter of type.*\(C99 6\.7\.5\.3p4, p10\)" */
 {
 	return 0;
 }

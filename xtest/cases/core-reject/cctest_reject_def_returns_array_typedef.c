@@ -5,7 +5,7 @@
 /* @rejects */
 
 typedef int A[2];
-A f(void) { A a = {0}; return a; }
+A f(void) { A a = {0}; return a; } /* @error "returns a function or.*\(C99 6\.7\.5\.3p1\)" */
 
 int test_main(void)
 {

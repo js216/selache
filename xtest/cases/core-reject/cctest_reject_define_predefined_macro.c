@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-#define __LINE__ 1
+#define __LINE__ 1 /* @error "#define __LINE__.*\(C99 6\.10\.8p4\)" */
 
 int test_main(void)
 {

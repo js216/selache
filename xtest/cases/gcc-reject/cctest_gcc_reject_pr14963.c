@@ -5,4 +5,4 @@
 
 /* @rejects */
 
-X Y(Z); /* { dg-error "" "error before" } */
+X Y(Z); /* { dg-error "" "error before" } */ /* @error "a declaration of.*\(C99 6\.7\.2p2\)" */

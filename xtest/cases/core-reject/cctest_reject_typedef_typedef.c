@@ -6,6 +6,6 @@
 
 int test_main(void)
 {
-    typedef typedef int T;
+    typedef typedef int T; /* @error "two storage classes in.*\(C99 6\.7\.1p2\)" */
     return 0;
 }

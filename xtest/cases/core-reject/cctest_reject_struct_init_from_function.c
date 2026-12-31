@@ -12,6 +12,6 @@ struct A g(void);
 
 int test_main(void)
 {
-    struct A a = (g);
+    struct A a = (g); /* @error "a structure or union.*\(C99 6\.7\.8p13\)" */
     return a.x;
 }

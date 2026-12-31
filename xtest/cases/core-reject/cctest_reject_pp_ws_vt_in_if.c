@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-#if 1
+#if 1 /* @error "a vertical tab or.*\(C99 6\.10p5\)" */
 #endif
 int v;
 

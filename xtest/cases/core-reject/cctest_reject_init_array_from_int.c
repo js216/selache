@@ -6,6 +6,6 @@
 
 int test_main(void)
 {
-    int a[2] = 1;
+    int a[2] = 1; /* @error "an array initialized from.*\(C99 6\.7\.8p16\)" */
     return a[0];
 }

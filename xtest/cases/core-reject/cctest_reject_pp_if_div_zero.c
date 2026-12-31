@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-#if 1 / 0
+#if 1 / 0 /* @error "division by zero in.*\(C99 6\.5\.5p5, 6\.6p4\)" */
 #endif
 int v;
 

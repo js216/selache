@@ -5,4 +5,4 @@
 /* @rejects */
 
 int g(char *);
-int (*fp)(signed char *) = g;
+int (*fp)(signed char *) = g; /* @error "pointers to incompatible types.*\(C99 6\.5\.16\.1p1\)" */

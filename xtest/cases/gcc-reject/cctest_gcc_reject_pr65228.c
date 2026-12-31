@@ -9,7 +9,7 @@
 /* { dg-do compile } */
 /* { dg-options "" } */
 
-__auto_type a = b; /* { dg-error "undeclared" } */
+__auto_type a = b; /* { dg-error "undeclared" } */ /* @error "a declaration of.*\(C99 6\.7\.2p2\)" */
 
 void
 f (void)

@@ -10,4 +10,4 @@
 /* { dg-options "-w" } */
 void **a; /* { dg-note "" } */
 void b() { void **c = a; }
-a; /* { dg-error "" } */
+a; /* { dg-error "" } */ /* @error "a declaration of.*\(C99 6\.7\.2p2\)" */

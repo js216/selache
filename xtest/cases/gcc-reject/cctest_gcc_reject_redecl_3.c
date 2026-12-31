@@ -26,7 +26,7 @@ IA a0;
 void
 f0 (void)
 {
-  sizeof(a0); /* { dg-error "incomplete" } */
+  sizeof(a0); /* { dg-error "incomplete" } */ /* @error "sizeof of.*\(C99 6\.5\.3\.4p1\)" */
   {
     extern IA a0;
     sizeof(a0); /* { dg-error "incomplete" } */

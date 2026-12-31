@@ -11,5 +11,5 @@
 
 #define CONCAT(x, y) x ## y
 
-CONCAT (:, :) /* { dg-error "does not give a valid preprocessing token" } */
+CONCAT (:, :) /* { dg-error "does not give a valid preprocessing token" } */ /* @error "##.*\(C99 6\.10\.3\.3p3\)" */
 CONCAT (::, >)

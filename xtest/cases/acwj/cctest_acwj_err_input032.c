@@ -8,5 +8,5 @@
 #include <stdio.h>
 
 int main() {
-  pizza cow llama sausage;
+  pizza cow llama sausage; /* @error "expected `;`, got `cow`" */
 }

@@ -15,5 +15,5 @@
 void
 foo()
 {
-  SQUARE (1 << 0.1); /* { dg-error "16:invalid operands to binary <<" } */
+  SQUARE (1 << 0.1); /* { dg-error "16:invalid operands to binary <<" } */ /* @error "a bitwise.*\(C99 6\.5\.5p2, 6\.5\.7p2, 6\.5\.10-12\)" */
 }

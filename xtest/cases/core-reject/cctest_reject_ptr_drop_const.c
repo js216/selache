@@ -8,6 +8,6 @@ int test_main(void)
 {
     const int c = 1;
     const int *cp = &c;
-    int *p = cp;
+    int *p = cp; /* @error "a pointer conversion that.*\(C99 6\.5\.16\.1p1\)" */
     return *p;
 }

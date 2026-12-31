@@ -14,4 +14,4 @@ int
 test_main(void)
 {
 	int *p;
-	p = 0;
+	p = 0; /* @error "expected an expression, got the end of the file" */

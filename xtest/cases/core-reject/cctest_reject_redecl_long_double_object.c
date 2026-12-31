@@ -5,4 +5,4 @@
 /* @rejects */
 
 extern double x;
-extern long double x;
+extern long double x; /* @error "conflicting types for.*\(C99 6\.7p4, 6\.2\.7p2\)" */

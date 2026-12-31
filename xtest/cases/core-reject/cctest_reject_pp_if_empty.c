@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-#if
+#if /* @error "preprocessor expression ends early" */
 #endif
 int v;
 

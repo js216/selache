@@ -8,6 +8,6 @@ int test_main(void)
 {
     int x;
     int *p = &x;
-    p = -p;
+    p = -p; /* @error "unary - of a.*\(C99 6\.5\.3\.3p1\)" */
     return 0;
 }

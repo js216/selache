@@ -15,7 +15,7 @@ struct foo { int i; };
 int
 main ()
 {
-  struct foo f = (struct foo_typo) { };	/* { dg-error "invalid use of undefined type" } */
+  struct foo f = (struct foo_typo) { };	/* { dg-error "invalid use of undefined type" } */ /* @error "an empty initializer list.*\(C99 6\.7\.8p1\)" */
   printf ("%d\n", f.i);
   return 0;
 }

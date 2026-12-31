@@ -8,7 +8,7 @@ int fn3(void);
 
 int test_main(void)
 {
-    int a[10][(fn3)];
+    int a[10][(fn3)]; /* @error "an array length of.*\(C99 6\.7\.5\.2p1\)" */
     a[0][0] = 1;
     return a[0][0];
 }

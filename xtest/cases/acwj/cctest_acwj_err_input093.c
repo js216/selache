@@ -5,4 +5,4 @@
 
 /* @rejects */
 
-char x= fred;
+char x= fred; /* @error "undeclared.*\(C99 6\.5\.1p2\)" */

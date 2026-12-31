@@ -9,6 +9,6 @@
 
 int f(void)
 {
-   int v __attribute__((aligned(8))) = 1;
+   int v __attribute__((aligned(8))) = 1; /* @error "__attribute__\(\(aligned\)\) on a type, a member or a local is not supported: selcc aligns" */
    return v;
 }

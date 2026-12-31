@@ -8,6 +8,6 @@ int test_main(void)
 {
     int x = 0;
     void *p = &x;
-    int y = *p;
+    int y = *p; /* @error "initialized from a void.*\(C99 6\.7\.8p11\)" */
     return y;
 }

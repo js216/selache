@@ -15,7 +15,7 @@ void fn1abcd (void);
 void
 test_1 (int fn1bacd)
 {
-  fn1badc (); /* { dg-error "3: implicit declaration of function .fn1badc.; did you mean .fn1abcd.?" } */
+  fn1badc (); /* { dg-error "3: implicit declaration of function .fn1badc.; did you mean .fn1abcd.?" } */ /* @error "implicit declaration of function.*\(C99 6\.5\.1p2, 6\.5\.2\.2p1\)" */
   /* { dg-begin-multiline-output "" }
    fn1badc ();
    ^~~~~~~

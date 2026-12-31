@@ -8,4 +8,4 @@
 /* { dg-do compile } */
 /* Check for volatile behavior.  */
 extern int xxx (void);
-volatile extern int xxx (void);  /* { dg-error "not compatible" } */
+volatile extern int xxx (void);  /* { dg-error "not compatible" } */ /* @error "conflicting types for.*\(C99 6\.7p4, 6\.2\.7p2\)" */

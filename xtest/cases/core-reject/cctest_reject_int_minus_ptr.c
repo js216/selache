@@ -4,4 +4,4 @@
 
 /* @rejects */
 
-int f(int *a) { return (int)(1 - a); }
+int f(int *a) { return (int)(1 - a); } /* @error "- of operands it.*\(C99 6\.5\.6p3\)" */

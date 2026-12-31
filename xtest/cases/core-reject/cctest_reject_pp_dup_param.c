@@ -4,5 +4,5 @@
 
 /* @rejects */
 
-#define f(x, x) x
+#define f(x, x) x /* @error "macro f names parameter.*\(C99 6\.10\.3p6\)" */
 int x;

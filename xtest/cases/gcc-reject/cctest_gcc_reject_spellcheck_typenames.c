@@ -11,7 +11,7 @@
 void test_1 (signed char e);
 
 /* PR c/70339.  */
-void test_2 (singed char e); /* { dg-error "14: unknown type name .singed.; did you mean .signed.?" } */
+void test_2 (singed char e); /* { dg-error "14: unknown type name .singed.; did you mean .signed.?" } */ /* @error "expected `\)`, got `char`" */
 /* { dg-begin-multiline-output "" }
  void test_2 (singed char e);
               ^~~~~~

@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-union u { int n; int a[]; };
+union u { int n; int a[]; }; /* @error "a union cannot have.*\(C99 6\.7\.2\.1p2\)" */
 
 int test_main(void)
 {

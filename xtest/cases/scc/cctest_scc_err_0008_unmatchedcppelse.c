@@ -11,6 +11,6 @@ PATTERN:
 .
 */
 
-#else
+#else /* @error "#else without #if" */
 
 

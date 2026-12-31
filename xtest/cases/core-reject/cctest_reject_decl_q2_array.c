@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-typedef int A[2]; restrict A x;
+typedef int A[2]; restrict A x; /* @error "restrict on a type.*\(C99 6\.7\.3p2\)" */
 
 int test_main(void)
 {

@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-#endif
+#endif /* @error "#endif without #if" */
 int v;
 
 int test_main(void)

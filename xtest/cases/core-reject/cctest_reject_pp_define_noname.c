@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-#define
+#define /* @error "#define with no name" */
 int v;
 
 int test_main(void)

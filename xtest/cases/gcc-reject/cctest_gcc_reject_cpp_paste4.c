@@ -18,7 +18,7 @@
 
 int main ()
 {
-  double d = glue (1.0e, +1); /* { dg-error "exponent|parse error|syntax error|expected" } */
+  double d = glue (1.0e, +1); /* { dg-error "exponent|parse error|syntax error|expected" } */ /* @error "an exponent with no.*\(C99 6\.4\.4\.2p1\)" */
   return 0;
 }
 

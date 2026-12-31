@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-int a[3] = { [-1] = 1 };
+int a[3] = { [-1] = 1 }; /* @error "array designator index must.*\(C99 6\.7\.8p6\)" */
 
 int test_main(void)
 {

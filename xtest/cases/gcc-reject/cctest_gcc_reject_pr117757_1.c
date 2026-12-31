@@ -13,5 +13,5 @@ void
 f (int a)
 {
   1 << a;
-  int a[1]; /* { dg-error "redeclared" } */
+  int a[1]; /* { dg-error "redeclared" } */ /* @error "declared twice in one.*\(C99 6\.7p3\)" */
 }

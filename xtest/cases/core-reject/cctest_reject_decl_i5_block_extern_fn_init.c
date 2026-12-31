@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-void f(void) { extern int g(void) = 0; }
+void f(void) { extern int g(void) = 0; } /* @error "an initializer in a.*\(C99 6\.7\.8p5\)" */
 
 int test_main(void)
 {

@@ -6,5 +6,5 @@
 
 void f(void)
 {
-   register const static int x = 1;
+   register const static int x = 1; /* @error "two storage classes in.*\(C99 6\.7\.1p2\)" */
 }

@@ -6,6 +6,6 @@
 
 int test_main(void)
 {
-    int;
+    int; /* @error "a declaration that declares.*\(C99 6\.7p2\)" */
     return 0;
 }

@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-#undef A B
+#undef A B /* @error "#undef takes one identifier.*\(C99 6\.10p1\)" */
 int v;
 
 int test_main(void)

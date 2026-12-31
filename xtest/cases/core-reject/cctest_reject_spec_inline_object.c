@@ -4,4 +4,4 @@
 
 /* @rejects */
 
-inline int x;
+inline int x; /* @error "an object.*\(C99 6\.7\.4p2\)" */

@@ -18,7 +18,7 @@
 inline inline void f0 (void),
   f1 (void);
 
-static static int a, /* { dg-error "duplicate 'static'" } */
+static static int a, /* { dg-error "duplicate 'static'" } */ /* @error "two storage classes in.*\(C99 6\.7\.1p2\)" */
   b;
 
 extern extern int c, /* { dg-error "duplicate 'extern'" } */

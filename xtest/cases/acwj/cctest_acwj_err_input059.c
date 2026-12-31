@@ -7,5 +7,5 @@
 
 int main() {
   int x;
-  x= y.foo;
+  x= y.foo; /* @error "undeclared.*\(C99 6\.5\.1p2\)" */
 }

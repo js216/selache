@@ -10,4 +10,4 @@
 /* { dg-options "-w" } */
 
 void foo();
-void foo(struct A a) {}  /* { dg-error "incomplete type" } */
+void foo(struct A a) {}  /* { dg-error "incomplete type" } */ /* @error "a parameter of.*\(C99 6\.7\.5\.3p4\)" */

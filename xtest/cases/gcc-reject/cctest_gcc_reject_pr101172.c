@@ -15,7 +15,7 @@ union U
   struct
   {
     int a : 3;
-    struct this_struct var;	/* { dg-error "field 'var' has incomplete type" } */
+    struct this_struct var;	/* { dg-error "field 'var' has incomplete type" } */ /* @error "field.*\(C99 6\.7\.2\.1p2\)" */
   } b;
 };
 

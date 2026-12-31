@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-#line 5 L"x.c"
+#line 5 L"x.c" /* @error "#line 5.*\(C99 6\.10\.4p1\)" */
 int v;
 
 int test_main(void)

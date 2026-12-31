@@ -4,5 +4,5 @@
 
 /* @rejects */
 
-typedef float v4flt __attribute__((vector_size(16)));
+typedef float v4flt __attribute__((vector_size(16))); /* @error "__attribute__\(\(vector_size\)\) is not supported" */
 v4flt g;

@@ -13,4 +13,4 @@ foo ()
 {
 }
 
-void foo () = 0; /* { dg-error "is initialized like a variable|invalid initializer" } */
+void foo () = 0; /* { dg-error "is initialized like a variable|invalid initializer" } */ /* @error "a function.*\(C99 6\.7\.8p3\)" */

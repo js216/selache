@@ -15,7 +15,7 @@
 
 #define FOO()
 
-int FOO( 
+int FOO(  /* @error "expected an identifier, got `,`" */
 	), bar; /* { dg-error "parse error|syntax error|expected" "error on this line" } */
 
 int baz FOO /* { dg-error "parse error|syntax error|expected" "error on this line" } */

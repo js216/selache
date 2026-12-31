@@ -12,7 +12,7 @@
 void
 fn (int i)
 {
-  (int[(0, 1)]) { 0 }; /* { dg-error "compound literal has variable size" } */
+  (int[(0, 1)]) { 0 }; /* { dg-error "compound literal has variable size" } */ /* @error "a compound literal of.*\(C99 6\.5\.2\.5p1\)" */
   (int[i]) { 0 }; /* { dg-error "compound literal has variable size" } */
   (int[(0, i)]) { 0 }; /* { dg-error "compound literal has variable size" } */
   (int [][i]){ 0 }; /* { dg-error "compound literal has variable size" } */

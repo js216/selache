@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-double v = 0x.p1;
+double v = 0x.p1; /* @error "no digits in a.*\(C99 6\.4\.4\.2p1\)" */
 
 int test_main(void)
 {

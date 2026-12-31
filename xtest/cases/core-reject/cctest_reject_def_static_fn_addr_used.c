@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-static int g(void);
+static int g(void); /* @error "a static function.*\(C99 6\.9p3\)" */
 int (*p)(void) = g;
 
 int test_main(void)

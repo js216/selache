@@ -13,7 +13,7 @@
 int
 f (int (*p)[], int (*q)[3])
 {
-  return p < q; /* { dg-error "complete and incomplete" } */
+  return p < q; /* { dg-error "complete and incomplete" } */ /* @error "a relation of a.*\(C99 6\.5\.8p2\)" */
 }
 
 int

@@ -4,4 +4,4 @@
 
 /* @rejects */
 
-int a\u12;
+int a\u12; /* @error "expected 4 hex digits in universal character name" */

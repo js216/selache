@@ -27,5 +27,5 @@ bar (B *b, V *v, F *f)
   foo_e (f); /* { dg-error "incompatible" } */
   foo_sp ((struct B *) b); /* { dg-error "passing argument" } */
   foo_up ((union V *) v); /* { dg-error "passing argument" } */
-  foo_ep (__extension__ (enum F *) f); /* { dg-error "passing argument" } */
+  foo_ep (__extension__ (enum F *) f); /* { dg-error "passing argument" } */ /* @error "expected an expression, got `enum`" */
 }

@@ -7,4 +7,4 @@
 
 #include <stdio.h>
 
-int main() { int a; a= &5; }
+int main() { int a; a= &5; } /* @error "& of what is.*\(C99 6\.5\.3\.2p1\)" */

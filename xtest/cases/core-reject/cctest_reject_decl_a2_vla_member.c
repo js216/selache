@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-void f(int n) { struct s { int (*p)[n]; }; }
+void f(int n) { struct s { int (*p)[n]; }; } /* @error "a member of variably.*\(C99 6\.7\.5\.2p2\)" */
 
 int test_main(void)
 {

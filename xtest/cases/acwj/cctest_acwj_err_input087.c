@@ -8,5 +8,5 @@
 struct foo {
   int x;
   int y;
-  struct blah { int g; };
+  struct blah { int g; }; /* @error "a member declaration declares no member: C99 has no anonymous structs or unions" */
 };

@@ -16,7 +16,7 @@
 int
 foo (void)
 {
-#if FOO /* { dg-error "'0o' prefixed constants are a C2Y feature or GCC extension" } */
+#if FOO /* { dg-error "'0o' prefixed constants are a C2Y feature or GCC extension" } */ /* @error "in #if.*\(C99 6\.10\.1p2\)" */
   return 23;
 #endif
   return 0o1307; /* { dg-error "'0o' prefixed constants are a C2Y feature or GCC extension" } */

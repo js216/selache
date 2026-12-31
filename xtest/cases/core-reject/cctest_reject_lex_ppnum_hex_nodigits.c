@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-int v = 0x;
+int v = 0x; /* @error "a hexadecimal constant with.*\(C99 6\.4\.4\.1p1\)" */
 
 int test_main(void)
 {

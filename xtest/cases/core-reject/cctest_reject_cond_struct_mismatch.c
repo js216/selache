@@ -6,4 +6,4 @@
 
 struct s { int a; };
 struct t { int a; };
-void f(int c, struct s x, struct t y) { (void)(c ? x : y); }
+void f(int c, struct s x, struct t y) { (void)(c ? x : y); } /* @error "\?.*\(C99 6\.5\.15p3\)" */

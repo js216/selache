@@ -5,5 +5,5 @@
 /* @rejects */
 
 #if 1
-#endif garbage
+#endif garbage /* @error "tokens after #endif.*\(C99 6\.10p1\)" */
 int x;

@@ -8,6 +8,6 @@ double bar(void);
 
 int test_main(void)
 {
-    int i = bar(), bar();
+    int i = bar(), bar(); /* @error "conflicting types for.*\(C99 6\.7p4, 6\.2\.7p2\)" */
     return i;
 }

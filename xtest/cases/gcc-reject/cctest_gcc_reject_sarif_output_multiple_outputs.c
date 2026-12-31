@@ -19,7 +19,7 @@
 int missing_semicolon (void)
 {
   return 42 /* { dg-error "expected ';' before '.' token" } */
-}
+} /* @error "expected `;`, got `\}`" */
 
 /* Verify that JSON was written to the output files with the
    expected version and expected names:

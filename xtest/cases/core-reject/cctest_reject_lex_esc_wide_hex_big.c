@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-int v = L'\x100000000';
+int v = L'\x100000000'; /* @error "hex escape sequence out.*\(C99 6\.4\.4\.4p9\)" */
 
 int test_main(void)
 {

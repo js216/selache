@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-#define F(x, x) x
+#define F(x, x) x /* @error "macro F names parameter.*\(C99 6\.10\.3p6\)" */
 int v;
 
 int test_main(void)

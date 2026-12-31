@@ -5,4 +5,4 @@
 /* @rejects */
 
 int n = 3;
-int a[n];
+int a[n]; /* @error "a variable-length array.*\(C99 6\.7\.5\.2p2\)" */

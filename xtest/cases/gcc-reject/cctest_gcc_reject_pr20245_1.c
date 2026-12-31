@@ -9,5 +9,5 @@
 /* { dg-do compile } */
 /* { dg-options "" } */
 
-void foo() x; /* { dg-error "expected" } */
+void foo() x; /* { dg-error "expected" } */ /* @error "expected `\{`, got `x`" */
 /* { dg-error "-:expected" "" { target *-*-* } .+1 } */

@@ -16,7 +16,7 @@ struct A {
 
 struct B
 {
-  struct A;
+  struct A; /* @error "a member declaration declares no member: C99 has no anonymous structs or unions" */
   struct A;
 };
 

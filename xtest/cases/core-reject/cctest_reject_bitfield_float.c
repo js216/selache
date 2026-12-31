@@ -4,4 +4,4 @@
 
 /* @rejects */
 
-struct s { float f : 3; };
+struct s { float f : 3; }; /* @error "a bit-field of no.*\(C99 6\.7\.2\.1p4\)" */

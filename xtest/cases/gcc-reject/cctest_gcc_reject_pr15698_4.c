@@ -13,4 +13,4 @@
 /* { dg-options "-std=gnu99" } */
 
 int isnan(void); /* { dg-error "prototype declaration" } */
-int isnan(a) int a; {} /* { dg-error "number of arguments doesn't match prototype" } */
+int isnan(a) int a; {} /* { dg-error "number of arguments doesn't match prototype" } */ /* @error "conflicting types for.*\(C99 6\.7p4, 6\.7\.5\.3p15\)" */

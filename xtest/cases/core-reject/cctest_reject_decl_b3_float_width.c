@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-struct s { int a : 2.0; };
+struct s { int a : 2.0; }; /* @error "bitfield width is not.*\(C99 6\.7\.2\.1p3\)" */
 
 int test_main(void)
 {

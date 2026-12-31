@@ -13,7 +13,7 @@
 void
 foo(void)
 {
-  bar /* { dg-error "undeclared" } */
+  bar /* { dg-error "undeclared" } */ /* @error "undeclared.*\(C99 6\.5\.1p2\)" */
     /* { dg-message "undeclared identifier is reported only once" "reminder" { target *-*-* } .-1 } */
 
   ;

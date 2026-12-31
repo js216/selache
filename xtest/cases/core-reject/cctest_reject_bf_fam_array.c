@@ -5,4 +5,4 @@
 /* @rejects */
 
 struct S { int n; int d[]; };
-struct S arr[2];
+struct S arr[2]; /* @error "an array of a.*\(C99 6\.7\.2\.1p2\)" */

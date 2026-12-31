@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-long long long x;
+long long long x; /* @error "long.*\(C99 6\.7\.2p2\)" */
 
 int test_main(void)
 {

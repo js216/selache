@@ -7,7 +7,7 @@
 
 #include <limits.h>
 
-static long long var = LLONG_MAX + 1;
+static long long var = LLONG_MAX + 1; /* @error "a constant expression whose.*\(C99 6\.6p4\)" */
 
 int
 test_main(void)

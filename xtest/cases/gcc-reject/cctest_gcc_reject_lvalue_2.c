@@ -16,7 +16,7 @@ int a, b;
 void
 f0 (void)
 {
-  (a+b) = 1; /* { dg-error "lvalue required as left operand of assignment" } */
+  (a+b) = 1; /* { dg-error "lvalue required as left operand of assignment" } */ /* @error "assignment to what is.*\(C99 6\.5\.16p2\)" */
   (a+b)++; /* { dg-error "lvalue required as increment operand" } */
   ++(a+b); /* { dg-error "lvalue required as increment operand" } */
   (a+b)--; /* { dg-error "lvalue required as decrement operand" } */

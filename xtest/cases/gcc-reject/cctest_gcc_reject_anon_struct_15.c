@@ -14,7 +14,7 @@ struct foo {
   union {
     struct {
       unsigned long time_stamp;
-    };
+    }; /* @error "a member declaration declares no member: C99 has no anonymous structs or unions" */
     struct {
       int *page;
     };

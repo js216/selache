@@ -8,5 +8,5 @@ int *p;
 
 int test_main(void)
 {
-    return (p + 1.0) != 0;
+    return (p + 1.0) != 0; /* @error "\+ of operands it.*\(C99 6\.5\.6p2\)" */
 }

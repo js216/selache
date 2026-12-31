@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-char *s = "\uD800";
+char *s = "\uD800"; /* @error "a universal character name.*\(C99 6\.4\.3p2\)" */
 
 int test_main(void)
 {

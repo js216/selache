@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-inline int (*fp)(void);
+inline int (*fp)(void); /* @error "an object.*\(C99 6\.7\.4p2\)" */
 
 int test_main(void)
 {

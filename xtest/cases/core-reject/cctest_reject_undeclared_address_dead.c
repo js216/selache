@@ -9,6 +9,6 @@ void g(int *p);
 int test_main(void)
 {
     if (0)
-        g(&a);
+        g(&a); /* @error "undeclared.*\(C99 6\.5\.1p2\)" */
     return 0;
 }

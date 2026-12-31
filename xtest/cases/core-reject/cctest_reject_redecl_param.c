@@ -6,6 +6,6 @@
 
 int f(int a)
 {
-    int a;
+    int a; /* @error "declared twice in one.*\(C99 6\.7p3\)" */
     return a;
 }

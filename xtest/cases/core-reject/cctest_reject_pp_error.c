@@ -4,5 +4,5 @@
 
 /* @rejects */
 
-#error stop here
+#error stop here /* @error "#error stop here" */
 int x;

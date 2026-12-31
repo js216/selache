@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-int v = 1 # 2;
+int v = 1 # 2; /* @error "outside a preprocessing directive.*\(C99 6\.4\.6p1, 6\.10\)" */
 
 int test_main(void)
 {

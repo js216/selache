@@ -14,7 +14,7 @@
 int *
 f (int x)
 {
-  return __builtin_speculation_safe_value (x);  /* { dg-error "returning 'int' from a function with return type 'int \\*' makes pointer from integer without a cast" } */
+  return __builtin_speculation_safe_value (x);  /* { dg-error "returning 'int' from a function with return type 'int \\*' makes pointer from integer without a cast" } */ /* @error "`__builtin_speculation_safe_value` is not supported: selcc has no GCC builtins" */
 }
 
 /* { dg-prune-output "this target does not define a speculation barrier;" } */

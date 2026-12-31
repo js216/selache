@@ -21,7 +21,7 @@ int d;
 int e = { d++ };			/* { dg-error "(is not constant)|(near initialization)" } */
 A f[2] = { [0].C[0] = 1, [2] = { 2, { 1, 2 } } };/* { dg-error "(array index in initializer exceeds array bounds)|(near initialization)" } */
 int g[4] = { [1] = 1, 2, [6] = 5 };	/* { dg-error "(array index in initializer exceeds array bounds)|(near initialization)" } */
-int h[] = { [0 ... 3] = 5 };		/* { dg-error "forbids specifying range of elements" } */
+int h[] = { [0 ... 3] = 5 };		/* { dg-error "forbids specifying range of elements" } */ /* @error "expected `\]`, got `\.\.\.`" */
 int i[] = { [2] 4 };			/* { dg-error "use of designated initializer without" } */
 A j = { B: 2 };				/* { dg-error "use of designated initializer with " } */
 

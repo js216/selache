@@ -4,5 +4,5 @@
 
 /* @rejects */
 
-#define f(x) __VA_ARGS__
+#define f(x) __VA_ARGS__ /* @error "__VA_ARGS__ in macro f.*\(C99 6\.10\.3p5\)" */
 int x;

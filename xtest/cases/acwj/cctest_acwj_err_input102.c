@@ -7,5 +7,5 @@
 
 int main() {
   struct foo { int p; };
-  int y= (struct foo) x;
+  int y= (struct foo) x; /* @error "a cast to a.*\(C99 6\.5\.4p2\)" */
 }

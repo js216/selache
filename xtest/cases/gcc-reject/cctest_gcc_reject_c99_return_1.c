@@ -13,7 +13,7 @@
 int
 foo (void)
 {
-  return; /* { dg-bogus "warning" "warning in place of error" } */
+  return; /* { dg-bogus "warning" "warning in place of error" } */ /* @error "with no value in.*\(C99 6\.8\.6\.4p1\)" */
   /* { dg-error "with no value" "return constraint violation" { target *-*-* } .-1 } */
 }
 

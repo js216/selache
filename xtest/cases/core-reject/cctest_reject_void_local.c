@@ -7,6 +7,6 @@
 int test_main(void)
 {
     char c = 0;
-    void p = c;
+    void p = c; /* @error "has void.*\(C99 6\.7p7\)" */
     return 0;
 }

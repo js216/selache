@@ -7,7 +7,7 @@
 
 /* PR c/35744 */
 
-typedef char a[N] __attribute__((aligned(4))); /* { dg-error "undeclared" } */
+typedef char a[N] __attribute__((aligned(4))); /* { dg-error "undeclared" } */ /* @error "undeclared.*\(C99 6\.5\.1p2\)" */
 
 void c[1] __attribute__((vector_size(8))); /* { dg-error "array of voids" } */
 

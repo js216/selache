@@ -4,4 +4,4 @@
 
 /* @rejects */
 
-enum e {};
+enum e {}; /* @error "an enum with no.*\(C99 6\.7\.2\.2p1\)" */

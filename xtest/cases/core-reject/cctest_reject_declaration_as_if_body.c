@@ -7,5 +7,5 @@
 void f(int x)
 {
    if (x)
-      int r = 1;
+      int r = 1; /* @error "a declaration is not.*\(C99 6\.8\)" */
 }

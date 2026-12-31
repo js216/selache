@@ -4,4 +4,4 @@
 
 /* @rejects */
 
-enum { A = (1, 2) };
+enum { A = (1, 2) }; /* @error "enumerator A is not.*\(C99 6\.7\.2\.2p2\)" */

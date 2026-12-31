@@ -17,5 +17,5 @@
 
 struct foo
 {
-  _Bool b : 2; /* { dg-error "width" } */
+  _Bool b : 2; /* { dg-error "width" } */ /* @error "a _Bool bit-field of.*\(C99 6\.7\.2\.1p3\)" */
 };

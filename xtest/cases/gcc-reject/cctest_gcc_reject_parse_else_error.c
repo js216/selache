@@ -13,7 +13,7 @@ int f()
   if (1)
   {
    return 1;
-  else /* { dg-error "expected .\}. before 'else'" } */
+  else /* { dg-error "expected .\}. before 'else'" } */ /* @error "expected an expression, got `else`" */
   {
   }
 }

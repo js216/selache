@@ -8,7 +8,7 @@
 /* { dg-options "-std=c99" } */
 /* Missing <stdbool.h>.  */
 
-bool b; /* { dg-error "unknown type name 'bool'" } */
+bool b; /* { dg-error "unknown type name 'bool'" } */ /* @error "a declaration of.*\(C99 6\.7\.2p2\)" */
 /* { dg-message "'bool' is defined in header '<stdbool.h>'; this is probably fixable by adding '#include <stdbool.h>'" "" { target *-*-* } .-1 } */
 
 int test_true (void)

@@ -11,6 +11,6 @@
 
 void
 f (x)
-     int x[*];
+     int x[*]; /* @error "in the definition of.*\(C99 6\.7\.5\.2p4\)" */
 { /* { dg-error "not allowed in other than function prototype scope" } */
 }

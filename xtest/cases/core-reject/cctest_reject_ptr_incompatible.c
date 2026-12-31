@@ -8,6 +8,6 @@ int test_main(void)
 {
     int i;
     int *p = &i;
-    char *q = p;
+    char *q = p; /* @error "pointers to incompatible types.*\(C99 6\.5\.16\.1p1\)" */
     return q != 0;
 }

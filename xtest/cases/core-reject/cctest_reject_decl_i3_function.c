@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-int f(void) = 0;
+int f(void) = 0; /* @error "a function.*\(C99 6\.7\.8p3\)" */
 
 int test_main(void)
 {

@@ -13,7 +13,7 @@ struct S {
   void (*bar)(struct S);
 };
 
-void bar(struct T t) {} /* { dg-error "" }  */
+void bar(struct T t) {} /* { dg-error "" }  */ /* @error "a parameter of.*\(C99 6\.7\.5\.3p4\)" */
 
 void foo(struct S *s)
 {

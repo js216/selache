@@ -4,4 +4,4 @@
 
 /* @rejects */
 
-static extern int x;
+static extern int x; /* @error "two storage classes in.*\(C99 6\.7\.1p2\)" */

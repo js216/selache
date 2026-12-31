@@ -13,5 +13,5 @@ extern double sinh(double x);
 
 void foo()
 {
-  fabs(sinh(0..));  /* { dg-error "decimal points" } */
+  fabs(sinh(0..));  /* { dg-error "decimal points" } */ /* @error "a preprocessing number that.*\(C99 6\.4p2, 6\.4\.8\)" */
 }

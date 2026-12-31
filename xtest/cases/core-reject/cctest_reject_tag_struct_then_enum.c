@@ -5,7 +5,7 @@
 /* @rejects */
 
 struct e { int a; };
-enum e x;
+enum e x; /* @error "tag.*\(C99 6\.7\.2\.3p2\)" */
 
 int test_main(void)
 {

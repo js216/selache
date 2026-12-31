@@ -25,7 +25,7 @@ bar (B *b, int *i)
 {
   fn1 ((struct B *) b); /* { dg-warning "passing argument" } */
   fn2 (i); /* { dg-warning "passing argument" } */
-  sizeof (arr); /* { dg-error "invalid application of .sizeof. to incomplete type .int \\(\\*\\\[\\\]\\)\\\[\\\]." } */
+  sizeof (arr); /* { dg-error "invalid application of .sizeof. to incomplete type .int \\(\\*\\\[\\\]\\)\\\[\\\]." } */ /* @error "sizeof of.*\(C99 6\.5\.3\.4p1\)" */
 }
 
 int

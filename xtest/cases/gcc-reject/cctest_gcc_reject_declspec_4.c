@@ -19,7 +19,7 @@ typedef int T;
 
 struct s0;
 union u0;
-enum e0; /* A GNU extension.  */
+enum e0; /* A GNU extension.  */ /* @error "before its enumerators.*\(C99 6\.7\.2\.3p3\)" */
 enum { E0 };
 enum e1 { E1 };
 

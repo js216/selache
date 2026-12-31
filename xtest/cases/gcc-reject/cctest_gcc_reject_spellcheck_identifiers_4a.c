@@ -11,7 +11,7 @@ extern double sqrt (double);
 
 void test (float pf, float inff)
 {
-  assert (pf == inff); /* { dg-bogus "sqrt" } */
+  assert (pf == inff); /* { dg-bogus "sqrt" } */ /* @error "implicit declaration of function.*\(C99 6\.5\.1p2, 6\.5\.2\.2p1\)" */
   /* { dg-error "implicit declaration of function 'assert'" "" { target *-*-* } .-1 } */
   /* { dg-message "header '<assert.h>'" "" { target *-*-* } .-2 } */
 }

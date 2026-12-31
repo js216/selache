@@ -8,7 +8,7 @@
 /* PR c/71362 */
 /* { dg-do compile } */
 
-extern void foo (int[-1]); /* { dg-error "21:size of unnamed array is negative" } */
+extern void foo (int[-1]); /* { dg-error "21:size of unnamed array is negative" } */ /* @error "array size must be.*\(C99 6\.7\.5\.2p1\)" */
 
 int
 bar (void)

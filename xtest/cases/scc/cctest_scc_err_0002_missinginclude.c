@@ -11,4 +11,4 @@ PATTERN:
 .
 */
 
-#include "MISSING.h"
+#include "MISSING.h" /* @error "cannot find include file.*\(C99 6\.10\.2p2\)" */

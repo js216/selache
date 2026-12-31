@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-#define A"x"
+#define A"x" /* @error "no white space after.*\(C99 6\.10\.3p3\)" */
 char *v = A;
 
 int test_main(void)

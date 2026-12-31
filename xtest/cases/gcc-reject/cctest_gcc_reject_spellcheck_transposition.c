@@ -23,5 +23,5 @@ struct {
 
 void foo (void)
 {
-  c.coorzd1 = c.coordy; /* { dg-error "has no member named 'coorzd1'; did you mean 'coordz1'" } */
+  c.coorzd1 = c.coordy; /* { dg-error "has no member named 'coorzd1'; did you mean 'coordz1'" } */ /* @error "of a member the.*\(C99 6\.5\.2\.3p1\)" */
 }

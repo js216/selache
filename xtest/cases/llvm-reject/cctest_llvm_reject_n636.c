@@ -10,7 +10,7 @@
  */
 
 void test(void) {
-  frobble(); // expected-error {{call to undeclared function 'frobble'; ISO C99 and later do not support implicit function declarations}}
+  frobble(); // expected-error {{call to undeclared function 'frobble'; ISO C99 and later do not support implicit function declarations}} /* @error "implicit declaration of function.*\(C99 6\.5\.1p2, 6\.5\.2\.2p1\)" */
                 // c2x-error {{undeclared identifier 'frobble'}}
 }
 

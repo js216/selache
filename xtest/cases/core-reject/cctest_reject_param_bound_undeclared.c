@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-void f(int, int a[n]);
+void f(int, int a[n]); /* @error "undeclared.*\(C99 6\.5\.1p2\)" */
 
 int test_main(void)
 {

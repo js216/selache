@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-#include <stddef.h> extra
+#include <stddef.h> extra /* @error "after an.*\(C99 6\.10\.2\)" */
 
 int test_main(void)
 {

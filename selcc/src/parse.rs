@@ -62,7 +62,7 @@ fn check_type_specifiers(seen: &[&str]) -> Result<(), String> {
     if listed(&got) {
         Ok(())
     } else if integer.len() + 1 == got.len() && listed(&integer) && !integer.contains(&"void") {
-        Err(format!("`{}`, a GNU complex integer type, is not implemented", seen.join(" ")))
+        Err(format!("`{}` is not a type (C99 6.7.2p2): a GNU complex integer type, which selcc does not take", seen.join(" ")))
     } else {
         Err(format!("`{}` is not a type (C99 6.7.2p2)", seen.join(" ")))
     }
@@ -70,50 +70,66 @@ fn check_type_specifiers(seen: &[&str]) -> Result<(), String> {
 
 /// The case values and default labels of a switch body, not those of a
 /// switch nested in it.
-fn switch_labels<'a>(stmts: &'a [Stmt], values: &mut Vec<&'a Expr>, defaults: &mut usize) {
+fn switch_labels<'a>(
+    stmts: &'a [Stmt],
+    values: &mut Vec<(&'a Expr, Option<&'a crate::ast::Loc>)>,
+    defaults: &mut Vec<Option<&'a crate::ast::Loc>>,
+    at: &mut Option<&'a crate::ast::Loc>,
+) {
     for s in stmts {
         match s {
-            Stmt::CaseLabel(e) => values.push(e),
-            Stmt::DefaultLabel => *defaults += 1,
+            Stmt::Line(l) => *at = Some(l),
+            Stmt::CaseLabel(e) => values.push((e, *at)),
+            Stmt::DefaultLabel => defaults.push(*at),
             Stmt::Switch { .. } => {}
-            Stmt::Label(_, inner) => switch_labels(std::slice::from_ref(inner.as_ref()), values, defaults),
+            Stmt::Label(_, inner) => switch_labels(std::slice::from_ref(inner.as_ref()), values, defaults, at),
             Stmt::If { then_body, else_body, .. } => {
-                switch_labels(then_body, values, defaults);
+                switch_labels(then_body, values, defaults, at);
                 if let Some(b) = else_body {
-                    switch_labels(b, values, defaults);
+                    switch_labels(b, values, defaults, at);
                 }
             }
             Stmt::While { body, .. } | Stmt::DoWhile { body, .. } | Stmt::For { body, .. } | Stmt::Block(body) | Stmt::DeclGroup(body) => {
-                switch_labels(body, values, defaults)
+                switch_labels(body, values, defaults, at)
             }
             _ => {}
         }
     }
 }
 
-/// The initialized declarations of a function body, nested ones included.
-fn var_decls<'a>(stmts: &'a [Stmt], out: &mut Vec<(&'a str, &'a Type, &'a Expr)>) {
-    for s in stmts {
-        match s {
-            Stmt::VarDecl { name, ty, init: Some(init), .. } => out.push((name, ty, init)),
-            Stmt::Label(_, inner) => var_decls(std::slice::from_ref(inner.as_ref()), out),
-            Stmt::If { then_body, else_body, .. } => {
-                var_decls(then_body, out);
-                if let Some(b) = else_body {
-                    var_decls(b, out);
-                }
-            }
-            Stmt::For { init, body, .. } => {
-                if let Some(i) = init {
-                    var_decls(std::slice::from_ref(i.as_ref()), out);
-                }
-                var_decls(body, out);
-            }
-            Stmt::While { body, .. } | Stmt::DoWhile { body, .. } | Stmt::Block(body) | Stmt::DeclGroup(body)
-            | Stmt::Switch { body, .. } => var_decls(body, out),
-            _ => {}
-        }
+/// `r`, a check's result, its error at `at` where there is one: a check
+/// made after the parser has moved past the construct.
+fn placed_at(at: Option<&crate::ast::Loc>, r: Result<(), Error>) -> Result<(), Error> {
+    r.map_err(|e| placed_err(at, e))
+}
+
+/// `e` at `at`, where there is one.
+fn placed_err(at: Option<&crate::ast::Loc>, e: Error) -> Error {
+    let Some(at) = at else { return e };
+    let e = match e {
+        Error::InFile { inner, .. } => *inner,
+        e => e,
+    };
+    match e {
+        Error::Parse { msg, .. } | Error::Lex { msg, .. } | Error::Compile { msg } => at.error(msg),
+        e => e,
     }
+}
+
+/// The place of the first statement in `body` that `pred` holds for.
+fn first_place<'a>(body: &'a [Stmt], pred: impl Fn(&Stmt) -> bool) -> Option<&'a crate::ast::Loc> {
+    let mut found = None;
+    crate::ast::walk_placed(body, &mut None, &mut |s, at| {
+        if found.is_none() && pred(s) {
+            found = Some(at);
+        }
+    });
+    found.flatten()
+}
+
+/// Whether `e` names `n` anywhere in it.
+fn names_ident(e: &Expr, n: &str) -> bool {
+    matches!(e, Expr::Ident(m) if m == n) || matches!(e, Expr::Call { name, .. } if name == n) || expr_children(e).into_iter().any(|c| names_ident(c, n))
 }
 
 /// The label names of a function body, nested statements included.
@@ -160,9 +176,13 @@ enum OrdinaryKind {
 struct VmJumps {
     next: usize,
     labels: crate::det_hash::HashMap<String, Vec<usize>>,
-    gotos: Vec<(String, Vec<usize>)>,
+    gotos: Vec<(String, Vec<usize>, Option<crate::ast::Loc>)>,
     switches: Vec<Vec<usize>>,
-    bad_case: bool,
+    /// The first case label that jumps into a variably modified scope,
+    /// at its place.
+    bad_case: Option<Option<crate::ast::Loc>>,
+    /// The place the last `Stmt::Line` gave.
+    at: Option<crate::ast::Loc>,
 }
 
 impl VmJumps {
@@ -230,13 +250,16 @@ impl VmJumps {
             }
             Stmt::CaseLabel(_) | Stmt::DefaultLabel => {
                 let from = self.switches.last().map_or(&[][..], |v| v.as_slice());
-                self.bad_case |= scope.iter().any(|id| !from.contains(id));
+                if self.bad_case.is_none() && scope.iter().any(|id| !from.contains(id)) {
+                    self.bad_case = Some(self.at.clone());
+                }
             }
             Stmt::Label(name, inner) => {
                 self.labels.insert(name.clone(), scope.clone());
                 self.stmt(inner, scope, names);
             }
-            Stmt::Goto(name) => self.gotos.push((name.clone(), scope.clone())),
+            Stmt::Goto(name) => self.gotos.push((name.clone(), scope.clone(), self.at.clone())),
+            Stmt::Line(l) => self.at = Some(l.clone()),
             _ => {}
         }
     }
@@ -456,6 +479,11 @@ impl crate::types::TypeCtx for ParserTypeCtx<'_> {
 }
 
 struct Parser<'a> {
+    /// Where the token before the current one starts: for a check made
+    /// once a construct's last token, its `;` or `)`, is taken.
+    prev_at: crate::ast::Loc,
+    /// The file the last `here` named, shared by every place in it.
+    loc_file: std::sync::Arc<str>,
     lexer: Lexer<'a>,
     current: Token,
     /// The typedef names visible here: an object, function or enumerator
@@ -511,6 +539,8 @@ struct Parser<'a> {
     /// `[*]` array parameters parsed so far, of unspecified size: only a
     /// prototype may have them (C99 6.7.5.2p4).
     vla_stars: u32,
+    /// Where the last `[*]` was.
+    vla_star_at: Option<crate::ast::Loc>,
     /// Constants collected by the most recent `enum { ... }` parsed
     /// while `block_depth > 0`. The enclosing block-scoped statement
     /// drains this into a [`Stmt::EnumDecl`] so that lowering can
@@ -564,6 +594,11 @@ struct Parser<'a> {
     /// Set when a constant expression evaluated out of its type's range
     /// (C99 6.6p4).
     const_overflow: std::cell::Cell<bool>,
+    /// Why the last overflow was, where it was no value out of range.
+    const_why: std::cell::Cell<Option<&'static str>>,
+    /// Constraint errors that stop no parse, reported with the checks
+    /// after it so that the earliest in the source comes first.
+    deferred: Vec<Error>,
     /// Set as `sizeof` starts its operand: `Some(true)` for `sizeof
     /// (...)`, `Some(false)` for a bare one.  The operand's first name
     /// takes it.
@@ -668,6 +703,8 @@ struct Parser<'a> {
     /// `aligned(N)` seen in an attribute of the declaration being parsed,
     /// in bytes; 0 for none.
     pending_aligned: u32,
+    /// Where the attribute that set `pending_aligned` was.
+    aligned_at: Option<crate::ast::Loc>,
     /// The pointer parse_pointer_type last made is `restrict` itself.
     pointer_restrict: bool,
     /// The parameters before the one being read, in a function's
@@ -702,6 +739,8 @@ impl<'a> Parser<'a> {
         let mut lexer = Lexer::new(src);
         let current = lexer.next_token()?;
         Ok(Parser {
+            loc_file: std::sync::Arc::from(""),
+            prev_at: crate::ast::Loc { line: 1, file: std::sync::Arc::from("") },
             lexer,
             current,
             typedef_names: crate::det_hash::HashSet::default(),
@@ -723,6 +762,7 @@ impl<'a> Parser<'a> {
             type_storage: None,
             inner_fn: None,
             vla_stars: 0,
+            vla_star_at: None,
             pending_block_enum_consts: Vec::new(),
             block_enums: Vec::new(),
             block_tags: Vec::new(),
@@ -743,6 +783,8 @@ impl<'a> Parser<'a> {
             decl_register: false,
             in_for_init: false,
             const_overflow: std::cell::Cell::new(false),
+            const_why: std::cell::Cell::new(None),
+            deferred: Vec::new(),
             sizeof_operand: None,
             initialized_globals: crate::det_hash::HashSet::default(),
             function_typedefs: crate::det_hash::HashSet::default(),
@@ -781,6 +823,7 @@ impl<'a> Parser<'a> {
             param_depth: 0,
             unsupported_attr: None,
             pending_aligned: 0,
+            aligned_at: None,
             pending_declarator: None,
             pending_declarator_aligned: 0,
             pointer_restrict: false,
@@ -824,12 +867,18 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
+    /// Where the current token starts, as a statement's marker gives it.
+    fn here(&mut self) -> crate::ast::Loc {
+        let file = self.lexer.file().unwrap_or("");
+        if *self.loc_file != *file {
+            self.loc_file = std::sync::Arc::from(file);
+        }
+        crate::ast::Loc { line: self.lexer.token_start().0, file: self.loc_file.clone() }
+    }
+
     fn err(&self, msg: String) -> Error {
-        let e = Error::Parse {
-            line: self.lexer.line(),
-            col: self.lexer.col(),
-            msg,
-        };
+        let (line, col) = self.lexer.token_start();
+        let e = Error::Parse { line, col, msg };
         match self.lexer.file() {
             Some(f) => e.in_file(f),
             None => e,
@@ -837,6 +886,7 @@ impl<'a> Parser<'a> {
     }
 
     fn advance(&mut self) -> Result<Token, Error> {
+        self.prev_at = self.here();
         let prev = std::mem::replace(&mut self.current, Token::Eof);
         self.current = self.lexer.next_token()?;
         while self.current == Token::RParen && self.grouping_closes.last() == Some(&self.lexer.remaining_bytes().len()) {
@@ -851,14 +901,31 @@ impl<'a> Parser<'a> {
             self.advance()?;
             Ok(())
         } else {
-            Err(self.err(format!("expected {expected:?}, got {:?}", self.current)))
+            Err(self.err(format!("expected {}, got {}", expected.describe(), self.current.describe())))
         }
     }
 
     fn expect_ident(&mut self) -> Result<String, Error> {
+        // A type specifier where a declarator's name is due: one more than
+        // the specifiers before it make a type with (C99 6.7.2p2).
+        let specifier = matches!(
+            self.current,
+            Token::Int | Token::Void | Token::Char | Token::Short | Token::Long | Token::Float | Token::Double | Token::Unsigned
+                | Token::Signed | Token::Struct | Token::Union | Token::Enum | Token::Bool | Token::Complex | Token::Imaginary
+        );
+        if specifier {
+            return Err(self.err(format!("{} after type specifiers it makes no type with (C99 6.7.2p2)", self.current.describe())));
+        }
+        // At the token that is no identifier, not the one after it; one
+        // the lexer refuses after it is the error, though.
+        if !matches!(self.current, Token::Ident(_)) {
+            let e = self.err(format!("expected an identifier, got {}", self.current.describe()));
+            self.advance()?;
+            return Err(e);
+        }
         match self.advance()? {
             Token::Ident(name) => Ok(name),
-            other => Err(self.err(format!("expected identifier, got {other:?}"))),
+            _ => unreachable!("checked to be an identifier"),
         }
     }
 
@@ -944,6 +1011,7 @@ impl<'a> Parser<'a> {
                 if let (Some(d), Token::IntLit(n, _)) = (aligned_at, &self.current) {
                     if depth == d + 1 {
                         self.pending_aligned = u32::try_from(*n).unwrap_or(0);
+                        self.aligned_at = Some(self.here());
                         aligned_at = None;
                     }
                 }
@@ -959,6 +1027,7 @@ impl<'a> Parser<'a> {
                     self.pending_cold_attr = true;
                 } else if matches!(&self.current, Token::Ident(name) if name == "aligned" || name == "__aligned__") {
                     self.pending_aligned = 8;
+                    self.aligned_at = Some(self.here());
                     aligned_at = Some(depth);
                 } else if let Some(name) = match &self.current {
                     Token::Ident(n) if matches!(n.trim_matches('_'), "mode" | "packed" | "vector_size" | "weak") => Some(n.clone()),
@@ -1326,14 +1395,17 @@ impl<'a> Parser<'a> {
                             self.advance()?;
                             let val_expr = self.parse_assign()?;
                             let Some(v) = self.integer_constant(&val_expr) else {
+                                if let Some(why) = self.why_no_constant(&val_expr) {
+                                    return Err(self.err(why));
+                                }
                                 return Err(self.err(format!(
-                                    "enumerator {const_name} is not an integer constant expression"
+                                    "enumerator {const_name} is not an integer constant expression (C99 6.7.2.2p2)"
                                 )));
                             };
                             next_val = v;
                         }
                         if i32::try_from(next_val).is_err() {
-                            return Err(self.err(format!("enumerator {const_name} = {next_val} is outside int (C99 6.7.2.2p2)")));
+                            return Err(self.err(format!("enumerator {const_name} = {next_val} is outside int (C99 6.7.2.2p2, p3, 6.6p4)")));
                         }
                         // In a parameter list, an enumerator is of the list's
                         // own scope, hiding the file's (C99 6.2.1p4).
@@ -1384,7 +1456,7 @@ impl<'a> Parser<'a> {
                     if self.tag_kinds.contains_key(n) {
                         return Err(self.err(format!("tag `{n}` used as both a structure or union and an enumeration (C99 6.7.2.3p2)")));
                     }
-                    return Err(self.err(format!("`enum {n}` before its enumerators (C99 6.7.2.3p2)")));
+                    return Err(self.err(format!("`enum {n}` before its enumerators (C99 6.7.2.3p3)")));
                 } else if name.is_none() {
                     return Err(self.err("`enum` with neither a tag nor an enumerator list (C99 6.7.2.2p1)".to_string()));
                 }
@@ -1401,7 +1473,15 @@ impl<'a> Parser<'a> {
                     _ => Type::Typedef(name),
                 }
             }
-            _ => return Err(self.err(format!("expected type, got {:?}", self.current))),
+            // `const x = 1;`: qualifiers or a storage class and no type
+            // specifier (C99 6.7.2p2).
+            Token::Ident(_) if has_const || has_volatile || storage.is_some() || self.block_depth == 0 => {
+                return Err(self.err(format!("a declaration of {} with no type specifier (C99 6.7.2p2)", self.current.describe())));
+            }
+            _ if has_const || has_volatile || storage.is_some() => {
+                return Err(self.err(format!("qualifiers or a storage class with no type specifier, before {} (C99 6.7.2p2)", self.current.describe())));
+            }
+            _ => return Err(self.err(format!("expected a type, got {}", self.current.describe()))),
         };
         // Qualifiers after the specifiers qualify the same type (C99
         // 6.7p2): `T const t` with T a typedef name is const; a storage
@@ -1454,7 +1534,7 @@ impl<'a> Parser<'a> {
         const MAX_ELEMS: i64 = 1 << 24;
 
         if v <= 0 {
-            return Err(self.err(format!("array size must be greater than zero, got {v}")));
+            return Err(self.err(format!("array size must be greater than zero, got {v} (C99 6.7.5.2p1)")));
         }
         if v > MAX_ELEMS {
             return Err(self.err(format!(
@@ -1512,6 +1592,9 @@ impl<'a> Parser<'a> {
         // `[1 ? 1 : i]` folds, yet `i` is no operand an integer constant
         // expression may have (C99 6.6p6).
         if !self.integer_constant_shape(index) {
+            if let Some(why) = self.why_no_constant(index) {
+                return Err(self.err(why));
+            }
             return Err(self.err("an array designator that is not an integer constant expression (C99 6.7.8p6)".to_string()));
         }
 
@@ -1523,7 +1606,7 @@ impl<'a> Parser<'a> {
         };
         if v < 0 {
             return Err(self.err(format!(
-                "array designator index must be nonnegative, got {v}"
+                "array designator index must be nonnegative, got {v} (C99 6.7.8p6)"
             )));
         }
         if v >= MAX_ELEMS {
@@ -1671,13 +1754,18 @@ impl<'a> Parser<'a> {
                 if matches!(op, BinaryOp::Shl | BinaryOp::Shr) {
                     // A count past the width is undefined (C99 6.5.7p3).
                     if r < 0 || r >= i64::from(lt.bits) {
+                        self.const_why.set(Some("a shift count negative or past its operand's width (C99 6.5.7p3, 6.6p4)"));
                         return self.overflowed();
                     }
                     let v = match op {
                         // E1 x 2^E2 for a signed E1, which has to be
                         // representable (C99 6.5.7p4).
                         BinaryOp::Shl if !lt.unsigned => {
-                            return if l < 0 { self.overflowed() } else { self.in_range(i128::from(l) << r, lt) };
+                            if l < 0 {
+                                self.const_why.set(Some("a left shift of a negative value, which has no defined value (C99 6.5.7p4, 6.6p4)"));
+                                return self.overflowed();
+                            }
+                            return self.in_range(i128::from(l) << r, lt);
                         }
                         BinaryOp::Shl => l.wrapping_shl(r as u32),
                         _ if lt.unsigned => ((l as u64) >> r) as i64,
@@ -2031,12 +2119,27 @@ impl<'a> Parser<'a> {
             }),
             Expr::Unary { op: UnaryOp::LogNot, .. } => false,
             Expr::Unary { operand, .. } => self.of_no_integer_type(operand),
+            // The difference of two pointers is an integer, ptrdiff_t
+            // (C99 6.5.6p9).
+            Expr::Binary { op: B::Sub, lhs, rhs } if self.of_pointer_type(lhs) && self.of_pointer_type(rhs) => false,
             Expr::Binary { op, lhs, rhs } => {
                 !matches!(op, B::Eq | B::Ne | B::Lt | B::Le | B::Gt | B::Ge | B::LogAnd | B::LogOr)
                     && (self.of_no_integer_type(lhs) || self.of_no_integer_type(rhs))
             }
             Expr::Ternary { then_expr, else_expr, .. } => self.of_no_integer_type(then_expr) || self.of_no_integer_type(else_expr),
             Expr::Comma(_, rhs) => self.of_no_integer_type(rhs),
+            _ => false,
+        }
+    }
+
+    /// Whether `e` is of pointer type, as far as its form tells.
+    fn of_pointer_type(&self, e: &Expr) -> bool {
+        match e {
+            Expr::Cast(t, _) => matches!(self.resolve_typedefs(t).unqualified(), Type::Pointer(_) | Type::FunctionPtr { .. }),
+            Expr::Ident(n) => self.object_types.iter().rev().find_map(|s| s.get(n)).is_some_and(|(t, _)| {
+                matches!(self.resolve_typedefs(t).unqualified(), Type::Pointer(_) | Type::Array(..))
+            }),
+            Expr::AddrOf(_) | Expr::StringLit(_) => true,
             _ => false,
         }
     }
@@ -2073,11 +2176,14 @@ impl<'a> Parser<'a> {
     /// semicolon: each name becomes a type.
     fn parse_typedef_declarators(&mut self, ty: Type, typedefs: &mut Vec<(String, Type)>) -> Result<(), Error> {
         if let Some(w) = self.fn_spec() {
-            return Err(self.err(format!("{w} in a typedef (C99 6.7.4p1)")));
+            return Err(self.err(format!("{w} in a typedef (C99 6.7.4p2)")));
         }
         for (alias, alias_ty, vla) in self.parse_typedef_list(ty)? {
-            if vla.is_some() {
-                return Err(self.err(format!("typedef `{alias}` of a variably modified type at file scope (C99 6.7.5.2p2)")));
+            if let Some(vla) = vla {
+                if let Some(why) = vla.exprs().find_map(|d| self.why_no_constant(d)) {
+                    return Err(self.prev_at.error(why));
+                }
+                return Err(self.prev_at.error(format!("typedef `{alias}` of a variably modified type at file scope (C99 6.7.5.2p2)")));
             }
             typedefs.push((alias, alias_ty));
         }
@@ -2155,6 +2261,14 @@ impl<'a> Parser<'a> {
             self.check_typedef_depth(&key, &alias_ty)?;
             self.typedef_types.insert(key.clone(), alias_ty.clone());
             out.push((key, alias_ty, vla_dim));
+            if self.current == Token::LBrace && function {
+                return Err(self.err(format!("`{alias}` defined with the storage class typedef (C99 6.9.1p4)")));
+            }
+            // A typedef name is no object, which alone an initializer
+            // gives a value (C99 6.7.7p3, 6.7.8p3).
+            if self.current == Token::Assign {
+                return Err(self.err(format!("`{alias}`, a typedef name, given an initializer (C99 6.7.7p3, 6.7.8p3)")));
+            }
             if self.current != Token::Comma {
                 break;
             }
@@ -2204,6 +2318,10 @@ impl<'a> Parser<'a> {
     fn parse_offsetof(&mut self) -> Result<Expr, Error> {
         self.expect(&Token::LParen)?;
         let mut ty = self.parse_type()?;
+        if self.current != Token::Comma {
+            // `offsetof(struct S *, a)`: a type name, but no structure's.
+            return Err(self.err("offsetof of a type that is no structure or union (C99 7.17p3)".to_string()));
+        }
         self.expect(&Token::Comma)?;
         let mut offset: i64 = 0;
         loop {
@@ -2216,11 +2334,11 @@ impl<'a> Parser<'a> {
                     self.advance()?;
                     let index_expr = self.parse_expr()?;
                     let Some(index) = self.try_const_eval_with_enums(&index_expr) else {
-                        return Err(self.err("offsetof: an index that is not an integer constant".to_string()));
+                        return Err(self.err("offsetof: an index that is not an integer constant (C99 7.17p3)".to_string()));
                     };
                     self.expect(&Token::RBracket)?;
                     let Type::Array(elem, _) = self.resolve_typedefs(&ty) else {
-                        return Err(self.err("offsetof: an index into a member that is no array".to_string()));
+                        return Err(self.err("offsetof: an index into a member that is no array (C99 7.17p3)".to_string()));
                     };
                     let size = crate::types::size_bytes_ctx(elem, &self.type_ctx());
                     offset += index * i64::from(size);
@@ -2259,12 +2377,12 @@ impl<'a> Parser<'a> {
         let (name, fields, packed, is_union) = match &ty {
             Type::Struct { name, fields, packed } => (name, fields, *packed, false),
             Type::Union { name, fields, packed } => (name, fields, *packed, true),
-            _ => return Err(self.err(format!("offsetof: `{field}` of a type that is no struct or union"))),
+            _ => return Err(self.err(format!("offsetof: `{field}` of a type that is no structure or union (C99 7.17p3)"))),
         };
         let fields: &[(String, Type)] = if fields.is_empty() {
             match name.as_ref().and_then(|n| self.known_struct_defs.get(n)) {
                 Some(f) => f,
-                None => return Err(self.err(format!("offsetof: `{field}` of an incomplete type"))),
+                None => return Err(self.err(format!("offsetof: `{field}` of an incomplete type (C99 7.17p3)"))),
             }
         } else {
             fields
@@ -2284,7 +2402,7 @@ impl<'a> Parser<'a> {
         };
         if let Some((_, fty)) = fields.iter().find(|(n, _)| n == field) {
             if matches!(fty, Type::Bitfield(..)) {
-                return Err(self.err(format!("offsetof: `{field}` is a bit-field")));
+                return Err(self.err(format!("offsetof: `{field}` is a bit-field (C99 7.17p3)")));
             }
             return Ok((place(field), fty.clone()));
         }
@@ -2293,7 +2411,7 @@ impl<'a> Parser<'a> {
                 return Ok((place(anon) + inner, fty));
             }
         }
-        Err(self.err(format!("offsetof: no member `{field}`")))
+        Err(self.err(format!("offsetof: no member `{field}` (C99 7.17p3)")))
     }
 
     /// The constraints of C99 6.7.8p2 and p6 an initializer can be held to
@@ -2536,7 +2654,19 @@ impl<'a> Parser<'a> {
                 fields
             }),
             Type::Array(..) => None,
-            _ => return Ok(()),
+            // A scalar's braces hold one expression, no designator (C99
+            // 6.7.8p6, p7, p11).
+            _ => {
+                return match items.first() {
+                    Some(Expr::DesignatedInit { field, .. }) => Err(self.err(format!(
+                        "designator .{field} for an object of no structure or union type (C99 6.7.8p7)"
+                    ))),
+                    Some(Expr::ArrayDesignator { .. }) => {
+                        Err(self.err("an array designator for an object of no array type (C99 6.7.8p6)".to_string()))
+                    }
+                    _ => Ok(()),
+                };
+            }
         };
         let mut at = 0usize;
         // Whether `at` is lost: after a designator of more than one step,
@@ -2633,23 +2763,23 @@ impl<'a> Parser<'a> {
     /// A member list names a member (C99 6.7.2.1p7), its names are
     /// distinct (C99 6.7p3), and a flexible array member is a struct's
     /// last of more than one named member (C99 6.7.2.1p2).
-    fn check_members(&self, is_struct: bool, fields: &[(String, Type)]) -> Result<(), Error> {
+    fn check_members(&self, is_struct: bool, fields: &[(String, Type)], lines: &[crate::ast::Loc]) -> Result<(), Error> {
         if fields.iter().all(|(n, t)| n.starts_with("__anon") && matches!(t, Type::Bitfield(..))) {
             return Err(self.err("a struct or union with no named member (C99 6.7.2.1p7)".to_string()));
         }
         for (k, (name, ty)) in fields.iter().enumerate() {
             if !name.starts_with("__anon") && fields[..k].iter().any(|(n, _)| n == name) {
-                return Err(self.err(format!("member `{name}` declared twice (C99 6.7p3)")));
+                return placed_at(lines.get(k), Err(self.err(format!("member `{name}` declared twice (C99 6.7p3)"))));
             }
             if matches!(self.resolve_typedefs(ty).unqualified(), Type::Array(_, None)) {
                 if !is_struct {
-                    return Err(self.err(format!("`{name}`: a union cannot have a flexible array member (C99 6.7.2.1p2)")));
+                    return placed_at(lines.get(k), Err(self.err(format!("`{name}`: a union cannot have a flexible array member (C99 6.7.2.1p2)"))));
                 }
                 if k + 1 != fields.len() {
-                    return Err(self.err(format!("flexible array member `{name}` is not the last (C99 6.7.2.1p2)")));
+                    return placed_at(lines.get(k), Err(self.err(format!("flexible array member `{name}` is not the last (C99 6.7.2.1p2)"))));
                 }
                 if !fields[..k].iter().any(|(n, _)| !n.is_empty() && !n.starts_with("__anon")) {
-                    return Err(self.err(format!("flexible array member `{name}` with no other named member (C99 6.7.2.1p2)")));
+                    return placed_at(lines.get(k), Err(self.err(format!("flexible array member `{name}` with no other named member (C99 6.7.2.1p2)"))));
                 }
             }
         }
@@ -2658,10 +2788,13 @@ impl<'a> Parser<'a> {
 
     fn bitfield_width(&self, expr: &Expr) -> Result<u8, Error> {
         let Some(v) = self.integer_constant(expr) else {
-            return Err(self.err("bitfield width is not a constant expression".to_string()));
+            if let Some(why) = self.why_no_constant(expr) {
+                return Err(self.err(why));
+            }
+            return Err(self.err("bitfield width is not an integer constant expression (C99 6.7.2.1p3)".to_string()));
         };
         if !(0..=64).contains(&v) {
-            return Err(self.err(format!("bitfield width {v} is out of range")));
+            return Err(self.err(format!("bitfield width {v} is out of range (C99 6.7.2.1p3)")));
         }
         Ok(v as u8)
     }
@@ -2708,7 +2841,7 @@ impl<'a> Parser<'a> {
                 return Err(self.err("a `;` outside a function, which is no external declaration (C99 6.9p1)".to_string()));
             }
             if self.pending_aligned != 0 {
-                return Err(self.err(ALIGNED_OBJECTS_ONLY.to_string()));
+                return Err(placed_err(self.aligned_at.as_ref(), self.err(ALIGNED_OBJECTS_ONLY.to_string())));
             }
             self.pending_noinline_attr = false;
             self.pending_noreturn_attr = false;
@@ -2842,7 +2975,7 @@ impl<'a> Parser<'a> {
             let ty = self.parse_pointer_type(ty)?;
 
             if let Some(w) = self.fn_spec().filter(|_| self.current == Token::Semicolon) {
-                return Err(self.err(format!("{w} in a declaration of no function (C99 6.7.4p1)")));
+                return Err(self.err(format!("{w} in a declaration of no function (C99 6.7.4p2)")));
             }
             // Standalone struct/union definition: `struct foo { ... };`,
             // which declares its tag; one without a tag declares nothing
@@ -2854,12 +2987,18 @@ impl<'a> Parser<'a> {
                 self.advance()?;
                 continue;
             }
+            // Specifiers alone, with no tag among them: `int;` declares
+            // nothing (C99 6.7p2).
+            if self.current == Token::Semicolon {
+                return Err(self.err("a declaration that declares nothing (C99 6.7p2)".to_string()));
+            }
 
+            let fnptr_loc = self.here();
             if self.current == Token::LParen && self.is_fnptr_declarator() && !self.is_fn_returning_ptr_declarator() {
                 self.advance()?; // (
                 let (stars, name, has_brackets, array_dim) = self.parse_paren_ptr_decl()?;
                 if let Some(w) = self.fn_spec() {
-                    return Err(self.err(format!("`{name}`, an object, declared {w} (C99 6.7.4p1)")));
+                    return Err(self.err(format!("`{name}`, an object, declared {w} (C99 6.7.4p2)")));
                 }
                 let final_ty = self.finish_paren_ptr_type(ty, stars, has_brackets, array_dim)?;
                 let init = if self.current == Token::Assign {
@@ -2886,13 +3025,14 @@ impl<'a> Parser<'a> {
                 if let Some(e) = &init {
                     self.check_file_scope_initializer(&name, e, |n| declared_functions.contains(n) || functions.iter().any(|f: &Function| f.name == n))?;
                 }
-                self.declare_global(&name, &final_ty, is_static, init.is_some())?;
+                placed_at(Some(&fnptr_loc), self.declare_global(&name, &final_ty, is_static, init.is_some()))?;
                 globals.push(crate::ast::GlobalDecl {
                     name,
                     ty: final_ty,
                     init,
                     is_static,
                     is_extern,
+                    loc: Some(fnptr_loc),
                 });
                 continue;
             }
@@ -2902,6 +3042,7 @@ impl<'a> Parser<'a> {
             // (C99 6.7.5); its parameters are parsed here, and what follows
             // the parentheses makes the return type.
             let mut preparsed = None;
+            let name_loc = self.here();
             let (name, ty) = if self.current == Token::LParen && self.is_fn_returning_ptr_declarator() {
                 self.advance()?; // (
                 let stars = self.parse_qualified_stars()?;
@@ -2982,13 +3123,27 @@ impl<'a> Parser<'a> {
                         init: None,
                         is_static,
                         is_extern: true,
+                        loc: Some(name_loc.clone()),
                     });
                     if comma {
                         self.pending_declarator = Some((is_static, is_extern, spec_ty.clone(), spec_ty));
                     }
                 } else {
+                    // What may follow a function declarator other than a
+                    // body: forms the syntax takes and a constraint does not.
+                    match self.current {
+                        Token::Assign => return Err(self.err(format!("`{name}`, a function, given an initializer (C99 6.7.8p3)"))),
+                        Token::LBracket => return Err(self.err(format!("`{name}` declared a function returning an array (C99 6.7.5.3p1)"))),
+                        Token::LParen => return Err(self.err(format!("`{name}` declared a function returning a function (C99 6.7.5.3p1)"))),
+                        Token::LBrace => {}
+                        _ if !is_kr && self.is_type_token() => {
+                            return Err(self.err(format!("a declaration list after `{name}`'s parameter type list (C99 6.9.1p5)")));
+                        }
+                        _ => {}
+                    }
                     if self.vla_stars > stars_before {
-                        return Err(self.err(format!("`[*]` in the definition of `{name}`: only a prototype may have it (C99 6.7.5.2p4)")));
+                        let e = self.err(format!("`[*]` in the definition of `{name}`: only a prototype may have it (C99 6.7.5.2p4)"));
+                        placed_at(self.vla_star_at.as_ref(), Err(e))?;
                     }
                     let types: Vec<Type> = params.iter().map(|(_, t)| t.clone()).collect();
                     self.check_param_types(&name, &types, &declared_param_types)?;
@@ -3024,6 +3179,8 @@ impl<'a> Parser<'a> {
                     self.close_ordinary_scope();
                     self.object_types.pop();
                     let mut body = body?;
+                    // Its closing brace, where control reaches its end.
+                    let end_at = self.prev_at.clone();
                     if !enums.is_empty() {
                         body.insert(0, Stmt::EnumDecl(enums));
                     }
@@ -3038,19 +3195,35 @@ impl<'a> Parser<'a> {
                     }
                     let mut labels = Vec::new();
                     body_labels(&body, &mut labels);
+                    // A label named twice, at the second; a goto naming
+                    // none, at the goto (C99 6.8.1p3, 6.8.6.1p1).
                     let mut seen = crate::det_hash::HashSet::default();
-                    if let Some(l) = labels.iter().find(|l| !seen.insert(**l)) {
-                        return Err(self.err(format!("label {l} defined twice in {name} (C99 6.8.1p3)")));
+                    let mut bad = None;
+                    crate::ast::walk_placed(&body, &mut None, &mut |s, at| match s {
+                        Stmt::Label(l, _) if !seen.insert(l.as_str()) && bad.is_none() => {
+                            bad = Some((format!("label {l} defined twice in {name} (C99 6.8.1p3)"), at.cloned()));
+                        }
+                        Stmt::Goto(l) if !labels.contains(&l.as_str()) && bad.is_none() => {
+                            bad = Some((format!("goto {l}, a label {name} does not define (C99 6.8.6.1p1)"), at.cloned()));
+                        }
+                        _ => {}
+                    });
+                    match bad {
+                        Some((msg, Some(at))) => return Err(at.error(msg)),
+                        Some((msg, None)) => return Err(self.err(msg)),
+                        None => {}
                     }
                     let mut jumps = VmJumps::default();
                     jumps.body(&body, &[], &[]);
-                    if jumps.bad_case {
-                        return Err(self.err(format!("a case label in {name} jumps into the scope of a variably modified declaration (C99 6.8.4.2p2)")));
+                    if let Some(at) = jumps.bad_case {
+                        let e = self.err(format!("a case label in {name} jumps into the scope of a variably modified declaration (C99 6.8.4.2p2)"));
+                        placed_at(at.as_ref(), Err(e))?;
                     }
-                    if let Some((l, _)) = jumps.gotos.iter().find(|(l, from)| {
+                    if let Some((l, _, at)) = jumps.gotos.iter().find(|(l, from, _)| {
                         jumps.labels.get(l).is_some_and(|to| to.iter().any(|id| !from.contains(id)))
                     }) {
-                        return Err(self.err(format!("goto {l} in {name} jumps into the scope of a variably modified declaration (C99 6.8.6.1p1)")));
+                        let e = self.err(format!("goto {l} in {name} jumps into the scope of a variably modified declaration (C99 6.8.6.1p1)"));
+                        placed_at(at.as_ref(), Err(e))?;
                     }
                     // The K&R entry conversions come first: a parameter's
                     // size expression reads the converted value.
@@ -3064,29 +3237,32 @@ impl<'a> Parser<'a> {
                     body.splice(kr_len..kr_len, size_exprs.into_iter().map(Stmt::Expr));
                     bind_block_externs(&mut params, &mut body);
                     if functions.iter().any(|f: &Function| f.name == name) {
-                        return Err(self.err(format!("function `{name}` defined twice (C99 6.9p3)")));
+                        return Err(name_loc.error(format!("function `{name}` defined twice (C99 6.9p3, p5)")));
                     }
                     if !is_kr && params.iter().any(|(n, _)| n.starts_with("__param")) {
-                        return Err(self.err(format!("a parameter of `{name}`'s definition with no identifier (C99 6.9.1p5)")));
+                        return Err(name_loc.error(format!("a parameter of `{name}`'s definition with no identifier (C99 6.9.1p5)")));
                     }
                     if is_inline && !is_static && !declared_functions.contains(&name) {
                         let mut used = crate::det_hash::HashSet::default();
                         let mut locals: crate::det_hash::HashSet<String> = params.iter().map(|(n, _)| n.clone()).collect();
                         stmt_idents(&body, &mut used, &mut locals);
                         if let Some(n) = used.iter().find(|n| self.static_names.contains(*n) && !locals.contains(*n)) {
-                            return Err(self.err(format!(
-                                "inline definition of `{name}` names `{n}`, which has internal linkage (C99 6.7.4p3)"
-                            )));
+                            // At the first statement naming it.
+                            let msg = format!("inline definition of `{name}` names `{n}`, which has internal linkage (C99 6.7.4p3)");
+                            return Err(first_place(&body, |s| crate::ast::own_exprs(s).into_iter().any(|e| names_ident(e, n))).unwrap_or(&name_loc).error(msg));
                         }
                         if let Some(n) = self.modifiable_static(&body) {
-                            return Err(self.err(format!(
-                                "inline definition of `{name}` defines `{n}`, a modifiable object of static storage duration (C99 6.7.4p3)"
-                            )));
+                            let msg = format!("inline definition of `{name}` defines `{n}`, a modifiable object of static storage duration (C99 6.7.4p3)");
+                            return Err(first_place(&body, |s| matches!(s, Stmt::VarDecl { name: v, is_static: true, .. } if *v == n)).unwrap_or(&name_loc).error(msg));
                         }
                     }
                     if is_static {
                         self.static_names.insert(name.clone());
                     }
+                    // The function's own place, for what is wrong with it
+                    // before its first statement.
+                    body.insert(0, Stmt::Line(name_loc));
+                    body.push(Stmt::Line(end_at));
                     functions.push(Function {
                         name,
                         return_type: ty,
@@ -3107,11 +3283,20 @@ impl<'a> Parser<'a> {
                 // Global variable declaration (possibly comma-separated).
                 let base_ty = ty;
                 if let Some(w) = self.fn_spec() {
-                    return Err(self.err(format!("`{name}`, an object, declared {w} (C99 6.7.4p1)")));
+                    return Err(self.err(format!("`{name}`, an object, declared {w} (C99 6.7.4p2)")));
                 }
                 let (decl_ty, vla) = self.parse_array_dimensions(base_ty.clone())?;
                 self.check_static_length(&name, vla.as_ref())?;
                 self.skip_attributes()?;
+                // A body after a declarator of no function type: the syntax
+                // of a definition, which its declarator breaks (C99 6.9.1p2).
+                if self.current == Token::LBrace {
+                    return Err(if self.is_function_type(&decl_ty) {
+                        self.err(format!("`{name}` defined with its function type from a typedef name, not its declarator (C99 6.9.1p2)"))
+                    } else {
+                        self.err(format!("a function body after `{name}`, whose declarator declares no function (C99 6.9.1p2)"))
+                    });
+                }
                 let init = if self.current == Token::Assign {
                     self.advance()?;
                     if self.current == Token::LBrace {
@@ -3135,20 +3320,21 @@ impl<'a> Parser<'a> {
                     self.check_file_scope_initializer(&name, e, |n| declared_functions.contains(n) || functions.iter().any(|f: &Function| f.name == n))?;
                 }
                 if !is_extern && matches!(self.resolve_typedefs(&decl_ty).unqualified(), Type::Void) {
-                    return Err(self.err(format!("`{name}`, an object of type void, defined (C99 6.2.5p19, 6.9.2p2)")));
+                    return Err(self.err(format!("`{name}`, an object of type void, defined (C99 6.2.5p19, 6.7.8p3, 6.9.2p2)")));
                 }
                 if self.qualified_function(&decl_ty) {
                     return Err(self.err(format!("`{name}` has a qualified function type (C99 6.7.3p8)")));
                 }
                 let function = self.is_function_type(&decl_ty);
                 self.note_linkage(&name, is_static, is_extern, function)?;
-                self.declare_global(&name, &decl_ty, is_static, init.is_some())?;
+                placed_at(Some(&name_loc), self.declare_global(&name, &decl_ty, is_static, init.is_some()))?;
                 globals.push(GlobalDecl {
                     name,
                     ty: decl_ty,
                     init,
                     is_static,
                     is_extern,
+                    loc: Some(name_loc.clone()),
                 });
                 // The declarator after a comma takes the specifiers alone,
                 // and may declare a function: `union u *s, g();`.
@@ -3243,23 +3429,27 @@ impl<'a> Parser<'a> {
             return Err(e);
         }
         if self.pending_aligned != 0 {
-            return Err(self.err(ALIGNED_OBJECTS_ONLY.to_string()));
+            return Err(placed_err(self.aligned_at.as_ref(), self.err(ALIGNED_OBJECTS_ONLY.to_string())));
         }
+        // Checked at the end of the unit, each at its declaration.
         for g in &globals {
             if let Some(init) = &g.init {
-                self.check_initializer(&g.name, &g.ty, init)?;
+                placed_at(g.loc.as_ref(), self.check_initializer(&g.name, &g.ty, init))?;
             } else if !g.is_extern && !self.is_function_type(&g.ty) {
                 if let Some((tag, n)) = self.incomplete_tag(&g.ty) {
-                    return Err(self.err(format!("storage size of `{}` isn't known: `{tag} {n}` is still incomplete (C99 6.9.2p2)", g.name)));
+                    let e = self.err(format!("storage size of `{}` isn't known: `{tag} {n}` is still incomplete (C99 6.9.2p2)", g.name));
+                    placed_at(g.loc.as_ref(), Err(e))?;
                 }
             }
         }
         for f in &functions {
-            let mut decls = Vec::new();
-            var_decls(&f.body, &mut decls);
-            for (name, ty, init) in decls {
-                self.check_initializer(name, ty, init)?;
-            }
+            let mut bad = Ok(());
+            crate::ast::walk_placed(&f.body, &mut None, &mut |s, at| {
+                if let (Stmt::VarDecl { name, ty, init: Some(init), .. }, Ok(())) = (s, &bad) {
+                    bad = placed_at(at, self.check_initializer(name, ty, init));
+                }
+            });
+            bad?;
         }
         for t in self.pending_vm_typedefs.drain(..) {
             if let Stmt::Typedef { name, ty, .. } = t {
@@ -3483,7 +3673,7 @@ impl<'a> Parser<'a> {
             }
         }
         if self.pending_aligned != 0 {
-            return Err(self.err(ALIGNED_OBJECTS_ONLY.to_string()));
+            return Err(placed_err(self.aligned_at.as_ref(), self.err(ALIGNED_OBJECTS_ONLY.to_string())));
         }
         let fields = if self.current == Token::LBrace {
             self.advance()?;
@@ -3492,7 +3682,12 @@ impl<'a> Parser<'a> {
             }
             self.defining_tags.extend(name.clone());
             let mut fields = Vec::new();
+            // Each member's place, the start of its declaration.
+            let mut lines = Vec::new();
+            let mut member_at = self.here();
             while self.current != Token::RBrace {
+                lines.resize(fields.len(), member_at.clone());
+                member_at = self.here();
                 // A `#pragma` may stand among the members (C99 6.10.6).
                 if self.take_pack_marker()? {
                     continue;
@@ -3503,7 +3698,7 @@ impl<'a> Parser<'a> {
                 let (outer_storage, outer_specs) = (self.type_storage.take(), self.take_fn_specs());
                 let base_ty = self.parse_type()?;
                 if self.type_storage.is_some() || self.fn_spec().is_some() {
-                    return Err(self.err("a storage class or function specifier in a member declaration (C99 6.7.2.1p1, 6.7.4p1)".to_string()));
+                    return Err(self.err("a storage class or function specifier in a member declaration (C99 6.7.2.1p1, 6.7.4p2)".to_string()));
                 }
                 self.type_storage = outer_storage;
                 self.restore_fn_specs(outer_specs);
@@ -3528,9 +3723,6 @@ impl<'a> Parser<'a> {
                     fields.push((field_name, final_ty));
                     continue;
                 }
-                if matches!(self.resolve_typedefs(&field_ty).unqualified(), Type::Void) {
-                    return Err(self.err("a member of type void (C99 6.7.2.1p2)".to_string()));
-                }
                 // The first declarator's pointers are read; each later one
                 // starts again from the specifiers (`struct A *x, *y;`).
                 let mut declarator_base = field_ty.clone();
@@ -3554,7 +3746,24 @@ impl<'a> Parser<'a> {
                     let mut decl_ty = self.parse_pointer_type(declarator_base)?;
                     declarator_base = base_ty.clone();
                     let field_name = self.expect_declarator_name()?;
+                    if self.current == Token::LParen {
+                        return Err(self.err(format!("`{field_name}`, a member of function type (C99 6.7.2.1p2)")));
+                    }
                     let (arr_ty, vla) = self.parse_array_dimensions(decl_ty)?;
+                    // Its type complete: no void, nor an array of it (C99
+                    // 6.7.2.1p2, 6.7.5.2p1).
+                    let mut elem = self.resolve_typedefs(&arr_ty).unqualified().clone();
+                    let is_array = matches!(elem, Type::Array(..));
+                    while let Type::Array(e, _) = elem {
+                        elem = self.resolve_typedefs(&e).unqualified().clone();
+                    }
+                    if matches!(elem, Type::Void) {
+                        return Err(self.err(if is_array {
+                            format!("`{field_name}`, an array of void (C99 6.7.5.2p1)")
+                        } else {
+                            format!("`{field_name}`, a member of type void (C99 6.7.2.1p2)")
+                        }));
+                    }
                     // Not a flexible array member: one of variable length.
                     if self.variable_length(vla.as_ref()) || self.variably_modified(&arr_ty) {
                         return Err(self.err(format!("`{field_name}`, a member of variably modified type (C99 6.7.5.2p2)")));
@@ -3587,10 +3796,11 @@ impl<'a> Parser<'a> {
                 }
                 self.expect(&Token::Semicolon)?;
             }
+            lines.resize(fields.len(), member_at);
             self.expect(&Token::RBrace)?;
-            self.check_members(is_struct, &fields)?;
+            self.check_members(is_struct, &fields, &lines)?;
             if self.pending_aligned != 0 {
-                return Err(self.err(ALIGNED_OBJECTS_ONLY.to_string()));
+                return Err(placed_err(self.aligned_at.as_ref(), self.err(ALIGNED_OBJECTS_ONLY.to_string())));
             }
             self.skip_attributes()?;
             if let Some(n) = &name {
@@ -3600,7 +3810,7 @@ impl<'a> Parser<'a> {
                 }
             }
             if self.pending_aligned != 0 {
-                return Err(self.err(ALIGNED_OBJECTS_ONLY.to_string()));
+                return Err(placed_err(self.aligned_at.as_ref(), self.err(ALIGNED_OBJECTS_ONLY.to_string())));
             }
             fields
         } else {
@@ -3650,7 +3860,7 @@ impl<'a> Parser<'a> {
     /// every layout query round the tag forever.
     fn check_member_complete(&self, field: &str, ty: &Type) -> Result<(), Error> {
         match self.incomplete_tag(ty) {
-            Some((kind, n)) => Err(self.err(format!("field '{field}' has incomplete type '{kind} {n}'"))),
+            Some((kind, n)) => Err(self.err(format!("field '{field}' has incomplete type '{kind} {n}' (C99 6.7.2.1p2)"))),
             None => Ok(()),
         }
     }
@@ -3823,6 +4033,7 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_param_list_in(&mut self) -> Result<ParamList, Error> {
+                let list_at = self.here();
                 let mut params = Vec::new();
                 let mut param_vla_dims = Vec::new();
                 let mut restrict_params = Vec::new();
@@ -3850,6 +4061,13 @@ impl<'a> Parser<'a> {
                         }
                     }
                     self.expect(&Token::RParen)?;
+                    // Only a definition's declarator takes an identifier
+                    // list (C99 6.7.5.3p3).
+                    if matches!(self.current, Token::Semicolon | Token::Comma | Token::RParen | Token::Assign) {
+                        return Err(list_at.error(
+                            "an identifier list in a function declarator that is no part of a definition (C99 6.7.5.3p3)".to_string(),
+                        ));
+                    }
                     // The declarations of the identifier list: each name
                     // in it declared once, and nothing else (C99 6.9.1p6).
                     // The list declares them all, so a length may name any:
@@ -3857,11 +4075,14 @@ impl<'a> Parser<'a> {
                     let mut declared = crate::det_hash::HashSet::default();
                     self.params_before = Some(params.iter().map(|(n, _)| n.clone()).collect());
                     while is_type_start(&self.current)
-                        || matches!(self.current, Token::Register | Token::Auto)
+                        || matches!(self.current, Token::Register | Token::Auto | Token::Extern | Token::Static | Token::Typedef)
                         || (matches!(&self.current, Token::Ident(n) if self.typedef_names.contains(n)))
                     {
-                        if self.current == Token::Auto {
-                            return Err(self.err("auto in a parameter's declaration, where register is the only storage class (C99 6.9.1p6)".to_string()));
+                        if matches!(self.current, Token::Auto | Token::Extern | Token::Static | Token::Typedef) {
+                            return Err(self.err(format!(
+                                "{} in a parameter's declaration, where register is the only storage class (C99 6.9.1p6)",
+                                self.current.describe()
+                            )));
                         }
                         if self.current == Token::Register {
                             self.advance()?;
@@ -3869,7 +4090,10 @@ impl<'a> Parser<'a> {
                         let outer_specs = self.take_fn_specs();
                         let kr_base = self.parse_type()?;
                         if let Some(w) = self.restore_fn_specs(outer_specs) {
-                            return Err(self.err(format!("{w} on a parameter (C99 6.7.4p1)")));
+                            return Err(self.err(format!("{w} on a parameter (C99 6.7.4p2)")));
+                        }
+                        if self.current == Token::Semicolon {
+                            return Err(self.err("a declaration among a function's parameter declarations with no declarator (C99 6.9.1p6)".to_string()));
                         }
                         // `int a, *b;`: the specifiers once, each declarator
                         // its own pointers.
@@ -3890,12 +4114,18 @@ impl<'a> Parser<'a> {
                                     // prototype's parameter keeps them.
                                     let (ty, vla) = self.parse_param_array_decay(kr_ty)?;
                                     self.param_outer_size = None;
+                                    if self.current == Token::LParen {
+                                        return Err(self.err(format!("`{name}`, an array of functions (C99 6.7.5.2p1)")));
+                                    }
                                     kr_vla = vla;
                                     (name, ty)
                                 } else {
                                     (name, self.decay_parameter_type(kr_ty))
                                 }
                             };
+                            if self.current == Token::Assign {
+                                return Err(self.err(format!("an initializer for parameter `{kr_name}` (C99 6.9.1p6)")));
+                            }
                             if !params.iter().any(|(pn, _)| *pn == kr_name) {
                                 return Err(self.err(format!("`{kr_name}` is not a parameter (C99 6.9.1p6)")));
                             }
@@ -3915,7 +4145,7 @@ impl<'a> Parser<'a> {
                         self.expect(&Token::Semicolon)?;
                     }
                     if let Some((pn, _)) = params.iter().find(|(pn, _)| !declared.contains(pn)) {
-                        return Err(self.err(format!("parameter `{pn}` has no declaration (C99 6.9.1p6)")));
+                        return Err(list_at.error(format!("parameter `{pn}` has no declaration (C99 6.9.1p6)")));
                     }
                     // No prototype: the argument arrives promoted, and
                     // converts to the declared type on entry (C99
@@ -3956,7 +4186,7 @@ impl<'a> Parser<'a> {
                             let outer_specs = self.take_fn_specs();
                             let pty = self.parse_type()?;
                             if let Some(w) = self.restore_fn_specs(outer_specs) {
-                                return Err(self.err(format!("{w} on a parameter (C99 6.7.4p1)")));
+                                return Err(self.err(format!("{w} on a parameter (C99 6.7.4p2)")));
                             }
                             if self.type_storage.take().is_some_and(|c| c != Token::Register) {
                                 return Err(self.err("a parameter's only storage class is register (C99 6.7.5.3p2)".to_string()));
@@ -4091,7 +4321,7 @@ impl<'a> Parser<'a> {
                             // Otherwise a parameter of type void is none
                             // (C99 6.7.5.3p10, 6.9.1p5).
                             if params.last().is_some_and(|(_, t)| matches!(self.resolve_typedefs(t).unqualified(), Type::Void)) {
-                                return Err(self.err("a parameter of type void (C99 6.7.5.3p10)".to_string()));
+                                return Err(self.err("a parameter of type void (C99 6.7.5.3p4, p10)".to_string()));
                             }
                             if self.current == Token::Comma {
                                 self.advance()?;
@@ -4108,7 +4338,7 @@ impl<'a> Parser<'a> {
         let mut named: crate::det_hash::HashSet<&str> = crate::det_hash::HashSet::default();
         for (name, _) in &params {
             if !name.starts_with("__param") && !named.insert(name.as_str()) {
-                return Err(self.err(format!("parameter `{name}` declared twice (C99 6.7p3)")));
+                return Err(self.prev_at.error(format!("parameter `{name}` declared twice (C99 6.7p3)")));
             }
         }
         Ok(ParamList { params, param_vla_dims, restrict_params, is_variadic, size_exprs, kr_entry, is_kr, void_list, enums: Vec::new() })
@@ -4120,6 +4350,12 @@ impl<'a> Parser<'a> {
     fn parse_block_fn_declarator(&mut self, name: String, ret: Type) -> Result<(), Error> {
         self.expect(&Token::LParen)?;
         let pl = self.parse_param_list()?;
+        // A function definition is an external declaration alone (C99
+        // 6.9p1, 6.9.1p1); a block's items are declarations and
+        // statements (6.8.2p1).
+        if self.current == Token::LBrace {
+            return Err(self.err(format!("`{name}` defined inside a function, where no function definition stands (C99 6.8.2p1, 6.9p1)")));
+        }
         self.bind_ordinary(&name, false);
         // The function declared is the file's one of that name, whose
         // other declarations it must agree with (C99 6.2.2p4, 6.7p4).
@@ -4146,12 +4382,14 @@ impl<'a> Parser<'a> {
         if self.spec_noreturn {
             self.noreturn_names.insert(name.clone());
         }
+        let loc = Some(self.here());
         self.pending_block_extern_decls.push(GlobalDecl {
             name,
             ty: ret,
             init: None,
             is_static: false,
             is_extern: true,
+            loc,
         });
         Ok(())
     }
@@ -4378,6 +4616,10 @@ impl<'a> Parser<'a> {
         for _ in 0..=extra_parens {
             self.expect(&Token::RParen)?;
         }
+        // `int (a[2])(void)`: an array of functions (C99 6.7.5.2p1).
+        if stars.is_empty() && has_brackets && self.current == Token::LParen {
+            return Err(self.err(format!("`{name}`, an array of functions (C99 6.7.5.2p1)")));
+        }
         Ok((stars, name, has_brackets, array_dim))
     }
 
@@ -4599,14 +4841,14 @@ impl<'a> Parser<'a> {
                 let outer_specs = self.take_fn_specs();
                 let pty = self.parse_type()?;
                 if let Some(w) = self.restore_fn_specs(outer_specs) {
-                    return Err(self.err(format!("{w} on a parameter (C99 6.7.4p1)")));
+                    return Err(self.err(format!("{w} on a parameter (C99 6.7.4p2)")));
                 }
                 let pty = self.parse_pointer_type(pty)?;
                 if matches!(self.resolve_typedefs(&pty).unqualified(), Type::Void) {
                     // `(void)` as the list says there are none; a void
                     // parameter is none to have (C99 6.7.5.3p10).
                     if !params.is_empty() || self.current != Token::RParen {
-                        return Err(self.err("a parameter of type void (C99 6.7.5.3p10)".to_string()));
+                        return Err(self.err("a parameter of type void (C99 6.7.5.3p4, p10)".to_string()));
                     }
                     let mut t = &pty;
                     while let Type::Typedef(n) = t {
@@ -4698,14 +4940,18 @@ impl<'a> Parser<'a> {
             // `[*]` in a parameter's declarator past its own brackets, `int
             // (*a)[*]`: a variable length array of unspecified size, as
             // `parse_param_array_decay` takes in a parameter's own.
-            let star = self.param_depth > 0
-                && self.current == Token::Star
-                && self.lexer.remaining_bytes().iter().find(|b| !b.is_ascii_whitespace()) == Some(&b']');
+            let bare_star =
+                self.current == Token::Star && self.lexer.remaining_bytes().iter().find(|b| !b.is_ascii_whitespace()) == Some(&b']');
+            if bare_star && self.param_depth == 0 {
+                return Err(self.err("`[*]` outside a function prototype (C99 6.7.5.2p4)".to_string()));
+            }
+            let star = self.param_depth > 0 && bare_star;
             let dim = if self.current == Token::RBracket {
                 (None, None)
             } else if star {
                 self.advance()?;
                 self.vla_stars += 1;
+                self.vla_star_at = Some(self.here());
                 (None, None)
             } else {
                 let expr = self.parse_assign()?;
@@ -4719,6 +4965,11 @@ impl<'a> Parser<'a> {
                 return Err(self.err(Self::UNKNOWN_SIZE_ELEMENT.to_string()));
             }
             dims.push(dim);
+        }
+        // `int (a[2])(void)`, its grouping parentheses dropped: an array
+        // of functions (C99 6.7.5.2p1).
+        if !dims.is_empty() && self.current == Token::LParen {
+            return Err(self.err("an array of functions (C99 6.7.5.2p1)".to_string()));
         }
         // Build nested array type from inside out:
         // int m[2][3] -> dims = [Some(2), Some(3)]
@@ -4838,6 +5089,7 @@ impl<'a> Parser<'a> {
             return Err(self.err("an array of void (C99 6.7.5.2p1)".to_string()));
         }
         self.check_element_complete(&base)?;
+        let mut saw_static = false;
         while self.current == Token::LBracket {
             self.advance()?;
             self.check_derivations(dims.len() + 1)?;
@@ -4847,6 +5099,7 @@ impl<'a> Parser<'a> {
                 if !dims.is_empty() {
                     return Err(self.err("static or a qualifier in an array bound past a parameter's first (C99 6.7.5.2p1)".to_string()));
                 }
+                saw_static |= self.current == Token::Static;
                 quals.0 |= self.current == Token::Const;
                 quals.1 |= self.current == Token::Volatile;
                 quals.2 |= Self::is_restrict_ident_token(&self.current);
@@ -4854,12 +5107,18 @@ impl<'a> Parser<'a> {
             }
             let star = self.current == Token::Star
                 && self.lexer.remaining_bytes().iter().find(|b| !b.is_ascii_whitespace()) == Some(&b']');
+            // `static` takes a size: `[static]` and `[static *]` are no
+            // array declarator (C99 6.7.5p1).
+            if std::mem::take(&mut saw_static) && (star || self.current == Token::RBracket) {
+                return Err(self.err("`static` in an array bound with no size (C99 6.7.5p1)".to_string()));
+            }
             let dim = if self.current == Token::RBracket {
                 (None, None)
             } else if star {
                 // `[*]`: a variable length array of unspecified size.
                 self.advance()?;
                 self.vla_stars += 1;
+                self.vla_star_at = Some(self.here());
                 (None, None)
             } else {
                 let expr = self.parse_assign()?;
@@ -4992,7 +5251,7 @@ impl<'a> Parser<'a> {
             // (C99 6.2.7p2).
             match self.linked_types.get(name) {
                 Some(old) if !self.same_type(old, ty) => {
-                    return Err(self.err(format!("conflicting types for `{name}` (C99 6.2.7p2)")));
+                    return Err(self.err(format!("conflicting types for `{name}` (C99 6.7p4, 6.2.7p2)")));
                 }
                 Some(Type::Array(_, Some(_))) => {}
                 _ => {
@@ -5029,6 +5288,9 @@ impl<'a> Parser<'a> {
     /// parser cannot evaluate is refused too, not taken as unknown.
     fn check_static_length(&self, name: &str, vla: Option<&VlaDims>) -> Result<(), Error> {
         if self.variable_length(vla) {
+            if let Some(why) = vla.into_iter().flat_map(VlaDims::exprs).find_map(|d| self.why_no_constant(d)) {
+                return Err(self.err(why));
+            }
             return Err(self.err(format!("`{name}`, a variable-length array, has static storage or linkage (C99 6.7.5.2p2)")));
         }
         if vla.is_some() {
@@ -5300,11 +5562,43 @@ impl<'a> Parser<'a> {
             _ => {}
         }
         self.const_overflow.set(false);
+        self.const_why.set(None);
         let _ = self.const_eval_typed(e);
         if self.const_overflow.replace(false) {
-            return Err(self.err("a constant expression whose value its type cannot hold (C99 6.6p4)".to_string()));
+            let why = self.const_why.take().unwrap_or("a constant expression whose value its type cannot hold (C99 6.6p4)");
+            return Err(self.err(why.to_string()));
         }
         Ok(())
+    }
+
+    /// Why `e`, which an integer constant expression has to be, is none,
+    /// where the reason is more than its form: a name not declared, or a
+    /// value out of range (C99 6.5.1p2, 6.6p4).
+    fn why_no_constant(&self, e: &Expr) -> Option<String> {
+        let mut names = crate::det_hash::HashSet::default();
+        stmt_idents(&[Stmt::Expr(e.clone())], &mut names, &mut crate::det_hash::HashSet::default());
+        let declared = |n: &str| {
+            self.object_types.iter().any(|scope| scope.contains_key(n))
+                || self.file_kinds.contains_key(n)
+                || self.enum_constants.iter().any(|(c, _)| c == n)
+                || self.body_enums.iter().any(|(c, _)| c == n)
+                || self.block_enums.iter().flatten().any(|(c, _)| c == n)
+                || self.params_before.as_ref().is_some_and(|b| b.iter().any(|p| p == n))
+        };
+        let mut names: Vec<&String> = names.iter().filter(|n| !declared(n.as_str())).collect();
+        names.sort();
+        if let Some(n) = names.first() {
+            return Some(format!("'{n}' undeclared (C99 6.5.1p2)"));
+        }
+        if !self.integer_constant_shape(e) {
+            return None;
+        }
+        self.const_overflow.set(false);
+        self.const_why.set(None);
+        let _ = self.const_eval_typed(e);
+        self.const_overflow.replace(false).then(|| {
+            self.const_why.take().unwrap_or("a constant expression whose value its type cannot hold (C99 6.6p4)").to_string()
+        })
     }
 
     /// A file-scope initializer names only what is declared above it or
@@ -5319,7 +5613,7 @@ impl<'a> Parser<'a> {
             n == name || self.object_types[0].contains_key(n) || self.enum_constants.iter().any(|(c, _)| c == n) || is_function(n)
         };
         match names.iter().find(|n| !declared(n.as_str())) {
-            Some(n) => Err(self.err(format!("'{n}' undeclared"))),
+            Some(n) => Err(self.err(format!("'{n}' undeclared (C99 6.5.1p2)"))),
             None => Ok(()),
         }
     }
@@ -5402,7 +5696,7 @@ impl<'a> Parser<'a> {
     fn note_return_type(&mut self, name: &str, ty: &Type) -> Result<(), Error> {
         match self.fn_returns.get(name) {
             Some(old) if !self.same_type(old, ty) => {
-                Err(self.err(format!("conflicting types for `{name}`: its return type differs from an earlier declaration's (C99 6.7p4)")))
+                Err(self.err(format!("conflicting types for `{name}`: its return type differs from an earlier declaration's (C99 6.7p4, 6.2.7p2)")))
             }
             Some(_) => Ok(()),
             None => {
@@ -5420,7 +5714,7 @@ impl<'a> Parser<'a> {
             self.static_names.insert(name.to_string());
         }
         if initialized && !self.initialized_globals.insert(name.to_string()) {
-            return Err(self.err(format!("`{name}` defined twice (C99 6.9p3)")));
+            return Err(self.err(format!("`{name}` defined twice (C99 6.9p3, p5)")));
         }
         if is_static && !initialized && kind == OrdinaryKind::Object {
             if let Some((tag, n)) = self.incomplete_tag(ty) {
@@ -5537,11 +5831,21 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
+    /// Whether `a` and `b` are compatible as two declarations of one
+    /// name need: alike but for an array's size one of them leaves out,
+    /// at any depth (C99 6.2.7p1, 6.7.5.1p2, 6.7.5.2p6).
     fn same_type(&self, a: &Type, b: &Type) -> bool {
-        match (by_tag(&self.untypedef(a)), by_tag(&self.untypedef(b))) {
-            (Type::Array(x, n), Type::Array(y, m)) => x == y && (n.is_none() || m.is_none() || n == m),
-            (x, y) => x == y,
+        fn compatible(a: &Type, b: &Type) -> bool {
+            match (a, b) {
+                (Type::Array(x, n), Type::Array(y, m)) => compatible(x, y) && (n.is_none() || m.is_none() || n == m),
+                (Type::Pointer(x), Type::Pointer(y))
+                | (Type::Const(x), Type::Const(y))
+                | (Type::Volatile(x), Type::Volatile(y))
+                | (Type::Restrict(x), Type::Restrict(y)) => compatible(x, y),
+                (x, y) => x == y,
+            }
         }
+        compatible(&by_tag(&self.untypedef(a)), &by_tag(&self.untypedef(b)))
     }
 
     fn parse_block_stmts(&mut self) -> Result<Vec<Stmt>, Error> {
@@ -5561,6 +5865,7 @@ impl<'a> Parser<'a> {
             if self.take_pack_marker()? {
                 continue;
             }
+            stmts.push(Stmt::Line(self.here()));
             stmts.push(self.parse_stmt()?);
         }
         self.expect(&Token::RBrace)?;
@@ -5618,7 +5923,7 @@ impl<'a> Parser<'a> {
         let mut group = std::mem::replace(&mut self.pending_vm_typedefs, outer_vm);
         let stmt = stmt?;
         if self.pending_aligned != 0 {
-            return Err(self.err(ALIGNED_OBJECTS_ONLY.to_string()));
+            return Err(placed_err(self.aligned_at.as_ref(), self.err(ALIGNED_OBJECTS_ONLY.to_string())));
         }
         self.pending_aligned = outer_aligned;
         if group.is_empty() {
@@ -5704,9 +6009,10 @@ impl<'a> Parser<'a> {
                     unreachable!()
                 };
                 self.expect(&Token::Colon)?;
+                let inner_at = self.here();
                 let inner = self.parse_stmt()?;
                 if Self::is_declaration(&inner) {
-                    return Err(self.err(format!("label {label} on a declaration, which is no statement (C99 6.8.1p1)")));
+                    return Err(inner_at.error(format!("label {label} on a declaration, which is no statement (C99 6.8.1p1)")));
                 }
                 Ok(Stmt::Label(label, Box::new(inner)))
             }
@@ -5752,6 +6058,9 @@ impl<'a> Parser<'a> {
             Token::Register | Token::Auto => {
                 let register = self.current == Token::Register;
                 self.advance()?;
+                if matches!(&self.current, Token::Ident(n) if !self.typedef_names.contains(n)) {
+                    return Err(self.err(format!("a declaration of {} with no type specifier (C99 6.7.2p2)", self.current.describe())));
+                }
                 if matches!(self.current, Token::Static | Token::Register | Token::Auto | Token::Extern) {
                     return Err(self.err("two storage classes in one declaration (C99 6.7.1p2)".to_string()));
                 }
@@ -5834,13 +6143,18 @@ impl<'a> Parser<'a> {
                     name: EXTERN_MARK.to_string(),
                     args: vec![Expr::Ident(name.clone())],
                 }));
+                let loc = Some(self.here());
                 self.pending_block_extern_decls.push(GlobalDecl {
                     name,
                     ty: decl_ty,
                     init: None,
                     is_static: false,
                     is_extern: true,
+                    loc,
                 });
+            }
+            if self.current == Token::Assign {
+                return Err(self.err("an initializer in a block-scope declaration of an identifier with linkage (C99 6.7.8p5)".to_string()));
             }
             if self.current != Token::Comma {
                 break;
@@ -5909,7 +6223,7 @@ impl<'a> Parser<'a> {
         // extract the struct/union definition for later use.
         if self.current == Token::Semicolon {
             if let Some(w) = self.fn_spec() {
-                return Err(self.err(format!("{w} in a declaration of no function (C99 6.7.4p1)")));
+                return Err(self.err(format!("{w} in a declaration of no function (C99 6.7.4p2)")));
             }
             self.advance()?;
             match base_ty.unqualified() {
@@ -5947,7 +6261,7 @@ impl<'a> Parser<'a> {
                     }
                     // A tag, not a typedef name nor a structure without one.
                     if !matches!(base_ty.unqualified(), Type::Struct { name: Some(_), .. } | Type::Union { name: Some(_), .. } | Type::Enum { .. }) {
-                        return Err(self.err("a declaration that declares nothing (C99 6.7p2)".to_string()));
+                        return Err(self.prev_at.error("a declaration that declares nothing (C99 6.7p2)".to_string()));
                     }
                     return Ok(Stmt::Block(Vec::new()));
                 }
@@ -5986,11 +6300,12 @@ impl<'a> Parser<'a> {
     fn parse_local_declarator(&mut self, ty: Type, is_static: bool) -> Result<Option<Stmt>, Error> {
         // `type (*name)(params)`, `type (*name[N])(params)`, `type (**name)(params)`,
         // `type (*const name)(params)` or `type (*name)[N]`.
+        let name_at = self.here();
         let (name, ty, vla_dim) = if self.current == Token::LParen && self.is_fnptr_declarator() {
             self.advance()?; // (
             let (stars, name, has_brackets, array_dim) = self.parse_paren_ptr_decl()?;
             if let Some(w) = self.fn_spec() {
-                return Err(self.err(format!("`{name}`, an object, declared {w} (C99 6.7.4p1)")));
+                return Err(self.err(format!("`{name}`, an object, declared {w} (C99 6.7.4p2)")));
             }
             let ty = self.finish_paren_ptr_type(ty, stars, has_brackets, array_dim)?;
             (name, ty, self.paren_vla.take())
@@ -6011,7 +6326,7 @@ impl<'a> Parser<'a> {
                 return Ok(None);
             }
             if let Some(w) = self.fn_spec() {
-                return Err(self.err(format!("`{name}`, an object, declared {w} (C99 6.7.4p1)")));
+                return Err(self.err(format!("`{name}`, an object, declared {w} (C99 6.7.4p2)")));
             }
             let (ty, vla_dim) = self.parse_array_dimensions(ty)?;
             if is_static {
@@ -6083,7 +6398,8 @@ impl<'a> Parser<'a> {
         } else {
             Storage::Auto
         };
-        self.declare_object(&name, &ty, storage)?;
+        // Where its declarator is, not past its initializer.
+        placed_at(Some(&name_at), self.declare_object(&name, &ty, storage))?;
         Ok(Some(Stmt::VarDecl { name, ty, init, is_static, vla_dim }))
     }
 
@@ -6235,6 +6551,11 @@ impl<'a> Parser<'a> {
         let init = if self.current == Token::Semicolon {
             self.advance()?;
             None
+        } else if matches!(self.current, Token::Extern | Token::Static | Token::Typedef) {
+            return Err(self.err(format!(
+                "{} in a for statement's declaration, which declares auto or register objects alone (C99 6.8.5p3)",
+                self.current.describe()
+            )));
         } else if self.is_type_token()
             || matches!(self.current, Token::Register | Token::Auto)
         {
@@ -6309,16 +6630,19 @@ impl<'a> Parser<'a> {
         let body = self.parse_switch_body();
         self.switch_depth -= 1;
         let body = body?;
+        // Each error at the second label.
         let mut values = Vec::new();
-        let mut defaults = 0;
-        switch_labels(&body, &mut values, &mut defaults);
-        if defaults > 1 {
-            return Err(self.err("two default labels in one switch (C99 6.8.4.2p3)".to_string()));
+        let mut defaults = Vec::new();
+        switch_labels(&body, &mut values, &mut defaults, &mut None);
+        if let Some(at) = defaults.get(1) {
+            let e = self.err("two default labels in one switch (C99 6.8.4.2p3)".to_string());
+            placed_at(*at, Err(e))?;
         }
         let mut seen = crate::det_hash::HashSet::default();
-        for v in values.iter().filter_map(|e| self.try_const_eval_with_enums(e)) {
+        for (v, at) in values.iter().filter_map(|(e, at)| Some((self.try_const_eval_with_enums(e)?, at))) {
             if !seen.insert(v) {
-                return Err(self.err(format!("case {v} twice in one switch (C99 6.8.4.2p3)")));
+                let e = self.err(format!("case {v} twice in one switch (C99 6.8.4.2p3)"));
+                placed_at(*at, Err(e))?;
             }
         }
         Ok(Stmt::Switch { expr, body })
@@ -6336,6 +6660,7 @@ impl<'a> Parser<'a> {
         }
         self.expect(&Token::LBrace)?;
         while self.current != Token::RBrace {
+            body.push(Stmt::Line(self.here()));
             body.push(self.parse_stmt()?);
         }
         self.expect(&Token::RBrace)?;
@@ -6344,11 +6669,13 @@ impl<'a> Parser<'a> {
 
     /// One case or default label, its colon too, onto `group`.
     fn parse_case_label(&mut self, group: &mut Vec<Stmt>) -> Result<(), Error> {
+        // Its errors are at the label, not at what follows the colon.
+        let at = self.here();
         if self.current == Token::Default {
             self.advance()?;
             self.expect(&Token::Colon)?;
             if self.switch_depth == 0 {
-                return Err(self.err("default outside a switch (C99 6.8.1p2)".to_string()));
+                return Err(at.error("default outside a switch (C99 6.8.1p2)".to_string()));
             }
             group.push(Stmt::DefaultLabel);
             return Ok(());
@@ -6357,10 +6684,13 @@ impl<'a> Parser<'a> {
         let val = self.parse_expr()?;
         self.expect(&Token::Colon)?;
         if self.switch_depth == 0 {
-            return Err(self.err("case outside a switch (C99 6.8.1p2)".to_string()));
+            return Err(at.error("case outside a switch (C99 6.8.1p2)".to_string()));
         }
         if self.integer_constant(&val).is_none() {
-            return Err(self.err("a case label that is not an integer constant expression (C99 6.8.4.2p3)".to_string()));
+            if let Some(why) = self.why_no_constant(&val) {
+                return Err(at.error(why));
+            }
+            return Err(at.error("a case label that is not an integer constant expression (C99 6.8.4.2p3)".to_string()));
         }
         group.push(Stmt::CaseLabel(val));
         Ok(())
@@ -6384,6 +6714,7 @@ impl<'a> Parser<'a> {
         if matches!(self.current, Token::Case | Token::Default) {
             let mut stmts = Vec::new();
             while matches!(self.current, Token::Case | Token::Default) {
+                stmts.push(Stmt::Line(self.here()));
                 self.parse_case_label(&mut stmts)?;
             }
             stmts.extend(self.parse_body()?);
@@ -6392,7 +6723,7 @@ impl<'a> Parser<'a> {
         if self.starts_declaration() {
             return Err(self.err("a declaration is not a statement (C99 6.8)".to_string()));
         }
-        Ok(vec![self.parse_stmt()?])
+        Ok(vec![Stmt::Line(self.here()), self.parse_stmt()?])
     }
 
     /// Whether a declaration, not a statement, starts here.
@@ -6817,6 +7148,14 @@ impl<'a> Parser<'a> {
                         // Function pointer type: sizeof(rettype (*)(params))
                         let ty = if self.current == Token::LParen && self.is_fnptr_declarator() {
                             self.parse_paren_abstract_declarator(ty)?
+                        } else if self.current == Token::LParen {
+                            // `sizeof (void (void))`: a function type's
+                            // name, which sizeof never takes.
+                            let bad = self.err("sizeof of a function type (C99 6.5.3.4p1)".to_string());
+                            self.advance()?;
+                            self.parse_param_list()?;
+                            self.deferred.push(bad);
+                            ty
                         } else {
                             ty
                         };
@@ -6899,6 +7238,10 @@ impl<'a> Parser<'a> {
                     // Function pointer type cast: (rettype (*)(params))
                     let ty = if self.current == Token::LParen && self.is_fnptr_declarator() {
                         self.parse_paren_abstract_declarator(ty)?
+                    } else if self.current == Token::LParen {
+                        // `(int (void))`: a function type's name, which
+                        // is neither a scalar type nor void.
+                        return Err(self.err("a cast or compound literal of function type (C99 6.5.4p2, 6.5.2.5p1)".to_string()));
                     } else {
                         ty
                     };
@@ -6952,7 +7295,7 @@ impl<'a> Parser<'a> {
                     Ok(expr)
                 }
             }
-            _ => Err(self.err(format!("expected expression, got {:?}", self.current))),
+            _ => Err(self.err(format!("expected an expression, got {}", self.current.describe()))),
         }
     }
 }
@@ -7150,8 +7493,25 @@ fn try_const_eval(expr: &Expr) -> Option<i64> {
 
 /// Parse a C source string into a translation unit.
 pub fn parse(src: &str) -> Result<TranslationUnit, Error> {
+    let (mut unit, deferred) = parse_located(src)?;
+    crate::emit_asm::earliest(deferred)?;
+    crate::ast::strip_locs(&mut unit);
+    Ok(unit)
+}
+
+/// `parse`, every block's statements each after a `Stmt::Line` that
+/// says where it starts, for the constraint checks.
+/// The constraint errors the parse found and went past come with it.
+pub fn parse_located(src: &str) -> Result<(TranslationUnit, Vec<Error>), Error> {
     let mut parser = Parser::new(src)?;
-    parser.parse_translation_unit()
+    match parser.parse_translation_unit() {
+        Ok(unit) => Ok((unit, std::mem::take(&mut parser.deferred))),
+        Err(e) => {
+            let mut all = std::mem::take(&mut parser.deferred);
+            all.push(e);
+            Err(crate::emit_asm::earliest(all).expect_err("one error at least"))
+        }
+    }
 }
 
 /// A tag defined in a file-scope declaration is in scope for the rest of the
@@ -8918,7 +9278,7 @@ mod tests {
 
     #[test]
     fn parse_goto_stmt() {
-        let unit = parse("int f() { goto end; return 0; }").unwrap();
+        let unit = parse("int f() { goto end; end: return 0; }").unwrap();
         assert!(matches!(&unit.functions[0].body[0], Stmt::Goto(l) if l == "end"));
     }
 
@@ -9381,7 +9741,7 @@ mod tests {
     fn a_bitfield_width_that_is_not_constant_is_refused() {
         let err = parse("int n; struct s { int f : n; };").unwrap_err();
         let msg = format!("{err:?}");
-        assert!(msg.contains("bitfield width is not a constant expression"), "{msg}");
+        assert!(msg.contains("bitfield width is not an integer constant expression"), "{msg}");
     }
 
     #[test]

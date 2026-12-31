@@ -5,7 +5,7 @@
 /* @rejects */
 
 struct s { int a; }; union u { int a; }; void v(void); int arr[2]; float fl; float _Complex z; int *p; unsigned char uc; long long ll;
-void f(int x) { switch (x) { case 1: continue; } }
+void f(int x) { switch (x) { case 1: continue; } } /* @error "continue outside a loop.*\(C99 6\.8\.6\.2\)" */
 
 int test_main(void)
 {

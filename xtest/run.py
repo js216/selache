@@ -57,7 +57,17 @@ memory map it tests; --evb leaves it off the evb unless its part is among them
 with it).  With `@expect_out` it must also print exactly what NAME.out beside
 it holds, on the host, in selsim and on the board.  `@sources a.c b.c`
 compiles those files from its directory with it.  `@rejects`: selcc must
-refuse it with an error, `@compile_only`: selcc and selas must take it, and
+refuse it with an error, its first one where an `@error "RE"` in a comment
+says, as gcc's dg-error does: on that comment's line (or line N with
+`@error N "RE"`, or K lines off with `@error .+K "RE"` or `.-K`; line 0 for
+the file as a whole), its message matching the regular expression RE (a
+`\"` in it a quote).  A refusal on another line is WRONGLINE, for another
+reason WRONGWHY, and a @rejects case with no @error UNSTATED.  The RE is
+of selcc's wording, its C99 paragraph the rule the case breaks; selcc
+places an error the parser finds at its token, and one found past the
+parser at the start of the statement or declaration it is in (a
+macro call spanning lines at its first).
+`@compile_only`: selcc and selas must take it, and
 `@warns`: the same, with a warning from selcc; none goes to the board.
 `@board_only`: no host check, for an answer the toolchain alone defines,
 such as where the linker placed something.  A case's directory is searched
@@ -136,6 +146,11 @@ TICKS = re.compile(r"@exp_ticks\s+(0x[0-9a-fA-F]+|\d+)")
 REJECTS = re.compile(r"/\*\s*@rejects\s*\*/")
 COMPILE_ONLY = re.compile(r"/\*\s*@compile_only\s*\*/")
 WARNS = re.compile(r"/\*\s*@warns\s*\*/")
+# A @rejects case's expected error: `@error [LINE] "RE"`.
+ERROR_AT = re.compile(r'@error\s+(?:(\.[+-]\d+|\d+)\s+)?"((?:[^"\\]|\\.)*)"')
+# selcc's diagnostic: `selcc: FILE:LINE[:COL]: error: MSG`, or with no
+# line, `selcc: FILE: error: MSG`.
+SELCC_ERROR = re.compile(r"^selcc: (?:(.+?):(\d+)(?::\d+)?|(.+?)): error: (.*)$", re.M)
 SOURCES = re.compile(r"/\*\s*@sources\s+([^*]*?)\s*\*/")
 EXPECT_OUT = re.compile(r"/\*\s*@expect_out\s*\*/")
 BOARD_ONLY = re.compile(r"/\*\s*@board_only\s*\*/")
@@ -281,8 +296,40 @@ def panic_line(log):
     return lines[0][:160]
 
 
+def expected_error(text):
+    """A @rejects case's `@error`s: (line, pattern) each."""
+    out = []
+    for m in ERROR_AT.finditer(text):
+        at = text.count("\n", 0, m.start()) + 1
+        where = m.group(1)
+        line = at + int(where[1:]) if where and where.startswith(".") else int(where) if where else at
+        out.append((line, m.group(2).replace('\\"', '"')))
+    return out
+
+
+def stated_error(text, log):
+    """Why a refusal disagrees with the case's `@error`, as (verdict, why),
+    or None when its first error is the one stated."""
+    want = expected_error(text)
+    if not want:
+        return "UNSTATED", "a @rejects case with no @error"
+    if len(want) > 1:
+        return "UNSTATED", "more than one @error: selcc stops at its first"
+    line, pattern = want[0]
+    m = SELCC_ERROR.search(log)
+    if not m:
+        return "WRONGWHY", f"no `selcc: FILE:LINE: error:` line: {first_error(log)}"
+    got, msg = int(m.group(2) or 0), m.group(4)
+    if got != line:
+        return "WRONGLINE", f"line {got}, not {line}: {msg}"[:160]
+    if not re.search(pattern, msg):
+        return "WRONGWHY", f"not /{pattern}/: {msg}"[:160]
+    return None
+
+
 def refused(p):
-    """A @rejects case: selcc must refuse it with a diagnostic, not a crash."""
+    """A @rejects case: selcc must refuse it with a diagnostic, not a crash,
+    the one its `@error` states."""
     log = []
     rc = selcc(p.src, os.devnull, log)
     p.log = "".join(log)
@@ -293,6 +340,9 @@ def refused(p):
         p.verdict, p.why = "CRASH", panic_line(p.log)
     else:
         p.verdict = "PASS"
+        bad = stated_error(p.src.read_text(encoding="latin-1"), p.log)
+        if bad:
+            p.verdict, p.why = bad
     return p
 
 

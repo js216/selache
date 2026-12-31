@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-#if @
+#if @ /* @error "unexpected.*\(C99 6\.10\.1p1\)" */
 #endif
 int v;
 

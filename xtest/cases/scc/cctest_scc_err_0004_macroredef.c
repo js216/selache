@@ -12,5 +12,5 @@ PATTERN:
 */
 
 #define X 1
-#define X 2
+#define X 2 /* @error "macro X redefined differently.*\(C99 6\.10\.3p2\)" */
 

@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-int f(void) { return (const)1; }
+int f(void) { return (const)1; } /* @error "qualifiers or a storage.*\(C99 6\.7\.2p2\)" */
 
 int test_main(void)
 {

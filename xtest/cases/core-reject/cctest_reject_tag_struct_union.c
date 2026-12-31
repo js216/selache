@@ -5,4 +5,4 @@
 /* @rejects */
 
 struct s;
-union s;
+union s; /* @error "tag.*\(C99 6\.7\.2\.3p2\)" */

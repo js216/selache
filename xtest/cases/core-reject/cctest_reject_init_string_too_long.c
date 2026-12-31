@@ -4,4 +4,4 @@
 
 /* @rejects */
 
-char s[3] = "abcd";
+char s[3] = "abcd"; /* @error "a string of 4.*\(C99 6\.7\.8p2\)" */

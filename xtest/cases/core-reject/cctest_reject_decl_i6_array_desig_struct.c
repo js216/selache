@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-struct s { int a; } x = { [0] = 1 };
+struct s { int a; } x = { [0] = 1 }; /* @error "an array designator for.*\(C99 6\.7\.8p6\)" */
 
 int test_main(void)
 {

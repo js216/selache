@@ -8,7 +8,7 @@ int test_main(void)
 {
     int x = 1, y = 1;
     switch (x) {
-    case y: return 1;
+    case y: return 1; /* @error "a case label that.*\(C99 6\.8\.4\.2p3\)" */
     }
     return 0;
 }

@@ -11,7 +11,7 @@
 void e(int c)
 {
     goto foo;									/* { dg-error "jump into scope" } */
-    [[maybe_unused]] struct d { [[gnu::vector_size(4)]] char an[c]; } q;
+    [[maybe_unused]] struct d { [[gnu::vector_size(4)]] char an[c]; } q; /* @error "expected an expression, got `\[`" */
 foo:
 }
 

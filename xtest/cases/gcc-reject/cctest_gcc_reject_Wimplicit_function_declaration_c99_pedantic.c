@@ -10,5 +10,5 @@
 
 void f(void) 
 { 
-  puts("Hello"); /* { dg-error "implicit declaration of function" } */
+  puts("Hello"); /* { dg-error "implicit declaration of function" } */ /* @error "implicit declaration of function.*\(C99 6\.5\.1p2, 6\.5\.2\.2p1\)" */
 }

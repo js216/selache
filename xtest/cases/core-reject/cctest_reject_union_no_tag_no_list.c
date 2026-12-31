@@ -6,5 +6,5 @@
 
 int test_main(void)
 {
-    return ((union){ 0 }, 0);
+    return ((union){ 0 }, 0); /* @error "with neither a tag.*\(C99 6\.7\.2\.1p1\)" */
 }

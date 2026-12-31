@@ -8,4 +8,4 @@
 #include <stdio.h>
 
 int fred(int a, char b, int c);
-int fred(int a, int b, char c, int g);
+int fred(int a, int b, char c, int g); /* @error "conflicting types for.*\(C99 6\.7p4\)" */

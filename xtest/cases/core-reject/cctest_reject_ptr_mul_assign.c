@@ -4,4 +4,4 @@
 
 /* @rejects */
 
-void f(int *p) { p *= 2; }
+void f(int *p) { p *= 2; } /* @error "a compound assignment its.*\(C99 6\.5\.16\.2p1, p2\)" */

@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-struct t; void f(struct t a[]);
+struct t; void f(struct t a[]); /* @error "an array of.*\(C99 6\.7\.5\.2p1\)" */
 
 int test_main(void)
 {

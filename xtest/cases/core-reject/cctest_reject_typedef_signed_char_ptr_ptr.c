@@ -5,4 +5,4 @@
 /* @rejects */
 
 typedef signed char sc;
-void f(char **pp) { sc **q = pp; (void)q; }
+void f(char **pp) { sc **q = pp; (void)q; } /* @error "pointers to incompatible types.*\(C99 6\.5\.16\.1p1\)" */

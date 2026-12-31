@@ -5,7 +5,7 @@
 
 /* @rejects */
 
-﻿int 1;
+﻿int 1; /* @error "in an identifier.*\(C99 6\.4\.2\.1p3\)" */
 /* { dg-do compile } */
 /* { dg-options "-fdiagnostics-show-caret" } */
 

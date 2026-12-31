@@ -6,6 +6,6 @@
 
 struct s {
    int a;
-   int x[];
+   int x[]; /* @error "flexible array member.*\(C99 6\.7\.2\.1p2\)" */
    int b;
 };

@@ -240,9 +240,10 @@ impl Preprocessor {
         // Normalize line endings and join line continuations.
         let source = source.replace("\r\n", "\n").replace('\r', "\n");
         if source.ends_with("\\\n") || source.ends_with('\\') {
+            // On the file's last line, the backslash's.
             return Err(Error::Preprocess {
                 file: filename.to_string(),
-                line: 0,
+                line: u32::try_from(source.trim_end_matches('\n').matches('\n').count() + 1).unwrap_or(u32::MAX),
                 msg: "a backslash before the file's last new-line (C99 5.1.1.2p1)".to_string(),
             });
         }
@@ -258,6 +259,8 @@ impl Preprocessor {
         let mut cond_stack: Vec<CondState> = Vec::new();
         let mut line_num: u32 = 1;
         let mut in_block_comment = false;
+        // The line the comment open at the end of the file began on.
+        let mut comment_from = 0u32;
         let mut current_filename = filename.to_string();
         // Set by `#pragma section`, consumed by the next object definition.
         let mut pending_section: Option<String> = None;
@@ -273,6 +276,9 @@ impl Preprocessor {
 
             // Strip comments from the line for directive processing.
             let mut line = strip_comments(raw_line, &mut in_block_comment);
+            if in_block_comment {
+                comment_from = current_line;
+            }
 
             // C99 6.10.3: a function-like macro's arguments may span lines.
             // The expander works a line at a time, so the continuation lines
@@ -348,6 +354,7 @@ impl Preprocessor {
                     if active {
                         let defined = self.defines.contains_key(name);
                         cond_stack.push(CondState {
+                            line: current_line,
                             active: defined,
                             seen_true: defined,
                             parent_active: true,
@@ -355,6 +362,7 @@ impl Preprocessor {
                         });
                     } else {
                         cond_stack.push(CondState {
+                            line: current_line,
                             active: false,
                             seen_true: true,
                             parent_active: false,
@@ -372,6 +380,7 @@ impl Preprocessor {
                     if active {
                         let not_defined = !self.defines.contains_key(name);
                         cond_stack.push(CondState {
+                            line: current_line,
                             active: not_defined,
                             seen_true: not_defined,
                             parent_active: true,
@@ -379,6 +388,7 @@ impl Preprocessor {
                         });
                     } else {
                         cond_stack.push(CondState {
+                            line: current_line,
                             active: false,
                             seen_true: true,
                             parent_active: false,
@@ -393,6 +403,7 @@ impl Preprocessor {
                         let val = self.eval_expr(rest.trim(), &current_filename, current_line)?;
                         let is_true = val != 0;
                         cond_stack.push(CondState {
+                            line: current_line,
                             active: is_true,
                             seen_true: is_true,
                             parent_active: true,
@@ -400,6 +411,7 @@ impl Preprocessor {
                         });
                     } else {
                         cond_stack.push(CondState {
+                            line: current_line,
                             active: false,
                             seen_true: true,
                             parent_active: false,
@@ -415,7 +427,7 @@ impl Preprocessor {
                             return Err(Error::Preprocess {
                                 file: current_filename.clone(),
                                 line: current_line,
-                                msg: "#elif after #else (C99 6.10.1p1)".to_string(),
+                                msg: "#elif after #else (C99 6.10p1)".to_string(),
                             });
                         }
                         if state.parent_active {
@@ -448,14 +460,14 @@ impl Preprocessor {
                                 return Err(Error::Preprocess {
                                     file: current_filename.clone(),
                                     line: current_line,
-                                    msg: "#else after #else (C99 6.10.1p1)".to_string(),
+                                    msg: "#else after #else (C99 6.10p1)".to_string(),
                                 });
                             }
                             if !extra.is_empty() {
                                 return Err(Error::Preprocess {
                                     file: current_filename.clone(),
                                     line: current_line,
-                                    msg: format!("tokens after #else: {directive} (C99 6.10.1p1)"),
+                                    msg: format!("tokens after #else: {directive} (C99 6.10p1)"),
                                 });
                             }
                             state.active = !state.seen_true;
@@ -484,7 +496,7 @@ impl Preprocessor {
                         return Err(Error::Preprocess {
                             file: current_filename.clone(),
                             line: current_line,
-                            msg: format!("tokens after #endif: {directive} (C99 6.10.1p1)"),
+                            msg: format!("tokens after #endif: {directive} (C99 6.10p1)"),
                         });
                     }
                     output.push('\n');
@@ -587,6 +599,13 @@ impl Preprocessor {
                         let name = after_num.strip_prefix('"').and_then(|r| r.find('"').map(|end| (&r[..end], &r[end + 1..])));
                         match name {
                             Some((name, after)) if after.trim().is_empty() => current_filename = name.to_string(),
+                            _ if after_num.starts_with("L\"") => {
+                                return Err(Error::Preprocess {
+                                    file: current_filename.clone(),
+                                    line: current_line,
+                                    msg: format!("#line {num_str} {after_num}: a wide string literal, where #line takes a character string literal (C99 6.10.4p1)"),
+                                });
+                            }
                             _ => {
                                 return Err(Error::Preprocess {
                                     file: current_filename.clone(),
@@ -674,16 +693,17 @@ impl Preprocessor {
         if in_block_comment {
             return Err(Error::Preprocess {
                 file: current_filename.clone(),
-                line: line_num.saturating_sub(1),
+                line: comment_from,
                 msg: "a comment not closed by the end of the file (C99 5.1.1.2p1, 6.4.9p1)".to_string(),
             });
         }
-        if !cond_stack.is_empty() {
+        // At the innermost `#if` the file does not close.
+        if let Some(open) = cond_stack.last() {
             return Err(Error::Preprocess {
                 file: current_filename.clone(),
-                line: line_num.saturating_sub(1),
+                line: open.line,
                 msg: format!(
-                    "unterminated conditional ({} level(s) open)",
+                    "an #if with no #endif before the end of the file, {} level(s) open (C99 6.10p1)",
                     cond_stack.len()
                 ),
             });
@@ -767,8 +787,19 @@ impl Preprocessor {
                     Err(bad("expected pack(), pack(N), pack(push), pack(push, N) or pack(pop), N 1, 2, 4, 8 or 16"))
                 }
             }
+            // The standard pragmas whose every state selcc's code keeps:
+            // it never contracts (README), and the others only permit
+            // (C99 6.10.6p2, 7.3.4, 7.12.2); FENV_ACCESS ON alone asks
+            // for what selcc does not do.
+            "STDC" if matches!(
+                after.split_whitespace().collect::<Vec<_>>()[..],
+                ["FP_CONTRACT" | "CX_LIMITED_RANGE", "ON" | "OFF" | "DEFAULT"] | ["FENV_ACCESS", "OFF" | "DEFAULT"]
+            ) =>
+            {
+                Ok(String::new())
+            }
             _ => {
-                eprintln!("{file}:{line}: warning: #pragma {rest} ignored");
+                eprintln!("selcc: {file}:{line}: warning: #pragma {rest} ignored");
                 Ok(String::new())
             }
         }
@@ -840,13 +871,13 @@ impl Preprocessor {
                         continue;
                     }
                     if p == "..." {
-                        return Err(bad(format!("`...` not last among the parameters of macro {name} (C99 6.10.3p1)")));
+                        return Err(bad(format!("`...` not last among the parameters of macro {name} (C99 6.10p1)")));
                     }
                     if p == "__VA_ARGS__" {
                         return Err(bad(format!("__VA_ARGS__ as a parameter of macro {name} (C99 6.10.3p5)")));
                     }
                     if !is_identifier(p) {
-                        return Err(bad(format!("`{p}` among the parameters of macro {name}, which is no identifier (C99 6.10.3p1)")));
+                        return Err(bad(format!("`{p}` among the parameters of macro {name}, which is no identifier (C99 6.10p1)")));
                     }
                 }
                 let variadic = params.last().is_some_and(|p| p == "...");
@@ -1056,7 +1087,11 @@ impl Preprocessor {
         Err(Error::Preprocess {
             file: filename.to_string(),
             line,
-            msg: format!("cannot find include file: {inc_file}"),
+            msg: if inc_file.is_empty() {
+                "an #include of an empty header name, which names no header (C99 6.4.7p1, 6.10.2p4)".to_string()
+            } else {
+                format!("cannot find include file: {inc_file} (C99 6.10.2p2)")
+            },
         })
     }
 
@@ -1737,6 +1772,8 @@ struct CondState {
     parent_active: bool,
     /// An `#else` closed the group's alternatives (C99 6.10.1p1).
     seen_else: bool,
+    /// The line of its `#if`, `#ifdef` or `#ifndef`.
+    line: u32,
 }
 
 /// Replace trigraph sequences with their single-character equivalents (C99 5.2.1.1).
@@ -3005,11 +3042,12 @@ fn eval_const_expr(expr: &str, filename: &str, line: u32) -> Result<i64> {
     let mut pos = 0;
     let result = parse_comma(&tokens, &mut pos, filename, line)?;
     if pos != tokens.len() {
-        return Err(pp_err(
-            filename,
-            line,
-            format!("unexpected token in preprocessor expression: {expr}"),
-        ));
+        // The first token past a whole expression: refused as an operand
+        // in its place would be.
+        return Err(match parse_primary(&tokens[pos..], &mut 0, filename, line) {
+            Err(e) => e,
+            Ok(_) => pp_err(filename, line, format!("an operand where an operator is due in a preprocessor expression: {expr} (C99 6.10.1p1)")),
+        });
     }
     Ok(result.v)
 }
@@ -3020,6 +3058,10 @@ enum ExprToken {
     /// A preprocessing number that is no integer constant.
     Bad(String),
     Op(String),
+    /// A string literal.
+    Str(String),
+    /// A token the lexer refuses, with its reason.
+    Invalid(String),
     LParen,
     RParen,
 }
@@ -3212,10 +3254,30 @@ fn tokenize_expr(expr: &str) -> Vec<ExprToken> {
                 tokens.push(ExprToken::Op(">>".to_string()));
                 i += 2;
             }
+            // An assignment, increment or decrement operator is one token
+            // (C99 6.4.6), which no constant expression holds (6.6p3).
+            b'+' | b'-' | b'*' | b'/' | b'%' | b'&' | b'|' | b'^' if bytes.get(i + 1) == Some(&b'=') => {
+                tokens.push(ExprToken::Op(expr[i..i + 2].to_string()));
+                i += 2;
+            }
+            b'+' | b'-' if bytes.get(i + 1) == Some(&bytes[i]) => {
+                tokens.push(ExprToken::Op(expr[i..i + 2].to_string()));
+                i += 2;
+            }
             b'+' | b'-' | b'*' | b'/' | b'%' | b'<' | b'>' | b'!' | b'~' | b'&' | b'|' | b'^'
             | b'?' | b':' | b',' => {
                 tokens.push(ExprToken::Op((bytes[i] as char).to_string()));
                 i += 1;
+            }
+            // A string literal is one token, no operand of #if's.
+            b'"' => {
+                let start = i;
+                i += 1;
+                while i < bytes.len() && bytes[i] != b'"' {
+                    i += if bytes[i] == b'\\' { 2 } else { 1 };
+                }
+                i = (i + 1).min(bytes.len());
+                tokens.push(ExprToken::Str(expr[start..i].to_string()));
             }
             // A character constant, its value the one it has outside `#if`
             // (C99 6.10.1p3, 6.4.4.4p10): one char a signed plain char's,
@@ -3227,6 +3289,11 @@ fn tokenize_expr(expr: &str) -> Vec<ExprToken> {
                     tokens.push(ExprToken::Bad(String::from_utf8_lossy(&bytes[start..i]).into_owned()));
                     continue;
                 };
+                // Its escapes as valid as outside `#if` (C99 6.4.4.4).
+                if let Err(Error::Lex { msg, .. }) = crate::lex::Lexer::new(&expr[start..i]).next_token() {
+                    tokens.push(ExprToken::Invalid(msg));
+                    continue;
+                }
                 let val = match n {
                     1 => i64::from(chars as u8 as i8),
                     _ => i64::from(chars as u32 as i32),
@@ -3522,7 +3589,7 @@ fn parse_multiplicative(
                     return Err(pp_err(
                         filename,
                         line,
-                        "division by zero in preprocessor expression".to_string(),
+                        "division by zero in preprocessor expression (C99 6.5.5p5, 6.6p4)".to_string(),
                     ));
                 }
                 left = PpVal { v: 0, uns: left.uns || right.uns };
@@ -3537,7 +3604,7 @@ fn parse_multiplicative(
                     return Err(pp_err(
                         filename,
                         line,
-                        "modulo by zero in preprocessor expression".to_string(),
+                        "modulo by zero in preprocessor expression (C99 6.5.5p5, 6.6p4)".to_string(),
                     ));
                 }
                 left = PpVal { v: 0, uns: left.uns || right.uns };
@@ -3594,11 +3661,19 @@ fn parse_primary(tokens: &[ExprToken], pos: &mut usize, filename: &str, line: u3
             *pos += 1;
             Ok(val)
         }
+        // A floating constant is a token, but no integer constant
+        // expression's operand; anything else here is no token at all.
+        Some(ExprToken::Bad(text)) if text.trim_end_matches(['f', 'F', 'l', 'L']).parse::<f64>().is_ok() => Err(pp_err(
+            filename,
+            line,
+            format!("`{text}`, a floating constant, in #if, which takes integer constants alone (C99 6.10.1p1, 6.6p6)"),
+        )),
         Some(ExprToken::Bad(text)) => Err(pp_err(
             filename,
             line,
             format!("`{text}` in #if, which is no integer constant (C99 6.10.1p2)"),
         )),
+        Some(ExprToken::Invalid(msg)) => Err(pp_err(filename, line, msg.clone())),
         Some(ExprToken::LParen) => {
             *pos += 1;
             let val = pp_nested(filename, line, || parse_comma(tokens, pos, filename, line))?;
@@ -3612,11 +3687,17 @@ fn parse_primary(tokens: &[ExprToken], pos: &mut usize, filename: &str, line: u3
             *pos += 1;
             Ok(val)
         }
-        Some(tok) => Err(pp_err(
-            filename,
-            line,
-            format!("unexpected {tok:?} in preprocessor expression"),
-        )),
+        Some(tok) => Err(pp_err(filename, line, match tok {
+            ExprToken::Op(o) if o.ends_with('=') || o == "++" || o == "--" => {
+                format!("`{o}`, an assignment, increment or decrement operator, in #if (C99 6.6p3, 6.10.1p1)")
+            }
+            ExprToken::Op(o) => format!("unexpected `{o}` in preprocessor expression (C99 6.10.1p1)"),
+            ExprToken::Str(t) => format!("{t}, a string literal, in #if, which takes integer constants alone (C99 6.10.1p1, 6.6p6)"),
+            ExprToken::RParen => "unexpected `)` in preprocessor expression (C99 6.10.1p1)".to_string(),
+            ExprToken::LParen => "unexpected `(` in preprocessor expression (C99 6.10.1p1)".to_string(),
+            ExprToken::Invalid(msg) => msg.clone(),
+            ExprToken::Num(..) | ExprToken::Bad(_) => "an operand where an operator is due in a preprocessor expression (C99 6.10.1p1)".to_string(),
+        })),
     }
 }
 

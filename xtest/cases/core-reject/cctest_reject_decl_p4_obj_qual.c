@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-int a; const int a;
+int a; const int a; /* @error "conflicting types for.*\(C99 6\.7p4, 6\.2\.7p2\)" */
 
 int test_main(void)
 {

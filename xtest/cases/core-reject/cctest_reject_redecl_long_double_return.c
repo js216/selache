@@ -5,4 +5,4 @@
 /* @rejects */
 
 double g(void);
-long double g(void);
+long double g(void); /* @error "conflicting types for.*\(C99 6\.7p4, 6\.2\.7p2\)" */

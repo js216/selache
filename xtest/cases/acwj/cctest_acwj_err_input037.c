@@ -7,4 +7,4 @@
 
 #include <stdio.h>
 
-int fred(int a, char b +, int z);
+int fred(int a, char b +, int z); /* @error "expected `\)`, got `\+`" */

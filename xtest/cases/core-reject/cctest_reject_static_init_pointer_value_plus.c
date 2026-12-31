@@ -5,7 +5,7 @@
 /* @rejects */
 
 int *p;
-int *q = p + 1;
+int *q = p + 1; /* @error "an address or an.*\(C99 6\.6p7, p8\)" */
 
 int test_main(void)
 {

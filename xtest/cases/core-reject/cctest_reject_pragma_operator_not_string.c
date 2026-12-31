@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-_Pragma(1)
+_Pragma(1) /* @error "_Pragma takes one string.*\(C99 6\.10\.9p1\)" */
 
 int test_main(void)
 {

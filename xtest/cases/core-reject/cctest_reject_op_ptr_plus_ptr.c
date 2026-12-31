@@ -8,6 +8,6 @@ int test_main(void)
 {
     int x;
     int *p = &x;
-    p = p + p;
+    p = p + p; /* @error "\+ of operands it.*\(C99 6\.5\.6p2\)" */
     return 0;
 }

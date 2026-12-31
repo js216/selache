@@ -7,7 +7,7 @@
 
 /* PR c/27953 */
 
-void foo(struct A a) {} /* { dg-line foo_first } */
+void foo(struct A a) {} /* { dg-line foo_first } */ /* @error "a parameter of.*\(C99 6\.7\.5\.3p4\)" */
 /* { dg-warning "declared inside parameter list" "inside" { target *-*-* } .-1 } */
 /* { dg-error "incomplete type" "incomplete" { target *-*-* } .-2 } */
 

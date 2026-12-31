@@ -4,4 +4,4 @@
 
 /* @rejects */
 
-int f(static int a) { return a; }
+int f(static int a) { return a; } /* @error "a.*\(C99 6\.7\.5\.3p2\)" */

@@ -8,4 +8,4 @@
 /* PR c/27718 */
 /* { dg-do compile } */
 
-int i = sizeof(struct A[]);  /* { dg-error "incomplete" } */
+int i = sizeof(struct A[]);  /* { dg-error "incomplete" } */ /* @error "an array of.*\(C99 6\.7\.5\.2p1\)" */

@@ -11,6 +11,6 @@ int test_main(void)
 {
     struct A a = {1};
     struct B b;
-    b = a;
+    b = a; /* @error "a structure or union.*\(C99 6\.5\.16\.1p1\)" */
     return b.a;
 }

@@ -4,5 +4,5 @@
 
 /* @rejects */
 
-#undef
+#undef /* @error "#undef takes one identifier.*\(C99 6\.10p1\)" */
 int x;

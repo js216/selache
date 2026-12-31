@@ -12,7 +12,7 @@
 /* { dg-options "-std=gnu99 -pedantic" } */
 
 void f(void);
-void g(void) = f; /* { dg-error "function 'g' is initialized like a variable" } */
+void g(void) = f; /* { dg-error "function 'g' is initialized like a variable" } */ /* @error "a function.*\(C99 6\.7\.8p3\)" */
 
 void h(a)
      int a = 1; /* { dg-error "parameter 'a' is initialized" } */

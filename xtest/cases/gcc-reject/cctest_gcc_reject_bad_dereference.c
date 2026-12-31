@@ -14,7 +14,7 @@ struct foo
 
 int test_1 (struct foo some_f)
 {
-  return *some_f.x; /* { dg-error "invalid type argument of unary ... .have .int.." } */
+  return *some_f.x; /* { dg-error "invalid type argument of unary ... .have .int.." } */ /* @error "unary \* of what.*\(C99 6\.5\.3\.2p2\)" */
 /* { dg-begin-multiline-output "" }
    return *some_f.x;
           ^~~~~~~~~

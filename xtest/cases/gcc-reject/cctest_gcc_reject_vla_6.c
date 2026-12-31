@@ -7,7 +7,7 @@
 
 /* { dg-options "-std=c99 -pedantic-errors" } */
 
-int a[*];			/* { dg-error "not allowed in other than function prototype scope" } */
+int a[*];			/* { dg-error "not allowed in other than function prototype scope" } */ /* @error "outside a function prototype.*\(C99 6\.7\.5\.2p4\)" */
 void foo1() { int a[*]; }	/* { dg-error "not allowed in other than function prototype scope" } */
 void foo2() { int a[*]; }	/* { dg-error "not allowed in other than function prototype scope" } */
 int foo3(int i)[*];		/* { dg-error "not allowed in other than function prototype scope" } */

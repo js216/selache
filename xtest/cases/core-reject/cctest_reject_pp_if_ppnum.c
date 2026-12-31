@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-#if 1.2.3
+#if 1.2.3 /* @error "in #if.*\(C99 6\.10\.1p2\)" */
 #endif
 int v;
 

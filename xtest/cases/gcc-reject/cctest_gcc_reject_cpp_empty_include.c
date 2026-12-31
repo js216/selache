@@ -17,5 +17,5 @@
 
 /* { dg-do preprocess } */
 /* { dg-options "-fshow-column" } */
-#include "" /* { dg-error "10:empty" "error on empty filename in include" } */
+#include "" /* { dg-error "10:empty" "error on empty filename in include" } */ /* @error "an #include of an.*\(C99 6\.4\.7p1, 6\.10\.2p4\)" */
 int x; /* Otherwise we have an empty file and get more errors. */

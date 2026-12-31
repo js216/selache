@@ -18,6 +18,6 @@ int f (void)
 extern int t;
 /* { dg-message "note: previous declaration" "previous declaration" { target *-*-* } .-1 } */
 
-typedef float t; /* { dg-error "redeclared as different kind of symbol" } */
+typedef float t; /* { dg-error "redeclared as different kind of symbol" } */ /* @error "redeclared as a different.*\(C99 6\.7p3, 6\.7p4\)" */
 
 t v = 4.5f;  /* { dg-error "conflicting types" } */

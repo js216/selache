@@ -5,7 +5,7 @@
 /* @rejects */
 
 #define H
-#include H
+#include H /* @error "invalid #include syntax: H" */
 int v;
 
 int test_main(void)

@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-char a[2] = "abc";
+char a[2] = "abc"; /* @error "a string of 3.*\(C99 6\.7\.8p2\)" */
 
 int test_main(void)
 {

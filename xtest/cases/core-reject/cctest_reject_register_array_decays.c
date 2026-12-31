@@ -7,5 +7,5 @@
 int test_main(void)
 {
     register int a[2] = {0};
-    return a[0];
+    return a[0]; /* @error "a register array.*\(C99 6\.3\.2\.1p3\)" */
 }

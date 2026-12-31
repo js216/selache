@@ -4,5 +4,5 @@
 
 /* @rejects */
 
-#define f(x) x ##
+#define f(x) x ## /* @error "## at an end.*\(C99 6\.10\.3\.3p1\)" */
 int x;

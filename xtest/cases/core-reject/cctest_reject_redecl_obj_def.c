@@ -5,4 +5,4 @@
 /* @rejects */
 
 static int x = 1;
-static int x = 2;
+static int x = 2; /* @error "defined twice.*\(C99 6\.9p3, p5\)" */

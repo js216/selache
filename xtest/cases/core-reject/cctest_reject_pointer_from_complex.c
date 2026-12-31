@@ -7,6 +7,6 @@
 int test_main(void)
 {
     float _Complex z = 0;
-    int *p = z;
+    int *p = z; /* @error "a pointer and a.*\(C99 6\.5\.16\.1p1\)" */
     return p != 0;
 }

@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-void f(int a, int a);
+void f(int a, int a); /* @error "parameter.*\(C99 6\.7p3\)" */
 
 int test_main(void)
 {

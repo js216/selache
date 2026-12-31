@@ -9,7 +9,7 @@
 
 #if 1
 /* Typo here: "endfi" should have been "endif".  */
-#endfi /* { dg-error "invalid preprocessing directive #endfi; did you mean #endif?" } */
+#endfi /* { dg-error "invalid preprocessing directive #endfi; did you mean #endif?" } */ /* @error "#endfi.*\(C99 6\.10\)" */
 
 int make_non_empty;
 

@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-#line 2147483648
+#line 2147483648 /* @error "#line 2147483648.*\(C99 6\.10\.4p3\)" */
 
 int test_main(void)
 {

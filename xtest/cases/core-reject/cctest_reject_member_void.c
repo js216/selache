@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-struct s { void a; };
+struct s { void a; }; /* @error "a member of type.*\(C99 6\.7\.2\.1p2\)" */
 
 int test_main(void)
 {

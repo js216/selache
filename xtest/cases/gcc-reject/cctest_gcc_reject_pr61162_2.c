@@ -21,7 +21,7 @@ fn1 (void)
 int
 fn2 (struct s s)
 {
-  return s; /* { dg-error "10:incompatible types when returning" } */
+  return s; /* { dg-error "10:incompatible types when returning" } */ /* @error "a structure or union.*\(C99 6\.5\.16\.1p1\)" */
 }
 
 void

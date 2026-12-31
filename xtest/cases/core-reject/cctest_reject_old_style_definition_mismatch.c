@@ -9,4 +9,4 @@
    (6.7p4).  selcc took it (gcc.dg pr15698-4). */
 
 int g(void);
-int g(a) int a; { return a; }
+int g(a) int a; { return a; } /* @error "conflicting types for.*\(C99 6\.7p4, 6\.7\.5\.3p15\)" */

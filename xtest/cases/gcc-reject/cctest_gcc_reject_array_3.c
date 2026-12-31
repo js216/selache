@@ -11,7 +11,7 @@
 /* ISO C99 flexible array members don't have a size.  GCC's zero-length
    array extension does.  */
 
-struct f { int w; int x[0]; } f;
+struct f { int w; int x[0]; } f; /* @error "array size must be.*\(C99 6\.7\.5\.2p1\)" */
 struct g { int w; int x[]; } g;
 
 char test_gcc[sizeof (f.x) ? -1 : 1];

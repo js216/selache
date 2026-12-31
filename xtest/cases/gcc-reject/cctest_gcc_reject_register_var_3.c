@@ -7,7 +7,7 @@
 
 /* { dg-options "" } */
 /* { dg-do compile } */
-register int r0; /* { dg-error "register name not specified" } */
+register int r0; /* { dg-error "register name not specified" } */ /* @error "register or auto at.*\(C99 6\.9p2\)" */
 register int bp; /* { dg-error "register name not specified" } */
 register int sp; /* { dg-error "register name not specified" } */
 register int r30; /* { dg-error "register name not specified" } */

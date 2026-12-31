@@ -11,7 +11,7 @@
 /* { dg-do compile } */
 /* { dg-options "-pedantic-errors" } */
 
-struct s0 { ; }; /* { dg-error "extra semicolon in struct or union specified" } */
+struct s0 { ; }; /* { dg-error "extra semicolon in struct or union specified" } */ /* @error "expected a type, got `;`" */
 /* { dg-error "struct has no members" "empty" { target *-*-* } .-1 } */
 struct s1 {
   int a;

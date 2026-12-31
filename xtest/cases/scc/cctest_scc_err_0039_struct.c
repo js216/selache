@@ -15,7 +15,7 @@ PATTERN:
 .
 */
 
-typedef struct  { } Vec;
+typedef struct  { } Vec; /* @error "a struct or union.*\(C99 6\.7\.2\.1p1\)" */
 
 static void
 vecresize(Vec *v, int cap)

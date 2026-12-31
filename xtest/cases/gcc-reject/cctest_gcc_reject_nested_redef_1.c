@@ -11,7 +11,7 @@
 /* { dg-options "" } */
 
 struct s0 {
-  struct s0 { int a; } x; /* { dg-error "nested redefinition of 'struct s0'" } */
+  struct s0 { int a; } x; /* { dg-error "nested redefinition of 'struct s0'" } */ /* @error "tag.*\(C99 6\.7\.2\.3p1\)" */
 };
 
 struct s1 {

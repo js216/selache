@@ -8,5 +8,5 @@ int f(int a);
 
 int test_main(void)
 {
-    return f(1, 2);
+    return f(1, 2); /* @error "too many arguments to.*\(C99 6\.5\.2\.2p2\)" */
 }

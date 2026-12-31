@@ -11,5 +11,5 @@ struct B {
 int test_main(void)
 {
     int a = 0;
-    return ((struct *)&a) != 0;
+    return ((struct *)&a) != 0; /* @error "with neither a tag.*\(C99 6\.7\.2\.1p1\)" */
 }

@@ -4,5 +4,5 @@
 
 /* @rejects */
 
-#define X+1
+#define X+1 /* @error "no white space after.*\(C99 6\.10\.3p3\)" */
 int x;

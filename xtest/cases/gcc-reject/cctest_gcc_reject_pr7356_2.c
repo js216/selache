@@ -8,7 +8,7 @@
 /* { dg-options "-Wno-old-style-definition -fdiagnostics-show-caret" } */
 
 int i /* { dg-error "6: expected ';' before 'int'" } */
-int j;
+int j; /* @error "expected `;`, got `int`" */
 /* { dg-begin-multiline-output "" }
  int i 
       ^

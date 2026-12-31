@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-double v = 0x1.8;
+double v = 0x1.8; /* @error "a hexadecimal floating constant.*\(C99 6\.4\.4\.2p1\)" */
 
 int test_main(void)
 {

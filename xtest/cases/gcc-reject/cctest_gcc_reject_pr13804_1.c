@@ -26,7 +26,7 @@ union u0 *x5;
 void
 f (void)
 {
-  x0.c; /* { dg-error "'struct s0' has no member named 'c'" } */
+  x0.c; /* { dg-error "'struct s0' has no member named 'c'" } */ /* @error "of a member the.*\(C99 6\.5\.2\.3p1\)" */
   x1.c; /* { dg-error "'S0' {aka 'struct s0'} has no member named 'c'" } */
   x2.c; /* { dg-error "'union u0' has no member named 'c'" } */
   x3.c; /* { dg-error "'U0' {aka 'union u0'} has no member named 'c'" } */

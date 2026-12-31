@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-int v = 1 \ 2;
+int v = 1 \ 2; /* @error "unexpected character.*\(C99 6\.4p2\)" */
 
 int test_main(void)
 {

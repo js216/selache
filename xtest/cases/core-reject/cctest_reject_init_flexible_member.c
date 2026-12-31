@@ -4,6 +4,6 @@
 
 /* @rejects */
 
-struct { char c; char p[]; } a = { 'o', "wx" };
+struct { char c; char p[]; } a = { 'o', "wx" }; /* @error "field p.*\(C99 6\.7\.2\.1p16\)" */
 
 int test_main(void) { return a.p[1]; }

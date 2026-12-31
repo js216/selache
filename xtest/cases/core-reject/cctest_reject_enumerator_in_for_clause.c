@@ -6,7 +6,7 @@
 
 int test_main(void)
 {
-    for (enum { A } x = A; x != A; )
+    for (enum { A } x = A; x != A; ) /* @error "enumerators declared in a.*\(C99 6\.8\.5p3\)" */
         ;
     return 0;
 }

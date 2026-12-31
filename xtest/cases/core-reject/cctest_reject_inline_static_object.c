@@ -4,4 +4,4 @@
 
 /* @rejects */
 
-inline int f(void) { static int s; return ++s; }
+inline int f(void) { static int s; return ++s; } /* @error "inline definition of.*\(C99 6\.7\.4p3\)" */

@@ -7,5 +7,5 @@
 /* selcc lays a member out at its own alignment; taking the attribute and
    dropping it gave a struct gcc lays out otherwise. */
 
-struct S { int x __attribute__((aligned(8))); };
+struct S { int x __attribute__((aligned(8))); }; /* @error "__attribute__\(\(aligned\)\) on a type, a member or a local is not supported: selcc aligns" */
 struct S s;

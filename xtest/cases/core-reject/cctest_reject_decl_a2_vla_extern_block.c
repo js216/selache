@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-void f(int n) { extern int a[n]; }
+void f(int n) { extern int a[n]; } /* @error "a variable-length array.*\(C99 6\.7\.5\.2p2\)" */
 
 int test_main(void)
 {

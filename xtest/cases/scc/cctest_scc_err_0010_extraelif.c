@@ -15,6 +15,6 @@ PATTERN:
 
 #else
 
-#elif 0
+#elif 0 /* @error "#elif after #else.*\(C99 6\.10p1\)" */
 
 #endif

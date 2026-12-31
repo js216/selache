@@ -12,4 +12,4 @@
 /* { dg-do compile } */
 /* { dg-options "" } */
 
-void foo(int i) { char a[][i] = {""}; } /* { dg-error "variable-sized object may not be initialized" } */
+void foo(int i) { char a[][i] = {""}; } /* { dg-error "variable-sized object may not be initialized" } */ /* @error "a variable-length array.*\(C99 6\.7\.8p3\)" */

@@ -13,5 +13,5 @@
 void
 foo (void)
 {
-  __func__ "foo"; /* { dg-error "parse error|syntax error|expected" "before string constant" } */
+  __func__ "foo"; /* { dg-error "parse error|syntax error|expected" "before string constant" } */ /* @error "expected `;`, got a string literal" */
 }

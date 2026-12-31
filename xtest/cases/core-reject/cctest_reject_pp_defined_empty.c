@@ -4,6 +4,6 @@
 
 /* @rejects */
 
-#if defined()
+#if defined() /* @error "takes an identifier and.*\(C99 6\.10\.1p1\)" */
 #endif
 int x;

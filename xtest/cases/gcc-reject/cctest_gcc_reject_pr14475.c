@@ -10,7 +10,7 @@
 
 struct tree_common
 {
-  enum tree_code code : 8; /* { dg-error "ISO C forbids forward references to" "forward ref" } */
+  enum tree_code code : 8; /* { dg-error "ISO C forbids forward references to" "forward ref" } */ /* @error "before its enumerators.*\(C99 6\.7\.2\.3p3\)" */
   /* { dg-error "type of bit-field .code. is a GCC extension" "extension" { target *-*-* } .-1 } */
   /* { dg-warning "narrower than values of its type" "narrower" { target *-*-* } .-2 } */
   /* { dg-error "incomplete type" "incomplete" { target *-*-* } .-3 } */

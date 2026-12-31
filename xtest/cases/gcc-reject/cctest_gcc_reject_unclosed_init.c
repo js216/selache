@@ -6,5 +6,5 @@
 /* @rejects */
 
 int unclosed[] = { /* { dg-message "18: to match this '.'" } */
-  42
+  42 /* @error "expected `\}`, got the end of the file" */
  /* { dg-error "-: expected '.' at end of input" "" { target *-*-* } .+1 } */

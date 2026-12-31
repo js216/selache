@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-enum e { A }; enum e { B };
+enum e { A }; enum e { B }; /* @error "tag.*\(C99 6\.7\.2\.3p1\)" */
 
 int test_main(void)
 {

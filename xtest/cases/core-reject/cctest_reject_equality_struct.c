@@ -5,4 +5,4 @@
 /* @rejects */
 
 struct s { int a; };
-int f(struct s v, struct s w) { return v == w; }
+int f(struct s v, struct s w) { return v == w; } /* @error "== or != of.*\(C99 6\.5\.9p2\)" */

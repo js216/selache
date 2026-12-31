@@ -6,6 +6,6 @@
 
 int test_main(void)
 {
-    struct s x;
+    struct s x; /* @error "has.*\(C99 6\.7p7\)" */
     return 0;
 }

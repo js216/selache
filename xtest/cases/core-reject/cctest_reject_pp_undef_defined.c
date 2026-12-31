@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-#undef defined
+#undef defined /* @error "#undef defined.*\(C99 6\.10\.8p4\)" */
 
 int test_main(void)
 {

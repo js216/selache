@@ -13,4 +13,4 @@ void fn1 ()
 {
   a++;
 }
-int a[] = {2};  /* { dg-error "conflicting types" } */
+int a[] = {2};  /* { dg-error "conflicting types" } */ /* @error "conflicting types for.*\(C99 6\.7p4, 6\.2\.7p2\)" */

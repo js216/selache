@@ -5,4 +5,4 @@
 /* @rejects */
 
 enum E { A, B };
-enum E2 { A };
+enum E2 { A }; /* @error "enumerator.*\(C99 6\.7p3\)" */

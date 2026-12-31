@@ -11,5 +11,5 @@ PATTERN:
 .
 */
 
-#define X(A, A) 0
+#define X(A, A) 0 /* @error "macro X names parameter.*\(C99 6\.10\.3p6\)" */
 

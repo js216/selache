@@ -15,5 +15,5 @@ int foo(t1 *); /* { dg-message "expected 't1 \\*' {aka 'struct s1 \\*'} but argu
 int bar() {
   typedef struct s2 {int i;} t2;
   t2 pos;
-  return foo(&pos); /* { dg-error "incompatible pointer type" } */
+  return foo(&pos); /* { dg-error "incompatible pointer type" } */ /* @error "argument 1 of foo.*\(C99 6\.5\.16\.1p1\)" */
 }

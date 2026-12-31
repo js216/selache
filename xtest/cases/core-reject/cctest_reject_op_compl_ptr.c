@@ -8,5 +8,5 @@ int test_main(void)
 {
     int x = 0;
     int *p = &x;
-    return (int)~p;
+    return (int)~p; /* @error "~ of a pointer.*\(C99 6\.5\.3\.3p1\)" */
 }

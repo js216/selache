@@ -5,4 +5,4 @@
 /* @rejects */
 
 struct f { int n; int a[]; };
-struct g { struct f m; int k; };
+struct g { struct f m; int k; }; /* @error "a struct with a.*\(C99 6\.7\.2\.1p2\)" */

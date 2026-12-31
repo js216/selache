@@ -14,7 +14,7 @@ int T;
 void
 fn1 (void)
 {
-  for (typedef int T;;)
+  for (typedef int T;;) /* @error "in a for.*\(C99 6\.8\.5p3\)" */
     if (1)
       ;
   T *x; /* { dg-error "undeclared" } */

@@ -16,7 +16,7 @@ PATTERN:
 
 
 int
-a(void, int i)
+a(void, int i) /* @error "a parameter of type.*\(C99 6\.7\.5\.3p4, p10\)" */
 {
 	return i;
 }

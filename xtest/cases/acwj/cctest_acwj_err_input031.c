@@ -9,5 +9,5 @@
 
 int main() {
   int x;
-  x= 2 + + 3 - * / ;
+  x= 2 + + 3 - * / ; /* @error "expected an expression, got `/`" */
 }

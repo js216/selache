@@ -5,4 +5,4 @@
 /* @rejects */
 
 struct S { int a; };
-struct S { int b; };
+struct S { int b; }; /* @error "tag.*\(C99 6\.7\.2\.3p1\)" */

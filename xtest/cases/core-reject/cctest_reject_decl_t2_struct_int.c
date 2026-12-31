@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-struct s { int a; }; struct s int x;
+struct s { int a; }; struct s int x; /* @error "after type specifiers it.*\(C99 6\.7\.2p2\)" */
 
 int test_main(void)
 {

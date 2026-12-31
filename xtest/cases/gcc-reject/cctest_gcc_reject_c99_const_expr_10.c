@@ -12,7 +12,7 @@
 /* { dg-do compile } */
 /* { dg-options "-std=iso9899:1999 -pedantic-errors" } */
 
-void *p = (__SIZE_TYPE__)(void *)0; /* { dg-error "without a cast" } */
+void *p = (__SIZE_TYPE__)(void *)0; /* { dg-error "without a cast" } */ /* @error "expected an expression, got `void`" */
 struct s { void *a; } q = { (__SIZE_TYPE__)(void *)0 }; /* { dg-error "without a cast|near initialization" } */
 void *
 f (void)

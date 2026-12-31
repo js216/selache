@@ -4,4 +4,4 @@
 
 /* @rejects */
 
-int c = '\q';
+int c = '\q'; /* @error "unknown escape sequence.*\(C99 6\.4\.4\.4p1\)" */

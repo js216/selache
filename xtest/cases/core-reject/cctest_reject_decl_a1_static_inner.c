@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-void f(int a[2][static 3]);
+void f(int a[2][static 3]); /* @error "static or a qualifier.*\(C99 6\.7\.5\.2p1\)" */
 
 int test_main(void)
 {

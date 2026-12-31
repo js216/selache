@@ -12,5 +12,5 @@
 void
 f (double a, double b)
 {
-  (a / b) (); /* { dg-error "called object .a / b. is not a function or function pointer" } */
+  (a / b) (); /* { dg-error "called object .a / b. is not a function or function pointer" } */ /* @error "a call of what.*\(C99 6\.5\.2\.2p1\)" */
 }

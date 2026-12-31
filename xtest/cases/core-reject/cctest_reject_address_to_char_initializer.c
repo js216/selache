@@ -5,7 +5,7 @@
 /* @rejects */
 
 int x;
-char c = (char)&x;
+char c = (char)&x; /* @error "an address converted to.*\(C99 6\.6p7, 6\.3\.2\.3p6\)" */
 
 int test_main(void)
 {

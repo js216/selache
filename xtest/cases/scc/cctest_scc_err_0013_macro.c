@@ -13,5 +13,5 @@ PATTERN:
 
 #define X(A, ...) 0
 
-X()
+X() /* @error "macro.*\(C99 6\.10\.3p4\)" */
 

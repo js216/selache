@@ -25,7 +25,7 @@ fn0 (int i)
   switch (i)
     { /* { dg-warning "statement will never be executed" } */
       int A[i];
-      default: /* { dg-error "switch jumps into scope" } */
+      default: /* { dg-error "switch jumps into scope" } */ /* @error "a case label in.*\(C99 6\.8\.4\.2p2\)" */
 	break;
     }
 

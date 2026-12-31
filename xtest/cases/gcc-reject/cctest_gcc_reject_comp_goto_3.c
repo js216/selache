@@ -14,7 +14,7 @@
 void
 f (void)
 {
-  void *p = &&a; /* { dg-error "taking the address of a label is non-standard" } */
+  void *p = &&a; /* { dg-error "taking the address of a label is non-standard" } */ /* @error "expected an expression, got `&&`" */
   goto *p; /* { dg-error "ISO C forbids 'goto \\*expr;'" } */
  a: ;
 }

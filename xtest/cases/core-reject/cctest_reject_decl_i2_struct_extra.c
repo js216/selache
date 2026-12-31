@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-struct s { int a; } x = { 1, 2 };
+struct s { int a; } x = { 1, 2 }; /* @error "too many positional initializers.*\(C99 6\.7\.8p2\)" */
 
 int test_main(void)
 {

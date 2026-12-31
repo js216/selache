@@ -6,6 +6,6 @@
 
 int test_main(void)
 {
-    int a[static 3];
+    int a[static 3]; /* @error "static or a qualifier.*\(C99 6\.7\.5\.2p1\)" */
     return 0;
 }

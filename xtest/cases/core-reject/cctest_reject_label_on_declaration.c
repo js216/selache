@@ -7,6 +7,6 @@
 void f(void)
 {
 L:
-   int x;
+   int x; /* @error "label L on a.*\(C99 6\.8\.1p1\)" */
    (void)x;
 }

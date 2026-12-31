@@ -14,7 +14,7 @@
 void
 f0 (int a[restrict])
 {
-  int **b = &a; /* { dg-error "discards 'restrict' qualifier" } */
+  int **b = &a; /* { dg-error "discards 'restrict' qualifier" } */ /* @error "a pointer conversion that.*\(C99 6\.5\.16\.1p1\)" */
   int *restrict *c = &a;
 }
 

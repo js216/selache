@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-int n; int (*p)[n];
+int n; int (*p)[n]; /* @error "a pointer to a.*\(C99 6\.7\.5\.2p2\)" */
 
 int test_main(void)
 {

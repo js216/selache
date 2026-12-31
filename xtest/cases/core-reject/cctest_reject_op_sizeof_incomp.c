@@ -8,5 +8,5 @@ struct X;
 
 int test_main(void)
 {
-    return sizeof(struct X);
+    return sizeof(struct X); /* @error "sizeof of an incomplete.*\(C99 6\.5\.3\.4p1\)" */
 }

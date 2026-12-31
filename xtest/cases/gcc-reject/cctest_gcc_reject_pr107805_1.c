@@ -7,6 +7,6 @@
 
 /* { dg-do compile } */
 typedef int t;
-typedef struct { double a; int b; } t; /* { dg-error "conflicting types" } */
+typedef struct { double a; int b; } t; /* { dg-error "conflicting types" } */ /* @error "typedef.*\(C99 6\.7p3\)" */
 t x; /* No warning here.  */
 

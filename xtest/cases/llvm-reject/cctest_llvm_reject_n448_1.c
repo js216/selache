@@ -16,7 +16,7 @@
 
 // Restrict is only allowed on pointers.
 int * restrict ipr;
-int restrict ir; // expected-error {{restrict requires a pointer or reference ('int' is invalid)}}
+int restrict ir; // expected-error {{restrict requires a pointer or reference ('int' is invalid)}} /* @error "restrict on a type.*\(C99 6\.7\.3p2\)" */
 
 // Restrict only applies to object pointers.
 

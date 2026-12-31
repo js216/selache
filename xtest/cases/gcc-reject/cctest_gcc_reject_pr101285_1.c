@@ -8,7 +8,7 @@
 /* { dg-do compile } */
 /* { dg-options "-W -Wall" } */
 const int b;
-typedef void (*ft1)(int[b++]); /* { dg-error "read-only variable" } */
+typedef void (*ft1)(int[b++]); /* { dg-error "read-only variable" } */ /* @error "an array size that.*\(C99 6\.5\.2\.4p1, 6\.5\.16p2\)" */
 void bar(int * z);
 void baz()
 {

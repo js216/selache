@@ -403,7 +403,7 @@ impl Tally<'_> {
                 self.scaled(0.5, |t| t.block(body));
             }
             Stmt::Label(_, inner) => self.stmt(inner),
-            Stmt::EnumDecl(_)
+            Stmt::Line(_) | Stmt::EnumDecl(_)
             | Stmt::Typedef { .. }
             | Stmt::DefaultLabel
             | Stmt::Break

@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-int a\uDFFF;
+int a\uDFFF; /* @error "a universal character name.*\(C99 6\.4\.3p2\)" */
 
 int test_main(void)
 {

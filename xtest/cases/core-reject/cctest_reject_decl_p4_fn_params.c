@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-int f(int); int f(long);
+int f(int); int f(long); /* @error "conflicting types for.*\(C99 6\.7p4\)" */
 
 int test_main(void)
 {

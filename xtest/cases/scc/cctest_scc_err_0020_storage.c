@@ -24,7 +24,7 @@ typedef unsigned e;
 int
 func1(void)
 {
-        auto h;
+        auto h; /* @error "a declaration of.*\(C99 6\.7\.2p2\)" */
         static char i;
         register long j;
         extern int k;

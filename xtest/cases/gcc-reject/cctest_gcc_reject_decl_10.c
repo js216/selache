@@ -8,7 +8,7 @@
 /* { dg-do compile } */
 
 void
-f4(const foo x) /* { dg-error "10:unknown type name" } */
+f4(const foo x) /* { dg-error "10:unknown type name" } */ /* @error "a declaration of.*\(C99 6\.7\.2p2\)" */
 {}
 
 void

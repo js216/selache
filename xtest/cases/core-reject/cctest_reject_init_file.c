@@ -5,4 +5,4 @@
 /* @rejects */
 
 int g;
-int h = g;
+int h = g; /* @error "initializer element is not.*\(C99 6\.7\.8p4, 6\.6p7\)" */

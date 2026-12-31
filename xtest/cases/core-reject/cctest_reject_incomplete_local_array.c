@@ -6,6 +6,6 @@
 
 int test_main(void)
 {
-    int a[];
+    int a[]; /* @error "an array of unknown.*\(C99 6\.7p7\)" */
     return 0;
 }

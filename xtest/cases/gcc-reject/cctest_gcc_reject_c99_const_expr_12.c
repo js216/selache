@@ -17,7 +17,7 @@ f (int m)
      constant expression, must be checked for being positive, but only
      an integer constant expression makes it not a VLA (which affects
      certain compatibility checks, in particular).  */
-  int a1[0]; /* { dg-error "zero" } */
+  int a1[0]; /* { dg-error "zero" } */ /* @error "array size must be.*\(C99 6\.7\.5\.2p1\)" */
   int a2[-1]; /* { dg-error "negative" } */
   int a3[(int)(double)0.0]; /* { dg-error "zero" } */
   int a4[(int)-1.0]; /* { dg-error "negative" } */

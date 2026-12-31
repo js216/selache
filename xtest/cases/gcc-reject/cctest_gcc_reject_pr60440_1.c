@@ -13,5 +13,5 @@
    on the return stamtent. */
 
 int f(int a) {
-  return a + b; /* { dg-error "undeclared" } */
+  return a + b; /* { dg-error "undeclared" } */ /* @error "undeclared.*\(C99 6\.5\.1p2\)" */
 } /* { dg-bogus "control reaches end of non-void function" } */

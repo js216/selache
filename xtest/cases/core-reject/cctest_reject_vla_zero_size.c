@@ -4,4 +4,4 @@
 
 /* @rejects */
 
-int a[0];
+int a[0]; /* @error "array size must be.*\(C99 6\.7\.5\.2p1\)" */

@@ -5,7 +5,7 @@
 /* @rejects */
 
 #define F(x) x
-int v = F(1
+int v = F(1 /* @error "unterminated argument list invoking macro \"F\"" */
 
 int test_main(void)
 {

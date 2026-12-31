@@ -4,4 +4,4 @@
 
 /* @rejects */
 
-int *p = (int[1]){ 1, 2 };
+int *p = (int[1]){ 1, 2 }; /* @error "an initializer for the.*\(C99 6\.7\.8p2, p6\)" */

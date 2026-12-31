@@ -6,6 +6,6 @@
 
 int test_main(void)
 {
-    int *p = 5;
+    int *p = 5; /* @error "an integer converted to.*\(C99 6\.5\.16\.1p1\)" */
     return p != 0;
 }

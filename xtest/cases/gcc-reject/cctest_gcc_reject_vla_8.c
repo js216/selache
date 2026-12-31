@@ -30,7 +30,7 @@ void foo1(int n) {
 }
 
 void foo2(int n) {
-  goto A;	/* { dg-error "jump into scope of identifier with variably modified type" } */
+  goto A;	/* { dg-error "jump into scope of identifier with variably modified type" } */ /* @error "goto A in foo2.*\(C99 6\.8\.6\.1p1\)" */
   int (*(*bar2)(void))[n];
  A:
   ;

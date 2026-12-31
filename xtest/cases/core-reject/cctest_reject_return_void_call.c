@@ -5,4 +5,4 @@
 /* @rejects */
 
 void g(void);
-int f(void) { return g(); }
+int f(void) { return g(); } /* @error "a void value returned.*\(C99 6\.8\.6\.4p3, 6\.5\.16\.1p1\)" */

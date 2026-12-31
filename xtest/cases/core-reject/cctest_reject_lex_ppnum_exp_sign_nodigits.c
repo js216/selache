@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-double v = 1e+;
+double v = 1e+; /* @error "an exponent with no.*\(C99 6\.4\.4\.2p1\)" */
 
 int test_main(void)
 {

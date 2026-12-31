@@ -8,5 +8,5 @@ static int s;
 
 inline int f(void)
 {
-    return s;
+    return s; /* @error "inline definition of.*\(C99 6\.7\.4p3\)" */
 }

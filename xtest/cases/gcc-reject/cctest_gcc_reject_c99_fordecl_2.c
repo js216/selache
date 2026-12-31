@@ -16,7 +16,7 @@ foo (void)
   /* See comments in check_for_loop_decls (c-decl.c) for the presumptions
      behind these tests.  */
   int j = 0;
-  for (int i = 1, bar (void); i <= 10; i++) /* { dg-bogus "warning" "warning in place of error" } */
+  for (int i = 1, bar (void); i <= 10; i++) /* { dg-bogus "warning" "warning in place of error" } */ /* @error "function.*\(C99 6\.8\.5p3\)" */
     /* { dg-error "bar" "function in for loop" { target *-*-* } .-1 } */
     j += i;
 

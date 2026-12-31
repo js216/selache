@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-int inline;
+int inline; /* @error "inline in a declaration.*\(C99 6\.7\.4p2\)" */
 
 int test_main(void)
 {

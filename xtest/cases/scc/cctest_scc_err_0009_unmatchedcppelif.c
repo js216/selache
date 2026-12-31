@@ -11,5 +11,5 @@ PATTERN:
 .
 */
 
-#elif 1
+#elif 1 /* @error "#elif without #if" */
 

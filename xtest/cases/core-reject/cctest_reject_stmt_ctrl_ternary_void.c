@@ -5,7 +5,7 @@
 /* @rejects */
 
 struct s { int a; }; union u { int a; }; void v(void); int arr[2]; float fl; float _Complex z; int *p; unsigned char uc; long long ll;
-void f(void) { (void)((v()) ? 1 : 2); }
+void f(void) { (void)((v()) ? 1 : 2); } /* @error "\?.*\(C99 6\.5\.15p2\)" */
 
 int test_main(void)
 {

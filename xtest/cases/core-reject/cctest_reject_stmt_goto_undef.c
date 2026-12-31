@@ -6,6 +6,6 @@
 
 int test_main(void)
 {
-    goto nowhere;
+    goto nowhere; /* @error "goto nowhere.*\(C99 6\.8\.6\.1p1\)" */
     return 0;
 }

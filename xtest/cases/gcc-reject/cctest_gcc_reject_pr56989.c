@@ -14,7 +14,7 @@ extern int intf (void);
 int
 f (void)
 {
-  if (intf () < 0
+  if (intf () < 0 /* @error "a void value as.*\(C99 6\.5\)" */
       || voidf () < 0) /* { dg-error "10:void value not ignored as it ought to be" } */
     return 1;
 

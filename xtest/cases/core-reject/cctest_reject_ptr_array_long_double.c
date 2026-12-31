@@ -4,4 +4,4 @@
 
 /* @rejects */
 
-void f(double (*a)[3]) { long double (*b)[3] = a; (void)b; }
+void f(double (*a)[3]) { long double (*b)[3] = a; (void)b; } /* @error "pointers to incompatible types.*\(C99 6\.5\.16\.1p1\)" */

@@ -4,4 +4,4 @@
 
 /* @rejects */
 
-int f(void) { return (void)0; }
+int f(void) { return (void)0; } /* @error "a void value returned.*\(C99 6\.8\.6\.4p3, 6\.5\.16\.1p1\)" */

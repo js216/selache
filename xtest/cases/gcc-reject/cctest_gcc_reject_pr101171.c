@@ -15,6 +15,6 @@ int x = 0x1234;
 void
 bar (void)
 {
-  if (x != (sizeof ((enum T) 0x1234)))	/* { dg-error "conversion to incomplete type" } */
+  if (x != (sizeof ((enum T) 0x1234)))	/* { dg-error "conversion to incomplete type" } */ /* @error "before its enumerators.*\(C99 6\.7\.2\.3p3\)" */
     foo ();
 }

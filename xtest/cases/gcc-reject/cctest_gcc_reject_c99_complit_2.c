@@ -21,7 +21,7 @@ foo (int a)
 {
   /* The type name must not be incomplete (apart from arrays of unknown
      size), or a function type, or a VLA type.  */
-  (void) { 1 }; /* { dg-bogus "warning" "warning in place of error" } */
+  (void) { 1 }; /* { dg-bogus "warning" "warning in place of error" } */ /* @error "a compound literal of.*\(C99 6\.5\.2\.5p1\)" */
   /* { dg-error "init" "void type" { target *-*-* } .-1 } */
   &(struct si) { 1 }; /* { dg-bogus "warning" "warning in place of error" } */
   /* { dg-error "init" "incomplete struct type" { target *-*-* } .-1 } */

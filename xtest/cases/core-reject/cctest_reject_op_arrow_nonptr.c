@@ -9,5 +9,5 @@ struct S { int a; };
 int test_main(void)
 {
     struct S s = {1};
-    return s->a;
+    return s->a; /* @error "of what is no.*\(C99 6\.5\.2\.3p2\)" */
 }

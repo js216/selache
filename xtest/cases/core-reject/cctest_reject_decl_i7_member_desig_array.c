@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-int a[2] = { .x = 1 };
+int a[2] = { .x = 1 }; /* @error "a member designator.*\(C99 6\.7\.8p7\)" */
 
 int test_main(void)
 {

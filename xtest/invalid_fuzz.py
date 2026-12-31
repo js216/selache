@@ -27,6 +27,11 @@ the oracle:
   both take it, selcc refuses it                   REFUSED    a finding
   selcc panics, dies of a signal or runs 300 s     CRASH, HANG  findings
   selcc fails without an error line                NODIAG     a finding
+  both refuse a breaker, selcc's first error is    WRONGLINE  a finding
+    on no line the breaker wrote
+  ... or cites no paragraph of the breaker's       WRONGWHY   a finding
+    subclauses (a syntax error stands for one
+    of its grammar)
   gcc and clang disagree                           HOSTSPLIT  no finding
 
 A HOSTSPLIT is no selcc finding: it is logged on its own, for the
@@ -764,7 +769,7 @@ def _(r, n):
 
 # 6.7.8 Initialization.
 
-@breaker("init_scope", "6.7.8p5 6.7p? typedef")
+@breaker("init_scope", "6.7.8p3 6.7.8p5 6.7.7p3")
 def _(r, n):
     return alt(r,
                (S(f"extern int e{n.k} = 1;"), S(f"extern int e{n.k};")),
@@ -1332,9 +1337,85 @@ def first_error(out):
     return ""
 
 
+def placed(text, parts):
+    """The lines of `text` that `parts` wrote, each part's text found
+    where program() put it."""
+    lines = set()
+    for k in ("top", "file", "stmt", "eof"):
+        part = parts.get(k, "").strip("\n")
+        at = text.find(part) if part else -1
+        if at >= 0:
+            first = text.count("\n", 0, at) + 1
+            lines.update(range(first, first + part.count("\n") + 1))
+    return lines
+
+
+# The other rules a breaker's forms break, besides its tag's, by the
+# reason C99 gives: a subclause, or "syntax" for an error of its grammar.
+ALSO = {
+    "void_value": {"6.5.16.1": "a void value assigned breaks the assignment's constraint",
+                   "6.8.4.1": "a void controlling expression is no scalar", "6.8.5": "same"},
+    "addr_operand": {"6.3.2.1": "&a[1] of a register array: its conversion to a pointer (p3), not & of it"},
+    "fn_definition": {"syntax": "a function definition inside a block is no block item (6.8.2p1)",
+                      "6.7.5.3": "an incomplete parameter type in a definition (p4)", "6.8.2": "same as syntax"},
+    "goto_label": {"syntax": "goto's operand is an identifier by its grammar (6.8.6p1)"},
+    "complex_ops": {"6.5.5": "% of a complex", "6.5.7": "a shift of one", "6.5.8": "a relation of one",
+                    "6.5.10": "a bitwise operator on one", "6.5.11": "same", "6.5.12": "same"},
+    "knr_definition": {"6.7": "an identifier list naming one parameter twice (6.7p3)"},
+    "stray": {"6.5.2.1": "`<:` `:>` are `[` `]` (6.4.6p3): the subscript's constraint"},
+    "string_literal": {"5.1.1.2": "a backslash before the file's last new-line"},
+    "param_list": {"syntax": "`...` last by the grammar of a parameter type list (6.7.5)"},
+    "cast_type": {"6.3.2.3": "C99 has no pointer-floating conversion (6.3.2.3); its 6.5.4p2 takes scalars",
+                  "6.5.2.5": "a compound literal's type"},
+    "return_stmt": {"6.5.16.1": "return converts as if by assignment (6.8.6.4p3)"},
+    "label_case": {"syntax": "a GNU case range is no case label by the grammar (6.8.1p1)"},
+    "type_missing": {"6.9.1": "an identifier list's name with no declaration (6.9.1p6)"},
+    "init_type": {"6.5.16.1": "a scalar's initializer converts as by assignment (6.7.8p11)"},
+    "pp_invoke": {"6.4": "a pasted preprocessing number that is no constant (6.4p2, 6.4.8)"},
+    "struct_member": {"syntax": "a member's declaration ends in `;` (6.7.2.1p1)"},
+    "pp_other": {"6.10.9": "_Pragma's operand"},
+    "enum_value": {"syntax": "an enumerator list holds enumerators (6.7.2.2p1)"},
+    "external_def": {"6.7": "an object with no linkage declared again in its scope (6.7p3)"},
+    "member_type": {"6.5.3.2": "`*ps->a`: unary * of the member, an int"},
+    "pp_if": {"6.6": "#if's expression is an integer constant expression (6.10.1p1): 6.6p4"},
+    "inline_asm": {"6.5.1": "selcc spells asm, so `__asm__(...)` calls an undeclared name",
+                   "6.7.2": "the same at file scope: a declaration with no type specifier"},
+}
+
+SELCC_AT = re.compile(r"^selcc: (?:.+?):(\d+)(?::\d+)?: error: (.*)$", re.M)
+CITED = re.compile(r"\b(\d+(?:\.\d+)+)(?:p\d+)?")
+
+
+def why_wrong(tag, lines, out, key=None):
+    """Why selcc's first error is not the breaker's, or None: its line is
+    one the breaker wrote, and it cites a paragraph of a subclause the
+    breaker's tag names, or is a syntax error where the tag names the
+    grammar (A.x) or a lexical or preprocessing subclause."""
+    m = SELCC_AT.search(out)
+    if not m:
+        return "WRONGLINE", "no `selcc: FILE:LINE: error:` line"
+    line, msg = int(m.group(1)), m.group(2)
+    if lines and line not in lines:
+        return "WRONGLINE", f"line {line}, not {min(lines)}-{max(lines)}: {msg}"[:200]
+    want = {c for c in CITED.findall(tag)}
+    cites = re.findall(r"\(C99 ([^)]*)\)", msg)
+    got = set()
+    for c in cites:
+        # `6.5.2.4p1, 6.5.3.1p1` and `6.9p3, p5`: each subclause named.
+        got.update(CITED.findall(c))
+    also = ALSO.get(key, {})
+    want |= {w for w in also if w != "syntax"}
+    near = {w for w in want for g in got if g == w or g.startswith(w + ".") or w.startswith(g + ".")}
+    syntax = not cites and ("(A." in tag or "syntax" in also or "extension" in tag
+                            or any(w.startswith(("6.4", "6.10")) for w in want))
+    if near or syntax:
+        return None
+    return "WRONGWHY", f"cites {', '.join(sorted(got)) or 'nothing'}, not {tag}: {msg}"[:200]
+
+
 def make(seed, only=None):
-    """Case `seed`: (key, tag, variant, text, form), the form what the
-    breaker put in."""
+    """Case `seed`: (key, tag, variant, text, form, parts), the form what
+    the breaker put in."""
     r = random.Random(seed)
     n = Names(r)
     if only == "token" or (only is None and r.random() < 1 / 3):
@@ -1342,7 +1423,7 @@ def make(seed, only=None):
         key, tag, flat, fn = r.choice([b for b in BREAKERS if b[0] != "inline_asm"])
         _, good = fn(r, n)
         text, how = token_case(r, program(r, good, flat))
-        return "token", "syntax and any", how, text, how
+        return "token", "syntax and any", how, text, how, None
     if only:
         key, tag, flat, fn = next(b for b in BREAKERS if b[0] == only)
     else:
@@ -1351,11 +1432,13 @@ def make(seed, only=None):
     variant = "good" if bad is None or r.random() < 0.25 else "bad"
     parts = good if variant == "good" else bad
     form = " | ".join(parts[k] for k in ("top", "file", "stmt", "eof") if k in parts)
-    return key, tag, variant, program(r, parts, flat), form.replace("\n", "\\n")
+    # The parts the breaker changed: where its error has to be.
+    changed = {k: v for k, v in parts.items() if variant == "bad" and good.get(k) != v}
+    return key, tag, variant, program(r, parts, flat), form.replace("\n", "\\n"), changed
 
 
 def judge(seed, tmp, only=None):
-    key, tag, variant, text, form = make(seed, only)
+    key, tag, variant, text, form, changed = make(seed, only)
     path = Path(tmp) / f"c{os.getpid()}.c"
     path.write_text(text, encoding="latin-1")
     g, gerr = host("gcc", path)
@@ -1377,6 +1460,8 @@ def judge(seed, tmp, only=None):
         verdict, why = "REFUSED", f"gcc and clang take it; selcc: {err}"
     elif not g and st == "ok":
         verdict, why = "ACCEPTED", f"gcc and clang refuse it ({first_error(gerr)}); selcc takes it"
+    elif not g and st == "error" and changed:
+        verdict, why = why_wrong(tag, placed(text, changed), out, key) or ("PASS", "")
     else:
         verdict, why = "PASS", ""
     for (k, v, pat), reason in KNOWN.items():
@@ -1389,7 +1474,7 @@ def judge(seed, tmp, only=None):
                 selcc=st, err=err, verdict=verdict, why=why, text=text)
 
 
-FINDINGS = ("ACCEPTED", "REFUSED", "CRASH", "HANG", "NODIAG")
+FINDINGS = ("ACCEPTED", "REFUSED", "CRASH", "HANG", "NODIAG", "WRONGLINE", "WRONGWHY")
 
 
 def cover(log, msgs):

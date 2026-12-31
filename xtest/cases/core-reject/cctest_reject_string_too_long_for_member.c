@@ -5,7 +5,7 @@
 /* @rejects */
 
 struct s { char c[2]; };
-struct s x = { "abc" };
+struct s x = { "abc" }; /* @error "a string of 3.*\(C99 6\.7\.8p2\)" */
 
 int test_main(void)
 {

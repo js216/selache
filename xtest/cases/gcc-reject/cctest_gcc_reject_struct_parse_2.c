@@ -11,7 +11,7 @@
 struct A
 {
   int i;
-  struct A a; /* { dg-error "has incomplete type" } */
+  struct A a; /* { dg-error "has incomplete type" } */ /* @error "field.*\(C99 6\.7\.2\.1p2\)" */
 };
 
 void foo()

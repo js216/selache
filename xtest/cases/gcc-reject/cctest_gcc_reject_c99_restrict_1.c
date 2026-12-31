@@ -14,7 +14,7 @@ char *restrict foo;
 
 /* The following are constraint violations and should be rejected.  */
 
-int restrict bar; /* { dg-bogus "warning" "warning in place of error" } */
+int restrict bar; /* { dg-bogus "warning" "warning in place of error" } */ /* @error "restrict on a type.*\(C99 6\.7\.3p2\)" */
 /* { dg-error "restrict" "restrict constraint violation" { target *-*-* } .-1 } */
 
 typedef void (*fp) (void);

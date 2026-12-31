@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-void f(int restrict a);
+void f(int restrict a); /* @error "restrict on a type.*\(C99 6\.7\.3p2\)" */
 
 int test_main(void)
 {

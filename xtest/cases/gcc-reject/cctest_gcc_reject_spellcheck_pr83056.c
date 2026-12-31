@@ -12,7 +12,7 @@ enum { TYPE_A };
 
 void pr83056(void)
 {
-  int b = TYPE_B; /* { dg-error "did you mean 'TYPE_A'" } */
+  int b = TYPE_B; /* { dg-error "did you mean 'TYPE_A'" } */ /* @error "undeclared.*\(C99 6\.5\.1p2\)" */
   int c = TYPE_C; /* { dg-error "did you mean 'TYPE_A'" } */
   int d = TYPE_D; /* { dg-error "did you mean 'TYPE_A'" } */
 }

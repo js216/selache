@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-struct s { int a; int a; };
+struct s { int a; int a; }; /* @error "member.*\(C99 6\.7p3\)" */
 
 int test_main(void)
 {

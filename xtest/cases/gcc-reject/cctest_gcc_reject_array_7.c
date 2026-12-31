@@ -18,4 +18,4 @@ f (void)
   struct foo { int a; int b; };
 }
 
-struct foo array[5]; /* { dg-error "array type has incomplete element type" } */
+struct foo array[5]; /* { dg-error "array type has incomplete element type" } */ /* @error "an array of.*\(C99 6\.7\.5\.2p1\)" */

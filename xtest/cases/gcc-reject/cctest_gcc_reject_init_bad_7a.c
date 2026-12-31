@@ -15,5 +15,5 @@ struct f
 };
 
 char b[10];
-struct f g = {b}; /* { dg-error "initialization of 'int \\*' from incompatible pointer type" } */
+struct f g = {b}; /* { dg-error "initialization of 'int \\*' from incompatible pointer type" } */ /* @error "pointers to incompatible types.*\(C99 6\.5\.16\.1p1\)" */
 /* { dg-note "near initialization for" "" { target *-*-* } .-1 } */

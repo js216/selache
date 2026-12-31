@@ -10,7 +10,7 @@
 /* { dg-options "-Wno-div-by-zero -Wpedantic" } */
 
 /* Accept these unless -pedantic-errors/-Werror.  */
-int a1 = -1 << 0;		/* { dg-warning "initializer element is not a constant expression" } */
+int a1 = -1 << 0;		/* { dg-warning "initializer element is not a constant expression" } */ /* @error "a left shift of.*\(C99 6\.5\.7p4, 6\.6p4\)" */
 int a2 = -1 << 0 | 0;		/* { dg-warning "initializer element is not a constant expression" } */
 int a3 = -1 << 0 & 1;		/* { dg-warning "initializer element is not a constant expression" } */
 int a4 = -1 << 2 ^ 1;		/* { dg-warning "initializer element is not a constant expression" } */

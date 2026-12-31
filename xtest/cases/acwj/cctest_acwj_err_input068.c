@@ -6,4 +6,4 @@
 /* @rejects */
 
 typedef int FOO;
-typedef char FOO;
+typedef char FOO; /* @error "typedef.*\(C99 6\.7p3\)" */

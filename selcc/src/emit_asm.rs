@@ -107,7 +107,49 @@ impl Scope {
     }
 }
 
+/// The first of `errors` in the file: the one at the lowest line, those
+/// with no line after every placed one, in the order found.
+pub fn earliest(errors: Vec<Error>) -> Result<()> {
+    match errors.into_iter().enumerate().min_by_key(|(k, e)| (error_line(e), *k)) {
+        Some((_, e)) => Err(e),
+        None => Ok(()),
+    }
+}
+
+/// The line `e` is at, or none for an error with no line.
+pub fn error_line(e: &Error) -> u32 {
+    match e {
+        Error::Preprocess { line, .. } | Error::Parse { line, .. } | Error::Lex { line, .. } if *line > 0 => *line,
+        Error::InFile { inner, .. } => error_line(inner),
+        _ => u32::MAX,
+    }
+}
+
+/// Whether `e`, from lowering a body as written, is a broken
+/// constraint, not something the lowering proper may yet take.
+fn constraint_error(e: &Error) -> bool {
+    let msg = match e {
+        Error::Compile { msg } | Error::Preprocess { msg, .. } => msg.clone(),
+        other => other.to_string(),
+    };
+    msg.contains("undeclared") || msg.contains("implicit declaration of function") || msg.contains("(C99 ")
+}
+
+/// `e` as the unit's error: at its place where it has one, else named
+/// after the function or object `name` it is in.
+fn placed(e: Error, name: &str) -> Error {
+    match e {
+        Error::Preprocess { .. } => e,
+        Error::Compile { msg } => Error::Compile { msg: format!("{name}: {msg}") },
+        other => Error::Compile { msg: format!("{name}: {other}") },
+    }
+}
+
 pub fn check_scopes(unit: &TranslationUnit) -> Result<()> {
+    // Every function's and object's first error, the earliest in the
+    // file reported: functions are checked before the objects between
+    // them.
+    let mut found: Vec<Error> = Vec::new();
     let global_types: HashMap<String, crate::types::Type> = unit.globals.iter().map(|g| (g.name.clone(), g.ty.clone())).collect();
     let mut first_decl: HashMap<&str, usize> = HashMap::default();
     for (i, g) in unit.globals.iter().enumerate() {
@@ -149,14 +191,10 @@ pub fn check_scopes(unit: &TranslationUnit) -> Result<()> {
             asm_specs: &unit.asm_specs,
         };
         if let Err(e) = lower::lower_function_with_known(func, &in_scope, &unit.struct_defs, &unit.enum_constants, &unit.typedefs, &lower_unit) {
-            let msg = match e {
-                Error::Compile { msg } => msg,
-                other => other.to_string(),
-            };
             // A constraint broken in code the AST passes then delete is
             // still broken (C99 5.1.1.3).
-            if msg.contains("undeclared") || msg.contains("implicit declaration of function") || msg.contains("(C99 6.") {
-                return Err(Error::Compile { msg: format!("{}: {msg}", func.name) });
+            if constraint_error(&e) {
+                found.push(placed(e, &func.name));
             }
         }
     }
@@ -185,7 +223,12 @@ pub fn check_scopes(unit: &TranslationUnit) -> Result<()> {
             params: Vec::new(),
             param_vla_dims: Vec::new(),
             is_variadic: false,
-            body: vec![crate::ast::Stmt::VarDecl { name: "\u{1}init".to_string(), ty: g.ty.clone(), init: Some(init.clone()), is_static: true, vla_dim: None }],
+            body: g
+                .loc
+                .iter()
+                .map(|l| crate::ast::Stmt::Line(l.clone()))
+                .chain([crate::ast::Stmt::VarDecl { name: "\u{1}init".to_string(), ty: g.ty.clone(), init: Some(init.clone()), is_static: true, vla_dim: None }])
+                .collect(),
             is_static: true,
             is_noinline: false,
             is_cold: false,
@@ -208,13 +251,13 @@ pub fn check_scopes(unit: &TranslationUnit) -> Result<()> {
             packs_to_bytes: unit.packs_to_bytes,
             asm_specs: &unit.asm_specs,
         };
-        if let Err(Error::Compile { msg }) = lower::lower_function_with_known(&probe, &in_scope, &unit.struct_defs, &unit.enum_constants, &unit.typedefs, &lower_unit) {
-            if msg.contains("(C99 6.") {
-                return Err(Error::Compile { msg: format!("{}: {msg}", g.name) });
+        if let Err(e) = lower::lower_function_with_known(&probe, &in_scope, &unit.struct_defs, &unit.enum_constants, &unit.typedefs, &lower_unit) {
+            if constraint_error(&e) {
+                found.push(placed(e, &g.name));
             }
         }
     }
-    Ok(())
+    earliest(found)
 }
 
 pub fn emit_module(unit: &TranslationUnit) -> Result<AsmModule> {
@@ -927,7 +970,10 @@ pub fn emit_module_sections(
                     is_static: global.is_static,
                 }),
                 Err(e) => {
-                    eprintln!("selcc: {}: {e}", global.name);
+                    match &global.loc {
+                        Some(l) => eprintln!("selcc: {}:{}: {e}", l.file, l.line),
+                        None => eprintln!("selcc: {}: {e}", global.name),
+                    }
                     failed_globals.push(global.name.clone());
                     // Fall back to zero-init so the symbol is still defined.
                     let words = crate::types::size_bytes_ctx(&global.ty, &unit_tctx)
@@ -2457,7 +2503,7 @@ fn flatten_subword_aggregate_const_int(
                     return Err(Error::Compile {
                         msg: format!(
                             "field {field}: too many positional initializers for \
-                             nested aggregate at sub-word offset"
+                             nested aggregate at sub-word offset (C99 6.7.8p2)"
                         ),
                     });
                 }
@@ -2963,7 +3009,7 @@ fn flatten_const_aggregate_bytes(
                         other => other,
                     };
                     let n = float_init_as_integer(scalar, fty, tctx).or_else(|| eval_i64(scalar, Some(tctx))).ok_or_else(|| Error::Compile {
-                        msg: format!("field {field}: bit-field initializer is not constant"),
+                        msg: format!("field {field}: a bit-field initializer that is no constant expression (C99 6.7.8p4, 6.6p7)"),
                     })?;
                     place_const_bits(v, field, (byte_off + field_off) * 8 + bit as u32, *width as u32, n as u64)?;
                 } else {
@@ -3212,7 +3258,7 @@ fn flatten_const_aggregate_bytes(
                 }
             }
             let n = float_init_as_integer(scalar, ty, tctx).or_else(|| eval_i64(scalar, Some(tctx))).ok_or_else(|| Error::Compile {
-                msg: format!("field {field}: nested aggregate leaf is not constant"),
+                msg: format!("field {field}: an initializer element that is no constant expression (C99 6.7.8p4, 6.6p7)"),
             })? as u64;
             place_const_int_bytes(v, field, byte_off, nbytes, n)
         }
@@ -3633,10 +3679,11 @@ fn build_init_words(
                             .find(|(_, (n, _, _, _, _))| n == field)
                             .map(|(i, (_, w, b, t, bf))| (i, *w, *b, *t, *bf))
                             .ok_or_else(|| Error::Compile {
-                                msg: format!(
-                                    "designated initializer .{field} has no matching struct field \
-                                 (type info missing or field undefined)"
-                                ),
+                                msg: if struct_fields.is_some() {
+                                    format!("designator .{field}, a member the structure or union does not have (C99 6.7.8p7)")
+                                } else {
+                                    format!("designator .{field} for an object of no structure or union type (C99 6.7.8p7)")
+                                },
                             })?;
                         // Recursively build the value's words and place
                         // them at the field's word offset. Union fields
@@ -3746,7 +3793,7 @@ fn build_init_words(
                             }
                             if field_cursor >= field_map.len() {
                                 return Err(Error::Compile {
-                                    msg: "too many positional initializers for struct".to_string(),
+                                    msg: "too many positional initializers for struct (C99 6.7.8p2)".to_string(),
                                 });
                             }
                             let (fname, woff, bin, fty, bf_info) = &field_map[field_cursor];
@@ -4722,7 +4769,7 @@ fn eval_init_word(
             match ictx.global_types.get(name).map(|t| strip_type(t, tctx)) {
                 Some(crate::types::Type::Array(_, _)) | None => Ok(InitWord::Sym(name.clone())),
                 Some(_) => Err(Error::Compile {
-                    msg: format!("initializer element is not constant: {name}"),
+                    msg: format!("initializer element is not constant: `{name}`, an object's value (C99 6.7.8p4, 6.6p7)"),
                 }),
             }
         }
@@ -5525,7 +5572,7 @@ fn eval_const_expr(expr: &Expr, tctx: &dyn crate::types::TypeCtx) -> Result<i32>
             // size would be a wrong constant.
             crate::ast::SizeofArg::Expr(inner) => Err(Error::Compile {
                 msg: match inner {
-                    Expr::Ident(name) => format!("'{name}' undeclared"),
+                    Expr::Ident(name) => format!("'{name}' undeclared (C99 6.5.1p2)"),
                     _ => format!("sizeof: the type of {inner:?} is not known in an initializer"),
                 },
             }),
@@ -5667,9 +5714,12 @@ fn eval_const_expr(expr: &Expr, tctx: &dyn crate::types::TypeCtx) -> Result<i32>
                 Ok(0)
             }
         }
-        other => Err(Error::NotImplemented(format!(
-            "non-constant initializer: {other:?}"
-        ))),
+        // Past the forms above, no arithmetic constant expression.
+        Expr::Call { .. } | Expr::CallIndirect { .. } | Expr::Assign { .. } | Expr::CompoundAssign { .. } | Expr::PreInc(_)
+        | Expr::PreDec(_) | Expr::PostInc(_) | Expr::PostDec(_) => Err(Error::Compile {
+            msg: "a call, assignment, increment or decrement in a constant initializer (C99 6.6p3, 6.7.8p4)".to_string(),
+        }),
+        _ => Err(Error::Compile { msg: "an initializer that is no constant expression (C99 6.6, 6.7.8p4)".to_string() }),
     }
 }
 

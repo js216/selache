@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-void f(void) { int a; typedef int a; }
+void f(void) { int a; typedef int a; } /* @error "declared twice in one.*\(C99 6\.7p3\)" */
 
 int test_main(void)
 {

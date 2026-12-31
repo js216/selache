@@ -16,7 +16,7 @@ f (int c)
 {
   switch (c)
     {
-    case (1 ? 1 : i): /* { dg-error "case label is not an integer constant expression" } */
+    case (1 ? 1 : i): /* { dg-error "case label is not an integer constant expression" } */ /* @error "a case label that.*\(C99 6\.8\.4\.2p3\)" */
       ;
     }
 }

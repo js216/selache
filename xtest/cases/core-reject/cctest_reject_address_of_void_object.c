@@ -12,5 +12,5 @@ extern void v;
 
 int test_main(void)
 {
-    return &v != 0;
+    return &v != 0; /* @error "& of.*\(C99 6\.5\.3\.2p1\)" */
 }

@@ -13,7 +13,7 @@ PATTERN:
 .
 */
 
-int f(a,b);
+int f(a,b); /* @error "an identifier list in.*\(C99 6\.7\.5\.3p3\)" */
 
 int
 f(a,b,c) char b;

@@ -6,5 +6,5 @@
 
 int test_main(void)
 {
-    return (int)sizeof(int[]);
+    return (int)sizeof(int[]); /* @error "sizeof of an array.*\(C99 6\.5\.3\.4p1\)" */
 }

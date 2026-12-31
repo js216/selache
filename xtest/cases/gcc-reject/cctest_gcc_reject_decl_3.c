@@ -9,4 +9,4 @@
 /* { dg-do compile } */
 
 enum { CODES }; /* { dg-message "note: previous definition" } */
-enum { CODES }; /* { dg-error "conflicting types|redeclaration of enumerator" } */
+enum { CODES }; /* { dg-error "conflicting types|redeclaration of enumerator" } */ /* @error "enumerator.*\(C99 6\.7p3\)" */

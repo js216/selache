@@ -14,7 +14,7 @@ int foo(int x)
   switch(x)
   {
 
-  case 0 % 0:	 /* { dg-error "case label does not reduce to an integer constant" } */
+  case 0 % 0:	 /* { dg-error "case label does not reduce to an integer constant" } */ /* @error "a constant expression whose.*\(C99 6\.6p4\)" */
     return 1;
   default:
     return 2;

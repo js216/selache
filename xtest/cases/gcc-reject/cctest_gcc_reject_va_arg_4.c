@@ -7,4 +7,4 @@
 
 /* { dg-do compile } */
 #include <stdarg.h>
-extern void baz(...);	/* { dg-error "requires a named argument" } */
+extern void baz(...);	/* { dg-error "requires a named argument" } */ /* @error "with no parameter before.*\(C99 6\.7\.5\)" */

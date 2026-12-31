@@ -20,7 +20,7 @@ double d6 = 0x0.0p-0;
 double d7 = 0x.0p-0;
 double d8 = 0x0.p-0;
 
-double e0 = 0x.p0; /* { dg-error "no digits" } */
+double e0 = 0x.p0; /* { dg-error "no digits" } */ /* @error "no digits in a.*\(C99 6\.4\.4\.2p1\)" */
 double e1 = 0x0.; /* { dg-error "require an exponent" } */
 double e2 = 0x.0; /* { dg-error "require an exponent" } */
 double e3 = 0x0.0; /* { dg-error "require an exponent" } */

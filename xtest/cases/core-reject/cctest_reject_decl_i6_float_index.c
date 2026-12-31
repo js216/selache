@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-int a[3] = { [1.0] = 1 };
+int a[3] = { [1.0] = 1 }; /* @error "an array designator of.*\(C99 6\.7\.8p6\)" */
 
 int test_main(void)
 {

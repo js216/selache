@@ -4,4 +4,4 @@
 
 /* @rejects */
 
-struct S { int f : 0; };
+struct S { int f : 0; }; /* @error "a named bit-field of.*\(C99 6\.7\.2\.1p3\)" */

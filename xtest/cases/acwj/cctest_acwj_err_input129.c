@@ -10,7 +10,7 @@
 int x= 6;
 
 int main() {
-  printf("%d\n", x++ ++);
+  printf("%d\n", x++ ++); /* @error "postfix increment or decrement.*\(C99 6\.5\.2\.4p1\)" */
   return(0);
 }
 

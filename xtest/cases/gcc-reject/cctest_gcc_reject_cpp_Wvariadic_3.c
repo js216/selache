@@ -9,6 +9,6 @@
 /* { dg-options "-std=iso9899:1999 -pedantic -Werror" } */
 
 #define f(x,...)
-#define g(x,y...)	/* { dg-error "variadic" } */
+#define g(x,y...)	/* { dg-error "variadic" } */ /* @error "among the parameters of.*\(C99 6\.10p1\)" */
 int not_empty;
 /* { dg-message "warnings being treated as errors" "" { target *-*-* } 0 } */

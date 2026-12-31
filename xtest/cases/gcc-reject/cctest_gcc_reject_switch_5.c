@@ -22,7 +22,7 @@ f (int a, double d, void *p)
     }
   switch (a)
     {
-    case (void *)0: ; /* { dg-error "pointers are not permitted as case values" } */
+    case (void *)0: ; /* { dg-error "pointers are not permitted as case values" } */ /* @error "a case label that.*\(C99 6\.8\.4\.2p3\)" */
     }
   switch (a)
     {

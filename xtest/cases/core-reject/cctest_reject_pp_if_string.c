@@ -4,6 +4,6 @@
 
 /* @rejects */
 
-#if "a"
+#if "a" /* @error "a string literal.*\(C99 6\.10\.1p1, 6\.6p6\)" */
 #endif
 int x;

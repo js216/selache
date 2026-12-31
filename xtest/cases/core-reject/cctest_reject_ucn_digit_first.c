@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-int \u0661x;
+int \u0661x; /* @error "an identifier starting with.*\(C99 6\.4\.2\.1p3\)" */
 
 int test_main(void)
 {

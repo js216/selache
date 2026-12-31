@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-int f(a, b) int a; { return a; }
+int f(a, b) int a; { return a; } /* @error "parameter.*\(C99 6\.9\.1p6\)" */
 
 int test_main(void)
 {

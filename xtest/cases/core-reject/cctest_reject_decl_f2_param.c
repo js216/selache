@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-void f(inline int a);
+void f(inline int a); /* @error "inline on a parameter.*\(C99 6\.7\.4p2\)" */
 
 int test_main(void)
 {

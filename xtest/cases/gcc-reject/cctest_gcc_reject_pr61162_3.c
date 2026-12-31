@@ -10,7 +10,7 @@
 int
 fn4 (int *a)
 {
-  return a; /* { dg-error "10:returning 'int \\*' from a function with return type 'int' makes integer from pointer without a cast" } */
+  return a; /* { dg-error "10:returning 'int \\*' from a function with return type 'int' makes integer from pointer without a cast" } */ /* @error "a pointer converted to.*\(C99 6\.5\.16\.1p1\)" */
 }
 
 int *

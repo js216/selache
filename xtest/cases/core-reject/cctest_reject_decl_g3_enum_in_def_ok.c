@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-enum e { A = sizeof(enum e *) };
+enum e { A = sizeof(enum e *) }; /* @error "before its enumerators.*\(C99 6\.7\.2\.3p3\)" */
 
 int test_main(void)
 {

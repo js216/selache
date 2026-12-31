@@ -4,4 +4,4 @@
 
 /* @rejects */
 
-int x = 09;
+int x = 09; /* @error "an octal constant with.*\(C99 6\.4\.4\.1p1\)" */

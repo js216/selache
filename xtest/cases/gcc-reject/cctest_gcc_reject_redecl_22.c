@@ -12,5 +12,5 @@ int f (void)
 {
   int (*p) (void) = 0; // { dg-note "" }
   return p ();
-  int p = 1; // { dg-error "" }
+  int p = 1; // { dg-error "" } /* @error "declared twice in one.*\(C99 6\.7p3\)" */
 }

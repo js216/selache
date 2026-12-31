@@ -9,5 +9,5 @@
 /* { dg-do compile } */
 /* { dg-options "" } */
 
-int f[100.0];	/* { dg-error "has non-integer type" } */
+int f[100.0];	/* { dg-error "has non-integer type" } */ /* @error "an array size of.*\(C99 6\.7\.5\.2p1\)" */
                 /* { dg-bogus "variably modified .f. at file scope" "" { target *-*-* } .-1 } */

@@ -15,6 +15,6 @@ int x;
 void
 foo (void)
 {
-  (char) x = 1; /* { dg-bogus "warning" "warning in place of error" } */
+  (char) x = 1; /* { dg-bogus "warning" "warning in place of error" } */ /* @error "assignment to what is.*\(C99 6\.5\.16p2\)" */
   /* { dg-error "lvalue" "cast as lvalue" { target *-*-* } .-1 } */
 }

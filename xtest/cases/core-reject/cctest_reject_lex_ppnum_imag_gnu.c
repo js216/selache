@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-double _Complex v = 1i;
+float _Complex v = 1i; /* @error "a preprocessing number that.*\(C99 6\.4p2, 6\.4\.8\)" */
 
 int test_main(void)
 {

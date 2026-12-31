@@ -10,7 +10,7 @@
 
 struct S;
 char foo (struct S *);
-struct S a;	/* { dg-error "storage size of 'a' isn't known" } */
+struct S a;	/* { dg-error "storage size of 'a' isn't known" } */ /* @error "storage size of.*\(C99 6\.9\.2p2\)" */
 int b;
 
 void

@@ -134,3 +134,129 @@ pub enum Token {
     // Special
     Eof,
 }
+
+impl Token {
+    /// The token as a diagnostic names it: its spelling in backticks, or
+    /// what it is where it has none of its own.
+    pub fn describe(&self) -> String {
+        let spelled = match self {
+            Token::IntLit(v, s) => {
+                let suffix = match s {
+                    IntSuffix::None => "",
+                    IntSuffix::U => "u",
+                    IntSuffix::L => "l",
+                    IntSuffix::UL => "ul",
+                    IntSuffix::LL => "ll",
+                    IntSuffix::Ull => "ull",
+                };
+                format!("{v}{suffix}")
+            }
+            Token::FloatLit(v) => format!("{v}f"),
+            Token::DoubleLit(v) => format!("{v}"),
+            Token::StringLit(_) | Token::WideStringLit(_) => return "a string literal".to_string(),
+            Token::CharLit(_) => return "a character constant".to_string(),
+            Token::Ident(n) => n.clone(),
+            Token::Eof => return "the end of the file".to_string(),
+            other => other.spelling().to_string(),
+        };
+        format!("`{spelled}`")
+    }
+
+    /// A keyword's or punctuator's spelling.
+    fn spelling(&self) -> &'static str {
+        match self {
+            Token::Int => "int",
+            Token::Void => "void",
+            Token::Char => "char",
+            Token::Short => "short",
+            Token::Long => "long",
+            Token::Float => "float",
+            Token::Double => "double",
+            Token::Unsigned => "unsigned",
+            Token::Signed => "signed",
+            Token::Struct => "struct",
+            Token::Union => "union",
+            Token::Enum => "enum",
+            Token::Typedef => "typedef",
+            Token::Const => "const",
+            Token::Static => "static",
+            Token::Extern => "extern",
+            Token::Volatile => "volatile",
+            Token::Register => "register",
+            Token::Auto => "auto",
+            Token::Bool => "_Bool",
+            Token::Complex => "_Complex",
+            Token::Imaginary => "_Imaginary",
+            Token::Inline => "inline",
+            Token::Noreturn => "_Noreturn",
+            Token::Restrict => "restrict",
+            Token::Return => "return",
+            Token::If => "if",
+            Token::Else => "else",
+            Token::While => "while",
+            Token::For => "for",
+            Token::Do => "do",
+            Token::Switch => "switch",
+            Token::Case => "case",
+            Token::Default => "default",
+            Token::Break => "break",
+            Token::Continue => "continue",
+            Token::Goto => "goto",
+            Token::Sizeof => "sizeof",
+            Token::Plus => "+",
+            Token::Minus => "-",
+            Token::Star => "*",
+            Token::Slash => "/",
+            Token::Percent => "%",
+            Token::Amp => "&",
+            Token::Pipe => "|",
+            Token::Caret => "^",
+            Token::Tilde => "~",
+            Token::Bang => "!",
+            Token::Shl => "<<",
+            Token::Shr => ">>",
+            Token::Eq => "==",
+            Token::Ne => "!=",
+            Token::Lt => "<",
+            Token::Gt => ">",
+            Token::Le => "<=",
+            Token::Ge => ">=",
+            Token::And => "&&",
+            Token::Or => "||",
+            Token::Assign => "=",
+            Token::Arrow => "->",
+            Token::Dot => ".",
+            Token::PlusPlus => "++",
+            Token::MinusMinus => "--",
+            Token::PlusAssign => "+=",
+            Token::MinusAssign => "-=",
+            Token::StarAssign => "*=",
+            Token::SlashAssign => "/=",
+            Token::PercentAssign => "%=",
+            Token::AmpAssign => "&=",
+            Token::PipeAssign => "|=",
+            Token::CaretAssign => "^=",
+            Token::ShlAssign => "<<=",
+            Token::ShrAssign => ">>=",
+            Token::Question => "?",
+            Token::Colon => ":",
+            Token::Ellipsis => "...",
+            Token::LParen => "(",
+            Token::RParen => ")",
+            Token::LBrace => "{",
+            Token::RBrace => "}",
+            Token::LBracket => "[",
+            Token::RBracket => "]",
+            Token::Semicolon => ";",
+            Token::Comma => ",",
+            Token::IntLit(..)
+            | Token::FloatLit(_)
+            | Token::DoubleLit(_)
+            | Token::StringLit(_)
+            | Token::WideStringLit(_)
+            | Token::CharLit(_)
+            | Token::Ident(_)
+            | Token::Eof => "",
+        }
+    }
+}

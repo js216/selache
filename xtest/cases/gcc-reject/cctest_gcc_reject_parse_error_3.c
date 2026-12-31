@@ -9,7 +9,7 @@
 /* { dg-do compile } */
 
 void c_direct(par)
-     void *par = &&lab; /* { dg-error "is initialized|non-standard|outside of" } */
+     void *par = &&lab; /* { dg-error "is initialized|non-standard|outside of" } */ /* @error "an initializer for parameter.*\(C99 6\.9\.1p6\)" */
 {}
 
 void foo(p, q)

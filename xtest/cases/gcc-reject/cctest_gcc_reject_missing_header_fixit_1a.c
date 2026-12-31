@@ -16,7 +16,7 @@
 
 void test (int i, int j)
 {
-  printf ("%i of %i\n", i, j); /* { dg-error "implicit declaration" } */
+  printf ("%i of %i\n", i, j); /* { dg-error "implicit declaration" } */ /* @error "implicit declaration of function.*\(C99 6\.5\.1p2, 6\.5\.2\.2p1\)" */
   /* { dg-message "include '<stdio.h>' or provide a declaration of 'printf'" "" { target *-*-* } .-1 } */
   /* { dg-warning "incompatible implicit declaration of built-in function 'printf'" "" { target *-*-* } .-2 } */
 }

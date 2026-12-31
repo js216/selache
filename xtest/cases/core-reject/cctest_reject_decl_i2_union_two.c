@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-union u { int a; int b; } x = { 1, 2 };
+union u { int a; int b; } x = { 1, 2 }; /* @error "too many positional initializers.*\(C99 6\.7\.8p2\)" */
 
 int test_main(void)
 {

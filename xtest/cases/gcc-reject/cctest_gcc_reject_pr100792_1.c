@@ -13,5 +13,5 @@
 void
 f ()
 {
-  __asm__ ("" : : "m" (({ __asm__ (""); }))); /* { dg-error "memory input 0 is not directly addressable" } */
+  __asm__ ("" : : "m" (({ __asm__ (""); }))); /* { dg-error "memory input 0 is not directly addressable" } */ /* @error "expected `\)`, got `:`" */
 }

@@ -9,5 +9,5 @@ extern struct t x;
 
 int test_main(void)
 {
-    return (int)sizeof x;
+    return (int)sizeof x; /* @error "sizeof of an incomplete.*\(C99 6\.5\.3\.4p1\)" */
 }

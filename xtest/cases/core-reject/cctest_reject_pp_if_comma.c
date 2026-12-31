@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-#if (1, 2)
+#if (1, 2) /* @error "a comma operator evaluated.*\(C99 6\.6p3, 6\.10\.1p1\)" */
 #endif
 int v;
 

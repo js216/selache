@@ -7,7 +7,7 @@
 
 /* { dg-options "-fdiagnostics-show-caret" } */
 
-#endfi /* { dg-error "invalid preprocessing directive #endfi; did you mean #endif?" } */
+#endfi /* { dg-error "invalid preprocessing directive #endfi; did you mean #endif?" } */ /* @error "#endfi.*\(C99 6\.10\)" */
 
 /* Verify that we offer fix-it hints.  */
 /* { dg-begin-multiline-output "" }

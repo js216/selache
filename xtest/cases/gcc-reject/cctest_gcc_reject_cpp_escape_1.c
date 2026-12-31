@@ -14,7 +14,7 @@
 
    Neil Booth, 22 May 2001.  */
 
-#if '\x'	/* { dg-error "no following" "\x with no digits" } */
+#if '\x'	/* { dg-error "no following" "\x with no digits" } */ /* @error "a.*\(C99 6\.4\.4\.4p1\)" */
 #endif
 #if '\x400'	/* { dg-error "out of range" "\x out of range" } */
 #endif

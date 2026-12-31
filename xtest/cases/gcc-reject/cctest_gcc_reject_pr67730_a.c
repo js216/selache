@@ -14,5 +14,5 @@
 void
 fn1 (void)
 {
-  return NULL; /* { dg-error "10:.return. with a value" } */
+  return NULL; /* { dg-error "10:.return. with a value" } */ /* @error "an expression returned from.*\(C99 6\.8\.6\.4p1\)" */
 }

@@ -11,5 +11,5 @@ PATTERN:
 .
 */
 
-#endif
+#endif /* @error "#endif without #if" */
 

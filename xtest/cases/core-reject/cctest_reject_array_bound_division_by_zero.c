@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-int a[(1 / 0) || 1];
+int a[(1 / 0) || 1]; /* @error "a constant expression whose.*\(C99 6\.6p4\)" */
 
 int test_main(void)
 {

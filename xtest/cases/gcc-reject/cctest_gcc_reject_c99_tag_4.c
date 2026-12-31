@@ -10,6 +10,6 @@
 /* { dg-do compile } */
 /* { dg-options "-std=c99 -pedantic-errors" } */
 
-enum e1; /* { dg-error "ISO C forbids forward references to 'enum' types" } */
+enum e1; /* { dg-error "ISO C forbids forward references to 'enum' types" } */ /* @error "before its enumerators.*\(C99 6\.7\.2\.3p3\)" */
 enum e2 { E };
 enum e2; /* { dg-error "empty declaration of 'enum' type does not redeclare tag" } */

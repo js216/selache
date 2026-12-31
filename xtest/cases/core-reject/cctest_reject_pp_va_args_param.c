@@ -4,5 +4,5 @@
 
 /* @rejects */
 
-#define F(__VA_ARGS__) 1
+#define F(__VA_ARGS__) 1 /* @error "__VA_ARGS__ as a parameter.*\(C99 6\.10\.3p5\)" */
 int x;

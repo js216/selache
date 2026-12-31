@@ -5,7 +5,7 @@
 /* @rejects */
 
 #define F(x) x
-#define F(y) y
+#define F(y) y /* @error "macro F redefined differently.*\(C99 6\.10\.3p2\)" */
 int v = F(1);
 
 int test_main(void)

@@ -9,4 +9,4 @@
 /* { dg-do compile } */
 
 void foo () { }
-int foo[] = { 0 }; /* { dg-error ".foo. redeclared as different kind of symbol" } */
+int foo[] = { 0 }; /* { dg-error ".foo. redeclared as different kind of symbol" } */ /* @error "redeclared as a different.*\(C99 6\.7p3, 6\.7p4\)" */

@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-register int x;
+register int x; /* @error "register or auto at.*\(C99 6\.9p2\)" */
 
 int test_main(void)
 {

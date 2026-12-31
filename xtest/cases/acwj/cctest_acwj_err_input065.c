@@ -6,4 +6,4 @@
 /* @rejects */
 
 enum fred { x, y, z };
-enum fred { a, b };
+enum fred { a, b }; /* @error "tag.*\(C99 6\.7\.2\.3p1\)" */

@@ -11,7 +11,7 @@
 /* { dg-do compile } */
 /* { dg-options "-pedantic-errors" } */
 
-struct s0 {}; /* { dg-error "struct has no members" } */
+struct s0 {}; /* { dg-error "struct has no members" } */ /* @error "a struct or union.*\(C99 6\.7\.2\.1p1\)" */
 union u0 {}; /* { dg-error "union has no members" } */
 struct s1 { int : 1; }; /* { dg-error "struct has no named members" } */
 union u1 { int : 1; }; /* { dg-error "union has no named members" } */

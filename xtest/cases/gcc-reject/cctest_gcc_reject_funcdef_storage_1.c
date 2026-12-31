@@ -10,7 +10,7 @@
 void
 flarm(void)
 {
-  static void foo();  /* { dg-error "invalid storage class" } */
+  static void foo();  /* { dg-error "invalid storage class" } */ /* @error "block-scope function.*\(C99 6\.7\.1p5\)" */
 
   foo();
 }

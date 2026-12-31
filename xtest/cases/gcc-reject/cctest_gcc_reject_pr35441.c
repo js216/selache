@@ -12,7 +12,7 @@
 
 void foo1(char **p, char **q)
 {
-  (p - q)();			/* { dg-error "is not a function" } */
+  (p - q)();			/* { dg-error "is not a function" } */ /* @error "a call of what.*\(C99 6\.5\.2\.2p1\)" */
 }
 
 void foo2(double x, double y)

@@ -17,7 +17,7 @@ foo (void)
   struct X *pointer = &x;
   struct Y *yp = &y;
   struct X **pointerpointer = &pointer;
-  int i = *pointerpointer->member;	/* { dg-error "'pointerpointer' is a pointer to pointer; did you mean to dereference it before applying '->' to it\\\?" } */
+  int i = *pointerpointer->member;	/* { dg-error "'pointerpointer' is a pointer to pointer; did you mean to dereference it before applying '->' to it\\\?" } */ /* @error "of what is no.*\(C99 6\.5\.2\.3p2\)" */
 /* { dg-begin-multiline-output "" }
    int i = *pointerpointer->member;
                           ^~

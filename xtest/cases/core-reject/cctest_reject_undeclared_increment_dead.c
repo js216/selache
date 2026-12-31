@@ -7,6 +7,6 @@
 int test_main(void)
 {
     if (0)
-        zz++;
+        zz++; /* @error "undeclared.*\(C99 6\.5\.1p2\)" */
     return 0;
 }

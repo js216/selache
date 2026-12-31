@@ -20,7 +20,7 @@ extern char *index(const char *,int); /* { dg-message "previous declaration of '
 
 /* This changes the type of "index", which is both a builtin and an
    explicit decl.  */
-int index; /* { dg-error "redeclared as different kind of symbol" } */
+int index; /* { dg-error "redeclared as different kind of symbol" } */ /* @error "redeclared as a different.*\(C99 6\.7p3, 6\.7p4\)" */
 
 /* This changes the type of "memchr", which is only a builtin.  */
 int memchr; /* { dg-warning "built-in function 'memchr' declared as non-function" } */

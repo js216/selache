@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-enum e { A }; enum e x; int x;
+enum e { A }; enum e x; int x; /* @error "conflicting types for.*\(C99 6\.7p4, 6\.2\.7p2\)" */
 
 int test_main(void)
 {

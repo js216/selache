@@ -9,5 +9,5 @@ struct S { int f : 3; };
 int test_main(void)
 {
     struct S s;
-    return sizeof s.f;
+    return sizeof s.f; /* @error "sizeof of a bit-field.*\(C99 6\.5\.3\.4p1\)" */
 }

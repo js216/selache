@@ -4,4 +4,4 @@
 
 /* @rejects */
 
-restrict int x;
+restrict int x; /* @error "restrict on a type.*\(C99 6\.7\.3p2\)" */

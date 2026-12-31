@@ -14,7 +14,7 @@
 /* { dg-options "-O2 -std=iso9899:1999 -pedantic-errors" } */
 
 /* Constraint violation (trivial case, where function is used).  */
-static void f0(void); /* { dg-error "used but never defined" } */
+static void f0(void); /* { dg-error "used but never defined" } */ /* @error "a static function.*\(C99 6\.9p3\)" */
 void g0(void) { f0(); }
 
 /* Constraint violation.  */

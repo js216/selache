@@ -109,7 +109,7 @@ f43 (a)
 }
 
 /* Test rejection of static and type qualifiers in non-parameter contexts.  */
-int x[const 2]; /* { dg-bogus "warning" "warning in place of error" } */
+int x[const 2]; /* { dg-bogus "warning" "warning in place of error" } */ /* @error "static or a qualifier.*\(C99 6\.7\.5\.2p1\)" */
 /* { dg-error "non-parameter" "quals in non-parm array" { target *-*-* } .-1 } */
 int y[static 2]; /* { dg-bogus "warning" "warning in place of error" } */
 /* { dg-error "non-parameter" "static in non-parm array" { target *-*-* } .-1 } */

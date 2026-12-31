@@ -9,5 +9,5 @@
 /* { dg-do compile } */
 /* { dg-options "-fpermissive -w" } */
 void **a, **b; /* { dg-note "" } */
-c(){b = a;}  
+c(){b = a;}   /* @error "a declaration of.*\(C99 6\.7\.2p2\)" */
 a = /* { dg-error "" } */

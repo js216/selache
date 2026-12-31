@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-typedef int T; T int x;
+typedef int T; T int x; /* @error "after type specifiers it.*\(C99 6\.7\.2p2\)" */
 
 int test_main(void)
 {

@@ -14,7 +14,7 @@
 typedef char T[];
 struct str { int len; T s; };
 
-struct str a = { 2, "a" };
+struct str a = { 2, "a" }; /* @error "field s.*\(C99 6\.7\.2\.1p16\)" */
 
 void foo()
 {

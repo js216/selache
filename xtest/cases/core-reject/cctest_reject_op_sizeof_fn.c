@@ -8,5 +8,5 @@ int f(void);
 
 int test_main(void)
 {
-    return sizeof f;
+    return sizeof f; /* @error "sizeof of a function.*\(C99 6\.5\.3\.4p1\)" */
 }

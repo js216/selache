@@ -4,4 +4,4 @@
 
 /* @rejects */
 
-int *p = &nowhere;
+int *p = &nowhere; /* @error "undeclared.*\(C99 6\.5\.1p2\)" */

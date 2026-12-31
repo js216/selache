@@ -7,5 +7,5 @@
 
 /* PR c/14069 */
 /* { dg-do compile } */
-struct S { int a; char b[]; char *c; }; /* { dg-error "" "flexible array member not" } */
+struct S { int a; char b[]; char *c; }; /* { dg-error "" "flexible array member not" } */ /* @error "flexible array member.*\(C99 6\.7\.2\.1p2\)" */
 struct S s = { .b = "foo", .c = .b }; /* { dg-error "" "parse error before" } */

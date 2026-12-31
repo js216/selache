@@ -422,7 +422,129 @@ pub enum Stmt {
     Continue,
     Goto(String),
     Label(String, Box<Stmt>),
+    /// Where the next statement starts, for diagnostics: the parser puts
+    /// one before each statement of a block, and the unit's constraint
+    /// checks read them; `strip_locs` takes them all out before any pass
+    /// that rewrites the AST, so no pass after the checks sees one.
+    Line(Loc),
 }
+
+/// Every statement in `stmts`, nested ones too, in source order, each
+/// with the place the last `Stmt::Line` before it gave.
+pub fn walk_placed<'a>(stmts: &'a [Stmt], at: &mut Option<&'a Loc>, f: &mut dyn FnMut(&'a Stmt, Option<&'a Loc>)) {
+    for s in stmts {
+        if let Stmt::Line(l) = s {
+            *at = Some(l);
+            continue;
+        }
+        f(s, *at);
+        match s {
+            Stmt::Label(_, inner) => walk_placed(std::slice::from_ref(inner.as_ref()), at, f),
+            Stmt::If { then_body, else_body, .. } => {
+                walk_placed(then_body, at, f);
+                if let Some(b) = else_body {
+                    walk_placed(b, at, f);
+                }
+            }
+            Stmt::For { init, body, .. } => {
+                if let Some(i) = init {
+                    walk_placed(std::slice::from_ref(i.as_ref()), at, f);
+                }
+                walk_placed(body, at, f);
+            }
+            Stmt::While { body, .. } | Stmt::DoWhile { body, .. } | Stmt::Block(body) | Stmt::DeclGroup(body) | Stmt::Switch { body, .. } => {
+                walk_placed(body, at, f);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The expressions `s` holds itself, not those of the statements in it.
+pub fn own_exprs(s: &Stmt) -> Vec<&Expr> {
+    match s {
+        Stmt::Return(Some(e)) | Stmt::Expr(e) | Stmt::CaseLabel(e) => vec![e],
+        Stmt::VarDecl { init, vla_dim, .. } => init.iter().chain(vla_dim.iter().flat_map(VlaDims::exprs)).collect(),
+        Stmt::Typedef { vla_dim, .. } => vla_dim.iter().flat_map(VlaDims::exprs).collect(),
+        Stmt::If { cond, .. } | Stmt::While { cond, .. } | Stmt::DoWhile { cond, .. } => vec![cond],
+        Stmt::Switch { expr, .. } => vec![expr],
+        Stmt::For { cond, step, .. } => cond.iter().chain(step.iter()).collect(),
+        Stmt::Return(None)
+        | Stmt::Block(_)
+        | Stmt::DeclGroup(_)
+        | Stmt::EnumDecl(_)
+        | Stmt::DefaultLabel
+        | Stmt::Break
+        | Stmt::Continue
+        | Stmt::Goto(_)
+        | Stmt::Label(..)
+        | Stmt::Line(_) => Vec::new(),
+    }
+}
+
+/// Takes every `Stmt::Line` out of the unit's function bodies.
+pub fn strip_locs(unit: &mut TranslationUnit) {
+    for f in &mut unit.functions {
+        strip_locs_in(&mut f.body);
+    }
+}
+
+fn strip_locs_in(stmts: &mut Vec<Stmt>) {
+    stmts.retain(|s| !matches!(s, Stmt::Line(_)));
+    for s in stmts {
+        strip_locs_at(s);
+    }
+}
+
+fn strip_locs_at(s: &mut Stmt) {
+    match s {
+        Stmt::If { then_body, else_body, .. } => {
+            strip_locs_in(then_body);
+            if let Some(e) = else_body {
+                strip_locs_in(e);
+            }
+        }
+        Stmt::For { init, body, .. } => {
+            if let Some(i) = init {
+                strip_locs_at(i);
+            }
+            strip_locs_in(body);
+        }
+        Stmt::While { body, .. }
+        | Stmt::DoWhile { body, .. }
+        | Stmt::Block(body)
+        | Stmt::DeclGroup(body)
+        | Stmt::Switch { body, .. } => strip_locs_in(body),
+        Stmt::Label(_, inner) => strip_locs_at(inner),
+        Stmt::Return(_)
+        | Stmt::Expr(_)
+        | Stmt::VarDecl { .. }
+        | Stmt::EnumDecl(_)
+        | Stmt::Typedef { .. }
+        | Stmt::CaseLabel(_)
+        | Stmt::DefaultLabel
+        | Stmt::Break
+        | Stmt::Continue
+        | Stmt::Goto(_)
+        | Stmt::Line(_) => {}
+    }
+}
+
+/// A place in the source: a line and the file it is in.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Loc {
+    pub line: u32,
+    pub file: std::sync::Arc<str>,
+}
+
+impl Loc {
+    /// `msg` as an error at this place.
+    #[must_use]
+    pub fn error(&self, msg: String) -> crate::error::Error {
+        crate::error::Error::Preprocess { file: self.file.to_string(), line: self.line, msg }
+    }
+}
+
 
 /// The name an `asm` statement's call is given: `ASM_CALL_PREFIX` and its
 /// index in `TranslationUnit::asm_specs`.  The parser turns the statement
@@ -492,6 +614,8 @@ pub struct GlobalDecl {
     pub init: Option<Expr>,
     pub is_static: bool,
     pub is_extern: bool,
+    /// Where its declarator starts, for diagnostics.
+    pub loc: Option<Loc>,
 }
 
 #[derive(Debug, Clone, PartialEq)]

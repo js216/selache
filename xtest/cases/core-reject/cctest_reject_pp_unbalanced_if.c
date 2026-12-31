@@ -4,5 +4,5 @@
 
 /* @rejects */
 
-#if 1
+#if 1 /* @error "an #if with no.*\(C99 6\.10p1\)" */
 int x;

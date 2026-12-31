@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-int a[1.5];
+int a[1.5]; /* @error "an array size of.*\(C99 6\.7\.5\.2p1\)" */
 
 int test_main(void)
 {

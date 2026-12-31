@@ -14,5 +14,5 @@ void
 f (void)
 {
   const int m = 1;
-  ((void)(sizeof(struct { int i:!!m; }))); /* { dg-error "not an integer constant expression" } */
+  ((void)(sizeof(struct { int i:!!m; }))); /* { dg-error "not an integer constant expression" } */ /* @error "bitfield width is not.*\(C99 6\.7\.2\.1p3\)" */
 }

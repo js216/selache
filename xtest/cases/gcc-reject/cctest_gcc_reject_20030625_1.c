@@ -11,6 +11,6 @@
 
 typedef struct _foo foo;
 struct _foo {
-  struct _moo moo;	/* { dg-error "moo" "has incomplete type" } */
+  struct _moo moo;	/* { dg-error "moo" "has incomplete type" } */ /* @error "field.*\(C99 6\.7\.2\.1p2\)" */
 };
 

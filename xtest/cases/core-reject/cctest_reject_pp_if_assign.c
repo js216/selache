@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-#if A = 1
+#if A = 1 /* @error "an assignment.*\(C99 6\.6p3, 6\.10\.1p1\)" */
 #endif
 int v;
 

@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-struct s { struct s { int a; } m; };
+struct s { struct s { int a; } m; }; /* @error "tag.*\(C99 6\.7\.2\.3p1\)" */
 
 int test_main(void)
 {

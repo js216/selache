@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-int x; int a[2] = { 0, x };
+int x; int a[2] = { 0, x }; /* @error "initializer element is not.*\(C99 6\.7\.8p4, 6\.6p7\)" */
 
 int test_main(void)
 {

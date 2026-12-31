@@ -26,7 +26,7 @@ union u
 /* Old-style named initializers.  */
 
 struct foo old_style_f = {
- foa: 1, /* { dg-error ".struct foo. has no member named .foa.; did you mean .foo." } */
+ foa: 1, /* { dg-error ".struct foo. has no member named .foa.; did you mean .foo." } */ /* @error "expected `\}`, got `:`" */
 /* { dg-begin-multiline-output "" }
   foa: 1,
   ^~~

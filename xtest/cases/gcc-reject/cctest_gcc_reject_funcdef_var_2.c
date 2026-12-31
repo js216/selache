@@ -14,5 +14,5 @@
 
 int foo;
 /* { dg-message "note: previous declaration" "previous declaration" { target *-*-* } .-1 } */
-void foo () {} /* { dg-error "redeclared as different kind of symbol" } */
+void foo () {} /* { dg-error "redeclared as different kind of symbol" } */ /* @error "redeclared as a different.*\(C99 6\.7p3, 6\.7p4\)" */
 /* { dg-warning "no previous prototype" "no previous prototype" { target *-*-* } .-1 } */

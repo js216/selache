@@ -18,7 +18,7 @@ char arr0[1];
    a gcc extension, but it should work like any other constant.  */
 extern char arr1[1];
 char arr1[1];
-extern char arr2[0];
+extern char arr2[0]; /* @error "array size must be.*\(C99 6\.7\.5\.2p1\)" */
 char arr2[0];
 extern char arr3[0];            /* { dg-message "note: previous declaration" } */
 char arr3[1];                   /* { dg-error "conflicting types" } */

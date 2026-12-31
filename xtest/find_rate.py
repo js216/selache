@@ -64,7 +64,7 @@ DATED = re.compile(r"\d{4}-\d\d-\d\d[T ]\d\d:\d\d:\d\d")
 # verdicts that are not finds, by log form
 OK = {"PASS", "SIMOK", "SKIP", "REFUSED"}
 NOT_CASES = {"REJECT", "GENFAIL"}
-INVALID_FINDS = {"ACCEPTED", "REFUSED", "CRASH", "HANG", "NODIAG"}
+INVALID_FINDS = {"ACCEPTED", "REFUSED", "CRASH", "HANG", "NODIAG", "WRONGLINE", "WRONGWHY"}
 INFRA = re.compile(r"I/O error|No such file or directory|ssh exit|Broken pipe|nonexistent directory"
                    r"|never reached the board|Connection (refused|reset|timed out)|No space left"
                    r"|Cannot allocate memory|Resource temporarily unavailable|board busy")

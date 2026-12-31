@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-float x = 1f;
+float x = 1f; /* @error "a floating suffix on.*\(C99 6\.4\.4\.2p1\)" */
 
 int test_main(void)
 {

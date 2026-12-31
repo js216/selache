@@ -4,4 +4,4 @@
 
 /* @rejects */
 
-int c = '\777';
+int c = '\777'; /* @error "octal escape sequence out.*\(C99 6\.4\.4\.4p9\)" */

@@ -16,7 +16,7 @@ struct foo
 
 int test (struct foo *ptr)
 {
-  return ptr->m_bar; /* { dg-error "'struct foo' has no member named 'm_bar'; did you mean 'bar'?" } */
+  return ptr->m_bar; /* { dg-error "'struct foo' has no member named 'm_bar'; did you mean 'bar'?" } */ /* @error "of a member the.*\(C99 6\.5\.2\.3p2\)" */
 }
 
 int test2 (void)

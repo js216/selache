@@ -10,5 +10,5 @@
 /* { dg-do compile } */
 /* { dg-options "-std=iso9899:1999 -pedantic-errors" } */
 
-restrict struct s; /* { dg-error "restrict" } */
+restrict struct s; /* { dg-error "restrict" } */ /* @error "restrict on a type.*\(C99 6\.7\.3p2\)" */
 restrict union u; /* { dg-error "restrict" } */

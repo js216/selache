@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-#error stop
+#error stop /* @error "#error stop" */
 int v;
 
 int test_main(void)

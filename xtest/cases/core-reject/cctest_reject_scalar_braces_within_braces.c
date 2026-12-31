@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-int a = {{1}};
+int a = {{1}}; /* @error "braces within braces for.*\(C99 6\.7\.8p11\)" */
 
 int test_main(void)
 {

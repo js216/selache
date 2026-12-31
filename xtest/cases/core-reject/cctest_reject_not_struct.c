@@ -5,4 +5,4 @@
 /* @rejects */
 
 struct s { int a; };
-int f(struct s v) { return !v; }
+int f(struct s v) { return !v; } /* @error "! of a structure.*\(C99 6\.5\.3\.3p1\)" */

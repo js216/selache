@@ -22,7 +22,7 @@ float fv;
 void
 f (void)
 {
-  (int []) p; /* { dg-error "cast specifies array type" } */
+  (int []) p; /* { dg-error "cast specifies array type" } */ /* @error "a cast to a.*\(C99 6\.5\.4p2\)" */
   (int ()) p; /* { dg-error "cast specifies function type" } */
   (struct s) sv; /* { dg-error "ISO C forbids casting nonscalar to the same type" } */
   (union u) uv; /* { dg-error "ISO C forbids casting nonscalar to the same type" } */

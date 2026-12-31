@@ -5,7 +5,7 @@
 /* @rejects */
 
 #if 1
-#else junk
+#else junk /* @error "tokens after #else.*\(C99 6\.10p1\)" */
 #endif
 int v;
 

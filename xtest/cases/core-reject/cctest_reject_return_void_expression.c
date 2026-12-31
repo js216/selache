@@ -8,7 +8,7 @@ void g(void);
 
 void f(void)
 {
-    return g();
+    return g(); /* @error "an expression returned from.*\(C99 6\.8\.6\.4p1\)" */
 }
 
 int test_main(void)

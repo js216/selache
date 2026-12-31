@@ -6,7 +6,7 @@
 
 #if 0
 #else
-#elif 1
+#elif 1 /* @error "#elif after #else.*\(C99 6\.10p1\)" */
 #endif
 int v;
 

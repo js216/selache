@@ -5,7 +5,7 @@
 /* @rejects */
 
 struct s { int a; }; union u { int a; }; void v(void); int arr[2]; float fl; float _Complex z; int *p; unsigned char uc; long long ll;
-void f(void) { break; }
+void f(void) { break; } /* @error "break outside a loop.*\(C99 6\.8\.6\.3\)" */
 
 int test_main(void)
 {

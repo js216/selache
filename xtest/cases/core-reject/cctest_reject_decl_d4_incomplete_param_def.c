@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-struct t; void f(struct t a) { }
+struct t; void f(struct t a) { } /* @error "a parameter of.*\(C99 6\.7\.5\.3p4\)" */
 
 int test_main(void)
 {

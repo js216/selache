@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-void f(int n) { int a[n] = { 0 }; }
+void f(int n) { int a[n] = { 0 }; } /* @error "a variable-length array.*\(C99 6\.7\.8p3\)" */
 
 int test_main(void)
 {

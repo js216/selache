@@ -6,5 +6,5 @@
 /* @rejects */
 
 int main() {
-  int y= (void) x;
+  int y= (void) x; /* @error "initialized from a void.*\(C99 6\.7\.8p11\)" */
 }

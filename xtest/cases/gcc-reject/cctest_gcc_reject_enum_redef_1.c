@@ -6,7 +6,7 @@
 /* @rejects */
 
 enum a { A };
-enum a { B }; /* { dg-bogus "nested redefinition" } */
+enum a { B }; /* { dg-bogus "nested redefinition" } */ /* @error "tag.*\(C99 6\.7\.2\.3p1\)" */
 /* { dg-error "redeclaration of 'enum a'" "" { target *-*-* } .-1 } */
 
 enum empty {}; /* { dg-error "empty enum is invalid" } */

@@ -11,6 +11,6 @@
 void foo()
 {
     goto L;
-    if (0..) { L: ; }  // { dg-error "too many decimal points" }
+    if (0..) { L: ; }  // { dg-error "too many decimal points" } /* @error "a preprocessing number that.*\(C99 6\.4p2, 6\.4\.8\)" */
 }
 

@@ -16,5 +16,5 @@ func(void)
 {
   FOO(i
       = 4)
-  else;  /* { dg-error "'else' without a previous 'if'" "error on this line" } */ 
+  else;  /* { dg-error "'else' without a previous 'if'" "error on this line" } */  /* @error "expected an expression, got `else`" */
 }

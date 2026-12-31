@@ -21,7 +21,7 @@ int d;
 void
 bar (void)
 {
-  &((foo ()).c); /* { dg-bogus "warning" "warning in place of error" } */
+  &((foo ()).c); /* { dg-bogus "warning" "warning in place of error" } */ /* @error "& of what is.*\(C99 6\.5\.3\.2p1\)" */
   &((d ? b : c).c); /* { dg-bogus "warning" "warning in place of error" } */
   &((d, b).c); /* { dg-bogus "warning" "warning in place of error" } */
   &((a = b).c); /* { dg-bogus "warning" "warning in place of error" } */

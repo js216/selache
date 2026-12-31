@@ -12,4 +12,4 @@ int x;
 
 /* { dg-error "parenthesized" "parenthesized" { target *-*-* } .+2 } */
 /* { dg-error "expected" "expected" { target *-*-* } .+1 } */
-_Pragma
+_Pragma /* @error "_Pragma takes one string.*\(C99 6\.10\.9p1\)" */

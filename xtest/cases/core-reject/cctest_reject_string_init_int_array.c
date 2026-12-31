@@ -4,4 +4,4 @@
 
 /* @rejects */
 
-int a[2] = "ab";
+int a[2] = "ab"; /* @error "a string literal for.*\(C99 6\.7\.8p14, 6\.5\.16\.1p1\)" */

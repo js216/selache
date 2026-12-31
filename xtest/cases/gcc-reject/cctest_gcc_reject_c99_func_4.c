@@ -13,5 +13,5 @@
 void
 foo (void)
 {
-  char *p = __func__; /* { dg-error "discards" "__func__ pointer to const" } */
+  char *p = __func__; /* { dg-error "discards" "__func__ pointer to const" } */ /* @error "a pointer conversion that.*\(C99 6\.5\.16\.1p1\)" */
 }

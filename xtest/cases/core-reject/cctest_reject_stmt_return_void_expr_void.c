@@ -5,7 +5,7 @@
 /* @rejects */
 
 struct s { int a; }; union u { int a; }; void v(void); int arr[2]; float fl; float _Complex z; int *p; unsigned char uc; long long ll;
-void g(void); void f(void) { return g(); }
+void g(void); void f(void) { return g(); } /* @error "an expression returned from.*\(C99 6\.8\.6\.4p1\)" */
 
 int test_main(void)
 {

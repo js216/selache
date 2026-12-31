@@ -14,6 +14,6 @@ typedef union U TU;
 void
 foo (void)
 {
-  (TS) { }; /* { dg-error "invalid use of incomplete typedef" } */
+  (TS) { }; /* { dg-error "invalid use of incomplete typedef" } */ /* @error "an empty initializer list.*\(C99 6\.7\.8p1\)" */
   (TU) { }; /* { dg-error "invalid use of incomplete typedef" } */
 }

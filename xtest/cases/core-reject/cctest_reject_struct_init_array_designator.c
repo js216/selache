@@ -10,6 +10,6 @@ struct A {
 
 int test_main(void)
 {
-    struct A g = { [0] = 1 };
+    struct A g = { [0] = 1 }; /* @error "an array designator for.*\(C99 6\.7\.8p6\)" */
     return g.a;
 }

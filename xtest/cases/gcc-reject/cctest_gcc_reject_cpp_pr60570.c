@@ -19,7 +19,7 @@ int j;
 #endif
 
 #if 0
-#elif 1/0	/* { dg-error "division by zero" } */
+#elif 1/0	/* { dg-error "division by zero" } */ /* @error "division by zero in.*\(C99 6\.5\.5p5, 6\.6p4\)" */
 int k;
 #endif
 

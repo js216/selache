@@ -11,6 +11,6 @@ struct A {
 
 int test_main(void)
 {
-    struct A g = { 1, 1 };
+    struct A g = { 1, 1 }; /* @error "an initializer past the.*\(C99 6\.7\.8p2\)" */
     return g.b;
 }

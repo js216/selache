@@ -5,4 +5,4 @@
 
 /* @rejects */
 
-int fred(int x=2) { return(x); }
+int fred(int x=2) { return(x); } /* @error "expected `\)`, got `=`" */

@@ -217,7 +217,8 @@ fn include_search_skips_directories() {
     }
 }
 
-/// A diagnostic that has no line names its file alone: `file: error:`.
+/// A diagnostic that has no line names its file alone: `file: error:`;
+/// a backslash at the end of the file is on its last line.
 #[test]
 fn file_level_errors_name_the_file_alone() {
     let work = make_workdir("file_level_errors");
@@ -225,7 +226,7 @@ fn file_level_errors_name_the_file_alone() {
     std::fs::write(work.join("tail.c"), "int x;\n\\").unwrap();
     for (file, expected) in [
         ("empty.c", "empty.c: error: a translation unit"),
-        ("tail.c", "tail.c: error: a backslash"),
+        ("tail.c", "tail.c:2: error: a backslash"),
     ] {
         let out = Command::new(selcc_bin()).current_dir(&work).args(["-S", file]).output().unwrap();
         let msg = String::from_utf8_lossy(&out.stderr);
@@ -291,7 +292,8 @@ fn a_source_compiles_to_one_assembly() {
 }
 
 /// A constraint gcc and clang only warn of is still diagnosed (C99
-/// 5.1.1.3p1): one warning a function and kind, and the source compiles.
+/// 5.1.1.3p1): one warning a line and kind, at its line, and the source
+/// compiles.
 #[test]
 fn distinct_pointer_types_draw_a_warning() {
     let dir = make_workdir("ptrwarn");
@@ -311,13 +313,14 @@ fn distinct_pointer_types_draw_a_warning() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "stderr: {stderr}");
     let lines: Vec<&str> = stderr.lines().collect();
+    let at = |line: u32, msg: &str| format!("selcc: {}:{line}: warning: {msg}", src.display());
     assert_eq!(
         lines,
         [
-            "warning: f: pointers to integer types that differ in sign only (C99 6.5.16.1p1)",
-            "warning: f: == or != of pointers to incompatible types (C99 6.5.9p2)",
-            "warning: f: a relation of pointers to incompatible types (C99 6.5.8p2)",
-            "warning: gp: pointers to integer types that differ in sign only (C99 6.5.16.1p1)",
+            at(2, "pointers to integer types that differ in sign only (C99 6.5.16.1p1)"),
+            at(2, "== or != of pointers to incompatible types (C99 6.5.9p2)"),
+            at(2, "a relation of pointers to incompatible types (C99 6.5.8p2)"),
+            at(1, "pointers to integer types that differ in sign only (C99 6.5.16.1p1)"),
         ],
         "stderr: {stderr}"
     );
@@ -345,7 +348,7 @@ fn library_noreturn_by_name() {
              int g(void) { exit(0); }\n\
              int h(int x) { if (x) _Exit(x); else quick_exit(x); }\n\
              int k(int x) { if (x) abort(); }\n",
-            &["k"][..],
+            &[("k", 7)][..],
         ),
         (
             "defined.c",
@@ -354,7 +357,7 @@ fn library_noreturn_by_name() {
              void abort(void) { }\n\
              _Noreturn void exit(int c) { for (;;) { } }\n\
              int g(void) { exit(0); }\n",
-            &["f"][..],
+            &[("f", 2)][..],
         ),
     ] {
         let src = dir.join(name);
@@ -367,10 +370,48 @@ fn library_noreturn_by_name() {
             .expect("failed to spawn selcc");
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(out.status.success(), "{name}: stderr: {stderr}");
-        let want: Vec<String> =
-            warned.iter().map(|f| format!("warning: control reaches end of non-void function '{f}'")).collect();
+        let want: Vec<String> = warned
+            .iter()
+            .map(|(f, line)| format!("selcc: {}:{line}: warning: control reaches end of non-void function '{f}'", src.display()))
+            .collect();
         assert_eq!(stderr.lines().collect::<Vec<_>>(), want, "{name}: stderr: {stderr}");
     }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A non-void function's end is reached at its closing brace, where
+/// the warning goes; a standard pragma whose state selcc's code keeps
+/// draws none, one it does not keep is warned of as ignored.
+#[test]
+fn end_reached_at_the_brace_and_standard_pragmas() {
+    let dir = make_workdir("endbrace");
+    let src = dir.join("e.c");
+    std::fs::write(
+        &src,
+        "#pragma STDC FP_CONTRACT OFF\n\
+         #pragma STDC CX_LIMITED_RANGE ON\n\
+         #pragma STDC FENV_ACCESS ON\n\
+         int f(int x)\n\
+         {\n\
+         \x20 if (x)\n\
+         \x20   return 1;\n\
+         }\n",
+    )
+    .unwrap();
+    let out = Command::new(selcc_bin())
+        .args(["-proc", "ADSP-21565", "-S", "-o"])
+        .arg(dir.join("e.s"))
+        .arg(&src)
+        .output()
+        .expect("failed to spawn selcc");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stderr: {stderr}");
+    let at = |line: u32, msg: &str| format!("selcc: {}:{line}: warning: {msg}", src.display());
+    assert_eq!(
+        stderr.lines().collect::<Vec<_>>(),
+        [at(3, "#pragma STDC FENV_ACCESS ON ignored"), at(8, "control reaches end of non-void function 'f'")],
+        "stderr: {stderr}"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -412,8 +453,8 @@ fn noreturn_calls_end_a_path() {
     assert_eq!(
         lines,
         [
-            "warning: control reaches end of non-void function 'missing'",
-            "warning: control reaches end of non-void function 'empty'",
+            format!("selcc: {}:14: warning: control reaches end of non-void function 'missing'", src.display()),
+            format!("selcc: {}:15: warning: control reaches end of non-void function 'empty'", src.display()),
         ],
         "stderr: {stderr}"
     );

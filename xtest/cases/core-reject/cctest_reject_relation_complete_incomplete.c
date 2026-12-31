@@ -10,5 +10,5 @@
 
 int f(int (*p)[], int (*q)[3])
 {
-    return p < q;
+    return p < q; /* @error "a relation of a.*\(C99 6\.5\.8p2\)" */
 }

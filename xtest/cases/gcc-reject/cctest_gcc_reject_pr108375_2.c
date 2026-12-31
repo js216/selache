@@ -14,7 +14,7 @@ void
 f (int a)
 {
   typedef int A[a];
-  goto x;	/* { dg-error "jump into scope of identifier with variably modified type" } */
+  goto x;	/* { dg-error "jump into scope of identifier with variably modified type" } */ /* @error "goto x in f.*\(C99 6\.8\.6\.1p1\)" */
   A *p[2];
   x : ;
 }

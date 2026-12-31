@@ -20,7 +20,7 @@ union rf4 { union rf2 a; int b; };
 /* The above structure and unions may not be members of structures or
    elements of arrays (6.7.2.1#2).  */
 
-struct t0 { struct flex a; }; /* { dg-bogus "warning" "warning in place of error" } */
+struct t0 { struct flex a; }; /* { dg-bogus "warning" "warning in place of error" } */ /* @error "a struct with a.*\(C99 6\.7\.2\.1p2\)" */
 /* { dg-error "invalid use of structure" "struct in struct" { target *-*-* } .-1 } */
 struct t1 { union rf1 a; }; /* { dg-bogus "warning" "warning in place of error" } */
 /* { dg-error "invalid use of structure" "union in struct" { target *-*-* } .-1 } */

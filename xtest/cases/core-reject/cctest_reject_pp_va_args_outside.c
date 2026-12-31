@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-int __VA_ARGS__;
+int __VA_ARGS__; /* @error "__VA_ARGS__ outside the replacement.*\(C99 6\.10\.3p5\)" */
 
 int test_main(void)
 {

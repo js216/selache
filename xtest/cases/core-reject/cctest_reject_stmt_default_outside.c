@@ -5,7 +5,7 @@
 /* @rejects */
 
 struct s { int a; }; union u { int a; }; void v(void); int arr[2]; float fl; float _Complex z; int *p; unsigned char uc; long long ll;
-void f(void) { default: ; }
+void f(void) { default: ; } /* @error "default outside a switch.*\(C99 6\.8\.1p2\)" */
 
 int test_main(void)
 {

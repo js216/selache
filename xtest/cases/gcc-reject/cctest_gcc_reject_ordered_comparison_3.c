@@ -13,7 +13,7 @@ extern void z();
 void *p;
 
 void f() {
- if ( z >= 0 ) /* { dg-error "ordered comparison of pointer with" } */
+ if ( z >= 0 ) /* { dg-error "ordered comparison of pointer with" } */ /* @error "a relation of pointers.*\(C99 6\.5\.8p2\)" */
    z();
  if ( 0 >= z) /* { dg-error "ordered comparison of pointer with" } */
     z();

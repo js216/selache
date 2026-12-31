@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-int f(a) int; { return 0; }
+int f(a) int; { return 0; } /* @error "a declaration among a.*\(C99 6\.9\.1p6\)" */
 
 int test_main(void)
 {

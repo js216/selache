@@ -7,4 +7,4 @@
 
 #include <stdio.h>
 
-void fred() { return(5); }
+void fred() { return(5); } /* @error "an expression returned from.*\(C99 6\.8\.6\.4p1\)" */

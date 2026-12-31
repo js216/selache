@@ -16,5 +16,5 @@ test_main(void)
 {
 	void f(void);
 
-	return (int) f();
+	return (int) f(); /* @error "a cast of a.*\(C99 6\.5\.4p2\)" */
 }

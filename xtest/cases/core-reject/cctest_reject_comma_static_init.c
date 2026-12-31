@@ -4,4 +4,4 @@
 
 /* @rejects */
 
-static int x = (1, 2);
+static int x = (1, 2); /* @error "a comma operator in.*\(C99 6\.6p3\)" */

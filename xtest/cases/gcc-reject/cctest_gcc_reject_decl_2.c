@@ -18,6 +18,6 @@ void foo(void)
     ;
   int i;
   int
-    c	/* { dg-error "conflicting types" } */
+    c	/* { dg-error "conflicting types" } */ /* @error "declared twice in one.*\(C99 6\.7p3\)" */
     = i;
 }

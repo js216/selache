@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-void f(void) { int A; enum { A }; }
+void f(void) { int A; enum { A }; } /* @error "redeclared as an enumerator.*\(C99 6\.7p3\)" */
 
 int test_main(void)
 {

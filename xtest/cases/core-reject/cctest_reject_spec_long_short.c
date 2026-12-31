@@ -4,4 +4,4 @@
 
 /* @rejects */
 
-long short x;
+long short x; /* @error "is not a type.*\(C99 6\.7\.2p2\)" */

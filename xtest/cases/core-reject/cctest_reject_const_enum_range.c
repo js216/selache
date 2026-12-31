@@ -4,4 +4,4 @@
 
 /* @rejects */
 
-enum E { A = 0x100000000LL };
+enum E { A = 0x100000000LL }; /* @error "enumerator A = 4294967296.*\(C99 6\.7\.2\.2p2, p3, 6\.6p4\)" */

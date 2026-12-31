@@ -7,4 +7,4 @@
 
 #include <stdio.h>
 
-int main() { fred(5); }
+int main() { fred(5); } /* @error "implicit declaration of function.*\(C99 6\.5\.1p2, 6\.5\.2\.2p1\)" */

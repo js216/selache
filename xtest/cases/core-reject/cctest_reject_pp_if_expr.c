@@ -4,6 +4,6 @@
 
 /* @rejects */
 
-#if 1 +
+#if 1 + /* @error "preprocessor expression ends early" */
 #endif
 int x;

@@ -9,4 +9,4 @@
 /* { dg-do compile } */
 /* { dg-options "" } */
 
-;int foezis = sizeof tni; /* { dg-error "'tni' undeclared" } */
+;int foezis = sizeof tni; /* { dg-error "'tni' undeclared" } */ /* @error "a.*\(C99 6\.9p1\)" */

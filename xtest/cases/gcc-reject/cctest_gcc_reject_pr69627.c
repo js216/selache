@@ -14,7 +14,7 @@ foo ()
 {
   float t[2] = { 1, 2 };
   int const *s = 0;
-  t[1] / s;	/* { dg-error "invalid operands to binary /" } */
+  t[1] / s;	/* { dg-error "invalid operands to binary /" } */ /* @error "\* or / with.*\(C99 6\.5\.5p2\)" */
 /* { dg-begin-multiline-output "" }
    t[1] / s;
    ~~~~ ^

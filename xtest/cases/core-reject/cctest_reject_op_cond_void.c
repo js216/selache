@@ -8,6 +8,6 @@ void f(void);
 
 int test_main(void)
 {
-    int x = 1 ? f() : 2;
+    int x = 1 ? f() : 2; /* @error "\?.*\(C99 6\.5\.15p3\)" */
     return x;
 }

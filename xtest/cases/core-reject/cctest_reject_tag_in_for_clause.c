@@ -6,7 +6,7 @@
 
 int test_main(void)
 {
-    for (struct s { int a; } x = {0}; x.a < 1; x.a++)
+    for (struct s { int a; } x = {0}; x.a < 1; x.a++) /* @error "tag.*\(C99 6\.8\.5p3\)" */
         ;
     return 0;
 }

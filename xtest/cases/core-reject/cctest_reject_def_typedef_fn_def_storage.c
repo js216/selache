@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-typedef int f(void) { return 0; }
+typedef int f(void) { return 0; } /* @error "defined with the storage.*\(C99 6\.9\.1p4\)" */
 
 int test_main(void)
 {

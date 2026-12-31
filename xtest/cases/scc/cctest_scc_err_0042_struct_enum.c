@@ -13,6 +13,6 @@ PATTERN:
 .
 */
 
-struct const tag1 { int v; };
+struct const tag1 { int v; }; /* @error "with neither a tag.*\(C99 6\.7\.2\.1p1\)" */
 union const tag2 { int v; };
 enum const tag3 { VALUE };

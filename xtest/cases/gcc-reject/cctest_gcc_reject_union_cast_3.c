@@ -17,5 +17,5 @@ int vec;
 void
 foo5 (int vec)
 {
-  ((union vx) vec).f[5] = 1; /* { dg-error "forbids casts to union type" } */
+  ((union vx) vec).f[5] = 1; /* { dg-error "forbids casts to union type" } */ /* @error "a cast to a.*\(C99 6\.5\.4p2\)" */
 }

@@ -16,7 +16,7 @@
 
 void f(void);
 
-void *v1 = f; /* { dg-warning "12:pointer" "bad conversion" } */
+void *v1 = f; /* { dg-warning "12:pointer" "bad conversion" } */ /* @error "a function pointer converted.*\(C99 6\.5\.16\.1p1\)" */
 void *v2 = &f; /* { dg-warning "12:pointer" "bad conversion" } */
 void *v3 = (void *)f; /* { dg-warning "12:pointer" "bad conversion" } */
 void *v4 = (void *)&f; /* { dg-warning "12:pointer" "bad conversion" } */

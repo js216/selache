@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-long long v = 1lL;
+long long v = 1lL; /* @error "a long long suffix.*\(C99 6\.4\.4\.1p1\)" */
 
 int test_main(void)
 {

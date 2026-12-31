@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-enum { A = 65536 * 65536 };
+enum { A = 65536 * 65536 }; /* @error "a constant expression whose.*\(C99 6\.6p4\)" */
 
 int test_main(void)
 {

@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-enum e x; enum e { A };
+enum e x; enum e { A }; /* @error "before its enumerators.*\(C99 6\.7\.2\.3p3\)" */
 
 int test_main(void)
 {

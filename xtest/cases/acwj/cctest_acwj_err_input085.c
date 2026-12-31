@@ -5,6 +5,6 @@
 
 /* @rejects */
 
-int main(struct foo { int x; }; , int a) {
+int main(struct foo { int x; }; , int a) { /* @error "expected an identifier, got `;`" */
   return(0);
 }

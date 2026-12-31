@@ -29,6 +29,6 @@ void f(int array[restrict]) {
 
   // Show that it's not okay to drop the qualifier when it's not at the top level.
   int * restrict * restrict iprpr;
-  int ** restrict ippr = iprpr; // expected-warning {{initializing 'int **restrict' with an expression of type 'int *restrict *restrict' discards qualifiers}}
+  int ** restrict ippr = iprpr; // expected-warning {{initializing 'int **restrict' with an expression of type 'int *restrict *restrict' discards qualifiers}} /* @error "a pointer conversion that.*\(C99 6\.5\.16\.1p1\)" */
 }
 

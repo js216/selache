@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-auto typedef int T;
+auto typedef int T; /* @error "two storage classes in.*\(C99 6\.7\.1p2\)" */
 
 int test_main(void)
 {

@@ -7,5 +7,5 @@
 int test_main(void)
 {
     int k = 3;
-    return (unsigned typedef)k;
+    return (unsigned typedef)k; /* @error "a storage class in.*\(C99 6\.7\.6p1\)" */
 }

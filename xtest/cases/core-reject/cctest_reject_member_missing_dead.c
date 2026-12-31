@@ -15,7 +15,7 @@ struct d {
 static int f(struct d *p)
 {
     if (0)
-        return p->common.typecommon;
+        return p->common.typecommon; /* @error "of a member the.*\(C99 6\.5\.2\.3p1\)" */
     return 0;
 }
 

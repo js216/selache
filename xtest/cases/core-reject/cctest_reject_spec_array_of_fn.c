@@ -5,4 +5,4 @@
 /* @rejects */
 
 typedef int F(void);
-F a[3];
+F a[3]; /* @error "an array of functions.*\(C99 6\.7\.5\.2p1\)" */

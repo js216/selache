@@ -12,5 +12,5 @@ void **a; /* { dg-note "" } */
 void b() {
   void **c; 
     c = a /* { dg-error "" } */
-}
+} /* @error "expected `;`, got `\}`" */
 a; /* { dg-error "" } */

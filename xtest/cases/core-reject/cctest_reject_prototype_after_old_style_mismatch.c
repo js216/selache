@@ -9,4 +9,4 @@
    it (6.7.5.3p15), a constraint violation (6.7p4). */
 
 int h(c) char c; { return c; }
-int h(char);
+int h(char); /* @error "conflicting types for.*\(C99 6\.7p4, 6\.7\.5\.3p15\)" */

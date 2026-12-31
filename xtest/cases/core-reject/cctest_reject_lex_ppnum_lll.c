@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-long long v = 1lll;
+long long v = 1lll; /* @error "a preprocessing number that.*\(C99 6\.4p2, 6\.4\.8\)" */
 
 int test_main(void)
 {

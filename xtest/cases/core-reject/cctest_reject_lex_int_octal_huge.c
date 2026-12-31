@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-unsigned long long v = 03777777777777777777777;
+unsigned long long v = 03777777777777777777777; /* @error "an integer constant too.*\(C99 6\.4\.4\.1p6\)" */
 
 int test_main(void)
 {

@@ -5,7 +5,7 @@
 /* @rejects */
 
 int x = 1;
-int x = 2;
+int x = 2; /* @error "defined twice.*\(C99 6\.9p3, p5\)" */
 
 int test_main(void)
 {

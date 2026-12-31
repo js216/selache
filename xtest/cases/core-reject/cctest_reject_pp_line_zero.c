@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-#line 0
+#line 0 /* @error "#line 0.*\(C99 6\.10\.4p3\)" */
 
 int test_main(void)
 {

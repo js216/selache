@@ -7,6 +7,6 @@
 int test_main(void)
 {
     int a[2] = {0, 0};
-    a++;
+    a++; /* @error "increment or decrement of.*\(C99 6\.5\.2\.4p1, 6\.5\.3\.1p1, 6\.3\.2\.1p1\)" */
     return 0;
 }

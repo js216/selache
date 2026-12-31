@@ -13,6 +13,6 @@ PATTERN:
 
 int test_main(void)
 {
-	return FOO;
+	return FOO; /* @error "undeclared.*\(C99 6\.5\.1p2\)" */
 }
 

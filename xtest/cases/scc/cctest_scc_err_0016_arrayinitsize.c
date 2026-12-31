@@ -11,4 +11,4 @@ PATTERN:
 .
 */
 
-int x[2] = {1, 2, 3};
+int x[2] = {1, 2, 3}; /* @error "an initializer for x\[2\].*\(C99 6\.7\.8p2, p6\)" */

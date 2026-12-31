@@ -4,4 +4,4 @@
 
 /* @rejects */
 
-int c = '\x100';
+int c = '\x100'; /* @error "hex escape sequence out.*\(C99 6\.4\.4\.4p9\)" */

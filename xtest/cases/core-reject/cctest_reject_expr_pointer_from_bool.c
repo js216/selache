@@ -9,6 +9,6 @@ _Bool b;
 
 int test_main(void)
 {
-    p = b;
+    p = b; /* @error "an integer converted to.*\(C99 6\.5\.16\.1p1\)" */
     return 0;
 }

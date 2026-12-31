@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-int f(a) int a, b; { return a; }
+int f(a) int a, b; { return a; } /* @error "is not a parameter.*\(C99 6\.9\.1p6\)" */
 
 int test_main(void)
 {

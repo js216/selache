@@ -5,7 +5,7 @@
 
 /* @rejects */
 
-#if 3 != (1,2,3)
+#if 3 != (1,2,3) /* @error "a comma operator evaluated.*\(C99 6\.6p3, 6\.10\.1p1\)" */
    #error 3 != (1,2,3)
 #endif
 

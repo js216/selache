@@ -13,7 +13,7 @@ int bar(int n, char (*buf)[n]);
 
 void test()
 {
-	(1 ? foo : bar)(0);	/* { dg-error "too few arguments to function '\\\(int \\\(\\\*\\\)\\\(int,  char \\\(\\\*\\\)\\\[n]\\\)\\\)&foo'" } */
+	(1 ? foo : bar)(0);	/* { dg-error "too few arguments to function '\\\(int \\\(\\\*\\\)\\\(int,  char \\\(\\\*\\\)\\\[n]\\\)\\\)&foo'" } */ /* @error "too few arguments to.*\(C99 6\.5\.2\.2p2\)" */
 	(0 ? bar : foo)(0);	/* { dg-error "too few arguments to function '\\\(int \\\(\\\*\\\)\\\(int,  char \\\(\\\*\\\)\\\[n]\\\)\\\)&foo'" } */
 	(0 ? foo : bar)(0);	/* { dg-error "too few arguments to function 'bar'" } */
 	(1 ? bar : foo)(0);	/* { dg-error "too few arguments to function 'bar'" } */

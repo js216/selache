@@ -11,4 +11,4 @@
 /* { dg-do compile } */
 /* { dg-options "-std=iso9899:1999 -pedantic-errors" } */
 
-float _Imaginary; /* { dg-error "expected" } */
+float _Imaginary; /* { dg-error "expected" } */ /* @error "a declaration that declares.*\(C99 6\.7p2\)" */

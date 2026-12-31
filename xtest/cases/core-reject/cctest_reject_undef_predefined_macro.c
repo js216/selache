@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-#undef __STDC_VERSION__
+#undef __STDC_VERSION__ /* @error "#undef __STDC_VERSION__.*\(C99 6\.10\.8p4\)" */
 
 int test_main(void)
 {

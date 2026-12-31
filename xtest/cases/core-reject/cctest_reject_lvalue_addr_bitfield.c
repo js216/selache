@@ -9,6 +9,6 @@ struct S { int f : 3; };
 int test_main(void)
 {
     struct S s;
-    int *p = &s.f;
+    int *p = &s.f; /* @error "& of a bit-field.*\(C99 6\.5\.3\.2p1\)" */
     return p != 0;
 }

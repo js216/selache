@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-struct s { int n; int a[]; int b; };
+struct s { int n; int a[]; int b; }; /* @error "flexible array member.*\(C99 6\.7\.2\.1p2\)" */
 
 int test_main(void)
 {

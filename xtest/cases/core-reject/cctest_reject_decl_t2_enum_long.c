@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-enum e { A }; long enum e x;
+enum e { A }; long enum e x; /* @error "after type specifiers it.*\(C99 6\.7\.2p2\)" */
 
 int test_main(void)
 {

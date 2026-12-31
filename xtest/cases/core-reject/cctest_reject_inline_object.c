@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-inline struct t { int a; };
+inline struct t { int a; }; /* @error "inline in a declaration.*\(C99 6\.7\.4p2\)" */
 
 int test_main(void)
 {

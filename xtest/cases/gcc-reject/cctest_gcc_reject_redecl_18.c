@@ -19,6 +19,6 @@ f (void)
   int a;
   {
     extern int a[];
-    sizeof (a); /* { dg-error "incomplete" } */
+    sizeof (a); /* { dg-error "incomplete" } */ /* @error "sizeof of.*\(C99 6\.2\.7p4, 6\.5\.3\.4p1\)" */
   }
 }

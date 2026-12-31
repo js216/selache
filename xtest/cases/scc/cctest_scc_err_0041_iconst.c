@@ -20,5 +20,5 @@ enum {
 int a[] = {
 	[POS0] = 1,
 	[POS1] = 2,
-	[POS2] = 3,
+	[POS2] = 3, /* @error "undeclared.*\(C99 6\.5\.1p2\)" */
 };

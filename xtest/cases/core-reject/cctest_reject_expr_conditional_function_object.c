@@ -9,6 +9,6 @@ int *p;
 
 int test_main(void)
 {
-    (void)(p ? fp : p);
+    (void)(p ? fp : p); /* @error "\?.*\(C99 6\.5\.15p3\)" */
     return 0;
 }

@@ -15,7 +15,7 @@ enum E { A };
 void
 f (void)
 {
-  S s; /* { dg-error "unknown type name .S.; use .struct. keyword to refer to the type" } */
+  S s; /* { dg-error "unknown type name .S.; use .struct. keyword to refer to the type" } */ /* @error "expected `;`, got `s`" */
   U u; /* { dg-error "unknown type name .U.; use .union. keyword to refer to the type" } */
   E e; /* { dg-error "unknown type name .E.; use .enum. keyword to refer to the type" } */
 }

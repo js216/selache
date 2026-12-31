@@ -317,6 +317,9 @@ struct LowerCtx<'u> {
     typedefs: TypeEnv<Vec<(String, Type)>>,
     /// Name of the current function (for generating static local symbols).
     func_name: String,
+    /// The place of the statement being lowered, from the parser's
+    /// `Stmt::Line` markers, while they are in the AST.
+    loc: Option<crate::ast::Loc>,
     /// Static local variables: (mangled_name, type, init_expr).
     static_locals: Vec<StaticLocal>,
     /// Synthetic static templates used to initialize large automatic
@@ -537,6 +540,7 @@ impl LowerCtx<'_> {
             enum_constants: HashMap::default(),
             typedefs: TypeEnv::new(Vec::new()),
             func_name: String::new(),
+            loc: None,
             static_locals: Vec::new(),
             const_template_counter: 0,
             func_goto_counts: HashMap::default(),
@@ -1201,7 +1205,7 @@ fn stmt_contains_call(stmt: &Stmt) -> bool {
         | Stmt::Break
         | Stmt::Continue
         | Stmt::Goto(_)
-        | Stmt::EnumDecl(_)
+        | Stmt::Line(_) | Stmt::EnumDecl(_)
         | Stmt::Typedef { .. } => false,
     }
 }
@@ -1343,7 +1347,7 @@ fn collect_assigned(stmt: &Stmt, set: &mut HashSet<String>) {
         | Stmt::Break
         | Stmt::Continue
         | Stmt::Goto(_)
-        | Stmt::EnumDecl(_)
+        | Stmt::Line(_) | Stmt::EnumDecl(_)
         | Stmt::Typedef { .. } => {}
         Stmt::Label(_, inner) => collect_assigned(inner, set),
     }
@@ -1641,7 +1645,7 @@ fn stmt_reads(stmt: &Stmt, name: &str, rank: usize) -> bool {
         Stmt::Block(body) | Stmt::DeclGroup(body) => all(body),
         Stmt::Switch { expr, body } => e(expr) && all(body),
         Stmt::Label(_, inner) => stmt_reads(inner, name, rank),
-        Stmt::Return(None) | Stmt::DefaultLabel | Stmt::Break | Stmt::Continue | Stmt::Goto(_) | Stmt::EnumDecl(_) | Stmt::Typedef { .. } => true,
+        Stmt::Return(None) | Stmt::DefaultLabel | Stmt::Break | Stmt::Continue | Stmt::Goto(_) | Stmt::Line(_) | Stmt::EnumDecl(_) | Stmt::Typedef { .. } => true,
     }
 }
 
@@ -1765,7 +1769,7 @@ fn address_roots_in_stmt(stmt: &Stmt, set: &mut HashSet<String>, root: Root) {
         | Stmt::Break
         | Stmt::Continue
         | Stmt::Goto(_)
-        | Stmt::EnumDecl(_)
+        | Stmt::Line(_) | Stmt::EnumDecl(_)
         | Stmt::Typedef { .. } => {}
     }
 }
@@ -2551,6 +2555,13 @@ fn check_constraints(ctx: &LowerCtx, expr: &Expr) -> Result<()> {
     // resolve_type drops the qualifiers.
     let is_const = |e: &Expr| expr_type(e, ctx).is_some_and(|t| resolve_type_chain(&t, ctx).is_const());
     let bad = |msg: &str| Err(Error::Compile { msg: msg.to_string() });
+    // An enumeration constant is no object (C99 6.4.4.3p2), unless an
+    // object of its name hides it.
+    let is_lvalue = |e: &Expr| {
+        is_lvalue(e)
+            && !matches!(e, Expr::Ident(n) if ctx.enum_constants.contains_key(n)
+                && !ctx.locals.contains_key(n) && !ctx.local_types.contains_key(n) && !ctx.globals.contains_key(n))
+    };
     let is_void = |t: &Option<Type>| matches!(t.as_ref().map(Type::unqualified), Some(Type::Void));
     let is_ptr = |t: &Option<Type>| t.as_ref().is_some_and(|t| t.is_pointer() || matches!(t.unqualified(), Type::Array(..)));
     let is_flt = |t: &Option<Type>| t.as_ref().is_some_and(Type::is_float);
@@ -2625,14 +2636,21 @@ fn check_constraints(ctx: &LowerCtx, expr: &Expr) -> Result<()> {
             }
         }
         Expr::PreInc(target) | Expr::PostInc(target) | Expr::PreDec(target) | Expr::PostDec(target) => {
+            if function_name(target) {
+                return bad("increment or decrement of a function (C99 6.5.2.4p1, 6.5.3.1p1)");
+            }
             if !is_lvalue(target) {
-                return bad("increment or decrement of what is no lvalue (C99 6.5.2.4p1)");
+                return bad(if matches!(expr, Expr::PreInc(_) | Expr::PreDec(_)) {
+                    "prefix increment or decrement of what is no lvalue (C99 6.5.3.1p1)"
+                } else {
+                    "postfix increment or decrement of what is no lvalue (C99 6.5.2.4p1)"
+                });
             }
             if is_const(target) {
-                return bad("increment or decrement of a const object (C99 6.5.2.4p1)");
+                return bad("increment or decrement of a const object (C99 6.5.2.4p1, 6.5.3.1p1)");
             }
             if matches!(ty(target).as_ref().map(Type::unqualified), Some(Type::Array(..))) {
-                return bad("increment or decrement of an array (C99 6.5.2.4p1, 6.3.2.1p1)");
+                return bad("increment or decrement of an array (C99 6.5.2.4p1, 6.5.3.1p1, 6.3.2.1p1)");
             }
             if is_void(&ty(target)) {
                 return bad("increment or decrement of a void expression (C99 6.5.2.4p1, 6.5.3.1p1)");
@@ -2644,11 +2662,11 @@ fn check_constraints(ctx: &LowerCtx, expr: &Expr) -> Result<()> {
                 return bad("increment or decrement of a structure or union (C99 6.5.2.4p1, 6.5.3.1p1)");
             }
             match operand_type(ctx, target).map(|t| resolve_type(&t, ctx)).as_ref().map(Type::unqualified) {
-                Some(Type::FunctionPtr { .. }) => return bad("increment or decrement of a pointer to a function (C99 6.5.2.4p1, 6.5.6p2)"),
+                Some(Type::FunctionPtr { .. }) => return bad("increment or decrement of a pointer to a function (C99 6.5.2.4p1, 6.5.3.1p1, 6.5.6p2)"),
                 Some(t @ Type::Pointer(_)) if additive_class(ctx, t) == Additive::Other => {
-                    return bad("increment or decrement of a pointer to void, a function or an incomplete type (C99 6.5.2.4p1, 6.5.6p2)");
+                    return bad("increment or decrement of a pointer to void, a function or an incomplete type (C99 6.5.2.4p1, 6.5.3.1p1, 6.5.6p2)");
                 }
-                Some(Type::Complex(_) | Type::Imaginary(_)) => return bad("increment or decrement of a complex value (C99 6.5.2.4p1)"),
+                Some(Type::Complex(_) | Type::Imaginary(_)) => return bad("increment or decrement of a complex value (C99 6.5.2.4p1, 6.5.3.1p1)"),
                 _ => {}
             }
         }
@@ -2775,6 +2793,11 @@ fn check_constraints(ctx: &LowerCtx, expr: &Expr) -> Result<()> {
                 {
                     return bad("a relation of a pointer and an integer (C99 6.5.8p2)");
                 }
+                BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge
+                    if [&lo, &ro].iter().any(|t| matches!(t.as_ref().map(Type::unqualified), Some(Type::Complex(_) | Type::Imaginary(_)))) =>
+                {
+                    return bad("a relation of a complex operand, where both have real or pointer types (C99 6.5.8p2)");
+                }
                 BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge | BinaryOp::Eq | BinaryOp::Ne
                     if (is_ptr(&lt) && floating(&rt)) || (is_ptr(&rt) && floating(&lt)) =>
                 {
@@ -2865,7 +2888,7 @@ fn check_constraints(ctx: &LowerCtx, expr: &Expr) -> Result<()> {
                 return bad("a cast of a void value to a type that is not void (C99 6.5.4p2)");
             }
             if (is_ptr(&target) && floating(&from)) || (floating(&target) && is_ptr(&from)) {
-                return bad("a cast between a pointer and a floating type (C99 6.5.4p4)");
+                return bad("a cast between a pointer and a floating type, a conversion C99 does not have (C99 6.3.2.3)");
             }
         }
         Expr::Ternary { then_expr, else_expr, .. } => {
@@ -2987,7 +3010,8 @@ fn check_constraints(ctx: &LowerCtx, expr: &Expr) -> Result<()> {
             }
         }
         Expr::Member(base, _) | Expr::Arrow(base, _)
-            if matches!(base.as_ref(), Expr::Ident(n) if !ctx.local_types.contains_key(n) && !ctx.globals.contains_key(n) && !names_function(ctx, n)) =>
+            if matches!(base.as_ref(), Expr::Ident(n) if !ctx.local_types.contains_key(n) && !ctx.globals.contains_key(n)
+                && !names_function(ctx, n) && !ctx.enum_constants.contains_key(n)) =>
         {
             let Expr::Ident(n) = base.as_ref() else { unreachable!() };
             return Err(Error::Compile { msg: format!("'{n}' undeclared (C99 6.5.1p2)") });
@@ -3146,6 +3170,20 @@ fn compatible_types(ctx: &LowerCtx, a: &Type, b: &Type) -> bool {
     }
 }
 
+/// An initializer's `assignment_violation`: one for a structure or union
+/// breaks the rule for those, a single expression of compatible type
+/// (C99 6.7.8p13), not the one for scalars (p11, 6.5.16.1p1).
+fn initializer_violation(ctx: &LowerCtx, to: &Type, why: &'static str) -> &'static str {
+    let to = resolve_type(to, ctx);
+    if why == STRUCT_MISFIT && matches!(to.unqualified(), Type::Struct { .. } | Type::Union { .. }) {
+        "a structure or union initialized from an expression of no compatible type (C99 6.7.8p13)"
+    } else {
+        why
+    }
+}
+
+const STRUCT_MISFIT: &str = "a structure or union and an incompatible type (C99 6.5.16.1p1)";
+
 /// Why `value` may not be assigned to an object of type `to` (C99
 /// 6.5.16.1p1), the constraint an initializer and a `return` share too.
 fn assignment_violation(ctx: &LowerCtx, to: &Type, value: &Expr) -> Option<&'static str> {
@@ -3173,7 +3211,7 @@ fn assignment_violation(ctx: &LowerCtx, to: &Type, value: &Expr) -> Option<&'sta
     }
     let aggregate = |t: &Type| matches!(t, Type::Struct { .. } | Type::Union { .. });
     if (aggregate(to_u) || aggregate(from_u)) && !compatible_types(ctx, to_u, from_u) {
-        return Some("a structure or union and an incompatible type (C99 6.5.16.1p1)");
+        return Some(STRUCT_MISFIT);
     }
     let (Type::Pointer(a), Type::Pointer(b)) = (to_u, from_u) else {
         return match (to_u, from_u) {
@@ -3228,9 +3266,14 @@ fn differ_in_sign_only(ctx: &LowerCtx, a: &Type, b: &Type) -> bool {
 /// A constraint violation (C99 5.1.1.3p1) that gcc and clang diagnose
 /// with a warning and translate anyway, the conversion it asks for being
 /// plain: written to stderr, once for each function and message.
+/// At the statement's place while the parser's markers are in the AST.
 fn warn(ctx: &LowerCtx, msg: &str) {
-    if ctx.warned.borrow_mut().insert(msg.to_string()) {
-        eprintln!("warning: {}: {msg}", ctx.func_name);
+    let line = ctx.loc.as_ref().map_or(0, |l| l.line);
+    if ctx.warned.borrow_mut().insert(format!("{line}:{msg}")) {
+        match &ctx.loc {
+            Some(l) => eprintln!("selcc: {}:{}: warning: {msg}", l.file, l.line),
+            None => eprintln!("warning: {}: {msg}", ctx.func_name),
+        }
     }
 }
 
@@ -3487,7 +3530,7 @@ fn check_arguments(ctx: &LowerCtx, callee: &str, params: &[Type], args: &[Expr])
     }
     for (k, (p, a)) in params.iter().zip(args).enumerate() {
         if let Some(why) = assignment_violation(ctx, p, a) {
-            return Err(Error::Compile { msg: format!("argument {} of {callee}: {why}", k + 1) });
+            return Err(Error::Compile { msg: format!("argument {} of {callee}, which a parameter takes as by assignment (C99 6.5.2.2p2): {why}", k + 1) });
         }
     }
     Ok(())
@@ -3520,8 +3563,9 @@ fn null_pointer_constant(e: &Expr) -> bool {
 /// `check_constraints` of `expr` and every expression in it: a statement's
 /// lowering may take an assignment or a call apart without passing the
 /// whole through `lower_expr`.
+/// The operands' first, then the expression's own: `a = &5` takes the
+/// address of what is no lvalue before it assigns a pointer to an int.
 fn check_constraints_within(ctx: &LowerCtx, expr: &Expr) -> Result<()> {
-    check_constraints(ctx, expr)?;
     let mut inner: Vec<&Expr> = Vec::new();
     match expr {
         Expr::Unary { operand: a, .. }
@@ -3554,7 +3598,8 @@ fn check_constraints_within(ctx: &LowerCtx, expr: &Expr) -> Result<()> {
         }
         _ => {}
     }
-    inner.into_iter().try_for_each(|e| check_constraints_within(ctx, e))
+    inner.into_iter().try_for_each(|e| check_constraints_within(ctx, e))?;
+    check_constraints(ctx, expr)
 }
 
 /// Fix the bounds of the VLA typedef `name` of type `ty` where control is:
@@ -3582,7 +3627,7 @@ fn fix_vla_typedef(ctx: &mut LowerCtx, name: &str, ty: &Type, v: &crate::ast::Vl
 }
 
 fn undeclared(name: &str) -> Error {
-    Error::Compile { msg: format!("'{name}' undeclared") }
+    Error::Compile { msg: format!("'{name}' undeclared (C99 6.5.1p2)") }
 }
 
 /// Whether control can run off the end of `ops` from their entry.  A
@@ -3619,6 +3664,24 @@ pub fn lower_function_with_known(
     typedefs: &[(String, Type)],
     unit: &LowerUnitCtx<'_>,
 ) -> Result<LowerResult> {
+    // An error a statement's place did not take is the function's own,
+    // at its first marker: the parser's for the function itself.
+    lower_function_unplaced(func, global_types, struct_defs, enum_constants, typedefs, unit).map_err(|e| {
+        match (e, func.body.iter().find_map(|s| if let Stmt::Line(l) = s { Some(l) } else { None })) {
+            (Error::Compile { msg }, Some(loc)) => loc.error(msg),
+            (e, _) => e,
+        }
+    })
+}
+
+fn lower_function_unplaced(
+    func: &Function,
+    global_types: &HashMap<String, Type>,
+    struct_defs: &[(String, Vec<(String, Type)>)],
+    enum_constants: &[(String, i64)],
+    typedefs: &[(String, Type)],
+    unit: &LowerUnitCtx<'_>,
+) -> Result<LowerResult> {
     let mut ctx = LowerCtx::new();
     *ctx.globals = Globals { unit: global_types, own: HashMap::default() };
     *ctx.struct_defs = struct_defs.to_vec();
@@ -3645,6 +3708,12 @@ pub fn lower_function_with_known(
     // Collect local struct/union definitions from the function body so that
     // forward references to locally-defined types can be resolved.
     collect_local_struct_defs(&func.body, &mut ctx.struct_defs);
+    // A tag a parameter's declaration defines is in scope to the end of
+    // the body (C99 6.2.1p4), and so is one the return type defines.
+    for (_, t) in &func.params {
+        collect_type_defs(t, &mut ctx.struct_defs);
+    }
+    collect_type_defs(&func.return_type, &mut ctx.struct_defs);
     let (all, at, reach) = escape_points(&func.params, &func.body, &ctx);
     // A goto may jump back past where an address got out: the whole
     // function counts from its start.
@@ -4195,7 +4264,13 @@ pub fn lower_function_with_known(
     ctx.safe_ptr_locals = safe_pointer_locals(&ctx, func);
 
     for stmt in &func.body {
-        lower_stmt(&mut ctx, stmt)?;
+        if let Err(e) = lower_stmt(&mut ctx, stmt) {
+            // An error with no place of its own is at the statement's.
+            return Err(match (e, &ctx.loc) {
+                (Error::Compile { msg }, Some(loc)) => loc.error(msg),
+                (e, _) => e,
+            });
+        }
     }
     if !ctx.dropped_vla_restores.is_empty() {
         let dropped: HashSet<usize> = ctx.dropped_vla_restores.drain(..).collect();
@@ -4249,10 +4324,7 @@ pub fn lower_function_with_known(
         // Said of the source, once: by the lowering that checks its
         // constraints, not again by the one of what the AST passes made.
         if ctx.check_constraints && !matches!(ctx.return_type, Type::Void) && falls_off_end(&ctx.ops, ctx.noreturn_functions) {
-            eprintln!(
-                "warning: control reaches end of non-void function '{}'",
-                func.name
-            );
+            warn(&ctx, &format!("control reaches end of non-void function '{}'", func.name));
         }
         ctx.emit(IrOp::Ret(None));
     }
@@ -4846,7 +4918,7 @@ fn lower_stmt_inner(ctx: &mut LowerCtx, stmt: &Stmt) -> Result<()> {
             init_leaves(ctx, ty, e, &mut leaves);
             leaves
                 .into_iter()
-                .find_map(|(t, v)| assignment_violation(ctx, &t, v))
+                .find_map(|(t, v)| assignment_violation(ctx, &t, v).map(|why| initializer_violation(ctx, &t, why)))
                 .map_or(Ok(()), |why| Err(Error::Compile { msg: why.to_string() }))
         });
         match shadowed {
@@ -4865,6 +4937,17 @@ fn lower_stmt_inner(ctx: &mut LowerCtx, stmt: &Stmt) -> Result<()> {
             }
         }
     }
+    // An operand's own constraints come before those on what takes
+    // its value: `return (p + 1) + (q + 1);` adds two pointers.
+    match stmt {
+        Stmt::Expr(e)
+        | Stmt::Return(Some(e))
+        | Stmt::If { cond: e, .. }
+        | Stmt::While { cond: e, .. }
+        | Stmt::DoWhile { cond: e, .. }
+        | Stmt::Switch { expr: e, .. } => check_constraints_within(ctx, e)?,
+        _ => {}
+    }
     let cond = match stmt {
         Stmt::If { cond, .. } | Stmt::While { cond, .. } | Stmt::DoWhile { cond, .. } | Stmt::For { cond: Some(cond), .. } => Some(cond),
         _ => None,
@@ -4876,15 +4959,6 @@ fn lower_stmt_inner(ctx: &mut LowerCtx, stmt: &Stmt) -> Result<()> {
         if let Some(why) = assignment_violation(ctx, &ctx.return_type.clone(), e) {
             return Err(Error::Compile { msg: why.to_string() });
         }
-    }
-    match stmt {
-        Stmt::Expr(e)
-        | Stmt::Return(Some(e))
-        | Stmt::If { cond: e, .. }
-        | Stmt::While { cond: e, .. }
-        | Stmt::DoWhile { cond: e, .. }
-        | Stmt::Switch { expr: e, .. } => check_constraints_within(ctx, e)?,
-        _ => {}
     }
     match ctx.escape_at.get(&(stmt as *const Stmt)) {
         Some(set) => {
@@ -5594,6 +5668,9 @@ fn lower_stmt_inner(ctx: &mut LowerCtx, stmt: &Stmt) -> Result<()> {
             for s in stmts {
                 lower_stmt(ctx, s)?;
             }
+        }
+        Stmt::Line(loc) => {
+            ctx.loc = Some(loc.clone());
         }
         Stmt::EnumDecl(consts) => {
             // Block-scoped `enum { X = v, ... };` — bind each constant
@@ -8589,19 +8666,19 @@ fn lower_lvalue_addr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
             })?;
             let offset = if is_union_type(&base_ty, ctx) {
                 let fields = resolve_struct_fields(&base_ty, ctx).ok_or_else(|| {
-                    Error::NotImplemented(format!("member access on non-struct type: {base_ty:?}"))
+                    Error::Compile { msg: format!("`.{field}` of an incomplete structure or union, which has no members (C99 6.5.2.3p1)") }
                 })?;
                 let _ = union_field_type(fields, field, ctx)
-                    .ok_or_else(|| Error::NotImplemented(format!("no field '{field}' in union")))?;
+                    .ok_or_else(|| Error::Compile { msg: format!("`.{field}`, a member the union does not have (C99 6.5.2.3p1)") })?;
                 0u32
             } else {
                 let fields = resolve_struct_fields(&base_ty, ctx).ok_or_else(|| {
-                    Error::NotImplemented(format!("member access on non-struct type: {base_ty:?}"))
+                    Error::Compile { msg: format!("`.{field}` of an incomplete structure or union, which has no members (C99 6.5.2.3p1)") }
                 })?;
                 let (off, _) =
                     struct_field_offset(fields, field, aggregate_pack(&base_ty, ctx), ctx)
                         .ok_or_else(|| {
-                            Error::NotImplemented(format!("no field '{field}' in struct"))
+                            Error::Compile { msg: format!("`.{field}`, a member the structure does not have (C99 6.5.2.3p1)") }
                         })?;
                 off
             };
@@ -8633,23 +8710,19 @@ fn lower_lvalue_addr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
             };
             let offset = if is_union_type(&pointee, ctx) {
                 let fields = resolve_struct_fields(&pointee, ctx).ok_or_else(|| {
-                    Error::NotImplemented(format!(
-                        "arrow access on non-struct pointee: {pointee:?}"
-                    ))
+                    Error::Compile { msg: format!("`->{field}` into an incomplete structure or union, which has no members (C99 6.5.2.3p2)") }
                 })?;
                 let _ = union_field_type(fields, field, ctx)
-                    .ok_or_else(|| Error::NotImplemented(format!("no field '{field}' in union")))?;
+                    .ok_or_else(|| Error::Compile { msg: format!("`->{field}`, a member the union does not have (C99 6.5.2.3p2)") })?;
                 0u32
             } else {
                 let fields = resolve_struct_fields(&pointee, ctx).ok_or_else(|| {
-                    Error::NotImplemented(format!(
-                        "arrow access on non-struct pointee: {pointee:?}"
-                    ))
+                    Error::Compile { msg: format!("`->{field}` into an incomplete structure or union, which has no members (C99 6.5.2.3p2)") }
                 })?;
                 let (off, _) =
                     struct_field_offset(fields, field, aggregate_pack(&pointee, ctx), ctx)
                         .ok_or_else(|| {
-                            Error::NotImplemented(format!("no field '{field}' in struct"))
+                            Error::Compile { msg: format!("`->{field}`, a member the structure does not have (C99 6.5.2.3p2)") }
                         })?;
                 off
             };
@@ -9315,7 +9388,7 @@ fn lower_expr_inner(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
             }
             if name == "__builtin_va_start_sel" {
                 let named = ctx.va_named_slot_count.ok_or_else(|| Error::Compile {
-                    msg: "__builtin_va_start_sel called outside a variadic function".into(),
+                    msg: "va_start in a function with no `...`, which has no variable arguments (C99 7.15.1.4p4)".into(),
                 })?;
                 if !args.is_empty() {
                     return Err(Error::Compile {
@@ -9337,7 +9410,7 @@ fn lower_expr_inner(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
                 && !ctx.locals.contains_key(name)
             {
                 return Err(Error::Compile {
-                    msg: format!("implicit declaration of function '{name}'"),
+                    msg: format!("implicit declaration of function '{name}', which C99 does not allow (C99 6.5.1p2, 6.5.2.2p1)"),
                 });
             }
             // Resolve the callee's prototype so `lower_call_args_with_params`
@@ -12562,6 +12635,7 @@ fn lower_stmt(ctx: &mut LowerCtx, stmt: &Stmt) -> Result<()> {
             | Stmt::Block(_)
             | Stmt::EnumDecl(_)
             | Stmt::Typedef { .. }
+            | Stmt::Line(_)
     );
     if !straight {
         ctx.deref_facts.clear();
@@ -13256,7 +13330,7 @@ fn stmt_uses_alias_only_as_const_index(name: &str, stmt: &Stmt) -> bool {
         | Stmt::Break
         | Stmt::Continue
         | Stmt::Goto(_)
-        | Stmt::EnumDecl(_)
+        | Stmt::Line(_) | Stmt::EnumDecl(_)
         | Stmt::Typedef { .. } => true,
     }
 }

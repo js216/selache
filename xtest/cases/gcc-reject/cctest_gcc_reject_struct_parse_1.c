@@ -13,6 +13,6 @@
 /* Origin: Carlos O'Donell <carlos@codesourcery.com> */
 
 /* { dg-options "-std=c99" } */
-struct s { int a; int b; struct t c; }; /* { dg-error "field 'c' has incomplete type" } */
+struct s { int a; int b; struct t c; }; /* { dg-error "field 'c' has incomplete type" } */ /* @error "field.*\(C99 6\.7\.2\.1p2\)" */
 struct s d = { .b = 0 };
 

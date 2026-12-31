@@ -9,4 +9,4 @@
 /* { dg-do compile } */
 /* { dg-options "" } */
 
-char *p = &'C'; /* { dg-error "lvalue required as unary '&' operand" } */
+char *p = &'C'; /* { dg-error "lvalue required as unary '&' operand" } */ /* @error "& of what is.*\(C99 6\.5\.3\.2p1\)" */

@@ -14,5 +14,5 @@
 int
 f (void)
 {
-  return ({ 1; }); /* { dg-error "ISO C forbids braced-groups within expressions" } */
+  return ({ 1; }); /* { dg-error "ISO C forbids braced-groups within expressions" } */ /* @error "`\(\{ \.\.\. \}\)` is a GNU statement expression, not C99" */
 }

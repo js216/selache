@@ -9,7 +9,7 @@
 /* { dg-do compile } */
 /* { dg-options "" } */
 
-struct S {};
+struct S {}; /* @error "a struct or union.*\(C99 6\.7\.2\.1p1\)" */
 extern int foo (struct S);
 
 int

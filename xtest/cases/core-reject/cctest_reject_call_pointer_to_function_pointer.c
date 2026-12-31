@@ -13,5 +13,5 @@ int main(void)
 {
     int (*p)(int) = g;
     int (**pp)(int) = &p;
-    return pp(1);
+    return pp(1); /* @error "called.*\(C99 6\.5\.2\.2p1\)" */
 }

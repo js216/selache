@@ -12,4 +12,4 @@
 /* { dg-options "-pedantic-errors" } */
 
 extern int i;
-enum e { E = (1 ? 1 : i) }; /* { dg-error "not an integer constant expression" } */
+enum e { E = (1 ? 1 : i) }; /* { dg-error "not an integer constant expression" } */ /* @error "enumerator E is not.*\(C99 6\.7\.2\.2p2\)" */

@@ -4,6 +4,6 @@
 
 /* @rejects */
 
-#ifdef
+#ifdef /* @error "#ifdef takes one identifier.*\(C99 6\.10p1\)" */
 #endif
 int x;

@@ -11,7 +11,7 @@
 const char *
 f1 (int flag)
 {
-  return flag ? "" : 1; /* { dg-error "pointer/integer type mismatch in conditional expression \\\[-Wint-conversion\\\]" } */
+  return flag ? "" : 1; /* { dg-error "pointer/integer type mismatch in conditional expression \\\[-Wint-conversion\\\]" } */ /* @error "\?.*\(C99 6\.5\.15p3\)" */
 }
 
 const char *

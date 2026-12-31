@@ -15,7 +15,7 @@ union u { int x; };
 
 int test_1 (struct foo *ptr)
 {
-  return ptr.x; /* { dg-error "'ptr' is a pointer; did you mean to use '->'?" } */
+  return ptr.x; /* { dg-error "'ptr' is a pointer; did you mean to use '->'?" } */ /* @error "of what is no.*\(C99 6\.5\.2\.3p1\)" */
 /* { dg-begin-multiline-output "" }
    return ptr.x;
              ^

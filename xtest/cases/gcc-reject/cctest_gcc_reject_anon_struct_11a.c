@@ -22,7 +22,7 @@ struct A { char a; };
 
 struct B {
   char b;
-  struct A;		/* { dg-warning "does not declare anything" } */
+  struct A;		/* { dg-warning "does not declare anything" } */ /* @error "a member declaration declares no member: C99 has no anonymous structs or unions" */
   char c;
 };
 

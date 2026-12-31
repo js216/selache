@@ -4,7 +4,7 @@
 
 /* @rejects */
 
-struct s { int a : 33; };
+struct s { int a : 33; }; /* @error "a bit-field of 33.*\(C99 6\.7\.2\.1p3\)" */
 
 int test_main(void)
 {

@@ -5,4 +5,4 @@
 /* @rejects */
 
 struct s { int a; };
-void f(struct s v) { v += 1; }
+void f(struct s v) { v += 1; } /* @error "a compound assignment its.*\(C99 6\.5\.16\.2p1, p2\)" */

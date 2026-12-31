@@ -20,5 +20,5 @@ void
 foo (void)
 {
   struct S s;
-  s.a = "abc";  /* { dg-error "invalid use of flexible array member" } */
+  s.a = "abc";  /* { dg-error "invalid use of flexible array member" } */ /* @error "assignment to an array.*\(C99 6\.5\.16p2\)" */
 }

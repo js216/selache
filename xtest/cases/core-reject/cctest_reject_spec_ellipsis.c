@@ -4,4 +4,4 @@
 
 /* @rejects */
 
-int f(...);
+int f(...); /* @error "with no parameter before.*\(C99 6\.7\.5\)" */

@@ -15,5 +15,5 @@ struct A a;
 /* Verify that the initializer is diagnosed for its incompatibility
    with the type of the object being initialized, not for its lack
    of constness (which is a lesser problem).  */
-struct B b = { a };   /* { dg-error "incompatible types when initializing" } */
+struct B b = { a };   /* { dg-error "incompatible types when initializing" } */ /* @error "a structure or union.*\(C99 6\.5\.16\.1p1\)" */
 struct B *p = a;      /* { dg-error "incompatible types when initializing" } */

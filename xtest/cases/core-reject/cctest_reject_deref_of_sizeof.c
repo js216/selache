@@ -6,7 +6,7 @@
 
 int test_main(void)
 {
-    if (sizeof(int) != *sizeof(char))
+    if (sizeof(int) != *sizeof(char)) /* @error "unary \* of what.*\(C99 6\.5\.3\.2p2\)" */
         return 1;
     return 0;
 }
