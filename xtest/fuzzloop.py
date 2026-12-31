@@ -39,7 +39,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
-REL = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")) / "release"
+REL = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")) / os.environ.get("SELACHE_PROFILE", "release")
 # selcc, or a capped one pointed at us.
 SELCC = os.environ.get("SELCC") or str(REL / "selcc")
 PROC = ["-proc", "ADSP-21565", "-char-size-8"]
