@@ -4988,6 +4988,12 @@ fn eval_init_word(
         {
             Err(Error::Compile { msg: "an address converted to an integer narrower or wider than a pointer, in a constant initializer (C99 6.6p7, 6.3.2.3p6)".to_string() })
         }
+        // An integer constant converted to an integer type: the
+        // conversion is the value (C99 6.3.1.2, 6.3.1.3), and
+        // `(_Bool)0x100000000LL` is 1, not the low word's 0.
+        Expr::Cast(ty, _) if strip_type(ty, tctx).is_integer() && eval_typed(expr, Some(tctx)).is_some() => {
+            Ok(InitWord::Num(eval_typed(expr, Some(tctx)).map_or(0, |(v, _)| v as u32)))
+        }
         Expr::Cast(_, inner) => eval_init_word(inner, tctx, ictx),
         Expr::Binary { .. }
             if const_address_plus_offset(expr, tctx, ictx.global_types).is_none()
@@ -5151,6 +5157,11 @@ impl IntKind {
         }
     }
 
+    /// The bits of a value of this type.
+    fn mask(self) -> u64 {
+        if self.wide { u64::MAX } else { u64::from(u32::MAX) }
+    }
+
     /// `v` held in this type.
     fn hold(self, v: i64) -> i64 {
         match (self.wide, self.unsigned) {
@@ -5250,6 +5261,77 @@ fn eval_typed(expr: &Expr, tctx: Option<&dyn crate::types::TypeCtx>) -> Option<(
             let v = if k.unsigned && k.wide { ((a as u64) >> n) as i64 } else { a >> n };
             Some((k.hold(v), k))
         }
+        Expr::Binary { op: op @ (BinaryOp::Div | BinaryOp::Mod), lhs, rhs } => {
+            let ((a, ka), (b, kb)) = (ev(lhs)?, ev(rhs)?);
+            let k = ka.common(kb);
+            let (a, b) = (k.hold(a), k.hold(b));
+            if b == 0 {
+                return None;
+            }
+            let div = *op == BinaryOp::Div;
+            let v = match (k.wide, k.unsigned) {
+                (true, true) => {
+                    let (a, b) = (a as u64, b as u64);
+                    (if div { a / b } else { a % b }) as i64
+                }
+                (false, true) => {
+                    let (a, b) = (a as u32, b as u32);
+                    i64::from(if div { a / b } else { a % b })
+                }
+                _ => {
+                    if div {
+                        a.wrapping_div(b)
+                    } else {
+                        a.wrapping_rem(b)
+                    }
+                }
+            };
+            Some((k.hold(v), k))
+        }
+        // The comparisons convert both operands to their common type
+        // (C99 6.5.8p3, 6.5.9p4) and give an int.
+        Expr::Binary { op: op @ (BinaryOp::Eq | BinaryOp::Ne | BinaryOp::Lt | BinaryOp::Gt | BinaryOp::Le | BinaryOp::Ge), lhs, rhs } => {
+            let ((a, ka), (b, kb)) = (ev(lhs)?, ev(rhs)?);
+            let k = ka.common(kb);
+            let ord = if k.unsigned {
+                (k.hold(a) as u64 & k.mask()).cmp(&(k.hold(b) as u64 & k.mask()))
+            } else {
+                k.hold(a).cmp(&k.hold(b))
+            };
+            let t = match op {
+                BinaryOp::Eq => ord.is_eq(),
+                BinaryOp::Ne => ord.is_ne(),
+                BinaryOp::Lt => ord.is_lt(),
+                BinaryOp::Gt => ord.is_gt(),
+                BinaryOp::Le => ord.is_le(),
+                _ => ord.is_ge(),
+            };
+            Some((i64::from(t), IntKind::INT))
+        }
+        // The truth of a value is all of it, every bit of a long long
+        // (C99 6.5.3.3p5, 6.5.13p3, 6.5.14p3): `!0x100000000LL` is 0.  An
+        // operand && and || do not evaluate need not be constant.
+        Expr::Unary { op: UnaryOp::LogNot, operand } => Some((i64::from(ev(operand)?.0 == 0), IntKind::INT)),
+        Expr::Unary { op: UnaryOp::Plus, operand } => ev(operand),
+        Expr::Binary { op: BinaryOp::LogAnd, lhs, rhs } => {
+            Some((i64::from(ev(lhs)?.0 != 0 && ev(rhs)?.0 != 0), IntKind::INT))
+        }
+        Expr::Binary { op: BinaryOp::LogOr, lhs, rhs } => {
+            Some((i64::from(ev(lhs)?.0 != 0 || ev(rhs)?.0 != 0), IntKind::INT))
+        }
+        // Both arms convert to their common type (C99 6.5.15p5).
+        Expr::Ternary { cond, then_expr, else_expr } => {
+            let c = ev(cond)?.0 != 0;
+            let ((a, ka), (b, kb)) = (ev(then_expr)?, ev(else_expr)?);
+            let k = ka.common(kb);
+            Some((k.hold(if c { a } else { b }), k))
+        }
+        Expr::Sizeof(arg) => match arg.as_ref() {
+            crate::ast::SizeofArg::Type(ty, _) => {
+                Some((i64::from(crate::types::size_bytes_ctx(ty, tctx?) as u32), IntKind { wide: false, unsigned: true }))
+            }
+            crate::ast::SizeofArg::Expr(_) => None,
+        },
         Expr::Comma(_l, r) => ev(r),
         _ => None,
     }
@@ -5493,6 +5575,11 @@ fn eval_const_expr(expr: &Expr, tctx: &dyn crate::types::TypeCtx) -> Result<i32>
         if let Some(v) = eval_const_float(expr) {
             return Ok((v as f32).to_bits() as i32);
         }
+    } else if let Some((v, _)) = eval_typed(expr, Some(tctx)) {
+        // An integer constant in the types C gives it: what follows
+        // works in 32 bits and signed, so `!0x100000000LL` was 1 and
+        // `0x80000000u > 1` 0.
+        return Ok(v as i32);
     }
     match expr {
         Expr::IntLit(n, _) => Ok(*n as i32),
