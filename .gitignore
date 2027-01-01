@@ -2,6 +2,7 @@
 
 platform.info
 xtest/fuzz.log
+xtest/fuzz.log.genfail
 
 .claude
 .codex

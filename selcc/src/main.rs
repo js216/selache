@@ -174,8 +174,7 @@ fn drive_link(opts: &cli::Options) -> error::Result<()> {
         .clone()
         .ok_or_else(|| Error::MissingArgument("-T <ldf> (required when linking)".into()))?;
 
-    let tmp_dir = std::env::temp_dir().join(format!("selcc-{}", std::process::id()));
-    std::fs::create_dir_all(&tmp_dir)?;
+    let tmp_dir = own_temp_dir()?;
     let _remove = RemoveOnDrop(tmp_dir.clone());
 
     let mut doj_paths: Vec<String> = Vec::new();
@@ -220,6 +219,26 @@ fn drive_link(opts: &cli::Options) -> error::Result<()> {
     let link_result = seld::link(&seld_opts)?;
     std::fs::write(&output_file, &link_result.image)?;
     Ok(())
+}
+
+/// A new dir of this link's own in the temp dir.  Made, not reused: a
+/// dir of the same name may belong to a live process of another pid
+/// namespace, or be left by a killed one, and only its own dir may be
+/// written to and removed.
+fn own_temp_dir() -> std::io::Result<PathBuf> {
+    let base = std::env::temp_dir();
+    for n in 0..1000 {
+        let dir = base.join(format!("selcc-{}-{n}", std::process::id()));
+        match std::fs::create_dir(&dir) {
+            Ok(()) => return Ok(dir),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        format!("no free selcc-{}-N dir in {}", std::process::id(), base.display()),
+    ))
 }
 
 /// A link's temp dir, removed with the objects in it however the link

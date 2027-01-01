@@ -88,7 +88,8 @@ def one(seed, d, only):
         rep = json.loads(fl.text(p.stdout).strip().splitlines()[-1])
     except (ValueError, IndexError):
         err = fl.text(p.stderr).strip().splitlines() or ["no report"]
-        raise fl.Fail("GENFAIL", f"{gen} seed {gseed}: {err[-1][:160]}")
+        raise fl.Fail("GENFAIL", f"{gen} seed {gseed}: {err[-1][:160]}",
+                      f"stdout:\n{fl.text(p.stdout)}stderr:\n{fl.text(p.stderr)}")
     if rep["status"] != "ok":
         why = rep.get("reason", "")
         if NOT_BAD.search(why):

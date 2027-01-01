@@ -525,8 +525,10 @@ fn write_shdr(out: &mut [u8], offset: usize, f: &ShdrFields, is_le: bool) {
 
 /// A fresh directory under the temp dir for one test, removed with
 /// everything in it when the value is dropped, so also when the test
-/// fails an assertion or panics.  The name is `<tag>_<pid>_<n>`: unique
-/// among the tests of one process and among processes.  The temp dir is
+/// fails an assertion or panics.  The name is `<tag>_<pid>_<n>`, the
+/// first such name free: the dir is made, never reused or removed
+/// first, since one of that name may belong to a live process of
+/// another pid namespace (or be left by a killed one).  The temp dir is
 /// memory on many machines, so no test may leave its files there; every
 /// test of the workspace makes its scratch files through this.
 pub struct TempDir {
@@ -537,12 +539,15 @@ impl TempDir {
     pub fn new(tag: &str) -> TempDir {
         use std::sync::atomic::{AtomicU64, Ordering};
         static COUNTER: AtomicU64 = AtomicU64::new(0);
-        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!("{tag}_{}_{n}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&path);
-        std::fs::create_dir_all(&path)
-            .unwrap_or_else(|e| panic!("cannot make {}: {e}", path.display()));
-        TempDir { path }
+        loop {
+            let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!("{tag}_{}_{n}", std::process::id()));
+            match std::fs::create_dir(&path) {
+                Ok(()) => return TempDir { path },
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && n < 1 << 20 => {}
+                Err(e) => panic!("cannot make {}: {e}", path.display()),
+            }
+        }
     }
 
     pub fn path(&self) -> &std::path::Path {

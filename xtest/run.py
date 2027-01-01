@@ -48,7 +48,9 @@ fuzz    endless random programs, case INDEX from master seed SEED (random
         selcc builds it, selsim and the board must agree.  Each case
         appends one line to FUZZ_LOG (default fuzz.log):
         time, selcc commit, m=SEED n=INDEX, the case's seed and profile, verdict, board and selsim cycles,
-        why= for a failure; nothing else is kept.  Stops at the first
+        why= for a failure; nothing else is kept, but a GENFAIL's whole
+        output (exit status, stdout, stderr with the traceback), appended
+        to FUZZ_LOG.genfail after its line.  Stops at the first
         failure unless --forever.  -1 runs one case (with -s and -n,
         reproduces it), -c COUNT that many; -p pins the profile, or names
         one directed generator.  --sim
@@ -552,6 +554,7 @@ def prepare_fuzz(i, master, profile, evb=False, place=0.0):
         rep = json.loads(r.stdout)
     except ValueError:
         p.verdict, p.why = "GENFAIL", (r.stderr.strip().splitlines() or ["no report"])[-1][:160]
+        p.extra["report"] = f"exit status {r.returncode}\n--- stdout\n{r.stdout}--- stderr\n{r.stderr}"
         return p
     p.extra["lines"] = rep.get("lines", 0)
     if rep["status"] != "ok":
@@ -988,6 +991,7 @@ def corpus(args):
 # --- fuzz -----------------------------------------------------------------
 
 FUZZ_LOG = Path(os.environ.get("FUZZ_LOG", HERE / "fuzz.log"))
+GENFAIL_LOG = FUZZ_LOG.with_name(FUZZ_LOG.name + ".genfail")
 
 
 def commit_id():
@@ -1050,6 +1054,11 @@ def fuzz(args):
                 f"g={e.get('g', 0):.1f} b={e.get('b', 0):.1f} t={e.get('m', 0):.1f}")
         logf.write(f"{line} why={why}\n" if why else line + "\n")
         logf.flush()
+        if "report" in e:
+            # A generator's failure is its whole output: the why= line
+            # holds a hundred characters of its last line.
+            with open(GENFAIL_LOG, "a") as f:
+                f.write(f"=== {line}\n{e['report']}\n")
         print(f"{line} {why}"[:200], flush=True)
         if status not in ("PASS", "REJECT"):
             n["fail"] += 1
