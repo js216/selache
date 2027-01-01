@@ -2,8 +2,6 @@
 // ldf_lex.rs --- Tokenizer for the LDF linker description language
 // Copyright (c) 2026 Jakob Kastelic
 
-use std::collections::BTreeMap;
-
 /// Token kinds produced by the lexer.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Token {
@@ -98,9 +96,10 @@ pub struct Spanned {
     pub loc: Loc,
 }
 
-/// Tokenize an LDF source string, handling preprocessor directives.
-pub fn tokenize(src: &str, defines: &BTreeMap<String, String>) -> Result<Vec<Spanned>, String> {
-    let mut lexer = Lexer::new(src, defines);
+/// Tokenize an LDF source string, preprocessed: its directives carried
+/// out, its macros expanded and its comments taken out (ldf_preproc).
+pub fn tokenize(src: &str) -> Result<Vec<Spanned>, String> {
+    let mut lexer = Lexer::new(src);
     let mut tokens = Vec::new();
     loop {
         let sp = lexer.next_token()?;
@@ -118,17 +117,15 @@ struct Lexer<'a> {
     pos: usize,
     line: usize,
     col: usize,
-    defines: BTreeMap<String, String>,
 }
 
 impl<'a> Lexer<'a> {
-    fn new(src: &'a str, defines: &BTreeMap<String, String>) -> Self {
+    fn new(src: &'a str) -> Self {
         Self {
             src: src.as_bytes(),
             pos: 0,
             line: 1,
             col: 1,
-            defines: defines.clone(),
         }
     }
 
@@ -161,33 +158,6 @@ impl<'a> Lexer<'a> {
                 self.advance();
             } else {
                 break;
-            }
-        }
-    }
-
-    fn skip_line_comment(&mut self) {
-        while let Some(ch) = self.advance() {
-            if ch == b'\n' {
-                break;
-            }
-        }
-    }
-
-    fn skip_block_comment(&mut self) -> Result<(), String> {
-        let start = self.loc();
-        loop {
-            match self.advance() {
-                None => {
-                    return Err(format!(
-                        "unterminated block comment starting at line {}:{}",
-                        start.line, start.col
-                    ));
-                }
-                Some(b'*') if self.peek() == Some(b'/') => {
-                    self.advance();
-                    return Ok(());
-                }
-                _ => {}
             }
         }
     }
@@ -238,410 +208,369 @@ impl<'a> Lexer<'a> {
     }
 
     fn next_token(&mut self) -> Result<Spanned, String> {
-        loop {
-            self.skip_whitespace();
+        self.skip_whitespace();
 
-            let loc = self.loc();
-            let ch = match self.peek() {
-                None => {
-                    return Ok(Spanned {
-                        tok: Token::Eof,
-                        loc,
-                    })
-                }
-                Some(ch) => ch,
-            };
-
-            // Handle comments
-            if ch == b'/' {
-                if self.src.get(self.pos + 1) == Some(&b'/') {
-                    self.skip_line_comment();
-                    continue;
-                }
-                if self.src.get(self.pos + 1) == Some(&b'*') {
-                    self.advance();
-                    self.advance();
-                    self.skip_block_comment()?;
-                    continue;
-                }
+        let loc = self.loc();
+        let ch = match self.peek() {
+            None => {
+                return Ok(Spanned {
+                    tok: Token::Eof,
+                    loc,
+                })
             }
+            Some(ch) => ch,
+        };
 
-            // Directives are ldf_preproc's, which runs before the lexer.
-            if ch == b'#' {
-                return Err(format!(
-                    "line {}:{}: a `#` directive left after preprocessing",
-                    loc.line, loc.col
-                ));
-            }
+        // Directives are ldf_preproc's, which runs before the lexer.
+        if ch == b'#' {
+            return Err(format!(
+                "line {}:{}: a `#` directive left after preprocessing",
+                loc.line, loc.col
+            ));
+        }
 
-            // Multi-character and single-character tokens. Order matters:
-            // two-character forms (==, !=, &&, ||, <=, >=, <<, >>) must be
-            // checked before single characters.
-            let next = self.src.get(self.pos + 1).copied();
-            match ch {
-                b'{' => {
-                    self.advance();
-                    return Ok(Spanned {
-                        tok: Token::LBrace,
-                        loc,
-                    });
-                }
-                b'}' => {
-                    self.advance();
-                    return Ok(Spanned {
-                        tok: Token::RBrace,
-                        loc,
-                    });
-                }
-                b'(' => {
-                    self.advance();
-                    return Ok(Spanned {
-                        tok: Token::LParen,
-                        loc,
-                    });
-                }
-                b')' => {
-                    self.advance();
-                    return Ok(Spanned {
-                        tok: Token::RParen,
-                        loc,
-                    });
-                }
-                b'[' => {
-                    self.advance();
-                    return Ok(Spanned {
-                        tok: Token::LBracket,
-                        loc,
-                    });
-                }
-                b']' => {
-                    self.advance();
-                    return Ok(Spanned {
-                        tok: Token::RBracket,
-                        loc,
-                    });
-                }
-                b';' => {
-                    self.advance();
-                    return Ok(Spanned {
-                        tok: Token::Semi,
-                        loc,
-                    });
-                }
-                b',' => {
-                    self.advance();
-                    return Ok(Spanned {
-                        tok: Token::Comma,
-                        loc,
-                    });
-                }
-                b'=' => {
-                    self.advance();
-                    if next == Some(b'=') {
-                        self.advance();
-                        return Ok(Spanned {
-                            tok: Token::EqEq,
-                            loc,
-                        });
-                    }
-                    return Ok(Spanned {
-                        tok: Token::Equals,
-                        loc,
-                    });
-                }
-                b'!' => {
-                    self.advance();
-                    if next == Some(b'=') {
-                        self.advance();
-                        return Ok(Spanned {
-                            tok: Token::NotEq,
-                            loc,
-                        });
-                    }
-                    return Ok(Spanned {
-                        tok: Token::Bang,
-                        loc,
-                    });
-                }
-                b'>' => {
-                    self.advance();
-                    if next == Some(b'=') {
-                        self.advance();
-                        return Ok(Spanned {
-                            tok: Token::Ge,
-                            loc,
-                        });
-                    }
-                    if next == Some(b'>') {
-                        self.advance();
-                        return Ok(Spanned {
-                            tok: Token::Shr,
-                            loc,
-                        });
-                    }
-                    return Ok(Spanned {
-                        tok: Token::Gt,
-                        loc,
-                    });
-                }
-                b'<' => {
-                    self.advance();
-                    if next == Some(b'=') {
-                        self.advance();
-                        return Ok(Spanned {
-                            tok: Token::Le,
-                            loc,
-                        });
-                    }
-                    if next == Some(b'<') {
-                        self.advance();
-                        return Ok(Spanned {
-                            tok: Token::Shl,
-                            loc,
-                        });
-                    }
-                    return Ok(Spanned {
-                        tok: Token::Lt,
-                        loc,
-                    });
-                }
-                b'&' => {
-                    self.advance();
-                    if next == Some(b'&') {
-                        self.advance();
-                        return Ok(Spanned {
-                            tok: Token::AmpAmp,
-                            loc,
-                        });
-                    }
-                    return Ok(Spanned {
-                        tok: Token::Amp,
-                        loc,
-                    });
-                }
-                b'|' => {
-                    self.advance();
-                    if next == Some(b'|') {
-                        self.advance();
-                        return Ok(Spanned {
-                            tok: Token::PipePipe,
-                            loc,
-                        });
-                    }
-                    return Ok(Spanned {
-                        tok: Token::Pipe,
-                        loc,
-                    });
-                }
-                b'+' => {
-                    self.advance();
-                    return Ok(Spanned {
-                        tok: Token::Plus,
-                        loc,
-                    });
-                }
-                b'-' => {
-                    self.advance();
-                    return Ok(Spanned {
-                        tok: Token::Minus,
-                        loc,
-                    });
-                }
-                b'*' => {
-                    self.advance();
-                    return Ok(Spanned {
-                        tok: Token::Star,
-                        loc,
-                    });
-                }
-                b'%' => {
-                    self.advance();
-                    return Ok(Spanned {
-                        tok: Token::Percent,
-                        loc,
-                    });
-                }
-                b'^' => {
-                    self.advance();
-                    return Ok(Spanned {
-                        tok: Token::Caret,
-                        loc,
-                    });
-                }
-                b'~' => {
-                    self.advance();
-                    return Ok(Spanned {
-                        tok: Token::Tilde,
-                        loc,
-                    });
-                }
-                b'?' => {
-                    self.advance();
-                    return Ok(Spanned {
-                        tok: Token::Question,
-                        loc,
-                    });
-                }
-                b':' => {
-                    self.advance();
-                    return Ok(Spanned {
-                        tok: Token::Colon,
-                        loc,
-                    });
-                }
-                b'.' => {
-                    self.advance();
-                    return Ok(Spanned {
-                        tok: Token::Dot,
-                        loc,
-                    });
-                }
-                b'/' => {
-                    self.advance();
-                    return Ok(Spanned {
-                        tok: Token::Slash,
-                        loc,
-                    });
-                }
-                _ => {}
-            }
-
-            // Variable reference $IDENT
-            if ch == b'$' {
+        // Multi-character and single-character tokens. Order matters:
+        // two-character forms (==, !=, &&, ||, <=, >=, <<, >>) must be
+        // checked before single characters.
+        let next = self.src.get(self.pos + 1).copied();
+        match ch {
+            b'{' => {
                 self.advance();
-                let name_start = self.pos;
-                let name = self.read_ident_from(name_start);
-                let var_name = format!("${name}");
                 return Ok(Spanned {
-                    tok: Token::Variable(var_name),
+                    tok: Token::LBrace,
                     loc,
                 });
             }
-
-            // String literal
-            if ch == b'"' {
+            b'}' => {
                 self.advance();
-                let mut s = String::new();
-                loop {
-                    match self.advance() {
-                        None => {
-                            return Err(format!(
-                                "unterminated string at line {}:{}",
-                                loc.line, loc.col
-                            ))
-                        }
-                        Some(b'"') => break,
-                        Some(b'\\') => {
-                            if let Some(esc) = self.advance() {
-                                s.push(esc as char);
-                            }
-                        }
-                        Some(c) => s.push(c as char),
-                    }
-                }
                 return Ok(Spanned {
-                    tok: Token::StringLit(s),
+                    tok: Token::RBrace,
                     loc,
                 });
             }
-
-            // A piece of a dotted name that starts with a digit, as in
-            // `seg_auto_data.f.x.0.`, selcc's section for a block-scope
-            // static (its scope's counter): a name, not a number, where the
-            // dot is glued to a name before it.
-            if ch.is_ascii_digit()
-                && self.pos >= 2
-                && self.src[self.pos - 1] == b'.'
-                && (self.src[self.pos - 2].is_ascii_alphanumeric() || self.src[self.pos - 2] == b'_')
-            {
-                let start = self.pos;
-                let piece = self.read_ident_from(start);
+            b'(' => {
+                self.advance();
                 return Ok(Spanned {
-                    tok: Token::Ident(piece),
+                    tok: Token::LParen,
                     loc,
                 });
             }
-
-            // Number
-            if ch.is_ascii_digit() {
-                let start = self.pos;
-                if ch == b'0' && self.src.get(self.pos + 1).copied() == Some(b'x') {
+            b')' => {
+                self.advance();
+                return Ok(Spanned {
+                    tok: Token::RParen,
+                    loc,
+                });
+            }
+            b'[' => {
+                self.advance();
+                return Ok(Spanned {
+                    tok: Token::LBracket,
+                    loc,
+                });
+            }
+            b']' => {
+                self.advance();
+                return Ok(Spanned {
+                    tok: Token::RBracket,
+                    loc,
+                });
+            }
+            b';' => {
+                self.advance();
+                return Ok(Spanned {
+                    tok: Token::Semi,
+                    loc,
+                });
+            }
+            b',' => {
+                self.advance();
+                return Ok(Spanned {
+                    tok: Token::Comma,
+                    loc,
+                });
+            }
+            b'=' => {
+                self.advance();
+                if next == Some(b'=') {
                     self.advance();
-                    self.advance();
-                    while let Some(c) = self.peek() {
-                        if c.is_ascii_hexdigit() {
-                            self.advance();
-                        } else {
-                            break;
-                        }
-                    }
-                    let s = std::str::from_utf8(&self.src[start..self.pos]).unwrap_or("0");
-                    let mut val = u32::from_str_radix(&s[2..], 16)
-                        .map_err(|e| format!("invalid hex number `{s}`: {e}"))?;
-                    val = self.consume_size_suffix(val);
                     return Ok(Spanned {
-                        tok: Token::Number(val),
+                        tok: Token::EqEq,
                         loc,
                     });
                 }
+                return Ok(Spanned {
+                    tok: Token::Equals,
+                    loc,
+                });
+            }
+            b'!' => {
+                self.advance();
+                if next == Some(b'=') {
+                    self.advance();
+                    return Ok(Spanned {
+                        tok: Token::NotEq,
+                        loc,
+                    });
+                }
+                return Ok(Spanned {
+                    tok: Token::Bang,
+                    loc,
+                });
+            }
+            b'>' => {
+                self.advance();
+                if next == Some(b'=') {
+                    self.advance();
+                    return Ok(Spanned {
+                        tok: Token::Ge,
+                        loc,
+                    });
+                }
+                if next == Some(b'>') {
+                    self.advance();
+                    return Ok(Spanned {
+                        tok: Token::Shr,
+                        loc,
+                    });
+                }
+                return Ok(Spanned {
+                    tok: Token::Gt,
+                    loc,
+                });
+            }
+            b'<' => {
+                self.advance();
+                if next == Some(b'=') {
+                    self.advance();
+                    return Ok(Spanned {
+                        tok: Token::Le,
+                        loc,
+                    });
+                }
+                if next == Some(b'<') {
+                    self.advance();
+                    return Ok(Spanned {
+                        tok: Token::Shl,
+                        loc,
+                    });
+                }
+                return Ok(Spanned {
+                    tok: Token::Lt,
+                    loc,
+                });
+            }
+            b'&' => {
+                self.advance();
+                if next == Some(b'&') {
+                    self.advance();
+                    return Ok(Spanned {
+                        tok: Token::AmpAmp,
+                        loc,
+                    });
+                }
+                return Ok(Spanned {
+                    tok: Token::Amp,
+                    loc,
+                });
+            }
+            b'|' => {
+                self.advance();
+                if next == Some(b'|') {
+                    self.advance();
+                    return Ok(Spanned {
+                        tok: Token::PipePipe,
+                        loc,
+                    });
+                }
+                return Ok(Spanned {
+                    tok: Token::Pipe,
+                    loc,
+                });
+            }
+            b'+' => {
+                self.advance();
+                return Ok(Spanned {
+                    tok: Token::Plus,
+                    loc,
+                });
+            }
+            b'-' => {
+                self.advance();
+                return Ok(Spanned {
+                    tok: Token::Minus,
+                    loc,
+                });
+            }
+            b'*' => {
+                self.advance();
+                return Ok(Spanned {
+                    tok: Token::Star,
+                    loc,
+                });
+            }
+            b'%' => {
+                self.advance();
+                return Ok(Spanned {
+                    tok: Token::Percent,
+                    loc,
+                });
+            }
+            b'^' => {
+                self.advance();
+                return Ok(Spanned {
+                    tok: Token::Caret,
+                    loc,
+                });
+            }
+            b'~' => {
+                self.advance();
+                return Ok(Spanned {
+                    tok: Token::Tilde,
+                    loc,
+                });
+            }
+            b'?' => {
+                self.advance();
+                return Ok(Spanned {
+                    tok: Token::Question,
+                    loc,
+                });
+            }
+            b':' => {
+                self.advance();
+                return Ok(Spanned {
+                    tok: Token::Colon,
+                    loc,
+                });
+            }
+            b'.' => {
+                self.advance();
+                return Ok(Spanned {
+                    tok: Token::Dot,
+                    loc,
+                });
+            }
+            b'/' => {
+                self.advance();
+                return Ok(Spanned {
+                    tok: Token::Slash,
+                    loc,
+                });
+            }
+            _ => {}
+        }
+
+        // Variable reference $IDENT
+        if ch == b'$' {
+            self.advance();
+            let name_start = self.pos;
+            let name = self.read_ident_from(name_start);
+            let var_name = format!("${name}");
+            return Ok(Spanned {
+                tok: Token::Variable(var_name),
+                loc,
+            });
+        }
+
+        // String literal
+        if ch == b'"' {
+            self.advance();
+            let mut s = String::new();
+            loop {
+                match self.advance() {
+                    None => {
+                        return Err(format!(
+                            "unterminated string at line {}:{}",
+                            loc.line, loc.col
+                        ))
+                    }
+                    Some(b'"') => break,
+                    Some(b'\\') => {
+                        if let Some(esc) = self.advance() {
+                            s.push(esc as char);
+                        }
+                    }
+                    Some(c) => s.push(c as char),
+                }
+            }
+            return Ok(Spanned {
+                tok: Token::StringLit(s),
+                loc,
+            });
+        }
+
+        // A piece of a dotted name that starts with a digit, as in
+        // `seg_auto_data.f.x.0.`, selcc's section for a block-scope
+        // static (its scope's counter): a name, not a number, where the
+        // dot is glued to a name before it.
+        if ch.is_ascii_digit()
+            && self.pos >= 2
+            && self.src[self.pos - 1] == b'.'
+            && (self.src[self.pos - 2].is_ascii_alphanumeric() || self.src[self.pos - 2] == b'_')
+        {
+            let start = self.pos;
+            let piece = self.read_ident_from(start);
+            return Ok(Spanned {
+                tok: Token::Ident(piece),
+                loc,
+            });
+        }
+
+        // Number
+        if ch.is_ascii_digit() {
+            let start = self.pos;
+            if ch == b'0' && self.src.get(self.pos + 1).copied() == Some(b'x') {
+                self.advance();
+                self.advance();
                 while let Some(c) = self.peek() {
-                    if c.is_ascii_digit() {
+                    if c.is_ascii_hexdigit() {
                         self.advance();
                     } else {
                         break;
                     }
                 }
                 let s = std::str::from_utf8(&self.src[start..self.pos]).unwrap_or("0");
-                let mut val: u32 = s
-                    .parse()
-                    .map_err(|e| format!("invalid number `{s}`: {e}"))?;
+                let mut val = u32::from_str_radix(&s[2..], 16)
+                    .map_err(|e| format!("invalid hex number `{s}`: {e}"))?;
                 val = self.consume_size_suffix(val);
                 return Ok(Spanned {
                     tok: Token::Number(val),
                     loc,
                 });
             }
-
-            // Identifier / keyword
-            if ch.is_ascii_alphabetic() || ch == b'_' {
-                let start = self.pos;
-                let ident = self.read_ident_from(start);
-                // Check if it is a define
-                if let Some(expansion) = self.defines.get(&ident) {
-                    // Re-tokenize is complex; for simple single-token defines just
-                    // try to parse as number or return as ident.
-                    let exp = expansion.clone();
-                    let trimmed = exp.trim();
-                    if let Ok(val) = trimmed.parse::<u32>() {
-                        return Ok(Spanned {
-                            tok: Token::Number(val),
-                            loc,
-                        });
-                    }
-                    if let Some(hex) = trimmed.strip_prefix("0x") {
-                        if let Ok(val) = u32::from_str_radix(hex, 16) {
-                            return Ok(Spanned {
-                                tok: Token::Number(val),
-                                loc,
-                            });
-                        }
-                    }
-                    return Ok(Spanned {
-                        tok: Token::Ident(trimmed.to_string()),
-                        loc,
-                    });
+            while let Some(c) = self.peek() {
+                if c.is_ascii_digit() {
+                    self.advance();
+                } else {
+                    break;
                 }
-                return Ok(Spanned {
-                    tok: Token::Ident(ident),
-                    loc,
-                });
             }
-
-            return Err(format!(
-                "unexpected character `{}` at line {}:{}",
-                ch as char, loc.line, loc.col
-            ));
+            let s = std::str::from_utf8(&self.src[start..self.pos]).unwrap_or("0");
+            let mut val: u32 = s
+                .parse()
+                .map_err(|e| format!("invalid number `{s}`: {e}"))?;
+            val = self.consume_size_suffix(val);
+            return Ok(Spanned {
+                tok: Token::Number(val),
+                loc,
+            });
         }
+
+        // Identifier / keyword
+        if ch.is_ascii_alphabetic() || ch == b'_' {
+            let start = self.pos;
+            let ident = self.read_ident_from(start);
+            return Ok(Spanned {
+                tok: Token::Ident(ident),
+                loc,
+            });
+        }
+
+        Err(format!(
+            "unexpected character `{}` at line {}:{}",
+            ch as char, loc.line, loc.col
+        ))
     }
 }
 
@@ -650,8 +579,7 @@ mod tests {
     use super::*;
 
     fn toks(src: &str) -> Vec<Token> {
-        let defs = BTreeMap::new();
-        tokenize(src, &defs)
+        tokenize(src)
             .unwrap()
             .into_iter()
             .map(|s| s.tok)
@@ -717,24 +645,6 @@ mod tests {
     }
 
     #[test]
-    fn line_comment() {
-        let result = toks("MEMORY // this is a comment\n48");
-        assert_eq!(
-            result,
-            vec![Token::Ident("MEMORY".into()), Token::Number(48), Token::Eof,]
-        );
-    }
-
-    #[test]
-    fn block_comment() {
-        let result = toks("MEMORY /* block */ 48");
-        assert_eq!(
-            result,
-            vec![Token::Ident("MEMORY".into()), Token::Number(48), Token::Eof,]
-        );
-    }
-
-    #[test]
     fn hex_numbers() {
         let result = toks("0x00090000 0x000900a7");
         assert_eq!(
@@ -763,16 +673,8 @@ mod tests {
     }
 
     #[test]
-    fn unterminated_block_comment() {
-        let defs = BTreeMap::new();
-        let result = tokenize("/* never closed", &defs);
-        assert!(result.is_err());
-    }
-
-    #[test]
     fn unterminated_string() {
-        let defs = BTreeMap::new();
-        let result = tokenize("\"never closed", &defs);
+        let result = tokenize("\"never closed");
         assert!(result.is_err());
     }
 
@@ -787,7 +689,7 @@ mod tests {
     #[test]
     fn a_directive_is_an_error() {
         for src in ["#include \"foo.h\"\n", "#pragma once\nMEMORY\n", "MEMORY\n#ifdef FOO\n", "MEMORY # x"] {
-            let msg = tokenize(src, &BTreeMap::new()).unwrap_err();
+            let msg = tokenize(src).unwrap_err();
             assert!(msg.contains('#'), "{src}: {msg}");
         }
     }

@@ -82,10 +82,7 @@ pub fn link(opts: &cli::Options) -> error::Result<LinkOutput> {
         }
     }
 
-    // The macros are expanded already; a `#` left is a lexer error.
-    let defines = BTreeMap::new();
-
-    let ldf = ldf_parse::parse(&expanded_src, &defines)?;
+    let ldf = ldf_parse::parse(&expanded_src)?;
 
     // Validate architecture
     if let Some(ref arch) = ldf.architecture {

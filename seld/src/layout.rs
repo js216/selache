@@ -1223,15 +1223,11 @@ mod tests {
         let live = LiveSections::all(&objects);
         let mut vars = BTreeMap::new();
         vars.insert("$OBJECTS".to_string(), vec!["*".to_string()]);
-        let spilled = crate::ldf_parse::parse(
-            &ldf("second BW { INPUT_SECTIONS( $OBJECTS(seg_dmda) ) } > big"),
-            &BTreeMap::new(),
-        )
-        .unwrap();
+        let spilled = crate::ldf_parse::parse(&ldf("second BW { INPUT_SECTIONS( $OBJECTS(seg_dmda) ) } > big")).unwrap();
         let l = layout(&spilled, &objects, &vars, &live).unwrap();
         let at: Vec<(String, u32)> = l.placed.iter().map(|p| (p.output_name.clone(), p.address)).collect();
         assert_eq!(at, [("first".to_string(), 0x1000), ("second".to_string(), 0x2000)]);
-        let alone = crate::ldf_parse::parse(&ldf(""), &BTreeMap::new()).unwrap();
+        let alone = crate::ldf_parse::parse(&ldf("")).unwrap();
         assert!(matches!(
             layout(&alone, &objects, &vars, &live),
             Err(Error::LayoutOverflow { .. })
@@ -1282,7 +1278,7 @@ mod tests {
         let mut pinned = Pinned::new();
         pinned.insert((0, 1), BTreeMap::from([(crate::place::Target::Stack, 10.0)]));
         let place = |fill: u32| {
-            let l = crate::ldf_parse::parse(&ldf(fill), &BTreeMap::new()).unwrap();
+            let l = crate::ldf_parse::parse(&ldf(fill)).unwrap();
             let l = layout_by_heat(&l, &objects, &vars, &live, &Density::new(), &pinned).unwrap();
             l.placed.iter().map(|p| p.output_name.clone()).collect::<Vec<_>>()
         };
@@ -1340,7 +1336,7 @@ mod tests {
                  PROCESSOR p0 {{ OUTPUT($COMMAND_LINE_OUTPUT_FILE) SECTIONS {{\n\
                  c {qual} {{ INPUT_SECTIONS( $OBJECTS(seg_code) ) }} > m }} }}\n"
             );
-            let l = crate::ldf_parse::parse(&text, &BTreeMap::new()).unwrap();
+            let l = crate::ldf_parse::parse(&text).unwrap();
             layout(&l, &objects, &vars, &live).map(|l| l.placed[0].symbol_address(0).get()).map_err(|e| e.to_string())
         };
         // L1 block 2's and L2's bytes, as short-word code.
@@ -1396,7 +1392,7 @@ mod tests {
         let live = LiveSections::all(&objects);
         let mut vars = BTreeMap::new();
         vars.insert("$OBJECTS".to_string(), vec!["*".to_string()]);
-        let ldf = crate::ldf_parse::parse(text, &BTreeMap::new()).unwrap();
+        let ldf = crate::ldf_parse::parse(text).unwrap();
         let l = layout(&ldf, &objects, &vars, &live).unwrap();
         let mut at: Vec<(String, u32)> = l.placed.iter().map(|p| (p.output_name.clone(), p.address)).collect();
         at.sort();
@@ -1442,7 +1438,7 @@ mod tests {
         let live = LiveSections::all(&objects);
         let mut vars = BTreeMap::new();
         vars.insert("$OBJECTS".to_string(), vec!["*".to_string()]);
-        let ldf = crate::ldf_parse::parse(text, &BTreeMap::new()).unwrap();
+        let ldf = crate::ldf_parse::parse(text).unwrap();
         let l = layout(&ldf, &objects, &vars, &live).unwrap();
         let mut at: Vec<(String, u32)> = l.placed.iter().map(|p| (p.output_name.clone(), p.address)).collect();
         at.sort();

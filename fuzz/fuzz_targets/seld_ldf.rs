@@ -5,7 +5,6 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use std::collections::BTreeMap;
 use std::path::Path;
 
 fuzz_target!(|data: &[u8]| {
@@ -16,5 +15,5 @@ fuzz_target!(|data: &[u8]| {
     let Ok(expanded) = pp.preprocess(&src, dir, "fuzz.ldf") else {
         return;
     };
-    let _ = seld::ldf_parse::parse(&expanded, &BTreeMap::new());
+    let _ = seld::ldf_parse::parse(&expanded);
 });

@@ -9,8 +9,8 @@ use crate::ldf_ast::*;
 use crate::ldf_lex::{self, Spanned, Token};
 
 /// Parse an LDF source string into an AST.
-pub fn parse(src: &str, defines: &BTreeMap<String, String>) -> Result<Ldf> {
-    let tokens = ldf_lex::tokenize(src, defines).map_err(Error::Parse)?;
+pub fn parse(src: &str) -> Result<Ldf> {
+    let tokens = ldf_lex::tokenize(src).map_err(Error::Parse)?;
     let mut p = Parser { tokens, pos: 0, expr_level: 0, expr_size: 0 };
     let ldf = p.parse_ldf()?;
     check(&ldf)?;
@@ -1162,7 +1162,7 @@ mod tests {
             }
         }
         full += src;
-        parse(&full, &BTreeMap::new()).unwrap()
+        parse(&full).unwrap()
     }
 
     /// A section name with dots and a closing `*` is one name, as the
@@ -1189,9 +1189,9 @@ mod tests {
         );
         let out = &ldf.processors[0].sections[0];
         assert_eq!(out.input_sections[0].sections, &["seg_auto_data._f.x.0.", "s.12k.0x1", "a..b..", "7_x"]);
-        assert!(parse("$O = a.o, lib.0.a ;", &BTreeMap::new()).is_ok());
-        assert!(parse("$O = a. o ;", &BTreeMap::new()).is_err());
-        let tokens = crate::ldf_lex::tokenize("x. = 0x10 + 4K; .0", &BTreeMap::new()).unwrap();
+        assert!(parse("$O = a.o, lib.0.a ;").is_ok());
+        assert!(parse("$O = a. o ;").is_err());
+        let tokens = crate::ldf_lex::tokenize("x. = 0x10 + 4K; .0").unwrap();
         assert!(tokens.iter().any(|t| t.tok == crate::ldf_lex::Token::Number(16)));
         assert!(tokens.iter().any(|t| t.tok == crate::ldf_lex::Token::Number(4096)));
         assert!(tokens.iter().any(|t| t.tok == crate::ldf_lex::Token::Number(0)));
@@ -1366,7 +1366,7 @@ mod tests {
 
     #[test]
     fn parse_error_missing_brace() {
-        let result = parse("MEMORY {", &BTreeMap::new());
+        let result = parse("MEMORY {");
         assert!(result.is_err());
     }
 
@@ -1395,7 +1395,7 @@ mod tests {
 
     /// The line of a parse error, from its `line L:C:` prefix.
     fn error_line(src: &str) -> Option<usize> {
-        let e = parse(src, &BTreeMap::new()).err()?.to_string();
+        let e = parse(src).err()?.to_string();
         let at = e.find("line ")?;
         e[at + 5..].split(':').next()?.parse().ok()
     }
@@ -1464,9 +1464,9 @@ mod tests {
             "$A = x.o;\n$A = y.o;",
             "PROCESSOR p { SECTIONS { s PM { INPUT_SECTIONS( $NONE(a) ) } > m } }",
         ] {
-            assert!(parse(src, &BTreeMap::new()).is_err(), "{src}");
+            assert!(parse(src).is_err(), "{src}");
         }
-        parse("$A = $COMMAND_LINE_OBJECTS;\nPROCESSOR p { OUTPUT($COMMAND_LINE_OUTPUT_FILE) SECTIONS { s PM { INPUT_SECTIONS( $A(a) ) } > m } }", &BTreeMap::new()).unwrap();
+        parse("$A = $COMMAND_LINE_OBJECTS;\nPROCESSOR p { OUTPUT($COMMAND_LINE_OUTPUT_FILE) SECTIONS { s PM { INPUT_SECTIONS( $A(a) ) } > m } }").unwrap();
     }
 
     /// Every construct the parser takes, for the insertion test below.
@@ -1510,8 +1510,8 @@ PROCESSOR 21569_p0 {
     /// `junk` put before each token of `src` in turn (and at its end):
     /// the parse fails, on that token's line. `src` itself parses.
     fn junk_everywhere_fails(src: &str, junk: &str) {
-        parse(src, &BTreeMap::new()).unwrap();
-        let toks = ldf_lex::tokenize(src, &BTreeMap::new()).unwrap();
+        parse(src).unwrap();
+        let toks = ldf_lex::tokenize(src).unwrap();
         let starts: Vec<usize> = std::iter::once(0)
             .chain(src.match_indices('\n').map(|(i, _)| i + 1))
             .collect();
@@ -1573,7 +1573,7 @@ PROCESSOR 21569_p0 {
                 INPUT_SECTIONS( $OBJECTS(y) )
             } > m } }
         "#;
-        assert!(parse(between, &BTreeMap::new()).is_err());
+        assert!(parse(between).is_err());
     }
 
     #[test]
@@ -1667,7 +1667,7 @@ PROCESSOR 21569_p0 {
     }
 
     fn expression_size_limit() {
-        let ldf = |e: String| parse(&format!("PROCESSOR p {{ SECTIONS {{ a = {e}; }} }}"), &BTreeMap::new());
+        let ldf = |e: String| parse(&format!("PROCESSOR p {{ SECTIONS {{ a = {e}; }} }}"));
         let sum = |n: usize| vec!["1"; n + 1].join(" + ");
         let parens = |n: usize| format!("{}1{}", "(".repeat(n), ")".repeat(n));
         let negs = |n: usize| format!("{}1", "- ".repeat(n));
@@ -1690,14 +1690,14 @@ PROCESSOR 21569_p0 {
             }
             s + &format!("$V{} = a.doj;\nPROCESSOR p {{ SECTIONS {{ s PM {{ INPUT_SECTIONS( $V0(x) ) }} > m }} }}", n - 1)
         };
-        assert!(parse(&chain(MAX_VARIABLE_DEPTH), &BTreeMap::new()).is_ok());
-        let e = parse(&chain(MAX_VARIABLE_DEPTH + 1), &BTreeMap::new()).unwrap_err().to_string();
+        assert!(parse(&chain(MAX_VARIABLE_DEPTH)).is_ok());
+        let e = parse(&chain(MAX_VARIABLE_DEPTH + 1)).unwrap_err().to_string();
         assert!(e.contains(&format!("more than {MAX_VARIABLE_DEPTH} variables")), "{e}");
         let mut diamond = String::new();
         for i in 0..MAX_VARIABLE_DEPTH - 1 {
             diamond += &format!("$V{i} = $V{0}, $V{0};\n", i + 1);
         }
         diamond += &format!("$V{} = a.doj;\nPROCESSOR p {{ SECTIONS {{ s PM {{ INPUT_SECTIONS( $V0(x) ) }} > m }} }}", MAX_VARIABLE_DEPTH - 1);
-        assert!(parse(&diamond, &BTreeMap::new()).is_ok());
+        assert!(parse(&diamond).is_ok());
     }
 }
