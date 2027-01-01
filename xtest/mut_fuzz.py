@@ -29,13 +29,17 @@
 #            in or freed of braces, an if as a conditional expression,
 #            comparison operands swapped.  The answer must not move.
 #
-# Every mutant goes through mutate.check: gcc and clang, -m32 under UBSan,
-# must build it without a new diagnostic and agree on its answer (the
-# parent's, but for spe), and its stack must fit the board's.  What no
-# sanitizer sees, an uninitialised read, is kept out by construction: code
-# put in reads only file-scope objects, parameters, locals declared with an
+# Every mutant goes through mutate.check: gcc and clang, -m32 under UBSan
+# and ASan, must build it without a new diagnostic and agree on its answer
+# (the parent's, but for spe) over runs with the stack and the heap
+# poisoned with other bytes and strcmp's and the classifiers' results of
+# other magnitudes (host_screen.c), and its stack must fit the board's.
+# An uninitialised read is kept out by construction too: code put in
+# reads only file-scope objects, parameters, locals declared with an
 # initialiser in a function without labels, and its own temporaries; spe
-# draws its replacements from the same set.
+# draws its replacements from the same set, but a replacement can still
+# make a parent's read of a local it never sets count (gcc_pr34099_2's
+# x / c made x / b, spe seed 3260721545), which the poisoned runs see.
 #
 # --report is run.py fuzz's insert, spe and rewrite profiles: one mutant
 # drawn by SEED, written to DIR as cctest_KIND_SEED.c, and a JSON line.

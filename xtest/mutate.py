@@ -25,12 +25,16 @@ puts all its code in plain C), and each mutation works on whole statements,
 so a mutant is always well-formed.  Whether it is still *defined* and still
 gives the same answer is not left to the transform alone: `check` builds
 the mutant on the host and refuses it unless gcc and clang, -m32 under
-UBSan, both print the parent's answer, neither compiler finds a diagnostic
-the parent did not have beyond the harmless kinds, a retyped object never
-changes value on conversion (clang's implicit-conversion sanitizer), and
-the stack still fits the board's.  Uninitialised reads, which no sanitizer
-on this host sees, are kept out by construction: no mutation removes an
-assignment or moves a read before the write it reads.
+UBSan (clang's with ASan too), all print the parent's answer
+with the stack and the heap poisoned with other bytes and strcmp's and
+the classifiers' results of other magnitudes in each run (host_eval,
+host_screen.c), neither compiler finds a diagnostic the parent did not
+have beyond the harmless kinds, a retyped object never changes value on
+conversion (clang's implicit-conversion sanitizer) nor is one a
+sign-only result feeds (SIGN_ONLY), and the stack still fits the
+board's.  Uninitialised reads, which no sanitizer on this host sees, are
+kept out by construction as well: no mutation removes an assignment or
+moves a read before the write it reads.
 """
 
 import collections
@@ -1048,6 +1052,43 @@ def int_type(words):
     return signed, bits
 
 
+# Library calls and macros whose value C99 gives only as a sign or a
+# truth (7.21.4, 7.4.1, 7.12.3): an object fed by one keeps its width,
+# since a narrower one may keep the host's small magnitudes and wrap the
+# board's (strcmpopt_5's sum of strcmp results as a signed char, emi
+# seed 3838135120).  host_eval's modes see the calls too, not macros.
+SIGN_ONLY = {"strcmp", "strncmp", "memcmp", "strcoll", "isalnum", "isalpha",
+             "isblank", "iscntrl", "isdigit", "isgraph", "islower", "isprint",
+             "ispunct", "isspace", "isupper", "isxdigit", "signbit", "isinf",
+             "isnan", "isfinite", "isnormal"}
+ASSIGN = {"=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>="}
+
+
+def sign_fed(toks):
+    """Names of objects assigned a value an expression with a SIGN_ONLY
+    call gives, in a declaration's initialiser or an assignment."""
+    out = set()
+    for k, t in enumerate(toks):
+        if t.kind != "id" or k + 1 >= len(toks) or toks[k + 1].text not in ASSIGN:
+            continue
+        j, depth = k + 2, 0
+        while j < len(toks):
+            x = toks[j].text
+            if x in ("(", "[", "{"):
+                depth += 1
+            elif x in (")", "]", "}"):
+                depth -= 1
+                if depth < 0:
+                    break
+            elif depth == 0 and x in (";", ","):
+                break
+            if toks[j].kind == "id" and x in SIGN_ONLY:
+                out.add(t.text)
+                break
+            j += 1
+    return out
+
+
 def mut_retype(text, rng):
     """An integer object declared on its own given another width."""
     prog = Program(text)
@@ -1063,6 +1104,7 @@ def mut_retype(text, rng):
                 q += 1
             if toks[q].kind == "id":
                 addressed.add(toks[q].text)
+    fed = sign_fed(toks)
     file_decls = collections.Counter()
     for d in prog.top + [s for s, _, _ in prog.walk() if s.kind == "decl"
                          and "extern" in {t.text for t in toks[s.a:s.b]}]:
@@ -1108,7 +1150,7 @@ def mut_retype(text, rng):
                           and t.text not in names for t in toks[k:d.b]):
             continue
         if ok and "&" not in {t.text for t in toks[d.a:d.b]} and \
-                not names & addressed and \
+                not names & addressed and not names & fed and \
                 "extern" not in {t.text for t in toks[d.a:t0]} and \
                 not (d in prog.top and any(file_decls[n] > 1 for n in names)):
             cands.append((t0, k, ty))
@@ -1199,45 +1241,73 @@ def shadowed(text):
 
 
 HOST_WRAP = Path(__file__).resolve().parent / "host_wrap.c"
+HOST_SCREEN = Path(__file__).resolve().parent / "host_screen.c"
+
+# The host runs host_eval compares: each compiler's build (clang's with
+# ASan too) run twice, with the byte the stack below main and fresh heap
+# blocks are filled with and host_screen.c's mode (what strcmp and the
+# <ctype.h> classifiers return) set otherwise each time.  Each compiler
+# meets two bytes and two modes; a defined program answers the same in
+# all four.  An uninitialised read (gcc_pr34099_2's test1 made to return
+# the local it never sets over 1, spe seed 3260721545) or a sum of strcmp
+# results narrowed to a char (emi seed 3838135120) answers otherwise.
+# ASan sees an access just outside an object, which UBSan's bounds check
+# sees only for an array indexed where its size is known.
+HOST_RUNS = (("gcc", False, ((0x00, 0), (0x5A, 2))),
+             ("clang", True, ((0xA5, 1), (0xFF, 0))))
 
 
 def host_eval(text):
     """What gcc and clang, -m32 under UBSan, make `text` return, through
     the host lanes' harness (so exit() and abort() count as on the
-    board); raises new_csmith.UBDetected when they disagree, a sanitizer
-    speaks, or either fails."""
+    board), in each of HOST_RUNS; raises new_csmith.UBDetected when the
+    runs disagree, a sanitizer speaks, or any fails."""
     flags = ["-m32", "-msse2", "-mfpmath=sse", "-std=c99", "-pedantic-errors",
              *new_csmith.POINTER_WARNINGS, "-Wno-strict-prototypes",
              "-Wno-deprecated-non-prototype", *new_csmith.OWN_LIBC, "-O0",
-             "-fsanitize=undefined",
-             "-fno-sanitize-recover=undefined"]
+             "-D__NO_CTYPE", "-DHOST_SCREEN", "-fno-sanitize-recover=undefined"]
     got = {}
     with tempfile.TemporaryDirectory(prefix="mut_host_") as td:
         c = Path(td) / "case.c"
         c.write_text(text)
-        for cc in ("gcc", "clang"):
+        for cc, asan, runs in HOST_RUNS:
+            what = f"{cc}{' ASan' if asan else ''}"
             exe = Path(td) / cc
+            san = "-fsanitize=undefined" + (",address" if asan else "")
             cp, over = new_csmith.run_cpu(
-                [cc, *flags, "-o", str(exe), str(c), str(HOST_WRAP), "-lm"],
+                [cc, *flags, san, "-o", str(exe), str(c), str(HOST_WRAP),
+                 str(HOST_SCREEN), "-lm"],
                 new_csmith.COMPILE_CPU_LIMIT, capture_output=True, text=True)
-            if over or cp.returncode:
-                raise new_csmith.UBDetected(f"{cc} does not build it")
-            cp, over = new_csmith.run_cpu(
-                [str(exe)], new_csmith.HOST_RUN_TIMEOUT, capture_output=True,
-                text=True, errors="replace")
-            both = cp.stdout + cp.stderr
             if over:
-                raise new_csmith.UBDetected(f"{cc} build ran too long")
-            m = re.search(r"runtime error: [^\n]+", both)
-            if m:
-                raise new_csmith.UBDetected(f"{cc} UBSan: {m.group(0)}")
-            m = re.search(r"got ([0-9a-f]+)\n\Z", cp.stdout)
-            if not m:
-                raise new_csmith.UBDetected(f"{cc} build gave no answer (rc {cp.returncode})")
-            got[cc] = int(m.group(1), 16)
-    if got["gcc"] != got["clang"]:
-        raise new_csmith.UBDetected(f"gcc 0x{got['gcc']:x}, clang 0x{got['clang']:x}")
-    return got["gcc"]
+                raise new_csmith.UBDetected(f"{what} build ran out of CPU time")
+            if cp.returncode:
+                err = next((l for l in cp.stderr.splitlines() if "error" in l),
+                           f"exit {cp.returncode}")
+                raise new_csmith.UBDetected(f"{what} does not build it: {err}")
+            for poison, mode in runs:
+                env = {**os.environ, "HOST_POISON": str(poison), "HOST_MODE": str(mode),
+                       "MALLOC_PERTURB_": str(poison ^ 0xFF),
+                       # No fake stack: the locals sit where the poison is.
+                       "ASAN_OPTIONS": "detect_leaks=0:halt_on_error=1:"
+                                       "detect_stack_use_after_return=0:"
+                                       f"malloc_fill_byte={poison}:max_malloc_fill_size=1048576"}
+                cp, over = new_csmith.run_cpu(
+                    [str(exe)], new_csmith.HOST_RUN_TIMEOUT, capture_output=True,
+                    text=True, errors="replace", env=env)
+                both = cp.stdout + cp.stderr
+                if over:
+                    raise new_csmith.UBDetected(f"{what} build ran too long")
+                m = re.search(r"runtime error: [^\n]+|ERROR: AddressSanitizer: \S+", both)
+                if m:
+                    raise new_csmith.UBDetected(f"{what}: {m.group(0)}")
+                m = re.search(r"got ([0-9a-f]+)\n\Z", cp.stdout)
+                if not m:
+                    raise new_csmith.UBDetected(f"{what} build gave no answer (rc {cp.returncode})")
+                got[(what, poison, mode)] = int(m.group(1), 16)
+    if len(set(got.values())) > 1:
+        raise new_csmith.UBDetected("answers differ: " + ", ".join(
+            f"{w} 0x{v:x} (poison 0x{p:02x}, mode {md})" for (w, p, md), v in got.items()))
+    return next(iter(got.values()))
 
 
 def check(parent, mutant, expect, retyped):
@@ -1468,6 +1538,13 @@ def selftest():
     print("mutate: every mutant of TRAPS compiles")
     narrow = SAMPLE.replace("int x = g_2", "signed char x = g_2")
     assert check(SAMPLE, narrow, want, True), "a value-changing narrowing passed"
+    # an object fed by strcmp keeps its width
+    fed = ("#include <string.h>\nstatic int g = 3;\nint test_main(void)\n{\n"
+           "   int r = 0;\n   long k = 2;\n   r += strcmp(\"b\", \"a\");\n"
+           "   r += g;\n   return r + (int)k;\n}\n")
+    for seed in range(16):
+        new, what = mut_retype(fed, random.Random(seed))
+        assert "   int r = 0;" in new, f"{what}\n{new}"
     uninit = SAMPLE.replace("   z = add(x, 4);\n", "")
     assert check(SAMPLE, uninit, want, False), "an uninitialised read passed"
     # The host runs a case's own definition of a library function, so a
@@ -1476,6 +1553,30 @@ def selftest():
            "float floorf(float x) { return x; }\n"
            "int test_main(void) { return floorf(2.5f) == 2.0f ? 0x55 : 0xaa; }\n")
     assert host_eval(own) == 0xaa, "the host ran its own floorf, not the case's"
+    own = ("int strcmp(const char *a, const char *b) { return *a - *b; }\n"
+           "int test_main(void) { return strcmp(\"b\", \"a\"); }\n")
+    assert host_eval(own) == 1, "the host ran host_screen.c's strcmp, not the case's"
+    # An answer that follows a value C99 leaves open refuses the program:
+    # a local never set (gcc_pr34099_2 under spe), the magnitude of a
+    # strcmp or memcmp result or of a classifier's truth (strcmpopt_5's
+    # sum narrowed to a char under emi), a byte of a fresh heap block.
+    for body in ("int x; volatile int one = 1; if (one) return x / one; return 0;",
+                 "signed char s = 0; s += strcmp(\"b\", \"a\"); s += strcmp(\"c\", \"a\"); return s > 0;",
+                 "return memcmp(\"ab\", \"aa\", 2) == 1;",
+                 "return isdigit('7') + isalpha('q');",
+                 "unsigned char *p = malloc(4); int r = p[1] == 0; free(p); return r;"):
+        prog = ("#include <ctype.h>\n#include <stdlib.h>\n#include <string.h>\n"
+                f"int test_main(void) {{ {body} }}\n")
+        try:
+            got = host_eval(prog)
+        except new_csmith.UBDetected as e:
+            print(f"refused: {e}"[:150])
+            continue
+        raise AssertionError(f"host_eval took 0x{got:x} of {body}")
+    # What C99 does give keeps its answer.
+    assert host_eval("#include <ctype.h>\n#include <string.h>\nint test_main(void) "
+                     "{ return (strcmp(\"b\", \"a\") > 0) + (memcmp(\"a\", \"b\", 1) < 0) + "
+                     "!!isdigit('7') + !isalpha('7'); }\n") == 4
     print("mutate: self-test passed")
 
 
