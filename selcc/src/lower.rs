@@ -7377,8 +7377,12 @@ fn const_int_to_bitfield(val: i64, info: &BitfieldInfo) -> i64 {
         return i64::from(val != 0);
     }
     let width = info.bit_width as u32;
+    // A 32-bit unsigned field holds an unsigned int, which is how it is
+    // read (C99 6.3.1.1p2): carried as the same value, zero-extended as
+    // `const_int_to_type` gives one.  Sign-extended, `-2 >> 1` folded
+    // to -1 in place of 0x7FFFFFFF.
     if width == 0 || width >= 32 {
-        return val as i32 as i64;
+        return if info.signed { val as i32 as i64 } else { val as u32 as i64 };
     }
     let mask = (1u64 << width) - 1;
     let narrowed = (val as u64) & mask;

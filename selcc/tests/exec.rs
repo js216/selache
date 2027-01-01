@@ -4376,3 +4376,24 @@ fn a_break_in_a_block_of_a_switch_leaves_the_switch_only() {
         int main(void) { return f1() * 0x1000 + f2() * 0x100 + f3() * 0x10 + f4(); }";
     assert_eq!(exec(src), 0x7000 + 10 * 0x100 + 15 * 0x10 + 20);
 }
+
+/// A constant stored in a 32-bit `unsigned int` bit-field is an unsigned
+/// int when read (C99 6.3.1.1p2): folded as a signed value, `-2 >> 1`
+/// gave -1.
+#[test]
+fn a_constant_in_a_32_bit_unsigned_bit_field_stays_unsigned() {
+    let src = "volatile unsigned sink;
+        struct S { unsigned int a : 11; unsigned int u : 32; int s : 32; };
+        int main(void) {
+            struct S t = {1, 2, 3};
+            unsigned r = 0;
+            t.u = -2; sink = t.u >> 1; r |= sink == 0x7FFFFFFFu;
+            t.u = -8; sink = t.u / 3u; r |= (sink == 0x55555552u) << 1;
+            t.u = -1; sink = t.u > 5; r |= (sink == 1) << 2;
+            t.u = -3; sink = (unsigned)((long long)t.u >> 4); r |= (sink == 0x0FFFFFFFu) << 3;
+            t.u = 5; t.u -= 7; sink = t.u >> 2; r |= (sink == 0x3FFFFFFFu) << 4;
+            t.s = -2; sink = t.s >> 1; r |= (sink == 0xFFFFFFFFu) << 5;
+            return r;
+        }";
+    assert_eq!(exec(src), 0x3F);
+}
