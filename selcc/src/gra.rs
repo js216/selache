@@ -573,7 +573,7 @@ fn is_table_jump(mi: &MachInstr) -> bool {
 }
 
 /// A return: JUMP (M14, I12) or RTS.
-fn is_return(instr: &Instruction) -> bool {
+pub(crate) fn is_return(instr: &Instruction) -> bool {
     matches!(
         instr,
         Instruction::IndirectBranch {

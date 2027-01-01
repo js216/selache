@@ -13193,6 +13193,15 @@ fn source_regs(instr: &Instruction) -> Vec<u32> {
             counter: selinstr::encode::LoopCounter::Ureg(ureg),
             ..
         } => regs.push(ureg as u32),
+        // A return hands the caller its value in R0, or R0:R1 for two
+        // words: both are read there.  Left out, eliminate_copies took
+        // `R0 = 2; R1 = R0` for R0's only read and made it `R1 = 2`,
+        // and a path to the return that did not set R0 again returned
+        // whatever R0 held (cctest_gcc_dg_pr115933's `c`).
+        ref r if crate::gra::is_return(r) => {
+            regs.push(target::RETURN_REG as u32);
+            regs.push(target::RETURN_REG_HI as u32);
+        }
         _ => {}
     }
     // And every data register the allocator counts as read that the arms

@@ -9881,7 +9881,7 @@ cctest_gcc_compile_cmp <data> b3a98df7cb 4
 cctest_gcc_compile_cmp foo 5cb2ec7ce2 9
 cctest_gcc_compile_cmpdi_1 <data> 22d6c0b055 8
 cctest_gcc_compile_cmpdi_1 f 74ff68429e 26
-cctest_gcc_compile_cmpdi_1 g 6d5e948b27 24
+cctest_gcc_compile_cmpdi_1 g 8802649aab 25
 cctest_gcc_compile_cmphi <data> b3a98df7cb 4
 cctest_gcc_compile_cmphi foo b13a1d11c7 19
 cctest_gcc_compile_cn1 <data> b3a98df7cb 4
@@ -11590,7 +11590,7 @@ cctest_gcc_dg_pr115236 test_main f2370cb4bf 34
 cctest_gcc_dg_pr115579 <data> ca77faf9d2 50
 cctest_gcc_dg_pr115579 test_main e195753b92 92
 cctest_gcc_dg_pr115933 <data> 5a7d114feb 35
-cctest_gcc_dg_pr115933 c 1137772015 28
+cctest_gcc_dg_pr115933 c 2bcb94ce6f 29
 cctest_gcc_dg_pr115933 test_main 944c6c3c56 56
 cctest_gcc_dg_pr116372 <data> 6ef9e6f2d4 19
 cctest_gcc_dg_pr116372 test_main 71e07e25ea 68

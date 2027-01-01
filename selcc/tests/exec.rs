@@ -189,6 +189,24 @@ fn returns_a_constant() {
     assert_eq!(exec("int main(void) { return 0x55; }"), 0x55);
 }
 
+/// A value kept for the return is read by the return: on the way that
+/// skips the loop, R0 must still hold 2 when the copy of it into the
+/// value stored to `b` is folded away (cctest_gcc_dg_pr115933).
+#[test]
+fn a_return_value_outlives_a_copy_of_it() {
+    let src = "int a, b;
+               __attribute__((noinline)) unsigned c(void) {
+                 int d, e = d = 2;
+                 if (a < 0)
+                   for (e = 0; e < 1; e++)
+                     d = 0;
+                 b = e;
+                 return d;
+               }
+               int main(void) { return c() * 16 + b; }";
+    assert_eq!(exec(src), 0x22);
+}
+
 /// `!a + !b` merges two values at labels; each arm's copy must reach
 /// the add.
 #[test]
