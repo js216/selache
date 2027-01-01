@@ -5189,10 +5189,11 @@ impl<'p> Machine<'p> {
         u32::from(self.sf_set(false)) << 14
     }
 
-    /// A universal register's 32-bit value.
+    /// A universal register's 32-bit value.  Its code is seven bits:
+    /// groups 0 to 7.
     fn ureg(&self, u: u32) -> Result<u32, String> {
         let n = (u & 15) as usize;
-        Ok(match (u >> 4) & 0xF {
+        Ok(match (u >> 4) & 7 {
             0 => self.rf(u),
             1 => self.i[n],
             2 => self.m[n],
@@ -5233,9 +5234,9 @@ impl<'p> Machine<'p> {
                 0xC | 0xD if self.pey == (n == 0xC) => (self.px >> 32) as u32,
                 0xC | 0xD => self.px as u32,
                 0x1 => self.daddr()?,
-                _ => return Err(format!("read of system register 0x{u:02x}")),
+                _ => unreachable!("UREG 0x62 is no register: the decoder makes no instruction reading it"),
             },
-            7 => match n {
+            _ => match n {
                 0x0 => self.ustat[0],
                 0x1 => self.ustat[1],
                 0x2 => self.mode1,
@@ -5257,10 +5258,8 @@ impl<'p> Machine<'p> {
                 0xC => self.imaskp_seen(),
                 0xD => self.sts.last().map_or(self.mode1stk, |s| s.0),
                 0xE => self.ustat[2],
-                0xF => self.ustat[3],
-                _ => 0,
+                _ => self.ustat[3],
             },
-            _ => return Err(format!("read of register 0x{u:02x}")),
         })
     }
 
@@ -5298,7 +5297,8 @@ impl<'p> Machine<'p> {
                 h.0 = h.0.min(t + 2);
             }
         }
-        match (u >> 4) & 0xF {
+        // Seven bits: groups 0 to 7.
+        match (u >> 4) & 7 {
             0 => {
                 self.set_rf(u, v);
                 self.producers[n] = Producer {
@@ -5369,7 +5369,7 @@ impl<'p> Machine<'p> {
                 0xC | 0xD => self.px = (self.px & !0xFFFF_FFFF) | u64::from(v),
                 _ => return Err(format!("write of system register 0x{u:02x}")),
             },
-            7 => match n {
+            _ => match n {
                 0x0 => self.ustat[0] = v,
                 0x1 => self.ustat[1] = v,
                 0x2 => {
@@ -5475,7 +5475,6 @@ impl<'p> Machine<'p> {
                 0xF => self.ustat[3] = v,
                 _ => {}
             },
-            _ => return Err(format!("write of register 0x{u:02x}")),
         }
         Ok(())
     }
@@ -6887,8 +6886,9 @@ impl<'p> Machine<'p> {
     }
 
     fn cond_on(&self, c: u8, a: &Astat, of: CondOf) -> Result<bool, String> {
-        let base = |c: u8| -> Result<bool, String> {
-            Ok(match c {
+        // Conditions 0 to 14; 16 to 30 are their negations.
+        let base = |c: u8| -> bool {
+            match c {
                 0 => a.az,
                 1 => self.alu_lt(a, of),
                 2 => self.alu_lt(a, of) || a.az,
@@ -6901,10 +6901,9 @@ impl<'p> Machine<'p> {
                 // FLAG0_IN to FLAG3_IN: the pins' state in FLAGS.
                 9..=12 => self.flags_read() & 1 << (2 * (c - 9)) != 0,
                 13 => a.btf,
-                // SF: the bit FIFO holding 32 bits or more.
-                14 => self.sf_set(false),
-                _ => return Err(format!("condition code {c}")),
-            })
+                // 14, SF: the bit FIFO holding 32 bits or more.
+                _ => self.sf_set(false),
+            }
         };
         Ok(match c {
             15 => {
@@ -6929,10 +6928,10 @@ impl<'p> Machine<'p> {
                 }
                 self.curlcntr.last().is_none_or(|&c| c != 1)
             }
-            31 => true,
-            0..=14 => base(c)?,
-            16..=30 => !base(c - 16)?,
-            _ => return Err(format!("condition code {c}")),
+            0..=14 => base(c),
+            16..=30 => !base(c - 16),
+            // 31, TRUE: the field is five bits.
+            _ => true,
         })
     }
 
@@ -7785,7 +7784,8 @@ impl<'p> Machine<'p> {
                 addr,
                 lw,
             },
-            (_, SubAddr::Imm { .. }) => return Err("an exclusive access at an immediate offset".into()),
+            // The parser makes none (Types 3d and 14d have no offset).
+            (_, SubAddr::Imm { .. }) => unreachable!("an exclusive access at an immediate offset"),
         };
         if !self.cond(cond)? {
             return Ok((plain, None));
@@ -10329,7 +10329,8 @@ impl<'p> Machine<'p> {
                         2 => self.ssfr_result(rm, wrap80(self.mrf + p)),
                         3 => self.ssf_accumulate(wrap80(self.mrf - p)),
                         4 => self.ssfr_result(rm, wrap80(self.mrf - p)),
-                        _ => return Err(format!("multifunction multiply {mul_sel}")),
+                        // The parser writes a fixed-point multiply 0 to 4.
+                        _ => unreachable!("multifunction multiply {mul_sel}"),
                     }
                 }
                 let m_out = self.r[(rm & 15) as usize];
@@ -10353,7 +10354,8 @@ impl<'p> Machine<'p> {
                         0 => AluOp::Add { rn: ra, rx: rxa, ry: rya },
                         1 => AluOp::Sub { rn: ra, rx: rxa, ry: rya },
                         2 => AluOp::Avg { rn: ra, rx: rxa, ry: rya },
-                        _ => return Err("multifunction ALU op".into()),
+                        // The parser writes a fixed-point ALU op 0 to 2.
+                        _ => unreachable!("multifunction ALU op {alu_sel}"),
                     };
                     self.alu(&a)?;
                     self.producers[(ra & 15) as usize].multi_alu = true;
@@ -12353,7 +12355,8 @@ impl<'p> Machine<'p> {
                         }
                         return Ok(());
                     }
-                    _ => return Err(format!("immediate field op {sub_op:#x}")),
+                    // The parser writes no other FEXT, FDEP or bit FIFO op.
+                    _ => unreachable!("immediate field op {sub_op:#x}"),
                 };
                 // SV: a field past bit 31, len6 + bit6 > 32 (Programming
                 // Reference, FEXT and FDEP; board 2026-12-07, register and
@@ -12373,10 +12376,12 @@ impl<'p> Machine<'p> {
                         self.astat.sv = n > 31;
                         self.astat.ss = false;
                     }
-                    _ => return Err(format!("immediate bit op {sub_op:#x}")),
+                    // BSET, BCLR, BTGL and BTST are all there is.
+                    _ => unreachable!("immediate bit op {sub_op:#x}"),
                 }
             }
-            _ => return Err(format!("immediate shift type {shift_type}")),
+            // The parser writes shift types 0 to 4 alone.
+            _ => unreachable!("immediate shift type {shift_type}"),
         }
         Ok(())
     }
@@ -14735,12 +14740,11 @@ impl<'p> Machine<'p> {
                             Some(v) if lp.exit.sys_n == 1 => lp.exit.sys = v,
                             _ if fp.place <= 4 && lp.exit.sys_n > 1 => {
                                 let ops: Vec<(SysAccess, u8)> = lp.exit.sys_ops.iter().flatten().copied().collect();
-                                lp.exit.sys = SysAccess::short_many(fp.place, &ops).ok_or_else(|| {
-                                    Self::stop(format!(
-                                        "{} system-register accesses in a counter loop of {} (0x{:x}) are not measured",
-                                        lp.exit.sys_n, fp.place, lp.start
-                                    ))
-                                })?;
+                                // One access an instruction: two to four
+                                // at distinct places of a body of 2 to 4,
+                                // every one of which sys_short.txt holds
+                                // (its test `sys_short_is_whole`).
+                                lp.exit.sys = SysAccess::short_many(fp.place, &ops).expect("sys_short.txt holds every set of places");
                             }
                             _ => {}
                         }
@@ -15353,13 +15357,13 @@ impl<'p> Machine<'p> {
                     (false, _) => cond,
                     (true, 31) => return Ok(()),
                     (true, 0..=14) => cond + 16,
-                    (true, 16..=30) => cond - 16,
                     // NOT LCE is the sequencer's, the same in both
                     // elements: the ELSE part runs in PEy when it is false
                     // (the board, 2026-12-18: out of a loop neither runs).
                     (true, 15) if self.cond(15)? => return Ok(()),
                     (true, 15) => 31,
-                    (true, _) => return Err(format!("SIMD ELSE compute under condition {cond}")),
+                    // 16 to 30: the field is five bits.
+                    (true, _) => cond - 16,
                 };
                 branch_compute = Compute { cond, compute: c.op };
                 &branch_compute
@@ -15369,13 +15373,13 @@ impl<'p> Machine<'p> {
                     (false, _) => cond,
                     (true, 31) => return Ok(()),
                     (true, 0..=14) => cond + 16,
-                    (true, 16..=30) => cond - 16,
                     // NOT LCE is the sequencer's, the same in both
                     // elements: the ELSE part runs in PEy when it is false
                     // (the board, 2026-12-18: out of a loop neither runs).
                     (true, 15) if self.cond(15)? => return Ok(()),
                     (true, 15) => 31,
-                    (true, _) => return Err(format!("SIMD ELSE compute under condition {cond}")),
+                    // 16 to 30: the field is five bits.
+                    (true, _) => cond - 16,
                 };
                 branch_compute = Compute { cond, compute: op };
                 &branch_compute
@@ -15453,7 +15457,7 @@ impl<'p> Machine<'p> {
             // Made into a compute above, or run before (exclusive()).
             // No arm for any other: a new form needs its SIMD rule here.
             BranchCompute { .. } | IndirectBranch { compute: Some(_), .. } | Return { compute: Some(_), .. } | RegisterSwap { .. } | ExclusiveMove { .. } => {
-                return Err(format!("{instr:?} reached simd_y"))
+                unreachable!("{instr:?} reached simd_y")
             }
         };
         if !doubled {
@@ -15628,6 +15632,7 @@ impl<'p> Machine<'p> {
                 | IndirectBranch { .. }
                 | JumpElseMove { .. }
                 | CJump { .. }
+                | CJumpPc { .. }
                 | Return { .. }
         );
         if in_delay && is_branch {
@@ -15637,7 +15642,7 @@ impl<'p> Machine<'p> {
             Nop | Sync => {}
             Idle | EmuIdle => return Ok(true),
             // step() runs it as the plain access it makes.
-            ExclusiveMove { .. } => return Err("an exclusive access outside step".into()),
+            ExclusiveMove { .. } => unreachable!("an exclusive access outside step"),
             Rframe => {
                 // Table 4-40 stalls a use of I6 and a read of I6 or I7, not
                 // an address formed from I7: on the board the pops through
@@ -16562,7 +16567,8 @@ impl<'p> Machine<'p> {
                                 self.bit_test_cycle = self.flags_cycle[FLAGS_BTF];
                             }
                             4 => self.set_ureg(reg, cur ^ data)?,
-                            _ => return Err(format!("BIT op {op}")),
+                            // SET, CLR, TST, XOR and TGL are all there is.
+                            _ => unreachable!("BIT op {op}"),
                         }
                     }
                     Ok(())
@@ -16705,18 +16711,15 @@ impl<'p> Machine<'p> {
                     CJumpPc { offset } => (Self::resolve(pc, BranchTarget::PcRelative(offset)), true),
                     _ => unreachable!(),
                 };
-                if in_delay {
-                    return Err("branch in a delay slot".into());
-                }
                 self.dag_wait(7);
                 self.dag_written(6, Self::DAG_FRAME_STALL);
                 self.frame_ready[0] = self.dag_ready[6];
                 self.set_r40(2, (self.i[6] as u64) << 8);
                 self.i[6] = self.i[7];
                 self.dag_wrote |= 1 << 6;
-                if !delayed {
-                    return Err("CJUMP without (DB)".into());
-                }
+                // The decoder calls a CJUMP without (DB) illegal (ILOPI,
+                // the board), so none runs here.
+                debug_assert!(delayed);
                 self.flush(true);
                 if self.l2_fetch(self.cur_pc) && !self.l2_fetch(addr.get()) {
                     self.cjumped_out_of_l2 = true;
@@ -17999,6 +18002,28 @@ type FifoPair = ((u64, u32, Vec<(u64, u32)>), (u64, u32, Vec<(u64, u32)>));
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Two to four system-register accesses, one an instruction, at
+    /// any places of a counter loop's body of 2 to 4 and of any kinds:
+    /// sys_short.txt holds every such set, so none stops the run.
+    #[test]
+    fn sys_short_is_whole() {
+        use SysAccess::*;
+        let kinds = [StatBit, Read, StatMove, Mode1Bit, ModeWrite, OtherBit];
+        for len in 2..=4u32 {
+            for places in 0u32..1 << len {
+                let at: Vec<u8> = (0..len as u8).filter(|&q| places & 1 << q != 0).collect();
+                if at.len() < 2 {
+                    continue;
+                }
+                for pick in 0..kinds.len().pow(at.len() as u32) {
+                    let ops: Vec<(SysAccess, u8)> =
+                        at.iter().enumerate().map(|(j, &q)| (kinds[pick / kinds.len().pow(j as u32) % kinds.len()], q)).collect();
+                    assert!(SysAccess::short_many(len, &ops).is_some(), "{len} {ops:?}");
+                }
+            }
+        }
+    }
 
     /// A relative branch wraps at 24 bits, the program counter's width:
     /// forward past 0xFFFFFF to the bottom of memory and back below 0,

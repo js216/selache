@@ -132,7 +132,7 @@ impl UartDma {
             STAT if tx => {
                 let done = self.run.as_ref().is_some_and(|r| r.done <= now);
                 let running = self.armed || self.run.as_ref().is_some_and(|r| r.entered.last().is_some_and(|&t| t > now));
-                STAT_RESET | u32::from(done) * STAT_IRQDONE | u32::from(running) << STAT_RUN_POS
+                STAT_RESET | (u32::from(done) * STAT_IRQDONE) | (u32::from(running) << STAT_RUN_POS)
             }
             STAT => STAT_RESET,
             _ => return Err(format!("read of UART0 DMA register 0x{a:08x} is not modelled")),

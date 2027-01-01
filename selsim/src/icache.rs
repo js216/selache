@@ -88,7 +88,7 @@ impl ICache {
         if v & !MODELLED != 0 || v & ICALCK != 0 {
             return Err(format!("SHL1C_CFG 0x{v:08x}: only the instruction cache's enable, size and invalidate are modelled"));
         }
-        let size = 16 * 1024 << ((v >> ICASIZ_SHIFT) & 3);
+        let size = (16 * 1024) << ((v >> ICASIZ_SHIFT) & 3);
         if self.on && v & ICAEN != 0 && size != self.size && v & ICAINV == 0 {
             return Err("SHL1C_CFG: the instruction cache's size changed without an invalidate".into());
         }

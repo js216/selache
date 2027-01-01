@@ -272,9 +272,12 @@ fn parse_session(text: &str) -> Result<Vec<(u64, u8)>, String> {
     Ok(out)
 }
 
-/// What the program sent UART0, as sent: binary frames pass whole.
+/// What the program sent UART0, as sent: binary frames pass whole.  The
+/// bytes are flushed here, as a failure to write them at exit would go
+/// unreported.
 fn write_uart(out: &mut impl std::io::Write, bytes: &[u8]) -> std::io::Result<()> {
-    out.write_all(bytes)
+    out.write_all(bytes)?;
+    out.flush()
 }
 
 /// Cycles per function and the costliest instructions.
@@ -290,14 +293,14 @@ fn print_profile(prog: &selsim::load::Program, per_pc: std::collections::HashMap
         e.1 += n;
     }
     let mut fns: Vec<_> = per_fn.into_iter().collect();
-    fns.sort_by(|a, b| b.1 .0.cmp(&a.1 .0));
+    fns.sort_by_key(|e| std::cmp::Reverse(e.1 .0));
     eprintln!("selsim: profile, {total} cycles");
     eprintln!("  {:>10} {:>6} {:>10}  function", "cycles", "%", "instrs");
     for (f, (c, n)) in fns.iter().take(20) {
         eprintln!("  {c:>10} {:>6.1} {n:>10}  {f}", 100.0 * *c as f64 / total.max(1) as f64);
     }
     let mut pcs: Vec<_> = per_pc.into_iter().collect();
-    pcs.sort_by(|a, b| b.1 .0.cmp(&a.1 .0));
+    pcs.sort_by_key(|e| std::cmp::Reverse(e.1 .0));
     eprintln!("  {:>10} {:>10} {:>8}  instruction", "cycles", "runs", "cyc/run");
     for (pc, (c, n)) in pcs.iter().take(30) {
         let text = prog.code.get(pc).map_or("?".to_owned(), |d| d.text.clone());

@@ -281,6 +281,7 @@ impl Mdma {
             // The count left once the last request went out: one SCLK
             // cycle down from BWLCNT (board: 2 after a stop-mode run at 3).
             BWLCNT_CUR if ch.bwlcnt == 0 || !self.running(p, now) => ch.bwlcnt.saturating_sub(1),
+            BWLCNT_CUR => return Err(format!("read of DMA BWLCNT_CUR at 0x{a:08x} while its stream runs is not modelled")),
             BWMCNT_CUR => match &self.run[p] {
                 _ if ch.bwmcnt == 0 => 0,
                 Some(s) => {

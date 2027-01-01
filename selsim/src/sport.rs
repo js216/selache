@@ -552,9 +552,7 @@ impl Sports {
 
     pub fn read(&mut self, a: u32, now: u64, bus: &mut dyn Bus) -> Result<u32, String> {
         self.advance(now, bus)?;
-        let Some((dma, i, off)) = locate(a) else {
-            return Err(format!("read of SPORT register 0x{a:08x} is not modelled"));
-        };
+        let (dma, i, off) = locate(a).expect("the machine hands on only the addresses `holds` takes");
         self.channels[i].tx_advance(now, bus)?;
         if !dma {
             let h = &self.halves[i];
@@ -606,9 +604,7 @@ impl Sports {
 
     pub fn write(&mut self, a: u32, v: u32, now: u64, bus: &mut dyn Bus) -> Result<(), String> {
         self.advance(now, bus)?;
-        let Some((dma, i, off)) = locate(a) else {
-            return Err(format!("write of SPORT register 0x{a:08x} is not modelled"));
-        };
+        let (dma, i, off) = locate(a).expect("the machine hands on only the addresses `holds` takes");
         self.channels[i].tx_advance(now, bus)?;
         if !dma {
             let h = &mut self.halves[i];
