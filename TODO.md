@@ -1,13 +1,3 @@
-240. [correctness] A pointer difference in a static initializer is
-   not converted to its object's type: `struct H { float f; } h = {
-   .f = &a[3] - &a[0] };` puts 0x00000003 in h.f, not 3.0f (the
-   positional form is right), and `_Bool k = &a[3] - &a[0];`, or a
-   _Bool member given it either way, holds 3, not 1.  Under `#pragma
-   pack(1)`, or in a member of another size, the designated form is
-   refused (`.sh = &a[3] - &a[0]` for a short: "a pointer difference
-   is four bytes, not 2").  Found by item 179 (probing emit_asm.rs's
-   initializer refusals).
-
 239. [correctness] Packed `float _Complex` and `double` members: a
    complex member at a byte offset in its word is initialized over
    the wrong bytes (under `#pragma pack(1)`, `struct { char c; float
