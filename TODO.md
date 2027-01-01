@@ -1,3 +1,9 @@
+215. [correctness] A constant stored in a 32-bit `unsigned int`
+   bit-field of a local struct was carried as a signed value: after
+   `t.u = -2;`, `t.u >> 1` folded to -1 in place of 0x7FFFFFFF (and
+   `/`, `%`, `>` and widening alike).  Found by item 155's reify
+   generator (run.py fuzz reify s=2300125604).
+
 # New items (from fuzzing)
 
 212. [sim] insn_fuzz found two selsim-vs-board differences on main
