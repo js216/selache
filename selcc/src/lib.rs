@@ -26102,6 +26102,8 @@ mod tests {
             ("int f(void) { return ((struct { int *p; }){ 5 }).p != 0; }", "6.5.16.1p1"),
             ("int f(void) { double *d = (double *[]){ 2.0 }[0]; return d != 0; }", "6.5.16.1p1"),
             ("int **h = (int *[1]){ 1 };", "6.5.16.1p1"),
+            // Under a variably modified type name too, past the bounds.
+            ("int f(int i) { return sizeof *(char (*)[i + 7]){ 1 }; }", "6.5.16.1p1"),
             // A function designator is a pointer, no integer.
             ("static int sf(int x) { return x; } int f(void) { switch (sf) { default: break; } return 0; }", "6.8.4.2p1"),
         ] {
@@ -26122,6 +26124,10 @@ mod tests {
             "int printf(const char *, ...); int g(void) { return printf(\"%d %s\", 1, \"x\"); }",
             "void f(const int *); void g(int *p) { f(p); }",
             "int f(void) { char *c = (char *[]){ 0 }[0]; int **q = (int *[]){ 0, &(int){ 1 } }; return (c != 0) + (q != 0); }",
+            // A null pointer constant under a variably modified type
+            // name, whose bounds selcc evaluates with it.
+            "int f(int i) { return sizeof *(char (*)[i + 7]){ 0 }; }",
+            "int f(int i) { double (*q)[i] = (double (*)[i])((unsigned char (*)[sizeof (double[i])]){ 0 }); return q == 0; }",
             // gcc and clang warn of these and take them (C99 asks a
             // diagnostic, 5.1.1.3p1): a comparison of pointers to
             // distinct types, and pointers to integer types of one rank

@@ -3396,7 +3396,7 @@ fn init_leaves<'e>(ctx: &LowerCtx, ty: &Type, init: &'e Expr, out: &mut Vec<(Typ
         // A structure or union set by one expression is set as by an
         // assignment (C99 6.7.8p13).
         if !matches!(t.unqualified(), Type::Array(..)) {
-            out.push((ty.clone(), init));
+            out.push((ty.clone(), without_type_bounds(init)));
         }
         return;
     };
@@ -3598,8 +3598,24 @@ fn compound_literal(e: &Expr) -> bool {
     matches!(e, Expr::Cast(_, inner) if matches!(inner.as_ref(), Expr::InitList(_)))
 }
 
+/// `e` without the calls a compound literal's variably modified type
+/// name puts before its first scalar (`ast::VM_BOUNDS_PREFIX`): they are
+/// selcc's, not the source's, so the value is checked as it was written.
+/// `(char (*)[n]){ 0 }` initializes its pointer with a null pointer
+/// constant, not with `(bounds, 0)`, which is none.
+fn without_type_bounds(mut e: &Expr) -> &Expr {
+    while let Expr::Comma(b, rest) = e {
+        match b.as_ref() {
+            Expr::Call { name, .. } if name.starts_with(crate::ast::VM_BOUNDS_PREFIX) => e = rest.as_ref(),
+            _ => break,
+        }
+    }
+    e
+}
+
 /// An integer constant expression 0, or one cast to `void *` (C99 6.3.2.3p3).
 fn null_pointer_constant(e: &Expr) -> bool {
+    let e = without_type_bounds(e);
     match e {
         Expr::Cast(Type::Pointer(p), inner) if matches!(p.unqualified(), Type::Void) => null_pointer_constant(inner),
         _ => const_i64_expr(e) == Some(0),
