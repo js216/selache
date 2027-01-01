@@ -145,6 +145,19 @@ pub fn compile_on_first_thread(args: &[std::ffi::OsString]) {
         if unsafe { setrlimit(RLIMIT_STACK, &raised) } != 0 {
             return;
         }
+        // A build for the coverage survey (xtest/covsurvey.py) writes out
+        // what this process ran so far: the profile runtime writes at
+        // exit, which the exec below skips, and the survey's profile
+        // pattern (%m) merges the program's second start into it.
+        #[cfg(selache_coverage)]
+        {
+            extern "C" {
+                fn __llvm_profile_write_file() -> c_int;
+            }
+            // SAFETY: the runtime's own call for writing the profile
+            // before the program ends; an error only loses the profile.
+            unsafe { __llvm_profile_write_file() };
+        }
         let mut again = std::process::Command::new("/proc/self/exe");
         if let Some(name) = std::env::args_os().next() {
             again.arg0(name);

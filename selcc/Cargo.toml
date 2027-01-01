@@ -12,3 +12,7 @@ selinstr = { path = "../selinstr" }
 
 [dev-dependencies]
 selsim = { path = "../selsim" }
+
+# selache_coverage: set by xtest/covsurvey.py beside -C instrument-coverage
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(selache_coverage)"] }
