@@ -38,13 +38,6 @@
    any warning or error about the ELF structure is a bug in the
    tool that wrote it.
 
-154. [tooling] Per-pass translation validation (Alive2 found 47 new
-   LLVM miscompiles in unit tests that already passed): an
-   interpreter of selcc's IR that runs each function before and after
-   every pass on random inputs, over the whole corpus; any pass whose
-   output computes something else is a bug, caught before code
-   generation hides it.
-
 157. [tooling] Rule checks: every peephole and instruction-selection
    rule in selcc checked exhaustively at narrow widths (as Alive and
    Crocus do with a solver; here by enumeration, no new tool),
