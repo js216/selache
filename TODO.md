@@ -98,12 +98,6 @@
    output computes something else is a bug, caught before code
    generation hides it.
 
-155. [tooling] Generators that know their answer (Reify: 59 bugs, 61 %
-   wrong code; Creal: real functions with recorded inputs and outputs
-   spliced into generated programs, 79 of 132 bugs wrong code): the
-   expected output is fixed when the program is made, so no host
-   compiler or board is needed to judge it.
-
 156. [tooling] More mutators for the corpus (xtest/mutate.py only
    deletes unexecuted code, as the first EMI paper did): insertion
    into unexecuted code (Athena 72 bugs, Hermes 168), enumeration of
