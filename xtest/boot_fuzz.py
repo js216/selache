@@ -3,7 +3,8 @@
 # boot_fuzz.py --- the boot and load formats against the board
 # Copyright (c) 2026 Jakob Kastelic
 """usage: boot_fuzz.py [-s SEED] [-n IMAGES] [--forever] [--sim] [--offline]
-                    [--selftest] [-l LOG] [--keep DIR] [--tmp DIR]
+                    [--sim-every N] [--selftest] [-l LOG] [--keep DIR]
+                    [--tmp DIR]
 
 Generated images through seld, selpatch, selload and selhex, each stream
 checked block by block against what the image says memory must hold, and
@@ -11,16 +12,23 @@ then booted, in selsim and on the board, where a driver hashes the
 memory every block of the stream loaded and calls every generated
 function.
 
-An image is up to 12 sections placed by an LDF of its own in the top of
-L1 blocks 2 and 3 and in L2 up to the boot ROM's reserve: byte data,
-normal words in 8-, 32- and 48-bit memory, VISA code and ISA code, each
-in a memory region exactly its size (so each ends on its memory's last
-unit), in random order with random gaps (none, inside one 32-bit word,
-or wide), sizes about multiples of the stream's block limit, and runs of
-zero words around the length a fill block takes over.  One data section
-may get new contents through selpatch -replace, of any length its
-region holds.  The stream's options are drawn at random: -MaxBlockSize,
--FillBlock or not, the output format.
+An image is up to 40 sections placed by an LDF of its own in the top of
+each of L1 blocks 0 to 3 and in L2 up to the boot ROM's reserve: byte
+data, normal words in 8-, 32- and 48-bit memory, VISA code and ISA code,
+and NO_INIT and ZERO_INIT sections in 8- and 32-bit memory, each in a
+memory region exactly its size (so each ends on its memory's last unit),
+in random order with random gaps (none, inside one 32-bit word, or
+wide), sizes about multiples of the stream's block limit, and runs of
+zero words around the length a fill block takes over.  A NO_INIT or
+ZERO_INIT section is not loaded: the stream writes none of its bytes
+(but the zeros that pad a loaded section's word it shares), seld gives
+it no bits, and its LDF symbols (its start and length, in byte memory)
+are checked by the driver, which clears a ZERO_INIT one before it hashes
+the blocks.  The image is built with -proc drawn from the SHARC+ family
+when it only goes through the stream checks, else with $SEL_PROC.
+One data section may get new contents through selpatch -replace, of
+any length its region holds.  The stream's options are drawn at random:
+-MaxBlockSize, -FillBlock or not, the output format.
 
 What memory must hold comes from the boot chapter of the Hardware
 Reference and the processor's memory map, not from selload: a normal
@@ -46,8 +54,9 @@ reserve must be refused by selload.
 
 Verdicts: PASS, STREAM (a stream check failed: a selload, selhex or
 selpatch bug, or the model's), SIMFAIL, BOARDFAIL (the board's run is not
-whole twice), DIFF (a block's memory or a function's value on the
-board or in selsim is not the model's), BUILDFAIL, SKIP (the sections
+whole twice), DIFF (a block's memory, a function's value or a
+NO_INIT or ZERO_INIT section's LDF symbols on the board or in selsim
+are not the model's), BUILDFAIL, SKIP (the sections
 did not fit), SELFTEST (--selftest: the stream checks took a stream
 made wrong on purpose).  A block that differs is narrowed down by
 reruns that hash its pieces, to the bytes that differ.  selsim keeps
@@ -60,10 +69,12 @@ refuse less.  External memory (DDR) is in the images of --offline only:
 the board has none.
 
 -s seeds image 0 (random unless given); image i uses SEED+i.  --offline
-stops after the stream checks; --sim after selsim.  --forever keeps
-going, one line per image to LOG (default build/boot_fuzz.log).  --tmp
-DIR (or $BOOT_FUZZ_TMP, default build/boot_fuzz) holds each image's
-work while it runs, --keep DIR keeps them.  $BOARD as for board.py.
+stops after the stream checks; --sim after selsim; with --offline,
+--sim-every N takes every image whose seed is a multiple of N on to
+selsim.  --forever keeps going, one line per image to LOG (default
+build/boot_fuzz.log).  --tmp DIR (or $BOOT_FUZZ_TMP, default
+build/boot_fuzz) holds each image's work while it runs, --keep DIR
+keeps them.  $BOARD as for board.py.
 """
 import argparse
 import functools
@@ -92,12 +103,14 @@ import scratch  # noqa: E402
 
 scratch.private_tmpdir()
 
-SELCC_FLAGS = ["-proc", PROC, "-char-size-8", f"-DBOARD_BAUD_DIV={BAUD_DIV}U", f"-I{HERE}",
+SELCC_FLAGS = ["-char-size-8", f"-DBOARD_BAUD_DIV={BAUD_DIV}U", f"-I{HERE}",
                f"-I{ROOT / 'libsel' / 'include'}"]
 
 # The generated areas: (name, first byte, end byte, the L1 block's byte
 # base or None for L2).  The harness keeps the rest of each memory.
-AREAS = [("b2", 0x0031_0000, 0x0032_0000, 0x0030_0000),
+AREAS = [("b0", 0x0026_0000, 0x0027_0000, 0x0024_0000),
+         ("b1", 0x002E_0000, 0x002E_C000, 0x002C_0000),
+         ("b2", 0x0031_0000, 0x0032_0000, 0x0030_0000),
          ("b3", 0x0039_0000, 0x003A_0000, 0x0038_0000),
          ("l2", 0x2008_0000, 0x200F_E000, None)]
 # External memory (DDR, through the DMC), for the stream checks only:
@@ -105,7 +118,8 @@ AREAS = [("b2", 0x0031_0000, 0x0032_0000, 0x0030_0000),
 EXT = ("ext", 0x8000_0000, 0x8010_0000, "ext")
 EXT_BYTES = (0x8000_0000, 0xC000_0000)
 # The harness's memories, cut back to leave the areas free.
-CUTS = {"mem_l1_block2": 0x0030_FFFF, "mem_l1_block3": 0x0038_FFFF, "mem_l2": 0x2007_FFFF}
+CUTS = {"mem_l1_block0": 0x0025_FFFF, "mem_l1_block1": 0x002D_FFFF, "mem_l1_block2": 0x0030_FFFF,
+        "mem_l1_block3": 0x0038_FFFF, "mem_l2": 0x2007_FFFF}
 # The boot ROM's own 8 KB of L2 while it loads (Table 40-1).
 BOOT_RESERVED = (0x200F_E000, 0x2010_0000)
 # L1 through the system fabric (data sheet, memory map).
@@ -117,8 +131,23 @@ L2_BYTES = (0x2000_0000, 0x2010_0000)
 FINAL, FIRST, INDIRECT, IGNORE, INIT, CALLBACK, FILL, AUX, SAVE = (
     1 << 15, 1 << 14, 1 << 13, 1 << 12, 1 << 11, 1 << 10, 1 << 8, 1 << 5, 1 << 4)
 
-KINDS = ["bw", "nw8", "nw32", "nw48", "sw", "isa"]
+KINDS = ["bw", "nw8", "nw32", "nw48", "sw", "isa", "ni8", "zi8", "ni32", "zi32"]
 CODE = ("sw", "isa")
+# Not loaded (NO_INIT, ZERO_INIT): laid out as the kind they map to.
+NOBITS = {"ni8": "bw", "zi8": "bw", "ni32": "nw32", "zi32": "nw32"}
+# The -proc values of the stream-only images: the SHARC+ family.
+PROCS = ["ADSP-21562", "ADSP-21563", "ADSP-21565", "ADSP-21566", "ADSP-21567", "ADSP-21568",
+         "ADSP-21569", "ADSP-21571", "ADSP-21573", "ADSP-21583", "ADSP-21584", "ADSP-21587",
+         "ADSP-21593", "ADSP-SC570", "ADSP-SC571", "ADSP-SC572", "ADSP-SC573", "ADSP-SC582",
+         "ADSP-SC583", "ADSP-SC584", "ADSP-SC587", "ADSP-SC588", "ADSP-SC589", "ADSP-SC594",
+         "ADSP-SC598"]
+# The image's -proc, set for each image.
+CUR = {"proc": PROC}
+
+
+def lay(kind):
+    """The kind a section is laid out as."""
+    return NOBITS.get(kind, kind)
 
 
 # --- address views (data sheet memory map, Programming Reference) ---------
@@ -231,11 +260,13 @@ def gen_code(r, s, n):
 def generate(seed, mbs):
     r = random.Random(seed)
     secs = []
-    for k in range(r.randint(1, 12)):
+    for k in range(r.randint(1, r.choice([12, 12, 24, 40]))):
         kind = r.choice(KINDS)
         s = Sec(k, kind)
         if kind in CODE:
             gen_code(r, s, r.choice([1, 2, 5, r.randint(1, 60), r.randint(1, 600)]))
+        elif kind in NOBITS:
+            s.words = [0] * gen_size(r, mbs)
         else:
             s.words = gen_words(r, gen_size(r, mbs))
         secs.append(s)
@@ -250,7 +281,7 @@ def asm(secs, ret):
             L += [f".SECTION/{q} {s.name};", f".GLOBAL fz_f{s.k}.;", f"fz_f{s.k}.:"]
             L += s.body + ret(s.kind == "isa")
         else:
-            q = "DM" if s.kind == "bw" else "DM/NW"
+            q = "DM" if lay(s.kind) == "bw" else "DM/NW"
             L += [f".SECTION/{q} {s.name};", f".GLOBAL fz_d{s.k}.;"]
             i = 0
             while i < len(s.words):
@@ -306,9 +337,10 @@ def place(r, secs, sizes, aligns, ext=False):
         nb = sizes[s.k]
         for _ in range(8):
             name, lo, hi, base = r.choice(areas)
-            if base == "ext" and s.kind not in ("bw", "nw8", "nw32"):
+            kind = lay(s.kind)
+            if base == "ext" and kind not in ("bw", "nw8", "nw32"):
                 continue
-            if s.kind in ("nw48", "isa"):
+            if kind in ("nw48", "isa"):
                 b0 = 0x2000_0000 if base is None else base
             gap = r.choice([0, 0, 1, 2, 3, 4, 6, 8, 36, r.randint(0, 64), r.randint(0, 8192)])
             if r.random() < 0.15:
@@ -316,9 +348,9 @@ def place(r, secs, sizes, aligns, ext=False):
                 a = hi - nb
             else:
                 a = cur[name] + gap
-            if s.kind in ("nw32", "nw8", "bw", "sw"):
-                al = max(aligns[s.k], 4 if s.kind != "sw" else 2)
-                if s.kind in ("nw32", "nw8"):
+            if kind in ("nw32", "nw8", "bw", "sw"):
+                al = max(aligns[s.k], 4 if kind != "sw" else 2)
+                if kind in ("nw32", "nw8"):
                     al = 4 * max(1, aligns[s.k])  # a word's alignment counts words
                 a = -(-a // al) * al
             else:
@@ -344,25 +376,30 @@ def area_of(b):
 
 
 def ldf(secs):
-    s = LDF.read_text()
+    s = re.sub(r"ARCHITECTURE\([^)]*\)", f"ARCHITECTURE({CUR['proc']})", LDF.read_text())
     for mem, end in CUTS.items():
         m = re.search(rf"({mem}\s*\{{[^}}]*END\()0x([0-9a-fA-F]+)\)", s)
         s = s.replace(m.group(0), f"{m.group(1)}0x{end:08x})")
     mems, outs = [], []
     for x in secs:
         _, _, _, base = area_of(x.addr)
-        if x.kind in ("bw", "nw8", "sw"):
+        kind = lay(x.kind)
+        if kind in ("bw", "nw8", "sw"):
             st, en, ty, w = x.addr, x.addr + x.nbytes - 1, "BW RAM", 8
-        elif x.kind == "nw32":
+        elif kind == "nw32":
             st = nw_addr(x.addr, base)
             en, ty, w = st + x.nbytes // 4 - 1, "DM RAM", 32
         else:
             st = w48_addr(x.addr, base)
             en, ty, w = st + x.nbytes // 6 - 1, "PM RAM", 48
         mems.append(f"   {x.mem} {{ TYPE({ty}) START(0x{st:08x}) END(0x{en:08x}) WIDTH({w}) }}")
-        q = {"bw": "BW", "nw8": "BW", "nw32": "DM", "nw48": "DM", "sw": "SW", "isa": "PM"}[x.kind]
-        outs.append(f"      {x.out} {q}\n      {{\n         INPUT_SECTIONS( $OBJECTS({x.name}) )\n"
-                    f"      }} > {x.mem}\n")
+        q = {"bw": "BW", "nw8": "BW", "nw32": "DM", "nw48": "DM", "sw": "SW", "isa": "PM"}[kind]
+        if x.kind in NOBITS:
+            q = ("NO_INIT " if x.kind[0] == "n" else "ZERO_INIT ") + q
+        body = f"         INPUT_SECTIONS( $OBJECTS({x.name}) )\n"
+        if x.kind in ("ni8", "zi8"):
+            body = f"         fz_zs{x.k} = .;\n{body}         fz_zl{x.k} = . - fz_zs{x.k};\n"
+        outs.append(f"      {x.out} {q}\n      {{\n{body}      }} > {x.mem}\n")
     s = s.replace("MEMORY\n{\n", "MEMORY\n{\n" + "\n".join(mems) + "\n", 1)
     i = s.rindex("   }\n}")
     return s[:i] + "".join(outs) + s[i:]
@@ -380,12 +417,22 @@ def driver(secs, blocks, probe=None):
     out = ["/* @expect 0x0 */", "#include <stdio.h>",
            f"static const unsigned fzb[{max(1, len(blocks))}][3] = {{{tab}}};"]
     out += [f"unsigned fz_f{s.k}(void);" for s in code]
+    nob = [s for s in secs if s.kind in ("ni8", "zi8")]
+    out += [f"extern char fz_zs{s.k}[], fz_zl{s.k}[];" for s in nob]
     out += ["static unsigned fnv(const volatile unsigned char *p, unsigned n)", "{",
             "   unsigned h = 2166136261u;",
             "   for (unsigned i = 0; i < n; i++) h = (h ^ p[i]) * 16777619u;",
             "   return h;", "}"]
-    out += ["int test_main(void)", "{", "   int bad = 0;",
-            f"   for (int k = 0; k < {len(blocks)}; k++) {{",
+    out += ["int test_main(void)", "{", "   int bad = 0;"]
+    # Each NO_INIT and ZERO_INIT section's start and length as the LDF
+    # gave them; a ZERO_INIT one cleared, which must leave every block.
+    for s in nob:
+        out += [f"   if ((unsigned)fz_zs{s.k} != 0x{s.addr:08x}u || (unsigned)fz_zl{s.k} != {s.nbytes}u) {{",
+                f"      printf(\"z{s.k} %x %x\\r\\n\", (unsigned)fz_zs{s.k}, (unsigned)fz_zl{s.k});",
+                "      bad++;", "   }"]
+        if s.kind == "zi8":
+            out += [f"   else for (unsigned i = 0; i < {s.nbytes}u; i++) ((volatile char *)fz_zs{s.k})[i] = 0;"]
+    out += [f"   for (int k = 0; k < {len(blocks)}; k++) {{",
             "      if (fnv((const volatile unsigned char *)fzb[k][0], fzb[k][1]) != fzb[k][2]) {",
             "         if (bad < 24) printf(\"b%d\\r\\n\", k);",
             "         bad++;", "      }", "   }"]
@@ -436,7 +483,7 @@ def ret_seq(isa):
 
 
 def selload_args(opts, fmt, out, dxe, mode="UARTHOST"):
-    return [REL / "selload", "-proc", PROC, "-b", mode, "-f", fmt, *(["-Width", "8"] if fmt == "ascii" else []),
+    return [REL / "selload", "-proc", CUR["proc"], "-b", mode, "-f", fmt, *(["-Width", "8"] if fmt == "ascii" else []),
             *opts, "-o", out, dxe]
 
 
@@ -444,9 +491,10 @@ def build(d, secs, blocks, opts, log, probe=None):
     """Compile the driver, link, patch and write the ASCII stream:
     the stream's path, or None."""
     (d / "fzd.c").write_text(driver(secs, blocks, probe))
-    ok = (tool([REL / "selcc", *SELCC_FLAGS, "-S", "-o", d / "fzd.s", d / "fzd.c"], log)
-          and tool([REL / "selas", "-proc", PROC, "-o", d / "fzd.doj", d / "fzd.s"], log)
-          and tool([REL / "seld", "-proc", PROC, "-T", d / "fz.ldf", "-o", d / "fz0.dxe", d / "fzd.doj",
+    p = CUR["proc"]
+    ok = (tool([REL / "selcc", *SELCC_FLAGS, "-proc", p, "-S", "-o", d / "fzd.s", d / "fzd.c"], log)
+          and tool([REL / "selas", "-proc", p, "-o", d / "fzd.doj", d / "fzd.s"], log)
+          and tool([REL / "seld", "-proc", p, "-T", d / "fz.ldf", "-o", d / "fz0.dxe", d / "fzd.doj",
                     d / "fz.doj", ARCHIVE], log))
     if not ok:
         return None
@@ -751,8 +799,6 @@ def refused(d, secs, opts, log):
 
 # --- running ----------------------------------------------------------------
 
-LINE = re.compile(r"^(b(\d+)|c(\d+) [0-9a-f]+)\r?$", re.M)
-
 
 def run_sim(d):
     try:
@@ -774,12 +820,15 @@ def verdict(text):
         return "no `bad` line", [], []
     blocks = [int(k) for k in re.findall(r"^b(\d+)\r?$", text, re.M)]
     code = re.findall(r"^c(\d+) ([0-9a-f]+)\r?$", text, re.M)
+    code += [(f"z{k}", v) for k, v in re.findall(r"^z(\d+) ([0-9a-f]+ [0-9a-f]+)\r?$", text, re.M)]
     if int(m[0]) != len(blocks) + len(code) and len(blocks) < 24:
         return f"`bad {m[0]}` after {len(blocks) + len(code)} lines", [], []
     return None, blocks, code
 
 
 def one_image(seed, args, brd):
+    """One image's (verdict, why): stream checks only with
+    args.offline (unless --sim-every takes it on to selsim)."""
     if args.keep:
         d = Path(args.keep) / f"s{seed}"
         d.mkdir(parents=True, exist_ok=True)
@@ -794,6 +843,9 @@ def one_image(seed, args, brd):
 def one_image_in(d, seed, args, brd):
     log = []
     r0 = random.Random(seed ^ 0x5EED)
+    offline = args.offline and not (args.sim_every and seed % args.sim_every == 0)
+    sim_only = args.sim or args.offline and not offline
+    CUR["proc"] = r0.choice(PROCS) if offline else PROC
     mbs = r0.choice([None, None, 4, 8, 16, 32, 36, 64, 1020, 1024, 4096, 65532])
     opts = []
     if mbs:
@@ -804,26 +856,27 @@ def one_image_in(d, seed, args, brd):
         opts.append("-NoFillBlock")
     r, secs = generate(seed, mbs)
     (d / "fz.s").write_text(asm(secs, ret_seq))
-    if not tool([REL / "selas", "-proc", PROC, "-o", d / "fz.doj", d / "fz.s"], log):
+    if not tool([REL / "selas", "-proc", CUR["proc"], "-o", d / "fz.doj", d / "fz.s"], log):
         return "BUILDFAIL", "".join(log)[-2000:]
     obj = sections((d / "fz.doj").read_bytes())
     sizes, aligns = {}, {}
     for s in secs:
         sz, aligns[s.k] = obj[s.name][5], obj[s.name][6]
-        if s.kind in ("nw32", "nw8"):
+        kind = lay(s.kind)
+        if kind in ("nw32", "nw8"):
             sizes[s.k] = sz // 5 * 4
-        elif s.kind == "nw48":
+        elif kind == "nw48":
             sizes[s.k] = sz // 5 * 6
-        elif s.kind == "sw":
+        elif kind == "sw":
             sizes[s.k] = (sz + 3) & ~3
         else:
             sizes[s.k] = sz
-    ok, why = place(r, secs, sizes, aligns, args.offline)
+    ok, why = place(r, secs, sizes, aligns, offline)
     if not ok:
         return "SKIP", why
     # A data section given new contents of its own length (byte data
     # also any shorter length) through selpatch.
-    data = [s for s in secs if s.kind not in CODE]
+    data = [s for s in secs if s.kind not in CODE and s.kind not in NOBITS]
     if data and r.random() < 0.5:
         s = r.choice(data)
         n = len(exe_bytes_of_words(s))
@@ -851,7 +904,7 @@ def one_image_in(d, seed, args, brd):
            or refused(d, secs, opts, log))
     if why:
         return "STREAM", f"{why} (opts {' '.join(opts)})"
-    if args.offline:
+    if offline:
         return "PASS", ""
     # Again with the block table: the generated areas' blocks must not move.
     # Each block's bytes that a section holds: the zeros that pad a
@@ -892,7 +945,7 @@ def one_image_in(d, seed, args, brd):
     bad = [k for k in bad if not any(lo < pc[k][0] + pc[k][1] and pc[k][0] < hi for lo, hi in code_at)]
     if bad or badc:
         return "DIFF", "selsim: " + report(bad, badc, pc, secs, sim_run) + f" (opts {' '.join(opts)})"
-    if args.sim or brd is None:
+    if sim_only or brd is None:
         return "PASS", ""
     text = brd_run()
     why, bad, badc = verdict(text)
@@ -922,7 +975,8 @@ def report(bad, badc, pc, secs, run):
     """What differs: the blocks and functions, and the first bytes of
     the first piece of a block that differ, narrowed down by probes."""
     out = [f"{len(bad)} of {len(pc)} pieces differ"] if bad else []
-    out += [f"fz_f{k} returned 0x{v}" for k, v in badc]
+    out += [f"fz_o{k[1:]}'s LDF start and length are {v}" if k[0] == "z" else f"fz_f{k} returned 0x{v}"
+            for k, v in badc]
     if bad:
         a, n, m, k = pc[bad[0]]
         out.append(f"block {k}, 0x{a:08x}+{n} ({section_at(a, secs)})")
@@ -958,7 +1012,15 @@ def expected(d, secs, log):
     the executable's bytes (selpatch -get), and why those bytes are not
     the source's, or None."""
     model = {}
+    hdr = sections((d / "fz.dxe").read_bytes())
     for s in secs:
+        if s.kind in NOBITS:
+            # Laid out where its region is, and given no bits.
+            _, ty, _, addr, _, size, _ = hdr[s.out]
+            at = s.addr if lay(s.kind) == "bw" else nw_addr(s.addr, area_of(s.addr)[3])
+            if ty != 8 or addr != at or not size:
+                return None, f"{s.out}: type {ty} at 0x{addr:08x}+{size}, not NOBITS at 0x{at:08x}"
+            continue
         f = d / f"get{s.k}"
         if not tool([REL / "selpatch", "-get", s.out, "-o", f, d / "fz.dxe"], log):
             return None, f"selpatch -get {s.out} failed"
@@ -983,6 +1045,7 @@ def main():
     ap.add_argument("--forever", action="store_true")
     ap.add_argument("--sim", action="store_true")
     ap.add_argument("--offline", action="store_true")
+    ap.add_argument("--sim-every", type=int, default=0)
     ap.add_argument("--selftest", action="store_true")
     ap.add_argument("-l", default=str(HERE / "build" / "boot_fuzz.log"))
     ap.add_argument("--keep")
