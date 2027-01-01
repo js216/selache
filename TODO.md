@@ -1,3 +1,12 @@
+249. [correctness] A csmith aggregate program answers 0x42BA7760
+   where the host gives 0x31F5EFD8, at every olevels point (none,
+   base, r1, r2), on the board, in selsim and on the EVB alike (main
+   7e99d6edb).  Found by the olevels lane (run.py fuzz -s 1471752847
+   -n 1253 -p olevels, parent csmith p=aggregate s=3175074276).  The
+   same answer at every level points at the front end or lowering,
+   not an optimization: reduce it, find the construct and sweep its
+   class.
+
 243. [correctness] A `_Bool` bit-field initialized from a non-constant
    int keeps the low bit instead of converting: `struct F { unsigned
    pad : 3; _Bool b : 1; }; static const volatile int v = 2; struct F
