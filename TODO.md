@@ -322,15 +322,6 @@
    lanes loop nests of the kinds it leaves out.  Found-by:
    find_rate.py (item 141).
 
-197. [tooling] link_fuzz has shown no new kind of failure since
-   2026-12-23 and none at all since 2026-12-24 (429k cases in the
-   last week; find_rate.py).  Its descriptions never use KEEP or
-   FILL values but 0x1, its links never pass -e (seld's section
-   elimination in gc.rs), and its fuzz objects are all assembly
-   given on the command line: none comes from an archive member
-   pulled by reference, and none from selcc.  Make those, with the
-   model's rules for each.  Found-by: find_rate.py (item 141).
-
 198. [perf] b44702946 (item 192) keeps two moves out of one instruction
    whenever both may be volatile, judged per function: lowering knows
    only that the function touches a volatile object, not which access
