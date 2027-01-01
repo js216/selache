@@ -9029,6 +9029,54 @@ mod tests {
         assert_eq!(out[10], IrOp::Load(17, 15, 0), "14 has one offset");
     }
 
+    /// A loop's pass sees the labels of the whole function as bounded by
+    /// every piece's, the last piece's too: a label it makes past that
+    /// bound is one no other code names.
+    #[test]
+    fn a_loop_piece_bounds_the_labels_of_every_piece() {
+        let ops = vec![
+            IrOp::HardwareLoop { count: 4, end_label: 1 },
+            IrOp::Nop,
+            IrOp::Label(1),
+            IrOp::Label(2),
+            IrOp::Nop,
+            IrOp::Label(9),
+            IrOp::Nop,
+            IrOp::Ret(None),
+        ];
+        assert_eq!(independent_spans(&ops).len(), 3);
+        let mut seen = None;
+        each_hardware_loop_in_pieces(&ops, &mut |part, _, _, _, cx| {
+            seen = cx.label_bound(part);
+            None
+        });
+        assert_eq!(seen, Some(9));
+    }
+
+    /// Adds of a base set once but in another block than theirs do not
+    /// fold: an add on one path only (`if (k == 0) q = p + 8;` before
+    /// the loop) holds the base it had then, which the fold would trade
+    /// for the base's value at the access.
+    #[test]
+    fn an_offset_added_in_another_block_than_its_base_stays() {
+        let ops = vec![
+            IrOp::LoadImm(2, 8),
+            IrOp::LoadImm(12, 12),
+            IrOp::Call(1, "at".into(), vec![]),
+            IrOp::BranchCond(Cond::Ne, 6),
+            IrOp::Add(3, 1, 2),
+            IrOp::Add(13, 1, 12),
+            IrOp::Label(6),
+            IrOp::HardwareLoop { count: 5, end_label: 7 },
+            IrOp::Load(4, 3, 0),
+            IrOp::Load(16, 13, 0),
+            IrOp::Label(7),
+            IrOp::Ret(None),
+        ];
+        let out = fold_address_offsets(&ops);
+        assert_eq!(&out[8..10], &[IrOp::Load(4, 3, 0), IrOp::Load(16, 13, 0)], "{out:?}");
+    }
+
     /// A global's address with offsets folded into a loop is made again
     /// just before the loop, and every access of it in the loop, through
     /// the address itself too, reads that copy.

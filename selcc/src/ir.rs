@@ -1412,4 +1412,46 @@ mod tests {
             "pointer base must not collide with frame sentinel: {out:?}"
         );
     }
+
+    /// Every operand of an op is renumbered, each to an id of its own,
+    /// even one no other op names (an operand the analysis missed would
+    /// keep its old id and share it with a renumbered value).
+    #[test]
+    fn renumber_vregs_renumbers_every_operand() {
+        type Three = fn(VReg, VReg, VReg) -> IrOp;
+        let threes: [Three; 18] = [
+            IrOp::Add,
+            IrOp::Sub,
+            IrOp::Mul,
+            IrOp::MulUH,
+            IrOp::Div,
+            IrOp::UDiv,
+            IrOp::Mod,
+            IrOp::UMod,
+            IrOp::BitAnd,
+            IrOp::BitOr,
+            IrOp::BitXor,
+            IrOp::Shl,
+            IrOp::Shr,
+            IrOp::Lshr,
+            IrOp::FAdd,
+            IrOp::FSub,
+            IrOp::FMul,
+            IrOp::FDiv,
+        ];
+        for make in threes {
+            let op = make(1000, 1001, 1002);
+            let out = renumber_vregs(std::slice::from_ref(&op), 0).unwrap();
+            let ids = std::cell::RefCell::new(Vec::new());
+            map_vregs(&out[0], &|v| {
+                ids.borrow_mut().push(v);
+                v
+            });
+            let mut ids = ids.into_inner();
+            assert!(ids.iter().all(|&v| v < 16), "{op:?} -> {out:?}");
+            ids.sort_unstable();
+            ids.dedup();
+            assert_eq!(ids.len(), 3, "{op:?} -> {out:?}");
+        }
+    }
 }

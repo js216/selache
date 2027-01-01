@@ -4427,3 +4427,85 @@ fn unsigned_long_long_shifts_past_a_word_clear_the_high_word() {
             return (int)((a >> 31) + (b >> 23) + (c << 4)) + (int)(a >> 32) + (int)(b >> 24) + (int)(c >> 1); }";
     assert_eq!(exec(src), 1 + 1 + 16);
 }
+
+/// More values pending across an indirect call than callee-saved
+/// registers hold (each product waits for the sum the call is in): those
+/// left in the registers a call clobbers are saved before the call
+/// sequence moves I6 to the new frame, and so come back from the
+/// caller's frame, under either allocator.
+#[test]
+fn values_survive_an_indirect_call_beside_many_others() {
+    let src = "static int inc(int x) { return x + 1; }
+        int (*volatile fp)(int) = inc;
+        volatile int v[13] = {3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15};
+        int main(void) {
+            return v[0] * 2 + (v[1] * 3 + (v[2] * 4 + (v[3] * 5 + (v[4] * 6 + (v[5] * 7 + (v[6] * 8
+                + (v[7] * 9 + (v[8] * 10 + (v[9] * 11 + (v[10] * 12 + (v[11] * 13 + (v[12] * 14 + (fp(v[0]))))))))))))));
+        }";
+    assert_eq!(exec(src), 1122);
+}
+
+/// A constant-initialized array in a loop body, written only inside a
+/// switch there, is a fresh array each time round: the write keeps it
+/// automatic (the static copy a read-only one gets would keep the
+/// write for the next iteration).
+#[test]
+fn an_array_written_in_a_switch_is_fresh_each_iteration() {
+    let src = "volatile int n = 3;
+        int main(void) {
+            int s = 0;
+            for (int i = 0; i < n; i++) {
+                int a[2] = {1, 2};
+                switch (i) { case 1: a[0] = 10; break; default: break; }
+                s += a[0] * 100 + a[1];
+            }
+            return s;
+        }";
+    assert_eq!(exec(src), 102 + 1002 + 102);
+}
+
+/// An outer loop's passes two at a time (jam_passes), each pass loading
+/// its own twiddle before the inner loop: pass j + 1's is the next word,
+/// against the same stage one pass at a time through volatile pointers.
+/// Every array is longer than the walks go (three strides and a word),
+/// so that wherever they lie the test before the loop takes the pairs.
+#[test]
+fn jammed_passes_load_their_own_values_before_the_inner_loop() {
+    if linear_run() {
+        return;
+    }
+    let src = "static float re[64], im[64], rr[64], ri[64], wr[64], wi[64];
+        static volatile unsigned vh = 8U;
+        __attribute__((noinline)) static void stage(float *ar, float *ai, const float *tr, const float *ti, unsigned h, unsigned groups)
+        { for (unsigned j = 0U; j < h; j++) {
+            const float c = tr[j], s = ti[j];
+            for (unsigned g = 0U; g < groups; g++) {
+              const unsigned p = (2U * h * g) + j, q = p + h;
+              const float xr = ar[p], xi = ai[p], yr = ar[q], yi = ai[q];
+              const float dr = xr - yr, di = xi - yi;
+              ar[p] = xr + yr; ai[p] = xi + yi;
+              ar[q] = (dr * c) - (di * s); ai[q] = (dr * s) + (di * c); } } }
+        static void slow(volatile float *ar, volatile float *ai, volatile const float *tr, volatile const float *ti, unsigned h, unsigned groups)
+        { for (unsigned j = 0U; j < h; j++) {
+            const float c = tr[j], s = ti[j];
+            for (unsigned g = 0U; g < groups; g++) {
+              const unsigned p = (2U * h * g) + j, q = p + h;
+              const float xr = ar[p], xi = ai[p], yr = ar[q], yi = ai[q];
+              const float dr = xr - yr, di = xi - yi;
+              ar[p] = xr + yr; ai[p] = xi + yi;
+              ar[q] = (dr * c) - (di * s); ai[q] = (dr * s) + (di * c); } } }
+        int main(void) {
+            for (int i = 0; i < 64; i++) {
+                re[i] = rr[i] = (float)(i % 7) - 3.0F;
+                im[i] = ri[i] = (float)(i % 5) * 0.5F;
+            }
+            for (int i = 0; i < 32; i++) { wr[i] = (float)(i % 3) - 1.0F; wi[i] = (float)(i % 4) * 0.25F; }
+            const unsigned h = vh;
+            stage(re, im, wr, wi, h, 4U);
+            slow(rr, ri, wr, wi, h, 4U);
+            for (int i = 0; i < 64; i++) if (re[i] != rr[i] || im[i] != ri[i]) return 100 + i;
+            return 1;
+        }";
+    let run = run(src);
+    assert_eq!(run.r0, 1, "{}", run.asm);
+}

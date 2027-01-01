@@ -2039,6 +2039,29 @@ fn pair_passes_of(ops: &[IrOp], facts: &LoopFacts, h: usize, e: usize) -> Option
 mod tests {
     use super::*;
 
+    /// A value both halves read as one (a broadcast, or one loaded word)
+    /// is in both lanes alike, so it is never either half of a pair:
+    /// paired, its second lane would hold the other half.
+    #[test]
+    fn a_broadcast_or_loaded_value_pairs_with_no_other() {
+        let ops = vec![IrOp::Nop];
+        let facts = LoopFacts::default();
+        let p = |v: VReg, loaded: bool| {
+            let mut p = Pairing::new(&ops, &facts, 0, 1, true);
+            if loaded {
+                p.loaded.insert(v, 0);
+            } else {
+                p.broadcast.insert(v);
+            }
+            p
+        };
+        for loaded in [false, true] {
+            assert!(!p(1, loaded).pair(1, 2), "as the first half, loaded {loaded}");
+            assert!(!p(2, loaded).pair(1, 2), "as the second half, loaded {loaded}");
+            assert!(p(3, loaded).pair(1, 2), "unrelated, loaded {loaded}");
+        }
+    }
+
     /// A body that adds neighbouring words into two sums is one SIMD add.
     #[test]
     fn neighbouring_words_pair() {

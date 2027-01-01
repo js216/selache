@@ -7471,6 +7471,33 @@ mod tests {
         );
     }
 
+    /// A global's address taken again between a comparison and the branch
+    /// that reads its flags stays a load: a `Copy` is an ALU operation and
+    /// would overwrite the flags.  Every kind of comparison keeps them live
+    /// (a 64-bit one ends the block, so both loads come after it).
+    #[test]
+    fn a_global_address_between_a_compare_and_its_branch_is_loaded_again() {
+        type Compare = fn(VReg, VReg) -> IrOp;
+        let compares: [Compare; 6] = [IrOp::Cmp, IrOp::UCmp, IrOp::FCmp, IrOp::DCmp, IrOp::Cmp64, IrOp::UCmp64];
+        for cmp in compares {
+            let ops = vec![
+                cmp(4, 6),
+                IrOp::LoadGlobal(1, "g".into()),
+                IrOp::LoadGlobal(2, "g".into()),
+                IrOp::BranchCond(Cond::Eq, 7),
+                IrOp::Ret(Some(2)),
+                IrOp::Label(7),
+                IrOp::Ret(Some(1)),
+            ];
+            let out = cse_pure_computations(&ops);
+            assert!(
+                matches!(out[2], IrOp::LoadGlobal(2, _)),
+                "{:?}: the flags are live, the load must stay: {out:?}",
+                ops[0]
+            );
+        }
+    }
+
     /// Both halves of the narrowing, in the order the pipeline runs them.
     fn both(ops: &[IrOp]) -> Vec<IrOp> {
         step_wide_divisions(&narrow_wide_divisions(ops))
