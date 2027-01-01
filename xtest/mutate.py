@@ -48,10 +48,12 @@ TOKEN = re.compile(r"""
     (?P<ws>\s+)
   | (?P<com>/\*.*?\*/|//[^\n]*)
   | (?P<num>\.?[0-9](?:[eEpP][+-]|[0-9a-zA-Z_.])*)
-  | (?P<id>[A-Za-z_]\w*)
+  | (?P<id>(?:[^\W\d]|\\u[0-9a-fA-F]{4}|\\U[0-9a-fA-F]{8})
+            (?:\w|\\u[0-9a-fA-F]{4}|\\U[0-9a-fA-F]{8})*)
   | (?P<str>"(?:\\.|[^"\\\n])*")
   | (?P<chr>'(?:\\.|[^'\\\n])+')
   | (?P<punct>\.\.\.|<<=|>>=|->|\+\+|--|<<|>>|<=|>=|==|!=|&&|\|\||[-+*/%&|^!=<>]=|[][(){}.,;:?~!+\-*/%&|^=<>\#])
+  | (?P<other>\S)
 """, re.S | re.X)
 
 
@@ -87,6 +89,10 @@ def lex(text):
             toks.append(Tok("pp", text[i:nl], i, nl))
             i = nl
             continue
+        if kind == "other" and m.group() == "\\":
+            # a line splice outside a directive joins what this would read
+            # as two tokens (`25\<newline>.6`)
+            raise ValueError(f"line splice at {text[i:i + 20]!r}")
         if kind not in ("ws", "com"):
             toks.append(Tok(kind, m.group(), m.start(), m.end()))
         i = m.end()
@@ -111,6 +117,8 @@ def splice(text, edits):
 def match_close(toks, i):
     """The index of the bracket closing the one at `i`."""
     pairs = {"(": ")", "[": "]", "{": "}"}
+    if toks[i].text not in pairs:
+        raise ValueError(f"no bracket at {toks[i].text!r}")
     want = [pairs[toks[i].text]]
     for j in range(i + 1, len(toks)):
         t = toks[j].text
@@ -156,7 +164,14 @@ class Program:
         self.toks = lex(text)
         self.typedefs = set(TYPEDEF_DEFAULTS)
         self.functions = {}          # name -> (hdr, lparen, rparen, body Stmt)
+        self.knr = set()             # functions defined with an identifier list
+        self.locals, self.above = {}, {}     # fn_locals, globals_above memos
         self.top = []                # top-level declarations, Stmt 'decl'
+        # function-like macros: an invocation may paste or stringize its
+        # arguments, and one at file scope may define whole functions
+        self.macros = {m.group(1) for t in self.toks if t.kind == "pp"
+                       for m in [re.match(r"#\s*define\s+(\w+)\(", t.text)] if m}
+        self.pp_fns = set()          # functions with a directive in the body
         self._top()
 
     # top level: declarations and function definitions
@@ -165,6 +180,11 @@ class Program:
         while i < n:
             if toks[i].kind == "pp":
                 i += 1
+                continue
+            if self._macro_call(i):
+                i = match_close(toks, i + 1) + 1
+                if i < n and toks[i].text == ";":
+                    i += 1
                 continue
             j, start = i, i
             while j < n:
@@ -186,6 +206,21 @@ class Program:
                         break
                     j = match_close(toks, j) + 1
                     continue
+                if t.text == ";" and self._knr_header(start, j):
+                    # `T f(a, b) T a, b; {`: an old-style definition, whose
+                    # parameter declarations end in `;` before the body
+                    lp, rp = self._knr_header(start, j)
+                    k = j
+                    while toks[k].text != "{":
+                        if toks[k].text in ("(", "["):
+                            k = match_close(toks, k)
+                        k += 1
+                    name = toks[lp - 1].text
+                    body = self._block(k, name)
+                    self.functions[name] = (start, lp, rp, body)
+                    self.knr.add(name)
+                    j = body.b
+                    break
                 if t.text == ";":
                     self.top.append(Stmt("decl", start, j + 1))
                     if toks[start].text == "typedef":
@@ -200,6 +235,36 @@ class Program:
             if j == i:
                 j += 1
             i = j
+
+    def _macro_call(self, i):
+        """True when token `i` invokes a function-like macro."""
+        return self.toks[i].text in self.macros and i + 1 < len(self.toks) \
+            and self.toks[i + 1].text == "("
+
+    def _knr_header(self, start, semi):
+        """(lparen, rparen) when tokens [start, semi] begin an old-style
+        function definition: `name ( identifiers )` followed by the first
+        of its parameters' declarations, else None."""
+        toks, k = self.toks, start
+        while k < semi:
+            if toks[k].text == "(":
+                rp = match_close(toks, k)
+                inner = toks[k + 1:rp]
+                if k > start and toks[k - 1].kind == "id" and inner and \
+                        rp + 1 < semi and all(
+                        (t.kind == "id" and t.text not in KEYWORDS
+                         and t.text not in self.typedefs) if q % 2 == 0
+                        else t.text == "," for q, t in enumerate(inner)) and \
+                        len(inner) % 2 == 1 and (
+                        toks[rp + 1].text in TYPE_WORDS or
+                        toks[rp + 1].text in self.typedefs):
+                    return k, rp
+                k = rp + 1
+                continue
+            if toks[k].text in ("[", "{"):
+                k = match_close(toks, k)
+            k += 1
+        return None
 
     def _open_of(self, close):
         depth = 0
@@ -237,6 +302,17 @@ class Program:
     def _stmt(self, i, fn):
         toks = self.toks
         t = toks[i]
+        if t.kind == "pp":
+            # what a directive in a body means, this does not see: nothing
+            # in the function is touched, nor is it inlined
+            self.pp_fns.add(fn)
+            return Stmt("pp", i, i + 1, (), fn)
+        if self._macro_call(i):
+            rp = match_close(toks, i + 1)
+            if rp + 1 < len(toks) and (toks[rp + 1].kind != "punct" or
+                                       toks[rp + 1].text in ("{", "}")):
+                # a statement of the macro's own, no `;` after it
+                return Stmt("macro", i, rp + 1, (), fn)
         if t.text == "{" and t.kind == "punct":
             return self._block(i, fn)
         if t.kind == "id":
@@ -272,6 +348,8 @@ class Program:
         while toks[j].text != ";":
             if toks[j].text in ("(", "[", "{"):
                 j = match_close(toks, j)
+            elif toks[j].kind == "pp":
+                self.pp_fns.add(fn)
             j += 1
         return Stmt(self._simple_kind(i), i, j + 1, (), fn)
 
@@ -312,7 +390,7 @@ class Program:
                     go(c, None, None)
 
         for name, (_, _, _, body) in self.functions.items():
-            if RUNTIME.match(name):
+            if RUNTIME.match(name) or name in self.pp_fns:
                 continue
             for k, c in enumerate(body.subs):
                 go(c, body, k)
@@ -436,21 +514,57 @@ def body_tokens(prog):
     return owner
 
 
+def constant_contexts(prog):
+    """Tokens C requires a constant expression of, beyond case labels and
+    declarations' array bounds: whatever a struct, union or enum body
+    holds (bit-field widths, enumerator values, member array bounds) and
+    an `__attribute__`'s arguments; and a function-like macro's arguments,
+    which it may paste or stringize."""
+    toks, out = prog.toks, set()
+    for k, t in enumerate(toks):
+        if t.text == "{" and (toks[k - 1].text in ("struct", "union", "enum") or
+                              k > 1 and toks[k - 1].kind == "id" and
+                              toks[k - 2].text in ("struct", "union", "enum")):
+            out |= set(range(k, match_close(toks, k)))
+        elif prog._macro_call(k):
+            # a macro may paste or stringize a literal argument
+            out |= set(range(k, match_close(toks, k + 1)))
+        elif t.text in ("__attribute__", "__attribute", "_Alignas",
+                        "__alignof__", "_Static_assert") and \
+                k + 1 < len(toks) and toks[k + 1].text == "(":
+            out |= set(range(k, match_close(toks, k + 1)))
+    return out
+
+
+def literal_value(lit):
+    """The value of integer constant `lit`."""
+    digits = INT_SUFFIX.match(lit).group(1)
+    return int(digits, 16) if digits[:2] in ("0x", "0X") else \
+        int(digits, 8) if digits.startswith("0") and len(digits) > 1 else int(digits)
+
+
 def mut_volatile(text, rng):
     """One constant in a function body read from a volatile object."""
     prog = Program(text)
     owner = body_tokens(prog)
+    fixed = constant_contexts(prog)
     cands = []
     for k, s in owner.items():
         t = prog.toks[k]
         if t.kind != "num" or s.kind in ("case",):
             continue
         # case labels are constant expressions; so is a `static` local's
-        # initialiser and an array bound -- the compile check refuses those
-        if prog.toks[s.a].text in ("case", "default"):
+        # initialiser, an array bound, a bit-field's width, an enumerator's
+        # value and an attribute's argument
+        if prog.toks[s.a].text in ("case", "default") or k in fixed:
             continue
-        if s.kind == "decl" and (prog.toks[s.a].text == "static" or sum(
-                {"[": 1, "]": -1}.get(prog.toks[q].text, 0) for q in range(s.a, k))):
+        if s.kind == "decl" and ("static" in {prog.toks[q].text for q in range(s.a, s.b)}
+                                 or sum({"[": 1, "]": -1}.get(prog.toks[q].text, 0)
+                                        for q in range(s.a, k))):
+            continue
+        # a 0 may be a null pointer constant, which a volatile int is not:
+        # `p == 0`, `c ? p : 0` and `f(0)` would compare or convert an int
+        if INT_SUFFIX.match(t.text) and literal_value(t.text) == 0:
             continue
         ty = literal_type(t.text)
         if ty:
@@ -466,39 +580,159 @@ def mut_volatile(text, rng):
     return splice(text, [(at, at, decl), (t.start, t.end, name)]), f"volatile {t.text}"
 
 
-def declared_in(prog, a, b):
-    """Names the declarations among tokens [a, b) declare (a superset:
-    every name a declaration mentions)."""
+def declarators(prog, a, b):
+    """The names a declaration in tokens [a, b) declares: each
+    declarator's identifier, not the names its initialisers, array bounds,
+    parameter lists or struct bodies mention.  Enumerators count (an enum
+    body declares them in the enclosing scope)."""
+    toks, out = prog.toks, set()
+    k = a
+    while k < b:
+        t = toks[k]
+        if t.text == "=":                 # an initialiser: to the next `,`
+            k += 1
+            while k < b and toks[k].text not in (",", ";"):
+                if toks[k].text in ("(", "[", "{"):
+                    k = match_close(toks, k)
+                k += 1
+            continue
+        if t.text == "[":
+            k = match_close(toks, k) + 1
+            continue
+        if t.text == "{":                 # a struct, union or enum body
+            e = match_close(toks, k)
+            j = k - 1
+            if toks[j].kind == "id" and toks[j].text != "enum":
+                j -= 1
+            if toks[j].text == "enum":
+                out |= enumerators(prog, k, e)
+            k = e + 1
+            continue
+        if t.text == "(":
+            prv = toks[k - 1] if k > a else None
+            # a parameter list follows a declarator's name or its `)`, an
+            # attribute's arguments its keyword; a declarator's grouping
+            # parenthesis follows a type, a `*` or another one
+            if prv is not None and (prv.text == ")" or prv.kind == "id" and
+                                    prv.text not in TYPE_WORDS and
+                                    prv.text not in prog.typedefs and
+                                    toks[k - 2].text not in ("struct", "union",
+                                                             "enum")):
+                k = match_close(toks, k) + 1
+                continue
+            k += 1
+            continue
+        if t.kind == "id" and t.text not in KEYWORDS and \
+                t.text not in prog.typedefs and \
+                not (k > a and toks[k - 1].text in ("struct", "union", "enum",
+                                                      ".", "->")):
+            out.add(t.text)
+        k += 1
+    return out
+
+
+def enumerators(prog, lb, rb):
+    """The enumerators of the enum body between braces `lb` and `rb`."""
+    toks, out, k = prog.toks, set(), lb + 1
+    while k < rb:
+        if toks[k].kind == "id":
+            out.add(toks[k].text)
+        while k < rb and toks[k].text != ",":
+            if toks[k].text in ("(", "[", "{"):
+                k = match_close(toks, k)
+            k += 1
+        k += 1
+    return out
+
+
+def for_decl(prog, s):
+    """(a, b) of the declaration a `for` statement opens with, or None."""
+    toks = prog.toks
+    if s.kind != "for" or prog._simple_kind(s.a + 2) != "decl":
+        return None
+    k = s.a + 2
+    while toks[k].text != ";":
+        if toks[k].text in ("(", "[", "{"):
+            k = match_close(toks, k)
+        k += 1
+    return s.a + 2, k
+
+
+def declared_in(prog, stmt):
+    """Names the declarations in statement `stmt` declare, those that
+    open a `for` included."""
     out = set()
-    for s, _, _ in prog.walk():
-        if s.kind == "decl" and a <= s.a and s.b <= b:
-            out |= {prog.toks[k].text for k in prog.ids(s.a, s.b)}
+    for s, _, _ in walk_from(stmt):
+        if s.kind == "decl":
+            out |= declarators(prog, s.a, s.b)
+        elif for_decl(prog, s):
+            out |= declarators(prog, *for_decl(prog, s))
     return out
 
 
 def fn_locals(prog, fn):
-    """Every name a parameter or a declaration in `fn` mentions."""
-    hdr, lp, rp, body = prog.functions[fn]
-    return {prog.toks[k].text for k in prog.ids(lp, rp)} | \
-        declared_in(prog, body.a, body.b)
+    """Every name `fn` declares: its parameters (every name its parameter
+    list or old-style parameter declarations mention) and its locals."""
+    if fn not in prog.locals:
+        hdr, lp, rp, body = prog.functions[fn]
+        prog.locals[fn] = {prog.toks[k].text for k in prog.ids(lp, body.a)} | \
+            declared_in(prog, body)
+    return prog.locals[fn]
+
+
+def globals_above(prog, fn):
+    """prog_globals above function `fn`'s definition."""
+    if fn not in prog.above:
+        prog.above[fn] = prog_globals(prog, prog.functions[fn][0])
+    return prog.above[fn]
+
+
+def walk_from(s):
+    """`s` and every statement inside it, as Program.walk's triples."""
+    out = [(s, None, None)]
+    for c in s.subs:
+        out += walk_from(c)
+    return out
+
+
+def escapes(prog, s):
+    """True when statement `s` holds a jump that leaves it or a label a
+    jump elsewhere may reach: moved into a function of its own, the
+    `break`, `continue`, `return`, `goto` or label would have nowhere to
+    go, or would go somewhere else."""
+    def go(t, loop, switch):
+        if t.kind == "label" or t.kind == "case" and not switch:
+            return True
+        if t.kind == "jump":
+            w = prog.toks[t.a].text
+            return w in ("return", "goto") or \
+                (w == "break" and not (loop or switch)) or \
+                (w == "continue" and not loop)
+        if t.kind in ("for", "while", "do"):
+            loop = True
+        elif t.kind == "switch":
+            switch = True
+        return any(go(c, loop, switch) for c in t.subs)
+    return go(s, False, False)
 
 
 def mut_outline(text, rng, shadow):
     """A statement touching only file-scope names moved into a function."""
     prog = Program(text)
-    glob = prog_globals(prog)
     cands = []
     for s, owner, _ in prog.walk():
-        if s.kind in ("decl", "jump", "empty", "label", "case"):
-            continue
-        words = {prog.toks[k].text for k in range(s.a, s.b) if prog.toks[k].kind == "id"}
-        if words & {"return", "goto", "case", "default"}:
+        if s.kind in ("decl", "jump", "empty", "label", "case", "pp", "macro") or \
+                escapes(prog, s):
             continue
         names = {prog.toks[k].text for k in prog.ids(s.a, s.b)}
         if not names or names & shadow:
             continue
-        # file-scope names, and what the statement declares itself
-        if not names <= glob | declared_in(prog, s.a, s.b):
+        # what the statement does not declare itself must be a file-scope
+        # name the new function, put above this one, sees: declared before
+        # it, and declared nowhere in this function (a local that shadows
+        # nothing, or a parameter, is no file-scope name at all)
+        outer = names - declared_in(prog, s)
+        if outer & fn_locals(prog, s.fn) or not outer <= globals_above(prog, s.fn):
             continue
         cands.append(s)
     if not cands:
@@ -511,21 +745,23 @@ def mut_outline(text, rng, shadow):
     return splice(text, [(at, at, fn), (a, b, f"{name}();")]), f"outline {b - a} chars"
 
 
-def prog_globals(prog):
-    """Names of file-scope objects and functions, enumerators too (a
-    superset: a name it wrongly takes for one fails the compile check)."""
-    names = set(prog.functions)
+def prog_globals(prog, before=None):
+    """Names of the file-scope objects, functions and enumerators declared
+    above token `before` (everywhere when None)."""
+    end = len(prog.toks) if before is None else before
+    names = {n for n, (hdr, _, _, _) in prog.functions.items() if hdr < end}
     for d in prog.top:
-        toks = prog.toks[d.a:d.b]
-        if toks and toks[0].text == "typedef":
+        if d.a >= end:
             continue
-        for k, t in enumerate(toks):
-            if t.kind != "id" or t.text in KEYWORDS or t.text in prog.typedefs:
-                continue
-            prv = toks[k - 1].text if k else ""
-            if prv in ("struct", "union", "enum", ".", "->"):
-                continue
-            names.add(t.text)
+        if prog.toks[d.a].text == "typedef":
+            # a typedef declares no object, but its enum body enumerators
+            for k in range(d.a, d.b):
+                if prog.toks[k].text == "{" and prog.toks[k - 1].text == "enum" or \
+                        prog.toks[k].text == "{" and k > 1 and \
+                        prog.toks[k - 2].text == "enum":
+                    names |= enumerators(prog, k, match_close(prog.toks, k))
+            continue
+        names |= declarators(prog, d.a, d.b)
     return names
 
 
@@ -534,7 +770,7 @@ def params_of(prog, fn):
     not a plain `TYPE name` this can copy into a local."""
     _, lp, rp, _ = prog.functions[fn]
     toks = prog.toks
-    if rp == lp + 1:
+    if rp == lp + 1 or fn in prog.knr:
         return None                       # unprototyped
     if rp == lp + 2 and toks[lp + 1].text == "void":
         return []
@@ -570,7 +806,8 @@ def rename(txt, ren):
     toks = lex(txt)
     edits = [(t.start, t.end, ren[t.text]) for k, t in enumerate(toks)
              if t.kind == "id" and t.text in ren
-             and not (k and toks[k - 1].text in (".", "->"))]
+             and not (k and toks[k - 1].text in (".", "->", "struct", "union",
+                                                 "enum"))]
     return splice(txt, edits)
 
 
@@ -619,7 +856,7 @@ def mut_inline(text, rng, shadow):
         if rp + 2 != s.b:
             continue
         callee = toks[k].text
-        if callee == s.fn or RUNTIME.match(callee) or (lhs is not None and ret_type(prog, callee) == "void"):
+        if callee == s.fn or RUNTIME.match(callee) or callee in prog.pp_fns or (lhs is not None and ret_type(prog, callee) == "void"):
             continue
         cands.append((s, k, rp, callee, lhs))
     rng.shuffle(cands)
@@ -643,9 +880,19 @@ def mut_inline(text, rng, shadow):
             continue
         names = {toks[q].text for q in prog.ids(body.a, body.b)}
         # what the body reads from file scope must mean the same at the
-        # call: no name shadowed, none the caller declares
+        # call: no name shadowed, none the caller declares, and each
+        # declared above the caller (the callee may come after it)
         if names & (shadow | fn_locals(prog, s.fn)) or \
-                "static" in {t.text for t in toks[body.a:body.b]}:
+                "static" in {t.text for t in toks[body.a:body.b]} or \
+                not names - fn_locals(prog, callee) <= globals_above(prog, s.fn):
+            continue
+        # a label the body defines must be new to the caller: inlined
+        # twice, or into a caller with a label of that name, it would be
+        # defined twice
+        hdr, _, _, cbody = prog.functions[s.fn]
+        caller_ids = {t.text for t in toks[hdr:cbody.b] if t.kind == "id"}
+        if any(c.kind == "label" and toks[c.a].text in caller_ids
+               for c, _, _ in walk_from(body)):
             continue
         if lhs is not None and lhs in names | {p.text for _, p in params}:
             continue
@@ -707,7 +954,8 @@ def mut_reorder(text, rng):
     prog = Program(text)
     cands = []
     blocks = [s for s, _, _ in prog.walk() if s.kind == "block"] + \
-        [b for n, (_, _, _, b) in prog.functions.items() if not RUNTIME.match(n)]
+        [b for n, (_, _, _, b) in prog.functions.items()
+         if not RUNTIME.match(n) and n not in prog.pp_fns]
     for s in blocks:
         for x, y in zip(s.subs, s.subs[1:]):
             if x.kind != "expr" or y.kind != "expr":
@@ -761,6 +1009,19 @@ def mut_retype(text, rng):
     decls = [s for s, _, _ in prog.walk() if s.kind == "decl"] + \
         [d for d in prog.top if toks[d.a].text != "typedef"]
     quals = {"static", "const", "volatile", "register", "extern"}
+    addressed = set()
+    for k, t in enumerate(toks):
+        if t.text == "&":
+            q = k + 1
+            while toks[q].text == "(":
+                q += 1
+            if toks[q].kind == "id":
+                addressed.add(toks[q].text)
+    file_decls = collections.Counter()
+    for d in prog.top + [s for s, _, _ in prog.walk() if s.kind == "decl"
+                         and "extern" in {t.text for t in toks[s.a:s.b]}]:
+        if toks[d.a].text != "typedef":
+            file_decls.update(declarators(prog, d.a, d.b))
     cands = []
     for d in decls:
         k = d.a
@@ -789,7 +1050,21 @@ def mut_retype(text, rng):
             if toks[j].text == ";":
                 break
             j += 1
-        if ok:
+        # an object whose address is taken would hand a pointer of another
+        # type to whatever holds it; one declared again (an `extern`, a
+        # tentative definition) would conflict with its other declaration.
+        # A static object's initialiser that names anything is an address
+        # (`(int)&a[0]`, `(int)a` of an array), which no narrower integer
+        # holds as a constant; so is an automatic one's with a `&`.
+        names = declarators(prog, d.a, d.b)
+        static = d in prog.top or "static" in {t.text for t in toks[d.a:t0]}
+        if static and any(t.kind == "id" and t.text not in KEYWORDS
+                          and t.text not in names for t in toks[k:d.b]):
+            continue
+        if ok and "&" not in {t.text for t in toks[d.a:d.b]} and \
+                not names & addressed and \
+                "extern" not in {t.text for t in toks[d.a:t0]} and \
+                not (d in prog.top and any(file_decls[n] > 1 for n in names)):
             cands.append((t0, k, ty))
     if not cands:
         raise Skip("no plain integer declaration")
@@ -986,6 +1261,61 @@ int test_main(void)
 """
 
 
+# Programs whose mutants once failed to compile, one trap each.
+TRAPS = [
+    # a prototype's parameter name taken for a file-scope object
+    "static int g_1 = 1;\nstatic int f(int p_7);\n"
+    "static int f(int p_7)\n{\n   g_1 += p_7;\n   return g_1;\n}\n"
+    "int test_main(void)\n{\n   return f(3);\n}\n",
+    # a `for` loop's own variable, a parameter of another function
+    "static int g_1, v[4] = {1, 2, 3, 4};\nstatic void w(unsigned k) { g_1 += k; }\n"
+    "int test_main(void)\n{\n   for (unsigned k = 0; k < 4; k++) {\n"
+    "      int a = v[k];\n      if (a > 2)\n         w(k);\n   }\n"
+    "   return g_1;\n}\n",
+    # a `break`, a `continue` and a label moved away from what they need
+    "static int g_1;\nint test_main(void)\n{\n   while (g_1 < 100) {\n"
+    "      g_1 += 3;\n      if (g_1 > 50)\n         break;\n"
+    "      if (g_1 & 1)\n         continue;\n      g_1++;\n   }\n"
+    "   if (g_1)\n      goto out;\n   g_1 = 7;\nout:\n   g_1 += 1;\n"
+    "   return g_1;\n}\n",
+    # an old-style definition
+    "static int kr(a, b)\n     int a, b;\n{\n   return a - b + 2;\n}\n"
+    "int test_main(void)\n{\n   return kr(4, 3);\n}\n",
+    # null pointer constants
+    "static int g_2[2], *g_p;\nstatic int *id(int *p) { return p; }\n"
+    "int test_main(void)\n{\n   int *q = g_p == 0 ? g_2 : 0;\n"
+    "   if (id(0) != 0)\n      return 1;\n   return q != 0;\n}\n",
+    # objects whose address is taken, and one declared twice
+    "extern int g_3;\nint g_3 = 4;\nstatic int g_4;\nstatic int *g_q = &g_4;\n"
+    "int test_main(void)\n{\n   int a = 2;\n   int *pa = &a;\n"
+    "   *g_q = *pa + g_3;\n   return g_4;\n}\n",
+    # a bit-field's width, an enumerator's value, an array member's bound
+    "static int g_1;\nint test_main(void)\n{\n"
+    "   struct s { int k : 3; int m[2]; } t = {1, {2, 3}};\n"
+    "   enum e { A = 5, B };\n   g_1 = t.k + t.m[1] + B;\n   return g_1;\n}\n",
+    # a file-scope object declared below the function a statement leaves,
+    # and a callee that reads one declared below its caller
+    "static int g_1 = 1;\nstatic int late(void);\nint test_main(void)\n{\n"
+    "   g_1 = late();\n   g_1 += 2;\n   return g_1;\n}\n"
+    "static int g_late = 9;\nstatic int late(void)\n{\n   g_late += 1;\n"
+    "   return g_late;\n}\n",
+    # a callee with a label, inlined twice
+    "static int g_1;\nstatic void t(int x)\n{\n   if (x)\n      goto done;\n"
+    "   g_1 += 2;\ndone:\n   g_1++;\n}\nint test_main(void)\n{\n"
+    "   t(0);\n   t(1);\n   return g_1;\n}\n",
+]
+
+
+def errors(text):
+    """The errors gcc -fsyntax-only finds in `text`, lines left out."""
+    with tempfile.TemporaryDirectory(prefix="mut_err_") as td:
+        c = Path(td) / "e.c"
+        c.write_text(text)
+        p = subprocess.run(["gcc", "-m32", "-std=c99", "-fsyntax-only", "-w",
+                            str(c)], capture_output=True, text=True, timeout=120)
+    return {m.group(1) for m in re.finditer(r"error: (.*)$", p.stderr, re.M)}
+
+
 def selftest():
     """Every mutation applies to SAMPLE and keeps its answer; the checks
     refuse a value-changing narrowing and an uninitialised read."""
@@ -1000,6 +1330,25 @@ def selftest():
             if kind != "retype":
                 assert why is None, f"{what}: {why}\n{new}"
             print(f"{kind:9} {what}: {why or 'kept'}")
+    for trap in TRAPS:
+        assert not errors(trap), f"{errors(trap)}\n{trap}"
+        assert host_eval(trap) is not None
+        for seed in range(60):
+            rng = random.Random(seed)
+            # up to three mutations in a row, as the EMI lane makes them
+            new, done = trap, []
+            for kind in rng.choices(("volatile", "outline", "inline",
+                                     "reorder", "retype"), k=rng.randint(1, 3)):
+                f = globals()[f"mut_{kind}"]
+                try:
+                    new, what = f(new, rng, shadowed(new)) \
+                        if kind in ("outline", "inline") else f(new, rng)
+                except Skip:
+                    continue
+                done.append(what)
+            bad = errors(new)
+            assert not bad, f"{done}: {bad}\n{new}"
+    print("mutate: every mutant of TRAPS compiles")
     narrow = SAMPLE.replace("int x = g_2", "signed char x = g_2")
     assert check(SAMPLE, narrow, want, True), "a value-changing narrowing passed"
     uninit = SAMPLE.replace("   z = add(x, 4);\n", "")

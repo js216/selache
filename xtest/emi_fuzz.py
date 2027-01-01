@@ -5,6 +5,7 @@
 #
 # usage: emi_fuzz.py [-n COUNT] [-s SEED] [-o OUTDIR] [case.c ...]
 #        emi_fuzz.py --report --seed SEED --out-dir DIR
+#        emi_fuzz.py --selfcheck [-n N] [--every K] [-j J] [--kinds LIST]
 #
 # --report is run.py fuzz's emi profile: one mutant of a corpus case drawn
 # by SEED, by a cut of dead code as below and by mutate.py's changes of
@@ -12,6 +13,11 @@
 # independent statements reordered, objects retyped), written to DIR as
 # cctest_emi_SEED.c with a JSON line saying what was done.  A mutant must
 # give its parent's @expect on the host, so on the board it must too.
+#
+# --selfcheck compiles mutants of every parent with gcc -fsyntax-only, each
+# kind alone and in chains as --report makes them: a mutant gcc refuses
+# where it takes the parent is a mutator bug (a name moved out of its
+# scope, a constant where C wants one), and exits 1.
 #
 # A case runs on exactly one input, so most of it never executes.  Delete
 # some of the statements that did not run and the program must still print
@@ -113,7 +119,9 @@ def is_cuttable(line):
     t = line.strip()
     if not t or t.startswith(("#", "//", "/*", "*")):
         return False
-    if any(ch in t for ch in "{}") or t.endswith(":"):
+    # a label, alone or with its statement on the line (`a:;`): a goto
+    # elsewhere still names it
+    if any(ch in t for ch in "{}") or t.endswith(":") or re.match(r"\w+\s*:", t):
         return False
     if not t.endswith(";"):
         return False
@@ -121,7 +129,7 @@ def is_cuttable(line):
     if "++" in t or "--" in t:
         return False
     if re.match(
-        r"^(return|break|continue|goto|case|default|else|static|const|"
+        r"^(return|break|continue|goto|case|default|else|while|static|const|"
         r"struct|union|enum|typedef|unsigned|signed|void|char|short|int|"
         r"long|float|double|_Bool|u?int\d+_t|size_t)\b", t):
         return False
@@ -382,9 +390,74 @@ def report_one(seed, out_dir, tries=4):
     print(json.dumps(rec))
 
 
+def selfcheck_one(job):
+    """(the mutants of one parent gcc finds new errors in, each a line;
+    whether the mutator cannot parse the parent at all).  Up to `n` of
+    each kind, drawn by seeds of the parent's name."""
+    path, n, kinds = job
+    out = []
+    text = case_header.strip(path.read_text(errors="replace"))
+    try:
+        mutate.Program(text)
+    except (ValueError, IndexError):
+        # What the preprocessor makes of it this cannot see (a macro that
+        # opens a bracket, say): every mutation skips it, as report_one
+        # skips to another parent.
+        return out, True
+    base = mutate.errors(text)
+    shadow = mutate.shadowed(text)
+    for kind in kinds:
+        for s in range(n):
+            rng = random.Random(f"{path.stem}/{kind}/{s}")
+            try:
+                if kind == "chain":      # one to three, as report_one
+                    new, done, _ = mutant(text, rng, shadow)
+                    if not done:
+                        break
+                    what = "; ".join(done)
+                elif kind == "emi":
+                    new, what = emi_cut(text, rng)
+                elif kind in ("outline", "inline"):
+                    new, what = getattr(mutate, f"mut_{kind}")(text, rng, shadow)
+                else:
+                    new, what = getattr(mutate, f"mut_{kind}")(text, rng)
+            except mutate.Skip:
+                break
+            except (ValueError, IndexError) as e:
+                # the parent parsed, so an earlier mutation of the chain
+                # made what the next cannot read
+                out.append(f"{path.stem} {kind} {s}: mutant unreadable: {e}"[:240])
+                continue
+            bad = mutate.errors(new) - base
+            if bad:
+                out.append(f"{path.stem} {kind} {s} ({what}): {sorted(bad)[0]}"[:240])
+    return out, False
+
+
+def selfcheck(n, every, jobs, kinds):
+    """Every `every`-th parent's mutants through gcc -fsyntax-only: the
+    mutator must make only programs that compile whenever their parent
+    does.  Exit status 1 if any does not."""
+    from multiprocessing import Pool
+    pool = parents()[::every]
+    bad = unparsed = 0
+    with Pool(jobs) as workers:
+        for lines, skip in workers.imap_unordered(
+                selfcheck_one, [(p, n, kinds) for p in pool], chunksize=4):
+            unparsed += skip
+            for line in lines:
+                print(line, flush=True)
+                bad += 1
+    print(f"emi_fuzz: {len(pool)} parents ({unparsed} unparsed), "
+          f"{bad} mutants gcc refuses")
+    return 1 if bad else 0
+
+
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("-n", type=int, default=20, help="variants to produce")
+    ap.add_argument("-n", type=int, default=None,
+                    help="variants to produce (20), or with --selfcheck "
+                         "mutants of each kind a parent (2)")
     ap.add_argument("-s", type=int, default=None, help="seed")
     ap.add_argument("-o", default=str(HERE / "draft_cases"), help="output dir")
     ap.add_argument("cases", nargs="*", help="seed cases (default: cases/*.c)")
@@ -398,6 +471,17 @@ def main():
                     help="one shape-changing mutant of a corpus case drawn "
                          "by --seed, written to --out-dir, and a JSON line "
                          "saying what happened (run.py fuzz -p emi)")
+    ap.add_argument("--selfcheck", action="store_true",
+                    help="compile -n mutants of each kind of every --every-th "
+                         "parent with gcc -fsyntax-only; exit 1 if gcc "
+                         "refuses one whose parent it takes")
+    ap.add_argument("--every", type=int, default=1,
+                    help="with --selfcheck, take every Nth parent")
+    ap.add_argument("-j", type=int, default=os.cpu_count() or 1,
+                    help="with --selfcheck, parallel workers")
+    ap.add_argument("--kinds", default=",".join(KINDS + ("chain",)),
+                    help="with --selfcheck, the mutation kinds to try "
+                         "(chain: one to three in a row, as --report)")
     ap.add_argument("--seed", type=int, help="the seed for --report")
     ap.add_argument("--out-dir", help="where --report writes the mutant")
     args = ap.parse_args()
@@ -408,6 +492,11 @@ def main():
         Path(args.out_dir).mkdir(parents=True, exist_ok=True)
         return report_one(args.seed, args.out_dir)
 
+    if args.selfcheck:
+        sys.exit(selfcheck(args.n or 2, args.every, args.j,
+                           args.kinds.split(",")))
+
+    args.n = args.n or 20
     if args.verify:
         case, expect = args.verify
         sys.exit(0 if verify(Path(case), expect) else 1)
