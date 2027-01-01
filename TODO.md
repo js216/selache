@@ -217,17 +217,6 @@
    (selelf::ppexpr) and refuse bad #define, #else and #include
    forms.  Whether every listed line runs is for the survey rerun.
 
-182. [tooling] emi_fuzz.py puts a mutation's `static const volatile`
-   object right after a `#pragma section`, so the pragma places the
-   object, not the function after it: run.py fuzz --sim, m=4175675390
-   n=389 (emi of cctest_fnptr_from_l2) put data in seg_l2_swco, and
-   seld refused it (rightly) as data in a code section, logged as
-   BUILDFAIL.  Insert mutations before a pragma, not between it and
-   its declaration.  Found by run.py fuzz --sim m=4175675390 n=389.
-   Probably fixed since by 72831ecaa (mutations insert above a
-   pragma, found by another seed of the same class): replay this seed
-   on main first and drop the item if it builds.
-
 184. [tooling] The coverage survey as a script: build the tools with
    -C instrument-coverage, run the tests, the corpus in selsim and
    each simulator-only lane for a set time, merge, and report per
