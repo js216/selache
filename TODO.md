@@ -65,6 +65,16 @@
    segment fits them all.  cctest_gcc_struct_ret_1's loops are of this
    kind; fitting the straight rule to them took it +0.2 -> +2.1 %.
 
+221. [tooling] A fuzz generator's private temp dir vanished under it:
+   run.py fuzz --sim -p rewrite -s 777 -n 317 (on 947d9e02) was a
+   GENFAIL, `FileNotFoundError: ... /tmp/selache-RUNPID-.../selache-
+   GENPID...`, the generator's own dir inside run.py's (scratch.py,
+   item 207).  Once in 2800 generator runs; the seed passes alone.
+   Something removed a live process's dir: look at scratch._sweep's
+   race with a sibling's mkdtemp and at pid reuse, fix, and make
+   run.py keep a GENFAIL's whole traceback.  Found by item 156's
+   lane runs.
+
 # New items (other)
 
 222. [tooling] Diagnostics on a bare name, constant or direct call
@@ -126,12 +136,6 @@
    every pass on random inputs, over the whole corpus; any pass whose
    output computes something else is a bug, caught before code
    generation hides it.
-
-156. [tooling] More mutators for the corpus (xtest/mutate.py only
-   deletes unexecuted code, as the first EMI paper did): insertion
-   into unexecuted code (Athena 72 bugs, Hermes 168), enumeration of
-   variable uses in existing tests (SPE 217 bugs) over the gcc and
-   llvm cases, and semantics-keeping AST rewrites (MetaMut 131 bugs).
 
 157. [tooling] Rule checks: every peephole and instruction-selection
    rule in selcc checked exhaustively at narrow widths (as Alive and
