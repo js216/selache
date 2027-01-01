@@ -75,6 +75,17 @@
 
 # New items (other)
 
+211. [perf] Folding a call to its constant lost cctest_optx_tailcall
+   (4ac3163f6, the bound on compile-time evaluation): sumsq's tail
+   recursion, 32 deep, 3000 times, runs past CONST_SCALAR_BUDGET,
+   since each evaluated call pays for and copies all its caller's
+   scopes (scopes.to_vec()), so a recursion costs the square of its
+   depth.  test_main was a constant (9 words), now 82 words plus a
+   46-word sumsq, far over its @exp_ticks 0xe.  A callee that reads
+   no caller names needs only the file scope: copy that alone and
+   charge it, so the budget bounds work, not depth squared.
+   Found-by: code baseline over the last 21 selcc commits (item 152)
+
 207. [tooling] The workspace tests leave their temp dirs in /tmp
    (seld_test_*, selcc_it_*, selas_it_*, selload_it_*): 16,800 dirs,
    1.7 GB of tmpfs, had piled up by 2026-12-31.  /tmp is memory on
@@ -104,13 +115,6 @@
    read by binutils' readelf -a -W (already installed with gcc):
    any warning or error about the ELF structure is a bug in the
    tool that wrote it.
-
-152. [tooling] Code baselines (as lcc's testbed keeps them): store
-   each corpus case's generated code (a hash and size per function)
-   and report every case whose code changed with each selcc commit.
-   The corpus A/B compares cycles, so a change in code that keeps
-   the cycles, or one in a case nobody expected to touch, goes
-   unseen today.
 
 154. [tooling] Per-pass translation validation (Alive2 found 47 new
    LLVM miscompiles in unit tests that already passed): an
