@@ -76,8 +76,8 @@ the file as a whole), its message matching the regular expression RE (a
 reason WRONGWHY, and a @rejects case with no @error UNSTATED.  The RE is
 of selcc's wording, its C99 paragraph the rule the case breaks; selcc
 places an error the parser finds at its token, and one found past the
-parser at the start of the statement or declaration it is in (a
-macro call spanning lines at its first).
+parser at the line the expression it is about starts on, or where
+the statement or declaration it is in starts.
 `@compile_only`: selcc and selas must take it, and
 `@warns`: the same, with a warning from selcc; none goes to the board.
 `@board_only`: no host check, for an answer the toolchain alone defines,

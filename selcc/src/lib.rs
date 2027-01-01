@@ -17875,7 +17875,7 @@ pub(crate) fn check_call_arity(unit: &ast::TranslationUnit) -> Result<()> {
             defined.insert(&f.name, (k, f.params.len(), f.is_variadic));
         }
     }
-    let bad: std::cell::RefCell<Option<String>> = std::cell::RefCell::new(None);
+    let bad: std::cell::RefCell<Option<(String, String, usize)>> = std::cell::RefCell::new(None);
     let mut bad_at: Option<ast::Loc> = None;
     for (at, func) in unit.functions.iter().enumerate() {
         let mut check = |name: &str, n: usize| {
@@ -17885,30 +17885,34 @@ pub(crate) fn check_call_arity(unit: &ast::TranslationUnit) -> Result<()> {
             if let Some((want, variadic)) = want {
                 let ok = if variadic { n >= want } else { n == want };
                 if !ok && bad.borrow().is_none() {
-                    *bad.borrow_mut() = Some(format!(
+                    let msg = format!(
                         "too {} arguments to function '{name}': {n} given, {}{want} expected (C99 6.5.2.2p2)",
                         if n < want { "few" } else { "many" },
                         if variadic { "at least " } else { "" }
-                    ));
+                    );
+                    *bad.borrow_mut() = Some((msg, name.to_string(), n));
                 }
             }
         };
-        // Each statement's own expressions, at its place.
+        // Each statement's own expressions, at the call's place.
         ast::walk_placed(&func.body, &mut None, &mut |s, place| {
             if bad.borrow().is_some() {
                 return;
             }
             for e in ast::own_exprs(s) {
                 count_expr_calls(e, &mut check);
-            }
-            if bad.borrow().is_some() {
-                bad_at = place.cloned();
+                if let (Some((_, name, n)), Some(place)) = (bad.borrow().as_ref(), place) {
+                    let call = |x: &ast::Expr| matches!(x, ast::Expr::Call { name: m, args } if m == name && args.len() == *n);
+                    let line = ast::find_place(e, place.line, &call).unwrap_or(place.line);
+                    bad_at = Some(ast::Loc { line, file: place.file.clone() });
+                    break;
+                }
             }
         });
     }
     match (bad.into_inner(), bad_at) {
-        (Some(msg), Some(at)) => Err(at.error(msg)),
-        (Some(msg), None) => Err(crate::error::Error::Compile { msg }),
+        (Some((msg, ..)), Some(at)) => Err(at.error(msg)),
+        (Some((msg, ..)), None) => Err(crate::error::Error::Compile { msg }),
         _ => Ok(()),
     }
 }
@@ -20276,6 +20280,27 @@ mod tests {
     /// `#pragma section` on a function puts its body there: in L2 behind a
     /// block0 thunk, which is how cold code is kept out of L1.  A data
     /// section cannot hold code, and main stays where startup jumps.
+    #[test]
+    fn diagnostics_past_the_parser_are_at_their_expression() {
+        // Each broken constraint on the third line, in an expression its
+        // statement began on the second.
+        let head = "void v(void); int g(int); int *p;\n";
+        for (body, why) in [
+            ("int f(void) { if (g(1) < 0\n || v() < 0) return 1; return 0; }", "void value"),
+            ("int f(void) { return g(1) +\n v(); }", "void value"),
+            ("int f(void) { int x; x =\n v(); return x; }", "void value assigned"),
+            ("int f(void) { return g(1) +\n g(1, 2); }", "too many arguments"),
+            ("int f(void) { return\n p + 1; }", "pointer converted"),
+            ("int f(void) { int x =\n p + 1; return x; }", "pointer converted"),
+            ("#define F(a) a\nint f(void) { return F(1\n) + v(); }", "void value"),
+        ] {
+            let src = format!("{head}{body}\n");
+            let lines = src.lines().count();
+            let e = crate::compile_to_asm(&src, "at.c", &Default::default()).unwrap_err().to_string();
+            assert!(e.contains(&format!("at.c:{lines}:")) && e.contains(why), "{body}: {e}");
+        }
+    }
+
     #[test]
     fn pragma_section_places_a_function() {
         let src = "#pragma section(\"seg_l2_swco\")\nint cold(int a) { return a + 1; }\nint hot(int a) { return cold(a) * 2; }\n";

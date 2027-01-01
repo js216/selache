@@ -320,6 +320,13 @@ struct LowerCtx<'u> {
     /// The place of the statement being lowered, from the parser's
     /// `Stmt::Line` markers, while they are in the AST.
     loc: Option<crate::ast::Loc>,
+    /// The lines of the body's expressions that start on another line
+    /// than what holds them (`ast::expr_places`), while the constraints
+    /// are checked; empty otherwise.
+    expr_places: HashMap<usize, u32>,
+    /// The line of the expression being lowered or checked, where
+    /// `expr_places` knows one, else 0: the statement's (`loc`).
+    expr_line: std::cell::Cell<u32>,
     /// Static local variables: (mangled_name, type, init_expr).
     static_locals: Vec<StaticLocal>,
     /// Synthetic static templates used to initialize large automatic
@@ -541,6 +548,8 @@ impl LowerCtx<'_> {
             typedefs: TypeEnv::new(Vec::new()),
             func_name: String::new(),
             loc: None,
+            expr_places: HashMap::default(),
+            expr_line: std::cell::Cell::new(0),
             static_locals: Vec::new(),
             const_template_counter: 0,
             func_goto_counts: HashMap::default(),
@@ -2609,7 +2618,7 @@ fn check_constraints(ctx: &LowerCtx, expr: &Expr) -> Result<()> {
             }
             let vt = ty(value);
             if is_void(&vt) {
-                return bad("a void value assigned (C99 6.5.16.1p1)");
+                return Err(bad_operand(ctx, value, "a void value assigned (C99 6.5.16.1p1)".to_string()));
             }
             if let (Expr::Assign { .. }, Some(to)) = (expr, expr_type(target, ctx)) {
                 if let Some(why) = assignment_violation(ctx, &to, value) {
@@ -2803,7 +2812,8 @@ fn check_constraints(ctx: &LowerCtx, expr: &Expr) -> Result<()> {
         Expr::Binary { op, lhs, rhs } => {
             let (lt, rt) = (ty(lhs), ty(rhs));
             if is_void(&lt) || is_void(&rt) {
-                return bad("a void value as an operand (C99 6.5)");
+                let void = if is_void(&lt) { lhs } else { rhs };
+                return Err(bad_operand(ctx, void, "a void value as an operand (C99 6.5)".to_string()));
             }
             let (lo, ro) = (operand_type(ctx, lhs).map(|t| resolve_type(&t, ctx)), operand_type(ctx, rhs).map(|t| resolve_type(&t, ctx)));
             let not_integer = |t: &Option<Type>| t.as_ref().is_some_and(|t| !t.unqualified().is_integer());
@@ -3008,8 +3018,8 @@ fn check_constraints(ctx: &LowerCtx, expr: &Expr) -> Result<()> {
                 }
                 None => None,
             };
-            if args.iter().any(|a| is_void(&ty(a))) {
-                return bad("a void value passed as an argument (C99 6.3.2.2p1, 6.5.2.2p2)");
+            if let Some(a) = args.iter().find(|a| is_void(&ty(a))) {
+                return Err(bad_operand(ctx, a, "a void value passed as an argument (C99 6.3.2.2p1, 6.5.2.2p2)".to_string()));
             }
             if let Some(params) = params {
                 check_arguments(ctx, name, &params, args)?;
@@ -3313,14 +3323,73 @@ fn differ_in_sign_only(ctx: &LowerCtx, a: &Type, b: &Type) -> bool {
 /// with a warning and translate anyway, the conversion it asks for being
 /// plain: written to stderr, once for each function and message.
 /// At the statement's place while the parser's markers are in the AST.
+/// At the expression's own line where it starts on another
+/// (`LowerCtx::expr_line`).
 fn warn(ctx: &LowerCtx, msg: &str) {
-    let line = ctx.loc.as_ref().map_or(0, |l| l.line);
+    let line = match ctx.expr_line.get() {
+        0 => ctx.loc.as_ref().map_or(0, |l| l.line),
+        l => l,
+    };
     if ctx.warned.borrow_mut().insert(format!("{line}:{msg}")) {
         match &ctx.loc {
-            Some(l) => eprintln!("selcc: {}:{}: warning: {msg}", l.file, l.line),
+            Some(l) => eprintln!("selcc: {}:{line}: warning: {msg}", l.file),
             None => eprintln!("warning: {}: {msg}", ctx.func_name),
         }
     }
+}
+
+/// Makes `expr`'s line, where `expr_places` knows one, the place of
+/// what is found in it until `left_expr`: the line it was before, if it
+/// changed.
+fn entered_expr(ctx: &LowerCtx, expr: &Expr) -> Option<u32> {
+    if ctx.expr_places.is_empty() {
+        return None;
+    }
+    let line = *ctx.expr_places.get(&crate::ast::expr_key(expr))?;
+    Some(ctx.expr_line.replace(line))
+}
+
+/// `r`, what lowering or checking an expression `entered_expr` gave
+/// came to: an error with no place of its own at the expression's line.
+fn left_expr<T>(ctx: &LowerCtx, was: Option<u32>, r: Result<T>) -> Result<T> {
+    let r = r.map_err(|e| at_expr_line(ctx, ctx.expr_line.get(), e));
+    if let Some(line) = was {
+        ctx.expr_line.set(line);
+    }
+    r
+}
+
+/// `e` at line `line` of the statement's file, if it has no place of
+/// its own and the line is known (not 0).
+fn at_expr_line(ctx: &LowerCtx, line: u32, e: Error) -> Error {
+    match (e, &ctx.loc) {
+        (Error::Compile { msg }, Some(loc)) if line != 0 => crate::ast::Loc { line, file: loc.file.clone() }.error(msg),
+        (e, _) => e,
+    }
+}
+
+/// The line `e`, an expression in `root`, starts on (`ast::find_place`),
+/// `root` being an expression of the statement lowered; 0 while the
+/// constraints are not checked.
+fn line_in(ctx: &LowerCtx, root: &Expr, e: &Expr) -> u32 {
+    if ctx.expr_places.is_empty() {
+        return 0;
+    }
+    let line = ctx.loc.as_ref().map_or(0, |l| l.line);
+    crate::ast::find_place(root, line, &|x| std::ptr::eq(x, e)).unwrap_or(0)
+}
+
+/// `msg`, a broken constraint of `e`, an operand of the expression being
+/// checked, at `e`'s line: `0 <` and then `v()` on the next line.
+fn bad_operand(ctx: &LowerCtx, e: &Expr, msg: String) -> Error {
+    let line = ctx.expr_places.get(&crate::ast::expr_key(e)).copied().unwrap_or(ctx.expr_line.get());
+    at_expr_line(ctx, line, Error::Compile { msg })
+}
+
+/// `msg`, a broken constraint of `e`, an expression in `root`, at `e`'s
+/// line.
+fn bad_in(ctx: &LowerCtx, root: &Expr, e: &Expr, msg: String) -> Error {
+    at_expr_line(ctx, line_in(ctx, root, e), Error::Compile { msg })
 }
 
 /// Whether pointers to `a` and to `b` point to incompatible types, neither
@@ -3576,7 +3645,7 @@ fn check_arguments(ctx: &LowerCtx, callee: &str, params: &[Type], args: &[Expr])
     }
     for (k, (p, a)) in params.iter().zip(args).enumerate() {
         if let Some(why) = assignment_violation(ctx, p, a) {
-            return Err(Error::Compile { msg: format!("argument {} of {callee}, which a parameter takes as by assignment (C99 6.5.2.2p2): {why}", k + 1) });
+            return Err(bad_operand(ctx, a, format!("argument {} of {callee}, which a parameter takes as by assignment (C99 6.5.2.2p2): {why}", k + 1)));
         }
     }
     Ok(())
@@ -3628,6 +3697,12 @@ fn null_pointer_constant(e: &Expr) -> bool {
 /// The operands' first, then the expression's own: `a = &5` takes the
 /// address of what is no lvalue before it assigns a pointer to an int.
 fn check_constraints_within(ctx: &LowerCtx, expr: &Expr) -> Result<()> {
+    let was = entered_expr(ctx, expr);
+    let r = check_constraints_within_here(ctx, expr);
+    left_expr(ctx, was, r)
+}
+
+fn check_constraints_within_here(ctx: &LowerCtx, expr: &Expr) -> Result<()> {
     let mut inner: Vec<&Expr> = Vec::new();
     match expr {
         Expr::Unary { operand: a, .. }
@@ -3764,6 +3839,9 @@ fn lower_function_unplaced(
     ctx.variadic_functions = unit.variadic_functions;
     ctx.func_seq = func.seq;
     ctx.check_constraints = unit.check_constraints;
+    if ctx.check_constraints {
+        ctx.expr_places = crate::ast::expr_places(&func.body);
+    }
     for (name, val) in enum_constants {
         ctx.enum_constants.insert(name.clone(), *val);
     }
@@ -4981,8 +5059,8 @@ fn lower_stmt_inner(ctx: &mut LowerCtx, stmt: &Stmt) -> Result<()> {
             init_leaves(ctx, ty, e, &mut leaves);
             leaves
                 .into_iter()
-                .find_map(|(t, v)| assignment_violation(ctx, &t, v).map(|why| initializer_violation(ctx, &t, why)))
-                .map_or(Ok(()), |why| Err(Error::Compile { msg: why.to_string() }))
+                .find_map(|(t, v)| assignment_violation(ctx, &t, v).map(|why| (v, initializer_violation(ctx, &t, why))))
+                .map_or(Ok(()), |(v, why)| Err(bad_in(ctx, e, v, why.to_string())))
         });
         match shadowed {
             Some(t) => ctx.local_types.insert(name.clone(), t),
@@ -5015,12 +5093,12 @@ fn lower_stmt_inner(ctx: &mut LowerCtx, stmt: &Stmt) -> Result<()> {
         Stmt::If { cond, .. } | Stmt::While { cond, .. } | Stmt::DoWhile { cond, .. } | Stmt::For { cond: Some(cond), .. } => Some(cond),
         _ => None,
     };
-    if ctx.check_constraints && cond.is_some_and(|c| !scalar_operand(ctx, c)) {
-        return Err(Error::Compile { msg: "a controlling expression of no scalar type (C99 6.8.4.1p1, 6.8.5p2)".to_string() });
+    if let Some(c) = cond.filter(|c| ctx.check_constraints && !scalar_operand(ctx, c)) {
+        return Err(bad_in(ctx, c, c, "a controlling expression of no scalar type (C99 6.8.4.1p1, 6.8.5p2)".to_string()));
     }
     if let (true, Stmt::Return(Some(e))) = (ctx.check_constraints, stmt) {
         if let Some(why) = assignment_violation(ctx, &ctx.return_type.clone(), e) {
-            return Err(Error::Compile { msg: why.to_string() });
+            return Err(bad_in(ctx, e, e, why.to_string()));
         }
     }
     match ctx.escape_at.get(&(stmt as *const Stmt)) {
@@ -5735,6 +5813,7 @@ fn lower_stmt_inner(ctx: &mut LowerCtx, stmt: &Stmt) -> Result<()> {
         }
         Stmt::Line(loc) => {
             ctx.loc = Some(loc.clone());
+            ctx.expr_line.set(0);
         }
         Stmt::EnumDecl(consts) => {
             // Block-scoped `enum { X = v, ... };` — bind each constant
@@ -8904,6 +8983,16 @@ pub const VOLATILE_WRITE: u8 = 2;
 /// for load reuse to leave be.  SELCC_NO=volatile_loads: any volatile
 /// object marks the whole function (saw_volatile).
 fn lower_expr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
+    if ctx.expr_places.is_empty() {
+        return lower_expr_here(ctx, expr);
+    }
+    let was = entered_expr(ctx, expr);
+    let r = lower_expr_here(ctx, expr);
+    left_expr(ctx, was, r)
+}
+
+/// `lower_expr` at the place the caller set.
+fn lower_expr_here(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
     check_constraints(ctx, expr)?;
     mark_escapes(ctx, expr);
     let vol = !names_scalar_global(expr, ctx) && expr_type(expr, ctx).is_some_and(|ty| mentions_volatile(&ty, ctx, 0));

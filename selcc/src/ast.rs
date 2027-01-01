@@ -60,10 +60,20 @@ struct SubNode {
     /// Yes-or-no facts lowering found, under a stamp: bit `2k` says fact
     /// `k` is known, bit `2k + 1` is its answer (`memo_fact`).
     facts: std::cell::Cell<(u64, u8)>,
+    /// The line the operand starts on, 0 where nobody said: the parser
+    /// gives each operand it builds its own, for the diagnostics of the
+    /// checks after it (`expr_places`).  Unlike the facts above it is
+    /// no cache: a copy keeps it, and no comparison looks at it.
+    line: u32,
 }
 
 impl SubExpr {
     pub fn new(expr: Expr) -> Self {
+        Self::at(expr, 0)
+    }
+
+    /// `expr` as an operand starting on line `line` of its file.
+    pub fn at(expr: Expr, line: u32) -> Self {
         Self(Box::new(SubNode {
             expr,
             ty: std::cell::Cell::new(None),
@@ -71,7 +81,13 @@ impl SubExpr {
             int: std::cell::Cell::new(None),
             depth: std::cell::Cell::new(0),
             facts: std::cell::Cell::new((0, 0)),
+            line,
         }))
+    }
+
+    /// The line the operand starts on, 0 where it is not known.
+    pub fn line(&self) -> u32 {
+        self.0.line
     }
 
     pub fn into_inner(self) -> Expr {
@@ -183,7 +199,7 @@ impl AsMut<Expr> for SubExpr {
 
 impl Clone for SubExpr {
     fn clone(&self) -> Self {
-        Self::new(self.0.expr.clone())
+        Self::at(self.0.expr.clone(), self.0.line)
     }
 }
 
@@ -450,6 +466,146 @@ pub enum Stmt {
     /// checks read them; `strip_locs` takes them all out before any pass
     /// that rewrites the AST, so no pass after the checks sees one.
     Line(Loc),
+}
+
+/// The line `e` starts on as its operands tell, 0 where they do not: the
+/// line of its first operand where that comes first, as in `a + b`,
+/// `a[i]`, `f(x)` through a pointer, `p->m` or `x++`, and of its only
+/// operand after a prefix operator, which is rarely on a line of its
+/// own.  A direct call, a name and a constant have no operand to tell.
+fn start_line(e: &Expr) -> u32 {
+    let first = match e {
+        Expr::Binary { lhs: a, .. }
+        | Expr::Assign { target: a, .. }
+        | Expr::CompoundAssign { target: a, .. }
+        | Expr::Index(a, _)
+        | Expr::Member(a, _)
+        | Expr::Arrow(a, _)
+        | Expr::PostInc(a)
+        | Expr::PostDec(a)
+        | Expr::Ternary { cond: a, .. }
+        | Expr::Comma(a, _)
+        | Expr::CallIndirect { func_expr: a, .. }
+        | Expr::Unary { operand: a, .. }
+        | Expr::Deref(a)
+        | Expr::AddrOf(a)
+        | Expr::PreInc(a)
+        | Expr::PreDec(a)
+        | Expr::Cast(_, a)
+        | Expr::DesignatedInit { value: a, .. }
+        | Expr::ArrayDesignator { index: a, .. } => a,
+        _ => return 0,
+    };
+    match first.line() {
+        0 => start_line(first),
+        l => l,
+    }
+}
+
+/// Every expression in `e`, `e` first and each before its operands, with
+/// the line it starts on: its own where the parser gave it one
+/// (`SubExpr::at`) or its operands tell (`start_line`), else that of
+/// what holds it, `e` itself at `line` then.  `f` gets each one's line
+/// and its holder's.
+pub fn visit_placed(e: &Expr, line: u32, f: &mut dyn FnMut(&Expr, u32, u32)) {
+    visit_placed_at(e, 0, line, f);
+}
+
+fn visit_placed_at(e: &Expr, own: u32, outer: u32, f: &mut dyn FnMut(&Expr, u32, u32)) {
+    let line = match (own, start_line(e)) {
+        (0, 0) => outer,
+        (0, l) | (l, _) => l,
+    };
+    f(e, line, outer);
+    let mut sub = |c: &SubExpr| visit_placed_at(c, c.line(), line, f);
+    match e {
+        Expr::IntLit(..)
+        | Expr::FloatLit(_)
+        | Expr::DoubleLit(_)
+        | Expr::ImagLit(_)
+        | Expr::StringLit(_)
+        | Expr::WideStringLit(_)
+        | Expr::CharLit(_)
+        | Expr::Ident(_) => {}
+        Expr::Unary { operand: a, .. }
+        | Expr::Deref(a)
+        | Expr::AddrOf(a)
+        | Expr::Member(a, _)
+        | Expr::Arrow(a, _)
+        | Expr::Cast(_, a)
+        | Expr::PreInc(a)
+        | Expr::PreDec(a)
+        | Expr::PostInc(a)
+        | Expr::PostDec(a)
+        | Expr::DesignatedInit { value: a, .. } => sub(a),
+        Expr::Binary { lhs: a, rhs: b, .. }
+        | Expr::Assign { target: a, value: b }
+        | Expr::CompoundAssign { target: a, value: b, .. }
+        | Expr::Index(a, b)
+        | Expr::Comma(a, b)
+        | Expr::ArrayDesignator { index: a, value: b } => {
+            sub(a);
+            sub(b);
+        }
+        Expr::Ternary { cond, then_expr, else_expr } => {
+            sub(cond);
+            sub(then_expr);
+            sub(else_expr);
+        }
+        Expr::CallIndirect { func_expr, args } => {
+            sub(func_expr);
+            for a in args {
+                visit_placed_at(a, 0, line, f);
+            }
+        }
+        Expr::Call { args: items, .. } | Expr::InitList(items) => {
+            for a in items {
+                visit_placed_at(a, 0, line, f);
+            }
+        }
+        Expr::Sizeof(arg) => {
+            if let SizeofArg::Expr(a) | SizeofArg::Type(_, Kept(Some(a))) = arg.as_ref() {
+                visit_placed_at(a, 0, line, f);
+            }
+        }
+    }
+}
+
+/// The places of the expressions in `stmts` that start on another line
+/// than what holds them, by address (`expr_at`): a diagnostic past the
+/// parser goes to the line of the expression it is about, which need not
+/// be its statement's first (`if (a` and then `|| v() < 0)`).  Good while
+/// `stmts` is neither moved nor changed.
+pub fn expr_places(stmts: &[Stmt]) -> crate::det_hash::HashMap<usize, u32> {
+    let mut out = crate::det_hash::HashMap::default();
+    walk_placed(stmts, &mut None, &mut |s, at| {
+        let Some(at) = at else { return };
+        for e in own_exprs(s) {
+            visit_placed(e, at.line, &mut |e, line, outer| {
+                if line != outer {
+                    out.insert(expr_key(e), line);
+                }
+            });
+        }
+    });
+    out
+}
+
+/// The key of `e` in `expr_places`.
+pub fn expr_key(e: &Expr) -> usize {
+    std::ptr::from_ref(e) as usize
+}
+
+/// The line of the first expression in `e` that `pred` holds for, `e`
+/// itself starting on `line` (see `visit_placed`).
+pub fn find_place(e: &Expr, line: u32, pred: &dyn Fn(&Expr) -> bool) -> Option<u32> {
+    let mut found = None;
+    visit_placed(e, line, &mut |e, l, _| {
+        if found.is_none() && pred(e) {
+            found = Some(l);
+        }
+    });
+    found
 }
 
 /// Every statement in `stmts`, nested ones too, in source order, each

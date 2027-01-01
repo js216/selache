@@ -294,10 +294,13 @@ impl Preprocessor {
 
             // C99 6.10.3: a function-like macro's arguments may span lines.
             // The expander works a line at a time, so the continuation lines
-            // are pulled in here.  Each one swallowed is replaced by a blank
-            // line at the end, which keeps every later line at the number it
-            // has in the source.
+            // are pulled in here.  Each one swallowed is given back as a line
+            // break: after the call, before what follows it on its line
+            // (`split_joined`), or else at the end, which keeps every later
+            // line at the number it has in the source.  `segs` has where
+            // each swallowed line starts in `line`.
             let mut joined = 0usize;
+            let mut segs: Vec<usize> = Vec::new();
 
             // A comment is one space (translation phase 3, before the
             // directives of phase 4): one spanning lines leaves the line it
@@ -305,6 +308,7 @@ impl Preprocessor {
             while in_block_comment && idx < raw_lines.len() {
                 let more = strip_comments(raw_lines[idx], &mut in_block_comment);
                 line.push(' ');
+                segs.push(line.len());
                 line.push_str(&more);
                 idx += 1;
                 line_num += 1;
@@ -318,6 +322,7 @@ impl Preprocessor {
                     output.push('\n');
                 }
                 joined = 0;
+                segs.clear();
             }
 
             if !line.trim_start().starts_with('#') {
@@ -331,6 +336,7 @@ impl Preprocessor {
                     let more = strip_comments(raw_lines[idx], &mut in_block_comment);
 
                     line.push(' ');
+                    segs.push(line.len());
                     line.push_str(&more);
                     idx += 1;
                     line_num += 1;
@@ -643,8 +649,9 @@ impl Preprocessor {
                 continue;
             }
 
+            // Skipped, a line and those joined to it are blank ones.
             if !active {
-                output.push('\n');
+                output.extend(std::iter::repeat_n('\n', 1 + joined));
                 continue;
             }
 
@@ -668,29 +675,44 @@ impl Preprocessor {
             if names_va_args(&line) {
                 return Err(Error::Preprocess { file: current_filename.clone(), line: current_line, msg: VA_ARGS_OUTSIDE.to_string() });
             }
-            let expanded = self.expand_macros(&line, &current_filename, current_line)?;
-            if expanded.contains(PRAGMA_OPEN) {
-                for (k, part) in expanded.split(PRAGMA_OPEN).enumerate() {
-                    let (pragma, text) = match part.split_once(PRAGMA_CLOSE) {
-                        Some((hex, text)) if k > 0 => (Some(hex), text),
-                        _ => (None, part),
-                    };
-                    if let Some(hex) = pragma {
-                        let rest: Vec<u8> = (0..hex.len() / 2)
-                            .filter_map(|n| u8::from_str_radix(&hex[2 * n..2 * n + 2], 16).ok())
-                            .collect();
-                        let rest = String::from_utf8_lossy(&rest);
-                        output.push_str(&self.pragma(&rest, &mut pending_section, &current_filename, current_line)?);
-                        output.push(' ');
+            // Each piece of the joined line on the line it came from.
+            let pieces = self.split_joined(&line, &segs);
+            let mut at_seg = 0;
+            for (k, &(start, seg)) in pieces.iter().enumerate() {
+                let end = pieces.get(k + 1).map_or(line.len(), |p| p.0);
+                if seg > at_seg {
+                    for _ in at_seg..seg {
+                        output.push('\n');
                     }
-                    output.push_str(&self.apply_pending(text, &mut pending_section));
+                    // At its column, as near as the comments taken out let.
+                    output.extend(std::iter::repeat_n(' ', start - segs[seg - 1]));
+                    at_seg = seg;
                 }
-            } else {
-                output.push_str(&expanded);
+                let piece_line = current_line + seg as u32;
+                let expanded = self.expand_macros(&line[start..end], &current_filename, piece_line)?;
+                if expanded.contains(PRAGMA_OPEN) {
+                    for (k, part) in expanded.split(PRAGMA_OPEN).enumerate() {
+                        let (pragma, text) = match part.split_once(PRAGMA_CLOSE) {
+                            Some((hex, text)) if k > 0 => (Some(hex), text),
+                            _ => (None, part),
+                        };
+                        if let Some(hex) = pragma {
+                            let rest: Vec<u8> = (0..hex.len() / 2)
+                                .filter_map(|n| u8::from_str_radix(&hex[2 * n..2 * n + 2], 16).ok())
+                                .collect();
+                            let rest = String::from_utf8_lossy(&rest);
+                            output.push_str(&self.pragma(&rest, &mut pending_section, &current_filename, piece_line)?);
+                            output.push(' ');
+                        }
+                        output.push_str(&self.apply_pending(text, &mut pending_section));
+                    }
+                } else {
+                    output.push_str(&expanded);
+                }
             }
             output.push('\n');
 
-            for _ in 0..joined {
+            for _ in at_seg..joined {
                 output.push('\n');
             }
         }
@@ -1204,6 +1226,35 @@ impl Preprocessor {
             return false;
         }
         matches!(self.defines.get(last), Some(MacroDef::Function(..))) || self.expands_to_function_name(last, depth + 1)
+    }
+
+    /// Where `line`, joined from a line and the ones after it that start
+    /// at `segs`, breaks into pieces each of which can be expanded alone
+    /// and so go on the line its first token came from: each piece as
+    /// where it starts in `line` and the line it is on, 0 for the first.
+    /// A piece starts at the first token of a later line that no macro
+    /// call is open across, that no `(` follows (which a call just ended
+    /// may take as an argument list, C99 6.10.3.4p1) and that has tokens
+    /// after it: the `, bar;` after `FOO(` and `)` on the next line.
+    fn split_joined(&self, line: &str, segs: &[usize]) -> Vec<(usize, usize)> {
+        let mut pieces = vec![(0, 0)];
+        for (k, &seg) in segs.iter().enumerate() {
+            let end = segs.get(k + 1).copied().unwrap_or(line.len());
+            let from = pieces.last().map_or(0, |p| p.0);
+            for at in token_starts(line, seg, end) {
+                let rest = line[at..].trim_start();
+                if rest.is_empty() {
+                    return pieces;
+                }
+                // The `;` after the piece keeps a trailing function-like
+                // macro name from counting as a call yet to open.
+                if !rest.starts_with('(') && !self.call_left_open(&format!("{} ;", &line[from..at])) {
+                    pieces.push((at, k + 1));
+                    break;
+                }
+            }
+        }
+        pieces
     }
 
     fn call_left_open(&self, line: &str) -> bool {
@@ -1866,7 +1917,44 @@ fn join_line_continuations(source: &str) -> String {
     result
 }
 
-/// Whether `s` is one identifier and nothing else.
+/// The places in `line[from..to]` a token may start at that breaking the
+/// line there cannot change: `from` itself, the end of white space, of a
+/// literal or an identifier or number (unless a literal it prefixes
+/// follows), and of a punctuator no longer one begins with (`)`, `,`, `;`
+/// and the like), in order.
+fn token_starts(line: &str, from: usize, to: usize) -> Vec<usize> {
+    let b = line.as_bytes();
+    let mut out = vec![from];
+    let mut i = from;
+    let word = |b: &[u8], i: usize| ident_byte(b[i]) || b[i] == b'.' || (b[i] == b'\\' && matches!(b.get(i + 1), Some(b'u' | b'U')));
+    while i < to {
+        let c = b[i];
+        if c == b'"' || c == b'\'' {
+            i += 1;
+            while i < to && b[i] != c {
+                i += if b[i] == b'\\' { 2 } else { 1 };
+            }
+            i = (i + 1).min(to);
+        } else if word(b, i) {
+            let start = i;
+            while i < to && (word(b, i) || (matches!(b[i], b'+' | b'-') && matches!(b[i - 1], b'e' | b'E' | b'p' | b'P') && b[start].is_ascii_digit())) {
+                i += if b[i] == b'\\' { 2 } else { 1 };
+            }
+            i = i.min(to);
+            if i < to && matches!(b[i], b'"' | b'\'') {
+                continue;
+            }
+        } else {
+            i += 1;
+            if !c.is_ascii_whitespace() && !b")]},;([{?~".contains(&c) {
+                continue;
+            }
+        }
+        out.push(i);
+    }
+    out
+}
+
 /// A byte of an identifier: a character in UTF-8 is one of its bytes
 /// all through, and the lexer checks the character against annex D.
 fn ident_byte(c: u8) -> bool {
@@ -1881,6 +1969,7 @@ fn ident_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || c == '_' || !c.is_ascii()
 }
 
+/// Whether `s` is one identifier and nothing else.
 fn is_identifier(s: &str) -> bool {
     let b = s.as_bytes();
     !b.is_empty()
@@ -4044,7 +4133,8 @@ mod tests {
         let r = pp.process("#define f(a) [a]\n#define h f(~\n#define g(x) f(x\nh 5) g(1) 2)\n", "test.c").unwrap();
         assert!(r.contains("[~ 5] [1 2]"), "{r}");
         let r = pp.process("int x = h\n5);\n", "test.c").unwrap();
-        assert!(r.contains("int x = [~ 5];"), "{r}");
+        // The `;` after the call on the line it is on.
+        assert!(r.contains("int x = [~ 5]\n") && r.lines().nth(1).map(str::trim) == Some(";"), "{r}");
         let r = pp.process("#define k(y) y 5)\nk(h)\n", "test.c");
         assert!(r.is_err_and(|e| e.to_string().contains("unterminated argument list invoking macro \"f\"")));
     }
@@ -4163,10 +4253,29 @@ mod tests {
 
         let flat: String = out.split_whitespace().collect::<Vec<_>>().join(" ");
 
-        assert!(flat.contains("int x = ((1 + 2) >> 2);"), "got: {out}");
-        // The swallowed line is given back as a blank one, so anything after
-        // it keeps the line number it has in the source.
+        assert!(flat.contains("int x = ((1 + 2) >> 2) ;"), "got: {out}");
+        // The swallowed line is given back before what follows the call,
+        // so that and anything after it keeps the line number it has in
+        // the source.
+        assert_eq!(out.lines().nth(2).unwrap().trim(), ";", "got: {out}");
         assert_eq!(out.lines().nth(3).unwrap().trim(), "int y = 3;");
+    }
+
+    #[test]
+    fn what_follows_a_call_across_lines_keeps_its_line() {
+        let mut pp = Preprocessor::new();
+        let src = "#define FOO()\nint FOO(\n\t), bar;\nint baz FOO\n;\nint a; /* c\n */ int b;\n";
+        let out = pp.process(src, "t.c").unwrap();
+        let lines: Vec<&str> = out.lines().map(str::trim).collect();
+        assert_eq!(lines[1..7], ["int", ", bar;", "int baz FOO", ";", "int a;", "int b;"], "got: {out}");
+    }
+
+    #[test]
+    fn a_skipped_call_across_lines_keeps_the_lines_after_it() {
+        let mut pp = Preprocessor::new();
+        let src = "#define F(a) a\n#if 0\nF(1,\n2)\n#endif\nint y;\n";
+        let out = pp.process(src, "t.c").unwrap();
+        assert_eq!(out.lines().nth(5).unwrap().trim(), "int y;", "got: {out}");
     }
 
     #[test]

@@ -127,10 +127,20 @@ fn first_place<'a>(body: &'a [Stmt], pred: impl Fn(&Stmt) -> bool) -> Option<&'a
     found.flatten()
 }
 
-/// Whether `e` names `n` anywhere in it.
-fn names_ident(e: &Expr, n: &str) -> bool {
-    matches!(e, Expr::Ident(m) if m == n) || matches!(e, Expr::Call { name, .. } if name == n) || expr_children(e).into_iter().any(|c| names_ident(c, n))
+/// The place of the first expression in `body` that names `n`, a name or
+/// a function called.
+fn first_naming(body: &[Stmt], n: &str) -> Option<crate::ast::Loc> {
+    let mut found = None;
+    crate::ast::walk_placed(body, &mut None, &mut |s, at| {
+        let Some(at) = at.filter(|_| found.is_none()) else { return };
+        let names = |e: &Expr| matches!(e, Expr::Ident(m) if m == n) || matches!(e, Expr::Call { name, .. } if name == n);
+        if let Some(line) = crate::ast::own_exprs(s).into_iter().find_map(|e| crate::ast::find_place(e, at.line, &names)) {
+            found = Some(crate::ast::Loc { line, file: at.file.clone() });
+        }
+    });
+    found
 }
+
 
 /// The label names of a function body, nested statements included.
 /// How an object is stored, as its declaration says.
@@ -894,6 +904,12 @@ impl<'a> Parser<'a> {
     }
 
     /// Where the current token starts, as a statement's marker gives it.
+    /// The line the current token starts on, as `here` gives it: an
+    /// operand's place (`SubExpr::at`).
+    fn line(&self) -> u32 {
+        self.lexer.token_start().0
+    }
+
     fn here(&mut self) -> crate::ast::Loc {
         let file = self.lexer.file().unwrap_or("");
         if *self.loc_file != *file {
@@ -3324,7 +3340,7 @@ impl<'a> Parser<'a> {
                         if let Some(n) = used.iter().find(|n| self.static_names.contains(*n) && !locals.contains(*n)) {
                             // At the first statement naming it.
                             let msg = format!("inline definition of `{name}` names `{n}`, which has internal linkage (C99 6.7.4p3)");
-                            return Err(first_place(&body, |s| crate::ast::own_exprs(s).into_iter().any(|e| names_ident(e, n))).unwrap_or(&name_loc).error(msg));
+                            return Err(first_naming(&body, n).unwrap_or(name_loc).error(msg));
                         }
                         if let Some(n) = self.modifiable_static(&body) {
                             let msg = format!("inline definition of `{name}` defines `{n}`, a modifiable object of static storage duration (C99 6.7.4p3)");
@@ -6650,33 +6666,35 @@ impl<'a> Parser<'a> {
             if self.current == Token::Dot {
                 self.advance()?;
                 let field = self.expect_ident()?;
-                chain.push(Designator::Field(field));
+                chain.push((Designator::Field(field), 0));
             } else if self.current == Token::LBracket {
                 self.advance()?;
+                let at = self.line();
                 let index = self.parse_assign()?;
                 self.expect(&Token::RBracket)?;
                 self.check_designator_index(&index)?;
-                chain.push(Designator::Index(index));
+                chain.push((Designator::Index(index), at));
             } else {
                 break;
             }
         }
         self.expect(&Token::Assign)?;
+        let value_at = self.line();
         let mut value = if self.current == Token::LBrace {
             self.parse_init_list()?
         } else {
             self.parse_assign()?
         };
         // Wrap value from innermost designator outward
-        for designator in chain.into_iter().rev() {
+        for (designator, at) in chain.into_iter().rev() {
             value = match designator {
                 Designator::Field(field) => Expr::DesignatedInit {
                     field,
-                    value: SubExpr::new(value),
+                    value: SubExpr::at(value, value_at),
                 },
                 Designator::Index(index) => Expr::ArrayDesignator {
-                    index: SubExpr::new(index),
-                    value: SubExpr::new(value),
+                    index: SubExpr::at(index, at),
+                    value: SubExpr::at(value, value_at),
                 },
             };
             self.check_depth(&value)?;
@@ -6967,11 +6985,13 @@ impl<'a> Parser<'a> {
     // ---- Expression parsing (Pratt / precedence climbing) ----
 
     fn parse_expr(&mut self) -> Result<Expr, Error> {
+        let at = self.line();
         let mut expr = self.parse_assign()?;
         while self.current == Token::Comma {
             self.advance()?;
+            let rhs_at = self.line();
             let rhs = self.parse_assign()?;
-            expr = Expr::Comma(SubExpr::new(expr), SubExpr::new(rhs));
+            expr = Expr::Comma(SubExpr::at(expr, at), SubExpr::at(rhs, rhs_at));
             self.check_depth(&expr)?;
         }
         Ok(expr)
@@ -6982,15 +7002,17 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_assign_in(&mut self) -> Result<Expr, Error> {
+        let at = self.line();
         let expr = self.parse_ternary()?;
 
         // Check for assignment: expr = expr
         if self.current == Token::Assign {
             self.advance()?;
+            let value_at = self.line();
             let value = self.parse_assign()?;
             return Ok(Expr::Assign {
-                target: SubExpr::new(expr),
-                value: SubExpr::new(value),
+                target: SubExpr::at(expr, at),
+                value: SubExpr::at(value, value_at),
             });
         }
 
@@ -7010,11 +7032,12 @@ impl<'a> Parser<'a> {
         };
         if let Some(op) = compound_op {
             self.advance()?;
+            let value_at = self.line();
             let value = self.parse_assign()?;
             return Ok(Expr::CompoundAssign {
                 op,
-                target: SubExpr::new(expr),
-                value: SubExpr::new(value),
+                target: SubExpr::at(expr, at),
+                value: SubExpr::at(value, value_at),
             });
         }
 
@@ -7022,17 +7045,20 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_ternary(&mut self) -> Result<Expr, Error> {
+        let at = self.line();
         let cond = self.parse_binary(0)?;
 
         if self.current == Token::Question {
             self.advance()?;
+            let then_at = self.line();
             let then_expr = self.parse_expr()?;
             self.expect(&Token::Colon)?;
+            let else_at = self.line();
             let else_expr = self.nested(Self::parse_ternary)?;
             Ok(Expr::Ternary {
-                cond: SubExpr::new(cond),
-                then_expr: SubExpr::new(then_expr),
-                else_expr: SubExpr::new(else_expr),
+                cond: SubExpr::at(cond, at),
+                then_expr: SubExpr::at(then_expr, then_at),
+                else_expr: SubExpr::at(else_expr, else_at),
             })
         } else {
             Ok(cond)
@@ -7040,6 +7066,7 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_binary(&mut self, min_prec: u8) -> Result<Expr, Error> {
+        let at = self.line();
         let mut lhs = self.parse_unary()?;
 
         loop {
@@ -7070,11 +7097,12 @@ impl<'a> Parser<'a> {
             }
 
             self.advance()?;
+            let rhs_at = self.line();
             let rhs = self.parse_binary(prec + 1)?;
             lhs = Expr::Binary {
                 op,
-                lhs: SubExpr::new(lhs),
-                rhs: SubExpr::new(rhs),
+                lhs: SubExpr::at(lhs, at),
+                rhs: SubExpr::at(rhs, rhs_at),
             };
             self.check_depth(&lhs)?;
         }
@@ -7086,43 +7114,49 @@ impl<'a> Parser<'a> {
         match &self.current {
             Token::Plus => {
                 self.advance()?;
+                let operand_at = self.line();
                 let operand = self.nested(Self::parse_unary)?;
                 Ok(Expr::Unary {
                     op: UnaryOp::Plus,
-                    operand: SubExpr::new(operand),
+                    operand: SubExpr::at(operand, operand_at),
                 })
             }
             Token::Minus => {
                 self.advance()?;
+                let operand_at = self.line();
                 let operand = self.nested(Self::parse_unary)?;
                 Ok(Expr::Unary {
                     op: UnaryOp::Neg,
-                    operand: SubExpr::new(operand),
+                    operand: SubExpr::at(operand, operand_at),
                 })
             }
             Token::Tilde => {
                 self.advance()?;
+                let operand_at = self.line();
                 let operand = self.nested(Self::parse_unary)?;
                 Ok(Expr::Unary {
                     op: UnaryOp::BitNot,
-                    operand: SubExpr::new(operand),
+                    operand: SubExpr::at(operand, operand_at),
                 })
             }
             Token::Bang => {
                 self.advance()?;
+                let operand_at = self.line();
                 let operand = self.nested(Self::parse_unary)?;
                 Ok(Expr::Unary {
                     op: UnaryOp::LogNot,
-                    operand: SubExpr::new(operand),
+                    operand: SubExpr::at(operand, operand_at),
                 })
             }
             Token::Star => {
                 self.advance()?;
+                let operand_at = self.line();
                 let operand = self.nested(Self::parse_unary)?;
-                Ok(Expr::Deref(SubExpr::new(operand)))
+                Ok(Expr::Deref(SubExpr::at(operand, operand_at)))
             }
             Token::Amp => {
                 self.advance()?;
+                let operand_at = self.line();
                 let operand = self.nested(Self::parse_unary)?;
                 // The object itself or a member of it, however deep.
                 let mut base = &operand;
@@ -7141,46 +7175,51 @@ impl<'a> Parser<'a> {
                         return Err(self.err(format!("& of `{n}`, of type void, which designates no object (C99 6.5.3.2p1)")));
                     }
                 }
-                Ok(Expr::AddrOf(SubExpr::new(operand)))
+                Ok(Expr::AddrOf(SubExpr::at(operand, operand_at)))
             }
             Token::PlusPlus => {
                 self.advance()?;
+                let operand_at = self.line();
                 let operand = self.nested(Self::parse_unary)?;
-                Ok(Expr::PreInc(SubExpr::new(operand)))
+                Ok(Expr::PreInc(SubExpr::at(operand, operand_at)))
             }
             Token::MinusMinus => {
                 self.advance()?;
+                let operand_at = self.line();
                 let operand = self.nested(Self::parse_unary)?;
-                Ok(Expr::PreDec(SubExpr::new(operand)))
+                Ok(Expr::PreDec(SubExpr::at(operand, operand_at)))
             }
             _ => self.parse_postfix(),
         }
     }
 
     fn parse_postfix(&mut self) -> Result<Expr, Error> {
+        let at = self.line();
         let expr = self.parse_primary()?;
-        self.parse_postfix_ops(expr)
+        self.parse_postfix_ops(expr, at)
     }
 
-    /// The postfix operators after `expr`, a primary expression.
-    fn parse_postfix_ops(&mut self, mut expr: Expr) -> Result<Expr, Error> {
+    /// The postfix operators after `expr`, a primary expression starting
+    /// on line `at`.
+    fn parse_postfix_ops(&mut self, mut expr: Expr, at: u32) -> Result<Expr, Error> {
         loop {
             match &self.current {
                 Token::LBracket => {
                     self.advance()?;
+                    let idx_at = self.line();
                     let idx = self.parse_expr()?;
                     self.expect(&Token::RBracket)?;
-                    expr = Expr::Index(SubExpr::new(expr), SubExpr::new(idx));
+                    expr = Expr::Index(SubExpr::at(expr, at), SubExpr::at(idx, idx_at));
                 }
                 Token::Dot => {
                     self.advance()?;
                     let member = self.expect_ident()?;
-                    expr = Expr::Member(SubExpr::new(expr), member);
+                    expr = Expr::Member(SubExpr::at(expr, at), member);
                 }
                 Token::Arrow => {
                     self.advance()?;
                     let member = self.expect_ident()?;
-                    expr = Expr::Arrow(SubExpr::new(expr), member);
+                    expr = Expr::Arrow(SubExpr::at(expr, at), member);
                 }
                 Token::LParen => {
                     // Indirect function call: expr(args)
@@ -7210,7 +7249,7 @@ impl<'a> Parser<'a> {
                         _ => {
                             // Indirect call through function pointer expression.
                             expr = Expr::CallIndirect {
-                                func_expr: SubExpr::new(expr),
+                                func_expr: SubExpr::at(expr, at),
                                 args,
                             };
                         }
@@ -7218,11 +7257,11 @@ impl<'a> Parser<'a> {
                 }
                 Token::PlusPlus => {
                     self.advance()?;
-                    expr = Expr::PostInc(SubExpr::new(expr));
+                    expr = Expr::PostInc(SubExpr::at(expr, at));
                 }
                 Token::MinusMinus => {
                     self.advance()?;
-                    expr = Expr::PostDec(SubExpr::new(expr));
+                    expr = Expr::PostDec(SubExpr::at(expr, at));
                 }
                 _ => break,
             }
@@ -7415,6 +7454,7 @@ impl<'a> Parser<'a> {
                         Ok(Expr::Sizeof(Box::new(crate::ast::SizeofArg::Type(ty, crate::ast::Kept::default()))))
                     } else {
                         self.sizeof_operand = Some(true);
+                        let expr_at = self.line();
                         let expr = self.parse_expr();
                         self.sizeof_operand = None;
                         let expr = expr?;
@@ -7422,7 +7462,7 @@ impl<'a> Parser<'a> {
                         // `sizeof (x).m`: the parenthesis opened a primary
                         // expression the postfix operators go on with.
                         self.sizeof_operand = Some(true);
-                        let expr = self.parse_postfix_ops(expr);
+                        let expr = self.parse_postfix_ops(expr, expr_at);
                         self.sizeof_operand = None;
                         let expr = expr?;
                         self.check_sizeof_operand(&expr)?;
@@ -7475,6 +7515,7 @@ impl<'a> Parser<'a> {
                             return Err(self.err("a compound literal of function type (C99 6.5.2.5p1)".to_string()));
                         }
                         // Compound literal: (type){initializer-list}
+                        let init_at = self.line();
                         let mut init = self.parse_init_list()?;
                         let ty = self.typedef_unknown_size_array(&ty).unwrap_or(ty);
                         // Sized as a declaration's would be: `(char []){"foo"}`
@@ -7492,8 +7533,9 @@ impl<'a> Parser<'a> {
                             let value = std::mem::replace(leaf, Expr::IntLit(0, crate::token::IntSuffix::None));
                             *leaf = with_bounds(bounds, value);
                         }
-                        Ok(Expr::Cast(ty, SubExpr::new(init)))
+                        Ok(Expr::Cast(ty, SubExpr::at(init, init_at)))
                     } else {
+                        let operand_at = self.line();
                         let operand = self.nested(Self::parse_unary)?;
                         // A cast names a scalar type or void (C99 6.5.4p2);
                         // GCC's cast to a union is not taken.
@@ -7505,7 +7547,7 @@ impl<'a> Parser<'a> {
                             return Err(self.err("a cast to a struct, union, array or function type (C99 6.5.4p2)".to_string()));
                         }
                         let bounds = self.type_name_bounds(vm_from);
-                        Ok(with_bounds(bounds, Expr::Cast(ty, SubExpr::new(operand))))
+                        Ok(with_bounds(bounds, Expr::Cast(ty, SubExpr::at(operand, operand_at))))
                     }
                 } else {
                     let expr = self.parse_expr()?;
