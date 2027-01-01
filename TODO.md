@@ -46,19 +46,6 @@
    Give call arguments and initializer lists a line per item (about
    100 places use the Vec<Expr>), then move such diagnostics.
 
-211. [perf] Folding a call to its constant lost cctest_optx_tailcall
-   (4ac3163f6, the bound on compile-time evaluation): sumsq's tail
-   recursion, 32 deep, 3000 times, runs past CONST_SCALAR_BUDGET,
-   since each evaluated call pays for and copies all its caller's
-   scopes (scopes.to_vec()), so a recursion costs the square of its
-   depth.  test_main was a constant (9 words), now 82 words plus a
-   46-word sumsq, far over its @exp_ticks 0xe.  A callee that reads
-   no caller names needs only the file scope: copy that alone and
-   charge it, so the budget bounds work, not depth squared.  Item
-   206's fix (346a5f92b) copies the scopes twice more per folded call
-   (after the arguments, and back after the body): count it too.
-   Found-by: code baseline over the last 21 selcc commits (item 152)
-
 216. [tooling] selcc and seld code that no test pins: item 140's
    mutants changed it and every check passed (the crate's tests, the
    downstream crates' tests, 118 corpus cases in selsim, the C, asm,
