@@ -518,7 +518,7 @@ fn const_div_family_init(expr: &ast::Expr, tu_functions: &HashSet<String>) -> Op
     Some(ast::Expr::InitList(vec![
         ast::Expr::IntLit(n / d, crate::token::IntSuffix::None),
         ast::Expr::IntLit(n % d, crate::token::IntSuffix::None),
-    ]))
+    ].into()))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -2933,10 +2933,10 @@ fn expand_wide_string_inits(init: &mut ast::Expr, ty: &types::Type, env: &InitTy
         let Some(at) = at else { return };
         let Some(sub) = env.step_type(ty, &at) else { return };
         if is_designator(value) {
-            let mut one = Expr::InitList(vec![value.clone()]);
+            let mut one = Expr::InitList(vec![value.clone()].into());
             expand_wide_string_inits(&mut one, &sub, env);
-            if let Expr::InitList(mut v) = one {
-                *value = v.remove(0);
+            if let Expr::InitList(v) = one {
+                *value = v.into_vec().remove(0);
             }
         } else {
             expand_wide_string_inits(value, &sub, env);
@@ -2998,7 +2998,7 @@ fn merged_init_value(values: &[&ast::Expr]) -> Option<ast::Expr> {
             _ => return None,
         }
     }
-    Some(ast::Expr::InitList(list))
+    Some(ast::Expr::InitList(list.into()))
 }
 
 /// A union initialized through designators of more than one member holds
@@ -3019,7 +3019,7 @@ fn settle_union_members(init: &mut ast::Expr, ty: &types::Type, env: &InitTypeEn
                 _ => None,
             };
             let start = (1..items.len()).rev().find(|&k| member(&items[k]) != member(&items[k - 1])).unwrap_or(0);
-            items.drain(..start);
+            items.drop_front(start);
             if items.len() > 1 {
                 if let Some(field) = member(&items[0]).filter(|f| items.iter().all(|e| member(e).as_ref() == Some(f))) {
                     let values: Vec<&ast::Expr> = items
@@ -3030,7 +3030,7 @@ fn settle_union_members(init: &mut ast::Expr, ty: &types::Type, env: &InitTypeEn
                         })
                         .collect();
                     if let Some(value) = merged_init_value(&values) {
-                        *items = vec![ast::Expr::DesignatedInit { field, value: SubExpr::new(value) }];
+                        *items = vec![ast::Expr::DesignatedInit { field, value: SubExpr::new(value) }].into();
                     }
                 }
             }
@@ -3065,7 +3065,7 @@ fn settle_union_members(init: &mut ast::Expr, ty: &types::Type, env: &InitTypeEn
                     .collect();
                 let Some(merged) = merged_init_value(&values) else { continue };
                 for &j in &at {
-                    let value = if j == k { merged.clone() } else { ast::Expr::InitList(Vec::new()) };
+                    let value = if j == k { merged.clone() } else { ast::Expr::InitList(Vec::new().into()) };
                     match &mut items[j] {
                         ast::Expr::DesignatedInit { value: v, .. } | ast::Expr::ArrayDesignator { value: v, .. } => **v = value,
                         _ => {}
@@ -3128,7 +3128,9 @@ fn normalize_elided_init_expr(init: &mut ast::Expr, ty: &types::Type, env: &Init
         },
         _ => return Ok(()),
     };
-    let mut out: Vec<ast::Expr> = Vec::with_capacity(items.len());
+    // Each item of `out` at the line of the item it came from, for the
+    // checks after this.
+    let mut out = ast::ExprList::new();
     // The member or element each item of `out` initializes.
     let mut keys: Vec<Option<InitKey>> = Vec::with_capacity(items.len());
     // For each item of `out`, the item of `items` whose value it is still
@@ -3238,7 +3240,7 @@ fn normalize_elided_init_expr(init: &mut ast::Expr, ty: &types::Type, env: &Init
             let chars = matches!(env.resolve(slot_ty), types::Type::Array(e, _) if env.resolve(e).is_integer());
             match take_earlier(&mut out, &mut keys, &mut src, items, &key, chars) {
                 Some(mut run) => {
-                    run.push(value.clone());
+                    run.push_at(value.clone(), items.line(i));
                     let mut grouped = ast::Expr::InitList(run);
                     normalize_elided_init_expr(&mut grouped, slot_ty, env)?;
                     (grouped, 1)
@@ -3251,13 +3253,16 @@ fn normalize_elided_init_expr(init: &mut ast::Expr, ty: &types::Type, env: &Init
             // normalized in its place and taken from there at the end.
             normalize_elided_init_expr(value_of(&mut items[i]), slot_ty, env)?;
             pending = Some(i);
-            (ast::Expr::InitList(Vec::new()), 1)
+            (ast::Expr::InitList(Vec::new().into()), 1)
         } else {
             let rest = &items[i + 1..];
             let Some(take) = env.elided_items(slot_ty, value, rest).filter(|&n| n > 0) else {
                 return Ok(());
             };
-            let mut run: Vec<ast::Expr> = std::iter::once(value).chain(&rest[..take - 1]).cloned().collect();
+            let mut run = ast::ExprList::new();
+            for (k, e) in std::iter::once(value).chain(&rest[..take - 1]).enumerate() {
+                run.push_at(e.clone(), items.line(i + k));
+            }
             // A run into a subobject earlier items set overrides only what
             // it reaches (C99 6.7.8p19, p20): `{{1, 2, 3}, [0] = 2}` leaves
             // d[0] {2, 2, 3}.  The earlier items and the run, from the
@@ -3276,7 +3281,7 @@ fn normalize_elided_init_expr(init: &mut ast::Expr, ty: &types::Type, env: &Init
                     InitStep::Element(at) => ast::Expr::ArrayDesignator { index: SubExpr::new(ast::Expr::IntLit(at, crate::token::IntSuffix::None)), value: head },
                     InitStep::Member(field) => ast::Expr::DesignatedInit { field, value: head },
                 };
-                earlier.extend(run);
+                earlier.append(run);
                 run = earlier;
             }
             let mut grouped = ast::Expr::InitList(run);
@@ -3287,7 +3292,7 @@ fn normalize_elided_init_expr(init: &mut ast::Expr, ty: &types::Type, env: &Init
         // one for it or for a part of it (C99 6.7.8p19): after
         // `.d = {[0] = 3, [2] = 5}, .d = {[0] = 4}`, d[2] is 0.
         if key.is_some() && whole && keys.contains(&key) {
-            designate_positional(&mut out, &keys);
+            designate_positional(&mut out[..], &keys);
             let mut k = 0;
             out.retain(|_| {
                 k += 1;
@@ -3302,11 +3307,12 @@ fn normalize_elided_init_expr(init: &mut ast::Expr, ty: &types::Type, env: &Init
         }
         keys.push(key);
         src.push(pending);
-        out.push(match &items[i] {
+        let item = match &items[i] {
             ast::Expr::ArrayDesignator { index, .. } => ast::Expr::ArrayDesignator { index: index.clone(), value: SubExpr::new(value) },
             ast::Expr::DesignatedInit { field, .. } => ast::Expr::DesignatedInit { field: field.clone(), value: SubExpr::new(value) },
             _ => value,
-        });
+        };
+        out.push_at(item, items.line(i));
         i += take;
         slot += 1;
     }
@@ -3316,7 +3322,7 @@ fn normalize_elided_init_expr(init: &mut ast::Expr, ty: &types::Type, env: &Init
     // u[4]; }` are.
     for (item, from) in out.iter_mut().zip(&src) {
         if let Some(from) = *from {
-            *value_of(item) = std::mem::replace(value_of(&mut items[from]), ast::Expr::InitList(Vec::new()));
+            *value_of(item) = std::mem::replace(value_of(&mut items[from]), ast::Expr::InitList(Vec::new().into()));
         }
     }
     *init = ast::Expr::InitList(out);
@@ -3336,13 +3342,13 @@ fn value_of(item: &mut ast::Expr) -> &mut ast::Expr {
 /// none when there is no key, or an earlier one is a value that is no
 /// list (a string, a structure's value), and then `out` is untouched.
 fn take_earlier(
-    out: &mut Vec<ast::Expr>,
+    out: &mut ast::ExprList,
     keys: &mut Vec<Option<InitKey>>,
     src: &mut Vec<Option<usize>>,
     items: &[ast::Expr],
     key: &Option<InitKey>,
     chars: bool,
-) -> Option<Vec<ast::Expr>> {
+) -> Option<ast::ExprList> {
     key.as_ref()?;
     // The items for `key` still to be taken from `items` are copied in
     // first: they are read here, and copied anyway.
@@ -3361,8 +3367,8 @@ fn take_earlier(
         ast::Expr::ArrayDesignator { value, .. } | ast::Expr::DesignatedInit { value, .. } => value.as_ref().clone(),
         other => other.clone(),
     };
-    let mut earlier = Vec::new();
-    for (item, k) in out.iter().zip(keys.iter()) {
+    let mut earlier = ast::ExprList::new();
+    for (j, (item, k)) in out.iter().zip(keys.iter()).enumerate() {
         if k != key {
             continue;
         }
@@ -3377,8 +3383,8 @@ fn take_earlier(
             other => other,
         };
         match item {
-            ast::Expr::InitList(items) => earlier.extend(items),
-            d if is_designator(&d) => earlier.push(d),
+            ast::Expr::InitList(items) => earlier.append(items),
+            d if is_designator(&d) => earlier.push_at(d, out.line(j)),
             ast::Expr::StringLit(text) if chars => {
                 earlier.extend(crate::lex::literal_bytes(&text).into_iter().map(|b| ast::Expr::CharLit(i64::from(b as i8))));
             }
@@ -3391,7 +3397,7 @@ fn take_earlier(
     if !keys.contains(key) {
         return Some(earlier);
     }
-    designate_positional(out, keys);
+    designate_positional(&mut out[..], keys);
     let mut k = 0;
     out.retain(|_| {
         k += 1;
@@ -18041,7 +18047,7 @@ fn inline_indirect_call_expr(
     }
     Some(ast::Expr::Call {
         name: callee.clone(),
-        args: direct_args,
+        args: direct_args.into(),
     })
 }
 
@@ -20352,7 +20358,7 @@ mod tests {
     fn diagnostics_past_the_parser_are_at_their_expression() {
         // Each broken constraint on the third line, in an expression its
         // statement began on the second.
-        let head = "void v(void); int g(int); int *p;\n";
+        let head = "void v(void); int g(int); int h(int, int); int *p;\n";
         for (body, why) in [
             ("int f(void) { if (g(1) < 0\n || v() < 0) return 1; return 0; }", "void value"),
             ("int f(void) { return g(1) +\n v(); }", "void value"),
@@ -20361,6 +20367,15 @@ mod tests {
             ("int f(void) { return\n p + 1; }", "pointer converted"),
             ("int f(void) { int x =\n p + 1; return x; }", "pointer converted"),
             ("#define F(a) a\nint f(void) { return F(1\n) + v(); }", "void value"),
+            // An argument or initializer item with no operand to tell its
+            // line: its own, from the list (`ExprList::push_at`).
+            ("int f(void) { return h(1,\n v()); }", "void value passed"),
+            ("int f(void) { return h(1,\n p); }", "pointer converted"),
+            ("int f(int (*q)(int, int)) { return q(1,\n p); }", "pointer converted"),
+            ("int f(void) { return h(1,\n g(1, 2)); }", "too many arguments"),
+            ("int f(void) { int a[2] = {1,\n p}; return a[0]; }", "pointer converted"),
+            ("int f(void) { struct { int a, b; } t = { .a = 1,\n .b = p }; return t.b; }", "pointer converted"),
+            ("int f(void) { struct { int a[2]; int b; } t = {1,\n p, 3}; return t.b; }", "pointer converted"),
         ] {
             let src = format!("{head}{body}\n");
             let lines = src.lines().count();

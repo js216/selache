@@ -244,6 +244,180 @@ impl std::fmt::Debug for Kept {
     }
 }
 
+/// The arguments of a call or the items of an initializer list, each
+/// with the line it starts on, 0 where nobody said: the parser gives
+/// each item it reads its own, for the diagnostics of the checks after
+/// it (`expr_places`), as `SubExpr::at` does an operand.  Everything
+/// else sees the list alone: no comparison looks at the lines, and a
+/// list printed shows its items.  The list changes only through its own
+/// methods, which keep each line with its item: no `DerefMut`, through
+/// which a `Vec`'s could move items and not their lines.  In a box, so
+/// that the lines make no `Expr` larger.
+#[derive(Clone, Default)]
+pub struct ExprList(Box<ListNode>);
+
+#[derive(Clone, Default)]
+struct ListNode {
+    items: Vec<Expr>,
+    /// Empty, or one line per item.
+    lines: Vec<u32>,
+}
+
+impl ExprList {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// `e` as the next item, starting on line `line` of its file.
+    pub fn push_at(&mut self, e: Expr, line: u32) {
+        let node = &mut *self.0;
+        if node.lines.len() == node.items.len() {
+            node.lines.push(line);
+        }
+        node.items.push(e);
+    }
+
+    /// `e` as the next item, its line not known.
+    pub fn push(&mut self, e: Expr) {
+        self.push_at(e, 0);
+    }
+
+    /// `more` as the next items, their lines not known.
+    pub fn extend(&mut self, more: impl IntoIterator<Item = Expr>) {
+        for e in more {
+            self.push(e);
+        }
+    }
+
+    /// `more`'s items as the next ones, with their lines.
+    pub fn append(&mut self, more: Self) {
+        let ListNode { items, lines } = *more.0;
+        let known = lines.len() == items.len();
+        for (i, e) in items.into_iter().enumerate() {
+            self.push_at(e, if known { lines[i] } else { 0 });
+        }
+    }
+
+    /// Forgets the lines where every item starts on line `line`, the
+    /// list's own, as most lists do: they tell nothing then.
+    pub fn forget_lines_on(&mut self, line: u32) {
+        if self.0.lines.iter().all(|&l| l == line) {
+            self.0.lines = Vec::new();
+        }
+    }
+
+    /// The items `keep` holds for, with their lines.
+    pub fn retain(&mut self, mut keep: impl FnMut(&Expr) -> bool) {
+        let node = &mut *self.0;
+        let kept: Vec<bool> = node.items.iter().map(&mut keep).collect();
+        let mut flag = kept.iter();
+        node.items.retain(|_| *flag.next().expect("a flag per item"));
+        if node.lines.len() == kept.len() {
+            let mut flag = kept.iter();
+            node.lines.retain(|_| *flag.next().expect("a flag per line"));
+        } else {
+            node.lines.clear();
+        }
+    }
+
+    /// Takes out the first `n` items, the lines of the others kept.
+    pub fn drop_front(&mut self, n: usize) {
+        let node = &mut *self.0;
+        node.items.drain(..n);
+        if node.lines.len() >= n {
+            node.lines.drain(..n);
+        }
+    }
+
+    /// The line item `i` starts on, 0 where it is not known.
+    pub fn line(&self, i: usize) -> u32 {
+        self.0.lines.get(i).copied().unwrap_or(0)
+    }
+
+    /// The items, each changed in place: their lines stay.
+    pub fn iter_mut(&mut self) -> std::slice::IterMut<'_, Expr> {
+        self.0.items.iter_mut()
+    }
+
+    /// The first item, to change in place: the lines stay.
+    pub fn first_mut(&mut self) -> Option<&mut Expr> {
+        self.0.items.first_mut()
+    }
+
+    pub fn into_vec(self) -> Vec<Expr> {
+        self.0.items
+    }
+}
+
+impl std::ops::Deref for ExprList {
+    type Target = Vec<Expr>;
+    fn deref(&self) -> &Vec<Expr> {
+        &self.0.items
+    }
+}
+
+impl<I: std::slice::SliceIndex<[Expr]>> std::ops::Index<I> for ExprList {
+    type Output = I::Output;
+    fn index(&self, i: I) -> &I::Output {
+        &self.0.items[i]
+    }
+}
+
+/// Items changed in place keep their lines.
+impl<I: std::slice::SliceIndex<[Expr]>> std::ops::IndexMut<I> for ExprList {
+    fn index_mut(&mut self, i: I) -> &mut I::Output {
+        &mut self.0.items[i]
+    }
+}
+
+impl PartialEq for ExprList {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.items == other.0.items
+    }
+}
+
+impl std::fmt::Debug for ExprList {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.items.fmt(f)
+    }
+}
+
+impl From<Vec<Expr>> for ExprList {
+    fn from(items: Vec<Expr>) -> Self {
+        Self(Box::new(ListNode { items, lines: Vec::new() }))
+    }
+}
+
+impl FromIterator<Expr> for ExprList {
+    fn from_iter<I: IntoIterator<Item = Expr>>(iter: I) -> Self {
+        Vec::from_iter(iter).into()
+    }
+}
+
+impl IntoIterator for ExprList {
+    type Item = Expr;
+    type IntoIter = std::vec::IntoIter<Expr>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.items.into_iter()
+    }
+}
+
+impl<'a> IntoIterator for &'a ExprList {
+    type Item = &'a Expr;
+    type IntoIter = std::slice::Iter<'a, Expr>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.items.iter()
+    }
+}
+
+impl<'a> IntoIterator for &'a mut ExprList {
+    type Item = &'a mut Expr;
+    type IntoIter = std::slice::IterMut<'a, Expr>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.items.iter_mut()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Expr {
     IntLit(i64, IntSuffix),
@@ -268,11 +442,11 @@ pub enum Expr {
     },
     Call {
         name: String,
-        args: Vec<Expr>,
+        args: ExprList,
     },
     CallIndirect {
         func_expr: SubExpr,
-        args: Vec<Expr>,
+        args: ExprList,
     },
     Assign {
         target: SubExpr,
@@ -299,7 +473,7 @@ pub enum Expr {
         then_expr: SubExpr,
         else_expr: SubExpr,
     },
-    InitList(Vec<Expr>),
+    InitList(ExprList),
     Comma(SubExpr, SubExpr),
     DesignatedInit {
         field: String,
@@ -504,9 +678,9 @@ fn start_line(e: &Expr) -> u32 {
 
 /// Every expression in `e`, `e` first and each before its operands, with
 /// the line it starts on: its own where the parser gave it one
-/// (`SubExpr::at`) or its operands tell (`start_line`), else that of
-/// what holds it, `e` itself at `line` then.  `f` gets each one's line
-/// and its holder's.
+/// (`SubExpr::at`, `ExprList::push_at`) or its operands tell
+/// (`start_line`), else that of what holds it, `e` itself at `line`
+/// then.  `f` gets each one's line and its holder's.
 pub fn visit_placed(e: &Expr, line: u32, f: &mut dyn FnMut(&Expr, u32, u32)) {
     visit_placed_at(e, 0, line, f);
 }
@@ -554,13 +728,13 @@ fn visit_placed_at(e: &Expr, own: u32, outer: u32, f: &mut dyn FnMut(&Expr, u32,
         }
         Expr::CallIndirect { func_expr, args } => {
             sub(func_expr);
-            for a in args {
-                visit_placed_at(a, 0, line, f);
+            for (i, a) in args.iter().enumerate() {
+                visit_placed_at(a, args.line(i), line, f);
             }
         }
         Expr::Call { args: items, .. } | Expr::InitList(items) => {
-            for a in items {
-                visit_placed_at(a, 0, line, f);
+            for (i, a) in items.iter().enumerate() {
+                visit_placed_at(a, items.line(i), line, f);
             }
         }
         Expr::Sizeof(arg) => {

@@ -954,7 +954,7 @@ pub(crate) fn float_class_c(which: &str, x: &Expr) -> Option<Expr> {
         packed: 0,
     };
     let x = Expr::Cast(Type::Float, SubExpr::new(x.clone()));
-    let literal = Expr::InitList(vec![Expr::DesignatedInit { field: "f".into(), value: SubExpr::new(x) }]);
+    let literal = Expr::InitList(vec![Expr::DesignatedInit { field: "f".into(), value: SubExpr::new(x) }].into());
     let bits = Expr::Member(SubExpr::new(Expr::Cast(pun, SubExpr::new(literal))), "u".into());
     Some(match which {
         "isnan" => bin(BinaryOp::Gt, bin(BinaryOp::BitAnd, bits, u(0x7FFF_FFFF)), u(0x7F80_0000)),
@@ -9495,7 +9495,7 @@ fn lower_expr_inner(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
                     .cloned()
                     .reduce(|lhs, rhs| Expr::Binary { op: BinaryOp::Mul, lhs: SubExpr::new(lhs), rhs: SubExpr::new(rhs) })
                     .ok_or_else(|| Error::Compile { msg: format!("the type name {typedef} with no bounds") })?;
-                fix_vla_typedef(ctx, typedef, &ty, &crate::ast::VlaDims { total, dims: args.clone() })?;
+                fix_vla_typedef(ctx, typedef, &ty, &crate::ast::VlaDims { total, dims: args.to_vec() })?;
                 let dst = ctx.alloc_vreg();
                 ctx.emit(IrOp::LoadImm(dst, 0));
                 return Ok(dst);
@@ -13363,7 +13363,7 @@ fn const_array_compound_ptr_init(
     for item in items {
         collect_expr_idents(item, &mut deps);
     }
-    Some((items.clone(), elem_ty, deps))
+    Some((items.to_vec(), elem_ty, deps))
 }
 
 /// Whether `name` appears anywhere in `expr`.
@@ -16185,7 +16185,7 @@ fn lower_aggregate_init(
                 base_addr,
                 (slot_base + num_words - 1) as i32,
             ));
-            let init = Expr::InitList(items.to_vec());
+            let init = Expr::InitList(items.to_vec().into());
             lower_subword_aggregate_init(ctx, &init, ty, base_addr, 0)?;
             return Ok(());
         }
@@ -16823,7 +16823,7 @@ fn lower_narrow_array_init(
 ) -> Result<()> {
     // Walk the (possibly nested) init list into a flat list of
     // (byte_offset, leaf_vreg) entries.
-    let outer_init = Expr::InitList(items.to_vec());
+    let outer_init = Expr::InitList(items.to_vec().into());
     let mut entries: Vec<(u32, VReg)> = Vec::new();
     flatten_narrow_array_local(ctx, &outer_init, ty, leaf_bytes, 0, &mut entries)?;
 

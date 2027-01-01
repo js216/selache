@@ -2368,7 +2368,7 @@ impl<'a> Parser<'a> {
     /// GCC's builtins that need no code: what the call is instead.
     /// `__builtin_constant_p` answers 1 only for an integer or floating
     /// constant, which GCC permits; trap and unreachable abort.
-    fn constant_builtin(&self, name: &str, args: &mut Vec<Expr>) -> Result<Option<Expr>, Error> {
+    fn constant_builtin(&self, name: &str, args: &[Expr]) -> Result<Option<Expr>, Error> {
         let Some(base) = name.strip_prefix("__builtin_") else { return Ok(None) };
         let count = |n: usize| -> Result<(), Error> {
             if args.len() == n {
@@ -3649,7 +3649,7 @@ impl<'a> Parser<'a> {
             inputs,
             clobbers,
         });
-        Ok(Stmt::Expr(Expr::Call { name, args }))
+        Ok(Stmt::Expr(Expr::Call { name, args: args.into() }))
     }
 
     /// Adjacent string literals, concatenated.
@@ -5131,7 +5131,7 @@ impl<'a> Parser<'a> {
         for t in self.pending_vm_typedefs.iter_mut().skip(from) {
             if let Stmt::Typedef { name, vla_dim, .. } = t {
                 if let Some(d) = vla_dim.take() {
-                    calls.push(Expr::Call { name: format!("{}{name}", crate::ast::VM_BOUNDS_PREFIX), args: d.dims });
+                    calls.push(Expr::Call { name: format!("{}{name}", crate::ast::VM_BOUNDS_PREFIX), args: d.dims.into() });
                 }
             }
         }
@@ -6345,7 +6345,7 @@ impl<'a> Parser<'a> {
                 self.declare_object(&name, &decl_ty, Storage::Extern)?;
                 objects.push(Stmt::Expr(Expr::Call {
                     name: EXTERN_MARK.to_string(),
-                    args: vec![Expr::Ident(name.clone())],
+                    args: vec![Expr::Ident(name.clone())].into(),
                 }));
                 let loc = Some(self.here());
                 self.pending_block_extern_decls.push(GlobalDecl {
@@ -6619,22 +6619,24 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_init_list_in(&mut self) -> Result<Expr, Error> {
+        let open = self.line();
         self.expect(&Token::LBrace)?;
         if self.current == Token::RBrace {
             return Err(self.err("an empty initializer list (C99 6.7.8p1)".to_string()));
         }
-        let mut items = Vec::new();
+        let mut items = crate::ast::ExprList::new();
         if self.current != Token::RBrace {
             loop {
+                let at = self.line();
                 if self.current == Token::Dot || self.current == Token::LBracket {
                     // Designated initializer: parse chain of designators
                     // e.g. .x, [1], [0].x.y, .a[3].b
-                    items.push(self.parse_designator_chain()?);
+                    items.push_at(self.parse_designator_chain()?, at);
                 } else if self.current == Token::LBrace {
                     // Nested initializer list: {{1,2},{3,4}}
-                    items.push(self.parse_init_list()?);
+                    items.push_at(self.parse_init_list()?, at);
                 } else {
-                    items.push(self.parse_assign()?);
+                    items.push_at(self.parse_assign()?, at);
                 }
                 if self.current == Token::Comma {
                     self.advance()?;
@@ -6647,6 +6649,7 @@ impl<'a> Parser<'a> {
             }
         }
         self.expect(&Token::RBrace)?;
+        items.forget_lines_on(open);
         Ok(Expr::InitList(items))
     }
 
@@ -7224,10 +7227,11 @@ impl<'a> Parser<'a> {
                 Token::LParen => {
                     // Indirect function call: expr(args)
                     self.advance()?;
-                    let mut args = Vec::new();
+                    let mut args = crate::ast::ExprList::new();
                     if self.current != Token::RParen {
                         loop {
-                            args.push(self.parse_assign()?);
+                            let arg_at = self.line();
+                            args.push_at(self.parse_assign()?, arg_at);
                             if self.current == Token::Comma {
                                 self.advance()?;
                             } else {
@@ -7236,6 +7240,7 @@ impl<'a> Parser<'a> {
                         }
                     }
                     self.expect(&Token::RParen)?;
+                    args.forget_lines_on(at);
                     // Wrap as a Call with a generated name, or use a new
                     // indirect call expr. For simplicity, extract the name
                     // if the expr is an Ident, otherwise create an indirect call.
@@ -7333,11 +7338,13 @@ impl<'a> Parser<'a> {
                 }
                 // Function call?
                 if self.current == Token::LParen {
+                    let name_at = self.prev_at.line;
                     self.advance()?;
-                    let mut args = Vec::new();
+                    let mut args = crate::ast::ExprList::new();
                     if self.current != Token::RParen {
                         loop {
-                            args.push(self.parse_assign()?);
+                            let arg_at = self.line();
+                            args.push_at(self.parse_assign()?, arg_at);
                             if self.current == Token::Comma {
                                 self.advance()?;
                             } else {
@@ -7346,7 +7353,8 @@ impl<'a> Parser<'a> {
                         }
                     }
                     self.expect(&Token::RParen)?;
-                    if let Some(e) = self.constant_builtin(&name, &mut args)? {
+                    args.forget_lines_on(name_at);
+                    if let Some(e) = self.constant_builtin(&name, &args)? {
                         return Ok(e);
                     }
                     Ok(Expr::Call { name, args })

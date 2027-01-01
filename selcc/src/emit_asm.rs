@@ -3788,7 +3788,7 @@ fn build_init_words(
                                     strip_type(fty, tctx),
                                     Type::Struct { .. } | Type::Union { .. } | Type::Array(..)
                                 ) {
-                                    nested_value = Expr::InitList(vec![value.as_ref().clone()]);
+                                    nested_value = Expr::InitList(vec![value.as_ref().clone()].into());
                                     &nested_value
                                 } else {
                                     value.as_ref()
@@ -3827,7 +3827,7 @@ fn build_init_words(
                                 Type::Struct { .. } | Type::Union { .. } | Type::Array(..)
                             )
                         }) {
-                            nested_value = Expr::InitList(vec![value.as_ref().clone()]);
+                            nested_value = Expr::InitList(vec![value.as_ref().clone()].into());
                             &nested_value
                         } else {
                             value.as_ref()
@@ -3914,7 +3914,7 @@ fn build_init_words(
                                         strip_type(fty, tctx),
                                         Type::Struct { .. } | Type::Union { .. } | Type::Array(..)
                                     ) {
-                                        nested_value = Expr::InitList(vec![other.clone()]);
+                                        nested_value = Expr::InitList(vec![other.clone()].into());
                                         &nested_value
                                     } else {
                                         other
@@ -16433,14 +16433,14 @@ mod tests {
             fields: Arc::new(vec![("c".into(), Type::Char { signed: false }), ("p".into(), Type::Array(Arc::new(Type::Char { signed: false }), None))]),
             packed: 0,
         };
-        let given = Expr::InitList(vec![Expr::CharLit(1), Expr::StringLit("wx".into())]);
+        let given = Expr::InitList(vec![Expr::CharLit(1), Expr::StringLit("wx".into())].into());
         assert_eq!(initialized_flexible_member(&given, &ty, &NullCtx), Some("p".into()));
         let designated = Expr::InitList(vec![Expr::DesignatedInit {
             field: "p".into(),
             value: SubExpr::new(Expr::StringLit("wx".into())),
-        }]);
+        }].into());
         assert_eq!(initialized_flexible_member(&designated, &ty, &NullCtx), Some("p".into()));
-        let left_out = Expr::InitList(vec![Expr::CharLit(1)]);
+        let left_out = Expr::InitList(vec![Expr::CharLit(1)].into());
         assert_eq!(initialized_flexible_member(&left_out, &ty, &NullCtx), None);
         assert!(crate::compile_to_asm("struct { char c; char p[]; } a = { 1, \"wx\" };", "fam.c", &Default::default()).is_err());
     }
