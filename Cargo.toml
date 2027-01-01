@@ -10,6 +10,7 @@ members = [
     "selload",
     "selhex",
     "selpatch",
+    "selref",
     "selsim",
     "selsyms",
 ]

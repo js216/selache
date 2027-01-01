@@ -1,0 +1,7 @@
+[package]
+name = "selref"
+version = "0.1.0"
+edition = "2021"
+description = "A small SHARC+ instruction model written apart from selsim, a third opinion beside it and the board"
+
+[dependencies]

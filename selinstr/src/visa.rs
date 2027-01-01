@@ -73,7 +73,7 @@ pub fn disassemble_visa(
         let p1 = read_16_be(&data[offset..]);
 
         if is_16bit(p1) {
-            let text = decode_16(p1);
+            let text = refused_16(decode_16(p1));
             crate::cover(16, p1 as u64);
             result.push(VisaLine {
                 addr,
@@ -99,7 +99,7 @@ pub fn disassemble_visa(
 
         match width {
             InstrWidth::W16 => {
-                let text = decode_16(p1);
+                let text = refused_16(decode_16(p1));
                 result.push(VisaLine {
                     addr,
                     raw: data[offset..offset + 2].to_vec(),
@@ -112,6 +112,11 @@ pub fn disassemble_visa(
                 let word32 = (p1 as u32) << 16 | (p2 as u32);
                 crate::cover(32, word32 as u64);
                 let text = decode_32(word32);
+                let text = if crate::disasm::unread(&text) && !text.starts_with("illegal") {
+                    format!("illegal {text}")
+                } else {
+                    text
+                };
                 result.push(VisaLine {
                     addr,
                     raw: data[offset..offset + 4].to_vec(),
@@ -643,7 +648,7 @@ fn decode_32_alu(opcode: u8, rn: u32, rx: u32, ry: u32) -> String {
 
 /// The 32-bit form carries the 48-bit form's MULOP field.
 fn decode_32_mul(opcode: u8, rn: u32, rx: u32, ry: u32) -> String {
-    let Some(op) = crate::encode::MulOp::from_opcode(opcode, rn, rx, ry) else {
+    let Some(op) = crate::disasm::mul_op(opcode, rn, rx, ry) else {
         return format!("mul 0x{opcode:02x} r{rn} r{rx} r{ry}");
     };
     let mut text = crate::disasm::mul_text(&op).to_lowercase();
@@ -1125,20 +1130,27 @@ fn cond_name_lower(code: u16) -> String {
 }
 
 
+/// A 16-bit word the decoder has no instruction for: the board refuses
+/// every one with ILOPI, as it does every such 32-bit word
+/// (xtest/isa_edges.py, 2027-01-01), so it reads as illegal.
+fn refused_16(text: String) -> String {
+    if crate::disasm::unread(&text) && !text.starts_with("illegal") {
+        format!("illegal {text}")
+    } else {
+        text
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     /// A VISA instruction's length and text, from its parcels padded out
     /// to 48 bits; None where the decoder does not read it as an
-    /// instruction (disasm's NOT_READ, in either case, or an unknown
-    /// short compute).
+    /// instruction (disasm's unread()).
     pub(crate) fn visa_reading(bytes: &[u8]) -> Option<(usize, String)> {
         let line = disassemble_visa(bytes, 0, crate::disasm::decode_instruction).remove(0);
-        let up = line.text.to_ascii_uppercase();
-        let refused = crate::disasm::tests::NOT_READ.iter().any(|r| up.contains(&r.to_ascii_uppercase()))
-            || up.contains("SHORTCOMPUTE OP");
-        (!refused).then_some((line.raw.len(), line.text))
+        (!crate::disasm::unread(&line.text)).then_some((line.raw.len(), line.text))
     }
 
     /// Every bit of every 16-bit VISA instruction, all 65536 parcels, and
@@ -1167,7 +1179,8 @@ mod tests {
                 }
                 // Type 2b: 00000001 and bit 23 set, the compute in 22:0.
                 if len == 4 && w32 >> 23 == 0x03 && b < 23
-                    && crate::disasm::tests::unnamed_register_bit(w32 & 0x7F_FFFF, b, &t.1)
+                    && (crate::disasm::tests::unnamed_register_bit(w32 & 0x7F_FFFF, b, &t.1)
+                        || crate::disasm::tests::ignored_bit(w32 & 0x7F_FFFF, b))
                 {
                     continue;
                 }

@@ -2655,6 +2655,8 @@ const LOOP_STACK_SETTLE: u64 = 10;
 
 /// ILADI's bit in IMASK and IRPTL.
 const ILADI: u32 = 1 << 8;
+/// ILOPI's bit in IMASK and IRPTL.
+const ILOPI: u32 = 1 << 4;
 /// IRPTL's bits a write sets (the board, 2026-12-18: all ones written,
 /// with IRPTEN off, read back 0xFFF099F8).  IMASK and IMASKP keep all 32.
 const IRPTL_WRITABLE: u32 = 0xFFF0_99F8;
@@ -12562,13 +12564,21 @@ impl<'p> Machine<'p> {
             // A word the board refuses (the disassembler's `ILLEGAL`)
             // traps ILOPI there, which libsel's table reports and ends
             // the run on (board, 2026-12-07: Type 6a shift counts whose
-            // dataex is not their sign).
+            // dataex is not their sign).  With IRPTEN off or ILOPI
+            // masked the board only latches IRPTL's ILOPI and goes on
+            // (2027-01-01, xtest/isa_edges.py); what such a word does to
+            // the registers besides is the board's own (some write one,
+            // most nothing) and not modelled: it runs as a NOP here.
             // (The VISA disassembler writes it in lower case.)
             Err(t) if t.to_ascii_uppercase().starts_with("ILLEGAL") => {
-                return Err(Self::stop(format!(
-                    "illegal opcode `{t}` at 0x{pc:x} ({}): ILOPI",
-                    self.prog.locate(pc)
-                )))
+                self.irptl |= ILOPI;
+                if self.irq_check().is_err() {
+                    return Err(Self::stop(format!(
+                        "illegal opcode `{t}` at 0x{pc:x} ({}): ILOPI",
+                        self.prog.locate(pc)
+                    )));
+                }
+                Instruction::Nop
             }
             Err(t) => {
                 return Err(Self::stop(format!(
@@ -18674,6 +18684,88 @@ mod tests {
             let mut m = zeroed(p);
             let stop = m.run(100);
             assert_eq!(matches!(&stop, Stop::Fault(f) if f.contains("ILOPI")), !legal, "{word:012x}");
+        }
+    }
+
+    /// The computes selref models (the ALU's fixed-point operations and
+    /// the shifter's on registers, written from the Programming
+    /// Reference apart from this file) give what selref gives, from
+    /// random registers, ASTATx and MODE1 rounding and saturation: the
+    /// third opinion, beside the board's (xtest/isa_edges.py --model).
+    #[test]
+    fn computes_agree_with_the_independent_model() {
+        let mut rng = 0x9E37_79B9_7F4A_7C15u64;
+        let mut next = move || {
+            rng ^= rng << 13;
+            rng ^= rng >> 7;
+            rng ^= rng << 17;
+            rng
+        };
+        const VALUES: [u32; 12] =
+            [0, 1, 2, 31, 32, 33, 0xFFFF_FFFF, 0xFFFF_FFE0, 0x7FFF_FFFF, 0x8000_0000, 0x8000_0001, 0x4000_0000];
+        let mut seen = 0;
+        while seen < 3000 {
+            let f = (next() % 2 * 2) << 20 | (next() & 0xFF) << 12 | next() & 0xFFF;
+            let word = 1u64 << 40 | 0x1F << 33 | f;
+            let mut want = selref::State { mode1: [0, MODE1_ALUSAT, MODE1_TRUNCATE][next() as usize % 3], ..Default::default() };
+            want.astat = (next() as u32 & 0xFF00_0000) | [0, selref::AC, selref::AV][next() as usize % 3];
+            for k in 0..16 {
+                let v = next();
+                want.r[k] = match v % 4 {
+                    0 => VALUES[(v >> 8) as usize % VALUES.len()],
+                    1 => (((v >> 8) % 81) as u32).wrapping_sub(40),
+                    2 => ((v >> 8) & 0xFFF) as u32,
+                    _ => (v >> 16) as u32,
+                };
+            }
+            let start = want;
+            if !selref::step(word, &mut want) {
+                continue;
+            }
+            seen += 1;
+            let text = selinstr::disasm::decode_instruction(word);
+            let mut lines: Vec<String> = (0..16).map(|k| format!("R{k} = 0x{:X}", start.r[k])).collect();
+            lines.push(format!("ASTATX = 0x{:X}", start.astat));
+            lines.extend(["NOP".into(), "NOP".into(), text.clone(), "NOP".into()]);
+            let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+            let p = Box::leak(Box::new(program(&lines)));
+            let mut m = zeroed(p);
+            m.mode1 = MODE1_CBUFEN | MODE1_RND32 | start.mode1;
+            assert_eq!(m.run(1000), Stop::Halted, "{word:012x} {text}");
+            let got: Vec<u32> = (0..16).map(|k| m.rf(k)).collect();
+            let mask = if f >> 20 & 3 == 0 { 0xFF00_043F } else { 0x3800 };
+            assert_eq!(
+                (got, m.astat.to_u32() & mask, m.stky & selref::AOS),
+                (want.r.to_vec(), want.astat & mask, want.stky & selref::AOS),
+                "{word:012x} `{text}` from {start:x?}"
+            );
+        }
+    }
+
+    /// With IRPTEN off, or ILOPI masked, an illegal opcode only latches
+    /// IRPTL's ILOPI and the run goes on (the board, 2027-01-01,
+    /// xtest/isa_edges.py: IRPTL 0x10 after 023e0780fb21, the next word
+    /// run); with both on it traps.
+    #[test]
+    fn an_illegal_opcode_not_let_through_latches_ilopi() {
+        for (mode1, imask, traps) in [(MODE1_IRPTEN, ILOPI, true), (0, ILOPI, false), (MODE1_IRPTEN, 0, false)] {
+            let word = 0x023e0780fb21u64;
+            let line = &selinstr::disasm::disassemble(&word.to_be_bytes()[2..], 0x100, false)[0];
+            let mut p = program(&[]);
+            p.code.insert(0x100, Decoded { instr: Err(line.text.clone()), len: 1, ry: None, compute: None,
+                                           text: line.text.clone() });
+            for (a, t) in [(0x101, "R5 = 7"), (0x102, "IDLE")] {
+                p.code.insert(a, Decoded { instr: selas::asmparse::parse_standalone(t).map_err(|_| String::new()),
+                                           len: 1, ry: None, compute: None, text: t.into() });
+            }
+            let p = Box::leak(Box::new(p));
+            let mut m = zeroed(p);
+            (m.mode1, m.imask, m.irptl) = (mode1, imask, 0);
+            let stop = m.run(100);
+            assert_eq!(matches!(&stop, Stop::Fault(f) if f.contains("ILOPI")), traps, "{stop:?}");
+            if !traps {
+                assert_eq!((m.irptl & ILOPI, m.rf(5)), (ILOPI, 7));
+            }
         }
     }
 

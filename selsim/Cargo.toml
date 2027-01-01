@@ -8,3 +8,6 @@ description = "SHARC+ instruction-set simulator for testing the Selache toolchai
 selas = { path = "../selas" }
 selelf = { path = "../selelf" }
 selinstr = { path = "../selinstr" }
+
+[dev-dependencies]
+selref = { path = "../selref" }

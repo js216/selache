@@ -394,10 +394,20 @@ fn decode_dmul(opcode: u8, rn: u32, rx: u32, ry: u32) -> String {
 /// The transfers between an MR register and a data register are a compute
 /// field of their own, which `decode_compute` reads before it gets here.
 fn decode_mul(opcode: u8, rn: u32, rx: u32, ry: u32) -> String {
-    match MulOp::from_opcode(opcode, rn, rx, ry) {
+    match mul_op(opcode, rn, rx, ry) {
         Some(op) => mul_text(&op),
         None => format!("MUL opcode 0x{opcode:02X}"),
     }
+}
+
+/// The multiplier operation of a MULOP opcode as the chip runs it.  An
+/// integer multiply with the rounding bit set, a row Table 18-7 lacks
+/// (`01yx 0dd1` and the like), runs as the same multiply without it
+/// (the board, 2027-01-01, xtest/isa_edges.py: 132 pairs of words alike
+/// in every register, flag and MR word), so it reads as that one.
+pub(crate) fn mul_op(opcode: u8, rn: u32, rx: u32, ry: u32) -> Option<MulOp> {
+    MulOp::from_opcode(opcode, rn, rx, ry)
+        .or_else(|| (opcode >= 0x40 && opcode & 9 == 1).then(|| MulOp::from_opcode(opcode & !1, rn, rx, ry)).flatten())
 }
 
 /// The text of a multiplier operation of Table 18-7.  MOD1 is always
@@ -687,7 +697,60 @@ fn append_xfer(out: &mut String, xfer: &str) {
 
 pub fn decode_instruction(word: u64) -> String {
     crate::cover(48, word);
-    decode_unrecorded(word)
+    let text = decode_unrecorded(word);
+    if unread(&text) && !text.starts_with("ILLEGAL") && !runs_unread(word, &text) {
+        return format!("ILLEGAL {text}");
+    }
+    text
+}
+
+/// The marks of a word the decoder does not read as an instruction, in
+/// either case: an ILLEGAL word, one with a field it marks unknown
+/// (`???`, `(?)`), or one it names by its raw field for want of a form
+/// (`ALU opcode 0x..`, `SHIFT(0x..)`, `COMPUTE(0x..)`, `STACK OP`).
+pub(crate) const NOT_READ: &[&str] = &[
+    "ILLEGAL",
+    "???",
+    "(?)",
+    "OPCODE 0X",
+    "SHIFT(0X",
+    "COMPUTE(0X",
+    "STACK OP",
+    "UREG(0X",
+    "TRANSFER(0X",
+    "SREG(?",
+    "SHORTCOMPUTE OP",
+];
+
+/// The VISA decoder's names of a compute it has no form for, each a word
+/// of its own in the text (`alu 0x00 r1 r2 r3`).
+const NOT_READ_WORD: &[&str] = &["ALU 0X", "MUL 0X", "SHIFT 0X"];
+
+/// Whether the decoder's text of a word (either decoder's) is no
+/// instruction, by NOT_READ and NOT_READ_WORD.
+pub(crate) fn unread(text: &str) -> bool {
+    let t = text.to_ascii_uppercase();
+    let word_at = |i: usize| i == 0 || !t.as_bytes()[i - 1].is_ascii_alphanumeric();
+    NOT_READ.iter().any(|m| t.contains(m)) || NOT_READ_WORD.iter().any(|m| t.match_indices(m).any(|(i, _)| word_at(i)))
+}
+
+/// The words the decoder has no instruction for that the board runs all
+/// the same (xtest/isa_edges.py, recorded in edges.txt): they keep their
+/// marks, and the simulator stops on them, for what they do is not
+/// known.  Every other such word the board refuses with ILOPI, so the
+/// decoder reads it as ILLEGAL, before what it made of it (2027-01-01:
+/// every class of word the sweep made, 1318 of them, but these).
+///
+/// - Three multifunction opcodes of the fixed-point multiply and ALU
+///   (bits 21:16 0x01, 0x07, 0x0B) change registers the Reference has
+///   no row for (an MR word among them).
+/// - Type 5a's move from universal register code 0x62 (between DADDR
+///   and PC) to a register the Reference has reads a value (0xF both
+///   times); a move to it, or from it in any other Type, traps.
+fn runs_unread(word: u64, text: &str) -> bool {
+    const MULTI: [&str; 3] = ["MULTI opcode 0x01 ", "MULTI opcode 0x07 ", "MULTI opcode 0x0B "];
+    let type5a_from_62 = word >> 43 == 0b01110 && (bits(word, 42, 38) << 2 | bits(word, 32, 31)) == 0x62;
+    MULTI.iter().any(|m| text.contains(m)) || type5a_from_62 && !unread(&text.replace("=UREG(0x62)", "=R0"))
 }
 
 /// Bits an instruction type's figure in the Programming Reference shows
@@ -1366,6 +1429,14 @@ fn illegal_9b_48(field: u32) -> bool {
     field == 0x3F_0000
 }
 
+/// Types 9a, 9b and 11a's ELSE (bit 25) with no compute for it: the
+/// board traps ILOPI on such a word, whether its condition holds or
+/// not (2027-01-01, xtest/isa_edges.py), where this read it as the
+/// branch alone.
+fn else_alone(els: bool, compute: u32) -> bool {
+    els && compute == 0
+}
+
 fn decode_type9a(word: u64) -> String {
     let j = bit(word, 39); // 0=JUMP, 1=CALL
     let cond = bits(word, 37, 33);
@@ -1374,7 +1445,7 @@ fn decode_type9a(word: u64) -> String {
     let pmm = bits(word, 29, 27);
     let compute = bits(word, 22, 0);
 
-    if bad_branch_mods(word, j) || illegal_9b_48(compute) {
+    if bad_branch_mods(word, j) || illegal_9b_48(compute) || else_alone(els, compute) {
         return format!("ILLEGAL 0x{word:012X}");
     }
     let op = if j { "CALL" } else { "JUMP" };
@@ -1411,7 +1482,7 @@ fn decode_type9b(word: u64) -> String {
     let else_flag = bit(word, 25);
     let compute = bits(word, 22, 0);
 
-    if bad_branch_mods(word, j) || illegal_9b_48(compute) {
+    if bad_branch_mods(word, j) || illegal_9b_48(compute) || else_alone(else_flag, compute) {
         return format!("ILLEGAL 0x{word:012X}");
     }
     let op = if j { "CALL" } else { "JUMP" };
@@ -1549,7 +1620,7 @@ fn decode_type11(word: u64, rti: bool) -> String {
     let compute = bits(word, 22, 0);
 
     // RTI takes only (DB) (Type 11a's syntax summary and description).
-    if rti && lr {
+    if (rti && lr) || else_alone(bit(word, 25), compute) {
         return format!("ILLEGAL 0x{word:012X}");
     }
     let op = if rti { "RTI" } else { "RTS" };
@@ -2026,12 +2097,8 @@ pub(crate) mod tests {
     /// of a form (`ALU opcode 0x..`, `SHIFT(0x..)`, `COMPUTE(0x..)`,
     /// `STACK OP`), which the simulator stops on.
     pub(crate) fn reading(text: String) -> Option<String> {
-        (!NOT_READ.iter().any(|r| text.contains(r))).then_some(text)
+        (!unread(&text)).then_some(text)
     }
-
-    /// The marks of a word the decoder does not read as an instruction.
-    pub(crate) const NOT_READ: &[&str] =
-        &["ILLEGAL", "???", "(?)", "opcode 0x", "SHIFT(0x", "COMPUTE(0x", "STACK OP", "UREG(0x", "TRANSFER(0x"];
 
     /// A small fixed-seed generator, so a failure names a word that stays.
     pub(crate) struct Rng(pub u64);
@@ -2097,6 +2164,13 @@ pub(crate) mod tests {
             }
         }
         assert!(bad.is_empty(), "{} bits not read, e.g.:\n{}", bad.len(), bad[..bad.len().min(300)].join("\n"));
+    }
+
+    /// Whether bit `b` of compute field `f` is one the chip pays no heed
+    /// to: the rounding bit (12) of an integer multiply (mul_op()).
+    pub(crate) fn ignored_bit(f: u32, b: u32) -> bool {
+        let op = f >> 12 & 0xFF;
+        b == 12 && f >> 20 == 1 && op >= 0x40 && op & 8 == 0
     }
 
     /// Whether bit `b` of compute field `f`, read as `t`, lies in a
@@ -2202,7 +2276,7 @@ pub(crate) mod tests {
                 if reading(decode_compute(f ^ 1 << b)).as_ref() != Some(&t) {
                     continue;
                 }
-                if !unnamed_register_bit(f, b, &t) {
+                if !unnamed_register_bit(f, b, &t) && !ignored_bit(f, b) {
                     bad.push(format!("{f:06x} bit {b}: {t}"));
                 }
             }
@@ -2276,7 +2350,8 @@ pub(crate) mod tests {
         assert_eq!(dis(0x0080_0000_0000), "IDLE");
         assert_eq!(dis(0x0040_0000_0000), "SYNC");
         assert_eq!(dis(0), "NOP");
-        assert_eq!(dis(0x0080_0000_0001), "??? 0x008000000001");
+        // The board traps on it (edges.txt, xtest/isa_edges.py).
+        assert_eq!(dis(0x0080_0000_0001), "ILLEGAL ??? 0x008000000001");
     }
 
     #[test]
@@ -2440,7 +2515,8 @@ pub(crate) mod tests {
     fn cjump_reads_both_forms() {
         assert_eq!(dis(0x1844_00FF_FFFB), "CJUMP (PC,-0x5) (DB)");
         assert_eq!(dis(0x1804_0000_1234), "CJUMP 0x001234 (DB)");
-        assert_eq!(dis(0x1800_0000_1234), "??? 0x180000001234");
+        // The board traps on it (edges.txt, xtest/isa_edges.py).
+        assert_eq!(dis(0x1800_0000_1234), "ILLEGAL ??? 0x180000001234");
     }
 
     #[test]
@@ -2734,7 +2810,8 @@ pub(crate) mod tests {
         assert_eq!(dis(0x04bf_0880_0000), "I4=W2B (I4)");
         assert_eq!(dis(0x04bf_1080_0000), "B4=B2W (B4)");
         assert_eq!(dis(0x04bf_1880_0000), "B4=W2B (B4)");
-        assert_eq!(dis(0x04bf_2080_0000), "??? 0x04BF20800000");
+        // The board traps on it (edges.txt, xtest/isa_edges.py).
+        assert_eq!(dis(0x04bf_2080_0000), "ILLEGAL ??? 0x04BF20800000");
         assert_eq!(dis(0x04ff_0e80_0000), "I10=W2B (I12)");
     }
 
@@ -2822,6 +2899,54 @@ pub(crate) mod tests {
         }
     }
 
+    /// The board's verdicts on words the decoder has no instruction for
+    /// (edges.txt, written by xtest/isa_edges.py --record): a word the
+    /// board traps ILOPI on reads ILLEGAL, so selsim traps there too,
+    /// and a word it runs or branches away on does not.
+    #[test]
+    fn the_board_s_verdicts_on_words_hold() {
+        let mut n = 0;
+        for line in include_str!("edges.txt").lines().filter(|l| !l.starts_with('#') && !l.trim().is_empty()) {
+            let f: Vec<&str> = line.split_whitespace().collect();
+            let (h, v) = (f[0], f[1]);
+            let w = u64::from_str_radix(h, 16).expect("hex");
+            let text = if h.len() == 12 {
+                decode_instruction(w)
+            } else {
+                let bytes = &w.to_be_bytes()[8 - h.len() / 2..];
+                crate::visa::disassemble_visa(bytes, 0, decode_instruction).remove(0).text
+            };
+            let illegal = text.to_ascii_uppercase().starts_with("ILLEGAL");
+            assert_eq!(illegal, v == "trap", "{line}: {text}");
+            n += 1;
+        }
+        assert!(n > 1000, "{n} words");
+    }
+
+    /// An integer multiply with the rounding bit set reads as the one
+    /// without it, which is what the board runs (mul_op()).
+    #[test]
+    fn an_integer_multiply_s_rounding_bit_is_ignored() {
+        assert_eq!(decode_instruction(0x013e_0014_112d), "R1 = R2 * R13 (UUI)");
+        assert_eq!(decode_instruction(0x013e_001f_712d), "MRB = MRB - R2 * R13 (SSI)");
+        // The rows the bit does not make: no register result from MRB
+        // without an accumulation, with it or without.
+        assert!(decode_instruction(0x013e_0014_312d).starts_with("ILLEGAL"));
+        assert!(decode_instruction(0x013e_0014_212d).starts_with("ILLEGAL"));
+    }
+
+    /// An ELSE with no compute after it, which the board refuses, reads
+    /// as ILLEGAL; with a compute it reads.
+    #[test]
+    fn else_without_a_compute_is_illegal() {
+        for w in [0x0a3e_0200_0000u64, 0x0b3e_0200_0000, 0x0a38_0200_0000, 0x0800_0200_0000, 0x0900_0a00_0000] {
+            assert!(decode_instruction(w).starts_with("ILLEGAL"), "{w:012x}: {}", decode_instruction(w));
+        }
+        assert_eq!(decode_instruction(0x0a00_0200_1012), "IF EQ RTS , ELSE R0 = R1 + R2");
+        assert_eq!(decode_instruction(0x0a00_0000_0000), "IF EQ RTS");
+        assert_eq!(decode_instruction(0x0800_0000_0000), "IF EQ JUMP (M8,I8)");
+    }
+
     #[test]
     fn words_no_instruction_reads_illegal() {
         let call_la = 0x06u64 << 40 | 1 << 39 | 31 << 33 | 1 << 38;
@@ -2849,7 +2974,7 @@ pub(crate) mod tests {
         }
         // Their legal neighbours still read.
         assert_eq!(decode_instruction(0x06u64 << 40 | 31 << 33 | 1 << 38), "JUMP 0x000000 (LA)");
-        assert_eq!(decode_instruction(0x0a3e_0300_0000), "RTS (LR)");
+        assert_eq!(decode_instruction(0x0a3e_0100_0000), "RTS (LR)");
         assert_eq!(decode_instruction(0x503e_0031_0000), "R0=DM (I0,M0) (BWSE)");
         let visa = |b: &[u8]| crate::visa::disassemble_visa(b, 0, decode_instruction)[0].text.clone();
         for b in [
@@ -2857,7 +2982,7 @@ pub(crate) mod tests {
             &[0x6e, 0xff, 0x56, 0x3d],       // Type 4b: dm (i7,-0x16)=r12 (swse)
             &[0x0b, 0x81],                   // Type 11c: if eq rti (lr)
         ] {
-            assert!(visa(b).starts_with("???"), "{b:02x?}: {}", visa(b));
+            assert!(visa(b).starts_with("illegal"), "{b:02x?}: {}", visa(b));
         }
         // Type 9b: call (m9,i12) (db) (ci), which the board traps on
         // (visa::tests::visa_32_words_the_board_refuses_are_illegal).
@@ -2872,7 +2997,7 @@ pub(crate) mod tests {
         // Type 7b's fixed bits (Figure 14-20): NW, SW, 0111111.
         assert_eq!(visa(&[0x04, 0x3e, 0xd8, 0x3f]), "i3=modify (i3,m3)");
         for b in [[0x04u8, 0xbe, 0xd8, 0x3f], [0x04, 0x3e, 0xd8, 0xbf], [0x04, 0x3e, 0xd8, 0x38]] {
-            assert!(visa(&b).starts_with("???"), "{b:02x?}: {}", visa(&b));
+            assert!(visa(&b).starts_with("illegal"), "{b:02x?}: {}", visa(&b));
         }
     }
 }
