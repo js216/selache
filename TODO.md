@@ -107,13 +107,6 @@
    charge it, so the budget bounds work, not depth squared.
    Found-by: code baseline over the last 21 selcc commits (item 152)
 
-207. [tooling] The workspace tests leave their temp dirs in /tmp
-   (seld_test_*, selcc_it_*, selas_it_*, selload_it_*): 16,800 dirs,
-   1.7 GB of tmpfs, had piled up by 2026-12-31.  /tmp is memory on
-   the test machines.  Make every test remove its dir however it
-   ends (a drop guard, also on panic), sweep all crates and xtest
-   scripts, and add a check that a full test run leaves nothing.
-
 199. [tooling] Diagnostics past the parser are placed at their
    statement's first line, not at the operand: an `if` whose second
    line compares a void call is reported on the `if` line
