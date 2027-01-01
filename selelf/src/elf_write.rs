@@ -733,7 +733,7 @@ impl ElfWriter {
                     sh_offset: rela_file_offs[i] as u32,
                     sh_size: rela_data.len() as u32,
                     sh_link: symtab_shidx as u32,
-                    sh_info: sec_idx as u32,
+                    sh_info: sec_idx,
                     sh_addralign: 4,
                     sh_entsize: RELA_ENTRY_SIZE as u32,
                 },

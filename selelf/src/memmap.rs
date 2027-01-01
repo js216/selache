@@ -36,7 +36,7 @@ pub fn nw_to_byte(a: u32) -> Option<u32> {
 /// The normal-word address of byte `b`, or `None` where no normal word
 /// reaches it.  Only a byte on a four-byte boundary starts a word.
 pub fn byte_to_nw(b: u32) -> Option<u32> {
-    if b % 4 != 0 {
+    if !b.is_multiple_of(4) {
         return None;
     }
     NW_SPACE[..7]
@@ -139,7 +139,7 @@ pub fn byte_to_code(kind: CodeKind, b: u32) -> Option<u32> {
     CODE_SPACE
         .iter()
         .filter(|&&(k, _, _, _)| k == kind)
-        .find(|&&(_, lo, hi, base)| b >= base && b - base < (hi - lo) * n && (b - base) % n == 0)
+        .find(|&&(_, lo, hi, base)| b >= base && b - base < (hi - lo) * n && (b - base).is_multiple_of(n))
         .map(|&(_, lo, _, base)| lo + (b - base) / n)
 }
 

@@ -249,7 +249,7 @@ mod tests {
         assert_eq!(read(&data).unwrap().members.len(), 2);
         for cut in 9..data.len() {
             // A cut on the last member's pad byte leaves it whole.
-            if cut == data.len() - 1 && data.len() % 2 == 0 && data[cut] == b'\n' {
+            if cut == data.len() - 1 && data.len().is_multiple_of(2) && data[cut] == b'\n' {
                 continue;
             }
             assert!(read(&data[..cut]).is_err(), "cut at {cut} of {}", data.len());

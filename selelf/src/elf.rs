@@ -408,7 +408,7 @@ pub fn section_headers(data: &[u8], hdr: &Elf32Header) -> Result<Vec<Elf32Shdr>>
     let mut sections = Vec::with_capacity(hdr.shnum.min(data.len() / 40 + 1));
     for i in 0..hdr.shnum {
         let off = (hdr.e_shoff as usize)
-            .checked_add(i.checked_mul(ent).unwrap_or(usize::MAX))
+            .checked_add(i.saturating_mul(ent))
             .filter(|off| off.checked_add(ent).is_some_and(|end| end <= data.len()))
             .ok_or_else(|| Error::InvalidElf("section header out of bounds".into()))?;
         sections.push(parse_section_header(&data[off..], hdr.ei_data));
