@@ -6,7 +6,8 @@ use selelf::elf::{
     self, Elf32Rela, R_SHARC_ADDR32, R_SHARC_ADDR_VAR, R_SHARC_DATA16, R_SHARC_DATA32,
     R_SHARC_DATA6, R_SHARC_DATA7, R_SHARC_DM_ADDR32, R_SHARC_NONE, R_SHARC_PCREL, R_SHARC_PM24,
     R_SHARC_EXPR_ADD, R_SHARC_EXPR_CONST, R_SHARC_EXPR_PUSH, R_SHARC_EXPR_SUB, R_SHARC_PM32,
-    R_SHARC_PM_LOOP16, R_SHARC_PM_PCREL24, R_SHARC_PM_PCREL6, SHN_UNDEF, SHT_RELA, STB_LOCAL,
+    R_SHARC_PM_LOOP16, R_SHARC_PM_PCREL24, R_SHARC_PM_PCREL6, SHN_UNDEF, SHT_REL, SHT_RELA,
+    STB_LOCAL,
 };
 
 use selinstr::seq::SeqAddr;
@@ -343,6 +344,19 @@ pub fn apply_relocations(
     // Patching changes the sections' bytes, not which is where.
     let index = PlacedIndex::new(placed);
     for (obj_idx, obj) in objects.iter().enumerate() {
+        // A REL table (relocations whose addends are in the bytes they
+        // patch, which another toolchain may write) over a section in
+        // the image: its relocations used to be dropped without a word.
+        for (i, sec) in obj.sections.iter().enumerate() {
+            if sec.sh_type == SHT_REL && sec.sh_size != 0 && index.get(obj_idx, sec.sh_info as usize).is_some() {
+                let name = obj.section_names.get(i).map_or("", String::as_str);
+                let home = obj.section_names.get(sec.sh_info as usize).map_or("", String::as_str);
+                return Err(Error::Relocation(format!(
+                    "`{}`: REL section `{name}` (relocations without addends) of `{home}`: only RELA relocations are supported",
+                    obj.path
+                )));
+            }
+        }
         let rela_groups = collect_relas(obj);
         let syms = crate::resolve::read_symbols(obj);
 

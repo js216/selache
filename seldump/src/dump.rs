@@ -25,23 +25,12 @@ struct ElfCtx<'a> {
     shstrtab: &'a [u8],
 }
 
-/// Top-level dump entry point for a single ELF object.
-pub fn dump_elf(data: &[u8], opts: &Options, w: &mut dyn Write) -> io::Result<()> {
-    let header = match elf::parse_header(data) {
-        Ok(h) => h,
-        Err(e) => {
-            writeln!(w, "error: {e}")?;
-            return Ok(());
-        }
-    };
-
-    let sections = match parse_all_sections(data, &header) {
-        Ok(s) => s,
-        Err(e) => {
-            writeln!(w, "error: {e}")?;
-            return Ok(());
-        }
-    };
+/// Top-level dump entry point for a single ELF object.  A file whose
+/// header or section header table cannot be read is an error (it used
+/// to be a line on standard output and exit status 0).
+pub fn dump_elf(data: &[u8], opts: &Options, w: &mut dyn Write) -> crate::error::Result<()> {
+    let header = elf::parse_header(data)?;
+    let sections = parse_all_sections(data, &header)?;
     let shstrtab = get_shstrtab(data, &header, &sections);
 
     let ctx = ElfCtx {
@@ -51,7 +40,7 @@ pub fn dump_elf(data: &[u8], opts: &Options, w: &mut dyn Write) -> io::Result<()
         shstrtab,
     };
 
-    let show_section_headers = opts.show_section_headers || !opts.has_display_option();
+    let show_section_headers = opts.show_section_headers || !opts.has_elf_display_option();
 
     if opts.show_file_header {
         dump_file_header(&ctx, w)?;
@@ -164,7 +153,12 @@ pub fn dump_program_headers(
     )?;
     writeln!(w)?;
     for phdr in phdrs {
-        let type_name = elf::phdr_type_name(phdr.p_type).to_lowercase();
+        // A type with no name (processor- or OS-specific) shows its
+        // number; all of them used to be "unknown".
+        let type_name = match elf::phdr_type_name(phdr.p_type) {
+            "UNKNOWN" => format!("{:#x}", phdr.p_type),
+            n => n.to_lowercase(),
+        };
         let flags = format_phdr_flags(phdr.p_flags);
         writeln!(
             w,
@@ -189,8 +183,8 @@ fn format_phdr_flags(flags: u32) -> String {
 }
 
 /// Return a lowercase section type name.
-fn section_type_name_lower(sh_type: u32) -> &'static str {
-    match sh_type {
+fn section_type_name_lower(sh_type: u32) -> String {
+    let name = match sh_type {
         elf::SHT_NULL => "null",
         elf::SHT_PROGBITS => "progbits",
         elf::SHT_SYMTAB => "symtab",
@@ -205,10 +199,15 @@ fn section_type_name_lower(sh_type: u32) -> &'static str {
         elf::SHT_DYNSYM => "dynsym",
         elf::SHT_INIT_ARRAY => "init_array",
         elf::SHT_FINI_ARRAY => "fini_array",
+        16 => "preinit_array",
+        17 => "group",
+        elf::SHT_SYMTAB_SHNDX => "symtab_shndx",
         elf::SHT_SHARC_SYMCONSTR => "symconstr",
         elf::SHT_SHARC_SEG_INFO => "seg info",
-        _ => "unknown",
-    }
+        // Its number: every other type used to be "unknown".
+        _ => return format!("{sh_type:#x}"),
+    };
+    name.to_string()
 }
 
 /// Dump section header table.
@@ -259,34 +258,34 @@ fn dump_notes(ctx: &ElfCtx<'_>, w: &mut dyn Write) -> io::Result<()> {
     Ok(())
 }
 
+/// The notes of a note section (gABI "Note Section"): each a 12-byte
+/// header (name size, descriptor size, type), the name and the
+/// descriptor, each padded to 4 bytes.  A note running past the section
+/// says so and ends the list (it used to show an empty name or no bytes,
+/// as a note without them; stray bytes at the end went unshown).
 fn dump_note_data(data: &[u8], endian: elf::Endian, w: &mut dyn Write) -> io::Result<()> {
     let mut pos = 0;
-    while pos + 12 <= data.len() {
+    while pos < data.len() {
+        if pos + 12 > data.len() {
+            writeln!(w, "  {} stray bytes at {pos:#x}", data.len() - pos)?;
+            break;
+        }
         let namesz = endian.read_u32(&data[pos..]) as usize;
         let descsz = endian.read_u32(&data[pos + 4..]) as usize;
         let note_type = endian.read_u32(&data[pos + 8..]);
-        pos += 12;
-
-        // Read name (aligned to 4)
-        let name_end = pos + namesz;
-        let name = if namesz > 0 && name_end <= data.len() {
-            let s = std::str::from_utf8(&data[pos..name_end])
-                .unwrap_or("")
-                .trim_end_matches('\0');
-            s.to_string()
-        } else {
-            String::new()
-        };
-        pos = align4(pos + namesz);
-
-        // Read descriptor (aligned to 4)
-        let desc_end = pos + descsz;
-        let desc = if descsz > 0 && desc_end <= data.len() {
-            &data[pos..desc_end]
-        } else {
-            &[]
-        };
-        pos = align4(pos + descsz);
+        let name_at = pos + 12;
+        let desc_at = align4(name_at + namesz);
+        if name_at + namesz > data.len() || desc_at + descsz > data.len() {
+            writeln!(
+                w,
+                "  note at {pos:#x} of name size {namesz:#x} and descriptor size {descsz:#x} runs past the section"
+            )?;
+            break;
+        }
+        let name = String::from_utf8_lossy(&data[name_at..name_at + namesz]);
+        let name = name.trim_end_matches('\0');
+        let desc = &data[desc_at..desc_at + descsz];
+        pos = align4(desc_at + descsz);
 
         write!(w, "  owner {name}, type {note_type}")?;
         if desc.is_empty() {
@@ -609,7 +608,8 @@ fn dump_symbol_table(
             ndx = ndx_str,
             val = sym.st_value,
             size = sym.st_size,
-            flags = 0u32,
+            // st_other: this printed 0 for every symbol.
+            flags = sym.st_other,
         )?;
     }
     Ok(())
@@ -633,6 +633,8 @@ fn format_shndx(shndx: u32) -> String {
         "UNDEF".to_string()
     } else if shndx == elf::SHN_ABS {
         "ABS".to_string()
+    } else if shndx == elf::SHN_COMMON {
+        "COMMON".to_string()
     } else if elf::is_real_shndx(shndx) {
         format!("{:08x}", shndx)
     } else {
@@ -641,24 +643,28 @@ fn format_shndx(shndx: u32) -> String {
 }
 
 /// Lowercase symbol type name.
-fn symbol_type_lower(stype: u8) -> &'static str {
+fn symbol_type_lower(stype: u8) -> String {
     match stype {
-        elf::STT_NOTYPE => "none",
-        elf::STT_OBJECT => "object",
-        elf::STT_FUNC => "function",
-        elf::STT_SECTION => "section",
-        elf::STT_FILE => "file",
-        _ => "unknown",
+        elf::STT_NOTYPE => "none".into(),
+        elf::STT_OBJECT => "object".into(),
+        elf::STT_FUNC => "function".into(),
+        elf::STT_SECTION => "section".into(),
+        elf::STT_FILE => "file".into(),
+        5 => "common".into(),
+        6 => "tls".into(),
+        // Its number: these used to be "unknown".
+        _ => format!("{stype}"),
     }
 }
 
 /// Lowercase symbol bind name.
-fn symbol_bind_lower(bind: u8) -> &'static str {
+fn symbol_bind_lower(bind: u8) -> String {
     match bind {
-        elf::STB_LOCAL => "local",
-        elf::STB_GLOBAL => "global",
-        elf::STB_WEAK => "weak",
-        _ => "unknown",
+        elf::STB_LOCAL => "local".into(),
+        elf::STB_GLOBAL => "global".into(),
+        elf::STB_WEAK => "weak".into(),
+        // Its number: these used to be "unknown".
+        _ => format!("{bind}"),
     }
 }
 
@@ -1294,13 +1300,27 @@ fn member_name_at_offset(archive_data: &[u8], offset: u32, extnames: &[u8]) -> S
     raw_name.strip_suffix('/').unwrap_or(raw_name).to_string()
 }
 
+/// List an archive's members, in order, with their sizes in bytes.
+pub fn dump_archive_members(archive: &Archive, w: &mut dyn Write) -> io::Result<()> {
+    writeln!(w, "\n== archive members ==\n")?;
+    writeln!(w, "    size  name")?;
+    for member in &archive.members {
+        writeln!(w, "{:8}  {}", member.data.len(), member.name)?;
+    }
+    Ok(())
+}
+
 /// Dump an archive, dispatching to dump_elf for each matching member.
+///
+/// A member need not be an ELF file: one of no bytes or without the ELF
+/// magic says so and the dump goes on; a damaged ELF member is an error
+/// that names it.
 pub fn dump_archive(
     archive: &Archive,
     member_pattern: Option<&str>,
     opts: &Options,
     w: &mut dyn Write,
-) -> io::Result<()> {
+) -> crate::error::Result<()> {
     for member in &archive.members {
         let matches = match member_pattern {
             Some(pat) => glob::matches(pat, &member.name),
@@ -1308,7 +1328,15 @@ pub fn dump_archive(
         };
         if matches {
             writeln!(w, "\n== archive member {} ==", member.name)?;
-            dump_elf(&member.data, opts, w)?;
+            if member.data.is_empty() {
+                writeln!(w, "\n(empty)")?;
+            } else if !member.data.starts_with(b"\x7fELF") {
+                writeln!(w, "\n(not an ELF file)")?;
+            } else {
+                dump_elf(&member.data, opts, w).map_err(|e| {
+                    crate::error::Error::Usage(format!("archive member {}: {e}", member.name))
+                })?;
+            }
         }
     }
     Ok(())

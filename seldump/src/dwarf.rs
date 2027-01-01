@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0
-// dwarf.rs --- DWARF2 debug section renderers
+// dwarf.rs --- DWARF 2 to 4 debug section renderers
 // Copyright (c) 2026 Jakob Kastelic
 
-//! DWARF2 debug section renderers.
+//! DWARF 2 to 4 debug section renderers.
 //!
 //! Provides structured rendering for `.debug_abbrev`, `.debug_info`,
 //! and `.debug_line` sections.
@@ -17,26 +17,48 @@ use selelf::elf::{self, Elf32Shdr, Endian};
 
 /// Decode an unsigned LEB128 value from `data[pos..]`.
 /// Returns `(value, bytes_consumed)`.
+/// Bits past 64 are dropped, but every byte of the number is consumed:
+/// a number padded past ten bytes (a valid encoding) used to end at the
+/// tenth, and its last bytes were read as what follows it.
 fn decode_uleb128(data: &[u8], pos: usize) -> (u64, usize) {
     let mut result: u64 = 0;
     let mut shift: u32 = 0;
     let mut i = pos;
-    loop {
-        if i >= data.len() {
-            break;
-        }
+    while i < data.len() {
         let byte = data[i];
         i += 1;
-        result |= u64::from(byte & 0x7f) << shift;
+        if shift < 64 {
+            result |= u64::from(byte & 0x7f) << shift;
+        }
         if byte & 0x80 == 0 {
             break;
         }
-        shift += 7;
-        if shift >= 64 {
+        shift = shift.saturating_add(7);
+    }
+    (result, i - pos)
+}
+
+/// Decode a signed LEB128 value from `data[pos..]` (DW_FORM_sdata used
+/// to be read as unsigned, so -1 showed as 0x7f).
+fn decode_sleb128(data: &[u8], pos: usize) -> i64 {
+    let mut result: i64 = 0;
+    let mut shift: u32 = 0;
+    let mut i = pos;
+    while i < data.len() {
+        let byte = data[i];
+        i += 1;
+        if shift < 64 {
+            result |= i64::from(byte & 0x7f) << shift;
+        }
+        shift = shift.saturating_add(7);
+        if byte & 0x80 == 0 {
+            if shift < 64 && byte & 0x40 != 0 {
+                result |= -1i64 << shift;
+            }
             break;
         }
     }
-    (result, i - pos)
+    result
 }
 
 // ---------------------------------------------------------------------------
@@ -103,6 +125,10 @@ fn dw_tag_name(tag: u64) -> &'static str {
         0x3d => "DW_TAG_imported_unit",
         0x3f => "DW_TAG_condition",
         0x40 => "DW_TAG_shared_type",
+        // DWARF 4
+        0x41 => "DW_TAG_type_unit",
+        0x42 => "DW_TAG_rvalue_reference_type",
+        0x43 => "DW_TAG_template_alias",
         _ => "",
     }
 }
@@ -200,6 +226,13 @@ fn dw_at_name(at: u64) -> &'static str {
         0x66 => "DW_AT_elemental",
         0x67 => "DW_AT_pure",
         0x68 => "DW_AT_recursive",
+        // DWARF 4
+        0x69 => "DW_AT_signature",
+        0x6a => "DW_AT_main_subprogram",
+        0x6b => "DW_AT_data_bit_offset",
+        0x6c => "DW_AT_const_expr",
+        0x6d => "DW_AT_enum_class",
+        0x6e => "DW_AT_linkage_name",
         _ => "",
     }
 }
@@ -244,6 +277,11 @@ fn dw_form_name(form: u64) -> &'static str {
         0x14 => "DW_FORM_ref8",
         0x15 => "DW_FORM_ref_udata",
         0x16 => "DW_FORM_indirect",
+        // DWARF 4
+        0x17 => "DW_FORM_sec_offset",
+        0x18 => "DW_FORM_exprloc",
+        0x19 => "DW_FORM_flag_present",
+        0x20 => "DW_FORM_ref_sig8",
         _ => "",
     }
 }
@@ -281,6 +319,7 @@ fn dw_lang_name(lang: u64) -> &'static str {
         0x11 => "DW_LANG_ObjC_plus_plus",
         0x12 => "DW_LANG_UPC",
         0x13 => "DW_LANG_D",
+        0x14 => "DW_LANG_Python",
         _ => "",
     }
 }
@@ -328,7 +367,7 @@ struct AbbrevEntry {
     attrs: Vec<AbbrevAttr>,
 }
 
-/// Parse the entire `.debug_abbrev` section into a list of abbreviation entries.
+/// Parse one abbreviation table (up to its 0 entry) into its entries.
 fn parse_abbrev_table(data: &[u8]) -> Vec<AbbrevEntry> {
     let mut entries = Vec::new();
     let mut pos = 0;
@@ -382,18 +421,19 @@ fn find_abbrev(table: &[AbbrevEntry], number: u64) -> Option<&AbbrevEntry> {
 // .debug_abbrev renderer
 // ---------------------------------------------------------------------------
 
-/// Render the `.debug_abbrev` section.
+/// Render the `.debug_abbrev` section: every table in it, each entry
+/// followed by the 0 that ends its table.  (This stopped at the first
+/// table's end, so only the first unit's abbreviations showed.)  An
+/// entry the section ends inside says so.
 pub fn dump_debug_abbrev(data: &[u8], w: &mut dyn Write) -> io::Result<()> {
     let mut pos: usize = 0;
-    loop {
-        if pos >= data.len() {
-            break;
-        }
+    while pos < data.len() {
         let entry_start = pos;
         let (number, n) = decode_uleb128(data, pos);
         pos += n;
         if number == 0 {
-            break;
+            writeln!(w, "{entry_start:08x}: 0")?;
+            continue;
         }
         writeln!(w, "{entry_start:08x}: {number:#x} {{")?;
 
@@ -408,21 +448,24 @@ pub fn dump_debug_abbrev(data: &[u8], w: &mut dyn Write) -> io::Result<()> {
         }
 
         if pos >= data.len() {
+            writeln!(w, "{pos:08x}: (cut short)")?;
             break;
         }
         let children_pos = pos;
         let children = data[pos];
         pos += 1;
-        let children_str = if children != 0 {
-            "DW_CHILDREN_yes"
-        } else {
-            "DW_CHILDREN_no"
-        };
-        writeln!(w, "{children_pos:08x}:   {children_str}")?;
+        // DWARF has two values; another one shows its number (it used
+        // to be "yes").
+        match children {
+            0 => writeln!(w, "{children_pos:08x}:   DW_CHILDREN_no")?,
+            1 => writeln!(w, "{children_pos:08x}:   DW_CHILDREN_yes")?,
+            c => writeln!(w, "{children_pos:08x}:   {c:#04x}")?,
+        }
 
         loop {
             if pos >= data.len() {
-                break;
+                writeln!(w, "{pos:08x}: (cut short)")?;
+                return Ok(());
             }
             let attr_pos = pos;
             let (at, n) = decode_uleb128(data, pos);
@@ -445,243 +488,120 @@ pub fn dump_debug_abbrev(data: &[u8], w: &mut dyn Write) -> io::Result<()> {
 // .debug_info renderer
 // ---------------------------------------------------------------------------
 
-/// Compute the byte size consumed by reading one attribute value of the given form.
-/// Returns `None` if the form is unknown or the data is truncated.
-fn form_value_size(
-    form: u64,
-    data: &[u8],
-    pos: usize,
-    address_size: u8,
+/// What an attribute value is read with: the unit's address size and the
+/// size of a DW_FORM_ref_addr (the address size in DWARF 2, an offset of
+/// 4 bytes from DWARF 3 on).
+#[derive(Clone, Copy)]
+struct Unit {
     endian: Endian,
-) -> Option<usize> {
+    address_size: u8,
+    ref_addr_size: u8,
+}
+
+/// `n` bytes at `pos` as an unsigned number in the unit's byte order, if
+/// the data holds them.
+fn read_uint(data: &[u8], pos: usize, n: usize, endian: Endian) -> Option<u64> {
+    let b = data.get(pos..pos.checked_add(n)?)?;
+    let mut v: u64 = 0;
+    for k in 0..n {
+        let byte = if matches!(endian, Endian::Little) { b[n - 1 - k] } else { b[k] };
+        v = v.checked_shl(8).unwrap_or(0) | u64::from(byte);
+    }
+    Some(v)
+}
+
+/// A LEB128 number at `pos` and its length, if it ends inside `data`.
+fn read_leb(data: &[u8], pos: usize) -> Option<(u64, usize)> {
+    let (v, n) = decode_uleb128(data, pos);
+    let last = pos + n;
+    if n == 0 || data[last - 1] & 0x80 != 0 {
+        return None;
+    }
+    Some((v, n))
+}
+
+/// A number of `n` bytes in hex with all its digits.
+fn hex_width(v: u64, n: usize) -> String {
+    format!("{v:#0w$x}", w = 2 + 2 * n)
+}
+
+/// A block of `len` bytes at `pos`, after its length's `hdr` bytes.
+fn read_block(data: &[u8], pos: usize, hdr: usize, len: u64) -> Option<(String, usize)> {
+    let start = pos + hdr;
+    let end = start.checked_add(usize::try_from(len).ok()?)?;
+    let bytes = data.get(start..end)?;
+    let mut s = format!("{len} bytes:");
+    for &b in bytes {
+        s.push_str(&format!(" {b:02x}"));
+    }
+    Some((s, end - pos))
+}
+
+/// Read the value of attribute `at` of form `form` at `data[pos..]`: its
+/// text and its size in bytes, or None when the form is unknown or the
+/// value runs past the end of `data` (the unit).
+///
+/// This replaces a size function and a text function that disagreed:
+/// DW_FORM_sdata was read as unsigned, DW_FORM_ref_udata, ref8, addr of
+/// other than 4 bytes and DW_FORM_indirect had no text ("???"), and
+/// DW_FORM_ref_addr took the address size in every DWARF version.
+fn read_attr(at: u64, form: u64, data: &[u8], pos: usize, u: Unit) -> Option<(String, usize)> {
+    let fixed = |n: usize| read_uint(data, pos, n, u.endian).map(|v| (v, n));
+    let constant = |n: usize| fixed(n).map(|(v, n)| (format_known_constant(at, v, hex_width(v, n)), n));
     match form {
-        0x01 => Some(address_size as usize), // DW_FORM_addr
+        0x01 => fixed(u.address_size as usize).map(|(v, n)| (hex_width(v, n), n)),
         0x03 => {
-            // DW_FORM_block2: u16 length + block
-            if pos + 2 > data.len() {
-                return None;
-            }
-            let len = endian.read_u16(&data[pos..]) as usize;
-            Some(2 + len)
+            let len = read_uint(data, pos, 2, u.endian)?;
+            read_block(data, pos, 2, len)
         }
         0x04 => {
-            // DW_FORM_block4: u32 length + block
-            if pos + 4 > data.len() {
-                return None;
-            }
-            let len = endian.read_u32(&data[pos..]) as usize;
-            Some(4 + len)
+            let len = read_uint(data, pos, 4, u.endian)?;
+            read_block(data, pos, 4, len)
         }
-        0x05 => Some(2), // DW_FORM_data2
-        0x06 => Some(4), // DW_FORM_data4
-        0x07 => Some(8), // DW_FORM_data8
+        0x05 => constant(2),
+        0x06 => constant(4),
+        0x07 => constant(8),
         0x08 => {
-            // DW_FORM_string: null-terminated
-            let start = pos;
-            let mut p = pos;
-            while p < data.len() && data[p] != 0 {
-                p += 1;
-            }
-            if p < data.len() {
-                Some(p - start + 1) // include null
-            } else {
-                Some(p - start)
-            }
+            let rest = data.get(pos..)?;
+            let nul = rest.iter().position(|&b| b == 0)?;
+            Some((format!("\"{}\"", String::from_utf8_lossy(&rest[..nul])), nul + 1))
         }
-        0x09 => {
-            // DW_FORM_block: ULEB128 length + block
-            let (len, n) = decode_uleb128(data, pos);
-            Some(n + len as usize)
+        0x09 | 0x18 => {
+            // DW_FORM_block, DW_FORM_exprloc (DWARF 4): a ULEB128 length.
+            let (len, n) = read_leb(data, pos)?;
+            read_block(data, pos, n, len)
         }
         0x0a => {
-            // DW_FORM_block1: u8 length + block
-            if pos >= data.len() {
+            let len = read_uint(data, pos, 1, u.endian)?;
+            read_block(data, pos, 1, len)
+        }
+        0x0b => constant(1),
+        0x0c => fixed(1).map(|(v, n)| (if v != 0 { "yes" } else { "no" }.to_string(), n)),
+        0x0d => {
+            let (_, n) = read_leb(data, pos)?;
+            let s = decode_sleb128(data, pos);
+            let text = if s < 0 { format!("-{:#x}", s.unsigned_abs()) } else { format!("{s:#x}") };
+            Some((text, n))
+        }
+        0x0e | 0x17 => fixed(4).map(|(v, n)| (hex_width(v, n), n)),
+        0x0f => read_leb(data, pos).map(|(v, n)| (format_known_constant(at, v, format!("{v:#x}")), n)),
+        0x10 => fixed(u.ref_addr_size as usize).map(|(v, n)| (hex_width(v, n), n)),
+        0x11 => fixed(1).map(|(v, n)| (hex_width(v, n), n)),
+        0x12 => fixed(2).map(|(v, n)| (hex_width(v, n), n)),
+        0x13 => fixed(4).map(|(v, n)| (hex_width(v, n), n)),
+        0x14 | 0x20 => fixed(8).map(|(v, n)| (hex_width(v, n), n)),
+        0x15 => read_leb(data, pos).map(|(v, n)| (format!("{v:#x}"), n)),
+        0x16 => {
+            // DW_FORM_indirect: the form itself comes first, as a ULEB128.
+            let (f, n) = read_leb(data, pos)?;
+            if f == 0x16 {
                 return None;
             }
-            let len = data[pos] as usize;
-            Some(1 + len)
+            let (s, m) = read_attr(at, f, data, pos + n, u)?;
+            Some((s, n + m))
         }
-        0x0b => Some(1), // DW_FORM_data1
-        0x0c => Some(1), // DW_FORM_flag
-        0x0d => {
-            // DW_FORM_sdata: SLEB128
-            let (_, n) = decode_uleb128(data, pos); // same byte consumption
-            Some(n)
-        }
-        0x0e => Some(4), // DW_FORM_strp (offset into .debug_str)
-        0x0f => {
-            // DW_FORM_udata: ULEB128
-            let (_, n) = decode_uleb128(data, pos);
-            Some(n)
-        }
-        0x10 => Some(address_size as usize), // DW_FORM_ref_addr
-        0x11 => Some(1),                     // DW_FORM_ref1
-        0x12 => Some(2),                     // DW_FORM_ref2
-        0x13 => Some(4),                     // DW_FORM_ref4
-        0x14 => Some(8),                     // DW_FORM_ref8
-        0x15 => {
-            // DW_FORM_ref_udata: ULEB128
-            let (_, n) = decode_uleb128(data, pos);
-            Some(n)
-        }
+        0x19 => Some(("yes".to_string(), 0)),
         _ => None,
-    }
-}
-
-/// Read a null-terminated string from `data[pos..]`.
-fn read_cstring(data: &[u8], pos: usize) -> &str {
-    let start = pos;
-    let mut end = pos;
-    while end < data.len() && data[end] != 0 {
-        end += 1;
-    }
-    std::str::from_utf8(&data[start..end]).unwrap_or("<invalid>")
-}
-
-/// Format an attribute value for display.
-/// Some well-known attributes get symbolic rendering (language, encoding).
-fn format_attr_value(
-    at: u64,
-    form: u64,
-    data: &[u8],
-    pos: usize,
-    endian: Endian,
-    address_size: u8,
-) -> String {
-    match form {
-        0x08 => {
-            // DW_FORM_string
-            let s = read_cstring(data, pos);
-            format!("\"{s}\"")
-        }
-        0x0b => {
-            // DW_FORM_data1
-            if pos >= data.len() {
-                return "???".to_string();
-            }
-            let val = data[pos];
-            format_known_constant(at, val as u64, format!("{val:#04x}"))
-        }
-        0x05 => {
-            // DW_FORM_data2
-            if pos + 2 > data.len() {
-                return "???".to_string();
-            }
-            let val = endian.read_u16(&data[pos..]);
-            format_known_constant(at, val as u64, format!("{val:#06x}"))
-        }
-        0x06 | 0x0e => {
-            // DW_FORM_data4 / DW_FORM_strp
-            if pos + 4 > data.len() {
-                return "???".to_string();
-            }
-            let val = endian.read_u32(&data[pos..]);
-            format!("{val:#010x}")
-        }
-        0x07 => {
-            // DW_FORM_data8
-            if pos + 8 > data.len() {
-                return "???".to_string();
-            }
-            let lo = endian.read_u32(&data[pos..]) as u64;
-            let hi = endian.read_u32(&data[pos + 4..]) as u64;
-            let val = if matches!(endian, Endian::Little) {
-                lo | (hi << 32)
-            } else {
-                (lo << 32) | hi
-            };
-            format!("{val:#018x}")
-        }
-        0x01 | 0x10 if address_size == 4 => {
-            // DW_FORM_addr / DW_FORM_ref_addr
-            if pos + 4 > data.len() {
-                return "???".to_string();
-            }
-            let val = endian.read_u32(&data[pos..]);
-            format!("{val:#010x}")
-        }
-        0x0c => {
-            // DW_FORM_flag
-            if pos >= data.len() {
-                return "???".to_string();
-            }
-            let val = data[pos];
-            if val != 0 {
-                "yes".to_string()
-            } else {
-                "no".to_string()
-            }
-        }
-        0x0f => {
-            // DW_FORM_udata
-            let (val, _) = decode_uleb128(data, pos);
-            format_known_constant(at, val, format!("{val:#x}"))
-        }
-        0x0d => {
-            // DW_FORM_sdata
-            let (val, _) = decode_uleb128(data, pos);
-            format!("{:#x}", val as i64)
-        }
-        0x11 => {
-            // DW_FORM_ref1
-            if pos >= data.len() {
-                return "???".to_string();
-            }
-            let val = data[pos];
-            format!("{val:#04x}")
-        }
-        0x12 => {
-            // DW_FORM_ref2
-            if pos + 2 > data.len() {
-                return "???".to_string();
-            }
-            let val = endian.read_u16(&data[pos..]);
-            format!("{val:#06x}")
-        }
-        0x13 => {
-            // DW_FORM_ref4
-            if pos + 4 > data.len() {
-                return "???".to_string();
-            }
-            let val = endian.read_u32(&data[pos..]);
-            format!("{val:#010x}")
-        }
-        0x09 | 0x0a | 0x03 | 0x04 => {
-            // DW_FORM_block, block1, block2, block4
-            let (block_len, header_size) = match form {
-                0x0a => {
-                    if pos >= data.len() {
-                        return "???".to_string();
-                    }
-                    (data[pos] as usize, 1)
-                }
-                0x03 => {
-                    if pos + 2 > data.len() {
-                        return "???".to_string();
-                    }
-                    (endian.read_u16(&data[pos..]) as usize, 2)
-                }
-                0x04 => {
-                    if pos + 4 > data.len() {
-                        return "???".to_string();
-                    }
-                    (endian.read_u32(&data[pos..]) as usize, 4)
-                }
-                _ => {
-                    // DW_FORM_block (ULEB128 length)
-                    let (len, n) = decode_uleb128(data, pos);
-                    (len as usize, n)
-                }
-            };
-            let block_start = pos + header_size;
-            let block_end = (block_start + block_len).min(data.len());
-            let mut s = format!("{block_len} bytes:");
-            for &b in &data[block_start..block_end] {
-                s.push_str(&format!(" {b:02x}"));
-            }
-            s
-        }
-        _ => "???".to_string(),
     }
 }
 
@@ -729,10 +649,13 @@ fn format_known_constant(at: u64, val: u64, fallback: String) -> String {
     }
 }
 
-/// Render the `.debug_info` section.
+/// Render the `.debug_info` section: DWARF 2 to 4 units.
 ///
 /// `abbrev_data` is the raw bytes of the `.debug_abbrev` section needed
-/// to decode DIEs.
+/// to decode DIEs.  A unit's values are read inside the unit (they used
+/// to run on into the next one), a unit of another version is skipped
+/// rather than read with the wrong header, and a unit or value the
+/// section ends inside says so.
 pub fn dump_debug_info(
     data: &[u8],
     abbrev_data: &[u8],
@@ -741,59 +664,71 @@ pub fn dump_debug_info(
 ) -> io::Result<()> {
     let mut cu_offset: usize = 0;
     while cu_offset < data.len() {
-        if cu_offset + 11 > data.len() {
+        if cu_offset + 4 > data.len() {
+            writeln!(w, "{cu_offset:08x}: {} stray bytes", data.len() - cu_offset)?;
             break;
         }
-        // Compilation unit header
         let length = endian.read_u32(&data[cu_offset..]);
         writeln!(w, "{cu_offset:08x}: length = {length:#010x}")?;
+        if length == 0xffff_ffff {
+            writeln!(w, "{cu_offset:08x}: a 64-bit DWARF unit, not read")?;
+            break;
+        }
+        let mut cu_end = cu_offset + 4 + length as usize;
+        if cu_end > data.len() {
+            writeln!(w, "{cu_offset:08x}: the unit runs past the end of the section")?;
+            cu_end = data.len();
+        }
+        let unit = &data[..cu_end];
 
+        if cu_offset + 11 > cu_end {
+            writeln!(w, "{cu_offset:08x}: the unit is too short for its header")?;
+            cu_offset = cu_end;
+            continue;
+        }
         let version = endian.read_u16(&data[cu_offset + 4..]);
         writeln!(w, "{:08x}: version = {version:#06x}", cu_offset + 4)?;
+        if !(2..=4).contains(&version) {
+            writeln!(w, "{:08x}: DWARF version {version} not read", cu_offset + 4)?;
+            cu_offset = cu_end;
+            continue;
+        }
 
         let abbrev_offset = endian.read_u32(&data[cu_offset + 6..]);
         writeln!(w, "{:08x}: offset = {abbrev_offset:#010x}", cu_offset + 6)?;
 
         let address_size = data[cu_offset + 10];
-        writeln!(
-            w,
-            "{:08x}: address_size = {address_size:#04x}",
-            cu_offset + 10
-        )?;
+        writeln!(w, "{:08x}: address_size = {address_size:#04x}", cu_offset + 10)?;
 
-        // Parse abbrev table at the indicated offset
-        let abbrev_end = abbrev_data.len();
-        let abbrev_start = (abbrev_offset as usize).min(abbrev_end);
+        let abbrev_start = (abbrev_offset as usize).min(abbrev_data.len());
         let abbrev_table = parse_abbrev_table(&abbrev_data[abbrev_start..]);
+        let u = Unit {
+            endian,
+            address_size,
+            ref_addr_size: if version == 2 { address_size } else { 4 },
+        };
 
-        let cu_data_start = cu_offset + 11;
-        let cu_end = cu_offset + 4 + length as usize;
-        let cu_end = cu_end.min(data.len());
-
-        // Track nesting depth for indentation
         let mut depth: usize = 0;
-        let mut pos = cu_data_start;
-
-        while pos < cu_end {
+        let mut pos = cu_offset + 11;
+        'dies: while pos < cu_end {
             let die_offset = pos;
-            let (abbrev_num, n) = decode_uleb128(data, pos);
+            let Some((abbrev_num, n)) = read_leb(unit, pos) else {
+                writeln!(w, "{die_offset:08x}: (cut short)")?;
+                break;
+            };
             pos += n;
 
             if abbrev_num == 0 {
-                // Null entry -- decrease depth
+                // A null entry ends a list of children.
                 depth = depth.saturating_sub(1);
                 continue;
             }
 
-            let abbrev = match find_abbrev(&abbrev_table, abbrev_num) {
-                Some(a) => a,
-                None => {
-                    writeln!(w, "{die_offset:08x}: <unknown abbrev {abbrev_num}>")?;
-                    break;
-                }
+            let Some(abbrev) = find_abbrev(&abbrev_table, abbrev_num) else {
+                writeln!(w, "{die_offset:08x}: <unknown abbrev {abbrev_num}>")?;
+                break;
             };
 
-            // Print tag line with indentation
             let indent = build_indent(depth);
             let tag_name = dw_tag_name(abbrev.tag);
             if tag_name.is_empty() {
@@ -802,23 +737,21 @@ pub fn dump_debug_info(
                 writeln!(w, "{die_offset:08x}: {indent}--- {tag_name}")?;
             }
 
-            // Print attributes
             for attr in &abbrev.attrs {
-                let attr_offset = pos;
-                let val_str =
-                    format_attr_value(attr.at, attr.form, data, pos, endian, address_size);
                 let at_str = format_dw_at(attr.at);
                 let indent_attr = build_indent_attr(depth);
-                writeln!(w, "{attr_offset:08x}: {indent_attr}{at_str} = {val_str}")?;
-
-                // Advance pos past this attribute value
-                match form_value_size(attr.form, data, pos, address_size, endian) {
-                    Some(sz) => pos += sz,
+                match read_attr(attr.at, attr.form, unit, pos, u) {
+                    Some((val, size)) => {
+                        writeln!(w, "{pos:08x}: {indent_attr}{at_str} = {val}")?;
+                        pos += size;
+                    }
+                    None if dw_form_name(attr.form).is_empty() || attr.form == 0x16 => {
+                        writeln!(w, "{pos:08x}: {indent_attr}{at_str}: form {:#x} not read, the unit stops here", attr.form)?;
+                        break 'dies;
+                    }
                     None => {
-                        // Unknown form -- can't continue
-                        writeln!(w, "  <unknown form {:#x}, stopping>", attr.form)?;
-                        pos = cu_end;
-                        break;
+                        writeln!(w, "{pos:08x}: {indent_attr}{at_str}: (cut short)")?;
+                        break 'dies;
                     }
                 }
             }
@@ -858,135 +791,156 @@ fn build_indent_attr(depth: usize) -> String {
 // .debug_line renderer
 // ---------------------------------------------------------------------------
 
-/// Render the `.debug_line` section header, include directories,
-/// and file name entries.
+/// Render the `.debug_line` section's units (DWARF 2 to 4): each
+/// header, include directories and file name entries; the line number
+/// program itself is not shown.  DWARF 4's maximum_operations_per_
+/// instruction is read (it used to shift the rest of the header by a
+/// byte), line_base is signed, a unit of another version is skipped, and
+/// a unit the section ends inside says so.
 pub fn dump_debug_line(data: &[u8], endian: Endian, w: &mut dyn Write) -> io::Result<()> {
     let mut pos: usize = 0;
 
     while pos < data.len() {
         if pos + 4 > data.len() {
+            writeln!(w, "{pos:08x}: {} stray bytes", data.len() - pos)?;
             break;
         }
-
         let unit_start = pos;
-
         let total_length = endian.read_u32(&data[pos..]);
         writeln!(w, "{pos:08x}: total_length = {total_length:#010x}")?;
-        pos += 4;
-
-        let unit_end = (unit_start + 4 + total_length as usize).min(data.len());
-
-        if pos + 2 > unit_end {
+        if total_length == 0xffff_ffff {
+            writeln!(w, "{pos:08x}: a 64-bit DWARF unit, not read")?;
             break;
         }
-        let version = endian.read_u16(&data[pos..]);
+        pos += 4;
+        let mut unit_end = unit_start + 4 + total_length as usize;
+        if unit_end > data.len() {
+            writeln!(w, "{unit_start:08x}: the unit runs past the end of the section")?;
+            unit_end = data.len();
+        }
+        let unit = &data[..unit_end];
+        let cut = |w: &mut dyn Write, at: usize| writeln!(w, "{at:08x}: (cut short)");
+
+        let Some(version) = read_uint(unit, pos, 2, endian) else {
+            cut(w, pos)?;
+            pos = unit_end;
+            continue;
+        };
         writeln!(w, "{pos:08x}: version = {version:#06x}")?;
+        if !(2..=4).contains(&version) {
+            writeln!(w, "{pos:08x}: DWARF version {version} not read")?;
+            pos = unit_end;
+            continue;
+        }
         pos += 2;
 
-        if pos + 4 > unit_end {
-            break;
-        }
-        let prologue_length = endian.read_u32(&data[pos..]);
+        let Some(prologue_length) = read_uint(unit, pos, 4, endian) else {
+            cut(w, pos)?;
+            pos = unit_end;
+            continue;
+        };
         writeln!(w, "{pos:08x}: prologue_length = {prologue_length:#010x}")?;
         pos += 4;
 
-        if pos >= unit_end {
-            break;
+        let mut fields: Vec<&str> = vec!["minimum_instruction_length"];
+        if version >= 4 {
+            fields.push("maximum_operations_per_instruction");
         }
-        let min_insn_length = data[pos];
-        writeln!(
-            w,
-            "{pos:08x}: minimum_instruction_length = {min_insn_length:#04x}"
-        )?;
-        pos += 1;
-
-        if pos >= unit_end {
-            break;
-        }
-        let default_is_stmt = data[pos];
-        writeln!(w, "{pos:08x}: default_is_stmt = {default_is_stmt:#04x}")?;
-        pos += 1;
-
-        if pos >= unit_end {
-            break;
-        }
-        let line_base = data[pos] as i8;
-        writeln!(w, "{pos:08x}: line_base = {line_base:#04x}")?;
-        pos += 1;
-
-        if pos >= unit_end {
-            break;
-        }
-        let line_range = data[pos];
-        writeln!(w, "{pos:08x}: line_range = {line_range:#04x}")?;
-        pos += 1;
-
-        if pos >= unit_end {
-            break;
-        }
-        let opcode_base = data[pos];
-        writeln!(w, "{pos:08x}: opcode_base = {opcode_base:#04x}")?;
-        pos += 1;
-
-        // Standard opcode lengths
-        if opcode_base > 1 {
-            for i in 1..opcode_base {
-                if pos >= unit_end {
-                    break;
-                }
-                let len = data[pos];
-                writeln!(w, "{pos:08x}: standard_opcode_lengths[{i}] = {len}")?;
-                pos += 1;
+        fields.extend(["default_is_stmt", "line_base", "line_range", "opcode_base"]);
+        let mut opcode_base = 0u8;
+        let mut short = false;
+        for f in fields {
+            let Some(&b) = unit.get(pos) else {
+                short = true;
+                break;
+            };
+            if f == "line_base" {
+                writeln!(w, "{pos:08x}: {f} = {}", b as i8)?;
+            } else {
+                writeln!(w, "{pos:08x}: {f} = {b:#04x}")?;
             }
+            if f == "opcode_base" {
+                opcode_base = b;
+            }
+            pos += 1;
+        }
+        if short {
+            cut(w, pos)?;
+            pos = unit_end;
+            continue;
         }
 
-        // Include directories
+        for i in 1..opcode_base {
+            let Some(&len) = unit.get(pos) else {
+                short = true;
+                break;
+            };
+            writeln!(w, "{pos:08x}: standard_opcode_lengths[{i}] = {len}")?;
+            pos += 1;
+        }
+
+        // Include directories, up to an empty name.
         let mut dir_idx: u64 = 1;
-        loop {
-            if pos >= unit_end {
+        while !short {
+            let Some(rest) = unit.get(pos..).filter(|r| !r.is_empty()) else {
+                short = true;
+                break;
+            };
+            let Some(nul) = rest.iter().position(|&b| b == 0) else {
+                short = true;
+                break;
+            };
+            if nul == 0 {
+                pos += 1;
                 break;
             }
-            if data[pos] == 0 {
-                pos += 1; // skip terminating null
-                break;
-            }
-            let dir = read_cstring(data, pos);
-            writeln!(
-                w,
-                "{pos:08x}: included_directories[{dir_idx:#x}] = \"{dir}\""
-            )?;
-            pos += dir.len() + 1;
+            let dir = String::from_utf8_lossy(&rest[..nul]);
+            writeln!(w, "{pos:08x}: included_directories[{dir_idx:#x}] = \"{dir}\"")?;
+            pos += nul + 1;
             dir_idx += 1;
         }
 
-        // File name entries
+        // File name entries, up to an empty name.
         let mut file_idx: u64 = 1;
-        loop {
-            if pos >= unit_end {
+        while !short {
+            let Some(rest) = unit.get(pos..).filter(|r| !r.is_empty()) else {
+                short = true;
                 break;
-            }
-            if data[pos] == 0 {
+            };
+            let Some(nul) = rest.iter().position(|&b| b == 0) else {
+                short = true;
+                break;
+            };
+            if nul == 0 {
                 break;
             }
             let fname_pos = pos;
-            let fname = read_cstring(data, pos);
-            pos += fname.len() + 1;
-
-            let (dir_index, n) = decode_uleb128(data, pos);
-            pos += n;
-            let (time, n) = decode_uleb128(data, pos);
-            pos += n;
-            let (size, n) = decode_uleb128(data, pos);
-            pos += n;
-
+            let fname = String::from_utf8_lossy(&rest[..nul]).into_owned();
+            pos += nul + 1;
+            let mut nums = [0u64; 3];
+            for v in &mut nums {
+                let Some((x, n)) = read_leb(unit, pos) else {
+                    short = true;
+                    break;
+                };
+                *v = x;
+                pos += n;
+            }
+            if short {
+                break;
+            }
             writeln!(
                 w,
-                "{fname_pos:08x}: file_names[{file_idx:#x}] = {{ \"{fname}\", {dir_index:#x}, {time:#x}, {size:#x} }}"
+                "{fname_pos:08x}: file_names[{file_idx:#x}] = {{ \"{fname}\", {:#x}, {:#x}, {:#x} }}",
+                nums[0], nums[1], nums[2]
             )?;
             file_idx += 1;
         }
+        if short {
+            cut(w, pos)?;
+        }
 
-        // Skip past any remaining line number program bytes in this unit
+        // The line number program is not shown.
         pos = unit_end;
     }
     Ok(())
@@ -1315,65 +1269,81 @@ mod tests {
         assert!(s.contains("test.c"), "output: {s}");
     }
 
-    #[test]
-    fn test_form_value_size_string() {
-        let data = b"hello\0rest";
-        let sz = form_value_size(0x08, data, 0, 4, Endian::Little);
-        assert_eq!(sz, Some(6)); // "hello" + null
+    const U: Unit = Unit { endian: Endian::Little, address_size: 4, ref_addr_size: 4 };
+
+    fn attr(at: u64, form: u64, data: &[u8]) -> Option<(String, usize)> {
+        read_attr(at, form, data, 0, U)
     }
 
     #[test]
-    fn test_form_value_size_data1() {
-        let data = [0x42];
-        let sz = form_value_size(0x0b, &data, 0, 4, Endian::Little);
-        assert_eq!(sz, Some(1));
+    fn test_read_attr_sizes() {
+        assert_eq!(attr(3, 0x08, b"hello\0rest"), Some(("\"hello\"".into(), 6)));
+        assert_eq!(attr(0x0b, 0x0b, &[0x42]), Some(("0x42".into(), 1)));
+        assert_eq!(attr(0x0b, 0x06, &[0; 4]).map(|x| x.1), Some(4));
+        assert_eq!(attr(0x0b, 0x0f, &[0x80, 0x01]), Some(("0x80".into(), 2)));
+        assert_eq!(attr(2, 0x0a, &[3, 0xaa, 0xbb, 0xcc]), Some(("3 bytes: aa bb cc".into(), 4)));
+        assert_eq!(attr(0x11, 0x01, &[0; 4]).map(|x| x.1), Some(4));
+        assert_eq!(attr(0x3f, 0x19, &[]), Some(("yes".into(), 0)));
     }
 
     #[test]
-    fn test_form_value_size_data4() {
-        let data = [0; 4];
-        let sz = form_value_size(0x06, &data, 0, 4, Endian::Little);
-        assert_eq!(sz, Some(4));
+    fn test_read_attr_cut_short_and_unknown() {
+        assert_eq!(attr(3, 0x08, b"no nul"), None);
+        assert_eq!(attr(2, 0x0a, &[3, 0xaa]), None);
+        assert_eq!(attr(0x0b, 0x0f, &[0x80]), None);
+        assert_eq!(attr(0x0b, 0x06, &[0; 3]), None);
+        assert_eq!(attr(0x0b, 0x7f, &[0; 8]), None);
+        assert_eq!(attr(0x0b, 0x16, &[0x16, 0x0b, 0]), None);
     }
 
     #[test]
-    fn test_form_value_size_udata() {
-        let data = [0x80, 0x01]; // 128
-        let sz = form_value_size(0x0f, &data, 0, 4, Endian::Little);
-        assert_eq!(sz, Some(2));
-    }
-
-    #[test]
-    fn test_form_value_size_block1() {
-        let data = [0x03, 0xaa, 0xbb, 0xcc]; // length=3, then 3 bytes
-        let sz = form_value_size(0x0a, &data, 0, 4, Endian::Little);
-        assert_eq!(sz, Some(4));
-    }
-
-    #[test]
-    fn test_form_value_size_addr() {
-        let data = [0; 4];
-        let sz = form_value_size(0x01, &data, 0, 4, Endian::Little);
-        assert_eq!(sz, Some(4));
+    fn test_read_attr_signed_and_refs() {
+        // DW_FORM_sdata -1 and -129; DW_FORM_ref_udata; indirect data1.
+        assert_eq!(attr(0x1c, 0x0d, &[0x7f]), Some(("-0x1".into(), 1)));
+        assert_eq!(attr(0x1c, 0x0d, &[0xff, 0x7e]), Some(("-0x81".into(), 2)));
+        assert_eq!(attr(0x1c, 0x0d, &[0x3f]), Some(("0x3f".into(), 1)));
+        assert_eq!(attr(0x49, 0x15, &[0x81, 0x01]), Some(("0x81".into(), 2)));
+        assert_eq!(attr(0x3e, 0x16, &[0x0b, 0x05]), Some(("DW_ATE_signed".into(), 2)));
+        let u2 = Unit { endian: Endian::Little, address_size: 2, ref_addr_size: 2 };
+        assert_eq!(read_attr(0x11, 0x01, &[0x34, 0x12], 0, u2), Some(("0x1234".into(), 2)));
+        assert_eq!(read_attr(0x10, 0x10, &[0x34, 0x12], 0, u2), Some(("0x1234".into(), 2)));
     }
 
     #[test]
     fn test_format_attr_value_flag() {
-        let data = [0x01];
-        let s = format_attr_value(0x3f, 0x0c, &data, 0, Endian::Little, 4);
-        assert_eq!(s, "yes");
-
-        let data = [0x00];
-        let s = format_attr_value(0x3f, 0x0c, &data, 0, Endian::Little, 4);
-        assert_eq!(s, "no");
+        assert_eq!(attr(0x3f, 0x0c, &[1]).unwrap().0, "yes");
+        assert_eq!(attr(0x3f, 0x0c, &[0]).unwrap().0, "no");
     }
 
     #[test]
     fn test_format_attr_encoding() {
         // DW_AT_encoding with DW_FORM_data1, value=5 (DW_ATE_signed)
-        let data = [0x05];
-        let s = format_attr_value(0x3e, 0x0b, &data, 0, Endian::Little, 4);
-        assert_eq!(s, "DW_ATE_signed");
+        assert_eq!(attr(0x3e, 0x0b, &[5]).unwrap().0, "DW_ATE_signed");
+    }
+
+    #[test]
+    fn test_abbrev_tables_after_the_first() {
+        // Two tables; the second one used to go unshown.
+        let data = [1, 0x11, 0, 0, 0, 0, 2, 0x24, 1, 0x03, 0x08, 0, 0, 0];
+        let mut out = Vec::new();
+        dump_debug_abbrev(&data, &mut out).unwrap();
+        let s = String::from_utf8(out).unwrap();
+        assert!(s.contains("DW_TAG_base_type"), "{s}");
+        assert!(s.contains("{ DW_AT_name, DW_FORM_string }"), "{s}");
+    }
+
+    #[test]
+    fn test_debug_line_version_4() {
+        let mut body = vec![4, 0, 0, 0, 0, 0];
+        body.extend_from_slice(&[1, 1, 1, 0xfb, 14, 2, 0, 0, b'f', 0, 0, 0, 0, 0]);
+        let mut data = (body.len() as u32).to_le_bytes().to_vec();
+        data.extend_from_slice(&body);
+        let mut out = Vec::new();
+        dump_debug_line(&data, Endian::Little, &mut out).unwrap();
+        let s = String::from_utf8(out).unwrap();
+        assert!(s.contains("maximum_operations_per_instruction = 0x01"), "{s}");
+        assert!(s.contains("line_base = -5"), "{s}");
+        assert!(s.contains("file_names[0x1] = { \"f\", 0x0, 0x0, 0x0 }"), "{s}");
     }
 
     #[test]
@@ -1436,7 +1406,7 @@ mod tests {
         let mut out = Vec::new();
         dump_debug_abbrev(&data, &mut out).unwrap();
         let s = String::from_utf8(out).unwrap();
-        assert!(s.is_empty());
+        assert_eq!(s, "00000000: 0\n");
     }
 
     #[test]

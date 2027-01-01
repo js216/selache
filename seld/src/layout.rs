@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 
 use selelf::attributes::MemKind as SecKind;
-use selelf::elf::{Elf32Shdr, SHF_EXECINSTR, SHT_NOBITS, SHT_PROGBITS};
+use selelf::elf::{Elf32Shdr, SHF_ALLOC, SHF_EXECINSTR, SHT_NOBITS, SHT_PROGBITS};
 use selelf::memmap::CodeKind;
 
 use crate::error::{Error, Result};
@@ -520,6 +520,13 @@ pub fn layout_by_heat(
                 continue;
             }
             if sec.sh_size == 0 {
+                continue;
+            }
+            // A section without SHF_ALLOC (another toolchain's debug
+            // sections) takes no memory and is not in the image: no LDF
+            // rule is to claim it.  It used to stop the link as an
+            // orphan.
+            if sec.sh_flags & SHF_ALLOC == 0 {
                 continue;
             }
             return Err(Error::OrphanSection {

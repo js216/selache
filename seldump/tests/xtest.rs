@@ -330,3 +330,57 @@ fn test_archive_member_glob() {
     assert!(stdout.contains("main.doj"));
     assert!(stdout.contains("helper.doj"));
 }
+
+fn run(args: &[&str]) -> (bool, String, String) {
+    let o = Command::new(seldump_bin()).args(args).output().unwrap();
+    (
+        o.status.success(),
+        String::from_utf8_lossy(&o.stdout).into_owned(),
+        String::from_utf8_lossy(&o.stderr).into_owned(),
+    )
+}
+
+/// An archive with no option lists its members (it printed nothing),
+/// and -arall alone shows each member's section headers (it showed only
+/// the members' titles).
+#[test]
+fn archive_without_options_lists_members() {
+    let obj1 = testutil::make_sharc_object(&["_main"]);
+    let obj2 = testutil::make_sharc_object(&["_helper"]);
+    let ar_data = testutil::make_archive_bytes(&[("main.doj", &obj1), ("helper.doj", &obj2)]);
+    let path = write_temp_file(&ar_data, "test_members.a");
+    let p = path.to_str().unwrap();
+    let (ok, out, _) = run(&[p]);
+    assert!(ok);
+    assert_eq!(
+        out,
+        format!("\n== archive members ==\n\n    size  name\n{:8}  main.doj\n{:8}  helper.doj\n", obj1.len(), obj2.len())
+    );
+    let (ok, out, _) = run(&["-arall", p]);
+    assert!(ok);
+    assert_eq!(out.matches("== section headers ==").count(), 2, "{out}");
+}
+
+/// What used to print nothing or the wrong thing with exit status 0.
+#[test]
+fn archive_and_member_misuse_is_an_error() {
+    let obj = testutil::make_sharc_object(&["_main"]);
+    let ar_data = testutil::make_archive_bytes(&[("main.doj", &obj)]);
+    let ar = write_temp_file(&ar_data, "test_misuse.a");
+    let ar = ar.to_str().unwrap();
+    let elf = write_temp_file(&obj, "test_misuse.doj");
+    let elf = elf.to_str().unwrap();
+    let junk = write_temp_file(b"not an object at all", "test_misuse.txt");
+    let junk = junk.to_str().unwrap();
+    for (args, msg) in [
+        (vec!["-fh", ar], "archive"),
+        (vec![&*format!("{ar}(nothere.doj)")], "no archive member matches"),
+        (vec![&*format!("{elf}(main.doj)")], "not an archive"),
+        (vec!["-arsym", elf], "not an archive"),
+        (vec![junk], "ELF"),
+    ] {
+        let (ok, out, err) = run(&args);
+        assert!(!ok, "{args:?}: {out}");
+        assert!(err.to_lowercase().contains(&msg.to_lowercase()), "{args:?}: {err}");
+    }
+}

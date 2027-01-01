@@ -44,18 +44,17 @@ pub struct Options {
 }
 
 impl Options {
-    /// Returns true if any display option was explicitly requested.
-    pub fn has_display_option(&self) -> bool {
+    /// Returns true if an option that shows part of an ELF file was
+    /// given: without one, an ELF file (or each archive member -arall
+    /// dumps) shows its section headers.  -arall and -arsym pick what of
+    /// an archive to show, not what of a member.
+    pub fn has_elf_display_option(&self) -> bool {
         self.show_file_header
             || self.show_program_headers
             || self.show_section_headers
             || self.show_notes
             || !self.section_names.is_empty()
             || !self.section_indices.is_empty()
-            || self.show_version
-            || self.show_help
-            || self.show_arsym
-            || self.show_arall
     }
 }
 
@@ -252,6 +251,9 @@ pub fn print_help(w: &mut dyn std::io::Write) -> std::io::Result<()> {
     writeln!(w, "                    prints each word, the bytes of its first instruction and its text")?;
     writeln!(w, "  <file>            ELF file, archive, or archive(member); member may be a pattern")?;
     writeln!(w)?;
+    writeln!(w, "An archive with no option lists its members; the options above -arsym")?;
+    writeln!(w, "apply to an archive's members only with -arall or archive(member).")?;
+    writeln!(w)?;
     writeln!(w, "A letter right after -n or -i (as in -nx or -ia) picks the format;")?;
     writeln!(w, "without one the format follows the section type:")?;
     writeln!(w, "  a                 hex and ASCII, 16 bytes per line")?;
@@ -272,7 +274,8 @@ mod tests {
     #[test]
     fn test_default_no_args() {
         let opts = parse_args(&[]).unwrap();
-        assert!(!opts.has_display_option());
+        assert!(!opts.has_elf_display_option());
+        assert!(!opts.show_arall && !opts.show_arsym);
         assert!(opts.file.is_none());
     }
 
