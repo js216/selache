@@ -522,3 +522,49 @@ fn write_shdr(out: &mut [u8], offset: usize, f: &ShdrFields, is_le: bool) {
     // sh_addralign = 0
     write_u32(&mut out[offset + 36..], f.sh_entsize, is_le);
 }
+
+/// A fresh directory under the temp dir for one test, removed with
+/// everything in it when the value is dropped, so also when the test
+/// fails an assertion or panics.  The name is `<tag>_<pid>_<n>`: unique
+/// among the tests of one process and among processes.  The temp dir is
+/// memory on many machines, so no test may leave its files there; every
+/// test of the workspace makes its scratch files through this.
+pub struct TempDir {
+    path: std::path::PathBuf,
+}
+
+impl TempDir {
+    pub fn new(tag: &str) -> TempDir {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!("{tag}_{}_{n}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&path);
+        std::fs::create_dir_all(&path)
+            .unwrap_or_else(|e| panic!("cannot make {}: {e}", path.display()));
+        TempDir { path }
+    }
+
+    pub fn path(&self) -> &std::path::Path {
+        &self.path
+    }
+}
+
+impl std::ops::Deref for TempDir {
+    type Target = std::path::Path;
+    fn deref(&self) -> &std::path::Path {
+        &self.path
+    }
+}
+
+impl AsRef<std::path::Path> for TempDir {
+    fn as_ref(&self) -> &std::path::Path {
+        &self.path
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.path);
+    }
+}

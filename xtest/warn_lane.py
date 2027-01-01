@@ -40,6 +40,9 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+import scratch
+
+scratch.private_tmpdir()
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent

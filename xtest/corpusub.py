@@ -18,6 +18,9 @@ import pathlib, re, subprocess, sys, tempfile, threading
 from concurrent.futures import ThreadPoolExecutor
 import caselist
 import new_csmith
+import scratch
+
+scratch.private_tmpdir()
 
 CASES = caselist.paths()
 WRAP = ('#include <stdio.h>\nextern int test_main(void);\n'

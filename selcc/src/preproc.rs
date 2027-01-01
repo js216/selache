@@ -4182,11 +4182,7 @@ mod tests {
 
     #[test]
     fn test_include() {
-        // Project-local fast_data/tmp, not shared /tmp (AGENTS.md), with
-        // a per-process unique dir to avoid cross-user/run collisions.
-        let dir = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tmp"))
-            .join(format!("selcc_pp_inc_{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = selelf::testutil::TempDir::new("selcc_pp_inc");
         let header = dir.join("test_header_selcc.h");
         std::fs::write(&header, "int header_var;\n").unwrap();
 
@@ -4196,8 +4192,6 @@ mod tests {
             .process("#include \"test_header_selcc.h\"\n", "test.c")
             .unwrap();
         assert!(result.contains("int header_var;"));
-
-        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
@@ -4206,10 +4200,7 @@ mod tests {
         // the selache builtin for system (`<>`) includes: external
         // system headers inline helper functions that name intrinsics
         // this compiler does not model.
-        let dir = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tmp")).join(
-            format!("test_selcc_builtin_priority_{}", std::process::id()),
-        );
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = selelf::testutil::TempDir::new("selcc_pp_builtin");
         let header = dir.join("math.h");
         // The shadow header defines a sentinel variable; if it is
         // included instead of the builtin, the sentinel will appear in
@@ -4250,9 +4241,6 @@ mod tests {
             result2.contains("__shadow_math_h_selcc_test_sentinel"),
             "quoted math.h should pick up the filesystem shadow file"
         );
-
-        std::fs::remove_file(header).ok();
-        std::fs::remove_dir(dir).ok();
     }
 
     #[test]

@@ -11,21 +11,10 @@
 //! ENTRY(start) and the startup code was never linked).  A data
 //! reference still binds to the variable.
 
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
-
 use selelf::elf::{R_SHARC_EXPR_ADD, R_SHARC_EXPR_CONST, R_SHARC_EXPR_PUSH, R_SHARC_PM24, R_SHARC_PM32};
 use selelf::elf_write::ElfWriter;
 use selelf::testutil::make_archive_bytes;
-
-static COUNTER: AtomicU64 = AtomicU64::new(0);
-
-fn workdir() -> PathBuf {
-    let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-    let d = std::env::temp_dir().join(format!("seld_code_alias_{}_{n}", std::process::id()));
-    std::fs::create_dir_all(&d).unwrap();
-    d
-}
+use selelf::testutil::TempDir;
 
 fn ldf(entry: &str) -> String {
     format!(
@@ -89,7 +78,7 @@ fn func_obj(name: &str) -> Vec<u8> {
 
 /// Link `files` (name, bytes) with ENTRY(`entry`), in that order.
 fn link(entry: &str, files: &[(&str, Vec<u8>)]) -> Result<Vec<u8>, String> {
-    let d = workdir();
+    let d = TempDir::new("seld_code_alias");
     std::fs::write(d.join("t.ldf"), ldf(entry)).unwrap();
     let mut inputs = Vec::new();
     for (name, bytes) in files {
@@ -102,7 +91,6 @@ fn link(entry: &str, files: &[(&str, Vec<u8>)]) -> Result<Vec<u8>, String> {
         processor: Some("ADSP-21569".into()),
         ..Default::default()
     });
-    let _ = std::fs::remove_dir_all(&d);
     r.map(|o| o.image).map_err(|e| e.to_string())
 }
 

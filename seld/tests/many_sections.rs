@@ -8,10 +8,9 @@
 //! readers read only the 16 bits; such an object now links with every
 //! symbol and relocation where it belongs.
 
-use std::path::PathBuf;
-
 use selelf::elf::{R_SHARC_ADDR32, R_SHARC_PM32};
 use selelf::elf_write::ElfWriter;
+use selelf::testutil::TempDir;
 
 const LDF: &str = "ARCHITECTURE(ADSP-21569)
 MEMORY {
@@ -84,8 +83,7 @@ fn a_symbol_past_section_0xfeff_links_where_it_is() {
     o.add_relocation(ptr, 0, "w", R_SHARC_ADDR32 as u8, 0);
     let obj = o.finish();
 
-    let d: PathBuf = std::env::temp_dir().join(format!("seld_many_sections_{}", std::process::id()));
-    std::fs::create_dir_all(&d).unwrap();
+    let d = TempDir::new("seld_many_sections");
     std::fs::write(d.join("t.ldf"), LDF).unwrap();
     std::fs::write(d.join("t.doj"), &obj).unwrap();
     let r = seld::link(&seld::cli::Options {
@@ -94,7 +92,6 @@ fn a_symbol_past_section_0xfeff_links_where_it_is() {
         processor: Some("ADSP-21569".into()),
         ..Default::default()
     });
-    let _ = std::fs::remove_dir_all(&d);
     let dxe = r.map(|o| o.image).unwrap_or_else(|e| panic!("link: {e}"));
     let (w, at_ptr, word) = read(&dxe);
     assert_eq!(w, word, "symbol w is not at its word");

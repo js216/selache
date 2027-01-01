@@ -2222,30 +2222,13 @@ mod tests {
         }
     }
 
-    use std::sync::atomic::{AtomicU32, Ordering};
-
-    static TEST_SEQ: AtomicU32 = AtomicU32::new(0);
-
     fn assemble_str(source: &str) -> Vec<u8> {
-        let seq = TEST_SEQ.fetch_add(1, Ordering::Relaxed);
-        let tid = std::thread::current().id();
-        // Use the project-local fast_data/tmp scratch area rather than
-        // the system /tmp: /tmp is shared across users and AGENTS.md
-        // forbids touching it, and stale same-named dirs left there by
-        // other users made `create_dir_all` no-op onto a dir this test
-        // could not write into (flaky PermissionDenied). The process id
-        // keeps the path unique per run.
-        let dir_name = format!("selas_mt_{}_{seq}_{tid:?}", std::process::id());
-        let base = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tmp"));
-        let dir = base.join(dir_name);
-        let _ = std::fs::create_dir_all(&dir);
+        let dir = selelf::testutil::TempDir::new("selas_mt");
         let input_path = dir.join("test.s");
         let output_path = dir.join("test.doj");
         std::fs::write(&input_path, source).unwrap();
         assemble_file(input_path.to_str().unwrap(), output_path.to_str().unwrap()).unwrap();
-        let data = std::fs::read(&output_path).unwrap();
-        let _ = std::fs::remove_dir_all(&dir);
-        data
+        std::fs::read(&output_path).unwrap()
     }
 
     #[test]
@@ -3380,13 +3363,10 @@ mod tests {
         for bad in [".VAR x = ;", ".BYTE 1, 2;", ".VAR x = 3.5e39;", ".VAR;", ".VAR 3x = 1;"] {
             let r = crate::asmparse::AsmParser::new(&format!(".SECTION/DM seg_dmda;\n{bad}\n")).parse_all();
             let refused = r.is_err() || {
-                let dir = std::env::temp_dir().join(format!("selas_var_{}", std::process::id()));
-                let _ = std::fs::create_dir_all(&dir);
+                let dir = selelf::testutil::TempDir::new("selas_var");
                 let (i, o) = (dir.join("v.s"), dir.join("v.doj"));
                 std::fs::write(&i, format!(".SECTION/DM seg_dmda;\n{bad}\n")).unwrap();
-                let e = assemble_file(i.to_str().unwrap(), o.to_str().unwrap()).is_err();
-                let _ = std::fs::remove_dir_all(&dir);
-                e
+                assemble_file(i.to_str().unwrap(), o.to_str().unwrap()).is_err()
             };
             assert!(refused, "{bad} was accepted");
         }

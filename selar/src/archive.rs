@@ -509,8 +509,7 @@ mod tests {
     /// mode.
     #[test]
     fn a_fixed_build_time_fixes_every_date_and_mode() {
-        let dir = std::env::temp_dir().join(format!("selar_sde_{}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
+        let dir = testutil::TempDir::new("selar_sde");
         let obj = testutil::make_sharc_object(&["_f"]);
         let mut out = Vec::new();
         for (mode, age) in [(0o600, 1), (0o644, 1_000_000)] {
@@ -526,7 +525,6 @@ mod tests {
             archive.members = members;
             out.push(write_stamped(&archive, 1_767_225_600).unwrap());
         }
-        fs::remove_dir_all(&dir).unwrap();
         assert_eq!(out[0], out[1]);
         let text = String::from_utf8_lossy(&out[0]);
         assert_eq!(text.matches("1767225600").count(), 3, "index, long names and member");
@@ -535,15 +533,13 @@ mod tests {
     /// Without a fixed time a member keeps its file's date and mode.
     #[test]
     fn without_a_fixed_time_a_member_keeps_its_files_date_and_mode() {
-        let dir = std::env::temp_dir().join(format!("selar_nosde_{}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
+        let dir = testutil::TempDir::new("selar_nosde");
         let p = dir.join("m.doj");
         fs::write(&p, testutil::make_sharc_object(&["_g"])).unwrap();
         fs::set_permissions(&p, fs::Permissions::from_mode(0o600)).unwrap();
         let t = UNIX_EPOCH + std::time::Duration::from_secs(1_600_000_000);
         fs::File::options().write(true).open(&p).unwrap().set_modified(t).unwrap();
         let members = load_members(&[p.to_string_lossy().into_owned()], None).unwrap();
-        fs::remove_dir_all(&dir).unwrap();
         assert_eq!(members[0].timestamp, 1_600_000_000);
         assert_eq!(members[0].mode, 0o100600);
     }

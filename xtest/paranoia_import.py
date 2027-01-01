@@ -25,6 +25,9 @@ import subprocess
 import sys
 
 import case_header
+import scratch
+
+scratch.private_tmpdir()
 
 CAP = ["systemd-run", "--user", "--scope", "-q", "-p", "MemoryMax=2G", "-p", "MemorySwapMax=0", "--"]
 HOST_FLAGS = ["-m32", "-msse2", "-mfpmath=sse", "-funsigned-char", "-std=c99", "-w", "-O0"]

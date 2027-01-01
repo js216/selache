@@ -32,6 +32,9 @@ import subprocess
 import sys
 import tempfile
 import time
+import scratch
+
+scratch.private_tmpdir()
 
 SCRIPT_DIR = pathlib.Path(__file__).resolve().parent
 # csmith 2.3.0 with csmith_valid_c.patch: stock csmith compares and assigns

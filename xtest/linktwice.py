@@ -36,6 +36,9 @@ from pathlib import Path
 import caselist
 import fuzzloop
 from run import ARCHIVE, LDF, PROC, REL
+import scratch
+
+scratch.private_tmpdir()
 
 SEL = ARCHIVE.parent
 

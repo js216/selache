@@ -66,6 +66,9 @@ import time
 from pathlib import Path
 
 import asm_words
+import scratch
+
+scratch.private_tmpdir()
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent

@@ -50,6 +50,9 @@ import sys
 import tempfile
 import case_header
 import randvals
+import scratch
+
+scratch.private_tmpdir()
 
 SCRIPT_DIR = pathlib.Path(__file__).resolve().parent
 DRAFT_DIR = SCRIPT_DIR / "draft_cases"

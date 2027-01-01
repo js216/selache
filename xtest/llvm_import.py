@@ -40,6 +40,9 @@ from fractions import Fraction
 
 from gcc_import import C99_HEADERS, body_end
 from new_csmith import POINTER_WARNINGS
+import scratch
+
+scratch.private_tmpdir()
 
 LLVM_PROJECT = "ca7570a90f254fdf8e7567a8606c4cba15a82584"
 LLVM_TEST_SUITE = "49aac305c45301355f4eb0d077beed6b6fdd093e"

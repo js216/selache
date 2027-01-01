@@ -27,6 +27,9 @@ import tempfile
 from pathlib import Path
 
 import fuzzloop as fl
+import scratch
+
+scratch.private_tmpdir()
 
 SCALARS = ["char", "signed char", "unsigned char", "short", "unsigned short",
            "int", "unsigned int", "long", "unsigned long", "long long",

@@ -4,21 +4,15 @@
 
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::atomic::{AtomicU64, Ordering};
+use selelf::testutil::TempDir;
 
 fn selas_bin() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_selas"))
 }
 
-static WORK_COUNTER: AtomicU64 = AtomicU64::new(0);
-
-fn make_workdir(tag: &str) -> PathBuf {
-    let n = WORK_COUNTER.fetch_add(1, Ordering::SeqCst);
-    let mut dir = std::env::temp_dir();
-    dir.push(format!("selas_it_{}_{}_{}", tag, std::process::id(), n));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+/// A fresh work dir, removed however the test ends.
+fn make_workdir(tag: &str) -> TempDir {
+    TempDir::new(&format!("selas_it_{tag}"))
 }
 
 #[test]

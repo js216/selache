@@ -8,13 +8,9 @@
 //! into a code section as any other.  seld used to take the kind alone
 //! and refuse it ("word-addressed data cannot go into a code section").
 
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
-
 use selelf::attributes::MemKind;
 use selelf::elf_write::ElfWriter;
-
-static COUNTER: AtomicU64 = AtomicU64::new(0);
+use selelf::testutil::TempDir;
 
 const LDF: &str = "ARCHITECTURE(ADSP-21569)
 MEMORY {
@@ -60,9 +56,7 @@ fn code_of_the_program_memory_word_kind_is_code() {
     // SHF_ALLOC | SHF_EXECINSTR
     set_flags(&mut obj, "seg_pmco", 0x6);
 
-    let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-    let d: PathBuf = std::env::temp_dir().join(format!("seld_code_kind_{}_{n}", std::process::id()));
-    std::fs::create_dir_all(&d).unwrap();
+    let d = TempDir::new("seld_code_kind");
     std::fs::write(d.join("t.doj"), &obj).unwrap();
     std::fs::write(d.join("t.ldf"), LDF).unwrap();
     let r = seld::link(&seld::cli::Options {
@@ -71,7 +65,6 @@ fn code_of_the_program_memory_word_kind_is_code() {
         processor: Some("ADSP-21569".into()),
         ..Default::default()
     });
-    let _ = std::fs::remove_dir_all(&d);
     let dxe = r.map(|o| o.image).unwrap_or_else(|e| panic!("link: {e}"));
     // Both instructions in the image, as given.
     assert!(dxe.windows(code.len()).any(|w| w == code.as_slice()), "the code is not in the image");

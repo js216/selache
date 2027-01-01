@@ -31,6 +31,9 @@ import sys
 import tempfile
 
 from new_csmith import POINTER_WARNINGS
+import scratch
+
+scratch.private_tmpdir()
 
 GCC_VERSION = "15.3.0"
 # Each set's directory under gcc/testsuite and its case-name prefix; GCC

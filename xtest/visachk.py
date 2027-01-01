@@ -28,6 +28,9 @@ import sys
 import tempfile
 import threading
 from concurrent.futures import ThreadPoolExecutor
+import scratch
+
+scratch.private_tmpdir()
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 SELAS = ROOT / "target" / "release" / "selas"

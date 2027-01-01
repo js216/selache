@@ -44,6 +44,9 @@ import tempfile
 from pathlib import Path
 
 import fuzzloop as fl
+import scratch
+
+scratch.private_tmpdir()
 
 TOKEN = re.compile(r'"(?:[^"\\]|\\.)*"|\'(?:[^\'\\]|\\.)*\'|[A-Za-z_]\w*|\d+\.?\w*|[^\s]')
 

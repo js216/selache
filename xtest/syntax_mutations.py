@@ -32,6 +32,9 @@ import re
 import subprocess
 import sys
 import tempfile
+import scratch
+
+scratch.private_tmpdir()
 
 HERE = pathlib.Path(__file__).resolve().parent
 SELCC = pathlib.Path(os.environ.get("CARGO_TARGET_DIR", HERE.parent / "target")) / os.environ.get("SELACHE_PROFILE", "release") / "selcc"

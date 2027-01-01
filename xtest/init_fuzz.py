@@ -38,6 +38,9 @@ import tempfile
 from pathlib import Path
 
 import fuzzloop as fl
+import scratch
+
+scratch.private_tmpdir()
 
 # ---- aggregates
 

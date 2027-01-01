@@ -11,24 +11,13 @@
 //! memory's own address.  Every relocation that names one of its words
 //! gets that address, and a data relocation inside it fills a word.
 
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
-
 use selelf::attributes::MemKind;
 use selelf::elf::{
     R_SHARC_ADDR32, R_SHARC_ADDR_VAR, R_SHARC_DATA32, R_SHARC_DM_ADDR32, R_SHARC_EXPR_ADD,
     R_SHARC_EXPR_CONST, R_SHARC_EXPR_PUSH, R_SHARC_PM24, R_SHARC_PM32,
 };
 use selelf::elf_write::ElfWriter;
-
-static COUNTER: AtomicU64 = AtomicU64::new(0);
-
-fn workdir() -> PathBuf {
-    let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-    let d = std::env::temp_dir().join(format!("seld_word_data_{}_{n}", std::process::id()));
-    std::fs::create_dir_all(&d).unwrap();
-    d
-}
+use selelf::testutil::TempDir;
 
 /// The words of the test table: three 32-bit values and a 40-bit one,
 /// then two words relocations fill.
@@ -117,7 +106,7 @@ PROCESSOR p0 {{
 }
 
 fn link(obj: &[u8], ldf_text: &str) -> Result<Vec<u8>, String> {
-    let d = workdir();
+    let d = TempDir::new("seld_word_data");
     std::fs::write(d.join("t.doj"), obj).unwrap();
     std::fs::write(d.join("t.ldf"), ldf_text).unwrap();
     let r = seld::link(&seld::cli::Options {
@@ -126,7 +115,6 @@ fn link(obj: &[u8], ldf_text: &str) -> Result<Vec<u8>, String> {
         processor: Some("ADSP-21569".into()),
         ..Default::default()
     });
-    let _ = std::fs::remove_dir_all(&d);
     r.map(|o| o.image).map_err(|e| e.to_string())
 }
 

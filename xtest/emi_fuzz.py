@@ -48,6 +48,9 @@ from pathlib import Path
 import case_header
 import caselist
 import mutate
+import scratch
+
+scratch.private_tmpdir()
 
 HERE = Path(__file__).resolve().parent
 initialised: set = set()   # names declared with an initialiser

@@ -30,6 +30,9 @@ import subprocess
 import tempfile
 
 import new_csmith
+import scratch
+
+scratch.private_tmpdir()
 
 SCRIPT_DIR = pathlib.Path(__file__).resolve().parent
 YARPGEN = os.environ.get("YARPGEN", "yarpgen")

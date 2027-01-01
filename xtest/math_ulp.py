@@ -62,6 +62,9 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import run  # noqa: E402
+import scratch  # noqa: E402
+
+scratch.private_tmpdir()
 
 REL = run.REL
 EXPECT = 0x5A

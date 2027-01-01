@@ -80,6 +80,9 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+import scratch
+
+scratch.private_tmpdir()
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent

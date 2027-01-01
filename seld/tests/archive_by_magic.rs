@@ -9,6 +9,7 @@
 
 use selelf::elf::R_SHARC_PM32;
 use selelf::elf_write::ElfWriter;
+use selelf::testutil::TempDir;
 
 const LDF: &str = "ARCHITECTURE(ADSP-21569)
 MEMORY {
@@ -38,8 +39,7 @@ fn an_archive_of_any_name_is_an_archive() {
     let member = member.finish();
     let lib = selelf::testutil::make_archive_bytes(&[("w.doj", &member)]);
 
-    let d = std::env::temp_dir().join(format!("seld_archive_by_magic_{}", std::process::id()));
-    std::fs::create_dir_all(&d).unwrap();
+    let d = TempDir::new("seld_archive_by_magic");
     std::fs::write(d.join("t.ldf"), LDF).unwrap();
     std::fs::write(d.join("main.doj"), main.finish()).unwrap();
     std::fs::write(d.join("lib.a"), &lib).unwrap();
@@ -50,7 +50,6 @@ fn an_archive_of_any_name_is_an_archive() {
         processor: Some("ADSP-21569".into()),
         ..Default::default()
     });
-    let _ = std::fs::remove_dir_all(&d);
     let dxe = r.map(|o| o.image).unwrap_or_else(|e| panic!("link: {e}"));
     assert!(dxe.windows(4).any(|w| w == [0x44, 0, 0, 0]), "the member was not pulled");
 }

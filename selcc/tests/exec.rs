@@ -8,17 +8,15 @@
 //! runtime, runs it in the simulator and reads R0 when it halts.
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use selsim::machine::{Machine, Stop};
+use selelf::testutil::TempDir;
 
 const PROC: &str = "ADSP-21565";
 
 fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..")
 }
-
-static COUNTER: AtomicU64 = AtomicU64::new(0);
 
 fn assemble(asm: &str) -> Vec<u8> {
     selas::assemble_text(asm, Some(PROC), &[], &[], selas::supports_visa(Some(PROC)))
@@ -46,9 +44,7 @@ fn run(src: &str) -> Run {
 /// `run`, with more assembly sources linked in.
 fn run_with_asm(src: &str, extra: &[&str]) -> Run {
     setup();
-    let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-    let dir = std::env::temp_dir().join(format!("selcc_exec_{}_{n}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = TempDir::new("selcc_exec");
     let opts = selcc::cli::Options {
         processor: Some(PROC.into()),
         include_dirs: vec![root().join("libsel/include").to_string_lossy().into_owned()],
@@ -78,7 +74,6 @@ fn run_with_asm(src: &str, extra: &[&str]) -> Run {
         ..Default::default()
     })
     .unwrap_or_else(|e| panic!("seld: {e}"));
-    let _ = std::fs::remove_dir_all(&dir);
     let prog = selsim::load::load(&link.image).unwrap();
     let mut m = Machine::new(&prog);
     match m.run(20_000_000) {

@@ -74,6 +74,9 @@ from pathlib import Path
 
 import caselist
 import run
+import scratch
+
+scratch.private_tmpdir()
 
 HERE = run.HERE
 ROOT = run.ROOT

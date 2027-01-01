@@ -4,21 +4,15 @@
 
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::atomic::{AtomicU64, Ordering};
+use selelf::testutil::TempDir;
 
 fn selcc_bin() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_selcc"))
 }
 
-static WORK_COUNTER: AtomicU64 = AtomicU64::new(0);
-
-fn make_workdir(tag: &str) -> PathBuf {
-    let n = WORK_COUNTER.fetch_add(1, Ordering::SeqCst);
-    let mut dir = std::env::temp_dir();
-    dir.push(format!("selcc_it_{}_{}_{}", tag, std::process::id(), n));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+/// A fresh work dir, removed however the test ends.
+fn make_workdir(tag: &str) -> TempDir {
+    TempDir::new(&format!("selcc_it_{tag}"))
 }
 
 #[test]
@@ -288,7 +282,6 @@ fn a_source_compiles_to_one_assembly() {
             .collect();
         assert!(runs.iter().all(|r| *r == runs[0]), "{case} compiled to different assembly");
     }
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// A constraint gcc and clang only warn of is still diagnosed (C99
@@ -324,7 +317,6 @@ fn distinct_pointer_types_draw_a_warning() {
         ],
         "stderr: {stderr}"
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// A call to a function declared never to return (`_Noreturn`, or GNU's
@@ -376,7 +368,6 @@ fn library_noreturn_by_name() {
             .collect();
         assert_eq!(stderr.lines().collect::<Vec<_>>(), want, "{name}: stderr: {stderr}");
     }
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// A non-void function's end is reached at its closing brace, where
@@ -412,7 +403,6 @@ fn end_reached_at_the_brace_and_standard_pragmas() {
         [at(3, "#pragma STDC FENV_ACCESS ON ignored"), at(8, "control reaches end of non-void function 'f'")],
         "stderr: {stderr}"
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -458,7 +448,6 @@ fn noreturn_calls_end_a_path() {
         ],
         "stderr: {stderr}"
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// A build that fixes its time (SOURCE_DATE_EPOCH) gets that time for
@@ -491,5 +480,4 @@ fn source_date_epoch_fixes_date_and_time() {
         assert!(err.contains("SOURCE_DATE_EPOCH must be whole seconds since 1970 for __DATE__"), "{err}");
         assert!(pp(bad, "n.c").status.success(), "{bad:?}");
     }
-    let _ = std::fs::remove_dir_all(&work);
 }

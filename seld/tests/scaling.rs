@@ -9,11 +9,10 @@
 //! sections took a minute.  A quadratic step makes it grow about sixteen
 //! times.
 
-use std::path::PathBuf;
-
 use selelf::cpu_time::growth;
 use selelf::elf::{R_SHARC_ADDR32, R_SHARC_PM32};
 use selelf::elf_write::ElfWriter;
+use selelf::testutil::TempDir;
 
 const LDF: &str = "ARCHITECTURE(ADSP-21569)
 MEMORY {
@@ -64,8 +63,7 @@ fn object(n: usize) -> Vec<u8> {
 #[test]
 fn link_time_grows_linearly() {
     let n = 800;
-    let d: PathBuf = std::env::temp_dir().join(format!("seld_scaling_{}", std::process::id()));
-    std::fs::create_dir_all(&d).unwrap();
+    let d = TempDir::new("seld_scaling");
     std::fs::write(d.join("t.ldf"), LDF).unwrap();
     for k in [n, 4 * n] {
         std::fs::write(d.join(format!("t{k}.doj")), object(k)).unwrap();
@@ -79,7 +77,6 @@ fn link_time_grows_linearly() {
         })
     };
     let g = link(n).and(link(4 * n)).map(|_| growth(n, |k| drop(link(k))));
-    let _ = std::fs::remove_dir_all(&d);
     let g = g.unwrap_or_else(|e| panic!("link: {e}"));
     assert!(g < 7.0, "a link four times as big took {g:.1} times as long");
 }

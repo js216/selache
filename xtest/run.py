@@ -111,6 +111,9 @@ import new_csmith
 import new_directed
 import placement
 import simcase
+import scratch
+
+scratch.private_tmpdir()
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent

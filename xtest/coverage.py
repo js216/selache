@@ -69,6 +69,9 @@ ROOT = HERE.parent
 REL = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")) / os.environ.get("SELACHE_PROFILE", "release")
 sys.path.insert(0, str(HERE))
 import asm_fuzz  # noqa: E402
+import scratch  # noqa: E402
+
+scratch.private_tmpdir()
 
 # Register names: everything in the universal register table that is not
 # a data or DAG register is a U (asm_fuzz.UREG, from the Programming

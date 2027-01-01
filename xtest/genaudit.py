@@ -46,6 +46,9 @@ from pathlib import Path
 
 import fuzzloop as fl
 import new_directed
+import scratch
+
+scratch.private_tmpdir()
 
 GENS = {g: ["new_directed.py", "--gen", g] for g in new_directed.GENS}
 GENS["init"] = ["new_initcase.py"]

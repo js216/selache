@@ -68,6 +68,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 # (Data and Complementary Data Register Access Priorities): asm_fuzz's
 # rule, which selas keeps.
 from asm_fuzz import twice  # noqa: E402
+import scratch  # noqa: E402
+
+scratch.private_tmpdir()
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent

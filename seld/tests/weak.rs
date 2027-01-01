@@ -8,20 +8,9 @@
 //! The weak object's references used to go to its own copy, so a store
 //! there and a load in another object saw two variables.
 
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
-
 use selelf::elf::{R_SHARC_ADDR32, R_SHARC_PM32};
 use selelf::elf_write::ElfWriter;
-
-static COUNTER: AtomicU64 = AtomicU64::new(0);
-
-fn workdir() -> PathBuf {
-    let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-    let d = std::env::temp_dir().join(format!("seld_weak_{}_{n}", std::process::id()));
-    std::fs::create_dir_all(&d).unwrap();
-    d
-}
+use selelf::testutil::TempDir;
 
 const LDF: &str = "ARCHITECTURE(ADSP-21569)
 MEMORY {
@@ -98,7 +87,7 @@ fn read(dxe: &[u8]) -> (u32, u32, u32) {
 }
 
 fn link(order: &[(&str, Vec<u8>)]) -> Vec<u8> {
-    let d = workdir();
+    let d = TempDir::new("seld_weak");
     std::fs::write(d.join("t.ldf"), LDF).unwrap();
     let mut files = Vec::new();
     for (name, data) in order {
@@ -111,7 +100,6 @@ fn link(order: &[(&str, Vec<u8>)]) -> Vec<u8> {
         processor: Some("ADSP-21569".into()),
         ..Default::default()
     });
-    let _ = std::fs::remove_dir_all(&d);
     r.map(|o| o.image).unwrap_or_else(|e| panic!("link: {e}"))
 }
 

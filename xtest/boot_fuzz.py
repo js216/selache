@@ -87,6 +87,10 @@ LDF = ROOT / "libsel" / "link.ldf"
 sys.path.insert(0, str(HERE))
 # The harness archive the Makefile builds, as insn_fuzz links it.
 from insn_fuzz import ARCHIVE  # noqa: E402
+import scratch  # noqa: E402
+
+scratch.private_tmpdir()
+
 SELCC_FLAGS = ["-proc", PROC, "-char-size-8", f"-DBOARD_BAUD_DIV={BAUD_DIV}U", f"-I{HERE}",
                f"-I{ROOT / 'libsel' / 'include'}"]
 

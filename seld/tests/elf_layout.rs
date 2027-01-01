@@ -11,10 +11,9 @@
 //! another.  A reader that goes by the offsets alone takes
 //! an image laid out otherwise, so nothing else would notice.
 
-use std::path::PathBuf;
-
 use selelf::elf::R_SHARC_ADDR32;
 use selelf::elf_write::ElfWriter;
+use selelf::testutil::TempDir;
 
 const LDF: &str = "ARCHITECTURE(ADSP-21569)
 MEMORY {
@@ -51,8 +50,7 @@ fn link(odd: usize) -> Vec<u8> {
     o.add_object("p", b, 0, 4);
     o.add_relocation(b, 0, "a", R_SHARC_ADDR32 as u8, 0);
     let obj = o.finish();
-    let d: PathBuf = std::env::temp_dir().join(format!("seld_elf_layout_{}_{odd}", std::process::id()));
-    std::fs::create_dir_all(&d).unwrap();
+    let d = TempDir::new("seld_elf_layout");
     std::fs::write(d.join("t.ldf"), LDF).unwrap();
     std::fs::write(d.join("t.doj"), &obj).unwrap();
     let r = seld::link(&seld::cli::Options {
@@ -61,7 +59,6 @@ fn link(odd: usize) -> Vec<u8> {
         processor: Some("ADSP-21569".into()),
         ..Default::default()
     });
-    let _ = std::fs::remove_dir_all(&d);
     r.map(|o| o.image).unwrap_or_else(|e| panic!("link: {e}"))
 }
 

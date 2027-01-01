@@ -41,6 +41,9 @@ import tempfile
 from pathlib import Path
 
 import new_csmith
+import scratch
+
+scratch.private_tmpdir()
 
 # --- lexer -----------------------------------------------------------------
 

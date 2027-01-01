@@ -18,6 +18,7 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use selsim::machine::{Machine, Stop, Watch};
+use selelf::testutil::TempDir;
 
 const PROC: &str = "ADSP-21565";
 
@@ -187,8 +188,7 @@ fn measure_calls(program: String, routines: &[&str], dirs: &[&str]) -> Vec<u64> 
     for p in &s {
         images.push(assemble(&std::fs::read_to_string(p).unwrap(), &p.to_string_lossy()));
     }
-    let dir = std::env::temp_dir().join(format!("selcc_speed_{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = TempDir::new("selcc_speed");
     let mut files = Vec::new();
     for (k, img) in images.iter().enumerate() {
         let p = dir.join(format!("u{k}.o"));
@@ -202,7 +202,6 @@ fn measure_calls(program: String, routines: &[&str], dirs: &[&str]) -> Vec<u64> 
         ..Default::default()
     })
     .unwrap_or_else(|e| panic!("seld: {e}"));
-    let _ = std::fs::remove_dir_all(&dir);
     let prog = selsim::load::load(&link.image).unwrap();
     // C names are the symbols with an underscore before them.
     let names: Vec<String> = routines.iter().map(|c| format!("_{c}")).collect();

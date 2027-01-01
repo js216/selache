@@ -60,6 +60,9 @@ import sys
 import tempfile
 
 import new_reify as R
+import scratch
+
+scratch.private_tmpdir()
 
 SCRIPT_DIR = pathlib.Path(__file__).resolve().parent
 ROOT = SCRIPT_DIR.parent

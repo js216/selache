@@ -22,6 +22,7 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use selsim::machine::{Machine, Stop};
+use selelf::testutil::TempDir;
 
 const PROC: &str = "ADSP-21565";
 
@@ -569,9 +570,7 @@ fn libsel_keeps_the_registers_a_function_keeps() {
     for p in &s {
         images.push(assemble(&std::fs::read_to_string(p).unwrap(), &p.to_string_lossy()));
     }
-    let n = std::process::id();
-    let dir = std::env::temp_dir().join(format!("selcc_abi_{n}"));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = TempDir::new("selcc_abi");
     let mut files = Vec::new();
     for (k, img) in images.iter().enumerate() {
         let p = dir.join(format!("u{k}.doj"));
@@ -585,7 +584,6 @@ fn libsel_keeps_the_registers_a_function_keeps() {
         ..Default::default()
     })
     .unwrap_or_else(|e| panic!("seld: {e}"));
-    let _ = std::fs::remove_dir_all(&dir);
     let prog = selsim::load::load(&link.image).unwrap();
     let mut m = Machine::new(&prog);
     let stop = m.run(200_000_000);

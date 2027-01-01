@@ -65,6 +65,9 @@ from pathlib import Path
 
 import case_header
 import fuzzloop as fl
+import scratch
+
+scratch.private_tmpdir()
 
 # ---- kind expr
 

@@ -176,9 +176,9 @@ fn drive_link(opts: &cli::Options) -> error::Result<()> {
 
     let tmp_dir = std::env::temp_dir().join(format!("selcc-{}", std::process::id()));
     std::fs::create_dir_all(&tmp_dir)?;
+    let _remove = RemoveOnDrop(tmp_dir.clone());
 
     let mut doj_paths: Vec<String> = Vec::new();
-    let mut temp_paths: Vec<PathBuf> = Vec::new();
 
     for (idx, input) in opts.inputs.iter().enumerate() {
         let kind = classify(input)
@@ -191,7 +191,6 @@ fn drive_link(opts: &cli::Options) -> error::Result<()> {
                 let p = tmp_dir.join(format!("selcc-{idx}.doj"));
                 std::fs::write(&p, bytes)?;
                 doj_paths.push(p.to_string_lossy().into_owned());
-                temp_paths.push(p);
             }
             InputKind::Asm => {
                 let asm = std::fs::read_to_string(input)?;
@@ -199,7 +198,6 @@ fn drive_link(opts: &cli::Options) -> error::Result<()> {
                 let p = tmp_dir.join(format!("selcc-{idx}.doj"));
                 std::fs::write(&p, bytes)?;
                 doj_paths.push(p.to_string_lossy().into_owned());
-                temp_paths.push(p);
             }
             InputKind::Object => {
                 doj_paths.push(input.clone());
@@ -221,13 +219,17 @@ fn drive_link(opts: &cli::Options) -> error::Result<()> {
 
     let link_result = seld::link(&seld_opts)?;
     std::fs::write(&output_file, &link_result.image)?;
-
-    for p in &temp_paths {
-        let _ = std::fs::remove_file(p);
-    }
-    let _ = std::fs::remove_dir(&tmp_dir);
-
     Ok(())
+}
+
+/// A link's temp dir, removed with the objects in it however the link
+/// ends: an error in any input must not leave it behind.
+struct RemoveOnDrop(PathBuf);
+
+impl Drop for RemoveOnDrop {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
 }
 
 /// Keep a file name one word in a make rule, as GNU make reads it back:

@@ -30,6 +30,9 @@ import sys
 import numpy as np
 
 import case_header
+import scratch
+
+scratch.private_tmpdir()
 
 HERE = pathlib.Path(__file__).resolve().parent
 OUT = HERE / "cases" / "testfloat"
