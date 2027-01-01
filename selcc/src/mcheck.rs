@@ -166,6 +166,15 @@ struct Terms {
     /// No address in the function's own frame leaves it: a callee
     /// cannot read the frame, and the frame is gone at the return.
     private_frame: bool,
+    /// The region checked starts the function: its entry values hold
+    /// no address in the frame.
+    fresh_frame: bool,
+    /// Results of mentions_frame, prune, strip_frame and frame_over,
+    /// each a walk that large functions repeat.
+    memo_mentions: std::cell::RefCell<HashMap<(T, bool), bool>>,
+    memo_prune: HashMap<(T, T, u8, bool, bool), T>,
+    memo_strip: HashMap<T, T>,
+    memo_over: HashMap<(T, T), T>,
 }
 
 impl Terms {
@@ -285,48 +294,94 @@ impl Terms {
                 _ => false,
             }
     }
-    /// Memory `m` as the stores into the frame, top first, and the rest.
-    fn frame_split(&mut self, m: T) -> (Vec<(T, u8, T)>, T) {
+    /// Memory `m`'s stores into the frame, on every way, over `under`
+    /// for the rest: the memory a callee that cannot see the frame
+    /// leaves.
+    fn frame_over(&mut self, m: T, under: T, depth: u32) -> T {
+        if let Some(&r) = self.memo_over.get(&(m, under)) {
+            return r;
+        }
+        let r = self.frame_over_walk(m, under, depth);
+        self.memo_over.insert((m, under), r);
+        r
+    }
+    fn frame_over_walk(&mut self, m: T, under: T, depth: u32) -> T {
         let mut frame = Vec::new();
-        let mut other = Vec::new();
         let mut t = m;
         while let Node::Store(prev, a, w, v) = self.nodes[t as usize] {
             if w < 0x10 && self.in_frame(a) {
                 frame.push((a, w, v));
-            } else {
+            }
+            t = prev;
+        }
+        let mut r = match self.nodes[t as usize] {
+            Node::Ite(c, m1, m2) if depth > 0 => {
+                let (r1, r2) = (self.frame_over(m1, under, depth - 1), self.frame_over(m2, under, depth - 1));
+                self.ite(c, r1, r2)
+            }
+            _ => under,
+        };
+        for &(a, w, v) in frame.iter().rev() {
+            r = self.store(r, a, w, v);
+        }
+        r
+    }
+    /// Memory `m` without the stores into the frame, on every way.
+    fn strip_frame(&mut self, m: T, depth: u32) -> T {
+        if let Some(&r) = self.memo_strip.get(&m) {
+            return r;
+        }
+        let r = self.strip_frame_walk(m, depth);
+        self.memo_strip.insert(m, r);
+        r
+    }
+    fn strip_frame_walk(&mut self, m: T, depth: u32) -> T {
+        let mut other = Vec::new();
+        let mut t = m;
+        while let Node::Store(prev, a, w, v) = self.nodes[t as usize] {
+            if !(w < 0x10 && self.in_frame(a)) {
                 other.push((a, w, v));
             }
             t = prev;
         }
+        if let Node::Ite(c, m1, m2) = self.nodes[t as usize] {
+            if depth > 0 {
+                let (m1, m2) = (self.strip_frame(m1, depth - 1), self.strip_frame(m2, depth - 1));
+                t = self.ite(c, m1, m2);
+            }
+        }
         for &(a, w, v) in other.iter().rev() {
             t = self.store(t, a, w, v);
         }
-        (frame, t)
+        t
     }
-    /// Memory `m` without the stores into the frame, on every way.
-    fn strip_frame(&mut self, m: T, depth: u32) -> T {
-        let (_, base) = self.frame_split(m);
-        match self.nodes[base as usize] {
-            Node::Ite(c, m1, m2) if depth > 0 => {
-                let (m1, m2) = (self.strip_frame(m1, depth - 1), self.strip_frame(m2, depth - 1));
-                let b = self.ite(c, m1, m2);
-                // The stores above the join that are not the frame's.
-                let mut other = Vec::new();
-                let mut t = m;
-                while let Node::Store(prev, a, w, v) = self.nodes[t as usize] {
-                    if !(w < 0x10 && self.in_frame(a)) {
-                        other.push((a, w, v));
-                    }
-                    t = prev;
-                }
-                let mut r = b;
-                for &(a, w, v) in other.iter().rev() {
-                    r = self.store(r, a, w, v);
-                }
-                r
-            }
-            _ => base,
+    /// Whether `t` may be made from I6 or I7 (so, too deep to tell).
+    /// `loaded`: a word loaded from memory may be one stored there;
+    /// else only the caller's I6, pushed at a call, is ever stored.
+    fn mentions_frame(&self, t: T, depth: u32, loaded: bool) -> bool {
+        if depth == 0 {
+            return true;
         }
+        if let Some(&r) = self.memo_mentions.borrow().get(&(t, loaded)) {
+            return r;
+        }
+        let r = self.mentions_frame_walk(t, depth, loaded);
+        self.memo_mentions.borrow_mut().insert((t, loaded), r);
+        r
+    }
+    fn mentions_frame_walk(&self, t: T, depth: u32, loaded: bool) -> bool {
+        let kids: Vec<T> = match &self.nodes[t as usize] {
+            Node::Init(l) => return *l == I + 6 || *l == I + 7,
+            Node::Const(_) | Node::Sym(..) => return false,
+            Node::Add(b, _) => vec![*b],
+            Node::App(_, xs) => xs.clone(),
+            Node::Ite(c, x, y) => vec![*c, *x, *y],
+            // As memory: what its stores left, not where.
+            Node::Store(m, _, _, v) => vec![*m, *v],
+            Node::Load(m, x, _) if loaded => vec![*m, *x],
+            Node::Load(_, x, _) => vec![*x],
+        };
+        kids.into_iter().any(|k| self.mentions_frame(k, depth - 1, loaded))
     }
     /// Whether the places two accesses touch are provably apart.
     fn apart(&self, a: T, wa: u8, b: T, wb: u8) -> bool {
@@ -339,16 +394,27 @@ impl Terms {
             (None, Some(_)) if frame(ba) => return true,
             _ => {}
         }
-        // Word and byte addresses of the same memory: no telling.
-        if (wa >= 0x10) != (wb >= 0x10) {
-            return false;
-        }
         let same = match (sa, sb) {
             (Some(x), Some(y)) => x == y,
             (None, None) => ba == bb,
             _ => false,
         };
-        same && (oa + Self::size(wa) <= ob || ob + Self::size(wb) <= oa)
+        // Word and byte addresses of the same memory: no telling.
+        if (wa >= 0x10) == (wb >= 0x10) && same && (oa + Self::size(wa) <= ob || ob + Self::size(wb) <= oa) {
+            return true;
+        }
+        if !(self.private_frame || self.fresh_frame) || frame(ba) == frame(bb) {
+            return false;
+        }
+        // One is in the frame, the other not made plainly from I6 or
+        // I7.  A private frame's address is made from them alone: no
+        // address made without them reaches it.  Where the function
+        // starts its frame is new: nothing there yet points into it,
+        // but what the code makes from I6 or I7 or stores.
+        let (f, other) = if frame(ba) { (a, b) } else { (b, a) };
+        self.in_frame(f)
+            && ((self.private_frame && !self.mentions_frame(other, 24, false))
+                || (self.fresh_frame && !self.mentions_frame(other, 24, true)))
     }
     /// The order provably separate stores are kept in.
     fn key(&self, a: T) -> T {
@@ -392,6 +458,37 @@ impl Terms {
         }
         false
     }
+    /// Memory `m` as the place `a` sees it: without the stores provably
+    /// apart from it, down `depth` joins.
+    fn prune(&mut self, m: T, a: T, w: u8, depth: u32) -> T {
+        let key = (m, a, w, self.private_frame, self.fresh_frame);
+        if let Some(&r) = self.memo_prune.get(&key) {
+            return r;
+        }
+        let r = self.prune_walk(m, a, w, depth);
+        self.memo_prune.insert(key, r);
+        r
+    }
+    fn prune_walk(&mut self, m: T, a: T, w: u8, depth: u32) -> T {
+        let mut kept = Vec::new();
+        let mut t = m;
+        while let Node::Store(prev, a2, w2, v) = self.nodes[t as usize] {
+            if !self.apart(a, w, a2, w2) {
+                kept.push((a2, w2, v));
+            }
+            t = prev;
+        }
+        if let Node::Ite(c, m1, m2) = self.nodes[t as usize] {
+            if depth > 0 {
+                let (p1, p2) = (self.prune(m1, a, w, depth - 1), self.prune(m2, a, w, depth - 1));
+                t = self.ite(c, p1, p2);
+            }
+        }
+        for &(a2, w2, v) in kept.iter().rev() {
+            t = self.mk(Node::Store(t, a2, w2, v));
+        }
+        t
+    }
     fn load(&mut self, mut m: T, a: T, w: u8) -> T {
         // Stores provably apart from the place are passed over; those
         // that may touch it are kept, and the load reads from them alone.
@@ -412,6 +509,9 @@ impl Terms {
             m = prev;
         }
         if !kept.is_empty() {
+            // What reaches the place under the stores kept, too, on
+            // every way.
+            m = self.prune(m, a, w, 12);
             for &k in kept.iter().rev() {
                 if let Node::Store(_, a2, w2, v) = self.nodes[k as usize] {
                     m = self.mk(Node::Store(m, a2, w2, v));
@@ -427,8 +527,8 @@ impl Terms {
         }
         self.mk(Node::Load(m, a, w))
     }
-    /// The outermost pair of subterms where `a` and `b` part: below
-    /// the nodes of the same kind and the arguments they share.
+    /// A pair of subterms where `a` and `b` part: down nodes of the
+    /// same kind, through the first argument that differs.
     fn first_diff(&self, mut a: T, mut b: T) -> (T, T) {
         loop {
             let kids = |n: &Node| -> Option<(String, Vec<T>)> {
@@ -447,10 +547,10 @@ impl Terms {
             if ka != kb || xa.len() != xb.len() {
                 return (a, b);
             }
-            let differ: Vec<(T, T)> = xa.into_iter().zip(xb).filter(|(x, y)| x != y).collect();
-            match differ[..] {
-                [(x, y)] => (a, b) = (x, y),
-                _ => return (a, b),
+            // Down the first argument that differs.
+            match xa.into_iter().zip(xb).find(|(x, y)| x != y) {
+                Some((x, y)) => (a, b) = (x, y),
+                None => return (a, b),
             }
         }
     }
@@ -1286,8 +1386,22 @@ impl<'a> Sim<'a> {
                 let t = match width {
                     MemWidth::Normal => self.terms.add(it, value as i64),
                     _ => {
-                        let k = self.terms.konst(value as u32);
-                        self.terms.app(format!("modify.{width:?}"), vec![it, k])
+                        // The space is the address's own: two steps in a
+                        // row are one of their sum, and none leaves it.
+                        let key = format!("modify.{width:?}");
+                        let (base, step) = match &self.terms.nodes[it as usize] {
+                            Node::App(k2, xs) if *k2 == key && xs.len() == 2 => match self.terms.nodes[xs[1] as usize] {
+                                Node::Const(c) => (xs[0], (c as i32).wrapping_add(value)),
+                                _ => (it, value),
+                            },
+                            _ => (it, value),
+                        };
+                        if step == 0 {
+                            base
+                        } else {
+                            let k = self.terms.konst(step as u32);
+                            self.terms.app(key, vec![base, k])
+                        }
                     }
                 };
                 w.push((I + (dst & 15), t));
@@ -1505,14 +1619,10 @@ impl<'a> Sim<'a> {
             ins.push(self.r(a));
         }
         // A callee sees none of a private frame, and leaves it as it was.
-        let frame = if self.terms.private_frame {
-            let m = self.rd(MEM);
-            let (f, base) = self.terms.frame_split(m);
-            ins[1] = base;
-            f
-        } else {
-            Vec::new()
-        };
+        let before = self.rd(MEM);
+        if self.terms.private_frame {
+            ins[1] = self.terms.strip_frame(before, 16);
+        }
         let c = self.terms.app("call", ins);
         let mut clob: Vec<Loc> = vec![0, 1, 2, 4, 8, 12, I + 4, I + 12, ALUF, MULF, SHFF, CACC, BTF, MRF, MRB, BFF];
         if helper {
@@ -1524,8 +1634,8 @@ impl<'a> Sim<'a> {
             self.set(l, t);
         }
         let mut m = self.terms.app("call.mem", vec![c]);
-        for &(a, w, v) in frame.iter().rev() {
-            m = self.terms.store(m, a, w, v);
+        if self.terms.private_frame {
+            m = self.terms.frame_over(before, m, 16);
         }
         self.set(MEM, m);
         let i7 = self.rd(I + 7);
@@ -2010,7 +2120,7 @@ fn check_canon(
     let mut stats = Stats::default();
     let gb = cfg(before, bl);
     let ga = cfg(after, al);
-    let mut terms = Terms { private_frame: !frame_escapes(before), ..Default::default() };
+    let mut terms = Terms { private_frame: !frame_escapes(before) && !frame_escapes(after), ..Default::default() };
     let wb = writes_m(before, &mut terms);
     let wa = writes_m(after, &mut terms);
     let mut fixed_m = [None; 16];
@@ -2076,6 +2186,7 @@ fn check_canon(
                     seed.insert(l1, terms.add(base, k));
                 }
             }
+            terms.fresh_frame = gb.starts[rb] == 0 && ga.starts[ra] == 0 && !bl.values().any(|&i| i == 0) && !al.values().any(|&i| i == 0);
             let lb = explore(before, &gb, rb, &paired_a, &mut terms, fixed_m, seed.clone());
             let la = explore(after, &ga, ra, &paired_b, &mut terms, fixed_m, seed);
             let (Ok(lb), Ok(la)) = (&lb, &la) else {
@@ -2107,11 +2218,22 @@ fn check_canon(
             let mut bad: Option<(String, Option<String>)> = None;
             for xa in la.iter() {
                 let Some(xb) = lb.iter().find(|x| x.exit == xa.exit && norm(&x.pc) == norm(&xa.pc)) else {
-                    let others: Vec<String> =
-                        lb.iter().filter(|x| x.exit == xa.exit).map(|x| show_pc(&terms, &x.pc)).collect();
+                    let same: Vec<&Leaf> = lb.iter().filter(|x| x.exit == xa.exit).collect();
+                    let others: Vec<String> = same.iter().map(|x| show_pc(&terms, &x.pc)).collect();
+                    // With one such way before, where the conditions part.
+                    let part = match same[..] {
+                        [xb] if xb.pc.len() == xa.pc.len() => {
+                            let (pb, pa) = (norm(&xb.pc), norm(&xa.pc));
+                            pb.iter().zip(&pa).find(|(b, a)| b != a).map_or(String::new(), |(b, a)| {
+                                let (db, da) = terms.first_diff(b.0, a.0);
+                                format!("\n  first difference:\n    before: {}\n    after:  {}", terms.show(db, 6), terms.show(da, 6))
+                            })
+                        }
+                        _ => String::new(),
+                    };
                     fail = Some((
                         format!(
-                            "{place}: the way out {:?} is taken under another condition:\n  before: {}\n  after:  {}",
+                            "{place}: the way out {:?} is taken under another condition:\n  before: {}\n  after:  {}{part}",
                             xa.exit,
                             others.join(" | "),
                             show_pc(&terms, &xa.pc)
@@ -2124,10 +2246,17 @@ fn check_canon(
                     let show = |t: Option<T>| t.map_or("-".to_string(), |t| terms.show(t, 8));
                     fail = Some((
                         format!(
-                            "{place}: the indirect jump {:?} goes elsewhere:\n  before: {}\n  after:  {}",
+                            "{place}: the indirect jump {:?} goes elsewhere:\n  before: {}\n  after:  {}{}",
                             xa.exit,
                             show(xb.via),
-                            show(xa.via)
+                            show(xa.via),
+                            match (xb.via, xa.via) {
+                                (Some(b), Some(a)) => {
+                                    let (db, da) = terms.first_diff(b, a);
+                                    format!("\n  first difference:\n    before: {}\n    after:  {}", terms.show(db, 6), terms.show(da, 6))
+                                }
+                                _ => String::new(),
+                            }
                         ),
                         None,
                     ));
@@ -2150,8 +2279,9 @@ fn check_canon(
                 for l in want.iter() {
                     let mut b = value(&mut terms, &xb.st, l, &fixed_m);
                     let mut a = value(&mut terms, &xa.st, l, &fixed_m);
-                    // What a private frame holds dies at the return.
-                    if l == MEM && matches!(xa.exit, Exit::Return) && terms.private_frame {
+                    // What the frame holds dies at the return, taken
+                    // address or not.
+                    if l == MEM && matches!(xa.exit, Exit::Return) {
                         b = terms.strip_frame(b, 16);
                         a = terms.strip_frame(a, 16);
                     }
@@ -2210,12 +2340,17 @@ pub fn check_or_panic(
     after: &[MachInstr],
     al: &HashMap<Label, usize>,
 ) {
+    let t0 = std::time::Instant::now();
     match check(pass, func, before, bl, after, al) {
         Ok(s) => {
             if std::env::var("SELCC_MCHECK").as_deref() == Ok("stats") {
                 eprintln!(
-                    "mcheck stats: {func} {pass}: {} regions, {} checked, {} unmodelled, {} unpaired",
-                    s.regions, s.checked, s.unmodelled, s.unpaired
+                    "mcheck stats: {func} {pass}: {} regions, {} checked, {} unmodelled, {} unpaired, {} ms",
+                    s.regions,
+                    s.checked,
+                    s.unmodelled,
+                    s.unpaired,
+                    t0.elapsed().as_millis()
                 );
             }
         }
@@ -2490,6 +2625,23 @@ pub fn check_alloc(
     num_params: u32,
     reloads: &[crate::gra::Reload],
 ) -> Result<(), String> {
+    let t0 = std::time::Instant::now();
+    let r = check_alloc_in(func, orig, orig_labels, alloc, map, num_params, reloads);
+    if std::env::var("SELCC_MCHECK").as_deref() == Ok("stats") {
+        eprintln!("mcheck alloc time: {func}: {} instructions, {} ms", alloc.len(), t0.elapsed().as_millis());
+    }
+    r
+}
+
+fn check_alloc_in(
+    func: &str,
+    orig: &[MachInstr],
+    orig_labels: &[(u32, usize)],
+    alloc: &[MachInstr],
+    map: &[usize],
+    num_params: u32,
+    reloads: &[crate::gra::Reload],
+) -> Result<(), String> {
     let reload_map: HashMap<(u32, u32), Vec<MachInstr>> = reloads.iter().map(|r| ((r.dst, r.src), r.load.clone())).collect();
     if std::env::var("SELCC_MCHECK_MAP").as_deref() == Ok(func) {
         eprintln!("alloc map {map:?} labels {orig_labels:?}");
@@ -2570,6 +2722,9 @@ pub fn check_alloc(
             }
         }
         match cut.map(|l| map.get(l).copied().unwrap_or(alloc.len()).min(alloc.len())) {
+            // Still inside the block before the label in the allocated
+            // code, with the code the allocator added for it.
+            Some(p) if at < p => pre[at].push(d),
             Some(p) => {
                 post[p].push(d);
                 // A jump to a label between the last kept original and
@@ -2843,6 +2998,13 @@ fn mem_form(mi: &MachInstr) -> Option<(bool, u32, String, Option<u8>)> {
         Instruction::UregMemAccess { pm, i_reg, write, lw: false, ureg, offset } if i_reg != 6 => {
             (write, ureg, format!("um {pm} {offset}"), Some(i_reg))
         }
+        // Through I with M5 or M13, zero by the calling convention: the
+        // word at I, as `DM(0, I)`.
+        Instruction::UregDagMove { pm, write, ureg, i_reg, m_reg, cond: 31, compute: None, lw: false, .. }
+            if m_reg & 7 == 5 && i_reg & 7 != 6 && i_reg & 7 != 7 =>
+        {
+            (write, ureg, format!("um {pm} 0"), Some(i_reg & 15))
+        }
         // A word of the frame the allocator does not move (the caller's
         // stack arguments): one place while I6 stays.
         Instruction::UregMemAccess { pm: false, i_reg: 6, write, lw: false, ureg, offset } => {
@@ -3101,7 +3263,8 @@ fn step_alloc(
         Instruction::URegMove { .. } | Instruction::Compute { cond: 31, compute: ComputeOp::Alu(AluOp::Pass { .. }) }
     );
     let src = if copy { fa.first().and_then(|&(p, _)| h.get(&p).cloned()) } else { None };
-    let defined0 = h.get(&DEFINED).cloned().unwrap_or_default();
+    // A copy of an unset vreg is unset.
+    let unset = copy && vreg(fo[0].0).is_some_and(|sv| !h.get(&DEFINED).is_some_and(|d| d.contains(&sv)));
     let before_places: Holds = h.iter().filter(|(p, _)| (0x10..0x20).contains(*p)).map(|(p, x)| (*p, x.clone())).collect();
     // What the instruction writes beyond its fields (a call's
     // clobbers, a post-modified I register) holds nothing known.
@@ -3123,8 +3286,6 @@ fn step_alloc(
             }
             kill_through(h, v, ids);
             s.insert(v);
-            // A copy of an unset vreg is unset.
-            let unset = copy && vreg(fo[0].0).is_some_and(|sv| !defined0.contains(&sv));
             if !unset {
                 h.entry(DEFINED).or_default().insert(v);
             }
