@@ -8,14 +8,6 @@
    loop (do-while(0) folding, copy or load forwarding of p), fix it
    and sweep every other statement that wraps a body once.
 
-241. [correctness] A function that is only declared above, and
-   returns a structure, passed as an argument (`struct S g(void);
-   ... h(g)`) is passed as the structure it returns: selcc loads
-   two words from g's address into the argument registers instead of
-   passing g's address.  The `globals` entry of a prototype is its
-   return type, and the type of a name taken from there.  Found by
-   item 179 (an exec test of a call initializing a member).
-
 239. [correctness] Packed `float _Complex` and `double` members: a
    complex member at a byte offset in its word is initialized over
    the wrong bytes (under `#pragma pack(1)`, `struct { char c; float
