@@ -1,5 +1,3 @@
-# New items (from fuzzing)
-
 218. [correctness] selcc emits nested hardware loops that end at the
    same address: run.py fuzz -s 750288248 -n 1534 -p reify -1 (main
    ecb4e2415) fails in selsim with "nested loops share the end address
@@ -18,6 +16,8 @@
    (the shifter may use only Ry's low byte), make the fold match it
    exactly, and sweep every constant fold of shifts and negations.
 
+
+# New items (from fuzzing)
 
 212. [sim] insn_fuzz found two selsim-vs-board differences on main
    (b5766fefc, 2026-12-31).  Seed 1502600862, block 78 (ISA): I0
