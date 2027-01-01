@@ -113,6 +113,7 @@ from pathlib import Path
 import board as boardlib
 import case_header
 import caselist
+import dumpchk
 import fits_part
 import new_csmith
 import new_directed
@@ -267,10 +268,16 @@ def build_sel(src, expect, out, sources=(), t=BOARD, off=None):
 
 def link(objs, ldf, dxe, ldr, t, log):
     """seld with `ldf` and selload: `objs` and t's harness into `dxe` and
-    the boot stream `ldr`.  True when both succeeded."""
-    return (tool([REL / "seld", "-proc", t.proc, "-T", ldf, "-o", dxe, *objs, t.archive], log)
-            and tool([REL / "selload", "-proc", t.proc, "-b", "UARTHOST", "-f", "ascii", "-Width", "8",
-                      "-o", ldr, dxe], log))
+    the boot stream `ldr`.  True when both succeeded and seldump's dump
+    of the image is what dumpchk.py reads from it."""
+    if not tool([REL / "seld", "-proc", t.proc, "-T", ldf, "-o", dxe, *objs, t.archive], log):
+        return False
+    why = dumpchk.check(dxe)
+    if why:
+        log.append(f"dumpchk: {why}\n")
+        return False
+    return tool([REL / "selload", "-proc", t.proc, "-b", "UARTHOST", "-f", "ascii", "-Width", "8",
+                 "-o", ldr, dxe], log)
 
 
 def printed(raw):
@@ -752,6 +759,9 @@ def ensure_archive(t=BOARD):
                        capture_output=True, text=True)
     if r.returncode != 0:
         sys.exit(f"run.py: libsel did not build for the {t.proc}:\n{r.stdout}{r.stderr}")
+    why = dumpchk.check(t.archive)
+    if why:
+        sys.exit(f"run.py: seldump on the harness archive {t.archive}: {why}")
 
 
 class BoardFeed:

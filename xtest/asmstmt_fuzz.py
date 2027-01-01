@@ -64,6 +64,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import asm_fuzz  # noqa: E402
 import insn_fuzz  # noqa: E402
+import dumpchk  # noqa: E402
 import scratch  # noqa: E402
 
 scratch.private_tmpdir()
@@ -576,6 +577,7 @@ def image(src, d):
         return ("REJECTED" if "asm:" in log[-1] else "BUILDFAIL"), "".join(log)
     ok = (tool([REL / "selas", "-proc", PROC, "-o", d / "asf.doj", d / "asf.s"], log)
           and tool([REL / "seld", "-proc", PROC, "-T", LDF, "-o", d / "asf.dxe", d / "asf.doj", ARCHIVE], log)
+          and dumpchk.ok(d / "asf.dxe", log)
           and tool([REL / "selload", "-proc", PROC, "-b", "UARTHOST", "-f", "ascii", "-Width", "8",
                     "-o", d / "asf.0x0.ldr", d / "asf.dxe"], log))
     return (None if ok else "BUILDFAIL"), "".join(log)

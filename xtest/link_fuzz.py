@@ -64,12 +64,14 @@ a random order.
    hold the tokens the host's cpp makes of the plain description.  Each
    case also links a misuse of the directives and a token no construct
    takes, which seld must refuse.
+7. seldump's dump of the image must show its headers, sections,
+   symbols and strings as dumpchk.py reads them from the image.
 
 -s seeds case 0 (random unless given, always printed); case i uses
 SEED+i.  --forever keeps going, one line per case to LOG (default
 build/link_fuzz.log): time, seed, verdict and, for a failure, why.  The
 verdicts: PASS, REFUSED (seld refused, as the model said it must),
-MAPDIFF, SYMDIFF (the image's symbol table), POSTLINK, BADREFUSAL (seld refused what the model links, or linked what
+MAPDIFF, SYMDIFF (the image's symbol table), POSTLINK, DUMP, BADREFUSAL (seld refused what the model links, or linked what
 it must refuse), PANIC, OVERLAP, NONDET, SIMFAIL, BOARDFAIL, PPDIFF
 (seld's preprocessor made other tokens than the host's cpp), BUILDFAIL
 (the generated inputs did not assemble or compile, or the host's cpp
@@ -92,6 +94,7 @@ import tempfile
 import time
 from pathlib import Path
 import scratch
+import dumpchk
 import postlink
 import ppgen
 
@@ -1454,6 +1457,9 @@ def one_case_in(d, seed, args, brd):
     bad = postlink_check(c, d, dxe, mp, c.order)
     if bad:
         return "POSTLINK", "\n".join(bad[:20])
+    why = dumpchk.check(dxe)
+    if why:
+        return "DUMP", why
     first = (dxe.read_bytes(), mp.read_bytes())
     rc2, err2, dxe2, mp2 = link(c, d, "b", c.order)
     if rc2 != 0 or (dxe2.read_bytes(), mp2.read_bytes()) != first:

@@ -66,6 +66,8 @@ import time
 from pathlib import Path
 
 import asm_words
+import dumpchk
+import foreign_obj
 import scratch
 
 scratch.private_tmpdir()
@@ -129,10 +131,23 @@ def reserved(s):
     return t in REGISTERS or re.fullmatch(r"(r|f|i|m|l|b|s|sf)\d+(:\d+)?", t) is not None
 
 
+class Used(set):
+    """The names taken, and the same in lower case: ident() used to
+    lower every name taken on each call, minutes for a module of 0xff00
+    sections."""
+    def __init__(self):
+        super().__init__()
+        self.low = set()
+
+    def add(self, s):
+        super().add(s)
+        self.low.add(s.lower())
+
+
 def ident(r, used, lo=1, hi=40, prefix=""):
     """A fresh symbol name: letters, digits, `_`, maybe ending in `.`
     (C's names), sometimes hundreds of characters long."""
-    words = [w for w in asm_words.WORDS if prefix + w not in {u.lower() for u in used}]
+    words = [w for w in asm_words.WORDS if prefix + w not in used.low]
     if not prefix and words and r.random() < 0.05:
         s = asm_words.spelled(r, r.choice(words))
         used.add(s)
@@ -190,7 +205,7 @@ def gen_case(seed):
     r = random.Random(seed)
     c = Case()
     c.seed = seed
-    used = set()
+    used = Used()
     nmod = r.randint(1, 6)
     mods = [Module("m0")]
     for i in range(1, nmod):
@@ -438,7 +453,7 @@ def gen_text(c):
 
 def finish(c):
     r = c.r
-    used = set()
+    used = Used()
     c.ret = "ret_" + "".join(r.choice(NAME_CHARS) for _ in range(r.choice([3, 30, 300]))) + "."
     c.ret_section = "seg_auto_swco.ret_" + "".join(r.choice(NAME_CHARS) for _ in range(r.choice([3, 20])))
     return gen_text(c)
@@ -825,10 +840,7 @@ def check_syms(work, objs):
                       if [t for nm, _, _, b, t, x in o.syms if nm == s and x == sh][0] in (STT_FUNC, STT_OBJECT))
         if got != want or len(out.strip().splitlines()) != len(got):
             raise Bad(f"selsyms {n}: {got[:4]}..., {want[:4]}... in the object")
-        dump = must([REL / "seldump", "-all", work / n])
-        for nm in set(o.names[1:]):
-            if nm and nm not in dump:
-                raise Bad(f"seldump -all {n}: no section {nm[:60]}")
+        dumped(work / n, o.data)
 
 
 def build_archive(c, work, objs):
@@ -871,8 +883,8 @@ def build_archive(c, work, objs):
     return lib, want
 
 
-def link(c, work, lib, harness, proc):
-    objs = [work / f"{m.name}.doj" for m in c.modules if not m.archived]
+def link(c, work, lib, harness, proc, foreign=None):
+    objs = [work / f"{m.name}.doj" for m in c.modules if not m.archived] + ([foreign] if foreign else [])
     dxe = work / "a.dxe"
     must([REL / "seld", "-proc", proc, "-T", LDF, "-Map", work / "a.map", "-o", dxe, *objs,
           *([lib] if lib else []), harness], what="seld")
@@ -985,6 +997,46 @@ def refusals(c, work, lib, harness, proc):
                 run([REL / "selar", "-c", work / "bad_lib.a", bad], quiet=True)
 
 
+def dumped(path, d=None):
+    """dumpchk's check of seldump on the file at `path`; its -all output
+    for an ELF file."""
+    try:
+        if Path(path).read_bytes()[:8] == AR_MAGIC:
+            return dumpchk.check_archive(path)
+        return dumpchk.check_elf(path, d)
+    except dumpchk.Bad as e:
+        raise Bad(str(e))
+
+
+def foreign(c, work, proc):
+    """An object with the sections another toolchain writes (debug
+    sections, notes, a REL table; foreign_obj.py): it must read as an
+    object, seldump must print each debug section as the writer wrote
+    it and the rest as dumpchk reads it, and selsyms must list its two
+    globals.  Returns its path and the count of its REL entries."""
+    r = random.Random(c.seed ^ 0xF0E)
+    text, expect, nrel = foreign_obj.gen(r)
+    (work / "foreign.s").write_text(text)
+    f = work / "foreign.doj"
+    must([REL / "selas", "-proc", proc, "-o", f, work / "foreign.s"], what="selas foreign")
+    d = foreign_obj.patch(f.read_bytes(), r)
+    f.write_bytes(d)
+    o = Obj(d, "foreign.doj")
+    out = dumped(f, d)
+    for name, lines in expect.items():
+        title = f"\n== section {name} [{o.names.index(name)}] ==\n\n"
+        if title + "".join(ln + "\n" for ln in lines) in out:
+            continue
+        got = out.split(title, 1)[1].split("\n== ", 1)[0].splitlines() if title in out else []
+        k = next((j for j in range(len(lines)) if j >= len(got) or got[j] != lines[j]), len(lines))
+        raise Bad(f"seldump -all foreign.doj {name} line {k}: {got[k] if k < len(got) else 'nothing'!r}, "
+                  f"{lines[k] if k < len(lines) else 'nothing'!r} written")
+    syms = must([REL / "selsyms", f])
+    if sorted(re.findall(r"^(\S+) = ", syms, re.M)) != ["foreign_data", "foreign_more"]:
+        raise Bad(f"selsyms foreign.doj: {syms.strip()[:200]!r}")
+    return f, nrel
+
+
 def harness_archive(proc):
     """The harness archive for `proc`, built as run.py builds it."""
     import run as runpy
@@ -1011,15 +1063,27 @@ def one(seed, harness, proc, board=False, keep=None, verbose=False):
         write_case(c, work)
         objs = assemble(c, work, proc)
         check_syms(work, objs)
+        fo, nrel = foreign(c, work, proc)
         lib, _ = build_archive(c, work, objs)
-        dxe = link(c, work, lib, harness, proc)
+        if lib:
+            dumped(lib)
+        # Its debug sections and notes take no memory: the program links
+        # and runs as without it.  A REL table seld must refuse.
+        dxe = link(c, work, lib, harness, proc, None if nrel else fo)
         check_image(c, dxe)
+        dumped(dxe)
         got = simulate(dxe)
         if got != c.answer:
             raise Bad(f"selsim returned 0x{got:x}, the program's answer is 0x{c.answer:x}")
         if board:
             board_run(dxe, c.answer, proc, work)
         refusals(c, work, lib, harness, proc)
+        if nrel:
+            rc, out = run([REL / "seld", "-proc", proc, "-T", LDF, "-o", work / "no.dxe", fo,
+                           *[work / f"{m.name}.doj" for m in c.modules if not m.archived], *([lib] if lib else []),
+                           harness])
+            if rc == 0 or "REL section" not in out:
+                raise Bad(f"seld linked an object with a REL table: {out.strip()[-200:]!r}")
         return None
     except Bad as e:
         if keep:

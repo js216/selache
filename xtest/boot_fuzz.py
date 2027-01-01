@@ -87,6 +87,7 @@ LDF = ROOT / "libsel" / "link.ldf"
 sys.path.insert(0, str(HERE))
 # The harness archive the Makefile builds, as insn_fuzz links it.
 from insn_fuzz import ARCHIVE  # noqa: E402
+import dumpchk  # noqa: E402
 import scratch  # noqa: E402
 
 scratch.private_tmpdir()
@@ -460,6 +461,8 @@ def build(d, secs, blocks, opts, log, probe=None):
             dxe = d / "fz.dxe"
     if dxe != d / "fz.dxe":
         shutil.copy(dxe, d / "fz.dxe")
+    if not dumpchk.ok(d / "fz.dxe", log):
+        return None
     ldr = d / "fz.0x0.ldr"
     if not tool(selload_args(opts, "ascii", ldr, d / "fz.dxe"), log):
         return None

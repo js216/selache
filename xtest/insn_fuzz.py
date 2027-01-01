@@ -77,6 +77,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 # rule, which selas keeps; its TERM and UREG codes and stmt_writes for
 # the cover groups.
 from asm_fuzz import twice, TERM as TERM_CODE, UREG as UREG_CODE, stmt_writes  # noqa: E402
+import dumpchk  # noqa: E402
 import scratch  # noqa: E402
 
 scratch.private_tmpdir()
@@ -1567,6 +1568,7 @@ def image(blocks, bufinit, d, full=()):
           and tool([REL / "selas", "-proc", PROC, "-o", d / "ifz.doj", d / "ifz.s"], log)
           and tool([REL / "seld", "-proc", PROC, "-T", d / "ifz.ldf", "-o", d / "ifz.dxe", d / "ifz_c.doj", d / "ifz.doj", ARCHIVE], log)
           and patch(d / "ifz.dxe", log)
+          and dumpchk.ok(d / "ifz.dxe", log)
           and tool([REL / "selload", "-proc", PROC, "-b", "UARTHOST", "-f", "ascii", "-Width", "8",
                     "-o", d / "ifz.0x0.ldr", d / "ifz.dxe"], log))
     if ok:
