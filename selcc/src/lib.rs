@@ -5785,16 +5785,7 @@ fn eval_const_scalar_switch_control_body(
                 Some(_) => {}
                 None => return None,
             },
-            ast::Stmt::DeclGroup(inner)
-                if start_index.is_none()
-                    && switch_label_group_matches(inner, switch_value, scopes, ctx)? =>
-            {
-                start_index = Some(idx + 1);
-            }
             ast::Stmt::DefaultLabel => {
-                default_index = Some(idx + 1);
-            }
-            ast::Stmt::DeclGroup(inner) if switch_label_group_has_default(inner) => {
                 default_index = Some(idx + 1);
             }
             _ => {}
@@ -5834,13 +5825,11 @@ fn eval_const_scalar_switch_control_body(
 
 /// Does this switch body hold a case or default label that the scan in
 /// `eval_const_scalar_switch_control_body` cannot see?  That scan reads
-/// the body's own statements and follows `DeclGroup` chains, which is
-/// where the parser puts labels that share a declaration; a label below
-/// anything else -- a loop, an `if`, a plain block -- is out of its view.
+/// the body's own statements; a label below anything -- a loop, an
+/// `if`, a plain block -- is out of its view.
 fn switch_body_hides_a_label(body: &[ast::Stmt]) -> bool {
     body.iter().any(|stmt| match stmt {
         ast::Stmt::CaseLabel(_) | ast::Stmt::DefaultLabel => false,
-        ast::Stmt::DeclGroup(inner) => switch_body_hides_a_label(inner),
         other => stmt_holds_switch_label(other),
     })
 }
@@ -5878,38 +5867,6 @@ pub(crate) fn stmt_holds_switch_label(stmt: &ast::Stmt) -> bool {
         ast::Stmt::Label(_, inner) => stmt_holds_switch_label(inner),
         _ => false,
     }
-}
-
-fn switch_label_group_matches(
-    stmts: &[ast::Stmt],
-    switch_value: i64,
-    scopes: &mut Vec<HashMap<String, ConstScalarValue>>,
-    ctx: &ConstScalarCtx<'_>,
-) -> Option<bool> {
-    for stmt in stmts {
-        match stmt {
-            ast::Stmt::CaseLabel(expr) => match eval_scoped_const_int_expr_mut(expr, scopes, ctx) {
-                Some(v) if v == switch_value => return Some(true),
-                Some(_) => {}
-                None => return None,
-            },
-            ast::Stmt::DeclGroup(inner)
-                if switch_label_group_matches(inner, switch_value, scopes, ctx)? =>
-            {
-                return Some(true);
-            }
-            _ => {}
-        }
-    }
-    Some(false)
-}
-
-fn switch_label_group_has_default(stmts: &[ast::Stmt]) -> bool {
-    stmts.iter().any(|stmt| match stmt {
-        ast::Stmt::DefaultLabel => true,
-        ast::Stmt::DeclGroup(inner) => switch_label_group_has_default(inner),
-        _ => false,
-    })
 }
 
 fn eval_scoped_const_side_effect(
@@ -17866,69 +17823,13 @@ fn expr_idents_are_params_or_globals(
     }
 }
 
+/// How often each name is read in `expr`, into `uses`.
 fn count_ident_uses<'a>(expr: &'a ast::Expr, uses: &mut crate::det_hash::HashMap<&'a str, usize>) {
-    use ast::Expr::*;
-    match expr {
-        Ident(name) => {
-            *uses.entry(name.as_str()).or_insert(0) += 1;
-        }
-        Unary { operand, .. }
-        | Deref(operand)
-        | AddrOf(operand)
-        | Cast(_, operand)
-        | PreInc(operand)
-        | PreDec(operand)
-        | PostInc(operand)
-        | PostDec(operand)
-        | Member(operand, _)
-        | Arrow(operand, _) => count_ident_uses(operand, uses),
-        Binary { lhs, rhs, .. }
-        | Assign {
-            target: lhs,
-            value: rhs,
-        }
-        | CompoundAssign {
-            target: lhs,
-            value: rhs,
-            ..
-        }
-        | Index(lhs, rhs)
-        | Comma(lhs, rhs) => {
-            count_ident_uses(lhs, uses);
-            count_ident_uses(rhs, uses);
-        }
-        Call { args, .. } => {
-            for arg in args {
-                count_ident_uses(arg, uses);
-            }
-        }
-        CallIndirect { func_expr, args } => {
-            count_ident_uses(func_expr, uses);
-            for arg in args {
-                count_ident_uses(arg, uses);
-            }
-        }
-        Ternary {
-            cond,
-            then_expr,
-            else_expr,
-        } => {
-            count_ident_uses(cond, uses);
-            count_ident_uses(then_expr, uses);
-            count_ident_uses(else_expr, uses);
-        }
-        InitList(items) => {
-            for item in items {
-                count_ident_uses(item, uses);
-            }
-        }
-        DesignatedInit { value, .. } => count_ident_uses(value, uses),
-        ArrayDesignator { index, value } => {
-            count_ident_uses(index, uses);
-            count_ident_uses(value, uses);
-        }
-        Sizeof(_) | IntLit(..) | FloatLit(_) | DoubleLit(_) | ImagLit(_) | StringLit(_) | WideStringLit(_)
-        | CharLit(_) => {}
+    if let ast::Expr::Ident(name) = expr {
+        *uses.entry(name.as_str()).or_insert(0) += 1;
+    }
+    for child in crate::parse::expr_children(expr) {
+        count_ident_uses(child, uses);
     }
 }
 
@@ -18591,23 +18492,8 @@ fn pointer_like_params_used_as_values_only(
             !starts_with_pointer_like_param(base, pointer_like)
                 && pointer_like_params_used_as_values_only(base, pointer_like)
         }
-        Unary { operand, .. }
-        | Cast(_, operand)
-        | PreInc(operand)
-        | PreDec(operand)
-        | PostInc(operand)
-        | PostDec(operand) => pointer_like_params_used_as_values_only(operand, pointer_like),
-        Binary { lhs, rhs, .. }
-        | Assign {
-            target: lhs,
-            value: rhs,
-        }
-        | CompoundAssign {
-            target: lhs,
-            value: rhs,
-            ..
-        }
-        | Comma(lhs, rhs) => {
+        Unary { operand, .. } | Cast(_, operand) => pointer_like_params_used_as_values_only(operand, pointer_like),
+        Binary { lhs, rhs, .. } => {
             pointer_like_params_used_as_values_only(lhs, pointer_like)
                 && pointer_like_params_used_as_values_only(rhs, pointer_like)
         }
@@ -18623,23 +18509,11 @@ fn pointer_like_params_used_as_values_only(
         Call { args, .. } => args
             .iter()
             .all(|arg| pointer_like_params_used_as_values_only(arg, pointer_like)),
-        CallIndirect { func_expr, args } => {
-            !starts_with_pointer_like_param(func_expr, pointer_like)
-                && pointer_like_params_used_as_values_only(func_expr, pointer_like)
-                && args
-                    .iter()
-                    .all(|arg| pointer_like_params_used_as_values_only(arg, pointer_like))
-        }
-        InitList(items) => items
-            .iter()
-            .all(|item| pointer_like_params_used_as_values_only(item, pointer_like)),
-        DesignatedInit { value, .. } => {
-            pointer_like_params_used_as_values_only(value, pointer_like)
-        }
-        ArrayDesignator { index, value } => {
-            pointer_like_params_used_as_values_only(index, pointer_like)
-                && pointer_like_params_used_as_values_only(value, pointer_like)
-        }
+        // The body passed expr_side_effect_free first, which takes none
+        // of these; a helper with one is not inlined.
+        PreInc(_) | PreDec(_) | PostInc(_) | PostDec(_) | Assign { .. } | CompoundAssign { .. }
+        | Comma(..) | CallIndirect { .. } | InitList(_) | DesignatedInit { .. }
+        | ArrayDesignator { .. } => false,
     }
 }
 

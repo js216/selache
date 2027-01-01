@@ -286,7 +286,8 @@ fn complit_root(e: &Expr) -> bool {
     }
 }
 
-fn expr_children(e: &Expr) -> Vec<&Expr> {
+/// The operands of `e`, a sizeof's only when it is evaluated.
+pub(crate) fn expr_children(e: &Expr) -> Vec<&Expr> {
     match e {
         Expr::Unary { operand: a, .. }
         | Expr::AddrOf(a)
@@ -1693,14 +1694,6 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
-    /// Constant-fold `expr` like the free `try_const_eval` but additionally
-    /// resolve bare identifiers that name previously-declared enumerators
-    /// (C99 6.7.2.2: enumeration constants are integer constant
-    /// expressions). Without this, a declaration like `int arr[SZ_TOTAL]`
-    /// where `SZ_TOTAL` is an enum constant would be classified as a VLA
-    /// at parse time, causing the lowering pipeline to use word-stride
-    /// allocation that disagrees with the byte-stride indexing in
-    /// `lower_expr` and corrupts the array's stack region.
     /// The type a K&R parameter of type `ty` is passed as, when the
     /// default argument promotions change it (C99 6.5.2.2p6).
     fn kr_promoted(&self, ty: &Type) -> Option<Type> {
@@ -1771,6 +1764,10 @@ impl<'a> Parser<'a> {
         find(&self.enum_constants).and_then(|v| seen(0, v))
     }
 
+    /// The value of `expr` as an integer constant expression, bare
+    /// identifiers that name enumerators in scope included (C99 6.7.2.2):
+    /// without them `int arr[SZ_TOTAL]`, `SZ_TOTAL` an enumerator, was
+    /// taken for a VLA.  `None` when it is not one.
     fn try_const_eval_with_enums(&self, expr: &Expr) -> Option<i64> {
         self.const_eval_typed(expr).map(|(v, _)| v)
     }
@@ -1978,7 +1975,9 @@ impl<'a> Parser<'a> {
                 }
                 SizeofArg::Expr(_) => None,
             },
-            _ => try_const_eval(expr).map(|v| (v, CONST_INT)),
+            // C99 6.4.4.4p10: a character constant has type int.
+            Expr::CharLit(v) => Some((*v, CONST_INT)),
+            _ => None,
         }
     }
 
@@ -6202,7 +6201,7 @@ impl<'a> Parser<'a> {
                 if self.current == Token::RBrace {
                     return Err(self.err("a case or default label on no statement (C99 6.8.1p1)".to_string()));
                 }
-                Ok(if group.len() == 1 { group.pop().expect("one label") } else { Stmt::DeclGroup(group) })
+                Ok(group.pop().expect("one label"))
             }
             Token::Break => {
                 if self.loop_depth == 0 && self.switch_depth == 0 {
@@ -7701,102 +7700,6 @@ impl ConstTy {
             (_, true) => v & 0xFFFF_FFFF,
             _ => v as i32 as i64,
         }
-    }
-}
-
-/// Try to evaluate a constant expression. Returns `None` when the expression
-/// contains non-constant sub-expressions (e.g. variable references), which
-/// indicates a VLA dimension.
-fn try_const_eval(expr: &Expr) -> Option<i64> {
-    match expr {
-        Expr::IntLit(v, _) => Some(*v),
-        Expr::CharLit(v) => Some(*v),
-        Expr::Unary { op, operand } => {
-            let v = try_const_eval(operand)?;
-            match op {
-                UnaryOp::Plus => Some(v),
-                UnaryOp::Neg => Some(v.wrapping_neg()),
-                UnaryOp::BitNot => Some(!v),
-                UnaryOp::LogNot => Some(if v == 0 { 1 } else { 0 }),
-            }
-        }
-        Expr::Binary { op, lhs, rhs } => {
-            // Short-circuit operators: evaluate rhs only when needed so
-            // that an unfoldable rhs does not poison a determined result
-            // (e.g. `1 || x` is 1 even if x is non-constant).
-            match op {
-                BinaryOp::LogAnd => {
-                    let l = try_const_eval(lhs)?;
-                    if l == 0 {
-                        return Some(0);
-                    }
-                    let r = try_const_eval(rhs)?;
-                    return Some(if r != 0 { 1 } else { 0 });
-                }
-                BinaryOp::LogOr => {
-                    let l = try_const_eval(lhs)?;
-                    if l != 0 {
-                        return Some(1);
-                    }
-                    let r = try_const_eval(rhs)?;
-                    return Some(if r != 0 { 1 } else { 0 });
-                }
-                _ => {}
-            }
-            let l = try_const_eval(lhs)?;
-            let r = try_const_eval(rhs)?;
-            match op {
-                BinaryOp::Add => Some(l.wrapping_add(r)),
-                BinaryOp::Sub => Some(l.wrapping_sub(r)),
-                BinaryOp::Mul => Some(l.wrapping_mul(r)),
-                BinaryOp::Div => l.checked_div(r),
-                BinaryOp::Mod => l.checked_rem(r),
-                BinaryOp::BitAnd => Some(l & r),
-                BinaryOp::BitOr => Some(l | r),
-                BinaryOp::BitXor => Some(l ^ r),
-                BinaryOp::Shl => u32::try_from(r).ok().and_then(|r| l.checked_shl(r)),
-                BinaryOp::Shr => u32::try_from(r).ok().and_then(|r| l.checked_shr(r)),
-                BinaryOp::Eq => Some(if l == r { 1 } else { 0 }),
-                BinaryOp::Ne => Some(if l != r { 1 } else { 0 }),
-                BinaryOp::Lt => Some(if l < r { 1 } else { 0 }),
-                BinaryOp::Gt => Some(if l > r { 1 } else { 0 }),
-                BinaryOp::Le => Some(if l <= r { 1 } else { 0 }),
-                BinaryOp::Ge => Some(if l >= r { 1 } else { 0 }),
-                BinaryOp::LogAnd | BinaryOp::LogOr => unreachable!(),
-            }
-        }
-        Expr::Ternary {
-            cond,
-            then_expr,
-            else_expr,
-        } => {
-            let c = try_const_eval(cond)?;
-            if c != 0 {
-                try_const_eval(then_expr)
-            } else {
-                try_const_eval(else_expr)
-            }
-        }
-        Expr::Sizeof(arg) => match arg.as_ref() {
-            SizeofArg::Type(ty, _) => {
-                // The parser has no view of later-declared struct_defs,
-                // so a tag-only aggregate's layout is unknowable here.
-                // Returning its bogus zero-byte size would silently
-                // produce `int arr[sizeof(struct x)] == arr[0]` for a
-                // forward-referenced tag. Defer to lowering by marking
-                // this expression as non-constant; arrays of unknown
-                // constant dimension become VLAs downstream and are
-                // sized correctly once struct_defs is in scope.
-                if matches!(ty.unqualified(), Type::Struct { fields, .. } | Type::Union { fields, .. } if fields.is_empty())
-                {
-                    return None;
-                }
-                Some(ty.size_bytes() as i64)
-            }
-            SizeofArg::Expr(_) => None,
-        },
-        Expr::Cast(_, inner) => try_const_eval(inner),
-        _ => None,
     }
 }
 
