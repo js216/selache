@@ -30312,4 +30312,76 @@ mod tests {
             assert_eq!(with(rest), want, "{rest:?}");
         }
     }
+
+    /// In SIMD PEy's pointer between two changes decides an unseen SF
+    /// step, SF holding where it is 32 (the board, 2026-12-31, item 217's
+    /// grid g260: both pointers from 64, `BFFWRP = R11` with PEx's R11 0
+    /// or 64 and PEy's S11 31, 32 or 33, none or two NOPs, `R11 = BITEXT
+    /// 26`, none or one COMP, then `IF SF` or `IF NOT SF USTAT2 = DM(I0,
+    /// M0)`, none or two NOPs, then `R13 = I0` or `DM(I0, M0) = R6`;
+    /// Machine::sf_dag_read).
+    #[test]
+    fn pey_s_pointer_at_32_holds_sf_for_an_unseen_step() {
+        let r = |r11: u32, cond: &str, s11: u32, k: usize, d: usize, e: usize, rd: &str| {
+            let (r11, s11, c) = (format!("R11 = {r11}"), format!("S11 = {s11}"), format!("{cond} USTAT2 = DM(I0, M0)"));
+            let mut v = vec!["I0 = 0x2C0080", "M0 = 1", "R6 = 0x6666", "S6 = 0x6666", &r11, &s11];
+            v.extend(["NOP"; 8]);
+            v.push("BFFWRP = R11");
+            v.extend(std::iter::repeat("NOP").take(k));
+            v.push("R11 = BITEXT 26");
+            v.extend(std::iter::repeat("COMP(R6, R3)").take(d));
+            v.push(&c);
+            v.extend(std::iter::repeat("NOP").take(e));
+            v.push(rd);
+            v.extend(["NOP"; 4]);
+            let p = Box::leak(Box::new(program(&v)));
+            let mut m = zeroed(p);
+            m.mode1 = MODE1_CBUFEN | MODE1_RND32 | MODE1_PEYEN;
+            m.peyen_lag = true;
+            m.bffwrp = 64;
+            m.fifo_y.bffwrp = 64;
+            assert_eq!(m.run(1000), Stop::Halted);
+            // Each step moves I0 by four here.
+            if rd == "R13 = I0" { m.rf(13) - 0x2C0080 } else { m.i[0] - 0x2C0084 }
+        };
+        for (r11, cond) in [(0, "IF SF"), (64, "IF NOT SF")] {
+            for s11 in [31, 32, 33] {
+                let seen = u32::from((s11 >= 32) == (r11 == 0));
+                for (k, d, e, rd) in [(0, 0, 0, "R13 = I0"), (2, 0, 0, "R13 = I0"), (2, 0, 2, "DM(I0, M0) = R6"), (2, 1, 2, "DM(I0, M0) = R6")] {
+                    assert_eq!(r(r11, cond, s11, k, d, e, rd), 4 * seen, "{cond} S11 {s11} k{k} d{d} e{e} {rd}");
+                }
+            }
+        }
+    }
+
+    /// Only two loads in one block beside the change itself hold a FIFO
+    /// change their extra cycle: two loads an instruction after it, or
+    /// two such in a row, hold no change made before (the board,
+    /// 2026-12-31, item 217's grid g259, ISA code: from 49 to 0, then
+    /// `IF SF JUMP (PC, 2), ELSE ..., DM(I0, M0) = R14` waiting a cycle
+    /// for its compute's operand, n NOPs after the change or the loads).
+    #[test]
+    fn only_two_loads_beside_a_fifo_change_hold_it() {
+        let jumped = |mid: &[&str], n: usize| {
+            let mut v = vec!["I0 = 0x2C2AF8", "M0 = 1", "I8 = 0x2C2B10", "M8 = 0", "R1 = 0", "R4 = 0x3F800000", "BFFWRP = 49", "R6 = 0x11",
+                             "NOP", "NOP", "NOP", "NOP", "NOP", "NOP"];
+            v.extend_from_slice(mid);
+            v.extend(std::iter::repeat("NOP").take(n));
+            v.extend(["R7 = R4 * R4 (SSI)", "IF SF JUMP (PC, 2), ELSE R3 = PASS R7, DM(I0, M0) = R14", "R6 = 0x22", "NOP"]);
+            run(&v).rf(6) == 0x11
+        };
+        let dual = "R12 = DM(I0, M0), R5 = PM(I8, M8)";
+        // How many of none to three NOPs after it still jump.
+        let rows: [(&[&str], usize); 6] = [
+            (&["BFFWRP = R1, R12 = DM(I0, M0), R5 = PM(I8, M8)"], 2),
+            (&["BFFWRP = R1", dual], 0),
+            (&["BFFWRP = R1", "NOP", dual], 0),
+            (&["BFFWRP = R1, R12 = DM(I0, M0)"], 3),
+            (&["BFFWRP = R1, R12 = PM(I8, M8)"], 2),
+            (&["BFFWRP = R1", dual, dual], 0),
+        ];
+        for (mid, want) in rows {
+            assert_eq!((0..4).filter(|&n| jumped(mid, n)).count(), want, "{mid:?}");
+        }
+    }
 }
