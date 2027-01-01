@@ -78,6 +78,34 @@
    charge it, so the budget bounds work, not depth squared.
    Found-by: code baseline over the last 21 selcc commits (item 152)
 
+216. [tooling] selcc and seld code that no test pins: item 140's
+   mutants changed it and every check passed (the crate's tests, the
+   downstream crates' tests, 118 corpus cases in selsim, the C, asm,
+   link and object fuzz lanes).  Each could hide wrong code.  Write a
+   directed test for each that fails with the change: simd.rs pair(),
+   the broadcast-or-loaded test (`||` as `&&`); simd.rs, the second
+   pass's own loads in an outer-loop pair (offset +4 as -4); loops.rs
+   each_hardware_loop_in_pieces, its fresh-label bound, and fixed_base;
+   ir.rs renumber_vregs dropping an operand; lib.rs
+   collect_unsafe_aggregate_local_names on nested aggregates; ir_opt.rs
+   flags_live_after, a compare's flags taken as dead; emit_asm.rs
+   spills_into_reach, a conditional or high-register access moved as a
+   plain one, and source_regs' return register on a direct call;
+   regalloc.rs rewrite, its fixed register test (`&` as `|`) and its
+   R2-from-frame-pointer test, and collect_multi_refs' fourth operand
+   (rya + 12); seld layout.rs, a RESERVE then RESERVE_EXPAND losing the
+   larger length.  Run `xtest/srcmut.py` on each file afterwards: its
+   mutant must die.  Found by item 140 (mutants 35 85 91 107 115 122
+   139 140 141 149 150 163 223).
+
+217. [tooling] selsim's board hazard models have no test of their
+   own: item 140's mutants in machine.rs sf_dag_after, glitch_apply,
+   step's dual-conflict and WRP push, and sf_dag_read passed every
+   check (the selsim tests, 118 corpus cases, the fuzz lanes).  Each
+   model comes from a board grid; replay that grid's cases as unit
+   tests (the board's value or cycle for each), so a change to a
+   model fails at once.  Found by item 140 (mutants 256 258 259 260).
+
 199. [tooling] Diagnostics past the parser are placed at their
    statement's first line, not at the operand: an `if` whose second
    line compares a void call is reported on the `if` line
@@ -87,14 +115,6 @@
    line for now.  Give expressions (or the preprocessor's joined
    lines) a place of their own, then move those two annotations to
    the operand's line.
-
-140. [tooling] Mutation testing: measure how strong the tests are, not
-   how many.  A script (no new tool) that makes small changes to
-   selcc, selas, seld and selsim one at a time (an operator, a
-   constant, a dropped statement, a swapped branch), rebuilds, and
-   runs the workspace tests and a short run of each fuzzer lane.  A
-   change nothing detects is a gap: file it with what test would
-   catch it.
 
 147. [tooling] Every object, archive and image the fuzzers make is
    read by binutils' readelf -a -W (already installed with gcc):
@@ -310,6 +330,18 @@
    checked).  Remove them, and once items 170-178 are in, run the
    coverage survey again and remove what nothing reaches then.
    Found by the coverage survey, item 138.
+   Item 140's mutants found more that no check reaches (a change there
+   passed all of them, and an abort put there fired in none): selinstr
+   encode.rs's range checks on FALU rn, SHIFT rx (check_reg4) and
+   encode_type1's PM M above 7, which selas never passes on; selcc
+   lib.rs eval_const_scalar_block_stmt's element size test, lower.rs
+   lower_struct_init's sub-word aggregate arm, lower_compound_literal's
+   wide scalar arm for structs (struct literals take
+   lower_struct_expr_addr), emit_asm.rs source_regs' return register on
+   an indirect call, pack_multifunction's last step, ir_opt.rs
+   elide_noop_hardware_loops' skip, gra.rs compute_fields' multiply
+   selector test and simd.rs settle_broadcasts' `next` step.  Prove
+   each dead or test it.
 
 182. [tooling] emi_fuzz.py puts a mutation's `static const volatile`
    object right after a `#pragma section`, so the pragma places the
