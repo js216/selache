@@ -8590,11 +8590,14 @@ fn expr_type(expr: &Expr, ctx: &LowerCtx) -> Option<Type> {
         Expr::WideStringLit(chars) => Some(Type::Array(Arc::new(Type::Int), Some(chars.len() + 1))),
         // An enumeration constant has type int (C99 6.7.2.2p3): without
         // a type here `*E1` and the like passed every operand check.
+        // A prototype's entry among `globals` is its return type, no
+        // type of the name: a function has none here, declared or
+        // defined (`operand_type` gives the pointer it decays to).
         Expr::Ident(name) => ctx
             .local_types
             .get(name)
             .cloned()
-            .or_else(|| ctx.globals.get(name).cloned())
+            .or_else(|| ctx.globals.get(name).filter(|_| !ctx.declared_functions.contains(name)).cloned())
             .or_else(|| ctx.enum_constants.contains_key(name).then_some(Type::Int)),
         Expr::Cast(ty, inner) => {
             // C99 6.7.8p22: a compound literal whose declared type is an

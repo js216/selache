@@ -236,6 +236,30 @@ fn a_pointer_difference_initializes_members_of_any_size() {
     assert_eq!(exec(src), 0x100);
 }
 
+/// A function only declared above its use, named as a value, is its
+/// address whatever it returns: `h(g)` with `struct S g(void);`
+/// passed the two words at g's address, a `double` one two words, a
+/// `float` one a float.  The prototype's entry among the globals is
+/// its return type and was taken for the name's.  Item 241.
+#[test]
+fn a_declared_function_passed_as_an_argument_is_its_address() {
+    let src = "struct S { int a, b; };
+               struct S g(void);
+               double d(void);
+               float fl(void);
+               __attribute__((noinline)) int h(struct S (*fp)(void), double (*dp)(void), float (*flp)(void), int k) {
+                 return fp().b * 256 + (int)dp() * 16 + (int)flp() + k;
+               }
+               __attribute__((noinline)) int main(void) {
+                 struct S (*p)(void) = 1 ? g : 0;
+                 return h(g, d, fl, 1) + h((0, g), d, fl, 0) * 4096 + (p == g) * 16777216;
+               }
+               struct S g(void) { struct S r = { 3, 4 }; return r; }
+               double d(void) { return 5.0; }
+               float fl(void) { return 7.0f; }";
+    assert_eq!(exec(src), 0x458 + 0x457 * 4096 + 16777216);
+}
+
 #[test]
 fn returns_a_constant() {
     assert_eq!(exec("int main(void) { return 0x55; }"), 0x55);
