@@ -1,3 +1,11 @@
+223. [correctness] seld: a RESERVE_EXPAND with a minimum length
+   after a RESERVE of the same name makes the reserve run past its
+   memory: the minimum is counted from the first block's start, so
+   `RESERVE(h, l = 0x100, 8)` then `RESERVE_EXPAND(h, l, 0x1000, 8)`
+   in a 64 KB memory gives a 0x10F00-byte reserve (a stack set up
+   over memory that is not there).  Found by item 216 (a directed
+   test for item 140's mutant 223).
+
 226. [correctness] A volatile read in an inner loop unrolled early
    is merged with an equal one in the same copy: `va[acc % 2u] =
    (char)(va[acc % 2u] ^ va[acc % 2u]);` over a volatile char array
