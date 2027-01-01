@@ -1,5 +1,17 @@
 # New items (from fuzzing)
 
+230. [sim] Intermittent insn_fuzz DIFFs that pass on every rerun:
+   seed 907740845 block 131 (R3, R10, MR0F, MR1F, I0 79/81, S3) and
+   seed 1736484755 block 122 (R0 and buf[36..37] off by a byte
+   shift, I8 91/90), both ISA blocks starting with bit-FIFO state
+   (BFF0/BFF1/BFFWRP).  Each passed three reruns on the same build;
+   four older DIFF seeds of 2026-12-31 pass too.  About one in
+   2000 seeds.  Find whether the board or selsim is nondeterministic
+   here: rerun each block alone many times on the board with the
+   kept start state, diff the board's results against each other,
+   and look at what the two blocks share (bit-FIFO refill, DAG post-
+   modify timing, cache or DMA state left by the block before).
+
 227. [tooling] Two mutation-lane oracle failures, not selcc bugs
    (main 4eb80e8e2): (a) spe seed 3260721545 (run.py fuzz -s
    1560543734 -n 643 -p spe) mutates cctest_gcc_pr34099_2, whose
