@@ -7383,6 +7383,11 @@ fn emit_function_with(
 
     let local_slots_pre = count_local_slots(&allocated);
     let (mut adjusted, adjust_map) = adjust_frame_offsets(&allocated, num_saved, local_slots_pre);
+    if crate::mcheck::enabled() {
+        if let Err(e) = crate::mcheck::check_frame(&func.name, &allocated, &adjusted, &adjust_map, num_saved as i32 + FRAME_SKIP) {
+            panic!("mcheck: {e}");
+        }
+    }
 
     let mut label_map: HashMap<Label, usize> = HashMap::default();
     for &(label, old_idx) in &isel_result.label_positions {

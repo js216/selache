@@ -2995,15 +2995,15 @@ fn mem_form(mi: &MachInstr) -> Option<(bool, u32, String, Option<u8>)> {
             let i = (access.i_reg & 7) + if access.pm { 8 } else { 0 };
             (access.write, dreg, format!("cls {} {offset}", access.pm), Some(i))
         }
-        Instruction::UregMemAccess { pm, i_reg, write, lw: false, ureg, offset } if i_reg != 6 => {
-            (write, ureg, format!("um {pm} {offset}"), Some(i_reg))
+        Instruction::UregMemAccess { pm, i_reg, write, lw: false, ureg, offset } if pm || i_reg != 6 => {
+            (write, ureg, format!("um {pm} {offset}"), Some((i_reg & 7) + if pm { 8 } else { 0 }))
         }
         // Through I with M5 or M13, zero by the calling convention: the
         // word at I, as `DM(0, I)`.
         Instruction::UregDagMove { pm, write, ureg, i_reg, m_reg, cond: 31, compute: None, lw: false, .. }
-            if m_reg & 7 == 5 && i_reg & 7 != 6 && i_reg & 7 != 7 =>
+            if m_reg & 7 == 5 && (pm || (i_reg & 7 != 6 && i_reg & 7 != 7)) =>
         {
-            (write, ureg, format!("um {pm} 0"), Some(i_reg & 15))
+            (write, ureg, format!("um {pm} 0"), Some((i_reg & 7) + if pm { 8 } else { 0 }))
         }
         // A word of the frame the allocator does not move (the caller's
         // stack arguments): one place while I6 stays.
@@ -3307,6 +3307,111 @@ fn step_alloc(
     Ok(())
 }
 
+/// A frame access through I6: (its word's offset from where I6 stands,
+/// the words it covers, whether it writes, its register, whether the
+/// frame layout moves it).  Through M5, zero by the calling convention,
+/// a DAG move reads the word at I6.
+fn frame_access(mi: &MachInstr) -> Option<(i32, i32, bool, u32, bool)> {
+    match mi.instr {
+        Instruction::ComputeLoadStore { access, dreg, offset, .. }
+            if access.i_reg == 6 && !access.pm && !access.post_modify =>
+        {
+            Some((offset as i32, 1, access.write, dreg, true))
+        }
+        Instruction::UregDagMove { pm: false, write, ureg, i_reg: 6, m_reg: 5, post_modify: false, lw, .. } => {
+            Some((0, if lw { 2 } else { 1 }, write, ureg, true))
+        }
+        Instruction::UregMemAccess { pm: false, i_reg: 6, write, lw, ureg, offset } => {
+            Some((offset, if lw { 2 } else { 1 }, write, ureg, false))
+        }
+        _ => None,
+    }
+}
+
+/// Each instruction's frame access with the offset from I6 as it was
+/// at the function's start: MODIFY brackets round an access far from
+/// I6 move it and put it back.  None where I6 is used otherwise.
+fn frame_accesses(code: &[MachInstr]) -> Option<Vec<Option<(i32, i32, bool, u32, bool)>>> {
+    let mut moved = 0i32;
+    let mut out = Vec::with_capacity(code.len());
+    for mi in code {
+        if let Instruction::Modify { i_reg: 6, dst: 6, value, .. } = mi.instr {
+            moved += value;
+            out.push(None);
+            continue;
+        }
+        out.push(frame_access(mi).map(|(o, n, w, r, mv)| (o + moved, n, w, r, mv)));
+    }
+    (moved == 0).then_some(out)
+}
+
+/// An independent check of the frame layout after allocation: every
+/// frame word the allocated code names goes to one word of the laid
+/// out frame, no two to the same one, none into the words under I6
+/// the call sequence and the saved registers take, and the words the
+/// layout leaves where they are stay.
+pub fn check_frame(
+    func: &str,
+    orig: &[MachInstr],
+    adj: &[MachInstr],
+    map: &[usize],
+    reserved: i32,
+) -> Result<(), String> {
+    let (Some(fo), Some(fa)) = (frame_accesses(orig), frame_accesses(adj)) else { return Ok(()) };
+    let mut to: HashMap<i32, i32> = HashMap::default();
+    let mut from: HashMap<i32, i32> = HashMap::default();
+    let mut fixed: Vec<(i32, i32)> = Vec::new();
+    let mut moved_words: Vec<(i32, usize)> = Vec::new();
+    // The layout keeps the accesses in their order, one for one.
+    let la: Vec<(i32, i32, bool, u32)> = fa.iter().flatten().map(|&(o, n, w, r, _)| (o, n, w, r)).collect();
+    if la.len() != fo.iter().flatten().count() {
+        return Err(format!("{func}: frame check: {} frame accesses, laid out {}", fo.iter().flatten().count(), la.len()));
+    }
+    let _ = map;
+    for (k, (i, acc)) in fo.iter().enumerate().filter(|(_, a)| a.is_some()).enumerate() {
+        let Some((o, n, w, r, mv)) = *acc else { continue };
+        let (oa, na, wa, ra) = la[k];
+        if (wa, ra) != (w, r) {
+            return Err(format!("{func}: frame check: the access at {i} ({:?}) is laid out as another", orig[i].instr));
+        }
+        if na != n {
+            return Err(format!("{func}: frame check: the access at {i} covers {n} words, laid out {na}"));
+        }
+        if !mv {
+            if oa != o {
+                return Err(format!("{func}: frame check: the fixed access at {i} moved from {o} to {oa}"));
+            }
+            fixed.extend((0..n).map(|k| (o + k, i as i32)));
+            continue;
+        }
+        for k in 0..n {
+            let (src, dst) = (o + k, oa + k);
+            if let Some(&d) = to.get(&src) {
+                if d != dst {
+                    return Err(format!("{func}: frame check: word {src} goes to {d} and, at {i}, to {dst}"));
+                }
+            }
+            if let Some(&s) = from.get(&dst) {
+                if s != src {
+                    return Err(format!("{func}: frame check: words {s} and {src} (at {i}) share word {dst}"));
+                }
+            }
+            if dst > -reserved - 1 {
+                return Err(format!("{func}: frame check: word {src} (at {i}) goes to {dst}, at or above {}", -reserved));
+            }
+            to.insert(src, dst);
+            from.insert(dst, src);
+            moved_words.push((dst, i));
+        }
+    }
+    for &(dst, i) in &moved_words {
+        if let Some(&(_, j)) = fixed.iter().find(|&&(f, _)| f == dst) {
+            return Err(format!("{func}: frame check: the word at {i} goes to {dst}, which the access at {j} uses"));
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3369,6 +3474,24 @@ mod tests {
         assert!(alloc_chk(&orig, &good, &[0, 2, 4]).is_ok());
         let bad = [li(0, 1), frame(true, 0, 3), li(0, 2), frame(false, 1, 4), add(0, 1, 0)];
         assert!(alloc_chk(&orig, &bad, &[0, 2, 4]).is_err());
+    }
+
+    /// A local and a spill slot laid out below the reserved words.
+    #[test]
+    fn a_frame_layout_gives_each_word_its_own_place() {
+        let orig = [frame(true, 0, -1), frame(true, 1, 0), frame(false, 2, -1)];
+        let map = [0, 1, 2];
+        let good = [frame(true, 0, -3), frame(true, 1, -4), frame(false, 2, -3)];
+        assert!(check_frame("f", &orig, &good, &map, 2).is_ok());
+        // The spill slot on the local's word.
+        let shared = [frame(true, 0, -3), frame(true, 1, -3), frame(false, 2, -3)];
+        assert!(check_frame("f", &orig, &shared, &map, 2).unwrap_err().contains("share"));
+        // The local among the words the call sequence keeps.
+        let low = [frame(true, 0, -2), frame(true, 1, -4), frame(false, 2, -2)];
+        assert!(check_frame("f", &orig, &low, &map, 2).unwrap_err().contains("at or above"));
+        // One word read back from elsewhere.
+        let split = [frame(true, 0, -3), frame(true, 1, -4), frame(false, 2, -5)];
+        assert!(check_frame("f", &orig, &split, &map, 2).unwrap_err().contains("goes to"));
     }
 
     #[test]
