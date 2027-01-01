@@ -22,6 +22,21 @@
 
 # New items (from fuzzing)
 
+227. [tooling] Two mutation-lane oracle failures, not selcc bugs
+   (main 4eb80e8e2): (a) spe seed 3260721545 (run.py fuzz -s
+   1560543734 -n 643 -p spe) mutates cctest_gcc_pr34099_2, whose
+   functions read an uninitialized local: the host's answer (0x86) is
+   chance; the board and selsim both give 0.  (b) emi
+   seed 3838135120 (aerlien, -s 3394355545 -n 39 -p emi) retypes
+   strcmpopt_5's sum of strcmp results to signed char: strcmp's
+   magnitude is unspecified, the host libc's small values keep the
+   sum positive, libsel's byte differences (98 + 99) wrap it.  Make
+   the insert/spe/rewrite/emi lanes screen parents and mutants for
+   such programs (the creal harvest's tricks: poisoned stack over
+   several host runs, ASan; no narrowing retype of a value fed by a
+   library call whose result is only sign-specified), and sweep for
+   other corpus parents of either kind.
+
 # New items (other)
 
 222. [tooling] Diagnostics on a bare name, constant or direct call
