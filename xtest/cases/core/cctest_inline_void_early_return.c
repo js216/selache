@@ -15,8 +15,9 @@
  * the middle of itself without ever loading its own result: it answered
  * 0x5, whatever happened to be in the return register.
  *
- * A trailing `return;` is still fine, since falling off the end of the
- * inlined body means the same thing.
+ * A trailing `return;` is still inlined, but dropped from the copy:
+ * falling off the end of the helper means the same thing, while a
+ * `return;` copied into the caller returns from the caller.
  *
  * Reduced from an snprintf case: "%.2llx" wrote nothing to the buffer
  * and reported a length that left out the format's literal characters,

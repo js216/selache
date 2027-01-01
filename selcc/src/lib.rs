@@ -17559,18 +17559,22 @@ fn inline_simple_static_fns(unit: &mut ast::TranslationUnit) {
                 InlineVoidFn {
                     params: resolve_inline_params(&f.params, &typedefs),
                     body: f.body.clone(),
-                    bind_params: true,
                 },
             );
             continue;
         }
         if calls == 1 && is_no_call_static_void_helper(f) {
+            // A trailing `return;` ends the helper, not the caller it is
+            // copied into: kept, `z(v); g2 = 9;` returned before the store.
+            let mut body = f.body.clone();
+            if matches!(body.last(), Some(ast::Stmt::Return(None))) {
+                body.pop();
+            }
             inline_void_fns.insert(
                 f.name.clone(),
                 InlineVoidFn {
                     params: resolve_inline_params(&f.params, &typedefs),
-                    body: f.body.clone(),
-                    bind_params: true,
+                    body,
                 },
             );
             continue;
@@ -18365,7 +18369,6 @@ struct InlineIndirectFn {
 struct InlineVoidFn {
     params: Vec<(String, crate::types::Type)>,
     body: Vec<ast::Stmt>,
-    bind_params: bool,
 }
 
 fn inline_expr(
@@ -18662,58 +18665,46 @@ fn inline_void_call_stmt(
     if !args.iter().all(expr_side_effect_free) {
         return None;
     }
-    if f.bind_params {
-        let param_names: crate::det_hash::HashSet<&str> =
-            f.params.iter().map(|(name, _)| name.as_str()).collect();
-        let body = inline_void_body_without_void_param_uses(&f.body, &param_names);
-        let mut used_names = crate::det_hash::HashSet::default();
-        for stmt in &body {
-            collect_all_ident_uses_in_stmt(stmt, &mut used_names);
-        }
-        for arg in args {
-            collect_all_ident_uses_in_expr(arg, &mut used_names);
-        }
-        for (param, _) in &f.params {
-            used_names.insert(param.clone());
-        }
-        let mut renamed_params = crate::det_hash::HashMap::default();
-        for (idx, (param, _)) in f.params.iter().enumerate() {
-            let mut name = format!("__sel_inline_{}_{}", idx, param);
-            while used_names.contains(&name) {
-                name.push('_');
-            }
-            used_names.insert(name.clone());
-            renamed_params.insert(param.as_str(), ast::Expr::Ident(name));
-        }
-        let mut block = Vec::with_capacity(f.params.len() + body.len());
-        for ((param, ty), arg) in f.params.iter().zip(args.iter()) {
-            if !stmts_mention_name(&body, param) {
-                continue;
-            }
-            let ast::Expr::Ident(renamed) = renamed_params.get(param.as_str())? else {
-                return None;
-            };
-            block.push(ast::Stmt::VarDecl {
-                name: renamed.clone(),
-                ty: ty.clone(),
-                init: Some(inline_arg_expr(ty, arg)),
-                is_static: false,
-                vla_dim: None,
-            });
-        }
-        for stmt in &body {
-            block.push(substitute_inline_stmt(stmt, &renamed_params));
-        }
-        return Some(block);
+    let param_names: crate::det_hash::HashSet<&str> =
+        f.params.iter().map(|(name, _)| name.as_str()).collect();
+    let body = inline_void_body_without_void_param_uses(&f.body, &param_names);
+    let mut used_names = crate::det_hash::HashSet::default();
+    for stmt in &body {
+        collect_all_ident_uses_in_stmt(stmt, &mut used_names);
     }
-
-    let mut subst = crate::det_hash::HashMap::default();
-    let mut block = Vec::with_capacity(f.body.len());
-    for ((param, _), arg) in f.params.iter().zip(args.iter()) {
-        subst.insert(param.as_str(), arg.clone());
+    for arg in args {
+        collect_all_ident_uses_in_expr(arg, &mut used_names);
     }
-    for stmt in &f.body {
-        block.push(substitute_inline_stmt(stmt, &subst));
+    for (param, _) in &f.params {
+        used_names.insert(param.clone());
+    }
+    let mut renamed_params = crate::det_hash::HashMap::default();
+    for (idx, (param, _)) in f.params.iter().enumerate() {
+        let mut name = format!("__sel_inline_{}_{}", idx, param);
+        while used_names.contains(&name) {
+            name.push('_');
+        }
+        used_names.insert(name.clone());
+        renamed_params.insert(param.as_str(), ast::Expr::Ident(name));
+    }
+    let mut block = Vec::with_capacity(f.params.len() + body.len());
+    for ((param, ty), arg) in f.params.iter().zip(args.iter()) {
+        if !stmts_mention_name(&body, param) {
+            continue;
+        }
+        let ast::Expr::Ident(renamed) = renamed_params.get(param.as_str())? else {
+            return None;
+        };
+        block.push(ast::Stmt::VarDecl {
+            name: renamed.clone(),
+            ty: ty.clone(),
+            init: Some(inline_arg_expr(ty, arg)),
+            is_static: false,
+            vla_dim: None,
+        });
+    }
+    for stmt in &body {
+        block.push(substitute_inline_stmt(stmt, &renamed_params));
     }
     Some(block)
 }
@@ -18756,8 +18747,10 @@ fn is_no_call_static_void_helper(f: &ast::Function) -> bool {
     if f.return_type != crate::types::Type::Void || stmts_mention_name(&f.body, &f.name) {
         return false;
     }
-    // A bare `return;` is harmless only as the last statement of the
-    // body, where falling off the end means the same thing.  Anywhere
+    // A bare `return;` may be the last statement of the body, which
+    // inline_simple_static_fns drops from the copy (falling off the end
+    // of the helper means the same thing; kept, it returned from the
+    // caller).  Anywhere
     // else -- inside an `if`, say -- splicing the body into the caller
     // turns it into a return from the CALLER.  `static void pz(int *n,
     // int p) { g = p - *n; if (g <= 0) return; ... }` inlined that way

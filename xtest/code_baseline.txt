@@ -206,7 +206,7 @@ cctest_8cc_function 8cc_testmain/ffail 9a01a3d4c6 80
 cctest_8cc_function 8cc_testmain/print 8b164b8ea9 31
 cctest_8cc_function 8cc_testmain/printfail b9520449eb 29
 cctest_8cc_function 8cc_testmain/test_main 6797c268e3 41
-cctest_8cc_function <data> d11389996b 458
+cctest_8cc_function <data> 41ece57d3f 503
 cctest_8cc_function booltest2 6ef5082185 15
 cctest_8cc_function ptrtest1 8d304f2fad 9
 cctest_8cc_function ptrtest2 de64a022f9 11
@@ -219,7 +219,7 @@ cctest_8cc_function t4a f9845fa17b 10
 cctest_8cc_function t6 2a663770f0 9
 cctest_8cc_function t7 ba22b4a49a 9
 cctest_8cc_function t8 855d37c0e0 37
-cctest_8cc_function testmain 5dda7c849a 521
+cctest_8cc_function testmain e2a72ddbd7 995
 cctest_8cc_global 8cc_testmain/<data> 1e23b80952 366
 cctest_8cc_global 8cc_testmain/fexpect 555e39a791 108
 cctest_8cc_global 8cc_testmain/fexpect_string 33148d6272 119

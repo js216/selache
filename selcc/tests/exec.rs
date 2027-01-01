@@ -409,6 +409,20 @@ fn inlined_out_pointers_write_the_callers_locals() {
     assert_eq!(exec(src), 0x55);
 }
 
+/// A helper's trailing `return;` ends the helper, not the caller it is
+/// inlined into: the stores after the call still happen (item 235).
+#[test]
+fn an_inlined_trailing_return_returns_from_the_helper_only() {
+    let src = "static volatile int v = 5;
+               static int g1, g2;
+               static void z(int a) { g1 = a; return; }
+               static void y(int a) { if (a > 2) g1 += a; else g1 -= a; return; }
+               void w(void) { int a = v; z(a); g2 = 9; }
+               int u(void) { int a = v; y(a); return g1 * 100; }
+               int main(void) { int r; w(); r = u(); return r + g1 + g2; }";
+    assert_eq!(exec(src), 1000 + 10 + 9);
+}
+
 /// A call's result kept across a second call.
 #[test]
 fn a_call_result_survives_another_call() {
