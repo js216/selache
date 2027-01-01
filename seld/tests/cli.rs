@@ -1040,6 +1040,133 @@ PROCESSOR core0 {
 }
 
 #[test]
+fn reserve_expand_keeps_its_larger_minimum() {
+    // RESERVE_EXPAND's length is the reserve's minimum.  Here the
+    // segment has no free tail to absorb (a later section fills it),
+    // so the reserve is the first RESERVE's block together with the
+    // expanding one's: both sizes count, not just the first.
+    let work = make_workdir("reserve_expand_min");
+    write_main_doj(&work, &[0u8; 24]);
+    let ldf = r#"ARCHITECTURE(ADSP-21569)
+MEMORY {
+    mem_code { TYPE(PM RAM) START(0x00090000) END(0x0009FFFF) WIDTH(48) }
+    mem_bw   { TYPE(BW RAM) START(0x00240000) END(0x0024FFFF) WIDTH(8) }
+}
+PROCESSOR core0 {
+    OUTPUT($COMMAND_LINE_OUTPUT_FILE)
+    ENTRY(_main)
+    SECTIONS {
+        dxe_code PM {
+            INPUT_SECTIONS( $COMMAND_LINE_OBJECTS(seg_pmco) )
+        } > mem_code
+        dxe_reserve NO_INIT BW {
+            RESERVE(stack_heap, stack_heap_length = 0x100, 8)
+        } > mem_bw
+        dxe_expand NO_INIT BW {
+            RESERVE_EXPAND(stack_heap, stack_heap_length, 0x1000, 8)
+            ldf_heap_length = stack_heap_length;
+            ldf_heap_base = stack_heap;
+        } > mem_bw
+    }
+}
+"#;
+    write_text(&work, "test.ldf", ldf);
+    let (rc, _, err) = run_seld(
+        &[
+            "-T", "test.ldf", "-o", "out.dxe", "-Map", "out.map", "main.doj",
+        ],
+        &work,
+    );
+    assert_eq!(rc, 0, "rc={rc}\nstderr: {err}");
+    let content = std::fs::read_to_string(work.join("out.map")).expect("out.map missing");
+    // The two blocks span 0x0024EF00 to the segment's end, and the
+    // expansion takes the free space below: the whole segment, no
+    // more (the minimum counted on top of the first block's end ran
+    // 0xF00 bytes past it).
+    for (name, expected) in [("stack_heap", 0x00240000u32), ("stack_heap_length", 0x00010000u32)] {
+        let needle = format!("{name:<32} 0x{expected:08x}");
+        assert!(content.contains(&needle), "map missing `{needle}`:\n{content}");
+    }
+}
+
+#[test]
+fn a_reserve_named_twice_spans_both_blocks() {
+    // Two plain RESERVEs of one name: each takes its block at the top
+    // of the free space, the second just below the first, and the
+    // reserve is the span of both.
+    let work = make_workdir("reserve_twice");
+    write_main_doj(&work, &[0u8; 24]);
+    let ldf = r#"ARCHITECTURE(ADSP-21569)
+MEMORY {
+    mem_code { TYPE(PM RAM) START(0x00090000) END(0x0009FFFF) WIDTH(48) }
+    mem_bw   { TYPE(BW RAM) START(0x00240000) END(0x0024FFFF) WIDTH(8) }
+}
+PROCESSOR core0 {
+    OUTPUT($COMMAND_LINE_OUTPUT_FILE)
+    ENTRY(_main)
+    SECTIONS {
+        dxe_code PM {
+            INPUT_SECTIONS( $COMMAND_LINE_OBJECTS(seg_pmco) )
+        } > mem_code
+        dxe_reserve NO_INIT BW {
+            RESERVE(stack_heap, stack_heap_length = 0x100, 8)
+        } > mem_bw
+        dxe_reserve2 NO_INIT BW {
+            RESERVE(stack_heap, stack_heap_length = 0x1000, 8)
+        } > mem_bw
+    }
+}
+"#;
+    write_text(&work, "test.ldf", ldf);
+    let (rc, _, err) = run_seld(
+        &[
+            "-T", "test.ldf", "-o", "out.dxe", "-Map", "out.map", "main.doj",
+        ],
+        &work,
+    );
+    assert_eq!(rc, 0, "rc={rc}\nstderr: {err}");
+    let content = std::fs::read_to_string(work.join("out.map")).expect("out.map missing");
+    for (name, expected) in [("stack_heap", 0x0024ef00u32), ("stack_heap_length", 0x00001100u32)] {
+        let needle = format!("{name:<32} 0x{expected:08x}");
+        assert!(content.contains(&needle), "map missing `{needle}`:\n{content}");
+    }
+}
+
+#[test]
+fn reserve_expand_in_another_memory_is_refused() {
+    // A reserve is one span of one memory: an expanding directive for
+    // it in another memory would span whatever lies between.
+    let work = make_workdir("reserve_expand_other");
+    write_main_doj(&work, &[0u8; 24]);
+    let ldf = r#"ARCHITECTURE(ADSP-21569)
+MEMORY {
+    mem_code { TYPE(PM RAM) START(0x00090000) END(0x0009FFFF) WIDTH(48) }
+    mem_bw   { TYPE(BW RAM) START(0x00240000) END(0x0024FFFF) WIDTH(8) }
+    mem_bw2  { TYPE(BW RAM) START(0x00260000) END(0x0026FFFF) WIDTH(8) }
+}
+PROCESSOR core0 {
+    OUTPUT($COMMAND_LINE_OUTPUT_FILE)
+    ENTRY(_main)
+    SECTIONS {
+        dxe_code PM {
+            INPUT_SECTIONS( $COMMAND_LINE_OBJECTS(seg_pmco) )
+        } > mem_code
+        dxe_reserve NO_INIT BW {
+            RESERVE(stack_heap, stack_heap_length = 0x100, 8)
+        } > mem_bw
+        dxe_expand NO_INIT BW {
+            RESERVE_EXPAND(stack_heap, stack_heap_length, 0x1000, 8)
+        } > mem_bw2
+    }
+}
+"#;
+    write_text(&work, "test.ldf", ldf);
+    let (rc, _, err) = run_seld(&["-T", "test.ldf", "-o", "out.dxe", "main.doj"], &work);
+    assert_ne!(rc, 0, "linked: {err}");
+    assert!(err.contains("first reserved in memory `mem_bw`"), "stderr: {err}");
+}
+
+#[test]
 fn verbose_flag_produces_progress_output() {
     let work = make_workdir("verbose");
     write_main_doj(&work, &[0u8; 24]);

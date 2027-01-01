@@ -269,9 +269,10 @@ pub struct Layout {
     pub output_sections: std::collections::BTreeSet<String>,
     /// Reserve name -> (start byte address, length in bytes). A
     /// `RESERVE` inside an output section carves out a fixed block at
-    /// the current cursor position in the target segment. A
-    /// subsequent `RESERVE_EXPAND` grows the block to cover whatever
-    /// space is still free after normal placement completes. The
+    /// the high end of the free space in its target segment. A
+    /// subsequent `RESERVE_EXPAND` (its length a minimum, a block of
+    /// its own) grows the span to cover whatever space is still free
+    /// after normal placement completes. The
     /// evaluator consults this map when a reserve's name or its
     /// length name appears in a constant expression.
     pub reserves: std::collections::BTreeMap<String, (u32, u32)>,
@@ -425,6 +426,8 @@ pub fn layout_by_heat(
     // initialized when the first `RESERVE(name, ...)` directive fires
     // and may be grown by a later `RESERVE_EXPAND(name, ...)`.
     let mut reserves: BTreeMap<String, (u32, u32)> = BTreeMap::new();
+    // Reserve name -> the memory its first directive reserved in.
+    let mut reserve_targets: BTreeMap<String, String> = BTreeMap::new();
 
     // Process each processor's sections
     for proc in &ldf.processors {
@@ -435,7 +438,7 @@ pub fn layout_by_heat(
             // existing reservation to absorb whatever space remains
             // in the same target segment.
             if let Some(r) = &out_sec.reserve {
-                allocate_reserve(r, &out_sec.target_memory, &mut cursors, &mut reserves)?;
+                allocate_reserve(r, &out_sec.target_memory, &mut cursors, &mut reserves, &mut reserve_targets)?;
             }
             place_output_section(
                 out_sec,
@@ -588,6 +591,7 @@ fn allocate_reserve(
     target: &str,
     cursors: &mut BTreeMap<String, SegmentCursor>,
     reserves: &mut BTreeMap<String, (u32, u32)>,
+    reserve_targets: &mut BTreeMap<String, String>,
 ) -> Result<()> {
     if r.name.is_empty() || target.is_empty() {
         return Ok(());
@@ -652,18 +656,38 @@ fn allocate_reserve(
         cursor.current = aligned_unit;
     }
     let start_byte = aligned_unit.saturating_mul(stride);
-    // Record or merge the reserve entry. The first directive
-    // establishes the start address; a second directive with the
-    // same name (RESERVE_EXPAND after RESERVE) preserves the
-    // original start and updates only the length.
-    reserves
-        .entry(r.name.clone())
-        .and_modify(|e| {
-            if r.length > e.1 {
-                e.1 = r.length;
+    // Record or merge the reserve entry.  A second directive with the
+    // same name (RESERVE_EXPAND after RESERVE, its length a minimum)
+    // took its own block just below the first, so the reserve becomes
+    // the span of both blocks; a zero-length one adds nothing (the
+    // post-pass sizes it).  Both must lie in one memory, or the span
+    // would cover whatever lies between.
+    match reserve_targets.get(&r.name) {
+        Some(first) if first != target => {
+            return Err(Error::Parse(format!(
+                "reserve `{}` in memory `{}` was first reserved in memory `{}`",
+                r.name, target, first
+            )));
+        }
+        Some(_) => {}
+        None => {
+            reserve_targets.insert(r.name.clone(), target.to_string());
+        }
+    }
+    let end_byte = start_byte.saturating_add(r.length);
+    match reserves.entry(r.name.clone()) {
+        std::collections::btree_map::Entry::Occupied(mut e) => {
+            if r.length > 0 {
+                let (s0, l0) = *e.get();
+                let start = s0.min(start_byte);
+                let end = s0.saturating_add(l0).max(end_byte);
+                *e.get_mut() = (start, end - start);
             }
-        })
-        .or_insert((start_byte, r.length));
+        }
+        std::collections::btree_map::Entry::Vacant(e) => {
+            e.insert((start_byte, r.length));
+        }
+    }
     Ok(())
 }
 
