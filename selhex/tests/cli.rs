@@ -92,6 +92,36 @@ fn a_bad_checksum_writes_nothing() {
     assert!(!work.join("bad.s").exists());
 }
 
+/// Every malformed record is refused with its line and what is wrong.
+#[test]
+fn every_bad_record_is_named() {
+    let work = inputs("records");
+    let data = record(0x0010, 0, &[1, 2]);
+    let eof = record(0, 1, &[]);
+    for (text, expected) in [
+        (format!("{eof}{data}"), "line 2: data after EOF record"),
+        (format!("\n{}", &data[1..]), "line 2: expected ':' start code"),
+        (":00000001F\n".to_string(), "line 1: record too short"),
+        (":00000001FF0\n".to_string(), "line 1: odd number of hex characters"),
+        (":00000001FG\n".to_string(), "line 1: invalid hex byte: FG"),
+        (":00000001FE\n".to_string(), "line 1: invalid checksum"),
+        (":01000000FF\n".to_string(), "line 1: byte count mismatch: header says 1, got 0 data bytes"),
+        (record(0, 2, &[1]), "line 1: extended segment address record must have 2 data bytes"),
+        (record(0, 4, &[1, 2, 3]), "line 1: extended linear address record must have 2 data bytes"),
+        (record(0, 1, &[1]), "line 1: end of file record must have no data bytes"),
+        (record(0, 3, &[1, 2]), "line 1: start address record (type 03) must have 4 data bytes"),
+        (record(0, 5, &[]), "line 1: start address record (type 05) must have 4 data bytes"),
+        (record(0, 6, &[]), "line 1: unknown record type: 0x06"),
+        (format!("{}{}", record(0, 4, &[0xFF, 0xFF]), record(0xFFFF, 0, &[1, 2])),
+         "line 2: data record runs past the 4G address space"),
+    ] {
+        std::fs::write(work.join("bad.hex"), &text).unwrap();
+        let (rc, _, err) = run(&work, &["bad.hex"]);
+        assert_eq!((rc, err), (1, format!("selhex: error: {expected}\n{TOTALS}")), "{text:?}");
+        assert!(!work.join("bad.s").exists());
+    }
+}
+
 /// Each format in any letter case, to -o's file or the input's name
 /// with .s (.bin for -StripHex).
 #[test]

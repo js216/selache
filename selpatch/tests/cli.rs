@@ -6,7 +6,7 @@ use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-use selelf::testutil::{make_sharc_exe, ExeSection, TempDir};
+use selelf::testutil::{damaged_elfs, make_sharc_exe, ExeSection, TempDir};
 
 /// Run selpatch in `dir` with `stdin` as its input: exit code, stdout,
 /// stderr.
@@ -125,4 +125,47 @@ fn replace_writes_a_patched_copy() {
     assert_eq!((rc, err.as_str()), (1, "selpatch: error: invalid hex: odd number of hex characters\n"));
     assert!(!work.join("e.dxe").exists());
     assert_eq!(std::fs::read(work.join("p.dxe")).unwrap(), input);
+}
+
+/// A damaged executable is refused, by -get and -replace alike, with
+/// what is wrong with it; so is a section with no contents in the file,
+/// and a file whose section names cannot be read has no such section.
+#[test]
+fn damaged_files_are_refused() {
+    let work = input("damaged");
+    let good = make_sharc_exe(
+        &[
+            ExeSection { addr: 0x2000_0000, data: BODY, exec: false, align: 4, entsize: 0 },
+            ExeSection { addr: 0x2000_0100, data: BODY, exec: false, align: 4, entsize: 0 },
+        ],
+        &[],
+        0,
+    );
+    std::fs::write(work.join("new.bin"), [1u8]).unwrap();
+    for (what, bytes, expected) in damaged_elfs(&good) {
+        std::fs::write(work.join("bad.dxe"), bytes).unwrap();
+        for args in [vec!["-get", ".text", "bad.dxe"], vec!["-replace", ".text", "-bits", "new.bin", "-o", "o.dxe", "bad.dxe"]] {
+            let (rc, _, err) = run(&work, &args);
+            assert_eq!((rc, err), (1, format!("selpatch: error: invalid ELF: {expected}\n")), "{what}: {args:?}");
+        }
+    }
+    let shoff = u32::from_le_bytes(good[32..36].try_into().unwrap()) as usize;
+    let mut nobits = good.clone();
+    nobits[shoff + 40 + 4] = 8; // section 1 SHT_NOBITS
+    let mut no_names = good.clone();
+    no_names[50] = 0; // e_shstrndx
+    let mut far_names = good.clone();
+    far_names[50] = 99;
+    for (bytes, expected) in [
+        (nobits, "invalid ELF: section `.text` has no contents in the file"),
+        (no_names, "no section named `.text`"),
+        (far_names, "no section named `.text`"),
+    ] {
+        std::fs::write(work.join("bad.dxe"), bytes).unwrap();
+        for args in [vec!["-get", ".text", "bad.dxe"], vec!["-replace", ".text", "-bits", "new.bin", "-o", "o.dxe", "bad.dxe"]] {
+            let (rc, _, err) = run(&work, &args);
+            assert_eq!((rc, err), (1, format!("selpatch: error: {expected}\n")), "{args:?}");
+        }
+    }
+    assert!(!work.join("o.dxe").exists());
 }

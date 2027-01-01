@@ -276,3 +276,36 @@ fn output_formats() {
     let bytes: usize = hex.lines().filter(|l| &l[7..9] == "00").map(|l| usize::from_str_radix(&l[1..3], 16).unwrap()).sum();
     assert_eq!(bytes, raw.len());
 }
+
+/// A damaged executable is refused with what is wrong with it, and so
+/// are sections that cannot be loaded where they are.
+#[test]
+fn damaged_files_are_refused() {
+    use selelf::testutil::{damaged_elfs, make_sharc_exe, ExeSection};
+    let work = make_workdir("damaged");
+    let data = [1u8; 24];
+    let sec = |addr, entsize| ExeSection { addr, data: &data, exec: false, align: 4, entsize };
+    let good = make_sharc_exe(&[sec(0x2000_0000, 0), sec(0x2000_0100, 0)], &[], 0);
+    let mut cases: Vec<(String, Vec<u8>, String)> =
+        damaged_elfs(&good).into_iter().map(|(w, b, e)| (w.to_string(), b, format!("invalid ELF: {e}"))).collect();
+    for (what, exe, expected) in [
+        (
+            "48-bit words in L2",
+            make_sharc_exe(&[sec(0x2000_0000, 6)], &[], 0),
+            "invalid ELF: section `.text` at 0x20000000: no 48-bit word there",
+        ),
+        (
+            "past 4G",
+            make_sharc_exe(&[sec(0xFFFF_FFF0, 0)], &[], 0),
+            "invalid ELF: section at 0xFFFFFFF0 runs past the end of the address space",
+        ),
+    ] {
+        cases.push((what.to_string(), exe, expected.to_string()));
+    }
+    for (what, bytes, expected) in cases {
+        std::fs::write(work.join("bad.dxe"), bytes).unwrap();
+        let (rc, _, err) = run(&work, &["-proc", "ADSP-21569", "bad.dxe"]);
+        assert!(rc == 255 && err.contains(&format!("selload: error: {expected}\n")), "{what}: {err}");
+        assert!(!work.join("bad.ldr").exists(), "{what}");
+    }
+}

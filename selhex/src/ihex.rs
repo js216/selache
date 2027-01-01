@@ -16,6 +16,8 @@ pub struct DataRecord {
 /// Handles record types:
 ///   00 = data, 01 = EOF, 02 = extended segment address,
 ///   04 = extended linear address, 03/05 = ignored (start address).
+/// Each record's byte count must be its type's (none for 01, two for 02
+/// and 04, four for 03 and 05).
 pub fn parse_ihex(input: &str) -> Result<Vec<DataRecord>> {
     let mut records = Vec::new();
     let mut extended_address: u32 = 0;
@@ -104,7 +106,13 @@ pub fn parse_ihex(input: &str) -> Result<Vec<DataRecord>> {
                 }
             }
             0x01 => {
-                // End of file
+                // End of file: no data.
+                if byte_count != 0 {
+                    return Err(Error::Parse {
+                        line: line_num,
+                        msg: "end of file record must have no data bytes".to_string(),
+                    });
+                }
                 got_eof = true;
             }
             0x02 => {
@@ -119,8 +127,15 @@ pub fn parse_ihex(input: &str) -> Result<Vec<DataRecord>> {
                 extended_address = u32::from(segment) << 4;
                 segmented = true;
             }
-            0x03 => {
-                // Start segment address -- informational, ignore
+            0x03 | 0x05 => {
+                // Start segment address (CS:IP) or start linear address
+                // (EIP): informational, ignored, but four bytes.
+                if byte_count != 4 {
+                    return Err(Error::Parse {
+                        line: line_num,
+                        msg: format!("start address record (type 0{record_type}) must have 4 data bytes"),
+                    });
+                }
             }
             0x04 => {
                 // Extended linear address
@@ -133,9 +148,6 @@ pub fn parse_ihex(input: &str) -> Result<Vec<DataRecord>> {
                 let upper = u16::from_be_bytes([data[0], data[1]]);
                 extended_address = u32::from(upper) << 16;
                 segmented = false;
-            }
-            0x05 => {
-                // Start linear address -- informational, ignore
             }
             _ => {
                 return Err(Error::Parse {

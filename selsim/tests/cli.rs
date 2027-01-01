@@ -10,7 +10,7 @@
 use std::path::Path;
 use std::process::Command;
 
-use selelf::testutil::{make_sharc_exe, ExeSection, TempDir};
+use selelf::testutil::{damaged_elfs, make_sharc_exe, ExeSection, TempDir};
 
 /// Where the programs' code starts: L1 block 0, 48-bit words.
 const CODE: u32 = 0x0009_0000;
@@ -256,4 +256,17 @@ fn uart_input_and_log() {
     }).collect();
     assert_eq!(rows.iter().map(|r| r.1).collect::<Vec<_>>(), ["6f", "6b"], "{log}");
     assert_eq!(rows[1].0 - rows[0].0, 10 * 928 * 8, "{log}");
+}
+
+/// A damaged executable is refused, before it runs, with what is wrong
+/// with it.
+#[test]
+fn damaged_executables_are_refused() {
+    let work = work("damaged");
+    let good = std::fs::read(work.join("ok.dxe")).unwrap();
+    for (what, bytes, expected) in damaged_elfs(&good) {
+        std::fs::write(work.join("bad.dxe"), bytes).unwrap();
+        let (rc, out, err) = run(&work, &["bad.dxe"]);
+        assert_eq!((rc, out.as_slice(), err), (1, &b""[..], format!("selsim: bad.dxe: invalid ELF: {expected}\n")), "{what}");
+    }
 }

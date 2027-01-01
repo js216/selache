@@ -260,13 +260,10 @@ fn collect_sections(elf_data: &[u8], header: &elf::Elf32Header) -> Result<Vec<Lo
             continue;
         }
 
+        // Within the file: `section_headers` checked every section with
+        // contents there.
         let data_off = shdr.sh_offset as usize;
-        let data_sz = shdr.sh_size as usize;
-        if data_off + data_sz > elf_data.len() {
-            return Err(Error::InvalidElf("section data out of bounds".into()));
-        }
-
-        let raw = &elf_data[data_off..data_off + data_sz];
+        let raw = &elf_data[data_off..data_off + shdr.sh_size as usize];
         let is_code = shdr.sh_flags & SHF_EXECINSTR != 0;
 
         let name = shstrtab

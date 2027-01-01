@@ -272,6 +272,11 @@ mod tests {
         let mut bad = data.clone();
         bad[long..long + 16].copy_from_slice(b"/999            ");
         assert!(read(&bad).is_err(), "a long name past the long-name member");
+        // A long name that is empty: the offset of the table's last
+        // byte, the newline after `a_member_of_a_long_name.doj`.
+        let mut bad = data.clone();
+        bad[long..long + 16].copy_from_slice(b"/27             ");
+        assert_eq!(read(&bad).unwrap_err().to_string(), format!("corrupt archive: member at offset {long}: name \"\""));
         // The index: its count raised by one, with no name for it.
         let mut bad = data.clone();
         bad[8 + MEMBER_HDR_SIZE] += 1;

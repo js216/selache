@@ -8,14 +8,20 @@ use selelf::elf;
 /// Find a section by name and return its raw bytes.
 pub fn extract_section(elf_data: &[u8], section_name: &str) -> Result<Vec<u8>> {
     let (_, shdr) = find_section(elf_data, section_name)?;
-    let off = shdr.sh_offset as usize;
-    let sz = shdr.sh_size as usize;
-    if off + sz > elf_data.len() {
-        return Err(Error::Shared(selelf::error::Error::InvalidElf(
-            "section data out of bounds".into(),
-        )));
+    // `section_headers` checked every section with contents in the
+    // file against its size; an SHT_NOBITS one has none there.
+    if shdr.sh_type == elf::SHT_NOBITS {
+        return Err(no_contents(section_name));
     }
-    Ok(elf_data[off..off + sz].to_vec())
+    if shdr.sh_size == 0 {
+        return Ok(Vec::new());
+    }
+    let off = shdr.sh_offset as usize;
+    Ok(elf_data[off..off + shdr.sh_size as usize].to_vec())
+}
+
+fn no_contents(section_name: &str) -> Error {
+    Error::Shared(selelf::error::Error::InvalidElf(format!("section `{section_name}` has no contents in the file")))
 }
 
 /// Replace a section's content with `new_data`, adjusting all offsets.
@@ -33,9 +39,7 @@ pub fn replace_section(elf_data: &[u8], section_name: &str, new_data: &[u8]) -> 
     // A section with no contents in the file (SHT_NOBITS, or empty) is
     // not checked against the file's size by `section_headers`.
     if target_shdr.sh_type == elf::SHT_NOBITS || old_off.checked_add(old_sz).is_none_or(|end| end > elf_data.len()) {
-        return Err(Error::Shared(selelf::error::Error::InvalidElf(format!(
-            "section `{section_name}` has no contents in the file to replace"
-        ))));
+        return Err(no_contents(section_name));
     }
 
     // Build the output by splicing: everything before the section data,
@@ -117,19 +121,12 @@ pub fn replace_section(elf_data: &[u8], section_name: &str, new_data: &[u8]) -> 
 /// no separators, no trailing newline).
 pub fn bytes_to_hex(data: &[u8]) -> String {
     let mut s = String::with_capacity(data.len() * 2);
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
     for &b in data {
-        s.push(hex_digit(b >> 4));
-        s.push(hex_digit(b & 0x0f));
+        s.push(DIGITS[usize::from(b >> 4)] as char);
+        s.push(DIGITS[usize::from(b & 0x0f)] as char);
     }
     s
-}
-
-fn hex_digit(nibble: u8) -> char {
-    match nibble {
-        0..=9 => (b'0' + nibble) as char,
-        10..=15 => (b'a' + nibble - 10) as char,
-        _ => unreachable!(),
-    }
 }
 
 /// Parse hex text back to bytes. Strips whitespace, then reads pairs

@@ -666,3 +666,68 @@ pub fn make_sharc_exe(secs: &[ExeSection], symbols: &[(&str, u32)], entry: u32) 
     header(num_sections - 1, [7, 3, 0, 0, shstrtab_off as u32, shstrtab_len as u32, 0, 0, 0, 0]);
     elf
 }
+
+/// Each way `good`, a little-endian ELF32 file with at least two
+/// sections with contents in the file (any file from make_sharc_exe or
+/// make_sharc_object), can be broken that every reader of it must
+/// refuse through `elf::parse_header` and `elf::section_headers`: (what
+/// was broken, the broken bytes, the message expected, after
+/// "invalid ELF: ").
+pub fn damaged_elfs(good: &[u8]) -> Vec<(&'static str, Vec<u8>, String)> {
+    let u16_at = |d: &[u8], at: usize| u16::from_le_bytes([d[at], d[at + 1]]) as usize;
+    let u32_at = |d: &[u8], at: usize| u32::from_le_bytes(d[at..at + 4].try_into().unwrap()) as usize;
+    let shoff = u32_at(good, 32);
+    let shnum = u16_at(good, 48);
+    // The first two sections with contents in the file (not SHT_NULL,
+    // SHT_NOBITS or empty).
+    let filled: Vec<usize> = (1..shnum)
+        .filter(|&i| {
+            let sh = shoff + 40 * i;
+            !matches!(u32_at(good, sh + 4), 0 | 8) && u32_at(good, sh + 20) != 0
+        })
+        .collect();
+    assert!(filled.len() >= 2, "damaged_elfs needs two sections with contents");
+    let (a, b) = (filled[0], filled[1]);
+    let with = |f: &dyn Fn(&mut Vec<u8>)| {
+        let mut d = good.to_vec();
+        f(&mut d);
+        d
+    };
+    let put32 = |d: &mut Vec<u8>, at: usize, v: u32| d[at..at + 4].copy_from_slice(&v.to_le_bytes());
+    let put16 = |d: &mut Vec<u8>, at: usize, v: u16| d[at..at + 2].copy_from_slice(&v.to_le_bytes());
+    let len = good.len() as u32;
+    vec![
+        ("cut short", good[..40].to_vec(), "file too small for ELF header".into()),
+        ("magic", with(&|d| d[1] = b'e'), "bad ELF magic".into()),
+        ("class", with(&|d| d[4] = 2), "not ELF32".into()),
+        ("data encoding", with(&|d| d[5] = 0), "invalid endianness".into()),
+        (
+            "e_shnum 0, e_shoff past the file",
+            with(&|d| {
+                put16(d, 48, 0);
+                put32(d, 32, len);
+            }),
+            "extended section numbering without section 0".into(),
+        ),
+        ("e_shentsize", with(&|d| put16(d, 46, 32)), "section headers of 32 bytes, not 40".into()),
+        ("e_shoff", with(&|d| put32(d, 32, len - 40)), "section header out of bounds".into()),
+        (
+            "sh_size",
+            with(&|d| put32(d, shoff + 40 * a + 20, len)),
+            format!("section {a} runs past the end of the file"),
+        ),
+        (
+            "sh_offset",
+            with(&|d| {
+                let off = u32_at(d, shoff + 40 * b + 16) as u32;
+                put32(d, shoff + 40 * a + 16, off);
+            }),
+            {
+                // The two now start together: the shorter is named first.
+                let size = |i: usize| u32_at(good, shoff + 40 * i + 20);
+                let (x, y) = if (size(a), a) < (size(b), b) { (a, b) } else { (b, a) };
+                format!("sections {x} and {y} overlap in the file")
+            },
+        ),
+    ]
+}

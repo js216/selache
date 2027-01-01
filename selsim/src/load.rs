@@ -190,10 +190,16 @@ pub fn load(data: &[u8]) -> Result<Program, String> {
     let hdr = elf::parse_header(data).map_err(|e| format!("{e}"))?;
     let endian = hdr.ei_data;
     let sections = elf::section_headers(data, &hdr).map_err(|e| format!("{e}"))?;
-    let bytes_of = |s: &Elf32Shdr| -> Result<&[u8], String> {
+    // `section_headers` checked each section with contents in the file
+    // against its size; an empty, SHT_NULL or SHT_NOBITS one (a symbol
+    // table's strings may name any) may have any offset.
+    let bytes_of = |s: &Elf32Shdr| -> &[u8] {
         let a = s.sh_offset as usize;
-        let b = a + s.sh_size as usize;
-        data.get(a..b).ok_or_else(|| "section runs past the file".to_string())
+        if s.sh_size == 0 || s.sh_type == SHT_NOBITS || s.sh_type == elf::SHT_NULL {
+            &[]
+        } else {
+            &data[a..a + s.sh_size as usize]
+        }
     };
 
     let mut prog = Program {
@@ -214,7 +220,7 @@ pub fn load(data: &[u8]) -> Result<Program, String> {
         if sec.sh_type != SHT_PROGBITS {
             continue;
         }
-        let body = bytes_of(sec)?;
+        let body = bytes_of(sec);
         if data {
             prog.data.push(DataImage {
                 byte_addr: data_extent(sec)?.0,
@@ -269,9 +275,8 @@ pub fn load(data: &[u8]) -> Result<Program, String> {
         let strtab = sections
             .get(sec.sh_link as usize)
             .map(&bytes_of)
-            .transpose()?
             .unwrap_or(&[]);
-        let body = bytes_of(sec)?;
+        let body = bytes_of(sec);
         for (i, chunk) in body.chunks_exact(16).enumerate() {
             let sym = shndx.symbol(chunk, i).map_err(|e| format!("{e}"))?;
             let name = elf::read_string_at(strtab, sym.st_name);

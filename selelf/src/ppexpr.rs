@@ -487,7 +487,8 @@ fn apply(op: &str, l: Val, r: Val) -> R {
         "%" if u => val((ua % ub) as i64),
         "/" => a.checked_div(b).map_or_else(over, val),
         "%" => a.checked_rem(b).map_or_else(over, val),
-        _ => Err(format!("`{op}` in #if")),
+        // `binary` passes only the operators `prec` ranks.
+        _ => unreachable!("`{op}` in #if"),
     }
 }
 
@@ -531,6 +532,26 @@ mod tests {
             "0 || 1 / 0",
         ] {
             refused(e);
+        }
+    }
+
+    /// Each escape of a character constant has its value; each error
+    /// says what it found.
+    #[test]
+    fn escapes_and_messages() {
+        for e in ["'\\t' == 9", "'\\v' == 11", "'\\b' == 8", "'\\r' == 13", "'\\f' == 12", "'\\a' == 7",
+                  "'\\\\' == 92", "'\\'' == 39", "'\\\"' == 34", "'\\?' == 63"] {
+            assert!(v(e), "{e}");
+        }
+        for (e, want) in [
+            ("L'a'", "wide character constant `L'a'`"),
+            ("'\\q'", "character constant"),
+            ("1 ? 2 3", "`:` expected, found"),
+            ("(1 2", "`)` expected, found"),
+            ("1 + )", "a value expected, found"),
+        ] {
+            let got = eval(e).unwrap_err();
+            assert!(got.contains(want), "{e}: {got}");
         }
     }
 

@@ -559,7 +559,10 @@ mod tests {
         assert_eq!(parse_source_date_epoch(Some(OsStr::new("0"))).unwrap(), Some(0));
         assert_eq!(parse_source_date_epoch(Some(OsStr::new("1767225600"))).unwrap(), Some(1_767_225_600));
         for bad in ["", "-1", "+5", "1.5", "12x", " 1", "1000000000000"] {
-            assert!(parse_source_date_epoch(Some(OsStr::new(bad))).is_err(), "{bad:?}");
+            assert_eq!(
+                parse_source_date_epoch(Some(OsStr::new(bad))).unwrap_err().to_string(),
+                format!("SOURCE_DATE_EPOCH must be whole seconds since 1970, not {bad:?}")
+            );
         }
     }
 
