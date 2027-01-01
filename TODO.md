@@ -33,6 +33,13 @@
 
 # New items (other)
 
+229. [tooling] Four import scripts cap their host compiler runs with
+   a transient systemd scope (xtest/gcc_import.py,
+   llvm_import.py, paranoia_import.py, testfloat_import.py): a
+   repository script must not assume systemd or start scopes.  Cap
+   the child instead with resource.setrlimit (RLIMIT_AS) in a
+   preexec_fn, one shared helper, and drop the systemd calls.
+
 147. [tooling] Every object, archive and image the fuzzers make is
    read by binutils' readelf -a -W (already installed with gcc):
    any warning or error about the ELF structure is a bug in the
