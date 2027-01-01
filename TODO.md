@@ -68,11 +68,6 @@
    saturation and flags included; and small independent checkers of
    register allocation and scheduling for each compiled function.
 
-158. [tooling] Link: programs split at random into several objects and
-   archives and linked in random orders (Proteus: 37 link-time bugs);
-   and a post-link check that the image holds exactly the code selcc
-   and selas emitted, every relocation recomputed (as Valex does).
-
 159. [tooling] ISA edges: the encodings the Programming Reference calls
    reserved or undefined, run on the board and recorded, with selsim
    and selas made to match (EXAMINER found most simulator-vs-chip
