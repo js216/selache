@@ -94,7 +94,12 @@ fn damaged_objects_are_refused() {
     let entry = rela.sh_offset as usize;
     let reloc = |what: &str| format!("relocation error: x.doj: relocation section {ri} {what}");
     for (what, d, msg) in [
-        ("rela sh_entsize", put(&good, field(ri, 9), 8), reloc("has entries of 8 bytes, not 12")),
+        ("rela sh_entsize", put(&good, field(ri, 9), 16), reloc("has entries of 16 bytes, not 12")),
+        (
+            "rela sh_entsize short",
+            put(&good, field(ri, 9), 8),
+            format!("x.doj: invalid ELF: relocation section {ri} has entries of 8 bytes, not 12"),
+        ),
         ("rela sh_size", put(&good, field(ri, 5), 11), reloc("of 0xb bytes holds no whole number of entries")),
         ("rela sh_info", put(&good, field(ri, 7), 99), reloc("is for section 99, past the last")),
         (

@@ -400,6 +400,19 @@ pub fn parse_section_header(data: &[u8], endian: Endian) -> Elf32Shdr {
 /// in two sections' contents.  Without these a damaged header table
 /// read as many sections, each over most of the file, and a dump of
 /// them ran to gigabytes.
+/// The bytes of one entry of a table section of type `sh_type`, as its
+/// readers take them: a relocation with or without addend, a symbol, an
+/// extended section index, a symbol constraint.
+fn entry_bytes(sh_type: u32) -> Option<usize> {
+    match sh_type {
+        SHT_RELA => Some(12),
+        SHT_REL => Some(8),
+        SHT_SYMTAB | SHT_DYNSYM | SHT_SHARC_SYMCONSTR => Some(16),
+        SHT_SYMTAB_SHNDX => Some(4),
+        _ => None,
+    }
+}
+
 pub fn section_headers(data: &[u8], hdr: &Elf32Header) -> Result<Vec<Elf32Shdr>> {
     let ent = hdr.e_shentsize as usize;
     if hdr.shnum != 0 && ent != 40 {
@@ -412,6 +425,19 @@ pub fn section_headers(data: &[u8], hdr: &Elf32Header) -> Result<Vec<Elf32Shdr>>
             .filter(|off| off.checked_add(ent).is_some_and(|end| end <= data.len()))
             .ok_or_else(|| Error::InvalidElf("section header out of bounds".into()))?;
         sections.push(parse_section_header(&data[off..], hdr.ei_data));
+    }
+    // A table's entries at least as long as the entry its readers take
+    // from each (sh_entsize 0 stands for that length): a shorter one had
+    // them read past the entry, and past the file at its end.
+    for (i, s) in sections.iter().enumerate().skip(1) {
+        if let Some(n) = entry_bytes(s.sh_type).filter(|&n| s.sh_entsize != 0 && (s.sh_entsize as usize) < n) {
+            let what = match s.sh_type {
+                SHT_RELA | SHT_REL => "relocation section",
+                SHT_SYMTAB | SHT_DYNSYM => "symbol table",
+                _ => "section",
+            };
+            return Err(Error::InvalidElf(format!("{what} {i} has entries of {} bytes, not {n}", s.sh_entsize)));
+        }
     }
     // The contents: within the file, and apart (section 0 and SHT_NOBITS
     // have none in the file).
@@ -782,6 +808,32 @@ mod tests {
         );
         let syms = extract_global_symbols(&data).unwrap();
         assert_eq!(syms, vec!["_real".to_string()]);
+    }
+
+    /// A table section whose entries are shorter than the entry its
+    /// readers take is refused, as the section's type has it (obj_fuzz
+    /// case 170934271648656: a relocation section of 4-byte entries made
+    /// seld read past the file).
+    #[test]
+    fn short_table_entries_are_refused() {
+        let data = testutil::make_elf_object(0x85, ELFDATA2LSB, &[("_main", true)]);
+        let hdr = parse_header(&data).unwrap();
+        let secs = section_headers(&data, &hdr).unwrap();
+        let k = secs.iter().position(|s| s.sh_type == SHT_SYMTAB).unwrap();
+        let at = hdr.e_shoff as usize + 40 * k;
+        let with = |ty: u32, ent: u32| {
+            let mut d = data.clone();
+            d[at + 4..at + 8].copy_from_slice(&ty.to_le_bytes());
+            d[at + 36..at + 40].copy_from_slice(&ent.to_le_bytes());
+            section_headers(&d, &hdr)
+        };
+        for (ty, n) in [(SHT_RELA, 12), (SHT_REL, 8), (SHT_SYMTAB, 16), (SHT_SHARC_SYMCONSTR, 16), (SHT_SYMTAB_SHNDX, 4)] {
+            assert!(with(ty, n - 1).is_err(), "{ty} {}", n - 1);
+            assert!(with(ty, 1).is_err(), "{ty} 1");
+            assert!(with(ty, n).is_ok(), "{ty} {n}");
+            assert!(with(ty, 0).is_ok(), "{ty} 0");
+        }
+        assert!(with(SHT_PROGBITS, 1).is_ok());
     }
 
     #[test]
