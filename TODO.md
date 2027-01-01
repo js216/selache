@@ -31,6 +31,10 @@
    number_constants took only ops named ...64 for pairs, so the
    halves of a `double` pair were renamed apart.  Found by the
    widemix lane (item 173; run.py fuzz --sim -p widemix -s 5).
+   Also: a packed float _Complex inside a nested aggregate is
+   refused ("unaligned 8-byte nested aggregate leaf initializer"),
+   and at an aligned offset that path would store only the real
+   word (item 179's probes).
 
 236. [correctness] A float _Complex value converted to a real type
    is wrong: `int t = z;`, `float t = z;`, `t = z;`, `gi = z;`,
@@ -47,6 +51,11 @@
    int does not truncate; constant complex folding gets the signs of
    zero parts wrong.  Found by the widemix lane (item 173;
    new_directed.py --gen widemix --seed 3337565729).
+   Also the other way (item 179's probes): `float _Complex z; z =
+   i;` and `z = d;` store the int's bits or the double's low word as
+   the real part: real_to_complex in lower.rs gets a value that is
+   not a float; convert first at every caller (get_complex_operand
+   too).
 
 232. [correctness] A compound division of a negative int constant by
    an unsigned constant folds to the wrong value: `int t = -18446;
