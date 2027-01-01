@@ -76,6 +76,20 @@
 
 # New items (other)
 
+245. [perf] The 32-bit VISA form of `JUMP (Mx, Iy)` is never made:
+   visa_encode.rs's try_type9a_32bit wants pm_i 12-15 and pm_m 8-15
+   (the full register index), but selas (dag_field) and selcc pass
+   the index within the DAG, so the jump always takes 48 bits;
+   encode_type9a masks both with `& 7` and checks nothing.  Settle
+   one convention, refuse what is out of range and measure the size
+   gain.  Found by item 180 (encoder refusals).
+
+246. [sim] selsim refuses the frame sync routing of SPORT3A/B and
+   SPORT7A/B (sport.rs route() gives halves 6 and up no FS route).
+   Check the HRM's DAI frame-sync routing registers for them and
+   model the route if it is there.  Found by item 180 (peripheral
+   stops).
+
 237. [perf] Dead data kept in images (from item 231): selcc emits
    every `static const` object even when all its uses fold into
    immediates (libsel's trig_p1..p4 in sinf and cosf, 28 bytes
@@ -179,22 +193,6 @@
    the asm operand count; and the lowering backstops behind the
    constraint pass (`~` and invalid operands of double, member access
    on a non-struct, the type of a member access, float `%=`).
-
-180. [tooling] Refusals of the other tools.  Coverage survey (item
-   138): never printed are about 34 of selas's errors, 38 of selinstr's
-   encoder refusals (out-of-range registers, offsets past 24 bits, a
-   condition where the form has none), 48 of seld's (a relocation
-   expression leaving values unstored or naming a symbol past the
-   table, RESERVE or an output section in an unknown memory, layout
-   overflow, a second ARCHITECTURE or SECTIONS), 91 of selsim's
-   run-time stops (the stack past its reserve, a return with a
-   hardware loop active, unmodelled PX and DMA modes, FIR limits),
-   and the parse errors of selar, selhex, selload and selpatch.  Byte
-   fuzzing (item 144) will reach few: add structure-aware breakage
-   (obj_fuzz corrupting relocation expressions and symbol indices,
-   link_fuzz breaking each LDF rule) and an insn_fuzz mode building
-   programs selsim must stop on, each with its expected message.
-   Found by the coverage survey, item 138.
 
 181. [tooling] Dead code.  selas's assemble_file_visa has no caller;
    lower.rs's `%` arms for floats (an fmod expansion, in binary
