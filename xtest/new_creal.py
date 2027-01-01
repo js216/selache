@@ -26,7 +26,9 @@ build/creal.json:
     the host), and a few drawn at random beside them;
   - each input is run on the host by gcc and clang (-m32 -O0
     -fno-builtin, UBSan stopping at the first diagnostic, 20 ms of CPU
-    at most); an input kept has the same output from both, no diagnostic,
+    at most), each twice with the stack below the call filled with
+    another byte; an input kept has the same output from all four (a
+    read of a local never set shows here), no diagnostic,
     and a finite float output if any, and selsim, running selcc's build
     of the same calls, must print the same: a difference there is logged
     to build/creal_diff.log (it is either a bug of selcc's or a float
@@ -486,20 +488,25 @@ def host_record(cands, inputs, work):
     calls = calls_c(cands, inputs, "cr")
     lines = [f"#include <{h}>" for h in heads] + [chunk_text(cands, "cr"),
              "#include <unistd.h>", "#include <sys/wait.h>", "#include <sys/time.h>",
+             # The stack below a call filled with POISON first: a function
+             # that reads a local it never set then answers otherwise
+             # under another POISON (UBSan does not see such a read).
+             "__attribute__((noinline)) static void poison(void)",
+             "{ volatile unsigned char b[16384]; for (int i = 0; i < 16384; i++) b[i] = POISON; }",
              "int main(void)", "{",
              f"   struct itimerval cpu = {{{{0, 0}}, {{0, {CALL_CPU_US}}}}};"]
     for n, (k, i, call) in enumerate(calls):
         info = cands[k][0]
-        lines.append(f"   {{ pid_t p = fork(); if (p == 0) {{ alarm(2); setitimer(ITIMER_VIRTUAL, &cpu, 0); printf(\"@R {k} {i}\"); "
+        lines.append(f"   {{ pid_t p = fork(); if (p == 0) {{ alarm(2); setitimer(ITIMER_VIRTUAL, &cpu, 0); printf(\"@R {k} {i}\"); poison(); "
                      f"{printer(info['ret'], call)} printf(\"\\n\"); fflush(stdout); _exit(0); }} "
                      f"int st; waitpid(p, &st, 0); }}")
     lines += ["   return 0;", "}"]
     c = work / "rec.c"
     c.write_text("#define _DEFAULT_SOURCE\n" + "\n".join(lines) + "\n")
     res = []
-    for cc in ("gcc", "clang"):
+    for cc, fill in (("gcc", 0), ("clang", 0xA5), ("gcc", 0x5A), ("clang", 0xFF)):
         exe = work / f"rec.{cc}"
-        p = subprocess.run([cc, *HOST, "-fsanitize=undefined", "-o", str(exe), str(c), "-lm"],
+        p = subprocess.run([cc, *HOST, "-fsanitize=undefined", f"-DPOISON={fill}", "-o", str(exe), str(c), "-lm"],
                            capture_output=True, text=True, timeout=300)
         if p.returncode:
             return {}, p.stderr[:2000]
@@ -514,7 +521,7 @@ def host_record(cands, inputs, work):
             if m:
                 got[(int(m.group(1)), int(m.group(2)))] = m.group(3)
         res.append(got)
-    return {key: v for key, v in res[0].items() if res[1].get(key) == v
+    return {key: v for key, v in res[0].items() if all(r.get(key) == v for r in res[1:])
             and finite_bits(cands[key[0]][0]["ret"], v)}, None
 
 
