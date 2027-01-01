@@ -4,8 +4,8 @@
 # Copyright (c) 2026 Jakob Kastelic
 """usage: detchk.py [-j N] [-l LOG] [--keep] [CASE...]
        detchk.py --forever [-j N] [-l LOG] [-s SEED] [-c COUNT]
-       detchk.py --emit [-j N] [CASE...]
-       detchk.py --remote HOST [-j N] [CASE...]
+       detchk.py --emit FILE [-j N] [CASE...]
+       detchk.py --compare FILE FILE
 
 Builds each case (a corpus case's name or a case file; default the whole
 corpus) twice, from copies of its files in two work trees, and checks
@@ -46,11 +46,12 @@ run to run (`run to run`) from one that follows its conditions
            SEED, random unless given, always printed; olevels' builds
            with a random set of SELCC_NO switches), each checked so;
            -c stops after COUNT.  One line per case to LOG.
---emit     prints each case's first build as hashes, one line per
-           artifact, for --remote.
---remote   runs --emit on HOST (a copy of this tree there, built with
-           bin/rtest) and on this machine, and checks they match: the
-           same build on two machines.
+--emit     writes each case's first build to FILE as hashes, one line
+           per case, ending with a line that says it is complete.
+--compare  checks two --emit files match: run --emit with the same
+           CASEs on each machine, from that machine's own tree at the
+           same commit with its tools built, then compare the files,
+           for the same build on two machines.
 
 Prints one line for each case that differs (which artifact, and the
 first differing byte or line) and a tally; exits 1 when any differs.
@@ -450,22 +451,24 @@ def main():
     ap.add_argument("-c", "--count", type=int)
     ap.add_argument("--keep", action="store_true")
     ap.add_argument("--forever", action="store_true")
-    ap.add_argument("--emit", action="store_true")
-    ap.add_argument("--remote")
+    ap.add_argument("--emit", metavar="FILE")
+    ap.add_argument("--compare", nargs=2, metavar="FILE")
     ap.add_argument("cases", nargs="*")
     a = ap.parse_args()
-    if a.remote:
-        return remote(a)
+    if a.compare:
+        return compare_emits(*a.compare)
     WORK.mkdir(parents=True, exist_ok=True)
     base = Path(tempfile.mkdtemp(prefix="run.", dir=WORK))
     try:
         trees = Trees(base, a.j, not a.emit)
         if a.emit:
             todo = resolve(a.cases) if a.cases else [(p.stem, p) for p in caselist.paths()]
-            print(json.dumps({"lib": hashlib.sha256(trees.libs[0]).hexdigest()}), flush=True)
-            with cf.ThreadPoolExecutor(a.j) as ex:
-                for name, _, h in ex.map(lambda c: check(trees, *c, False, emit=True), todo):
-                    print(json.dumps({"case": name, **h}), flush=True)
+            with open(a.emit, "w") as out:
+                out.write(json.dumps({"lib": hashlib.sha256(trees.libs[0]).hexdigest()}) + "\n")
+                with cf.ThreadPoolExecutor(a.j) as ex:
+                    for name, _, h in ex.map(lambda c: check(trees, *c, False, emit=True), todo):
+                        out.write(json.dumps({"case": name, **h}) + "\n")
+                out.write(json.dumps({"complete": len(todo)}) + "\n")
             return 0
         tally = {}
         with open(a.log, "a") as log:
@@ -520,47 +523,35 @@ def main():
         shutil.rmtree(base, ignore_errors=True)
 
 
-def remote(a):
-    """--emit here and on a.remote; the two must match."""
-    name = "detchk"
-    rtest = Path.home() / ".cache" / "selache-scratch" / "bin" / "rtest"
-    r = subprocess.run([str(rtest), name, str(ROOT), "build", "--release", "--workspace"],
-                       capture_output=True, text=True)
-    if r.returncode != 0:
-        sys.exit(f"detchk: the remote build failed:\n{r.stdout[-3000:]}")
-    cases = " ".join(map(str, a.cases))
-    cmd = (f"cd ~/rt/{name}/src/xtest && systemd-run --user --scope -q -p MemoryMax=4G "
-           f"-p MemorySwapMax=0 env CARGO_TARGET_DIR=$HOME/rt/{name}/tgt nice -n 10 "
-           f"python3 detchk.py --emit -j {a.j} {cases}")
-    there = subprocess.Popen(["ssh", "-o", "BatchMode=yes", a.remote, cmd], stdout=subprocess.PIPE, text=True)
-    here = subprocess.run([sys.executable, __file__, "--emit", "-j", str(a.j), *a.cases],
-                          capture_output=True, text=True)
-    theirs = there.communicate()[0]
-
-    def parse(text):
-        out = {}
-        for line in text.splitlines():
-            if line.startswith("{"):
-                d = json.loads(line)
-                out[d.pop("case", "harness library")] = d
-        return out
-    x, y = parse(here.stdout), parse(theirs)
+def compare_emits(fa, fb):
+    """Check two --emit files match, case by case."""
+    def parse(path):
+        out, complete = {}, False
+        for line in Path(path).read_text().splitlines():
+            d = json.loads(line)
+            if "complete" in d:
+                complete = True
+                continue
+            out[d.pop("case", "harness library")] = d
+        if not complete:
+            print(f"{path}: cut short (no completion line)", flush=True)
+        return out, complete
+    (x, xc), (y, yc) = parse(fa), parse(fb)
     tally = {}
     for k in sorted(set(x) | set(y)):
         if k not in x or k not in y:
             tally["DIFFERS"] = tally.get("DIFFERS", 0) + 1
-            print(f"{k}: missing on {'this machine' if k not in x else a.remote}", flush=True)
+            print(f"{k}: missing from {fa if k not in x else fb}", flush=True)
             continue
         cut_short(x[k], y[k])
-        if x.get(k) == y.get(k):
+        if x[k] == y[k]:
             tally["same"] = tally.get("same", 0) + 1
             continue
         tally["DIFFERS"] = tally.get("DIFFERS", 0) + 1
-        xa, ya = x.get(k, {}), y.get(k, {})
-        bad = sorted(n for n in set(xa) | set(ya) if xa.get(n) != ya.get(n))
+        bad = sorted(n for n in set(x[k]) | set(y[k]) if x[k].get(n) != y[k].get(n))
         print(f"{k}: DIFFERS (machines): {' '.join(bad)}", flush=True)
     print(" ".join(f"{v}={n}" for v, n in sorted(tally.items())), flush=True)
-    return 1 if "DIFFERS" in tally or not y else 0
+    return 1 if "DIFFERS" in tally or not (xc and yc) else 0
 
 
 if __name__ == "__main__":
