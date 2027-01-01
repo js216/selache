@@ -128,18 +128,6 @@
    extraction over double, long long and _Complex locals, globals
    and fields.  Found by the coverage survey, item 138.
 
-174. [tooling] Tool options.  Coverage survey (item 138): about 470
-   lines of option handling no test runs: selcc's drive_link (selcc
-   linking itself, never ran), write_depfile, parse_args' options and
-   the stack-limit raise; selas -D forms and -E to standard output;
-   seld response files (@file) and -trace; selsim -trace-pc, -dai,
-   -uart-in, -uart-at, -uart-log and print_profile (never ran);
-   selar -i, member wildcards, -version and
-   printing chosen members; selload -verbose; selhex and selpatch
-   usage errors.  One test per documented option of each tool, and
-   for each a missing value and an unreadable file checked for its
-   error.  Found by the coverage survey, item 138.
-
 176. [tooling] The assembler's and the linker's preprocessors.
    Coverage survey (item 138): selas's #include (handle_include,
    resolve_include) never ran, nor its directive line continuation,
@@ -154,6 +142,10 @@
    #define and #if with every operator, plus each misuse the
    preprocessors must refuse.  Found by the coverage survey, item
    138.
+   Item 174's option tests now run selas's #include (quoted, <>,
+   through a macro, missing and malformed, which were a warning and
+   silently dropped and are errors now) and seld's LDF #include
+   through -i and -I.
 
 177. [tooling] seldump on images, archives and foreign sections.
    Coverage survey (item 138): 638 of seldump's 1990 lines never
