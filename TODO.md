@@ -108,16 +108,6 @@
    tests (the board's value or cycle for each), so a change to a
    model fails at once.  Found by item 140 (mutants 256 258 259 260).
 
-199. [tooling] Diagnostics past the parser are placed at their
-   statement's first line, not at the operand: an `if` whose second
-   line compares a void call is reported on the `if` line
-   (gcc_reject_pr56989), and a macro call spanning lines puts what
-   follows it on its first line (gcc_reject_cpp_separate_1, a stray
-   `,` after a call of an empty macro).  Their @error states selcc's
-   line for now.  Give expressions (or the preprocessor's joined
-   lines) a place of their own, then move those two annotations to
-   the operand's line.
-
 147. [tooling] Every object, archive and image the fuzzers make is
    read by binutils' readelf -a -W (already installed with gcc):
    any warning or error about the ELF structure is a bug in the
