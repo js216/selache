@@ -76,6 +76,15 @@
 
 # New items (other)
 
+248. [tooling] selelf::cpu_time::growth_tells_linear_from_quadratic
+   failed once in a full test run under heavy load (a quadratic
+   measured 7.3, under the 7.0 bound linear() uses: the two bounds
+   overlap).  f167705ed alternates the runs of the two sizes, but the
+   cause is unconfirmed.  Measure the spread of growth() for linear
+   and quadratic work under load, find why CPU time varies that much,
+   and set the bounds from the measured spread so that neither a
+   linear pass can fail nor a quadratic one pass.
+
 245. [perf] The 32-bit VISA form of `JUMP (Mx, Iy)` is never made:
    visa_encode.rs's try_type9a_32bit wants pm_i 12-15 and pm_m 8-15
    (the full register index), but selas (dag_field) and selcc pass
