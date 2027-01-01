@@ -18,7 +18,8 @@
 # kind alone and in chains as --report makes them, and mut_fuzz.py's
 # insert, spe and rewrite mutants: a mutant gcc refuses
 # where it takes the parent is a mutator bug (a name moved out of its
-# scope, a constant where C wants one), and exits 1.
+# scope, a constant where C wants one), and so is one whose `#pragma
+# section` places another declaration than the parent's; either exits 1.
 #
 # A case runs on exactly one input, so most of it never executes.  Delete
 # some of the statements that did not run and the program must still print
@@ -437,6 +438,10 @@ def selfcheck_one(job):
                 # made what the next cannot read
                 out.append(f"{path.stem} {kind} {s}: mutant unreadable: {e}"[:240])
                 continue
+            moved = mutate.placement_moved(text, new)
+            if moved:
+                out.append(f"{path.stem} {kind} {s} ({what}): {moved}"[:240])
+                continue
             bad = mutate.errors(new) - base
             if bad:
                 out.append(f"{path.stem} {kind} {s} ({what}): {sorted(bad)[0]}"[:240])
@@ -458,7 +463,7 @@ def selfcheck(n, every, jobs, kinds):
                 print(line, flush=True)
                 bad += 1
     print(f"emi_fuzz: {len(pool)} parents ({unparsed} unparsed), "
-          f"{bad} mutants gcc refuses")
+          f"{bad} mutants gcc refuses or misplaces")
     return 1 if bad else 0
 
 

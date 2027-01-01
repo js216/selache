@@ -483,6 +483,10 @@ class Skip(Exception):
     """This mutation finds nowhere to apply in this program."""
 
 
+class MutatorBug(Exception):
+    """A mutation made what it must never make."""
+
+
 def fresh(text, stem):
     """A name not yet in `text`."""
     k = 0
@@ -491,23 +495,68 @@ def fresh(text, stem):
     return f"{stem}{k}"
 
 
+ABOVE_DECL = re.compile(r"#\s*pragma\b|//|/\*.*\*/$")
+
+
 def fn_header_start(prog, fn):
     """Text offset where function `fn`'s definition starts, above the
-    `#pragma` lines (and blank lines among them) that precede it: a
-    pragma such as `section` applies to the next declaration, so text
-    put between it and the function would take it instead."""
+    `#pragma` lines (and the blank and comment lines among them) that
+    precede it: a pragma such as `section` applies to the next
+    declaration, so text put between it and the function would take it
+    instead."""
     at = prog.toks[prog.functions[fn][0]].start
     at = prog.text.rfind("\n", 0, at) + 1
     while at > 0:
         prev = prog.text.rfind("\n", 0, at - 1) + 1
         line = prog.text[prev:at].strip()
-        if line and not re.match(r"#\s*pragma\b", line):
+        if line and not ABOVE_DECL.match(line):
             break
         at = prev
     # Back down past the blank lines above the first pragma.
     while at < len(prog.text) and prog.text[at] == "\n":
         at += 1
     return at
+
+
+SECTION_PRAGMA = re.compile(r"^[ \t]*#\s*pragma\s+section\b.*$", re.M)
+
+
+def pragma_bindings(text):
+    """Each `#pragma section` with the name it places: the one the next
+    declaration declares (a function's or an object's), as a count of
+    (pragma, name)."""
+    from collections import Counter
+    out = Counter()
+    for m in SECTION_PRAGMA.finditer(text):
+        rest = text[m.end():]
+        # past blank lines, comments and the other pragmas, as the
+        # compiler sees it
+        while True:
+            s = rest.lstrip()
+            if s.startswith("//"):
+                rest = s[s.find("\n"):] if "\n" in s else ""
+            elif s.startswith("/*"):
+                rest = s[s.find("*/") + 2:]
+            elif s.startswith("#"):
+                rest = s[s.find("\n"):] if "\n" in s else ""
+            else:
+                break
+        decl = re.match(r"[^(\[=;,{]*", s).group(0)
+        ids = re.findall(r"[A-Za-z_]\w*", decl)
+        out[(m.group(0).strip(), ids[-1] if ids else "")] += 1
+    return out
+
+
+def placement_moved(parent, mutant):
+    """None when every `#pragma section` of `mutant` places what it
+    placed in `parent` (or was dropped with it), else which one does
+    not: text put between a pragma and its declaration takes the
+    pragma, and the declaration loses its placement."""
+    moved = pragma_bindings(mutant) - pragma_bindings(parent)
+    if not moved:
+        return None
+    (pragma, name), _ = next(iter(moved.items()))
+    return f"{pragma} places {name or 'nothing'}"
 
 
 INT_SUFFIX = re.compile(r"^(0[xX][0-9a-fA-F]+|0[0-7]*|[1-9][0-9]*)([uUlL]*)$")
@@ -1312,7 +1361,12 @@ def host_eval(text):
 
 def check(parent, mutant, expect, retyped):
     """None when `mutant` is a defined program with the parent's answer on
-    the host, else why not."""
+    the host, else why not.  A mutant that moves a `#pragma section` onto
+    another declaration is a mutator's bug, not a program to pass over:
+    MutatorBug, which the lanes log as a GENFAIL."""
+    moved = placement_moved(parent, mutant)
+    if moved:
+        raise MutatorBug(moved)
     with tempfile.TemporaryDirectory(prefix="mut_chk_") as td:
         wd = Path(td)
         for cc in ("gcc", "clang"):
@@ -1379,6 +1433,15 @@ int test_main(void)
 
 # Programs whose mutants once failed to compile, one trap each.
 TRAPS = [
+    # `#pragma section` places the next declaration, a comment between
+    # them or not: what a mutation adds goes above the pragma
+    "#pragma section(\"seg_dmda\")\nstatic volatile int g_d = 3;\n\n"
+    "#pragma section(\"seg_l2_swco\")\n// placed code\nstatic int pl(int x)\n"
+    "{\n   int y = 5;\n   y += x;\n   return y + g_d;\n}\n\n"
+    "#pragma section(\"seg_l2_swco\")\nstatic int pm(int x)\n"
+    "{\n   return x * 7 + pl(x);\n}\n"
+    "int test_main(void)\n{\n   int r = 2;\n   r += pl(4);\n"
+    "   r += pm(1);\n   return r;\n}\n",
     # a prototype's parameter name taken for a file-scope object
     "static int g_1 = 1;\nstatic int f(int p_7);\n"
     "static int f(int p_7)\n{\n   g_1 += p_7;\n   return g_1;\n}\n"
@@ -1519,6 +1582,8 @@ def selftest():
                 done.append(what)
             bad = errors(new)
             assert not bad, f"{done}: {bad}\n{new}"
+            moved = placement_moved(trap, new)
+            assert not moved, f"{done}: {moved}\n{new}"
         # mut_fuzz.py's kinds, which must keep the answer (spe: gcc's
         # and clang's new one) as well as compile
         import mut_fuzz
@@ -1536,6 +1601,16 @@ def selftest():
                 why = check(trap, new, got, False)
                 assert why is None, f"{what}: {why}\n{new}"
     print("mutate: every mutant of TRAPS compiles")
+    # the guard sees a declaration put between a pragma and its function
+    placed = TRAPS[0]
+    wedged = placed.replace("// placed code\n",
+                            "// placed code\nstatic const volatile int mut_v0 = 5;\n")
+    assert placement_moved(placed, wedged), "a wedged declaration passed"
+    try:
+        check(placed, wedged, host_eval(placed), False)
+        raise AssertionError("check passed a wedged declaration")
+    except MutatorBug:
+        pass
     narrow = SAMPLE.replace("int x = g_2", "signed char x = g_2")
     assert check(SAMPLE, narrow, want, True), "a value-changing narrowing passed"
     # an object fed by strcmp keeps its width
