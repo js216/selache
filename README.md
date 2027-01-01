@@ -71,11 +71,13 @@ Run one with a corpus of inputs of its kind, for example:
     cargo +nightly fuzz run -a selas_asm corpus/selas_asm seeds/ -- \
         -timeout=20 -rss_limit_mb=900 -max_len=65536
 
-The two selcc targets need the `selcc` feature. selcc is too large a
-crate to build with AddressSanitizer in 4 GB, so build them without it,
-in a target directory of their own:
+The two selcc targets need the `selcc` feature. cargo-fuzz compiles a
+crate as one codegen unit, and selcc built so with AddressSanitizer
+takes about 5 GB; in 16 units it takes about 2 GB and fuzzes about as
+fast. Build them so, in a target directory of their own, which keeps
+the other targets in one unit:
 
-    cargo +nightly fuzz run -a -s none --features selcc \
+    cargo +nightly fuzz run -a --codegen-units 16 --features selcc \
         --target-dir target-cc selcc_parse corpus/selcc_parse seeds/
 
 ### Calling convention

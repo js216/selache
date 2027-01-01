@@ -14,9 +14,10 @@ cargo-fuzz = true
 [workspace]
 members = ["."]
 
-# selcc is one crate too large to build with AddressSanitizer in the 4 GB
-# a fuzz build may take: its two targets are built on their own, with the
-# feature and without the sanitizer (see README.md).
+# selcc built with AddressSanitizer as one codegen unit (cargo-fuzz's
+# default) takes about 5 GB, more than the 4 GB a fuzz build may take:
+# its two targets are built on their own, with the feature and in 16
+# codegen units, which take about 2 GB (see README.md).
 
 [dependencies]
 libfuzzer-sys = "0.4"
