@@ -28,17 +28,6 @@
 
 # New items (from fuzzing)
 
-212. [sim] insn_fuzz found two selsim-vs-board differences on main
-   (b5766fefc, 2026-12-31).  Seed 1502600862, block 78 (ISA): I0
-   board 0x88, selsim 0x8c.  Seed 537174199, block 19: ASTATX board
-   0x508c, selsim 0x488c; ASTATY board 0x886, selsim 0x86; BFFY0
-   board 0xc4c40000, selsim 0xc4c00000 (a bit FIFO and PEy flags
-   after FUNPACK/FDEP/BIT TGL ASTATX in a DO UNTIL NOT TF loop).
-   Third, seed 1322063288 (17:20), block 6: R8 board 0x7ffbffff,
-   selsim 0xfffbffff; R15 board 0x10c8c1e9, selsim 0xe5892cfe.
-   Rerun with xtest/insn_fuzz.py -s SEED, reduce each to its
-   instruction, fix selsim and sweep the class.
-
 221. [tooling] A fuzz generator's private temp dir vanished under it:
    run.py fuzz --sim -p rewrite -s 777 -n 317 (on 947d9e02) was a
    GENFAIL, `FileNotFoundError: ... /tmp/selache-RUNPID-.../selache-
