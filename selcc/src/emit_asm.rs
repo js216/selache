@@ -3146,8 +3146,10 @@ fn flatten_const_aggregate_bytes(
             // gcc accepts.
             // A pointer difference is an integer, not an address, so the
             // address predicate rightly says no -- but the byte packer
-            // cannot compute it either, and `eval_init_word` can.  Send
-            // it there rather than refusing `.diff = &a[6] - &a[2]`.
+            // cannot compute it either.  It is the integer constant it
+            // comes to, a ptrdiff_t (C99 6.5.6p9), converted to the
+            // member's type as any other: `.f = &a[3] - &a[0]` is 3.0f,
+            // not the bits of 3, and a short takes it too.
             if let Expr::Binary {
                 op: BinaryOp::Sub,
                 lhs,
@@ -3155,21 +3157,17 @@ fn flatten_const_aggregate_bytes(
             } = strip_casts(scalar)
             {
                 if let Some(diff) = const_pointer_difference(lhs, rhs, tctx, ictx.global_types) {
-                    if nbytes != 4 {
-                        return Err(Error::Compile {
-                            msg: format!(
-                                "field {field}: a pointer difference is four bytes, not {nbytes}, at offset {byte_off}"
+                    // The casts around it stay: `(char)(&a[300] - &a[0])`.
+                    fn folded(e: &Expr, diff: i64) -> Expr {
+                        match e {
+                            Expr::Cast(t, inner) => Expr::Cast(t.clone(), crate::ast::SubExpr::new(folded(inner, diff))),
+                            _ => Expr::Cast(
+                                crate::types::Type::Int,
+                                crate::ast::SubExpr::new(Expr::IntLit(diff, crate::token::IntSuffix::None)),
                             ),
-                        });
+                        }
                     }
-                    // It is an integer, so it goes in wherever it lands.
-                    return place_const_int_bytes(
-                        v,
-                        field,
-                        byte_off,
-                        4,
-                        diff as i32 as u32 as u64,
-                    );
+                    return flatten_const_aggregate_bytes(v, field, &folded(scalar, diff), ty, byte_off, tctx, ictx);
                 }
             }
             if is_address_constant(scalar, tctx, ictx) {
@@ -3315,6 +3313,9 @@ fn flatten_const_aggregate_bytes(
             let n = float_init_as_integer(scalar, ty, tctx).or_else(|| eval_i64(scalar, Some(tctx))).ok_or_else(|| Error::Compile {
                 msg: format!("field {field}: an initializer element that is no constant expression (C99 6.7.8p4, 6.6p7)"),
             })? as u64;
+            // A _Bool holds whether the value compares unequal to 0
+            // (C99 6.3.1.2).
+            let n = if matches!(stripped, Type::Bool) { u64::from(n != 0) } else { n };
             place_const_int_bytes(v, field, byte_off, nbytes, n)
         }
     }
@@ -4062,13 +4063,18 @@ fn convert_init_word_to(
         return word;
     };
     let mut raw = *raw;
+    let ty = strip_type(ty, tctx);
     if ty.is_float() && !is_floating_const_expr(expr) {
         raw = (raw as i32 as f32).to_bits();
     } else if ty.is_integer() && is_floating_const_expr(expr) {
         match eval_const_float(expr) {
-            Some(v) => raw = v.trunc() as i64 as u32,
+            Some(v) => raw = float_to_integer(v, ty) as u32,
             None => return word,
         }
+    } else if matches!(ty, crate::types::Type::Bool) {
+        // Whether it compares unequal to 0 (C99 6.3.1.2): a pointer
+        // difference of 3 is 1, not 3.
+        raw = u32::from(raw != 0);
     }
     // C99 6.3.1.3: the conversion keeps only the value the object can
     // hold.  Without the truncation the whole constant went into the
@@ -16018,6 +16024,38 @@ mod tests {
             "expected the difference folded to 4, got:\n{}",
             m.text
         );
+    }
+
+    /// A pointer difference is the integer it comes to, converted to
+    /// the member's type as any other constant (C99 6.7.8p11): a float
+    /// member given it by a designator held the integer's bits, a
+    /// _Bool the whole difference, and a short off a word boundary was
+    /// refused (item 240).
+    #[test]
+    fn a_pointer_difference_converts_to_its_member() {
+        let src = "int a[400];
+                   struct H { float f; } h = { .f = &a[3] - &a[0] };
+                   struct D { char c; float f; } d = { 1, .f = &a[3] - &a[0] };
+                   _Bool k = &a[3] - &a[0];
+                   struct N { _Bool b; } n = { .b = &a[3] - &a[0] };
+                   struct J { int i; } j = { .i = (char)(&a[300] - &a[0]) };
+                   struct C { char c; short sh; } c = { 1, .sh = &a[3] - &a[0] };
+                   #pragma pack(1)
+                   struct P { char c; _Bool b; float f; } p = { 1, .b = &a[2] - &a[0], .f = &a[2] - &a[0] };
+                   struct Q { char c; short s; } q[2] = { { 1, &a[3] - &a[0] }, [1].s = &a[2] - &a[0] };\n";
+        let asm = crate::compile_to_asm(src, "t.c", &crate::cli::Options::default()).expect("compiles");
+        for want in [
+            ".VAR h. = 0x40400000;",
+            ".VAR d. = 0x00000001;\n.VAR = 0x40400000;",
+            ".VAR k. = 0x00000001;",
+            ".VAR n. = 0x00000001;",
+            ".VAR j. = 0x0000002C;",
+            ".VAR c. = 0x00030001;",
+            ".VAR p. = 0x00000101;\n.VAR = 0x00004000;",
+            ".VAR q. = 0x00000301;\n.VAR = 0x00000002;",
+        ] {
+            assert!(asm.contains(want), "expected {want:?} in:\n{asm}");
+        }
     }
 
     /// `-2147483648L` negates a `long long` 2147483648, which the
