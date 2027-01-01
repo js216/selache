@@ -39,13 +39,6 @@
 
 # New items (other)
 
-222. [tooling] Diagnostics on a bare name, constant or direct call
-   used alone as a call argument, an initializer item or a whole
-   statement expression still go to the line of the expression that
-   holds it (item 199, 3c5e55635): those have no line of their own.
-   Give call arguments and initializer lists a line per item (about
-   100 places use the Vec<Expr>), then move such diagnostics.
-
 217. [tooling] selsim's board hazard models have no test of their
    own: item 140's mutants in machine.rs sf_dag_after, glitch_apply,
    step's dual-conflict and WRP push, and sf_dag_read passed every
