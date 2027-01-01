@@ -127,25 +127,35 @@
    extraction over double, long long and _Complex locals, globals
    and fields.  Found by the coverage survey, item 138.
 
-179. [tooling] selcc refusals no case reaches.  The coverage survey
-   (item 138) lists about 117 selcc error messages never printed: type
-   errors (`~` on a double, invalid operands to double, member
-   access on a non-struct, `->` on a non-pointer, no such field, not
-   an lvalue, va_start outside a variadic function, a compound
-   literal without initializer), lexical ones (an invalid universal
-   character name, an unterminated wide string, a byte that is not
-   UTF-8 in an identifier), some 30 initializer refusals (a field
-   reaching past its object, a bit-field crossing a word, an address
-   in a sub-word field) and the driver's (-c on an object, linking
-   without -T, an unknown input type).  Each needs a reject case or
-   a generator that reaches it (items 139, 151); a message no valid
-   or invalid program can reach is dead and goes.  Found by the
-   coverage survey, item 138.
-   Item 139's lane (xtest/invalid_fuzz.py, --cover LOG MSGS) reaches
-   28 of the 112 selcc messages of the list with more than placeholders
-   in 20000 cases; the rest are mostly the static initializer's field
-   refusals, internal errors and the driver's, which take no generated
-   C program.
+179. [tooling] selcc refusals no case reaches, the rest.  1b47e18ae
+   gave most of the coverage survey's (item 138) never printed selcc
+   messages a reject case, a cli or exec test, or an expect where no
+   program reaches them, and fixed the wrong refusals that turned up.
+   Still without a case, each to be reached or shown dead:
+   - static initializer: an interior label with no object, a field
+     initializer reaching past any object or colliding with a
+     symbolic word (the merge guards), a sub-word field holding an
+     address or an initializer that is not a single word, a nested
+     aggregate of an unresolved tag or without braces, an address
+     colliding with another word, a complex or float of the wrong
+     size at an offset, sizeof of a type not known in an initializer
+   - lowering: address of a complex expression, `complex expression`
+     and `float binary op` fallbacks, increment of a complex
+     expression, a compound assignment in `double` or `long long` to
+     a bit-field with side effects in its lvalue (item 139 found a
+     valid program it refuses), the nested aggregate initializer
+     refusals (unresolved tag, braces, unaligned leaf, `[...]` of a
+     member)
+   - parser: offsetof's index refusals and incomplete type,
+     "redeclared with another type" (behind "conflicting types"?)
+   - driver: "no input files", "a SIMD region needs spill code"
+   Kept as they are, internal checks no program should reach: vreg 0
+   defined, a broadcast load past settle_broadcasts, a spill temp
+   that cannot be coloured, a mode slot fault, a branch to a label
+   the function lacks, SimdRetry, a register-held object's address,
+   the asm operand count; and the lowering backstops behind the
+   constraint pass (`~` and invalid operands of double, member access
+   on a non-struct, the type of a member access, float `%=`).
 
 180. [tooling] Refusals of the other tools.  Coverage survey (item
    138): never printed are about 34 of selas's errors, 38 of selinstr's
