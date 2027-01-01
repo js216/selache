@@ -7429,7 +7429,15 @@ fn is_plain_32bit_scalar(ty: &Type, ctx: &LowerCtx) -> bool {
 /// points at the storage unit start because `struct_field_layout_ctx`
 /// returns a byte offset aligned to the base type.
 struct BitfieldInfo {
+    /// The field's first bit in its container.
     bit_offset: u32,
+    /// Where the container starts, in bytes before the address of the
+    /// field's storage unit: the word read and written is the one that
+    /// holds the field and stays inside its struct (item 210).
+    back: i32,
+    /// The container's width in bytes: 4, or 1 or 2 in a struct
+    /// smaller than a word.
+    bytes: u8,
     bit_width: u8,
     signed: bool,
     /// A `_Bool` field: what it holds is the value converted to `_Bool`,
@@ -7520,11 +7528,24 @@ fn member_bitfield_info(expr: &Expr, ctx: &LowerCtx) -> Option<BitfieldInfo> {
         _ => return None,
     };
     let fields = resolve_struct_fields(&struct_ty, ctx)?;
+    // What the container may span: the struct, or the whole words of its
+    // frame slots where it is a local or a by-value parameter of its own,
+    // whose padding to a word nothing else shares (a word there lets
+    // stores forward as before).
+    let (size, align) = {
+        let (size, align) = (crate::types::size_bytes_ctx(&struct_ty, ctx), crate::types::alignment_ctx(&struct_ty, ctx));
+        let own_slots = matches!(expr, Expr::Member(..))
+            && matches!(base, Expr::Ident(name) if matches!(ctx.locals.get(name), Some(LocalStorage::Stack(_) | LocalStorage::Arg(_))));
+        if own_slots { (size.div_ceil(4) * 4, align.max(4)) } else { (size, align) }
+    };
     if is_union_type(&struct_ty, ctx) {
         let fty = union_field_type(fields, field, ctx)?;
         if let Type::Bitfield(base, width) = &fty {
+            let (back, bit_offset, bytes) = bitfield_container(0, 0, u32::from(*width), size, align);
             return Some(BitfieldInfo {
-                bit_offset: 0,
+                bit_offset,
+                back,
+                bytes,
                 bit_width: *width,
                 signed: !ty_is_unsigned(base, ctx),
                 boolean: resolve_type(base, ctx) == Type::Bool,
@@ -7532,10 +7553,10 @@ fn member_bitfield_info(expr: &Expr, ctx: &LowerCtx) -> Option<BitfieldInfo> {
         }
         return None;
     }
-    let (_, bit_off, bit_width) =
+    let (unit, bit_off, bit_width) =
         crate::types::struct_field_layout_ctx(fields, field, aggregate_pack(&struct_ty, ctx), ctx)?;
     let width = bit_width?;
-    let bit_offset = bit_off?;
+    let (back, bit_offset, bytes) = bitfield_container(unit, bit_off?, u32::from(width), size, align);
     // Recover the underlying integer signedness from the field's
     // declared type so signed bitfields sign-extend on load.
     let fty = fields
@@ -7568,10 +7589,68 @@ fn member_bitfield_info(expr: &Expr, ctx: &LowerCtx) -> Option<BitfieldInfo> {
     };
     Some(BitfieldInfo {
         bit_offset,
+        back,
+        bytes,
         bit_width: width,
         signed,
         boolean,
     })
+}
+
+/// The container a bit-field is read and written in, for a field of
+/// `width` bits at bit `within` of the storage unit at byte `unit` of a
+/// struct of `size` bytes aligned to `align`: how many bytes before the
+/// unit it starts, the field's bit in it, and its width in bytes.  A
+/// word from the unit's byte ran past the struct's end where the unit
+/// is not in its last word (`unsigned char f : 4` at byte 2 of a 4-byte
+/// struct).  The container is a word, halfword or byte inside the
+/// struct, one the struct's alignment keeps aligned where there is one
+/// (`unsigned short h : 9` at byte 2 of a halfword-aligned struct is
+/// reached in the halfword there), else, in a packed struct, the
+/// nearest to the unit's byte.
+fn bitfield_container(unit: u32, within: u32, width: u32, size: u32, align: u32) -> (i32, u32, u8) {
+    let first = unit * 8 + within;
+    let last = first + width;
+    let fits = |c: u32, n: u32| c * 8 <= first && last <= (c + n) * 8 && c + n <= size;
+    let at = |c: u32, n: u32| (unit as i32 - c as i32, first - c * 8, n as u8);
+    // Aligned: the last n-byte boundary at or before the field's start.
+    for n in [4u32, 2, 1] {
+        let c = first / 8 / n * n;
+        if n <= align && fits(c, n) {
+            return at(c, n);
+        }
+    }
+    for n in [4u32, 2, 1] {
+        if n < 4 && size >= 4 {
+            break;
+        }
+        // The unit's own byte where it serves, else the nearest that does.
+        let lo = last.saturating_sub(n * 8).div_ceil(8);
+        let hi = (first / 8).min(size.saturating_sub(n));
+        if lo <= hi {
+            let c = unit.clamp(lo, hi);
+            if fits(c, n) {
+                return at(c, n);
+            }
+        }
+    }
+    // A field no word holds is read in two (`crosses_word`), the pair
+    // inside the struct where it has room for them, aligned where the
+    // struct is.
+    let pair = |c: u32| first - c * 8 < 32 && last <= c * 8 + 64 && c + 8 <= size;
+    let c = first / 8 / 4 * 4;
+    if align >= 4 && pair(c) {
+        return at(c, 4);
+    }
+    let lo = last.saturating_sub(64).div_ceil(8);
+    let hi = (first / 8).min(size.saturating_sub(8));
+    if size >= 8 && lo <= hi {
+        let c = unit.clamp(lo, hi);
+        if pair(c) {
+            return at(c, 4);
+        }
+    }
+    (0, within, 4)
 }
 
 /// Emit IR to load a bitfield from a storage unit pointed to by
@@ -7591,9 +7670,9 @@ fn emit_cross_word_bitfield_load(ctx: &mut LowerCtx, container_addr: VReg, info:
     let off = i64::from(info.bit_offset);
     let width = i64::from(info.bit_width);
     let lo = ctx.alloc_vreg();
-    ctx.emit(IrOp::Load(lo, container_addr, 0));
+    ctx.emit(IrOp::Load(lo, container_addr, -info.back));
     let hi = ctx.alloc_vreg();
-    ctx.emit(IrOp::Load(hi, container_addr, 4));
+    ctx.emit(IrOp::Load(hi, container_addr, 4 - info.back));
     let down = ctx.alloc_vreg();
     ctx.emit(IrOp::LoadImm(down, -off));
     let lo_part = ctx.alloc_vreg();
@@ -7620,17 +7699,17 @@ fn emit_cross_word_bitfield_store(ctx: &mut LowerCtx, container_addr: VReg, val:
     // FDEP merges without clearing: each word's part of the field is
     // cleared first.
     let lo = ctx.alloc_vreg();
-    ctx.emit(IrOp::Load(lo, container_addr, 0));
+    ctx.emit(IrOp::Load(lo, container_addr, -info.back));
     let keep_lo = ctx.alloc_vreg();
     ctx.emit(IrOp::LoadImm(keep_lo, (1i64 << off) - 1));
     let lo_kept = ctx.alloc_vreg();
     ctx.emit(IrOp::BitAnd(lo_kept, lo, keep_lo));
     let lo_new = ctx.alloc_vreg();
     ctx.emit(IrOp::BitFieldDeposit { dst: lo_new, base: lo_kept, src: val, pos: off as u8, len: lo_bits as u8 });
-    ctx.emit(IrOp::Store(lo_new, container_addr, 0));
+    ctx.emit(IrOp::Store(lo_new, container_addr, -info.back));
     // The high word takes the rest at bit 0.
     let hi = ctx.alloc_vreg();
-    ctx.emit(IrOp::Load(hi, container_addr, 4));
+    ctx.emit(IrOp::Load(hi, container_addr, 4 - info.back));
     let down = ctx.alloc_vreg();
     ctx.emit(IrOp::LoadImm(down, -lo_bits));
     let rest = ctx.alloc_vreg();
@@ -7642,7 +7721,25 @@ fn emit_cross_word_bitfield_store(ctx: &mut LowerCtx, container_addr: VReg, val:
     ctx.emit(IrOp::BitAnd(hi_kept, hi, keep_hi));
     let hi_new = ctx.alloc_vreg();
     ctx.emit(IrOp::BitFieldDeposit { dst: hi_new, base: hi_kept, src: rest, pos: 0, len: hi_len });
-    ctx.emit(IrOp::Store(hi_new, container_addr, 4));
+    ctx.emit(IrOp::Store(hi_new, container_addr, 4 - info.back));
+}
+
+/// The load of a bit-field's container (see `BitfieldInfo::back`).
+fn emit_bitfield_container_load(ctx: &mut LowerCtx, dst: VReg, unit_addr: VReg, info: &BitfieldInfo) {
+    if info.bytes == 4 {
+        ctx.emit(IrOp::Load(dst, unit_addr, -info.back));
+    } else {
+        ctx.emit(IrOp::LoadSub(dst, unit_addr, -info.back, crate::ir::SubWidth { bytes: info.bytes, signed: false }));
+    }
+}
+
+/// The store of a bit-field's container.
+fn emit_bitfield_container_store(ctx: &mut LowerCtx, src: VReg, unit_addr: VReg, info: &BitfieldInfo) {
+    if info.bytes == 4 {
+        ctx.emit(IrOp::Store(src, unit_addr, -info.back));
+    } else {
+        ctx.emit(IrOp::StoreSub(src, unit_addr, -info.back, crate::ir::SubWidth { bytes: info.bytes, signed: false }));
+    }
 }
 
 fn emit_bitfield_load(ctx: &mut LowerCtx, container_addr: VReg, info: &BitfieldInfo) -> VReg {
@@ -7650,7 +7747,7 @@ fn emit_bitfield_load(ctx: &mut LowerCtx, container_addr: VReg, info: &BitfieldI
         return emit_cross_word_bitfield_load(ctx, container_addr, info);
     }
     let word = ctx.alloc_vreg();
-    ctx.emit(IrOp::Load(word, container_addr, 0));
+    emit_bitfield_container_load(ctx, word, container_addr, info);
     let width = info.bit_width as i64;
     let bit_off = info.bit_offset as i64;
     // A field that fits in one word is one FEXT, sign-extending or not.
@@ -7837,7 +7934,7 @@ fn emit_bitfield_store(ctx: &mut LowerCtx, container_addr: VReg, val: VReg, info
     let shifted_mask_val = (field_mask_val as u64).wrapping_shl(bit_off as u32) as i64;
 
     let old = ctx.alloc_vreg();
-    ctx.emit(IrOp::Load(old, container_addr, 0));
+    emit_bitfield_container_load(ctx, old, container_addr, info);
     // clear_mask = ~(field_mask << bit_offset)
     let clear_mask = ctx.alloc_vreg();
     ctx.emit(IrOp::LoadImm(clear_mask, !shifted_mask_val));
@@ -7859,7 +7956,7 @@ fn emit_bitfield_store(ctx: &mut LowerCtx, container_addr: VReg, val: VReg, info
             pos: bit_off as u8,
             len: width as u8,
         });
-        ctx.emit(IrOp::Store(new_word, container_addr, 0));
+        emit_bitfield_container_store(ctx, new_word, container_addr, info);
         return;
     }
     // placed = (val & field_mask) << bit_offset
@@ -7878,7 +7975,7 @@ fn emit_bitfield_store(ctx: &mut LowerCtx, container_addr: VReg, val: VReg, info
     };
     let new_word = ctx.alloc_vreg();
     ctx.emit(IrOp::BitOr(new_word, cleared, placed));
-    ctx.emit(IrOp::Store(new_word, container_addr, 0));
+    emit_bitfield_container_store(ctx, new_word, container_addr, info);
 }
 
 /// Multiply `index` by `sizeof(elem_ty)` in bytes and return a new vreg

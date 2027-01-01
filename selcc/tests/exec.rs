@@ -4121,6 +4121,90 @@ fn every_byte_of_an_unaligned_volatile_read_is_made() {
     }
 }
 
+/// A bit-field is read and written in a container inside its struct:
+/// the word from its storage unit's byte ran past the struct where the
+/// unit is not in its last word, and a struct smaller than a word is
+/// reached in bytes (item 210: `g.f = x` loaded and stored the word at
+/// g + 2 of a 4-byte struct, `cs[i].b` the word over cs[i + 1 .. 3]).
+#[test]
+fn a_bit_field_is_reached_inside_its_struct() {
+    let src = "
+        struct B { unsigned a : 3; unsigned b : 8; unsigned short c : 5; unsigned d : 1; int e : 3; unsigned char f : 4; };
+        struct C { unsigned char a : 4, b : 4; };
+        struct D { unsigned char x; unsigned short h : 9; };
+        struct B g;
+        struct C cs[4];
+        struct D ds;
+        __attribute__((noinline)) void set(int x) { g.f = x; }
+        __attribute__((noinline)) int get(void) { return g.f; }
+        __attribute__((noinline)) void setc(int i, int x) { cs[i].b = x; }
+        __attribute__((noinline)) int getc(int i) { return cs[i].a; }
+        __attribute__((noinline)) void setd(int x) { ds.h = x; }
+        __attribute__((noinline)) int getd(void) { return ds.h; }
+        int main(void)
+        {
+           g.a = 5; g.b = 200; g.c = 20; g.d = 1; g.e = -3;
+           set(12);
+           for (int i = 0; i < 4; i++) { cs[i].a = i + 1; setc(i, 15 - i); }
+           ds.x = 0x5a;
+           setd(300);
+           int bad = 0;
+           if (get() != 12 || g.a != 5 || g.b != 200 || g.c != 20 || g.d != 1 || g.e != -3) bad |= 1;
+           for (int i = 0; i < 4; i++)
+              if (getc(i) != i + 1 || cs[i].b != 15 - i) bad |= 2;
+           if (getd() != 300 || ds.x != 0x5a) bad |= 4;
+           return bad;
+        }";
+    let r = run(src);
+    assert_eq!(r.r0, 0, "{}", r.asm);
+    // The field's bit tells the container: g.f at bit 20 of the word at
+    // g, ds.h at bit 0 of the halfword at ds + 2 (the struct is aligned
+    // to two bytes only); cs[i] in bytes.
+    for (f, bytes, at) in [
+        ("set", false, "BY 0x14:0x4"),
+        ("get", false, "BY 0x14:0x4"),
+        ("setc", true, "BY 0x4:0x4"),
+        ("getc", true, "BY 0x0:0x4"),
+        ("setd", false, "BY 0x0:0x9"),
+        ("getd", false, "BY 0x0:0x9"),
+    ] {
+        let body = r.asm.split(&format!("\n{f}.:")).nth(1).unwrap_or_else(|| panic!("no {f}:\n{}", r.asm));
+        let body = &body[..body.find(".SECTION").unwrap_or(body.len())];
+        assert!(body.contains(at), "{f} reaches from the unit's byte:\n{body}");
+        let data = body.lines().filter(|l| l.contains("DM (") && !l.contains(",I6)") && !l.contains("I6,"));
+        assert!(data.clone().all(|l| l.contains("(BW)") == bytes), "{f}:\n{body}");
+    }
+}
+
+/// A packed struct's wide bit-field is reached in words inside the
+/// struct too, one word or two (item 210).
+#[test]
+fn a_packed_bit_field_is_reached_inside_its_struct() {
+    let src = "
+        #pragma pack(push, 1)
+        struct P { unsigned char a : 4; unsigned long long x : 32; unsigned char z; unsigned char pad[4]; };
+        struct Q { unsigned char a; unsigned y : 30; };
+        #pragma pack(pop)
+        struct P p = { 1, 0xaaaaaaaaULL, 7, { 0 } };
+        struct Q q = { 2, 0x12345678 };
+        __attribute__((noinline)) void setp(unsigned long long v) { p.x = v; }
+        __attribute__((noinline)) void setq(unsigned v) { q.y = v; }
+        int main(void)
+        {
+           int bad = 0;
+           setp(0x55555555ULL);
+           setq(0x2345678);
+           if (p.x != 0x55555555ULL || p.a != 1 || p.z != 7) bad |= 1;
+           if (q.y != 0x2345678 || q.a != 2) bad |= 2;
+           return bad;
+        }";
+    let r = run(src);
+    assert_eq!(r.r0, 0, "{}", r.asm);
+    let body = r.asm.split("\nsetq.:").nth(1).unwrap();
+    let body = &body[..body.find(".SECTION").unwrap_or(body.len())];
+    assert!(body.contains("BY 0x0:0x1E"), "q.y is not the word at q + 1:\n{body}");
+}
+
 /// A compound assignment done in double to a bit-field whose lvalue has
 /// a side effect evaluates that lvalue once (C99 6.5.16.2p3): the
 /// holder's address is kept, through `.` and `->` alike.
