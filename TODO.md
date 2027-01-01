@@ -75,7 +75,9 @@
    depth.  test_main was a constant (9 words), now 82 words plus a
    46-word sumsq, far over its @exp_ticks 0xe.  A callee that reads
    no caller names needs only the file scope: copy that alone and
-   charge it, so the budget bounds work, not depth squared.
+   charge it, so the budget bounds work, not depth squared.  Item
+   206's fix (346a5f92b) copies the scopes twice more per folded call
+   (after the arguments, and back after the body): count it too.
    Found-by: code baseline over the last 21 selcc commits (item 152)
 
 216. [tooling] selcc and seld code that no test pins: item 140's
