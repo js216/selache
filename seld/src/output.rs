@@ -436,6 +436,33 @@ impl MergedSection {
     }
 }
 
+/// The bytes of one unit of the gap before `ps` in its output section,
+/// which repeat from the section's start: each unit holds the section's
+/// `FILL` value (zero without one) as the unit is read.  A VISA code
+/// section's unit is a 16-bit parcel, most significant byte first, as
+/// its instructions are kept; a 48-bit code word holds the value in
+/// its low bits, most significant byte first; a byte of data its low
+/// eight bits; a word of data in word-wide memory holds it in its top
+/// 32 bits, most significant first, as a `.VAR` of it would be kept.
+fn fill_unit(ps: &PlacedSection) -> Vec<u8> {
+    let v = ps.fill.unwrap_or(0);
+    let n = ps.unit_bytes.max(1) as usize;
+    match ps.qualifier {
+        SectionQualifier::Sw => (v as u16).to_be_bytes().to_vec(),
+        SectionQualifier::Pm => {
+            let be = (v as u64).to_be_bytes();
+            be[8 - n.min(8)..].to_vec()
+        }
+        _ if n == 1 => vec![v as u8],
+        _ if n == 2 => (v as u16).to_be_bytes().to_vec(),
+        _ => {
+            let mut u = v.to_be_bytes().to_vec();
+            u.resize(n, 0);
+            u
+        }
+    }
+}
+
 fn collect_output_sections(placed: &[PlacedSection]) -> Vec<MergedSection> {
     let mut sections: Vec<MergedSection> = Vec::new();
     let mut name_to_idx: BTreeMap<String, usize> = BTreeMap::new();
@@ -500,18 +527,10 @@ fn collect_output_sections(placed: &[PlacedSection]) -> Vec<MergedSection> {
         if !ps.is_nobits && !merged.is_nobits {
             let expected_offset = offset as usize;
             if expected_offset > merged.data.len() {
-                // Code sections use FILL(0x1) = big-endian 16-bit
-                // value 0x0001, i.e. the two-byte pattern [0x00, 0x01].
-                // Data sections use zero fill.
-                if merged.is_executable {
-                    while merged.data.len() < expected_offset {
-                        merged.data.push(0x00);
-                        if merged.data.len() < expected_offset {
-                            merged.data.push(0x01);
-                        }
-                    }
-                } else {
-                    merged.data.resize(expected_offset, 0x00);
+                let unit = fill_unit(ps);
+                while merged.data.len() < expected_offset {
+                    let k = merged.data.len() % unit.len();
+                    merged.data.push(unit[k]);
                 }
             }
             merged.data.extend_from_slice(&ps.data);
@@ -577,6 +596,7 @@ mod tests {
             units: 0,
             unit_bytes: 1,
             word: None,
+            fill: None,
         }];
         let merged = collect_output_sections(&placed);
         assert_eq!(merged.len(), 1);
@@ -602,6 +622,7 @@ mod tests {
                 units: 0,
                 unit_bytes: 1,
                 word: None,
+                fill: None,
             },
             PlacedSection {
                 output_name: "code".into(),
@@ -616,12 +637,49 @@ mod tests {
                 units: 0,
                 unit_bytes: 1,
                 word: None,
+                fill: None,
             },
         ];
         let merged = collect_output_sections(&placed);
         assert_eq!(merged.len(), 1);
         assert_eq!(merged[0].data, vec![0x11, 0x22, 0x33, 0x44, 0x55, 0x66]);
         assert_eq!(merged[0].size, 6);
+    }
+
+    /// The gap an input section's alignment leaves holds the output
+    /// section's FILL value in each unit as the unit is read, repeated
+    /// from the section's start; zero without a FILL.
+    #[test]
+    fn gaps_hold_the_fill_value_in_each_unit() {
+        let gap = |qualifier, unit_bytes: u32, fill| {
+            let one = |address, data: Vec<u8>| PlacedSection {
+                output_name: "o".into(),
+                object_idx: 0,
+                input_section_idx: 1,
+                address,
+                size: data.len() as u32 / unit_bytes,
+                data,
+                is_nobits: false,
+                qualifier,
+                target_memory: "mem".into(),
+                units: 0,
+                unit_bytes,
+                word: None,
+                fill,
+            };
+            let u = unit_bytes as usize;
+            let placed = vec![one(0x1000, vec![0xEE; u]), one(0x1004, vec![0xEE; u])];
+            let merged = collect_output_sections(&placed);
+            merged[0].data[u..4 * u].to_vec()
+        };
+        use SectionQualifier::{Bw, Dm, Pm, Sw};
+        assert_eq!(gap(Sw, 1, Some(0x1234)), [0x34, 0x12, 0x34]);
+        assert_eq!(gap(Sw, 2, Some(0xABCD1234)), [0x12, 0x34, 0x12, 0x34, 0x12, 0x34]);
+        assert_eq!(gap(Bw, 1, Some(0x1234)), [0x34; 3]);
+        assert_eq!(gap(Dm, 5, Some(0x11223344)), [0x11, 0x22, 0x33, 0x44, 0].repeat(3));
+        assert_eq!(gap(Pm, 6, Some(0x11223344)), [0, 0, 0x11, 0x22, 0x33, 0x44].repeat(3));
+        assert_eq!(gap(Pm, 6, None), [0; 18]);
+        assert_eq!(gap(Sw, 1, None), [0; 3]);
     }
 
     #[test]

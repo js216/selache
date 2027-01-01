@@ -49,6 +49,8 @@ pub struct PlacedSection {
     /// How a word-addressed data section was laid out; `None` for the
     /// others.
     pub word: Option<WordData>,
+    /// Its output section's `FILL` value, for the gap before it.
+    pub fill: Option<u32>,
 }
 
 /// A word-addressed data section as placed: what its words' addresses
@@ -998,6 +1000,7 @@ fn place_output_section(
                     units: alloc_size.div_ceil(stride),
                     unit_bytes: unit_bytes_for_stride(stride),
                     word,
+                    fill: out_sec.fill,
                 });
                 claimed.insert((obj_idx, sec_idx), placed.len() - 1);
             }

@@ -875,6 +875,7 @@ mod tests {
             units: 0,
             unit_bytes: 1,
             word: None,
+            fill: None,
         }];
 
         let data =
