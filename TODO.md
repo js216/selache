@@ -21,16 +21,6 @@
 
 # New items (from fuzzing)
 
-221. [tooling] A fuzz generator's private temp dir vanished under it:
-   run.py fuzz --sim -p rewrite -s 777 -n 317 (on 947d9e02) was a
-   GENFAIL, `FileNotFoundError: ... /tmp/selache-RUNPID-.../selache-
-   GENPID...`, the generator's own dir inside run.py's (scratch.py,
-   item 207).  Once in 2800 generator runs; the seed passes alone.
-   Something removed a live process's dir: look at scratch._sweep's
-   race with a sibling's mkdtemp and at pid reuse, fix, and make
-   run.py keep a GENFAIL's whole traceback.  Found by item 156's
-   lane runs.
-
 # New items (other)
 
 222. [tooling] Diagnostics on a bare name, constant or direct call
