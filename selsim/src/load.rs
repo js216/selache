@@ -231,11 +231,36 @@ pub fn load(data: &[u8]) -> Result<Program, String> {
         if is_visa(sec) {
             let start = visa_byte_address(sec.sh_addr);
             prog.code_bytes.push((start, start + sec.sh_size));
-            let lines = selinstr::visa::disassemble_visa(
+            let mut lines = selinstr::visa::disassemble_visa(
                 body,
                 sec.sh_addr,
                 selinstr::disasm::decode_instruction,
             );
+            // The core decodes at whatever parcel it jumps to: code after
+            // a gap its output section's FILL holds (any value, not
+            // always a 16-bit instruction) starts where the decoding
+            // from the section's start may run past.  So every parcel
+            // gets the instruction that starts there, each decoded once.
+            let mut starts: std::collections::BTreeSet<u32> = lines.iter().map(|l| l.addr).collect();
+            for off in (0..body.len() & !1).step_by(2) {
+                let mut at = off;
+                while at + 2 <= body.len() && starts.insert(sec.sh_addr + at as u32 / 2) {
+                    let end = body.len().min(at + 6);
+                    let Some(line) = selinstr::quietly(|| {
+                        selinstr::visa::disassemble_visa(
+                            &body[at..end],
+                            sec.sh_addr + at as u32 / 2,
+                            selinstr::disasm::decode_instruction,
+                        )
+                    })
+                    .into_iter()
+                    .next() else {
+                        break;
+                    };
+                    at += line.raw.len();
+                    lines.push(line);
+                }
+            }
             for line in lines {
                 let len = (line.raw.len() / 2) as u32;
                 prog.code.insert(
@@ -295,6 +320,26 @@ pub fn load(data: &[u8]) -> Result<Program, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A gap's FILL parcel that starts no 16-bit instruction runs the
+    /// decoding from the section's start past the code after it; the
+    /// code there is found all the same, as the core finds it when it
+    /// jumps there.
+    #[test]
+    fn code_after_a_fill_parcel_is_decoded_where_it_starts() {
+        let body = [0x00, 0x32, 0x00, 0x01, 0x00, 0x01, 0x00, 0x01];
+        assert!(selinstr::visa::instruction_len(&body, 0) > 2, "the fill parcel starts a longer instruction");
+        let exe = selelf::testutil::make_sharc_exe(
+            &[selelf::testutil::ExeSection { addr: 0x0012_0000, data: &body, exec: true, align: 2, entsize: 1 }],
+            &[],
+            0x0012_0000,
+        );
+        let prog = load(&exe).unwrap();
+        for a in 0x0012_0001..0x0012_0004 {
+            let d = prog.code.get(&a).unwrap_or_else(|| panic!("no instruction at 0x{a:x}"));
+            assert_eq!((d.len, d.text.as_str()), (1, "nop"), "at 0x{a:x}");
+        }
+    }
 
     #[test]
     fn the_code_index_finds_what_the_map_holds() {

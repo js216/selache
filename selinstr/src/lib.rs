@@ -18,6 +18,9 @@ pub fn cover(width: u32, word: u64) {
     use std::collections::HashSet;
     use std::io::Write;
     use std::sync::Mutex;
+    if QUIET.with(|q| q.get()) {
+        return;
+    }
     static SEEN: Mutex<Option<(HashSet<(u32, u64)>, Option<std::fs::File>)>> = Mutex::new(None);
     let Ok(mut g) = SEEN.lock() else { return };
     let (seen, file) = g.get_or_insert_with(|| {
@@ -35,6 +38,26 @@ pub fn cover(width: u32, word: u64) {
 #[cfg(not(feature = "cover"))]
 #[inline(always)]
 pub fn cover(_width: u32, _word: u64) {}
+
+#[cfg(feature = "cover")]
+thread_local! {
+    static QUIET: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// `f`'s result, the encodings it reads left out of the `cover` record:
+/// for a decoding made only in case a run should need it (selsim decodes
+/// at every parcel of VISA code), which is no record that a run read it.
+pub fn quietly<R>(f: impl FnOnce() -> R) -> R {
+    #[cfg(feature = "cover")]
+    {
+        let was = QUIET.with(|q| q.replace(true));
+        let r = f();
+        QUIET.with(|q| q.set(was));
+        r
+    }
+    #[cfg(not(feature = "cover"))]
+    f()
+}
 
 /// Format an `Instruction` as the canonical disassembly text that the
 /// selas assembler parses. Implemented as `encode_word` followed by
