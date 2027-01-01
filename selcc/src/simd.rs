@@ -1120,13 +1120,16 @@ fn jam_of(ops: &[IrOp], facts: &LoopFacts, h: usize, e: usize) -> Option<(Vec<Ir
         let (mut terms, mut c) = lin(ops, lo, ih, y, &imm, 0)?;
         let (tx, cx) = lin(ops, lo, ih, x, &imm, 0)?;
         for (t, k) in tx {
-            *terms.entry(t).or_insert(0) -= k;
+            let e = terms.entry(t).or_insert(0);
+            *e = e.checked_sub(k)?;
         }
         terms.retain(|_, k| *k != 0);
         c = c.checked_add(oy)?.checked_sub(cx)?.checked_sub(ox)?;
         if terms.values().next().map_or(c < 0, |&k| k < 0) {
-            terms.values_mut().for_each(|k| *k = -*k);
-            c = -c;
+            for k in terms.values_mut() {
+                *k = k.checked_neg()?;
+            }
+            c = c.checked_neg()?;
         }
         if !tested.insert((terms.clone(), c)) {
             continue;

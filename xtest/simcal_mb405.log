@@ -1,0 +1,513 @@
+cmmr sysctl 2004 l1c 0 btb 9
+mb sc_lshift_1_0 8
+tv sc_lshift_1_0 1 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_1_1 8
+tv sc_lshift_1_1 2 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_1_1f 8
+tv sc_lshift_1_1f 80000000 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_1_20 8
+tv sc_lshift_1_20 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_1_21 8
+tv sc_lshift_1_21 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_1_3f 8
+tv sc_lshift_1_3f 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_1_40 8
+tv sc_lshift_1_40 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_1_7f 8
+tv sc_lshift_1_7f 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_1_80 8
+tv sc_lshift_1_80 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_1_81 8
+tv sc_lshift_1_81 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_1_ff 8
+tv sc_lshift_1_ff 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_1_100 8
+tv sc_lshift_1_100 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_1_101 8
+tv sc_lshift_1_101 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_1_10001 8
+tv sc_lshift_1_10001 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_1_7fffffff 8
+tv sc_lshift_1_7fffffff 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_1_m1 8
+tv sc_lshift_1_m1 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_1_m1f 8
+tv sc_lshift_1_m1f 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_1_m20 8
+tv sc_lshift_1_m20 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_1_m21 8
+tv sc_lshift_1_m21 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_1_m40 8
+tv sc_lshift_1_m40 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_1_m7f 8
+tv sc_lshift_1_m7f 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_1_m80 8
+tv sc_lshift_1_m80 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_1_m81 8
+tv sc_lshift_1_m81 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_1_mff 8
+tv sc_lshift_1_mff 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_1_m100 8
+tv sc_lshift_1_m100 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_1_m101 8
+tv sc_lshift_1_m101 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_1_m10001 8
+tv sc_lshift_1_m10001 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_1_m7fffffff 8
+tv sc_lshift_1_m7fffffff 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_1_m80000000 8
+tv sc_lshift_1_m80000000 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_1_17f 8
+tv sc_lshift_1_17f 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_1_180 8
+tv sc_lshift_1_180 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_1_e0 8
+tv sc_lshift_1_e0 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_87654321_0 8
+tv sc_lshift_87654321_0 87654321 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_87654321_1 8
+tv sc_lshift_87654321_1 eca8642 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_87654321_1f 8
+tv sc_lshift_87654321_1f 80000000 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_87654321_20 8
+tv sc_lshift_87654321_20 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_87654321_21 8
+tv sc_lshift_87654321_21 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_87654321_3f 8
+tv sc_lshift_87654321_3f 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_87654321_40 8
+tv sc_lshift_87654321_40 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_87654321_7f 8
+tv sc_lshift_87654321_7f 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_87654321_80 8
+tv sc_lshift_87654321_80 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_87654321_81 8
+tv sc_lshift_87654321_81 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_87654321_ff 8
+tv sc_lshift_87654321_ff 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_87654321_100 8
+tv sc_lshift_87654321_100 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_87654321_101 8
+tv sc_lshift_87654321_101 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_87654321_10001 8
+tv sc_lshift_87654321_10001 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_87654321_7fffffff 8
+tv sc_lshift_87654321_7fffffff 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_87654321_m1 8
+tv sc_lshift_87654321_m1 43b2a190 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_87654321_m1f 8
+tv sc_lshift_87654321_m1f 1 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_87654321_m20 8
+tv sc_lshift_87654321_m20 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_87654321_m21 8
+tv sc_lshift_87654321_m21 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_87654321_m40 8
+tv sc_lshift_87654321_m40 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_87654321_m7f 8
+tv sc_lshift_87654321_m7f 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_87654321_m80 8
+tv sc_lshift_87654321_m80 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_87654321_m81 8
+tv sc_lshift_87654321_m81 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_87654321_mff 8
+tv sc_lshift_87654321_mff 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_87654321_m100 8
+tv sc_lshift_87654321_m100 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_87654321_m101 8
+tv sc_lshift_87654321_m101 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_87654321_m10001 8
+tv sc_lshift_87654321_m10001 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_87654321_m7fffffff 8
+tv sc_lshift_87654321_m7fffffff 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_87654321_m80000000 8
+tv sc_lshift_87654321_m80000000 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_87654321_17f 8
+tv sc_lshift_87654321_17f 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_87654321_180 8
+tv sc_lshift_87654321_180 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_87654321_e0 8
+tv sc_lshift_87654321_e0 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_40000000_0 8
+tv sc_lshift_40000000_0 40000000 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_40000000_1 8
+tv sc_lshift_40000000_1 80000000 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_40000000_1f 8
+tv sc_lshift_40000000_1f 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_40000000_20 8
+tv sc_lshift_40000000_20 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_40000000_21 8
+tv sc_lshift_40000000_21 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_40000000_3f 8
+tv sc_lshift_40000000_3f 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_40000000_40 8
+tv sc_lshift_40000000_40 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_40000000_7f 8
+tv sc_lshift_40000000_7f 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_40000000_80 8
+tv sc_lshift_40000000_80 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_40000000_81 8
+tv sc_lshift_40000000_81 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_40000000_ff 8
+tv sc_lshift_40000000_ff 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_40000000_100 8
+tv sc_lshift_40000000_100 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_40000000_101 8
+tv sc_lshift_40000000_101 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_40000000_10001 8
+tv sc_lshift_40000000_10001 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_40000000_7fffffff 8
+tv sc_lshift_40000000_7fffffff 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_40000000_m1 8
+tv sc_lshift_40000000_m1 20000000 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_40000000_m1f 8
+tv sc_lshift_40000000_m1f 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_40000000_m20 8
+tv sc_lshift_40000000_m20 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_40000000_m21 8
+tv sc_lshift_40000000_m21 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_40000000_m40 8
+tv sc_lshift_40000000_m40 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_40000000_m7f 8
+tv sc_lshift_40000000_m7f 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_40000000_m80 8
+tv sc_lshift_40000000_m80 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_40000000_m81 8
+tv sc_lshift_40000000_m81 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_40000000_mff 8
+tv sc_lshift_40000000_mff 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_40000000_m100 8
+tv sc_lshift_40000000_m100 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_40000000_m101 8
+tv sc_lshift_40000000_m101 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_40000000_m10001 8
+tv sc_lshift_40000000_m10001 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_40000000_m7fffffff 8
+tv sc_lshift_40000000_m7fffffff 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_40000000_m80000000 8
+tv sc_lshift_40000000_m80000000 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_40000000_17f 8
+tv sc_lshift_40000000_17f 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_40000000_180 8
+tv sc_lshift_40000000_180 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_40000000_e0 8
+tv sc_lshift_40000000_e0 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_7fffffff_0 8
+tv sc_lshift_7fffffff_0 7fffffff 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_7fffffff_1 8
+tv sc_lshift_7fffffff_1 fffffffe 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_7fffffff_1f 8
+tv sc_lshift_7fffffff_1f 80000000 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_7fffffff_20 8
+tv sc_lshift_7fffffff_20 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_7fffffff_21 8
+tv sc_lshift_7fffffff_21 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_7fffffff_3f 8
+tv sc_lshift_7fffffff_3f 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_7fffffff_40 8
+tv sc_lshift_7fffffff_40 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_7fffffff_7f 8
+tv sc_lshift_7fffffff_7f 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_7fffffff_80 8
+tv sc_lshift_7fffffff_80 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_7fffffff_81 8
+tv sc_lshift_7fffffff_81 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_7fffffff_ff 8
+tv sc_lshift_7fffffff_ff 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_7fffffff_100 8
+tv sc_lshift_7fffffff_100 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_7fffffff_101 8
+tv sc_lshift_7fffffff_101 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_7fffffff_10001 8
+tv sc_lshift_7fffffff_10001 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_7fffffff_7fffffff 8
+tv sc_lshift_7fffffff_7fffffff 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_7fffffff_m1 8
+tv sc_lshift_7fffffff_m1 3fffffff 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_7fffffff_m1f 8
+tv sc_lshift_7fffffff_m1f 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_7fffffff_m20 8
+tv sc_lshift_7fffffff_m20 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_7fffffff_m21 8
+tv sc_lshift_7fffffff_m21 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_7fffffff_m40 8
+tv sc_lshift_7fffffff_m40 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_7fffffff_m7f 8
+tv sc_lshift_7fffffff_m7f 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_7fffffff_m80 8
+tv sc_lshift_7fffffff_m80 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_7fffffff_m81 8
+tv sc_lshift_7fffffff_m81 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_7fffffff_mff 8
+tv sc_lshift_7fffffff_mff 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_7fffffff_m100 8
+tv sc_lshift_7fffffff_m100 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_7fffffff_m101 8
+tv sc_lshift_7fffffff_m101 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_7fffffff_m10001 8
+tv sc_lshift_7fffffff_m10001 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_7fffffff_m7fffffff 8
+tv sc_lshift_7fffffff_m7fffffff 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_7fffffff_m80000000 8
+tv sc_lshift_7fffffff_m80000000 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_7fffffff_17f 8
+tv sc_lshift_7fffffff_17f 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_7fffffff_180 8
+tv sc_lshift_7fffffff_180 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_lshift_7fffffff_e0 8
+tv sc_lshift_7fffffff_e0 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_1_0 8
+tv sc_ashift_1_0 1 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_1_1 8
+tv sc_ashift_1_1 2 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_1_1f 8
+tv sc_ashift_1_1f 80000000 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_1_20 8
+tv sc_ashift_1_20 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_1_21 8
+tv sc_ashift_1_21 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_1_3f 8
+tv sc_ashift_1_3f 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_1_40 8
+tv sc_ashift_1_40 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_1_7f 8
+tv sc_ashift_1_7f 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_1_80 8
+tv sc_ashift_1_80 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_1_81 8
+tv sc_ashift_1_81 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_1_ff 8
+tv sc_ashift_1_ff 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_1_100 8
+tv sc_ashift_1_100 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_1_101 8
+tv sc_ashift_1_101 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_1_10001 8
+tv sc_ashift_1_10001 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_1_7fffffff 8
+tv sc_ashift_1_7fffffff 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_1_m1 8
+tv sc_ashift_1_m1 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_1_m1f 8
+tv sc_ashift_1_m1f 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_1_m20 8
+tv sc_ashift_1_m20 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_1_m21 8
+tv sc_ashift_1_m21 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_1_m40 8
+tv sc_ashift_1_m40 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_1_m7f 8
+tv sc_ashift_1_m7f 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_1_m80 8
+tv sc_ashift_1_m80 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_1_m81 8
+tv sc_ashift_1_m81 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_1_mff 8
+tv sc_ashift_1_mff 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_1_m100 8
+tv sc_ashift_1_m100 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_1_m101 8
+tv sc_ashift_1_m101 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_1_m10001 8
+tv sc_ashift_1_m10001 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_1_m7fffffff 8
+tv sc_ashift_1_m7fffffff 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_1_m80000000 8
+tv sc_ashift_1_m80000000 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_1_17f 8
+tv sc_ashift_1_17f 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_1_180 8
+tv sc_ashift_1_180 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_1_e0 8
+tv sc_ashift_1_e0 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_87654321_0 8
+tv sc_ashift_87654321_0 87654321 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_87654321_1 8
+tv sc_ashift_87654321_1 eca8642 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_87654321_1f 8
+tv sc_ashift_87654321_1f 80000000 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_87654321_20 8
+tv sc_ashift_87654321_20 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_87654321_21 8
+tv sc_ashift_87654321_21 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_87654321_3f 8
+tv sc_ashift_87654321_3f 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_87654321_40 8
+tv sc_ashift_87654321_40 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_87654321_7f 8
+tv sc_ashift_87654321_7f 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_87654321_80 8
+tv sc_ashift_87654321_80 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_87654321_81 8
+tv sc_ashift_87654321_81 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_87654321_ff 8
+tv sc_ashift_87654321_ff 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_87654321_100 8
+tv sc_ashift_87654321_100 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_87654321_101 8
+tv sc_ashift_87654321_101 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_87654321_10001 8
+tv sc_ashift_87654321_10001 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_87654321_7fffffff 8
+tv sc_ashift_87654321_7fffffff 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_87654321_m1 8
+tv sc_ashift_87654321_m1 c3b2a190 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_87654321_m1f 8
+tv sc_ashift_87654321_m1f ffffffff 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_87654321_m20 8
+tv sc_ashift_87654321_m20 ffffffff 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_87654321_m21 8
+tv sc_ashift_87654321_m21 ffffffff 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_87654321_m40 8
+tv sc_ashift_87654321_m40 ffffffff 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_87654321_m7f 8
+tv sc_ashift_87654321_m7f ffffffff 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_87654321_m80 8
+tv sc_ashift_87654321_m80 ffffffff 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_87654321_m81 8
+tv sc_ashift_87654321_m81 ffffffff 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_87654321_mff 8
+tv sc_ashift_87654321_mff ffffffff 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_87654321_m100 8
+tv sc_ashift_87654321_m100 ffffffff 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_87654321_m101 8
+tv sc_ashift_87654321_m101 ffffffff 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_87654321_m10001 8
+tv sc_ashift_87654321_m10001 ffffffff 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_87654321_m7fffffff 8
+tv sc_ashift_87654321_m7fffffff ffffffff 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_87654321_m80000000 8
+tv sc_ashift_87654321_m80000000 ffffffff 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_87654321_17f 8
+tv sc_ashift_87654321_17f 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_87654321_180 8
+tv sc_ashift_87654321_180 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_87654321_e0 8
+tv sc_ashift_87654321_e0 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_40000000_0 8
+tv sc_ashift_40000000_0 40000000 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_40000000_1 8
+tv sc_ashift_40000000_1 80000000 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_40000000_1f 8
+tv sc_ashift_40000000_1f 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_40000000_20 8
+tv sc_ashift_40000000_20 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_40000000_21 8
+tv sc_ashift_40000000_21 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_40000000_3f 8
+tv sc_ashift_40000000_3f 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_40000000_40 8
+tv sc_ashift_40000000_40 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_40000000_7f 8
+tv sc_ashift_40000000_7f 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_40000000_80 8
+tv sc_ashift_40000000_80 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_40000000_81 8
+tv sc_ashift_40000000_81 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_40000000_ff 8
+tv sc_ashift_40000000_ff 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_40000000_100 8
+tv sc_ashift_40000000_100 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_40000000_101 8
+tv sc_ashift_40000000_101 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_40000000_10001 8
+tv sc_ashift_40000000_10001 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_40000000_7fffffff 8
+tv sc_ashift_40000000_7fffffff 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_40000000_m1 8
+tv sc_ashift_40000000_m1 20000000 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_40000000_m1f 8
+tv sc_ashift_40000000_m1f 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_40000000_m20 8
+tv sc_ashift_40000000_m20 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_40000000_m21 8
+tv sc_ashift_40000000_m21 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_40000000_m40 8
+tv sc_ashift_40000000_m40 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_40000000_m7f 8
+tv sc_ashift_40000000_m7f 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_40000000_m80 8
+tv sc_ashift_40000000_m80 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_40000000_m81 8
+tv sc_ashift_40000000_m81 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_40000000_mff 8
+tv sc_ashift_40000000_mff 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_40000000_m100 8
+tv sc_ashift_40000000_m100 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_40000000_m101 8
+tv sc_ashift_40000000_m101 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_40000000_m10001 8
+tv sc_ashift_40000000_m10001 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_40000000_m7fffffff 8
+tv sc_ashift_40000000_m7fffffff 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_40000000_m80000000 8
+tv sc_ashift_40000000_m80000000 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_40000000_17f 8
+tv sc_ashift_40000000_17f 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_40000000_180 8
+tv sc_ashift_40000000_180 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_40000000_e0 8
+tv sc_ashift_40000000_e0 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_7fffffff_0 8
+tv sc_ashift_7fffffff_0 7fffffff 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_7fffffff_1 8
+tv sc_ashift_7fffffff_1 fffffffe 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_7fffffff_1f 8
+tv sc_ashift_7fffffff_1f 80000000 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_7fffffff_20 8
+tv sc_ashift_7fffffff_20 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_7fffffff_21 8
+tv sc_ashift_7fffffff_21 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_7fffffff_3f 8
+tv sc_ashift_7fffffff_3f 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_7fffffff_40 8
+tv sc_ashift_7fffffff_40 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_7fffffff_7f 8
+tv sc_ashift_7fffffff_7f 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_7fffffff_80 8
+tv sc_ashift_7fffffff_80 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_7fffffff_81 8
+tv sc_ashift_7fffffff_81 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_7fffffff_ff 8
+tv sc_ashift_7fffffff_ff 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_7fffffff_100 8
+tv sc_ashift_7fffffff_100 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_7fffffff_101 8
+tv sc_ashift_7fffffff_101 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_7fffffff_10001 8
+tv sc_ashift_7fffffff_10001 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_7fffffff_7fffffff 8
+tv sc_ashift_7fffffff_7fffffff 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_7fffffff_m1 8
+tv sc_ashift_7fffffff_m1 3fffffff 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_7fffffff_m1f 8
+tv sc_ashift_7fffffff_m1f 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_7fffffff_m20 8
+tv sc_ashift_7fffffff_m20 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_7fffffff_m21 8
+tv sc_ashift_7fffffff_m21 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_7fffffff_m40 8
+tv sc_ashift_7fffffff_m40 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_7fffffff_m7f 8
+tv sc_ashift_7fffffff_m7f 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_7fffffff_m80 8
+tv sc_ashift_7fffffff_m80 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_7fffffff_m81 8
+tv sc_ashift_7fffffff_m81 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_7fffffff_mff 8
+tv sc_ashift_7fffffff_mff 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_7fffffff_m100 8
+tv sc_ashift_7fffffff_m100 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_7fffffff_m101 8
+tv sc_ashift_7fffffff_m101 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_7fffffff_m10001 8
+tv sc_ashift_7fffffff_m10001 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_7fffffff_m7fffffff 8
+tv sc_ashift_7fffffff_m7fffffff 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_7fffffff_m80000000 8
+tv sc_ashift_7fffffff_m80000000 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_7fffffff_17f 8
+tv sc_ashift_7fffffff_17f 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_7fffffff_180 8
+tv sc_ashift_7fffffff_180 0 1 2 3 4 5 6 7 8 9 a b c d e f
+mb sc_ashift_7fffffff_e0 8
+tv sc_ashift_7fffffff_e0 0 1 2 3 4 5 6 7 8 9 a b c d e f

@@ -7612,7 +7612,7 @@ fn try_const_eval(expr: &Expr) -> Option<i64> {
             let v = try_const_eval(operand)?;
             match op {
                 UnaryOp::Plus => Some(v),
-                UnaryOp::Neg => Some(-v),
+                UnaryOp::Neg => Some(v.wrapping_neg()),
                 UnaryOp::BitNot => Some(!v),
                 UnaryOp::LogNot => Some(if v == 0 { 1 } else { 0 }),
             }
@@ -7643,28 +7643,16 @@ fn try_const_eval(expr: &Expr) -> Option<i64> {
             let l = try_const_eval(lhs)?;
             let r = try_const_eval(rhs)?;
             match op {
-                BinaryOp::Add => Some(l + r),
-                BinaryOp::Sub => Some(l - r),
-                BinaryOp::Mul => Some(l * r),
-                BinaryOp::Div => {
-                    if r == 0 {
-                        None
-                    } else {
-                        Some(l / r)
-                    }
-                }
-                BinaryOp::Mod => {
-                    if r == 0 {
-                        None
-                    } else {
-                        Some(l % r)
-                    }
-                }
+                BinaryOp::Add => Some(l.wrapping_add(r)),
+                BinaryOp::Sub => Some(l.wrapping_sub(r)),
+                BinaryOp::Mul => Some(l.wrapping_mul(r)),
+                BinaryOp::Div => l.checked_div(r),
+                BinaryOp::Mod => l.checked_rem(r),
                 BinaryOp::BitAnd => Some(l & r),
                 BinaryOp::BitOr => Some(l | r),
                 BinaryOp::BitXor => Some(l ^ r),
-                BinaryOp::Shl => Some(l << r),
-                BinaryOp::Shr => Some(l >> r),
+                BinaryOp::Shl => u32::try_from(r).ok().and_then(|r| l.checked_shl(r)),
+                BinaryOp::Shr => u32::try_from(r).ok().and_then(|r| l.checked_shr(r)),
                 BinaryOp::Eq => Some(if l == r { 1 } else { 0 }),
                 BinaryOp::Ne => Some(if l != r { 1 } else { 0 }),
                 BinaryOp::Lt => Some(if l < r { 1 } else { 0 }),

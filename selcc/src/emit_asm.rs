@@ -8552,6 +8552,24 @@ fn fixed_constants() -> [Option<i64>; 32] {
     fixed
 }
 
+/// What `Rn = LSHIFT Rx BY Ry` gives for Ry = `n`: the whole register is
+/// the count, a shift by 32 or more either way clears every bit (on the
+/// board, xtest/simcal_mb.py set 405, counts from 0 to +-2^31).
+fn lshift(x: i32, n: i32) -> i32 {
+    let x = x as u32;
+    (if n >= 0 { x.checked_shl(n as u32) } else { x.checked_shr(n.unsigned_abs()) }).unwrap_or(0) as i32
+}
+
+/// What `Rn = ASHIFT Rx BY Ry` gives for Ry = `n`: as [`lshift`], but a
+/// shift right by 32 or more, -2^31 too, fills every bit with the sign.
+fn ashift(x: i32, n: i32) -> i32 {
+    if n >= 0 {
+        x.checked_shl(n as u32).unwrap_or(0)
+    } else {
+        x >> n.unsigned_abs().min(31)
+    }
+}
+
 /// `register_constants`'s state after `mi` runs in state `s`.
 fn constants_step(mi: &MachInstr, s: &[Option<i64>; 32]) -> [Option<i64>; 32] {
     let slot = |r: u32| match r {
@@ -8580,14 +8598,8 @@ fn constants_step(mi: &MachInstr, s: &[Option<i64>; 32]) -> [Option<i64>; 32] {
             ComputeOp::Alu(AluOp::Add { rn, rx, ry }) => Some((rn, v(rx)?.wrapping_add(v(ry)?) as i64)),
             ComputeOp::Alu(AluOp::Sub { rn, rx, ry }) => Some((rn, v(rx)?.wrapping_sub(v(ry)?) as i64)),
             ComputeOp::Alu(AluOp::Pass { rn, rx }) => Some((rn, v(rx)? as i64)),
-            ComputeOp::Shift(ShiftOp::Ashift { rn, rx, ry }) => {
-                let (x, n) = (v(rx)?, v(ry)?);
-                Some((rn, if n >= 0 { x.checked_shl(n as u32).unwrap_or(0) } else { x >> (-n).min(31) } as i64))
-            }
-            ComputeOp::Shift(ShiftOp::Lshift { rn, rx, ry }) => {
-                let (x, n) = (v(rx)? as u32, v(ry)?);
-                Some((rn, if n >= 0 { x.checked_shl(n as u32).unwrap_or(0) } else { x.checked_shr((-n) as u32).unwrap_or(0) } as i32 as i64))
-            }
+            ComputeOp::Shift(ShiftOp::Ashift { rn, rx, ry }) => Some((rn, ashift(v(rx)?, v(ry)?) as i64)),
+            ComputeOp::Shift(ShiftOp::Lshift { rn, rx, ry }) => Some((rn, lshift(v(rx)?, v(ry)?) as i64)),
             _ => None,
         }
     };
@@ -12140,7 +12152,7 @@ fn forward_frameaddr_spill_to_hidden_arg(
                     && *m1_reg == target::FRAME_PTR
                     && *m0_dst == target::FRAME_PTR
                     && *m1_dst == target::FRAME_PTR
-                    && *m0_value == -*m1_value
+                    && m1_value.checked_neg() == Some(*m0_value)
                     && *m0_width == MemWidth::Nw
                     && *m1_width == MemWidth::Nw
                     && *src_ureg == target::ureg_i(target::FRAME_PTR)
@@ -13877,6 +13889,47 @@ mod tests {
         let mut labels = HashMap::from_iter([(end, 8), (fallback, 8), (20, 3)]);
         let out = pad_loop_tops(&entered, &mut labels, &[]);
         assert!(matches!(out[5].instr, Instruction::Compute { compute: ComputeOp::Alu(AluOp::Dec { rx: 4, .. }), .. }), "{out:?}");
+    }
+
+    /// The shift folds give what the board gives for every class of
+    /// count: the whole register is the count, a shift of 32 or more
+    /// either way clears the value, ASHIFT's to the right fills it with
+    /// the sign, -2^31 too (xtest/simcal_mb.py set 405; a fold of
+    /// ASHIFT by -2^31 gave the value unshifted, and overflowed in the
+    /// checked build, csmith seed of run.py fuzz s=750288248 n=2090).
+    /// Each row is (x, n, LSHIFT, ASHIFT), read from the board.
+    #[test]
+    fn shift_folds_match_the_board() {
+        let board: [(u32, i32, u32, u32); 34] = [
+            (0x87654321, 0, 0x87654321, 0x87654321), (0x87654321, 1, 0x0eca8642, 0x0eca8642),
+            (0x87654321, 31, 0x80000000, 0x80000000), (0x87654321, 32, 0x00000000, 0x00000000),
+            (0x87654321, 33, 0x00000000, 0x00000000), (0x87654321, 127, 0x00000000, 0x00000000),
+            (0x87654321, 128, 0x00000000, 0x00000000), (0x87654321, 256, 0x00000000, 0x00000000),
+            (0x87654321, 2147483647, 0x00000000, 0x00000000), (0x87654321, -1, 0x43b2a190, 0xc3b2a190),
+            (0x87654321, -31, 0x00000001, 0xffffffff), (0x87654321, -32, 0x00000000, 0xffffffff),
+            (0x87654321, -33, 0x00000000, 0xffffffff), (0x87654321, -128, 0x00000000, 0xffffffff),
+            (0x87654321, -256, 0x00000000, 0xffffffff), (0x87654321, -2147483647, 0x00000000, 0xffffffff),
+            (0x87654321, -2147483648, 0x00000000, 0xffffffff), (0x40000000, 0, 0x40000000, 0x40000000),
+            (0x40000000, 1, 0x80000000, 0x80000000), (0x40000000, 31, 0x00000000, 0x00000000),
+            (0x40000000, 32, 0x00000000, 0x00000000), (0x40000000, 33, 0x00000000, 0x00000000),
+            (0x40000000, 127, 0x00000000, 0x00000000), (0x40000000, 128, 0x00000000, 0x00000000),
+            (0x40000000, 256, 0x00000000, 0x00000000), (0x40000000, 2147483647, 0x00000000, 0x00000000),
+            (0x40000000, -1, 0x20000000, 0x20000000), (0x40000000, -31, 0x00000000, 0x00000000),
+            (0x40000000, -32, 0x00000000, 0x00000000), (0x40000000, -33, 0x00000000, 0x00000000),
+            (0x40000000, -128, 0x00000000, 0x00000000), (0x40000000, -256, 0x00000000, 0x00000000),
+            (0x40000000, -2147483647, 0x00000000, 0x00000000), (0x40000000, -2147483648, 0x00000000, 0x00000000),
+        ];
+        for (x, n, l, a) in board {
+            assert_eq!(lshift(x as i32, n) as u32, l, "LSHIFT {x:#x} BY {n}");
+            assert_eq!(ashift(x as i32, n) as u32, a, "ASHIFT {x:#x} BY {n}");
+        }
+        let mut s = [None; 32];
+        (s[1], s[2]) = (Some(0x8765_4321u32 as i32 as i64), Some(i64::from(i32::MIN)));
+        let shift = |op: ShiftOp| plain_mi(Instruction::Compute { cond: target::COND_TRUE, compute: ComputeOp::Shift(op) });
+        let o = constants_step(&shift(ShiftOp::Ashift { rn: 3, rx: 1, ry: 2 }), &s);
+        assert_eq!(o[3], Some(-1));
+        let o = constants_step(&shift(ShiftOp::Lshift { rn: 3, rx: 1, ry: 2 }), &s);
+        assert_eq!(o[3], Some(0));
     }
 
     /// Nested loops whose outer body lost everything after the inner loop
