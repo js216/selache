@@ -7146,11 +7146,16 @@ impl<'p> Machine<'p> {
                 // register before it undoes it.
                 g.reads += u64::from(Self::reads_status(instr));
                 // A DAG use that moves the register undoes it, one that
-                // only reads it two or more before (the board,
+                // only reads it (a pre-modify load or store) at most three
+                // on, a status read before it counting one (the board,
                 // 2026-12-07: `R7 = DM(0, I3)` two on undoes it, four on
-                // with the bad use five on not; MODIFY four on does).
+                // with the bad use five on not; MODIFY four on does;
+                // 2026-12-31, item 217's grid: `R7 = DM(0, I3)` or `DM(0,
+                // I3) = R13` three on undoes it, four on not; `BIT TST MODE1
+                // 0x0` two on, then the load three on not, the load three on
+                // and the status read after it does).
                 let (read, moved) = self.glitch_used.get();
-                let early = k + 2 + g.reads <= 6;
+                let early = k + 3 + g.reads <= 6;
                 // So does a taken branch, and one that waits for its
                 // flags, taken or not (the board, 2026-12-12: `JUMP (PC, L)`
                 // or `IF NE JUMP (PC, L)` taken two to five on; `F6 = F3 + F13, F0 = F3 - F13, I3
@@ -30265,5 +30270,46 @@ mod tests {
             warm
         };
         assert_eq!(time("0x380100") - time("0x2C2400"), 8);
+    }
+
+    /// A DAG use of the register before the bad use undoes it: one that
+    /// moves it (MODIFY, a post-modify) anywhere, one that only reads it
+    /// (a pre-modify load or store) at most three on, a status read
+    /// before it counting one; a read of it as a register not (the
+    /// board, 2026-12-31, item 217's grids g258 and g258b, VISA and ISA
+    /// alike; Machine::glitch_track).
+    #[test]
+    fn a_dag_use_before_the_bad_use_undoes_it() {
+        let pre = ["R2 = 0x300", "R3 = 0x20", "R15 = 0x40000000", "R0 = 0x3F800000", "R10 = 0x2C2AF8", "R13 = R2 + R3"];
+        let with = |rest: &[&str]| run(&[&pre[..], &["F10 = F15 + F0, F1 = F15 - F0, I3 = R10", "R5 = PASS R10"], rest].concat()).i[3];
+        let (bad, good) = (0x321, 0x2C_2AF9);
+        let (t, rd) = ("BIT TST MODE1 0x0", "R7 = DM(0, I3)");
+        let rows: [(&[&str], u32); 22] = [
+            (&["NOP", "NOP", "NOP", "NOP", "MODIFY (I3, 1)"], bad),
+            (&[rd, "NOP", "NOP", "NOP", "MODIFY (I3, 1)"], good),
+            (&["NOP", rd, "NOP", "NOP", "MODIFY (I3, 1)"], good),
+            (&["NOP", "NOP", rd, "NOP", "MODIFY (I3, 1)"], bad),
+            (&["NOP", "NOP", "NOP", rd, "MODIFY (I3, 1)"], bad),
+            (&["R7 = DM(1, I3)", "NOP", "NOP", "NOP", "MODIFY (I3, 1)"], good),
+            (&["NOP", "NOP", "R7 = DM(1, I3)", "NOP", "MODIFY (I3, 1)"], bad),
+            (&["NOP", "R7 = DM(2, I3)", "NOP", "NOP", "MODIFY (I3, 1)"], good),
+            (&["MODIFY (I3, 0)", "NOP", "NOP", "NOP", "MODIFY (I3, 1)"], good),
+            (&["NOP", "NOP", "MODIFY (I3, 0)", "NOP", "MODIFY (I3, 1)"], good),
+            (&["NOP", "NOP", "NOP", "MODIFY (I3, 0)", "MODIFY (I3, 1)"], good),
+            (&["R7 = DM(I3, 0)", "NOP", "NOP", "NOP", "MODIFY (I3, 1)"], good),
+            (&["NOP", "NOP", "R7 = DM(I3, 0)", "NOP", "MODIFY (I3, 1)"], good),
+            (&["NOP", "DM(0, I3) = R13", "NOP", "NOP", "MODIFY (I3, 1)"], good),
+            (&["NOP", "NOP", "DM(0, I3) = R13", "NOP", "MODIFY (I3, 1)"], bad),
+            (&["NOP", "R7 = I3", "NOP", "NOP", "MODIFY (I3, 1)"], bad),
+            (&[t, rd, "NOP", "MODIFY (I3, 1)"], bad),
+            (&[t, "NOP", rd, "MODIFY (I3, 1)"], bad),
+            (&[rd, t, "NOP", "MODIFY (I3, 1)"], good),
+            (&["NOP", rd, t, "MODIFY (I3, 1)"], good),
+            (&[rd, "NOP", t, "MODIFY (I3, 1)"], good),
+            (&["NOP", rd, "NOP", "NOP", "NOP", "MODIFY (I3, 1)"], good),
+        ];
+        for (rest, want) in rows {
+            assert_eq!(with(rest), want, "{rest:?}");
+        }
     }
 }
