@@ -8,6 +8,10 @@
    sweep every compound operator and every fold of mixed
    signed/unsigned int operands (/, %, >>, comparisons) for the
    same usual-arithmetic-conversion slip (C99 6.3.1.8, 6.5.16.2).
+   Likely the same on the board: run.py fuzz -s 4251554808 -n 608
+   -p olevels (opmatrix seed 3240794200) answers 0x70E1F28F, not
+   0x29323DEA, at every level; its one such line is `short t =
+   -26518; t %= 4294967294u;`.
 
 # New items (from fuzzing)
 
