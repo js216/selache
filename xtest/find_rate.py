@@ -19,8 +19,8 @@ is the file's name.  The forms read are those the fuzzers write:
   run.py fuzz       one line a case; the lane is c/ and its p= (lane
                     names given are ignored); REJECT and GENFAIL are not
                     counted as cases
-  insn_fuzz, link_fuzz, libsel_fuzz, boot_fuzz, math_ulp, asmstmt_fuzz
-                    "DATE TIME seed[= ]N VERDICT", detail lines after it
+  insn_fuzz, link_fuzz, libsel_fuzz, boot_fuzz, math_ulp, asmstmt_fuzz,
+  periph_fuzz       "DATE TIME seed[= ]N VERDICT", detail lines after it
   invalid_fuzz      "seed=N VERDICT key=...", and tally lines
   asm_fuzz          a line per difference, and tally lines
   asmdir_fuzz       a header "seed=N module=K ..." per difference, its
@@ -227,6 +227,7 @@ INFER = [
     (r"insn_fuzz|instruction[- ]level fuzzer|item 41's fuzzer", "insn"),
     (r"asmdir_fuzz|directive fuzzer", "asmdir"),
     (r"asmstmt_fuzz", "asmstmt"),
+    (r"periph_fuzz", "periph"),
     (r"asm_fuzz|(differential )?assembler fuzzer", "asm"),
     (r"libsel_fuzz|libsel fuzzer", "libsel"),
     (r"link_fuzz|link fuzzer", "link"),
