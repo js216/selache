@@ -648,12 +648,14 @@ pub fn emit_module_sections(
         &unit_tctx,
         &init_functions,
     );
+    let tv_unit = if crate::tv::on() { tv_unit_facts(unit, &lowered, &unit_tctx) } else { crate::tv::UnitFacts::default() };
     let unit_ctx = UnitCtx {
         variadic_callees: &unit.variadic_functions,
         variadic_reg_slots: &variadic_reg_slots,
         complex_arg_callees: &complex_arg_reg_slots,
         readonly_words: &readonly_words,
         packs_below_word: unit.packs_below_word,
+        tv: &tv_unit,
     };
     // libsel links printf's floating conversions only into a program
     // that names this symbol; a floating argument to `...` is the sign
@@ -6007,6 +6009,8 @@ struct UnitCtx<'a> {
     readonly_words: &'a HashMap<String, Vec<u32>>,
     /// See `TranslationUnit::packs_below_word`.
     packs_below_word: bool,
+    /// What `SELCC_TV` needs of the unit; empty without it.
+    tv: &'a crate::tv::UnitFacts,
 }
 
 /// Run the per-function pipeline and return the final machine-instruction
@@ -6074,8 +6078,10 @@ fn emit_function_instrs(
     // The compilations below share the passes up to the first that a
     // choice among them changes: those run twice at most (`PREFIX`).
     PREFIX.with_borrow_mut(|p| *p = None);
+    crate::tv::clear();
     let out = emit_function_choices(func, lowered, global_types, unit);
     PREFIX.with_borrow_mut(|p| *p = None);
+    crate::tv::clear();
     out
 }
 
@@ -6515,6 +6521,107 @@ fn plain_global(global_types: &HashMap<String, crate::types::Type>, name: &str) 
     global_types.get(name).is_some_and(|t| !volatile(t) && t.size_words() == 1)
 }
 
+/// The sizes of the unit's objects and what its functions' argument
+/// slots hold, for `SELCC_TV`.
+fn tv_unit_facts(unit: &TranslationUnit, lowered: &HashMap<String, lower::LowerResult>, ctx: &UnitTypeCtx<'_>) -> crate::tv::UnitFacts {
+    use crate::tv::Hint;
+    use crate::types::Type;
+    let mut sizes = HashMap::default();
+    let objects = unit
+        .globals
+        .iter()
+        .map(|g| (g.name.clone(), &g.ty))
+        .chain(lowered.values().flat_map(|r| &r.static_locals).map(|sl| (sl.symbol.clone(), &sl.ty)));
+    for (name, ty) in objects {
+        sizes.insert(name, crate::types::size_bytes_ctx(ty, ctx));
+    }
+    fn resolve<'t>(mut t: &'t Type, ctx: &'t UnitTypeCtx<'_>) -> &'t Type {
+        loop {
+            t = match t {
+                Type::Typedef(n) => match crate::types::TypeCtx::resolve_typedef(ctx, n) {
+                    Some(u) => u,
+                    None => return t,
+                },
+                Type::Const(i) | Type::Volatile(i) | Type::Restrict(i) => i,
+                _ => return t,
+            };
+        }
+    }
+    let mut hints = HashMap::default();
+    for f in &unit.functions {
+        let mut h = Vec::new();
+        for (_, ty) in &f.params {
+            match resolve(ty, ctx) {
+                Type::Pointer(_) | Type::Array(..) | Type::FunctionPtr { .. } => h.push(Hint::Ptr),
+                Type::Float => h.push(Hint::Float),
+                Type::Double { .. } => h.extend([Hint::DoubleLo, Hint::DoubleHi]),
+                Type::LongLong | Type::ULongLong => h.extend([Hint::Int, Hint::Int]),
+                Type::Unsigned(i) if matches!(**i, Type::LongLong) => h.extend([Hint::Int, Hint::Int]),
+                t @ (Type::Struct { .. } | Type::Union { .. } | Type::Complex(_)) => {
+                    h.extend(std::iter::repeat_n(Hint::Any, crate::types::size_words_ctx(t, ctx) as usize))
+                }
+                Type::Typedef(_) => h.push(Hint::Any),
+                _ => h.push(Hint::Int),
+            }
+        }
+        hints.insert(f.name.clone(), h);
+    }
+    crate::tv::UnitFacts { sizes, hints }
+}
+
+/// What `SELCC_TV` runs `func` on.
+fn tv_facts(
+    func: &Function,
+    lowered: &lower::LowerResult,
+    num_params: u32,
+    global_types: &HashMap<String, crate::types::Type>,
+    unit: &UnitCtx<'_>,
+) -> crate::tv::Facts {
+    fn volatile(t: &crate::types::Type) -> bool {
+        match t {
+            crate::types::Type::Volatile(_) => true,
+            crate::types::Type::Const(i) | crate::types::Type::Restrict(i) | crate::types::Type::Array(i, _) => volatile(i),
+            _ => false,
+        }
+    }
+    // The function's own static locals join the globals after it.
+    let mut types: HashMap<&String, &crate::types::Type> = global_types.iter().collect();
+    for sl in &lowered.static_locals {
+        types.entry(&sl.symbol).or_insert(&sl.ty);
+    }
+    // So do the read-only tables of the others' (`_f.t`), which a pass
+    // may read from.
+    let mut names: Vec<&String> = types.keys().copied().chain(unit.readonly_words.keys().filter(|n| !types.contains_key(n))).collect();
+    names.sort();
+    let globals = names
+        .into_iter()
+        .map(|n| {
+            let words = unit.readonly_words.get(n).cloned();
+            let (bytes, volatile) = match types.get(n) {
+                Some(ty) => (unit.tv.sizes.get(n).copied().unwrap_or_else(|| 4 * ty.size_words()), volatile(ty)),
+                None => (4 * words.as_ref().map_or(0, |w| w.len() as u32), false),
+            };
+            crate::tv::Global { name: n.clone(), bytes: if bytes == 0 { 256 } else { bytes }, words, volatile }
+        })
+        .collect();
+    let mut hints = unit.tv.hints.get(&func.name).cloned().unwrap_or_default();
+    hints.resize(lowered.arg_slots as usize, crate::tv::Hint::Any);
+    crate::tv::Facts {
+        name: func.name.clone(),
+        reg_args: num_params,
+        arg_slots: lowered.arg_slots,
+        hints,
+        frame_size: lowered.frame_size,
+        objects: lowered.frame_objects.clone(),
+        strings: lowered.strings.iter().map(|s| s.as_bytes().to_vec()).collect(),
+        wide_strings: lowered.wide_strings.clone(),
+        globals,
+        restrict: lowered.restrict.clone(),
+        volatile_loads: lowered.volatile_loads.clone(),
+        variadic: func.is_variadic,
+    }
+}
+
 /// `emit_function_instrs`, with SIMD regions allowed or not.
 fn emit_function_with(
     func: &Function,
@@ -6613,12 +6720,24 @@ fn emit_function_with(
     let fwd = |ir: Vec<crate::ir::IrOp>| {
         if run("forward_copies") && graph && !off("forward_copies") { crate::loops::forward_copies(&crate::loops::merge_arm_heads(&ir)) } else { ir }
     };
+    // SELCC_TV: each pass checked against the code before it.
+    let mut tv = crate::tv::take(&func.name, &lowered.ops, || tv_facts(func, lowered, num_params, global_types, unit));
+    macro_rules! tv {
+        ($ir:expr, $name:expr) => {
+            if let Some(t) = tv.as_mut() {
+                t.check($name, &$ir);
+            }
+        };
+    }
     let reserves_r1: bool;
     let cached = PREFIX.with_borrow(|p| p.clone());
     let keep = cached.is_some();
     let mut ir = match cached.flatten() {
         Some((ir, r1)) => {
             reserves_r1 = r1;
+            if let Some(t) = tv.as_mut() {
+                t.begin(&ir);
+            }
             ir
         }
         None => {
@@ -6627,47 +6746,77 @@ fn emit_function_with(
             } else {
                 lowered.ops.clone()
             };
+            tv!(ir, "canonicalize_frame_indirect_accesses");
             ir = ir_pass!(ir, "strength_reduce_nonnegative_divisions", ir_opt::strength_reduce_nonnegative_divisions);
+            tv!(ir, "strength_reduce_nonnegative_divisions");
             ir = ir_pass!(ir, "constant_fold", ir_opt::constant_fold);
+            tv!(ir, "constant_fold");
             if !func.is_variadic {
                 ir = ir_pass!(ir, "forward_stack_loads", ir_opt::forward_stack_loads);
+                tv!(ir, "forward_stack_loads");
                 ir = ir_pass!(ir, "propagate_copies", ir_opt::propagate_copies);
+                tv!(ir, "propagate_copies");
                 ir = ir_opt::read_args_in_place(&ir);
+                tv!(ir, "read_args_in_place");
                 ir = ir_pass!(ir, "canonicalize_frame_indirect_accesses", ir_opt::canonicalize_frame_indirect_accesses);
+                tv!(ir, "canonicalize_frame_indirect_accesses");
                 ir = ir_pass!(ir, "strength_reduce_nonnegative_divisions", ir_opt::strength_reduce_nonnegative_divisions);
+                tv!(ir, "strength_reduce_nonnegative_divisions");
                 ir = ir_pass!(ir, "constant_fold", ir_opt::constant_fold);
+                tv!(ir, "constant_fold");
                 if run("propagate_constants") {
                     ir = crate::ccp::propagate_constants(&ir, &lower_result.frame_objects, &plain);
+                    tv!(ir, "propagate_constants");
                     if run("fold_readonly_global_loads") {
                         ir = ir_opt::fold_readonly_global_loads(&ir, unit.readonly_words);
+                        tv!(ir, "fold_readonly_global_loads");
                     }
                 }
                 ir = ir_pass!(ir, "remove_unreachable", ir_opt::remove_unreachable);
+                tv!(ir, "remove_unreachable");
                 ir = ir_pass!(ir, "constant_fold", ir_opt::constant_fold);
+                tv!(ir, "constant_fold");
             }
             ir = ir_pass!(ir, "fold_constant_add_chains", ir_opt::fold_constant_add_chains);
+            tv!(ir, "fold_constant_add_chains");
             ir = ir_opt::read_args_in_place(&ir);
+            tv!(ir, "read_args_in_place");
             ir = ir_pass!(ir, "dead_code_eliminate", ir_opt::dead_code_eliminate);
+            tv!(ir, "dead_code_eliminate");
             ir = ir_opt::select_on_compares(&ir);
+            tv!(ir, "select_on_compares");
             // SELCC_NO=hwloops: no hardware loops, here or in counted_loops.
             ir = crate::loops::hoist_bound_regions(&ir);
+            tv!(ir, "hoist_bound_regions");
             ir = if no_hw { ir } else { ir_pass!(ir, "detect_hardware_loops", ir_opt::detect_hardware_loops) };
+            tv!(ir, "detect_hardware_loops");
             ir = ir_pass!(ir, "elide_noop_hardware_loops", ir_opt::elide_noop_hardware_loops);
+            tv!(ir, "elide_noop_hardware_loops");
             ir = ir_pass!(ir, "dead_code_eliminate", ir_opt::dead_code_eliminate);
+            tv!(ir, "dead_code_eliminate");
             if !func.is_variadic {
                 if run("propagate_constants") {
                     ir = crate::ccp::propagate_constants(&ir, &lower_result.frame_objects, &plain);
+                    tv!(ir, "propagate_constants");
                     if run("fold_readonly_global_loads") {
                         ir = ir_opt::fold_readonly_global_loads(&ir, unit.readonly_words);
+                        tv!(ir, "fold_readonly_global_loads");
                     }
                 }
                 ir = ir_pass!(ir, "remove_unreachable", ir_opt::remove_unreachable);
+                tv!(ir, "remove_unreachable");
                 ir = ir_pass!(ir, "remove_unreferenced_labels", ir_opt::remove_unreferenced_labels);
+                tv!(ir, "remove_unreferenced_labels");
                 ir = ir_pass!(ir, "forward_stack_loads", ir_opt::forward_stack_loads);
+                tv!(ir, "forward_stack_loads");
                 ir = ir_pass!(ir, "propagate_copies", ir_opt::propagate_copies);
+                tv!(ir, "propagate_copies");
                 ir = ir_pass!(ir, "canonicalize_frame_indirect_accesses", ir_opt::canonicalize_frame_indirect_accesses);
+                tv!(ir, "canonicalize_frame_indirect_accesses");
                 ir = ir_pass!(ir, "strength_reduce_nonnegative_divisions", ir_opt::strength_reduce_nonnegative_divisions);
+                tv!(ir, "strength_reduce_nonnegative_divisions");
                 ir = ir_pass!(ir, "constant_fold", ir_opt::constant_fold);
+                tv!(ir, "constant_fold");
                 // Each CSE leaves `Copy`s behind, and the next one keys on register
                 // numbers, so the copies have to be folded away before the following
                 // pass can see two computations as the same.  A byte gather nests
@@ -6676,10 +6825,15 @@ fn emit_function_with(
                 for _ in 0..8 {
                     let before = ir.len();
                     ir = ir_pass!(ir, "cse_constant_loads", ir_opt::cse_constant_loads);
+                    tv!(ir, "cse_constant_loads");
                     ir = ir_pass!(ir, "propagate_copies", ir_opt::propagate_copies);
+                    tv!(ir, "propagate_copies");
                     ir = ir_pass!(ir, "cse_pure_computations", ir_opt::cse_pure_computations);
+                    tv!(ir, "cse_pure_computations");
                     ir = ir_pass!(ir, "propagate_copies", ir_opt::propagate_copies);
+                    tv!(ir, "propagate_copies");
                     ir = ir_pass!(ir, "dead_code_eliminate", ir_opt::dead_code_eliminate);
+                    tv!(ir, "dead_code_eliminate");
                     if ir.len() == before {
                         break;
                     }
@@ -6703,8 +6857,11 @@ fn emit_function_with(
             } else {
                 ir
             };
+            tv!(ir, "promote_frame_slots");
             ir = ir_opt::merge_entry_copies(&ir);
+            tv!(ir, "merge_entry_copies");
             ir = ir_pass!(ir, "narrow_wide_divisions", ir_opt::narrow_wide_divisions);
+            tv!(ir, "narrow_wide_divisions");
 
             // Decide up-front whether this function participates in an ABI
             // shape that routes data through R1: struct-by-value returns use
@@ -6737,12 +6894,16 @@ fn emit_function_with(
             // the loop hardware, and the counters those leave behind removed.
             // SELCC_NO=narrow_compares: widened words compare as 64 bits.
             ir = if graph && !off("narrow_compares") { crate::loops::narrow_compares(&ir) } else { ir };
+            tv!(ir, "narrow_compares");
             // SELCC_NO=hoist: invariants stay in their loops.
             ir = if hoist { crate::loops::hoist_invariants(&ir) } else { ir };
+            tv!(ir, "hoist_invariants");
             ir = if run("counted_loops") && graph && !no_hw { crate::loops::counted_loops(&ir) } else { ir };
+            tv!(ir, "counted_loops");
             // SELCC_NO=remove_dead: dead counters and values stay.
             // SELCC_NO=forward_copies: copies are not forwarded.
             ir = fwd(dead(ir));
+            tv!(ir, "remove_dead+forward_copies");
             // SELCC_NO=number_values: no value numbering.
             if run("number_values") && graph && !off("number_values") {
                 // A value numbered makes its users equal in turn.
@@ -6752,23 +6913,31 @@ fn emit_function_with(
                         break;
                     }
                     ir = next;
+                    tv!(ir, "number_values");
                 }
             }
             // SELCC_NO=fold_bitfields: no FDEP.
             ir = if run("fold_bitfields") && graph && !off("fold_bitfields") { crate::loops::fold_bitfields(&ir) } else { ir };
+            tv!(ir, "fold_bitfields");
             // SELCC_NO=known_bits: masks of bits known zero stay.
             ir = if graph && !off("known_bits") { crate::loops::drop_known_masks(&ir) } else { ir };
+            tv!(ir, "drop_known_masks");
             ir = dead(ir);
+            tv!(ir, "remove_dead");
             // The loop passes' zero-trip guards on counts now known.
             ir = if run("propagate_constants") && !func.is_variadic {
                 ir_opt::remove_unreachable(&crate::ccp::propagate_constants(&ir, &lower_result.frame_objects, &plain))
             } else {
                 ir
             };
+            tv!(ir, "propagate_constants");
             ir = if graph { crate::loops::drop_empty_loops(&ir) } else { ir };
+            tv!(ir, "drop_empty_loops");
             ir = if hoist { crate::loops::hoist_from_hardware_loops(&ir) } else { ir };
+            tv!(ir, "hoist_from_hardware_loops");
             // SELCC_NO=branch_arith: a branch around one add, subtract or copy.
             ir = if run("branch_arith") && graph && !off("branch_arith") { crate::loops::branch_arith(&ir) } else { ir };
+            tv!(ir, "branch_arith");
             PREFIX.with_borrow_mut(|p| *p = Some(keep.then(|| (ir.clone(), reserves_r1))));
             ir
         }
@@ -6792,8 +6961,10 @@ fn emit_function_with(
     } else {
         ir
     };
+    tv!(ir, "avail_loads");
     // SELCC_NO=promote_globals: a loop reads and writes globals in memory.
     ir = if graph && !off("promote_globals") { crate::loops::promote_globals(&ir, &plain) } else { ir };
+    tv!(ir, "promote_globals");
     // A loop with no loop inside unswitched, its copies straight: the
     // labels of the tests it took out go.  Nothing taken out, nothing to
     // clear.
@@ -6804,6 +6975,7 @@ fn emit_function_with(
         },
         false => ir,
     };
+    tv!(ir, "unswitch");
     // Constant steps chained over the whole function, where each link is
     // read by the next step alone: cctest_const_loop's acc += 17, += 8,
     // += 2 one add (-66 %).  A link read elsewhere would stay live beside
@@ -6818,6 +6990,7 @@ fn emit_function_with(
         let c = crate::loops::chain_offsets(&ir);
         if c != ir {
             ir = dead(fwd(c));
+            tv!(ir, "chain_offsets");
         }
     }
     // Inner loops of a few passes unrolled before index_walks, their
@@ -6855,6 +7028,7 @@ fn emit_function_with(
                     .max()
                     .unwrap_or(1);
                 ir = v;
+                tv!(ir, "early_unroll");
                 EARLY_UNROLLED.with(|e| e.set(most.max(1)));
             }
         }
@@ -6865,12 +7039,14 @@ fn emit_function_with(
     } else {
         ir
     };
+    tv!(ir, "index_walks+remove_dead");
     // SELCC_NO=pair_lanes: no SIMD regions.  Nor in a function that
     // reaches a volatile object through a pointer (touches_volatile): a
     // SIMD access makes two elements' at once, and the IR does not say
     // which accesses are volatile.
     let regions_ok = regions_ok && lower_result.touches_volatile == 0 && !lower_result.saw_volatile;
     ir = if run("pair_lanes") && graph && regions_ok && !off("pair_lanes") { crate::simd::pair_lanes(&ir) } else { ir };
+    tv!(ir, "pair_lanes");
     // SELCC_NO=jam_passes: an outer loop's passes one at a time.
     ir = match run("pair_lanes") && graph && simd && !off("pair_lanes") && !off("jam_passes") {
         true => match crate::simd::jam_passes(&ir) {
@@ -6879,23 +7055,31 @@ fn emit_function_with(
         },
         false => ir,
     };
+    tv!(ir, "jam_passes+remove_dead");
     ir = if run("pair_lanes") && graph && regions_ok && !off("pair_lanes") { dead(crate::simd::pair_passes(&ir)) } else { ir };
+    tv!(ir, "pair_passes+remove_dead");
     // SELCC_NO=dag_walks: no DAG walks; circptr, circ_offsets and dag2
     // are gated inside.
     ir = if run("dag_walks") && graph && !off("dag_walks") { dead(crate::loops::dag_walks(&ir)) } else { ir };
+    tv!(ir, "dag_walks+remove_dead");
     ir = crate::simd::settle_broadcasts(&ir);
+    tv!(ir, "settle_broadcasts");
     ir = if graph { crate::loops::address_regs(&ir) } else { ir };
+    tv!(ir, "address_regs");
     // SELCC_NO=schedule_loops: bodies keep their order.
     ir = if run("schedule_loops") && graph && !off("schedule_loops") { crate::loops::schedule_loops(&ir) } else { ir };
+    tv!(ir, "schedule_loops");
     // SELCC_NO=pipeline: no modulo scheduling.
     crate::swp::take_short_loops();
     crate::swp::take_apart_kernels();
     crate::swp::take_pairs();
     ir = if run("pipeline") && graph && !off("pipeline") { crate::swp::pipeline(&ir, &lower_result.restrict) } else { ir };
+    tv!(ir, "pipeline");
     let short_loops = crate::swp::take_short_loops();
     let apart_kernels = crate::swp::take_apart_kernels();
     let pairs = crate::swp::take_pairs();
     ir = crate::loops::straighten_one_pass_loops(&ir);
+    tv!(ir, "straighten_one_pass_loops");
     // No pass after the pipeliner tells a block's restrict pointers apart:
     // each is the value it was set to, for load reuse and the allocator.
     ir = ir
@@ -6906,15 +7090,21 @@ fn emit_function_with(
             op => Some(op),
         })
         .collect();
+    tv!(ir, "restrict_copies");
     // What the walks and schedules set up inside an outer loop, set up
     // before it.  SELCC_NO=dag_setup: DAG set-up stays in the loop.
     ir = if hoist { crate::loops::hoist_from_hardware_loops(&ir) } else { ir };
+    tv!(ir, "hoist_from_hardware_loops");
     ir = if run("dag_walks") && graph && !off("dag_setup") { crate::loops::hoist_dag_setup(&ir) } else { ir };
+    tv!(ir, "hoist_dag_setup");
     // SELCC_NO=unswitch: invariant tests stay in the loops around loops.
     ir = if graph && !off("unswitch") { dead(crate::loops::unswitch(&ir, false)) } else { ir };
+    tv!(ir, "unswitch+remove_dead");
     ir = if graph && !off("number_constants") { dead(crate::loops::number_constants(&ir)) } else { ir };
+    tv!(ir, "number_constants+remove_dead");
     // SELCC_NO=simd_edges: sums of lanes after a SIMD region stay after it.
     ir = if graph && !off("simd_edges") { dead(crate::simd::reduce_in_regions(&ir)) } else { ir };
+    tv!(ir, "reduce_in_regions+remove_dead");
     // Inner loops of a few passes unrolled; where the copies access bytes,
     // each access the base plus a constant, as the early unrolling folds
     // them: left as an add and an I-register set an access,
@@ -6937,29 +7127,38 @@ fn emit_function_with(
     } else {
         ir
     };
+    tv!(ir, "unroll_inner");
 
     // Replace unsigned division/modulo by a constant divisor with a
     // magic-number multiply sequence (avoids the slow software divide).
     ir = ir_pass!(ir, "strength_reduce_constant_udivmod", ir_opt::strength_reduce_constant_udivmod);
+    tv!(ir, "strength_reduce_constant_udivmod");
     ir = ir_pass!(ir, "dead_code_eliminate", ir_opt::dead_code_eliminate);
+    tv!(ir, "dead_code_eliminate");
     ir = ir_pass!(ir, "drop_unread_compares", ir_opt::drop_unread_compares);
+    tv!(ir, "drop_unread_compares");
     ir = ir_pass!(ir, "narrow_wide_divisions", ir_opt::step_wide_divisions);
+    tv!(ir, "narrow_wide_divisions");
     // Removing what nothing reads can have emptied a loop body.
     ir = if graph { crate::loops::seal_loop_ends(&crate::loops::drop_empty_loops(&ir)) } else { ir };
+    tv!(ir, "seal_loop_ends");
     // Not an optimisation: no instruction computes it.
     ir = ir_opt::expand_circptr(&ir);
+    tv!(ir, "expand_circptr");
     // SELCC_NO=conditional_arith: branches around adds.
     ir = if run("conditional_arith") && graph && !off("conditional_arith") {
         dead(crate::loops::conditional_arith(&ir))
     } else {
         ir
     };
+    tv!(ir, "conditional_arith+remove_dead");
     // SELCC_NO=flag_tests: zero tests compare.
     ir = if run("flag_tests") && graph && !off("flag_tests") {
         dead(crate::loops::flag_tests(&ir))
     } else {
         ir
     };
+    tv!(ir, "flag_tests+remove_dead");
 
     // What every path already computed, reused: values, and loads in a
     // function with nothing volatile.  SELCC_NO=avail_values,
@@ -6980,16 +7179,21 @@ fn emit_function_with(
     } else {
         ir
     };
+    tv!(ir, "avail_values");
     ir = if graph { dead(ir) } else { ir };
+    tv!(ir, "remove_dead");
     // After the reuse, which makes the second of two equal operations a
     // copy of the first.  SELCC_NO=select_computes: the operation, then a
     // conditional move.
     ir = if graph && !off("select_computes") { crate::loops::select_computes(&ir) } else { ir };
+    tv!(ir, "select_computes");
     // SELCC_NO=constant_tests: a path that set the value a join tests
     // goes through the test.
     ir = if graph && !off("constant_tests") { dead(crate::loops::thread_constant_tests(&ir)) } else { ir };
+    tv!(ir, "thread_constant_tests+remove_dead");
     // SELCC_NO=field_offsets: a pointer plus a constant stays an add.
     ir = if graph && !off("field_offsets") { dead(crate::loops::fold_address_offsets(&ir)) } else { ir };
+    tv!(ir, "fold_address_offsets+remove_dead");
 
     // Compress the live vreg set below bit 7 before instruction selection
     // truncates `VReg` (u32) to `u8`.  The ureg fields in `MachInstr`
@@ -7030,6 +7234,10 @@ fn emit_function_with(
         }) {
             ir = shared;
             frame_objects = objects;
+            if let Some(t) = tv.as_mut() {
+                t.set_objects(&frame_objects);
+            }
+            tv!(ir, "frame_layout");
         }
     }
     ir = if hot && !laid_out {
@@ -7037,12 +7245,18 @@ fn emit_function_with(
     } else {
         ir
     };
+    tv!(ir, "hot_slots_first");
     ir = crate::simd::hoist_broadcast_mode(&ir);
+    tv!(ir, "hoist_broadcast_mode");
     ir = crate::loops::sink_inits(&ir);
+    tv!(ir, "sink_inits");
     ir = if graph { crate::loops::sink_to_copies(&ir) } else { ir };
+    tv!(ir, "sink_to_copies");
     ir = if graph { crate::loops::dag_gathers(&ir) } else { ir };
+    tv!(ir, "dag_gathers");
     crate::ir::check_frame_base(&ir, "after the IR passes")?;
     ir = crate::ir_opt::drop_needless_keepalives(&ir);
+    tv!(ir, "drop_needless_keepalives");
     let volatile_before = volatile_in(&ir);
     let numbered = crate::ir::renumber_vregs(&ir, num_params as u32)?;
     // The kernels' cycles of a multiply and ALU operations under their
@@ -7060,6 +7274,8 @@ fn emit_function_with(
             .collect(),
     );
     ir = numbered;
+    tv!(ir, "renumber_vregs");
+    crate::tv::put(tv);
 
     // SELCC_DUMP_IR names a function whose optimized IR is printed on
     // stderr.  Reading the IR is the only way to tell whether a sequence in
