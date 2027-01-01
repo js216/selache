@@ -7262,6 +7262,7 @@ fn emit_function_with(
     optimized = drop_empty_hw_loops(&optimized, &mut label_map);
     optimized = pad_loop_ends(&optimized, &mut label_map);
     optimized = pad_loop_tops_in_pieces(&optimized, &mut label_map, &used_callee_saved);
+    optimized = split_shared_loop_ends(&optimized, &mut label_map);
     if let Some(msg) = crate::simd::mode_slot_fault(&optimized) {
         return Err(Error::Compile { msg: format!("{}: internal: {msg}", func.name) });
     }
@@ -7896,6 +7897,45 @@ fn pad_loop_ends(instrs: &[MachInstr], label_map: &mut HashMap<Label, usize>) ->
         d += 1;
     }
     out
+}
+
+/// Two nested hardware loops may not end on one instruction (Programming
+/// Reference, DO UNTIL), and selsim refuses them.  They come to when every
+/// instruction of an outer loop's body after its inner loop goes, found
+/// dead after the loops were made (a load whose value the next pass
+/// loads again, reify seed 1025749014), or when any later pass moves or
+/// merges the outer's tail away.  Checked last, once nothing moves: the
+/// outermost of the loops sharing an end gets a NOP as its last
+/// instruction, after the inner's end.  Labels at that end stay with the
+/// inner loop (its end) or with the NOP when a branch inside the outer
+/// loop goes to them (the outer's next pass); the rest, the outer's end
+/// among them, follow the outer loop.
+fn split_shared_loop_ends(instrs: &[MachInstr], label_map: &mut HashMap<Label, usize>) -> Vec<MachInstr> {
+    let mut out = instrs.to_vec();
+    loop {
+        let loops = hardware_loops(&out, label_map);
+        let Some(&(d, e)) = loops.iter().find(|&&(d, e)| loops.iter().any(|&(d2, e2)| d < d2 && d2 < e && e2 == e)) else {
+            return out;
+        };
+        let loop_end = |mi: &MachInstr| match mi.instr {
+            Instruction::DoLoop { end_pc, .. } => Some(end_pc as Label),
+            Instruction::DoUntil { addr, .. } => Some(addr as Label),
+            _ => None,
+        };
+        let outer_end = loop_end(&out[d]).expect("a hardware loop's DO");
+        let mut stay: HashSet<Label> = out[d + 1..e].iter().filter_map(loop_end).collect();
+        stay.extend(out[d + 1..e].iter().filter_map(|mi| match mi.instr {
+            Instruction::Branch { target: BranchTarget::PcRelative(l), call: false, .. } if mi.reloc.is_none() => Some(l as Label),
+            _ => None,
+        }));
+        stay.remove(&outer_end);
+        out.insert(e, MachInstr { instr: Instruction::Nop, reloc: None });
+        for (l, v) in label_map.iter_mut() {
+            if *v > e || (*v == e && !stay.contains(l)) {
+                *v += 1;
+            }
+        }
+    }
 }
 
 /// The first five instructions of a hardware loop's body, which the board
@@ -13837,6 +13877,54 @@ mod tests {
         let mut labels = HashMap::from_iter([(end, 8), (fallback, 8), (20, 3)]);
         let out = pad_loop_tops(&entered, &mut labels, &[]);
         assert!(matches!(out[5].instr, Instruction::Compute { compute: ComputeOp::Alu(AluOp::Dec { rx: 4, .. }), .. }), "{out:?}");
+    }
+
+    /// Nested loops whose outer body lost everything after the inner loop
+    /// (reify seed 1025749014) end apart again: a NOP ends the outer
+    /// loop, the inner's end and a jump to the outer's next pass stay
+    /// before it, the outer's end and a label jumped to from outside move
+    /// after it.  Three loops sharing one end get two NOPs; loops ending
+    /// apart and side by side are left as they are.
+    #[test]
+    fn nested_loops_sharing_an_end_end_apart() {
+        let (inner, outer, next, after) = (7, 8, 9, 10);
+        let code = vec![
+            plain_mi(Instruction::DoLoop { counter: encode::LoopCounter::Immediate(3), end_pc: outer }),
+            jump_to(target::COND_TRUE - 1, next),
+            plain_mi(Instruction::DoLoop { counter: encode::LoopCounter::Ureg(4), end_pc: inner }),
+            walk_load(1),
+            add_regs(2, 2, 1),
+            add_regs(3, 3, 2),
+            jump_to(target::COND_TRUE, after),
+        ];
+        let mut labels = HashMap::from_iter([(inner, 5), (outer, 5), (next, 5), (after, 5)]);
+        let out = split_shared_loop_ends(&code, &mut labels);
+        assert_eq!(out.len(), 8, "{out:?}");
+        assert_eq!(out[5].instr, Instruction::Nop);
+        assert_eq!((labels[&inner], labels[&next], labels[&outer], labels[&after]), (5, 5, 6, 6));
+        let three = vec![
+            plain_mi(Instruction::DoLoop { counter: encode::LoopCounter::Immediate(3), end_pc: outer }),
+            plain_mi(Instruction::DoLoop { counter: encode::LoopCounter::Immediate(2), end_pc: next }),
+            plain_mi(Instruction::DoLoop { counter: encode::LoopCounter::Ureg(4), end_pc: inner }),
+            add_regs(2, 2, 1),
+        ];
+        let mut labels = HashMap::from_iter([(inner, 4), (next, 4), (outer, 4)]);
+        let out = split_shared_loop_ends(&three, &mut labels);
+        assert_eq!(out.len(), 6, "{out:?}");
+        assert_eq!((labels[&inner], labels[&next], labels[&outer]), (4, 5, 6));
+        let apart = [&code[..1], &code[2..6]].concat();
+        for (a, b) in [(4, 5), (3, 5)] {
+            let mut labels = HashMap::from_iter([(inner, a), (outer, b)]);
+            assert_eq!(split_shared_loop_ends(&apart, &mut labels).len(), apart.len());
+        }
+        let side = vec![
+            plain_mi(Instruction::DoLoop { counter: encode::LoopCounter::Immediate(3), end_pc: outer }),
+            add_regs(2, 2, 1),
+            plain_mi(Instruction::DoLoop { counter: encode::LoopCounter::Ureg(4), end_pc: inner }),
+            add_regs(3, 3, 2),
+        ];
+        let mut labels = HashMap::from_iter([(outer, 2), (inner, 4)]);
+        assert_eq!(split_shared_loop_ends(&side, &mut labels).len(), 4);
     }
 
     /// A loop inside another splits too, its copy jumping back into the
