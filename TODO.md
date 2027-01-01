@@ -1,3 +1,13 @@
+242. [correctness] A pointer post-increment inside `do { ... } while
+   (0)` goes wrong: cctest_ptr_walk with `sum = sum + (*p++);` and
+   `arr[2] = 3;` each wrapped in `do { } while (0)` answers 0x11 on
+   the board and in selsim, the host 0xE (main 6baac46ec).  Found by
+   the rewrite lane (run.py fuzz -s 1611909692 -n 3959 -p rewrite;
+   mut_fuzz.py --report --kind rewrite --seed 738114179).  Find the
+   pass that loses or repeats the side effect across the one-pass
+   loop (do-while(0) folding, copy or load forwarding of p), fix it
+   and sweep every other statement that wraps a body once.
+
 239. [correctness] Packed `float _Complex` and `double` members: a
    complex member at a byte offset in its word is initialized over
    the wrong bytes (under `#pragma pack(1)`, `struct { char c; float
