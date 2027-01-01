@@ -4392,3 +4392,13 @@ fn a_constant_in_a_32_bit_unsigned_bit_field_stays_unsigned() {
         }";
     assert_eq!(exec(src), 0x3F);
 }
+
+/// An unsigned 64-bit shift right by a constant of 32 or more clears
+/// the high word: only the bits shifted down are left.
+#[test]
+fn unsigned_long_long_shifts_past_a_word_clear_the_high_word() {
+    let src = "volatile unsigned long long v = 0xFFFFFFFFFFFFFFFFULL;
+        int main(void) { unsigned long long a = v >> 32, b = v >> 40, c = v >> 63;
+            return (int)((a >> 31) + (b >> 23) + (c << 4)) + (int)(a >> 32) + (int)(b >> 24) + (int)(c >> 1); }";
+    assert_eq!(exec(src), 1 + 1 + 16);
+}
