@@ -9028,13 +9028,24 @@ fn lower_expr_here(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
     // The load itself is anchored, not the value widened from it, so that
     // the anchor can go again once something live reads the load
     // (ir_opt::drop_needless_keepalives).
+    // Every load of it is anchored: an unaligned member of a packed
+    // struct is read in bytes, and anchoring the last byte alone lost
+    // the others (item 209).
     if let Ok(v) = r {
         if reads_volatile_scalar(expr, ctx) {
-            let load = (start..ctx.ops.len()).rev().filter(|k| !inner.iter().any(|&(a, b)| (a..b).contains(k))).find_map(|k| match ctx.ops[k] {
-                IrOp::Load(d, ..) | IrOp::LoadSub(d, ..) | IrOp::Load64(d, ..) | IrOp::ReadGlobal(d, _) | IrOp::ReadGlobal64(d, _) => Some(d),
-                _ => None,
-            });
-            ctx.emit(IrOp::KeepAlive(load.unwrap_or(v)));
+            let loads: Vec<VReg> = (start..ctx.ops.len())
+                .filter(|k| !inner.iter().any(|&(a, b)| (a..b).contains(k)))
+                .filter_map(|k| match ctx.ops[k] {
+                    IrOp::Load(d, ..) | IrOp::LoadSub(d, ..) | IrOp::Load64(d, ..) | IrOp::ReadGlobal(d, _) | IrOp::ReadGlobal64(d, _) => Some(d),
+                    _ => None,
+                })
+                .collect();
+            if loads.is_empty() {
+                ctx.emit(IrOp::KeepAlive(v));
+            }
+            for d in loads {
+                ctx.emit(IrOp::KeepAlive(d));
+            }
         }
     }
     let end = ctx.ops.len();

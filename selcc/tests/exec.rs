@@ -4096,6 +4096,31 @@ fn every_volatile_read_is_made() {
     }
 }
 
+/// A volatile member a packed struct leaves unaligned is read in bytes,
+/// and every byte is read with the value unused (item 209: only the last
+/// byte's load was kept).
+#[test]
+fn every_byte_of_an_unaligned_volatile_read_is_made() {
+    let src = "
+        #pragma pack(push, 1)
+        struct P { char a; volatile int d; volatile unsigned long long l; volatile short h; };
+        #pragma pack(pop)
+        struct P g = { 1, 0x11223344, 0x5566778899aabbccULL, 0x7788 };
+        __attribute__((noinline)) void r_int(void) { int t = g.d; }
+        __attribute__((noinline)) void r_wide(void) { unsigned long long t = g.l; }
+        __attribute__((noinline)) void r_short(void) { short t = g.h; }
+        __attribute__((noinline)) int r_used(void) { return g.d == 0x11223344 && g.l == 0x5566778899aabbccULL && g.h == 0x7788; }
+        int main(void) { r_int(); r_wide(); r_short(); return r_used(); }";
+    let r = run(src);
+    assert_eq!(r.r0, 1, "{}", r.asm);
+    for (f, n) in [("r_int", 4), ("r_wide", 8), ("r_short", 2)] {
+        let body = r.asm.split(&format!("\n{f}.:")).nth(1).unwrap_or_else(|| panic!("no {f}:\n{}", r.asm));
+        let body = &body[..body.find(".SECTION").unwrap_or(body.len())];
+        let loads = body.lines().filter(|l| (l.contains("=DM (") || l.contains("=PM (")) && !l.contains(",I6)") && !l.contains("I6,")).count();
+        assert_eq!(loads, n, "{f} makes {loads} loads, not {n}:\n{body}");
+    }
+}
+
 /// A compound assignment done in double to a bit-field whose lvalue has
 /// a side effect evaluates that lvalue once (C99 6.5.16.2p3): the
 /// holder's address is kept, through `.` and `->` alike.
