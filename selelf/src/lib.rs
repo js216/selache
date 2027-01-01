@@ -12,5 +12,6 @@ pub mod extnames;
 pub mod fsio;
 pub mod glob;
 pub mod memmap;
+pub mod ppexpr;
 pub mod symindex;
 pub mod testutil;

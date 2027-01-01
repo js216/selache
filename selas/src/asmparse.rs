@@ -6623,7 +6623,6 @@ fn imm32f(s: &str, line: u32) -> Result<Option<u32>> {
     float_word(s, line)
 }
 
-/// Public entry point for the constant expression evaluator (used by preproc).
 /// How deeply an operand may nest parentheses and prefix operators, which
 /// the expression readers recurse on.
 pub const MAX_NESTING: usize = 1024;
@@ -6657,6 +6656,7 @@ pub fn check_nesting(text: &str) -> std::result::Result<(), String> {
     Ok(())
 }
 
+/// The constant expression evaluator's value of `s`, for assemble.rs.
 pub fn eval_const_expr_pub(s: &str) -> Option<i64> {
     eval_const_expr(s)
 }

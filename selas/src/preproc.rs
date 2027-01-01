@@ -24,6 +24,9 @@ struct IfState {
     /// Whether the enclosing level is active (false means the whole
     /// group is dead regardless of conditions).
     parent_active: bool,
+    /// Whether this level's `#else` has been read: a second `#else`, or
+    /// an `#elif` after it, is an error (C99 6.10.1).
+    seen_else: bool,
 }
 
 pub struct Preprocessor {
@@ -36,9 +39,6 @@ pub struct Preprocessor {
     include_dirs: Vec<PathBuf>,
     /// Guard against infinite include recursion.
     include_depth: u32,
-    /// Why the last `#if` or `#elif` expression has no value, if it has
-    /// none: it was read as 0 without a word.
-    eval_error: std::cell::RefCell<Option<String>>,
 }
 
 const MAX_INCLUDE_DEPTH: u32 = 64;
@@ -59,7 +59,6 @@ impl Preprocessor {
             if_stack: Vec::new(),
             include_dirs: include_dirs.iter().map(PathBuf::from).collect(),
             include_depth: 0,
-            eval_error: std::cell::RefCell::new(None),
         };
 
         // User-supplied -D defines
@@ -204,76 +203,61 @@ impl Preprocessor {
         };
         let unopened = |kw: &str| fail(format!("#{kw} without #if"));
 
+        // Anything but a comment after the directive is an error.
+        let nothing_after = |rest: &str| -> Result<()> {
+            match strip_line_comment(rest).trim() {
+                "" => Ok(()),
+                more => Err(fail(format!("`{more}` after #{keyword}"))),
+            }
+        };
+        let cond = |pp: &Self, rest: &str| pp.eval_condition(rest).map_err(|why| fail(format!("#{keyword} {}: {why}", rest.trim())));
+
         match kw.as_str() {
-            "IF" => {
+            "IF" | "IFDEF" | "IFNDEF" => {
                 let parent_active = self.is_active();
-                let cond = if parent_active {
-                    self.eval_condition(rest)
-                } else {
-                    false
-                };
-                self.take_eval_error(rest, filename, line_num)?;
+                // In a group not taken only the directive's name counts
+                // (C99 6.10p1): its condition is not read.
+                let cond = parent_active
+                    && match kw.as_str() {
+                        "IF" => cond(self, rest)?,
+                        "IFDEF" => self.defines.contains_key(&one_name(rest)?),
+                        _ => !self.defines.contains_key(&one_name(rest)?),
+                    };
                 self.if_stack.push(IfState {
                     active: cond,
                     seen_true: cond,
                     parent_active,
-                });
-                output.push('\n');
-            }
-            "IFDEF" => {
-                let parent_active = self.is_active();
-                let sym = one_name(rest)?;
-                let cond = parent_active && self.defines.contains_key(&sym);
-                self.if_stack.push(IfState {
-                    active: cond,
-                    seen_true: cond,
-                    parent_active,
-                });
-                output.push('\n');
-            }
-            "IFNDEF" => {
-                let parent_active = self.is_active();
-                let sym = one_name(rest)?;
-                let cond = parent_active && !self.defines.contains_key(&sym);
-                self.if_stack.push(IfState {
-                    active: cond,
-                    seen_true: cond,
-                    parent_active,
+                    seen_else: false,
                 });
                 output.push('\n');
             }
             "ELIF" => {
-                if self.if_stack.is_empty() {
+                let Some(state) = self.if_stack.last() else {
                     return Err(unopened(keyword));
-                }
-                // Extract parent_active before mutable borrow
-                let parent_active = self.if_stack.last().is_none_or(|s| s.parent_active);
-                let already_true = self.if_stack.last().is_some_and(|s| s.seen_true);
-                let cond = if already_true || !parent_active {
-                    false
-                } else {
-                    self.eval_condition_with_parent(rest, parent_active)
                 };
-                self.take_eval_error(rest, filename, line_num)?;
+                if state.seen_else {
+                    return Err(fail("#elif after #else".into()));
+                }
+                let (parent_active, already_true) = (state.parent_active, state.seen_true);
+                let cond = !already_true && parent_active && cond(self, rest)?;
                 if let Some(state) = self.if_stack.last_mut() {
                     state.active = cond;
-                    if cond {
-                        state.seen_true = true;
-                    }
+                    state.seen_true |= cond;
                 }
                 output.push('\n');
             }
             "ELSE" => {
-                if self.if_stack.is_empty() {
+                let Some(state) = self.if_stack.last_mut() else {
                     return Err(unopened(keyword));
+                };
+                if state.seen_else {
+                    return Err(fail("#else after #else".into()));
                 }
-                if let Some(state) = self.if_stack.last_mut() {
-                    if state.seen_true || !state.parent_active {
-                        state.active = false;
-                    } else {
-                        state.active = true;
-                        state.seen_true = true;
-                    }
+                state.seen_else = true;
+                state.active = !state.seen_true && state.parent_active;
+                state.seen_true = true;
+                if state.parent_active {
+                    nothing_after(rest)?;
                 }
                 output.push('\n');
             }
@@ -281,10 +265,13 @@ impl Preprocessor {
                 if self.if_stack.pop().is_none() {
                     return Err(unopened(keyword));
                 }
+                if self.is_active() {
+                    nothing_after(rest)?;
+                }
                 output.push('\n');
             }
             "DEFINE" if self.is_active() => {
-                self.handle_define(rest);
+                self.handle_define(rest).map_err(fail)?;
                 output.push('\n');
             }
             "UNDEF" if self.is_active() => {
@@ -322,221 +309,83 @@ impl Preprocessor {
         Ok(())
     }
 
-    /// An `#if` or `#elif` whose expression has no value is an error: a
-    /// constant expression must evaluate to one its type represents
-    /// (C99 6.6p4, a constraint, which 6.10.1p4 applies here), and
-    /// `#if 0x7FFFFFFFFFFFFFFF + 1` used to be read as 0.  An identifier
-    /// left after macro expansion is still 0 (6.10.1p4).
-    fn take_eval_error(&self, expr: &str, filename: &str, line_num: usize) -> Result<()> {
-        match self.eval_error.borrow_mut().take() {
-            Some(why) => Err(Error::Parse {
-                line: line_num as u32,
-                msg: format!("{filename}: #if {}: {why}", expr.trim()),
-            }),
-            None => Ok(()),
-        }
+    /// The value of an `#if` or `#elif` expression, C99 6.10.1's way:
+    /// `defined` first, then the macros, then the integer constant
+    /// expression, every name left 0.  What has no value (an overflow, a
+    /// division by zero, no expression) is an error, never read as 0.
+    fn eval_condition(&self, expr: &str) -> std::result::Result<bool, String> {
+        let expr = strip_line_comment(expr);
+        let replaced = selelf::ppexpr::replace_defined(expr, true, |n| self.defines.contains_key(n))?;
+        let expanded = self.expand_macros(&replaced)?;
+        selelf::ppexpr::eval(&expanded)
     }
 
-    fn eval_condition(&self, expr: &str) -> bool {
-        self.eval_condition_with_parent(expr, true)
-    }
-
-    fn eval_condition_with_parent(&self, expr: &str, parent_active: bool) -> bool {
-        if !parent_active {
-            return false;
-        }
-        if let Err(why) = crate::asmparse::check_nesting(expr) {
-            self.eval_error.borrow_mut().get_or_insert(why);
-            return false;
-        }
-        self.eval_expr(expr.trim())
-    }
-
-    /// Evaluate a preprocessor condition expression.
-    /// Supports: DEFINED(sym), !DEFINED(sym), defined(sym), &&, ||, !,
-    /// integer literals, comparisons.
-    fn eval_expr(&self, expr: &str) -> bool {
-        // The right of `&&` and `||`, and the inside of parentheses round
-        // the whole, are taken in this loop rather than by recursion: a
-        // chain of a thousand `||` is no deeper than one.  What is left
-        // to recurse on nests only as deep as the parentheses and `!`
-        // do, which `check_nesting` bounds.
-        let mut expr = expr.trim();
-        // Whether `expr` is known to have no `||` outside parentheses: the
-        // rest after a top-level `&&` of such an expression has none either.
-        let mut no_or = false;
-        loop {
-            if expr.is_empty() {
-                return false;
-            }
-            if expr.starts_with('(') && find_matching_paren(expr, 0) == Some(expr.len() - 1) {
-                expr = expr[1..expr.len() - 1].trim();
-                no_or = false;
-                continue;
-            }
-            // Split on || (lowest precedence).  `(a) && b || c` is
-            // `((a) && b) || c` too: a parenthesized left operand is no
-            // reason to split on its `&&` first.
-            if !no_or {
-                if let Some(pos) = find_top_level_op(expr, "||") {
-                    if self.eval_expr(&expr[..pos]) {
-                        return true;
-                    }
-                    expr = expr[pos + 2..].trim();
-                    continue;
-                }
-                no_or = true;
-            }
-            // Split on && (next precedence)
-            if let Some(pos) = find_top_level_op(expr, "&&") {
-                if !self.eval_expr(&expr[..pos]) {
-                    return false;
-                }
-                expr = expr[pos + 2..].trim();
-                continue;
-            }
-            return self.eval_simple(expr);
-        }
-    }
-
-    /// `eval_expr` of an expression with no `&&` or `||` outside
-    /// parentheses.
-    fn eval_simple(&self, expr: &str) -> bool {
-        // Handle logical NOT (higher precedence than && / ||)
-        if let Some(inner) = expr.strip_prefix('!') {
-            let inner = inner.trim();
-            // !DEFINED(sym) or !(expr)
-            return !self.eval_expr(inner);
-        }
-
-        // DEFINED(sym) or defined(sym)
-        let upper = expr.to_uppercase();
-        if upper.starts_with("DEFINED") {
-            let rest = expr[7..].trim();
-            if let Some(inner) = rest.strip_prefix('(').and_then(|s| s.strip_suffix(')')) {
-                let sym = inner.trim();
-                return self.defines.contains_key(sym);
-            }
-            // `defined X`, without parentheses (C99 6.10.1p1).
-            if !rest.is_empty() && rest.chars().all(|c| c.is_alphanumeric() || c == '_') {
-                return self.defines.contains_key(rest);
-            }
-        }
-
-        // Comparison operators: ==, !=, >=, <=, >, <
-        for op in &["==", "!=", ">=", "<=", ">", "<"] {
-            if let Some(pos) = find_top_level_op(expr, op) {
-                let left = self.eval_integer(&expr[..pos]);
-                let right = self.eval_integer(&expr[pos + op.len()..]);
-                return match *op {
-                    "==" => left == right,
-                    "!=" => left != right,
-                    ">=" => left >= right,
-                    "<=" => left <= right,
-                    ">" => left > right,
-                    "<" => left < right,
-                    _ => false,
-                };
-            }
-        }
-
-        // Try as integer: nonzero = true
-        let val = self.eval_integer(expr);
-        val != 0
-    }
-
-    fn eval_integer(&self, expr: &str) -> i64 {
-        let expr = expr.trim();
-
-        // Expand macros in the expression, then evaluate.
-        let expanded = match self.expand_macros(expr) {
-            Ok(e) => e,
-            Err(why) => {
-                self.eval_error.borrow_mut().get_or_insert(why);
-                return 0;
-            }
-        };
-        let expanded = expanded.trim();
-        if let Err(why) = crate::asmparse::check_nesting(expanded) {
-            self.eval_error.borrow_mut().get_or_insert(why);
-            return 0;
-        }
-
-        // Hex literal
-        if let Some(hex) = expanded
-            .strip_prefix("0x")
-            .or_else(|| expanded.strip_prefix("0X"))
-        {
-            let hex = hex.trim_end_matches(['u', 'U', 'l', 'L']);
-            if let Ok(v) = i64::from_str_radix(hex, 16) {
-                return v;
-            }
-        }
-
-        // Decimal literal
-        let cleaned = expanded.trim_end_matches(['u', 'U', 'l', 'L']);
-        if let Ok(v) = cleaned.parse::<i64>() {
-            return v;
-        }
-
-        // Try constant expression evaluation for "(326)", "1 + 2", etc.
-        if let Some(v) = crate::asmparse::eval_const_expr_pub(expanded) {
-            return v;
-        }
-
-        // An identifier left after expansion is 0 (C99 6.10.1p4): `#if
-        // UNDEFINED + 1` is 1, where the whole expression used to be 0.
-        // What then gives no value overflowed, divided by zero, or is no
-        // expression.
-        let zeroed = zero_identifiers(expanded);
-        if let Some(v) = crate::asmparse::eval_const_expr_pub(&zeroed) {
-            return v;
-        }
-        self.eval_error
-            .borrow_mut()
-            .get_or_insert_with(|| format!("`{expanded}` has no value (an overflow, a division by zero, or no expression)"));
-        0
-    }
-
-    fn handle_define(&mut self, rest: &str) {
-        let rest = rest.trim();
-        if rest.is_empty() {
-            return;
-        }
-
-        // Parse: NAME or NAME(params) body
-        // Find end of identifier
-        let name_end = rest
-            .find(|c: char| !c.is_alphanumeric() && c != '_')
-            .unwrap_or(rest.len());
+    /// `#define NAME body` or `#define NAME(params) body`.  A name that
+    /// is no identifier, a parameter list not closed, a parameter that is
+    /// no identifier or given twice, `##` at either end of the body, and
+    /// a macro defined again differently are errors (C99 6.10.3); so are
+    /// what this preprocessor does not carry out: `...` and `#` (to make a
+    /// string) in a function-like macro.
+    fn handle_define(&mut self, rest: &str) -> std::result::Result<(), String> {
+        let rest = strip_line_comment(rest).trim();
+        let name_end = rest.find(|c: char| !c.is_ascii_alphanumeric() && c != '_').unwrap_or(rest.len());
         let name = &rest[..name_end];
-        let after_name = &rest[name_end..];
-
-        if after_name.starts_with('(') {
-            // Parameterized macro: #define NAME(a, b) body
-            if let Some(close) = after_name.find(')') {
-                let param_str = &after_name[1..close];
-                let params: Vec<String> = param_str
-                    .split(',')
-                    .map(|s| s.trim().to_string())
-                    .filter(|s| !s.is_empty())
-                    .collect();
-                let body = after_name[close + 1..].trim().to_string();
-                self.define(
-                    name.to_string(),
-                    MacroDef {
-                        params: Some(params),
-                        body,
-                    },
-                );
-            }
-        } else {
-            // Simple macro: #define NAME value
-            let body = after_name.trim().to_string();
-            self.define(name.to_string(), MacroDef { params: None, body });
+        if name.is_empty() || name.starts_with(|c: char| c.is_ascii_digit()) {
+            return Err(format!("#define takes a macro name, got `{rest}`"));
         }
+        if name == "defined" {
+            return Err("`defined` cannot be a macro's name".into());
+        }
+        let after_name = &rest[name_end..];
+        let (params, body) = if let Some(list) = after_name.strip_prefix('(') {
+            let close = list.find(')').ok_or_else(|| format!("#define {name}: `)` missing after the parameters"))?;
+            let mut params: Vec<String> = Vec::new();
+            if !list[..close].trim().is_empty() {
+                for p in list[..close].split(',') {
+                    let p = p.trim();
+                    if p == "..." || p.ends_with("...") {
+                        return Err(format!("#define {name}: variadic macros are not supported"));
+                    }
+                    let ok = p.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+                        && p.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+                    if !ok {
+                        return Err(format!("#define {name}: `{p}` is no parameter name"));
+                    }
+                    if params.iter().any(|q| q == p) {
+                        return Err(format!("#define {name}: parameter `{p}` given twice"));
+                    }
+                    params.push(p.to_string());
+                }
+            }
+            let body = list[close + 1..].trim();
+            if body.replace("##", "").contains('#') {
+                return Err(format!("#define {name}: `#` (to make a string) is not supported"));
+            }
+            (Some(params), body)
+        } else {
+            if !after_name.is_empty() && !after_name.starts_with([' ', '\t']) {
+                return Err(format!("#define {name}: white space needed after the name"));
+            }
+            (None, after_name.trim())
+        };
+        if body.starts_with("##") || body.ends_with("##") {
+            return Err(format!("#define {name}: `##` at the edge of the body"));
+        }
+        let def = MacroDef { params, body: body.to_string() };
+        if let Some(old) = self.defines.get(name) {
+            let spaced = |b: &str| b.split_whitespace().collect::<Vec<_>>().join(" ");
+            if old.params != def.params || spaced(&old.body) != spaced(&def.body) {
+                return Err(format!("macro {name} defined again differently"));
+            }
+        }
+        self.define(name.to_string(), def);
+        Ok(())
     }
 
+    /// `#include "file"` (looked for beside the including file, then in
+    /// the `-I` directories) or `#include <file>` (the `-I` directories
+    /// only), the name also from macros.  A file not found or not read,
+    /// and anything else on the line but a comment, are errors.
     fn handle_include(
         &mut self,
         rest: &str,
@@ -545,44 +394,43 @@ impl Preprocessor {
         output: &mut String,
     ) -> Result<()> {
         let fail = |msg: String| Error::Parse { line: line_num as u32, msg: format!("{current_file}: {msg}") };
-        // `#include MACRO` names the file through the macro's expansion
-        // (C99 6.10.2p4).
-        let rest = match rest.trim() {
-            r if r.starts_with(['"', '<']) => r.to_string(),
-            r => self.expand_macros(r).map_err(fail)?,
-        };
-        let rest = rest.trim();
-
-        // Parse filename from "file" or <file>
-        let quoted = |open: char, close: char| Some((rest.strip_prefix(open)?.split_once(close)?.0, open == '<'));
-        let Some((inc_file, is_system)) = quoted('"', '"').or_else(|| quoted('<', '>')) else {
-            return Err(fail(format!("#include expects \"file\" or <file>, not `{rest}`")));
-        };
-
-        // Search for the file
-        let resolved = self.resolve_include(inc_file, current_file, is_system);
-
-        match resolved {
-            Some(path) => {
-                if self.include_depth >= MAX_INCLUDE_DEPTH {
-                    return Err(fail(format!("include nested more than {MAX_INCLUDE_DEPTH} levels deep at {inc_file}")));
-                }
-                let content = std::fs::read_to_string(&path).map_err(|e| fail(format!("cannot read {}: {e}", path.display())))?;
-
-                let path_str = path.to_string_lossy().to_string();
-                output.push_str(&format!("#line 1 \"{path_str}\"\n"));
-
-                self.include_depth += 1;
-                self.process_inner(&content, &path_str, output)?;
-                self.include_depth -= 1;
-
-                // Emit #line to return to the parent file at the line after
-                // the #include directive.
-                output.push_str(&format!("#line {} \"{current_file}\"\n", line_num + 1));
-            }
-            None => return Err(fail(format!("cannot find include file: {inc_file}"))),
+        let mut rest = strip_line_comment(rest).trim().to_string();
+        if !rest.starts_with(['"', '<']) {
+            rest = self.expand_macros(&rest).map_err(fail)?.trim().to_string();
         }
+        let close = match rest.chars().next() {
+            Some('"') => '"',
+            Some('<') => '>',
+            _ => return Err(fail(format!("#include expects \"file\" or <file>, not `{rest}`"))),
+        };
+        let Some(end) = rest[1..].find(close).map(|e| e + 1) else {
+            return Err(fail(format!("#include expects \"file\" or <file>, not `{rest}` (no `{close}`)")));
+        };
+        let (inc_file, is_system) = (&rest[1..end], close == '>');
+        if inc_file.is_empty() {
+            return Err(fail("#include of an empty name".into()));
+        }
+        if !rest[end + 1..].trim().is_empty() {
+            return Err(fail(format!("`{}` after #include {}", rest[end + 1..].trim(), &rest[..=end])));
+        }
+        let Some(path) = self.resolve_include(inc_file, current_file, is_system) else {
+            return Err(fail(format!("cannot find include file: {inc_file}")));
+        };
+        if self.include_depth >= MAX_INCLUDE_DEPTH {
+            return Err(fail(format!("include nested more than {MAX_INCLUDE_DEPTH} levels deep at {inc_file}")));
+        }
+        let content =
+            std::fs::read_to_string(&path).map_err(|e| fail(format!("cannot read {}: {e}", path.display())))?;
 
+        let path_str = path.to_string_lossy().to_string();
+        output.push_str(&format!("#line 1 \"{path_str}\"\n"));
+
+        self.include_depth += 1;
+        self.process_inner(&content, &path_str, output)?;
+        self.include_depth -= 1;
+
+        // Back in the parent file at the line after the #include.
+        output.push_str(&format!("#line {} \"{current_file}\"\n", line_num + 1));
         Ok(())
     }
 
@@ -655,7 +503,7 @@ impl Preprocessor {
                 if !result.contains(name.as_str()) {
                     continue;
                 }
-                if let Some(new_result) = self.try_expand_macro(name, def, &result) {
+                if let Some(new_result) = self.try_expand_macro(name, def, &result)? {
                     if new_result != result {
                         result = new_result;
                         changed = true;
@@ -676,11 +524,10 @@ impl Preprocessor {
         Ok(result)
     }
 
-    fn try_expand_macro(&self, name: &str, def: &MacroDef, text: &str) -> Option<String> {
-        if def.params.is_some() {
-            self.expand_parameterized(name, def, text)
-        } else {
-            self.expand_simple(name, def, text)
+    fn try_expand_macro(&self, name: &str, def: &MacroDef, text: &str) -> std::result::Result<Option<String>, String> {
+        match &def.params {
+            Some(params) => expand_parameterized(name, params, &def.body, text),
+            None => Ok(self.expand_simple(name, def, text)),
         }
     }
 
@@ -722,66 +569,64 @@ impl Preprocessor {
             None
         }
     }
-
-    fn expand_parameterized(&self, name: &str, def: &MacroDef, text: &str) -> Option<String> {
-        let params = def.params.as_ref()?;
-
-        let mut result = Vec::new();
-        let mut pos = 0;
-        let bytes = text.as_bytes();
-        let name_bytes = name.as_bytes();
-        let mut did_replace = false;
-
-        while pos < bytes.len() {
-            if pos + name_bytes.len() <= bytes.len()
-                && &bytes[pos..pos + name_bytes.len()] == name_bytes
-            {
-                // Check word boundary before
-                let before_ok = pos == 0 || !is_ident_char(bytes[pos - 1]);
-                let after_pos = pos + name_bytes.len();
-
-                if before_ok {
-                    // Skip optional whitespace between macro name and '('
-                    let mut paren_pos = after_pos;
-                    while paren_pos < bytes.len()
-                        && (bytes[paren_pos] == b' ' || bytes[paren_pos] == b'\t')
-                    {
-                        paren_pos += 1;
-                    }
-
-                    if paren_pos < bytes.len() && bytes[paren_pos] == b'(' {
-                        // Found macro invocation: parse arguments
-                        if let Some((args, end)) = parse_macro_args(text, paren_pos) {
-                            if args.len() == params.len() {
-                                let expanded = substitute_params(&def.body, params, &args);
-                                result.extend_from_slice(expanded.as_bytes());
-                                pos = end;
-                                did_replace = true;
-                                continue;
-                            }
-                        }
-                    }
-                }
-            }
-            result.push(bytes[pos]);
-            pos += 1;
-        }
-
-        if did_replace {
-            Some(String::from_utf8_lossy(&result).into_owned())
-        } else {
-            None
-        }
-    }
 }
 
-/// Strip `/* ... */` block comments, replacing the comment with a space
-/// on the opening line and blank lines for subsequent lines within the
-/// comment (preserving line count).
+/// `text` with each call of the function-like macro `name` replaced by
+/// its body, the arguments put for the parameters; None if it has none.
+/// A call with as many arguments as parameters (`F()` is none for a
+/// macro of none, one empty one for a macro of one) expands; one with
+/// another number, or no `)` on the line, is an error.  The name not
+/// followed by `(` is no call.
+fn expand_parameterized(name: &str, params: &[String], body: &str, text: &str) -> std::result::Result<Option<String>, String> {
+    let mut result = Vec::new();
+    let mut pos = 0;
+    let bytes = text.as_bytes();
+    let name_bytes = name.as_bytes();
+    let mut did_replace = false;
+
+    while pos < bytes.len() {
+        if bytes[pos..].starts_with(name_bytes) {
+            let before_ok = pos == 0 || !is_ident_char(bytes[pos - 1]);
+            let after_pos = pos + name_bytes.len();
+            let after_ok = after_pos >= bytes.len() || !is_ident_char(bytes[after_pos]);
+            if before_ok && after_ok {
+                // Optional white space between the name and `(`.
+                let mut paren_pos = after_pos;
+                while paren_pos < bytes.len() && (bytes[paren_pos] == b' ' || bytes[paren_pos] == b'\t') {
+                    paren_pos += 1;
+                }
+                if paren_pos < bytes.len() && bytes[paren_pos] == b'(' {
+                    let (mut args, end) = parse_macro_args(text, paren_pos)
+                        .ok_or_else(|| format!("`)` missing in the call of macro {name}"))?;
+                    if params.is_empty() && args.len() == 1 && args[0].is_empty() {
+                        args.clear();
+                    }
+                    if args.len() != params.len() {
+                        return Err(format!("macro {name} takes {} arguments, given {}", params.len(), args.len()));
+                    }
+                    result.extend_from_slice(substitute_params(body, params, &args).as_bytes());
+                    pos = end;
+                    did_replace = true;
+                    continue;
+                }
+            }
+        }
+        result.push(bytes[pos]);
+        pos += 1;
+    }
+
+    Ok(did_replace.then(|| String::from_utf8_lossy(&result).into_owned()))
+}
+
+/// Strip `/* ... */` block comments, each one space (C99 5.1.1.2's phase
+/// 3): a comment over several lines leaves its newlines after the line
+/// it ends on, so that a line keeps its number and a directive goes on
+/// past the comment.
 fn strip_block_comments(input: &str) -> Result<String> {
     let mut output = String::with_capacity(input.len());
     let mut chars = input.chars().peekable();
     let mut line = 1u32;
+    let mut owed = 0;
     // A `/*` inside a `//` comment or a string starts nothing: copy the
     // rest of the line (strip_line_comment drops the comment later).
     let mut in_line_comment = false;
@@ -792,6 +637,9 @@ fn strip_block_comments(input: &str) -> Result<String> {
             in_string = false;
             line += 1;
             output.push(c);
+            for _ in 0..std::mem::take(&mut owed) {
+                output.push('\n');
+            }
         } else if in_line_comment {
             output.push(c);
         } else if in_string {
@@ -814,7 +662,7 @@ fn strip_block_comments(input: &str) -> Result<String> {
                     }
                     Some('\n') => {
                         line += 1;
-                        output.push('\n');
+                        owed += 1;
                     }
                     Some(_) => {}
                     // The rest of the file is not code that vanishes
@@ -830,6 +678,9 @@ fn strip_block_comments(input: &str) -> Result<String> {
         } else {
             output.push(c);
         }
+    }
+    for _ in 0..owed {
+        output.push('\n');
     }
     Ok(output)
 }
@@ -861,32 +712,6 @@ fn trim_directive(trimmed: &str) -> Option<&str> {
     Some(s.trim_start())
 }
 
-/// `expr` with every name replaced by 0, the digits and suffixes of a
-/// number (`0xFFu`) left alone, and the suffixes dropped.
-fn zero_identifiers(expr: &str) -> String {
-    let b = expr.as_bytes();
-    let mut out = String::with_capacity(expr.len());
-    let mut i = 0;
-    while i < b.len() {
-        let start = i;
-        if b[i].is_ascii_digit() {
-            while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') {
-                i += 1;
-            }
-            out.push_str(expr[start..i].trim_end_matches(['u', 'U', 'l', 'L']));
-        } else if b[i].is_ascii_alphabetic() || b[i] == b'_' || b[i] >= 0x80 {
-            while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_' || b[i] >= 0x80) {
-                i += 1;
-            }
-            out.push('0');
-        } else {
-            out.push(b[i] as char);
-            i += 1;
-        }
-    }
-    out
-}
-
 /// Split a directive body into (keyword, rest). E.g. "if DEFINED(X)" -> ("if", "DEFINED(X)")
 fn split_keyword(body: &str) -> (&str, &str) {
     let body = body.trim();
@@ -896,56 +721,6 @@ fn split_keyword(body: &str) -> (&str, &str) {
     let keyword = &body[..end];
     let rest = &body[end..];
     (keyword, rest)
-}
-
-/// Find the closing parenthesis matching the opening one at `start`.
-fn find_matching_paren(s: &str, start: usize) -> Option<usize> {
-    let bytes = s.as_bytes();
-    let mut depth = 0i32;
-    for (i, &b) in bytes.iter().enumerate().skip(start) {
-        match b {
-            b'(' => depth += 1,
-            b')' => {
-                depth -= 1;
-                if depth == 0 {
-                    return Some(i);
-                }
-            }
-            _ => {}
-        }
-    }
-    None
-}
-
-/// Find a top-level binary operator (not inside parentheses).
-fn find_top_level_op(expr: &str, op: &str) -> Option<usize> {
-    let bytes = expr.as_bytes();
-    let op_bytes = op.as_bytes();
-    let mut depth = 0i32;
-    let mut i = 0;
-    while i + op_bytes.len() <= bytes.len() {
-        match bytes[i] {
-            b'(' => depth += 1,
-            b')' => depth -= 1,
-            _ => {}
-        }
-        if depth == 0 && &bytes[i..i + op_bytes.len()] == op_bytes {
-            // Make sure we don't confuse <= with < or != with !
-            // For multi-char ops this is fine; for single-char < and >,
-            // make sure they're not part of <= >= << >>
-            if op.len() == 1 && (op == "<" || op == ">") {
-                let next = if i + 1 < bytes.len() { bytes[i + 1] } else { 0 };
-                let prev = if i > 0 { bytes[i - 1] } else { 0 };
-                if next == b'=' || next == bytes[i] || prev == bytes[i] {
-                    i += 1;
-                    continue;
-                }
-            }
-            return Some(i);
-        }
-        i += 1;
-    }
-    None
 }
 
 fn is_ident_char(b: u8) -> bool {
@@ -1080,6 +855,81 @@ mod tests {
         assert!(out.contains("NOP;"));
     }
 
+    /// What C99 6.10 refuses, and what this preprocessor does not carry
+    /// out, is an error: a second `#else` or an `#elif` after one (also
+    /// in a group not taken), an include not found or malformed, a
+    /// `#define` of no identifier, with a bad parameter list, `#`, `...`,
+    /// or defined again differently, a call with the wrong number of
+    /// arguments or no `)`, and more after `#else` or `#endif`.  Each was
+    /// taken (the include with a warning, the call left unexpanded).
+    #[test]
+    fn misuse_is_an_error() {
+        for bad in [
+            "#if 1\n#else\n#else\n#endif\n",
+            "#if 1\n#else\n#elif 1\n#endif\n",
+            "#if 0\n#if 1\n#else\n#else\n#endif\n#endif\n",
+            "#include \"no_such_file.h\"\n",
+            "#include no_such\n",
+            "#include \"t.s\" x\n",
+            "#include \"\"\n",
+            "#include <a.h\n",
+            "#define\n",
+            "#define 1X 2\n",
+            "#define defined 1\n",
+            "#define F(a 1\n",
+            "#define F(a, a) a\n",
+            "#define F(1) 1\n",
+            "#define F(...) 1\n",
+            "#define F(a) #a\n",
+            "#define X+1\n",
+            "#define X ## 1\n",
+            "#define X 1 ##\n",
+            "#define X 1\n#define X 2\n",
+            "#define F(a) a\n#define F(b) b\n",
+            "#define F(a) a\n#define F 1\n",
+            "#define F(a, b) a b\nR0 = F(1);\n",
+            "#define F() 1\nR0 = F(2);\n",
+            "#define F(a) a\nR0 = F(1;\n",
+            "#if 1\n#endif x\n",
+            "#if 1\n#else x\n#endif\n",
+            "#if 1 ? 2\n#endif\n",
+        ] {
+            let mut pp = Preprocessor::new(None, &[], &[]);
+            assert!(pp.process(bad, "t.s").is_err(), "{bad:?} was taken");
+        }
+        let taken = |src: &str| Preprocessor::new(None, &[], &[]).process(src, "t.s").unwrap();
+        assert!(taken("#define F() 5\nR0 = F();\n").contains("R0 = 5;"));
+        assert!(taken("#define F(a) a + 1\nR0 = F();\n").contains("R0 =  + 1;"));
+        assert!(taken("#define X 1\n#define X  1 /* same */\nR0 = X;\n").contains("R0 = 1;"));
+        assert!(taken("#if 0\n#ifdef\n#else x\n#endif\n#endif\nYES\n").contains("YES"));
+        assert!(taken("#define C(a, b) a ## b\nC(va, r1) = 2;\n").contains("var1 = 2;"));
+        assert!(taken("#if (3 > 2) + (1 << 4) == 17 && (0 ? 1 / 0 : 1) && -1 < 0 && ~0u > 0\nYES\n#endif\n").contains("YES"));
+        assert!(taken("#define N 2 + 3\n#if N * 2 == 8\nYES\n#endif\n").contains("YES"));
+        assert!(taken("#if 0 /* a\n b */ + 1\nYES\n#endif\n").contains("YES"));
+    }
+
+    /// `#include "f"` looks beside the including file first, then in the
+    /// `-I` directories, as `<f>` does; the name may come from a macro.
+    #[test]
+    fn include_beside_and_in_dirs() {
+        let d = selelf::testutil::TempDir::new("selas_pp_inc");
+        std::fs::create_dir(d.join("sub")).unwrap();
+        std::fs::write(d.join("a.h"), "#include \"sub/b.h\"\nA_LINE;\n").unwrap();
+        std::fs::write(d.join("sub/b.h"), "#include \"c.h\"\n").unwrap();
+        std::fs::write(d.join("sub/c.h"), "#define C 7\nC_LINE;\n").unwrap();
+        std::fs::write(d.join("sub/s.h"), "SYS_LINE;\n").unwrap();
+        let main = d.join("m.s");
+        let dirs = [d.join("sub").to_string_lossy().into_owned()];
+        let mut pp = Preprocessor::new(None, &dirs, &[]);
+        let src = "#define H <s.h>\n#include \"a.h\"\n#include H\nR0 = C;\n";
+        let out = pp.process(src, &main.to_string_lossy()).unwrap();
+        for want in ["A_LINE;", "C_LINE;", "SYS_LINE;", "R0 = 7;"] {
+            assert!(out.contains(want), "{want} not in {out}");
+        }
+        let mut pp = Preprocessor::new(None, &[], &[]);
+        assert!(pp.process("#include <a.h>\n", &main.to_string_lossy()).is_err());
+    }
+
     /// Text beyond ASCII on a line a macro is expanded in keeps its
     /// characters: each of its bytes was pushed as a char of its own,
     /// so `\u{e9}` came out as two Latin-1 letters.
@@ -1104,9 +954,9 @@ mod tests {
     fn test_strip_block_comments_span_lines() {
         let input = "before /* inside\nstill inside */ after";
         let out = strip_block_comments(input).unwrap();
-        // Multi-line block comment: newlines preserved, space replaces comment
-        assert_eq!(out, "before \n  after");
-        assert_eq!(out.lines().count(), 2);
+        // Multi-line block comment: one space, its newline after the line
+        assert_eq!(out, "before   after\n");
+        assert_eq!(out.matches('\n').count(), input.matches('\n').count());
     }
 
     #[test]
@@ -1285,7 +1135,7 @@ mod tests {
     }
 
     fn long_and_deep() {
-        use crate::asmparse::MAX_NESTING;
+        use selelf::ppexpr::MAX_NESTING;
         let run = |src: &str| Preprocessor::new(None, &[], &[]).process(src, "t.s");
         let taken = |cond: &str| run(&format!("#if {cond}\nYES\n#endif\n")).unwrap().contains("YES");
         let n = 200_000;
