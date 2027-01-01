@@ -25,24 +25,6 @@
    generator's self-check against gcc and clang), reduce it, find the
    wrong code (a bad return address or indirect call), fix, sweep.
 
-218. [correctness] selcc emits nested hardware loops that end at the
-   same address: run.py fuzz -s 750288248 -n 1534 -p reify -1 (main
-   ecb4e2415) fails in selsim with "nested loops share the end address
-   0x1802dd at 0x1802ce".  Two DO loops may not end on one instruction
-   (Programming Reference), so the program is wrong on the board too.
-   Reduce, find where the loop pass lets an inner loop's end meet the
-   outer's (a missing nop or a wrongly merged tail), fix, sweep every
-   way two loop ends can meet.
-
-219. [correctness] selcc panics in the checked build in emit_asm.rs's
-   constant shift fold (line 8549, `(-n) as u32` with n = i32::MIN;
-   run.py fuzz -s 750288248 -n 2090 -p max, aerlien's checked lane).
-   In release the same negation wraps, and the ASHIFT arm's
-   `x >> (-n).min(31)` then shifts by 0, so a shift by -2^31 folds to
-   x.  Check on the board what ASHIFT/LSHIFT give for every count class
-   (the shifter may use only Ry's low byte), make the fold match it
-   exactly, and sweep every constant fold of shifts and negations.
-
 
 # New items (from fuzzing)
 
