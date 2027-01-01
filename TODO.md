@@ -51,12 +51,6 @@
    saturation and flags included; and small independent checkers of
    register allocation and scheduling for each compiled function.
 
-159. [tooling] ISA edges: the encodings the Programming Reference calls
-   reserved or undefined, run on the board and recorded, with selsim
-   and selas made to match (EXAMINER found most simulator-vs-chip
-   deviations there); and a small independent ISA model in Rust as a
-   third opinion beside selsim and the board.
-
 162. [tooling] Encodings never checked on the board.  xtest/
    coverage.py --insn 2000 --asm 200000 (on e94d216e3's predecessor):
    of 2009 decoder entries, insn_fuzz's generator reaches 1349, so 660
