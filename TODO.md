@@ -67,6 +67,13 @@
 
 # New items (other)
 
+222. [tooling] Diagnostics on a bare name, constant or direct call
+   used alone as a call argument, an initializer item or a whole
+   statement expression still go to the line of the expression that
+   holds it (item 199, 3c5e55635): those have no line of their own.
+   Give call arguments and initializer lists a line per item (about
+   100 places use the Vec<Expr>), then move such diagnostics.
+
 211. [perf] Folding a call to its constant lost cctest_optx_tailcall
    (4ac3163f6, the bound on compile-time evaluation): sumsq's tail
    recursion, 32 deep, 3000 times, runs past CONST_SCALAR_BUDGET,
