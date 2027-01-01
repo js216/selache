@@ -12021,7 +12021,13 @@ impl<'p> Machine<'p> {
                 self.astat.ac = false;
                 self.astat.as_ = false;
                 self.astat.af = true;
-                self.dp_sticky(v != 0.0 && v.abs() < 1.0, over, ai);
+                // AUS for any finite non-zero operand whose scaled value
+                // is below 1, also one that the scale took below the
+                // binary64 range, to zero (the board, 2027-01-01:
+                // 0.25 BY -2000 and BY 0xB782C7A3 set it, as 0.25 BY
+                // -255 does).
+                let tiny = !nan && !inf && !dp::is_zero(x) && v.abs() < 1.0;
+                self.dp_sticky(tiny, over, ai);
             }
         }
     }
@@ -26482,6 +26488,27 @@ mod tests {
         assert_eq!((m.rf(10), m.rf(11)), (0x1234, 0xFFFF_FFFF));
         let m = run(&["R8 = 0x8000", "R9 = 1", "MR2B = R8", "R10 = MR2B", "MR1B = R9", "R11 = MR2B"]);
         assert_eq!((m.rf(10), m.rf(11)), (0xFFFF_8000, 0));
+    }
+
+    /// A 64-bit FIX BY whose scale takes a non-zero operand below 1 sets
+    /// AUS, also below the binary64 range, where the scaled value is zero
+    /// (the board, 2027-01-01: 0.25 BY -2000 and BY 0xB782C7A3 set it,
+    /// 0 BY -2000 and 0.25 BY 0x80 do not).
+    #[test]
+    fn a_64_bit_fix_by_a_scale_past_the_range_underflows() {
+        let aus = |x: f64, k: u32| {
+            let k = format!("R2 = 0x{k:X}");
+            let m = run_dp(&[(0, x)], &["STKYX = 0", &k, "R8 = FIX F1:0 BY R2", "R9 = STKYX"]);
+            (m.rf(8), m.rf(9) & STKY_AUS != 0)
+        };
+        assert_eq!(aus(0.25, 0), (0, true));
+        assert_eq!(aus(0.25, (-255i32) as u32), (0, true));
+        assert_eq!(aus(0.25, (-2000i32) as u32), (0, true));
+        assert_eq!(aus(0.25, 0xB782_C7A3), (0, true));
+        assert_eq!(aus(2f64.powi(-1000), (-93i32) as u32), (0, true));
+        assert_eq!(aus(0.0, (-2000i32) as u32), (0, false));
+        assert_eq!(aus(1.5, 0), (2, false));
+        assert_eq!(aus(0.25, 0x80).1, false);
     }
 
     #[test]
