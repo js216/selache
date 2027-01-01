@@ -38,6 +38,24 @@
 
 # New items (other)
 
+237. [perf] Dead data kept in images (from item 231): selcc emits
+   every `static const` object even when all its uses fold into
+   immediates (libsel's trig_p1..p4 in sinf and cosf, 28 bytes
+   each; the atan_pi_* constants in atan2f), and seld's garbage
+   collection never drops a seg_auto_* section, because wildcard
+   INPUT_SECTIONS rules count as roots (gc.rs "Rule 1b"), so unused
+   per-symbol sections of archive members stay.  Drop an object
+   nothing reads after folding; make seld root only what the entry,
+   KEEP and explicitly named sections reach.  Measure on libsel and
+   the corpus (code baseline, image sizes).
+
+238. [sim] cctest_libsel_fft runs 128836133 ticks on the board
+   against its 126826067 budget (+1.6 %) on main 77362f2e8 with and
+   without eb03e607e (item 231's run).  Find what made it slower
+   since its budget was set (bisect the board ticks over the libsel
+   and selcc commits) and fix the cause, or raise the budget only
+   if the rise is root-caused and correct.
+
 234. [tooling] Item 157's checkers, what is left: SELCC_MCHECK gives 5
    false alarms over the corpus (4 in if_convert, where a branch
    condition the path implies needs arithmetic the checker lacks; 1
@@ -59,21 +77,6 @@
    declarator over several lines, a prototype first), and warn
    whenever a pending `#pragma section` is dropped or applies to
    nothing.  Test every layout.
-
-231. [perf] libsel's math since e57eb18f7 takes 2280 bytes more of a
-   user's full fast memory: atan2f +1602 (atanf no longer linked,
-   -690), trig_reduce_mid in two copies +652, sinf +254, cosf +236,
-   trig_reduce_large in two copies +188, expf +166; twelve
-   functions (___fdiv among them) fell to slow memory.  The copies
-   come from src/math/trig_internal.h defining both reductions as
-   static functions, so every file that includes it gets its own.
-   Give each reduction one copy (a .c file, reserved name), keep the
-   large-argument path (past 2^17, about 2.1 KB) out of the hot
-   code (its own section the default LDF places after the rest, or
-   the compiler's cold placement if it has one), and bring atan2f
-   back near its old size without losing its 1 ulp.  Measure each
-   function's size before and after (seldump), run the math ULP
-   lane and libsel's tests.
 
 147. [tooling] Every object, archive and image the fuzzers make is
    read by binutils' readelf -a -W (already installed with gcc):
