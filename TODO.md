@@ -78,12 +78,6 @@
    change nothing detects is a gap: file it with what test would
    catch it.
 
-146. [tooling] Determinism of every tool, not only seld (linktwice)
-   and libsel's archive (localechk): selcc, selas, selar, seld and
-   selload give byte-identical output across runs, both machines,
-   locales, working directories, environment and file order; selsim
-   gives identical results and cycles.  Run it on every fuzz case.
-
 147. [tooling] Every object, archive and image the fuzzers make is
    read by binutils' readelf -a -W (already installed with gcc):
    any warning or error about the ELF structure is a bug in the
