@@ -27,15 +27,15 @@ Paragraph   Rule                                       Cases  Breakers
 6.5.2.2p2   with a prototype: as many arguments as         9  call_type
             parameters, each assignable to its                arg_pointer
             parameter
-6.5.2.3p1   . takes a struct or union and one of its       8  member_type
+6.5.2.3p1   . takes a struct or union and one of its       9  member_type
             members                                           offsetof
-6.5.2.3p2   -> takes a pointer to a struct or union        6  member_type
+6.5.2.3p2   -> takes a pointer to a struct or union        7  member_type
             and one of its members
 6.5.2.4p1   postfix ++ and -- take a modifiable lvalue    10  assign_const
             of real or pointer type                           assign_lvalue
                                                               incdec_type
                                                               complex_ops
-6.5.2.5p1   a compound literal's type is an object         7  compound_literal
+6.5.2.5p1   a compound literal's type is an object         8  compound_literal
             type or an array of unknown size, no VLA
 6.5.2.5p2   a compound literal's initializer stays         2  complit_excess
             inside its object
@@ -52,7 +52,7 @@ Paragraph   Rule                                       Cases  Breakers
 6.5.3.3p1   + and - take arithmetic, ~ integer, !          5  bnot_float
             scalar operands                                   unary_type
                                                               complex_ops
-6.5.3.4p1   no sizeof of a function, an incomplete        22  sizeof_operand
+6.5.3.4p1   no sizeof of a function, an incomplete        27  sizeof_operand
             type or a bit-field
 6.5.4p2     a cast is to void, or from a scalar to a       6  cast_type
             scalar type
@@ -93,7 +93,7 @@ Paragraph   Rule                                       Cases  Breakers
             integer, or two arithmetic operands
 6.5.16.2p2  the other compound assignments take what       4  compound_other
             their binary operator takes
-6.6p3       a constant expression has no evaluated         6  constant_ops
+6.6p3       a constant expression has no evaluated         7  constant_ops
             assignment, ++, --, call or comma
 6.6p4       a constant expression's value fits its        25  constant_overflow
             type
@@ -149,12 +149,12 @@ Paragraph   Rule                                       Cases  Breakers
             are complete
 6.7.7p2     a typedef of a variably modified type has      3  typedef_vm
             block scope
-6.7.8p2     an initializer stays inside the entity it     15  compound_literal
+6.7.8p2     an initializer stays inside the entity it     16  compound_literal
             initializes                                       init_excess
                                                               complit_excess
 6.7.8p3     the initialized type is an object type, or    13  init_scope
             an array of unknown size, no VLA
-6.7.8p4     a static object's initializers are            12  init_constant
+6.7.8p4     a static object's initializers are            13  init_constant
             constant expressions or string literals           complit_static
                                                               complit_value
                                                               constant_ops
@@ -400,9 +400,12 @@ Cases and errors
     gcc/cctest_gcc_reject_pr117391, gcc/cctest_gcc_reject_too_few_arguments
 
 6.5.2.3p1
+    error: `.` of a member the structure or union does not have (C99
+    6.5.2.3p1)
     error: of what is no.*(C99 6.5.2.3p1)
     error: of a member the.*(C99 6.5.2.3p1)
-    cases: core/cctest_reject_member_in_untaken_conditional,
+    cases: core/cctest_reject_array_len_sizeof_no_member_dot,
+    core/cctest_reject_member_in_untaken_conditional,
     core/cctest_reject_member_missing_dead,
     core/cctest_reject_member_of_int_dead,
     core/cctest_reject_op_member_nonstruct, core/cctest_reject_op_no_member,
@@ -410,10 +413,13 @@ Cases and errors
     gcc/cctest_gcc_reject_spellcheck_transposition
 
 6.5.2.3p2
+    error: `->` of a member the structure or union does not have (C99
+    6.5.2.3p2)
     error: of what is no.*(C99 6.5.2.3p2)
     error: into an incomplete structure.*(C99 6.5.2.3p2)
     error: of a member the.*(C99 6.5.2.3p2)
-    cases: core/cctest_reject_arrow_of_struct_dead,
+    cases: core/cctest_reject_array_len_sizeof_no_member,
+    core/cctest_reject_arrow_of_struct_dead,
     core/cctest_reject_op_arrow_nonptr, gcc/cctest_gcc_reject_pr63543,
     gcc/cctest_gcc_reject_pr91134, gcc/cctest_gcc_reject_spellcheck_fields,
     gcc/cctest_gcc_reject_spellcheck_fields_2
@@ -434,8 +440,10 @@ Cases and errors
 
 6.5.2.5p1
     error: a compound literal of.*(C99 6.5.2.5p1)
+    error: a compound literal of void type (C99 6.5.2.5p1)
     cases: core/cctest_reject_compound_literal_function,
     core/cctest_reject_compound_literal_void,
+    core/cctest_reject_sizeof_compound_literal_void,
     gcc/cctest_gcc_reject_c99_complit_2, gcc/cctest_gcc_reject_pr108043,
     gcc/cctest_gcc_reject_pr68090, gcc/cctest_gcc_reject_vla_init_4,
     gcc/cctest_gcc_reject_vla_init_5
@@ -491,6 +499,8 @@ Cases and errors
     core/cctest_reject_op_compl_ptr, core/cctest_reject_op_neg_ptr
 
 6.5.3.4p1
+    error: sizeof of a bit-field (C99 6.5.3.4p1)
+    error: sizeof of a function (C99 6.5.3.4p1)
     error: sizeof of void (C99 6.5.3.4p1)
     error: sizeof of a bit-field.*(C99 6.5.3.4p1)
     error: sizeof of a function.*(C99 6.5.3.4p1)
@@ -499,12 +509,17 @@ Cases and errors
     error: sizeof of an array.*(C99 6.5.3.4p1)
     error: sizeof of void.*(C99 6.5.3.4p1)
     error: sizeof of.*(C99 6.2.7p4, 6.5.3.4p1)
-    cases: core/cctest_reject_array_len_sizeof_void,
+    cases: core/cctest_reject_array_len_sizeof_bitfield,
+    core/cctest_reject_array_len_sizeof_function,
+    core/cctest_reject_array_len_sizeof_void,
     core/cctest_reject_bitfield_sizeof_sizeof_void,
     core/cctest_reject_case_sizeof_sizeof_void,
     core/cctest_reject_enum_sizeof_void,
     core/cctest_reject_lvalue_sizeof_bf, core/cctest_reject_op_sizeof_fn,
     core/cctest_reject_op_sizeof_incomp,
+    core/cctest_reject_sizeof_deref_address_of_function,
+    core/cctest_reject_sizeof_deref_function_comma,
+    core/cctest_reject_sizeof_deref_function_pointer,
     core/cctest_reject_sizeof_function_typedef,
     core/cctest_reject_sizeof_incomplete_array,
     core/cctest_reject_sizeof_incomplete_expr,
@@ -749,12 +764,15 @@ Cases and errors
 6.6p3
     error: a comma operator in.*(C99 6.6p3)
     error: a call.*(C99 6.6p3, 6.7.8p4)
+    error: a call, assignment, increment or decrement in a constant
+    initializer (C99 6.6p3, 6.7.8p4)
     error: an assignment.*(C99 6.6p3, 6.10.1p1)
     error: a comma operator evaluated.*(C99 6.6p3, 6.10.1p1)
     cases: core/cctest_reject_comma_static_init,
-    core/cctest_reject_decl_i4_static_call, core/cctest_reject_pp_if_assign,
-    core/cctest_reject_pp_if_comma, core/cctest_reject_static_from_call,
-    gcc/cctest_gcc_reject_cpp_if_4
+    core/cctest_reject_decl_i4_static_call,
+    core/cctest_reject_init_static_member_call,
+    core/cctest_reject_pp_if_assign, core/cctest_reject_pp_if_comma,
+    core/cctest_reject_static_from_call, gcc/cctest_gcc_reject_cpp_if_4
 
 6.6p4
     error: a constant expression whose.*(C99 6.6p4)
@@ -1227,6 +1245,7 @@ Cases and errors
     error: an initializer for a[2].*(C99 6.7.8p2, p6)
     error: a string of 3.*(C99 6.7.8p2)
     error: too many positional initializers.*(C99 6.7.8p2)
+    error: 3 initializers for a, of 2 elements (C99 6.7.8p2)
     error: a string of 4.*(C99 6.7.8p2)
     error: an initializer past the.*(C99 6.7.8p2)
     error: a wide string of.*(C99 6.7.8p2)
@@ -1239,6 +1258,7 @@ Cases and errors
     core/cctest_reject_decl_i2_struct_extra,
     core/cctest_reject_decl_i2_union_two,
     core/cctest_reject_init_nested_too_many,
+    core/cctest_reject_init_rows_past_array,
     core/cctest_reject_init_string_too_long,
     core/cctest_reject_init_too_many,
     core/cctest_reject_string_too_long_for_member,
@@ -1267,6 +1287,8 @@ Cases and errors
     error: a static object.*(C99 6.7.8p4)
     error: a call.*(C99 6.6p3, 6.7.8p4)
     error: initializer element is not.*(C99 6.7.8p4, 6.6p7)
+    error: a call, assignment, increment or decrement in a constant
+    initializer (C99 6.6p3, 6.7.8p4)
     error: an initializer that is.*(C99 6.6, 6.7.8p4)
     cases: core/cctest_reject_compound_literal_file_nonconstant,
     core/cctest_reject_compound_literal_value_static,
@@ -1275,6 +1297,7 @@ Cases and errors
     core/cctest_reject_decl_i4_static_list_var,
     core/cctest_reject_decl_i4_static_var, core/cctest_reject_init_file,
     core/cctest_reject_init_static,
+    core/cctest_reject_init_static_member_call,
     core/cctest_reject_static_from_block_compound_literal,
     core/cctest_reject_static_from_call,
     core/cctest_reject_static_from_object_value,

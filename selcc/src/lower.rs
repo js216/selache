@@ -2809,11 +2809,11 @@ fn check_constraints(ctx: &LowerCtx, expr: &Expr) -> Result<()> {
                         return bad("sizeof of an expression of incomplete type (C99 6.5.3.4p1)");
                     }
                 }
-                if let Expr::Ident(name) = e {
-                    // A prototype is among `globals` too.
-                    if !ctx.local_types.contains_key(name) && is_function(name) {
-                        return bad("sizeof of a function (C99 6.5.3.4p1)");
-                    }
+                // `sizeof f`, `sizeof *fp`, `sizeof *&f`: a function
+                // designator, not converted to a pointer as an operand of
+                // sizeof (C99 6.3.2.1p4).
+                if function_designator(ctx, e) {
+                    return bad("sizeof of a function (C99 6.5.3.4p1)");
                 }
             }
         }
@@ -3079,6 +3079,8 @@ fn check_constraints(ctx: &LowerCtx, expr: &Expr) -> Result<()> {
                     }
                     Expr::Comma(_, rhs) => callable(rhs, ty, name, ctx),
                     _ if name(e) => true,
+                    // `(&f)()`: the address of a function (C99 6.5.3.2p3).
+                    Expr::AddrOf(f) if function_designator(ctx, f) => true,
                     _ => match ty(e) {
                         Some(t) => matches!(t.unqualified(), Type::FunctionPtr { .. }),
                         None => !matches!(e, Expr::Deref(inner) if !callable(inner, ty, name, ctx)),
@@ -3956,7 +3958,8 @@ fn lower_function_unplaced(
         // `Copy(param_vreg, w as VReg)` reads from the same vreg
         // ids that emit_asm pins to `ARG_REGS[0..reg_named]`. The
         // pinning is driven by `arg_slots` reported below.
-        let reg_named = target::variadic_reg_slots(&words);
+        let complex = func.params.iter().position(|(_, ty)| resolve_type_chain(ty, &ctx).is_complex());
+        let reg_named = target::variadic_reg_slots_cut(&words, complex);
         for slot in 0..reg_named {
             let v = ctx.alloc_vreg();
             debug_assert_eq!(v as usize, slot);
@@ -4010,9 +4013,11 @@ fn lower_function_unplaced(
                 let k = (w - reg_named) as u32;
                 ctx.stack_params.push((k, words[i] as u32));
                 ctx.locals.insert(name.clone(), LocalStorage::Arg(k));
-            } else if is_struct_type(ty, &ctx) {
+            } else if is_struct_type(ty, &ctx) || resolve_type_chain(ty, &ctx).is_complex() {
                 // Word k of the struct at byte offset 4k, as the
-                // non-variadic struct parameter is unpacked.
+                // non-variadic struct parameter is unpacked; a complex
+                // one's real part, then its imaginary part, as a complex
+                // local is laid out.
                 let n = words[i] as u32;
                 let base_slot = ctx.alloc_frame(n) + n - 1;
                 let base = ctx.alloc_vreg();
@@ -4024,10 +4029,7 @@ fn lower_function_unplaced(
                 }
                 ctx.locals.insert(name.clone(), LocalStorage::Stack(base_slot));
             } else {
-                return Err(Error::NotImplemented(format!(
-                    "'{}': named parameter '{name}' of a variadic function has type {ty:?}",
-                    func.name
-                )));
+                unreachable!("a parameter of {ty:?}: more than a word, yet no wide scalar, aggregate or complex");
             }
             w += words[i];
         }
@@ -8533,7 +8535,7 @@ fn function_designator(ctx: &LowerCtx, e: &Expr) -> bool {
         Expr::Ident(n) => names_function(ctx, n),
         // `*&f` too: `&f` points at the function f (C99 6.5.3.2p3).
         Expr::Deref(inner) => {
-            function_designator(ctx, inner)
+            yields_function(ctx, inner)
                 || matches!(inner.as_ref(), Expr::AddrOf(f) if function_designator(ctx, f))
                 || expr_type(inner, ctx).is_some_and(|t| is_direct_function_ptr_type(&t, ctx))
         }
@@ -9074,9 +9076,8 @@ fn lower_lvalue_addr(ctx: &mut LowerCtx, expr: &Expr) -> Result<VReg> {
                 // `lower_aggregate_init` writes one word at `slot`, leaving
                 // the low half of the object holding stale frame data.
                 if !is_aggregate && num_words > 1 && ty_is_wide(&resolved_ty, ctx) {
-                    let first = items.first().ok_or_else(|| Error::Compile {
-                        msg: "compound literal requires an initializer".to_string(),
-                    })?;
+                    // The parser refuses an empty list (C99 6.7.8p1).
+                    let first = items.first().expect("a compound literal's list has an item");
                     let first = strip_designator(first);
                     let val = lower_expr(ctx, first)?;
                     let val = coerce_scalar_to_type(ctx, val, first, &resolved_ty);
@@ -15576,11 +15577,9 @@ fn emit_compound_op_64(
                 ctx.emit(IrOp::Shr64(result, lhs, rhs));
             }
         }
-        _ => {
-            return Err(Error::NotImplemented(format!(
-                "64-bit compound assignment op: {op:?}"
-            )));
-        }
+        // A compound assignment carries one of the ten above (C99
+        // 6.5.16p1); the parser makes no other.
+        _ => unreachable!("a compound assignment's operator: {op:?}"),
     }
     Ok(result)
 }
@@ -15677,11 +15676,9 @@ fn emit_compound_op(
                 ctx.emit(IrOp::Shr(result, lhs, neg));
             }
         }
-        _ => {
-            return Err(Error::NotImplemented(format!(
-                "compound assignment op: {op:?}"
-            )));
-        }
+        // A compound assignment carries one of the ten above (C99
+        // 6.5.16p1); the parser makes no other.
+        _ => unreachable!("a compound assignment's operator: {op:?}"),
     }
     Ok(result)
 }
@@ -17884,9 +17881,8 @@ fn lower_compound_literal(ctx: &mut LowerCtx, ty: &Type, items: &[Expr]) -> Resu
     // word and the scalar read-back below loads one, so the high half came
     // from re-extending the low half rather than from the value itself.
     if !is_aggregate && num_words > 1 && ty_is_wide(&resolved_ty, ctx) {
-        let inner = items.first().ok_or_else(|| Error::Compile {
-            msg: "compound literal requires an initializer".to_string(),
-        })?;
+        // The parser refuses an empty list (C99 6.7.8p1).
+        let inner = items.first().expect("a compound literal's list has an item");
         let inner = strip_designator(inner);
         let val = lower_expr(ctx, inner)?;
         let val = coerce_scalar_to_type(ctx, val, inner, &resolved_ty);
@@ -18757,11 +18753,13 @@ fn expr_indirect_call_reg_args(expr: &Expr, ctx: &LowerCtx) -> Option<usize> {
     let variadic = expr_function_ptr_variadic_named(expr, ctx);
     let params = expr_function_ptr_param_types(expr, ctx);
     if let Some(named) = variadic {
-        let words: Vec<usize> = match &params {
-            Some(ps) if ps.len() == named => ps.iter().map(|t| type_size_words(t, ctx) as usize).collect(),
-            _ => vec![1; named],
+        let (words, complex): (Vec<usize>, Option<usize>) = match &params {
+            Some(ps) if ps.len() == named => {
+                (ps.iter().map(|t| type_size_words(t, ctx) as usize).collect(), ps.iter().position(|t| t.is_complex()))
+            }
+            _ => (vec![1; named], None),
         };
-        return Some(target::variadic_reg_slots(&words));
+        return Some(target::variadic_reg_slots_cut(&words, complex));
     }
     let params = params?;
     let mut n = 0usize;

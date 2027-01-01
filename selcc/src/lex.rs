@@ -577,10 +577,10 @@ impl<'a> Lexer<'a> {
             } else if self.peek().is_some_and(|c| c >= 0x80) {
                 let rest = &self.src[self.pos..];
                 let len = rest.iter().skip(1).take_while(|&&c| c & 0xC0 == 0x80).count() + 1;
-                let ch = std::str::from_utf8(&rest[..len]).ok().and_then(|t| t.chars().next());
-                let Some(ch) = ch else {
-                    return Err(Error::Lex { line, col, msg: "a byte that is not UTF-8 in an identifier".to_string() });
-                };
+                // The source is a str (`source_text` spells a byte that is
+                // not UTF-8 as an octal escape), so the bytes from here are
+                // one whole character.
+                let ch = std::str::from_utf8(&rest[..len]).ok().and_then(|t| t.chars().next()).expect("a character of a str");
                 for _ in 0..len {
                     self.advance();
                 }
@@ -869,12 +869,8 @@ impl<'a> Lexer<'a> {
             // Universal character name \uXXXX (C99 6.4.3)
             Some(b'u') => {
                 self.advance();
-                let val = self.read_ucn_digits(4, line, col)?;
-                char::from_u32(val).map(u32::from).ok_or_else(|| Error::Lex {
-                    line,
-                    col,
-                    msg: format!("invalid universal character name: \\u{val:04X} (C99 6.4.3p2)"),
-                })
+                // Four digits, the surrogates refused: a character.
+                self.read_ucn_digits(4, line, col)
             }
             // Universal character name \UXXXXXXXX (C99 6.4.3)
             Some(b'U') => {
@@ -1998,6 +1994,17 @@ mod tests {
         }
         for src in ["0x1.8p3", "0x.8p0", "0x8.p-1", "0x1P+2f", "1e5", "2.5E-3", ".5e1f", "1."] {
             Lexer::new(src).next_token().unwrap_or_else(|e| panic!("{src}: {e:?}"));
+        }
+    }
+
+    /// A backslash that ends the text, as a slice the preprocessor lexes
+    /// on its own may: a whole source file is refused before that
+    /// (C99 5.1.1.2p1, a backslash before its last new-line).
+    #[test]
+    fn an_escape_at_the_end_is_unterminated() {
+        for src in ["'\\", "\"\\"] {
+            let msg = format!("{:?}", Lexer::new(src).next_token().unwrap_err());
+            assert!(msg.contains("unterminated escape sequence"), "{src}: {msg}");
         }
     }
 

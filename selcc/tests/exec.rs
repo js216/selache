@@ -236,6 +236,104 @@ fn a_pointer_difference_initializes_members_of_any_size() {
     assert_eq!(exec(src), 0x100);
 }
 
+/// A packed member's bit-field that crosses a word boundary, inside a
+/// structure at a byte offset in its word, takes its value; selcc
+/// refused it ("a bit-field crossing a word boundary cannot be
+/// initialized").  And `&"abc"[4]`, one past the literal's last
+/// element, is an address constant (C99 6.5.6p8, 6.6p9), which selcc
+/// refused as outside the literal.  Found by item 179.
+#[test]
+fn a_nested_packed_bit_field_crossing_a_word_initializes() {
+    let src = "#pragma pack(1)
+               struct P { char c; struct { char d; int bf : 30; } s; char e; } p = { 1, { 2, 0x2345678 }, 3 };
+               #pragma pack()
+               static const char *s4 = &\"abc\"[4];
+               int main(void) {
+                 int bad = 0;
+                 bad |= (p.c != 1 || p.s.d != 2 || p.e != 3) << 0;
+                 bad |= (p.s.bf != 0x2345678) << 1;
+                 bad |= (s4[-1] != 0 || s4[-2] != 'c') << 2;
+                 return 0x100 | bad;
+               }";
+    assert_eq!(exec(src), 0x100);
+}
+
+/// A type name whose parenthesized declarator holds a run-time length,
+/// `sizeof (int (*[n])(void))`, is an array of n pointers, its length
+/// evaluated where sizeof is (C99 6.5.3.4p2); selcc refused it ("selcc
+/// cannot take a type name of variable length here").  Found by item
+/// 179.
+#[test]
+fn a_parenthesized_variable_length_type_name() {
+    let src = "__attribute__((noinline)) int size(int n) {
+                 int a = sizeof (int (*[n])(void));
+                 int b = sizeof (char (*[n + 1])[7]);
+                 int c = sizeof (int (*[n++]));
+                 return a * 256 + b * 16 + c + n;
+               }
+               int main(void) { return size(3); }";
+    assert_eq!(exec(src), 12 * 256 + 16 * 16 + 12 + 4);
+}
+
+/// A `float _Complex` named parameter of a variadic function keeps
+/// both its parts, as a local does; selcc refused it ("named parameter
+/// of a variadic function has type Complex").  From the complex on the
+/// named arguments are pushed, as for any callee, directly and through
+/// a pointer.  Found by item 179.
+#[test]
+fn a_variadic_function_takes_a_complex_named_parameter() {
+    let src = "#include <stdarg.h>
+               union U { int i; char c; };
+               __attribute__((noinline)) int g(int a, float _Complex z, int c, ...) {
+                 va_list ap;
+                 va_start(ap, c);
+                 int k = va_arg(ap, int);
+                 va_end(ap);
+                 float *p = (float *)&z;
+                 return a * 4096 + (int)p[0] * 256 + (int)p[1] * 16 + c + k - 2;
+               }
+               __attribute__((noinline)) int f(float _Complex z, union U u, ...) {
+                 va_list ap;
+                 va_start(ap, u);
+                 int k = va_arg(ap, int);
+                 va_end(ap);
+                 float *p = (float *)&z;
+                 return (int)p[0] * 4096 + (int)p[1] * 256 + u.i * 16 + k;
+               }
+               int main(void) {
+                 float _Complex z = 3.0f;
+                 float *q = (float *)&z;
+                 q[1] = 5.0f;
+                 union U u = { 7 };
+                 int (*fp)(int, float _Complex, int, ...) = g;
+                 return f(z, u, 9) - 3 * 4096 - 5 * 256 - 7 * 16 - 9 + g(1, z, 2, 4) + fp(1, z, 2, 6) * 256;
+               }";
+    assert_eq!(exec(src), 0x1354 + 0x1356 * 256);
+}
+
+/// A member of a local structure initialized by a call that returns
+/// its structure type is set whole (C99 6.7.8p13), the braces around
+/// it not elided: selcc took the call for the first of the member's
+/// scalars, and refused it as "a structure or union and an
+/// incompatible type" when the function was only declared or called
+/// through a pointer.  Found by item 179.
+#[test]
+fn a_call_returning_a_structure_initializes_a_member() {
+    let src = "struct S { int a, b; };
+               struct O { int c; struct S s; int d; };
+               struct S g(void);
+               __attribute__((noinline)) struct S g(void) { struct S r = { 3, 4 }; return r; }
+               __attribute__((noinline)) int f(struct S (*fp)(void)) {
+                 struct O o = { 1, g(), 2 };
+                 struct O p = { 5, fp(), 6 };
+                 struct O q = { .s = (*fp)(), .c = 7 };
+                 return o.c + o.s.a * 16 + o.s.b * 256 + o.d * 4096
+                        + (p.c + p.s.a + p.s.b + p.d) * 65536 + (q.c + q.s.b + q.d) * 1048576;
+               }
+               int main(void) { return f(g); }";
+    assert_eq!(exec(src), 1 + 3 * 16 + 4 * 256 + 2 * 4096 + 18 * 65536 + 11 * 1048576);
+}
+
 /// A function only declared above its use, named as a value, is its
 /// address whatever it returns: `h(g)` with `struct S g(void);`
 /// passed the two words at g's address, a `double` one two words, a

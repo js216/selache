@@ -2226,13 +2226,30 @@ impl InitTypeEnv {
             types::Type::Pointer(inner) | types::Type::Array(inner, _) => Some((**inner).clone()),
             _ => None,
         };
+        let ret = |t: &types::Type| match self.resolve(t) {
+            types::Type::FunctionPtr { return_type, .. } => Some((**return_type).clone()),
+            _ => None,
+        };
         match e {
             Expr::Ident(n) => self.scope.iter().rev().find(|(s, _)| s == n).map(|(_, t)| t.clone()),
             Expr::Member(b, f) => member(&self.item_type(b)?, f),
             Expr::Arrow(b, f) => member(&pointee(self.item_type(b)?)?, f),
             Expr::Index(a, _) | Expr::Deref(a) => pointee(self.item_type(a)?),
             Expr::Cast(t, _) => Some(t.clone()),
-            Expr::Call { name, .. } => self.returns.get(name).cloned(),
+            // A call of a function, or through a pointer object of that
+            // name, gives what the function returns: `{ 1, g() }` with g
+            // returning a structure sets the structure whole.
+            Expr::Call { name, .. } => match self.scope.iter().rev().find(|(s, _)| s == name) {
+                Some((_, t)) if matches!(self.resolve(t), types::Type::FunctionPtr { .. }) => ret(t),
+                _ => self.returns.get(name).cloned(),
+            },
+            Expr::CallIndirect { func_expr, .. } => {
+                let mut callee = func_expr.as_ref();
+                while let Expr::Deref(inner) = callee {
+                    callee = inner.as_ref();
+                }
+                ret(&self.item_type(callee)?)
+            }
             Expr::Comma(_, b) | Expr::Ternary { then_expr: b, .. } | Expr::Assign { target: b, .. } => {
                 self.item_type(b)
             }
@@ -2708,7 +2725,15 @@ fn normalize_elided_initializers(unit: &mut ast::TranslationUnit) -> Result<()> 
         typedefs: unit.typedefs.iter().cloned().collect(),
         tags: unit.struct_defs.iter().cloned().collect(),
         scope: unit.globals.iter().map(|g| (g.name.clone(), g.ty.clone())).collect(),
-        returns: unit.functions.iter().map(|f| (f.name.clone(), f.return_type.clone())).collect(),
+        // A function this unit only declares is filed in `globals` under
+        // its return type.
+        returns: unit
+            .globals
+            .iter()
+            .filter(|g| unit.declared_functions.contains(&g.name))
+            .map(|g| (g.name.clone(), g.ty.clone()))
+            .chain(unit.functions.iter().map(|f| (f.name.clone(), f.return_type.clone())))
+            .collect(),
     };
     for global in &mut unit.globals {
         if let Some(init) = &mut global.init {

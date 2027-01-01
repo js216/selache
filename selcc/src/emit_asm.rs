@@ -461,14 +461,14 @@ pub fn emit_module_sections(
         .variadic_named_counts
         .iter()
         .map(|(name, &named)| {
-            let words: Vec<usize> = match function_param_types.get(name) {
-                Some(params) if params.len() == named => params
-                    .iter()
-                    .map(|t| crate::types::size_words_ctx(t, &unit_tctx) as usize)
-                    .collect(),
-                _ => vec![1; named],
+            let (words, complex): (Vec<usize>, Option<usize>) = match function_param_types.get(name) {
+                Some(params) if params.len() == named => (
+                    params.iter().map(|t| crate::types::size_words_ctx(t, &unit_tctx) as usize).collect(),
+                    params.iter().position(|t| t.is_complex()),
+                ),
+                _ => (vec![1; named], None),
             };
-            (name.clone(), target::variadic_reg_slots(&words))
+            (name.clone(), target::variadic_reg_slots_cut(&words, complex))
         })
         .collect();
 
@@ -2743,31 +2743,36 @@ fn place_const_int_bytes(
 }
 
 /// Put `value` in the `width` bits from bit `bit` of the object, the
-/// rest of the word kept.
+/// rest of the words kept.  Under `#pragma pack(1)` a bit-field may
+/// cross a word boundary: its bits past bit 31 of the first word go to
+/// the bottom of the next.
 fn place_const_bits(v: &mut Vec<InitWord>, field: &str, bit: u32, width: u32, value: u64) -> Result<()> {
     let (word_idx, pos) = ((bit / 32) as usize, bit % 32);
-    if pos + width > 32 {
-        return Err(Error::Compile {
-            msg: format!("field {field}: a bit-field crossing a word boundary cannot be initialized"),
-        });
-    }
-    if word_idx >= MAX_INIT_WORDS {
+    if word_idx + 2 >= MAX_INIT_WORDS {
         return Err(Error::Compile {
             msg: format!("field {field} initializer reaches bit {bit}, beyond any object"),
         });
     }
-    if word_idx >= v.len() {
-        v.resize(word_idx + 1, InitWord::Num(0));
-    }
-    let mask = (((1u64 << width) - 1) << pos) as u32;
-    v[word_idx] = match &v[word_idx] {
-        InitWord::Num(prev) => InitWord::Num((prev & !mask) | (((value << pos) as u32) & mask)),
-        InitWord::Sym(_) | InitWord::SymMinus(..) => {
-            return Err(Error::Compile {
-                msg: format!("field {field} initializer collides with a symbolic word initializer"),
-            });
+    let mask = if width >= 64 { u64::MAX } else { (1u64 << width) - 1 };
+    let (field_mask, bits) = (u128::from(mask) << pos, (u128::from(value & mask)) << pos);
+    for k in 0..3usize {
+        let (m, b) = ((field_mask >> (32 * k)) as u32, (bits >> (32 * k)) as u32);
+        if m == 0 {
+            continue;
         }
-    };
+        let idx = word_idx + k;
+        if idx >= v.len() {
+            v.resize(idx + 1, InitWord::Num(0));
+        }
+        v[idx] = match &v[idx] {
+            InitWord::Num(prev) => InitWord::Num((prev & !m) | (b & m)),
+            InitWord::Sym(_) | InitWord::SymMinus(..) => {
+                return Err(Error::Compile {
+                    msg: format!("field {field} initializer collides with a symbolic word initializer"),
+                });
+            }
+        };
+    }
     Ok(())
 }
 
@@ -4943,7 +4948,9 @@ fn eval_init_word(
                 let mut bytes: Vec<u8> = crate::lex::literal_bytes(text);
                 bytes.push(0);
                 let byte_off = eval_const_expr(idx, tctx)?;
-                if byte_off < 0 || byte_off as usize >= bytes.len() {
+                // One past the last element is an address too (C99
+                // 6.5.6p8): `&"abc"[4]`.
+                if byte_off < 0 || byte_off as usize > bytes.len() {
                     return Err(Error::Compile {
                         msg: format!(
                             "&\"...\"[{byte_off}] is outside the string literal"

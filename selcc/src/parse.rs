@@ -2584,8 +2584,11 @@ impl<'a> Parser<'a> {
                 let mut at: i64 = 0;
                 for item in items {
                     if let Expr::ArrayDesignator { index, .. } = item {
+                        // One the parser cannot fold yet (`check_designator_index`
+                        // has checked its form) is placed by the later stages,
+                        // which check it against the length too.
                         let Some(k) = self.try_const_eval_with_enums(index) else {
-                            return Err(self.err(format!("a designator of {name} that is not an integer constant (C99 6.7.8p6)")));
+                            return Ok(());
                         };
                         at = k;
                     }
@@ -4810,11 +4813,9 @@ impl<'a> Parser<'a> {
             (false, None)
         };
         self.expect(&Token::RParen)?;
-        let ty = self.finish_paren_ptr_type(base_ty, stars, has_brackets, array_dim)?;
-        if self.paren_vla.take().is_some() {
-            return Err(self.err("selcc cannot take a type name of variable length here".to_string()));
-        }
-        Ok(ty)
+        // A run-time length, `sizeof (int (*[n])(void))`, stays in
+        // `paren_vla` for the type name's user (sizeof, a cast) to take.
+        self.finish_paren_ptr_type(base_ty, stars, has_brackets, array_dim)
     }
 
     /// Build the final type for a parenthesized pointer declarator.
@@ -5464,9 +5465,80 @@ impl<'a> Parser<'a> {
             return Err(self.err(format!("`{name}`, a variable-length array, has static storage or linkage (C99 6.7.5.2p2)")));
         }
         if vla.is_some() {
+            let why = |d: &Expr| self.why_no_constant(d).or_else(|| self.missing_member(d).map(str::to_string));
+            if let Some(why) = vla.into_iter().flat_map(VlaDims::exprs).find_map(why) {
+                return Err(self.err(why));
+            }
             return Err(self.err(format!("`{name}`: selcc cannot evaluate its length, an integer constant expression")));
         }
         Ok(())
+    }
+
+    /// Why `e` breaks a constraint that leaves the parser no type to
+    /// size: it names a member its structure or union does not have,
+    /// `sizeof p->zz` (C99 6.5.2.3p1-2), or takes the size of a
+    /// bit-field (6.5.3.4p1).
+    fn missing_member(&self, e: &Expr) -> Option<&'static str> {
+        let member = |e: &Expr| -> Option<Result<Type, &'static str>> {
+            match e {
+                Expr::Member(base, field) => {
+                    let t = self.operand_type_here(base)?;
+                    Some(self.member_type(&t, field).ok_or("`.` of a member the structure or union does not have (C99 6.5.2.3p1)"))
+                }
+                Expr::Arrow(base, field) => {
+                    let Type::Pointer(t) = self.resolve_typedefs(&self.operand_type_here(base)?).clone() else {
+                        return None;
+                    };
+                    Some(self.member_type(&t, field).ok_or("`->` of a member the structure or union does not have (C99 6.5.2.3p2)"))
+                }
+                _ => None,
+            }
+        };
+        if let Some(Err(why)) = member(e) {
+            return Some(why);
+        }
+        if let Expr::Sizeof(arg) = e {
+            if let SizeofArg::Expr(operand) = arg.as_ref() {
+                if let Some(Ok(Type::Bitfield(..))) = member(operand) {
+                    return Some("sizeof of a bit-field (C99 6.5.3.4p1)");
+                }
+                if self.function_designator(operand) {
+                    return Some("sizeof of a function (C99 6.5.3.4p1)");
+                }
+            }
+        }
+        expr_children(e).into_iter().find_map(|c| self.missing_member(c))
+    }
+
+    /// Whether `e` designates a function: its name, or `*` of a function
+    /// or of a pointer to one, which is that function again (C99
+    /// 6.5.3.2p4).
+    fn function_designator(&self, e: &Expr) -> bool {
+        match e {
+            Expr::Ident(n) => {
+                self.file_kinds.get(n) == Some(&OrdinaryKind::Function) && !self.object_types.iter().any(|scope| scope.contains_key(n))
+            }
+            Expr::Deref(inner) => {
+                self.function_designator(inner)
+                    || matches!(inner.as_ref(), Expr::AddrOf(f) if self.function_designator(f))
+                    || self.operand_type_here(inner).is_some_and(|t| matches!(self.resolve_typedefs(&t), Type::FunctionPtr { .. }))
+            }
+            _ => false,
+        }
+    }
+
+    /// The type of member `field` of the structure or union `ty`,
+    /// looking inside anonymous members; nothing when it has none.
+    fn member_type(&self, ty: &Type, field: &str) -> Option<Type> {
+        let (name, fields) = match self.resolve_typedefs(ty) {
+            Type::Struct { name, fields, .. } | Type::Union { name, fields, .. } => (name, fields),
+            _ => return None,
+        };
+        let fields: &[(String, Type)] =
+            if fields.is_empty() { name.as_ref().and_then(|n| self.known_struct_defs.get(n))? } else { fields };
+        fields.iter().find(|(n, _)| n == field).map(|(_, t)| t.clone()).or_else(|| {
+            fields.iter().filter(|(n, _)| n.starts_with("__anon")).find_map(|(_, t)| self.member_type(t, field))
+        })
     }
 
     fn variable_length(&self, vla: Option<&VlaDims>) -> bool {
@@ -5666,12 +5738,27 @@ impl<'a> Parser<'a> {
                 }
                 self.object_types.iter().rev().find_map(|scope| scope.get(n)).map(|(t, _)| t.clone())
             }
-            Expr::Call { name, .. } => {
-                let shadowed = self.object_types.iter().skip(1).any(|scope| scope.contains_key(name));
-                if shadowed {
-                    return None;
+            // A function's return type, or, when the name is an object,
+            // a pointer to a function, that function's.
+            Expr::Call { name, .. } => match self.object_types.iter().rev().find_map(|scope| scope.get(name)) {
+                Some((t, _)) => match self.resolve_typedefs(t) {
+                    Type::FunctionPtr { return_type, .. } => Some((**return_type).clone()),
+                    _ => None,
+                },
+                None => self.fn_returns.get(name).cloned(),
+            },
+            // A call through a pointer: its function's return type.
+            // `(*fp)()` calls fp, a function designator converted back
+            // to the pointer (C99 6.3.2.1p4).
+            Expr::CallIndirect { func_expr, .. } => {
+                let mut callee = func_expr.as_ref();
+                while let Expr::Deref(inner) = callee {
+                    callee = inner.as_ref();
                 }
-                self.fn_returns.get(name).cloned()
+                match self.resolve_typedefs(&self.operand_type_here(callee)?) {
+                    Type::FunctionPtr { return_type, .. } => Some((**return_type).clone()),
+                    _ => None,
+                }
             }
             Expr::Assign { target, .. } | Expr::CompoundAssign { target, .. } => self.operand_type_here(target),
             Expr::PreInc(t) | Expr::PreDec(t) | Expr::PostInc(t) | Expr::PostDec(t) => self.operand_type_here(t),
@@ -5701,16 +5788,20 @@ impl<'a> Parser<'a> {
                 Type::Pointer(p) => self.member_offset(&p, field).ok().map(|(_, t)| t),
                 _ => None,
             },
-            Expr::Index(base, _) => match self.resolve_typedefs(&self.operand_type_here(base)?) {
+            // Either operand may be the pointer: `1[a]` is `a[1]` (C99
+            // 6.5.2.1p2).
+            Expr::Index(base, index) => [base, index].into_iter().find_map(|e| match self.resolve_typedefs(&self.operand_type_here(e)?) {
                 Type::Array(elem, _) | Type::Pointer(elem) => Some((**elem).clone()),
                 _ => None,
-            },
+            }),
             // `(a, b)` is `b` converted as a value: an array or a function
             // a pointer (C99 6.3.2.1p3-4), the size of any pointer here.
             Expr::Comma(_, rhs) => {
-                let object = |n: &str| self.object_types.iter().any(|scope| scope.contains_key(n));
-                if matches!(rhs.as_ref(), Expr::Ident(n) if self.file_kinds.get(n) == Some(&OrdinaryKind::Function) && !object(n)) {
-                    return Some(Type::Pointer(Arc::new(Type::Void)));
+                if let Expr::Ident(n) = rhs.as_ref() {
+                    let object = self.object_types.iter().any(|scope| scope.contains_key(n));
+                    if self.file_kinds.get(n) == Some(&OrdinaryKind::Function) && !object {
+                        return self.function_pointer_to(n);
+                    }
                 }
                 let t = self.operand_type_here(rhs)?;
                 match self.resolve_typedefs(&t).unqualified() {
@@ -5718,15 +5809,33 @@ impl<'a> Parser<'a> {
                     _ => Some(t),
                 }
             }
+            // A pointer to the operand's type (C99 6.5.3.2p3); every
+            // pointer here has one size, a function's too.
+            Expr::AddrOf(inner) => {
+                if let Expr::Ident(n) = inner.as_ref() {
+                    let object = self.object_types.iter().any(|scope| scope.contains_key(n));
+                    if self.file_kinds.get(n) == Some(&OrdinaryKind::Function) && !object {
+                        return self.function_pointer_to(n);
+                    }
+                }
+                Some(Type::Pointer(Arc::new(self.operand_type_here(inner)?)))
+            }
             // Two arms of one structure or union type give it, arithmetic
-            // ones their usual arithmetic conversion (C99 6.5.15p5).
+            // ones their usual arithmetic conversion (C99 6.5.15p5).  A
+            // pointer arm, or an array one converted to a pointer
+            // (6.3.2.1p3), gives a pointer (6.5.15p6), whatever the other
+            // arm: a pointer of its own or a null pointer constant.
             Expr::Ternary { then_expr, else_expr, .. } => {
-                let t = self.operand_type_here(then_expr)?;
+                let (t, e) = (self.operand_type_here(then_expr), self.operand_type_here(else_expr));
+                if let Some(p) = [&t, &e].into_iter().flatten().find_map(|t| self.as_pointer_value(t)) {
+                    return Some(p);
+                }
+                let t = t?;
                 let aggregate = matches!(self.resolve_typedefs(&t).unqualified(), Type::Struct { .. } | Type::Union { .. });
                 if aggregate {
-                    return (self.operand_type_here(else_expr).as_ref() == Some(&t)).then_some(t);
+                    return (e.as_ref() == Some(&t)).then_some(t);
                 }
-                self.arithmetic_common_type(&t, &self.operand_type_here(else_expr)?)
+                self.arithmetic_common_type(&t, &e?)
             }
             Expr::IntLit(v, suffix) => Some(crate::lower::int_literal_type(*v, *suffix)),
             Expr::CharLit(_) => Some(Type::Int),
@@ -5743,8 +5852,42 @@ impl<'a> Parser<'a> {
                     let t = self.resolve_typedefs(&self.operand_type_here(lhs)?).unqualified().clone();
                     t.is_integer().then(|| t.integer_promoted())
                 }
+                // A pointer plus or minus an integer is the pointer, an
+                // array operand converted to one; two pointers' difference
+                // is a ptrdiff_t, `int` here (C99 6.5.6p8-9).
+                BinaryOp::Add | BinaryOp::Sub => {
+                    let (l, r) = (self.operand_type_here(lhs), self.operand_type_here(rhs));
+                    let (lp, rp) = (l.as_ref().and_then(|t| self.as_pointer_value(t)), r.as_ref().and_then(|t| self.as_pointer_value(t)));
+                    match (lp, rp) {
+                        (Some(_), Some(_)) => (*op == BinaryOp::Sub).then_some(Type::Int),
+                        (Some(p), None) | (None, Some(p)) => Some(p),
+                        (None, None) => self.arithmetic_common_type(&l?, &r?),
+                    }
+                }
                 _ => self.arithmetic_common_type(&self.operand_type_here(lhs)?, &self.operand_type_here(rhs)?),
             },
+            _ => None,
+        }
+    }
+
+    /// A pointer to the function `name`, which `*` makes a function
+    /// designator again, no object (C99 6.5.3.2p4).
+    fn function_pointer_to(&self, name: &str) -> Option<Type> {
+        Some(Type::FunctionPtr {
+            return_type: Arc::new(self.fn_returns.get(name)?.clone()),
+            params: Vec::new(),
+            variadic: false,
+            void_list: false,
+        })
+    }
+
+    /// `t` as a value where it is a pointer's: a pointer type itself,
+    /// an array's converted to a pointer to its element (C99 6.3.2.1p3);
+    /// nothing for any other type.
+    fn as_pointer_value(&self, t: &Type) -> Option<Type> {
+        match self.resolve_typedefs(t).unqualified() {
+            Type::Array(elem, _) => Some(Type::Pointer(elem.clone())),
+            u if u.is_pointer() => Some(t.clone()),
             _ => None,
         }
     }
@@ -7474,6 +7617,7 @@ impl<'a> Parser<'a> {
                             ty
                         };
                         let (ty, vla_dim) = self.parse_array_dimensions(ty)?;
+                        let vla_dim = vla_dim.or_else(|| self.paren_vla.take());
                         self.expect(&Token::RParen)?;
                         // `sizeof (struct s){1, 2}`: a compound literal, whose
                         // initializer completes an array of unknown size.
@@ -7481,12 +7625,33 @@ impl<'a> Parser<'a> {
                             return Err(self.err(VARIABLE_COMPOUND_LITERAL.to_string()));
                         }
                         if self.current == Token::LBrace && vla_dim.is_none() {
+                            if matches!(self.resolve_typedefs(&ty).unqualified(), Type::Void) {
+                                return Err(self.err("a compound literal of void type (C99 6.5.2.5p1)".to_string()));
+                            }
+                            let init_at = self.line();
                             let init = self.parse_init_list()?;
                             let ty = self.typedef_unknown_size_array(&ty).unwrap_or(ty);
                             let ty = match (&ty, &init) {
                                 (Type::Array(elem, None), Expr::InitList(items)) => self.sized_by_list(elem, items),
                                 _ => ty,
                             };
+                            // Its list's constraints are an initializer's
+                            // (C99 6.5.2.5p7), p2 its own, unevaluated or not.
+                            self.check_initializer("the compound literal", &ty, &init)
+                                .map_err(|e| e.map_msg(|m| m.replacen("(C99 6.7.8p2", "(C99 6.5.2.5p2, 6.7.8p2", 1)))?;
+                            // `sizeof (struct s){1}.m`: the literal is a postfix
+                            // expression the postfix operators go on with.
+                            if matches!(
+                                self.current,
+                                Token::LBracket | Token::Dot | Token::Arrow | Token::LParen | Token::PlusPlus | Token::MinusMinus
+                            ) {
+                                self.sizeof_operand = Some(true);
+                                let expr = self.parse_postfix_ops(Expr::Cast(ty, SubExpr::at(init, init_at)), init_at);
+                                self.sizeof_operand = None;
+                                let expr = expr?;
+                                self.check_sizeof_operand(&expr)?;
+                                return Ok(self.sizeof_expr(expr));
+                            }
                             return Ok(Expr::Sizeof(Box::new(crate::ast::SizeofArg::Type(ty, crate::ast::Kept::default()))));
                         }
                         if vla_dim.is_none()
@@ -7562,6 +7727,7 @@ impl<'a> Parser<'a> {
                     };
                     // Handle array type in cast/compound literal: (int[3]) or (int[])
                     let (ty, vla_dim) = self.parse_array_dimensions(ty)?;
+                    let vla_dim = vla_dim.or_else(|| self.paren_vla.take());
                     self.type_name_depth -= 1;
                     self.expect(&Token::RParen)?;
                     if self.current == Token::LBrace {

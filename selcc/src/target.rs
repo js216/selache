@@ -48,6 +48,17 @@ pub fn variadic_reg_slots(words: &[usize]) -> usize {
     words[..ahead].iter().sum::<usize>().min(ARG_REGS.len())
 }
 
+/// `variadic_reg_slots` for named parameters of `words`, the first
+/// `_Complex` one at `complex`: from a complex parameter on everything
+/// is pushed, as for any callee, which is never more than the variadic
+/// rule keeps in registers.  The caller's side takes the complex cut
+/// (isel); a callee that took the variadic one read its named
+/// arguments from the wrong places.
+pub fn variadic_reg_slots_cut(words: &[usize], complex: Option<usize>) -> usize {
+    let slots = variadic_reg_slots(words);
+    complex.map_or(slots, |k| slots.min(words[..k].iter().sum()))
+}
+
 /// Data registers a call may destroy: R0, R1 and the argument registers
 /// R4, R8 and R12, as the SHARC+ C run-time model has them, so that code
 /// from other C compilers for the part may call selcc's functions and be

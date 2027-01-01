@@ -568,10 +568,13 @@ cctest_accept_pp_paren_next test_main 732ddeb327 9
 cctest_accept_signed_char_long_double <data> b145c2be40 47
 cctest_accept_signed_char_long_double h 3a9e1cb1f4 63
 cctest_accept_signed_char_long_double t 330cc6f7a0 221
+cctest_accept_sizeof_compound_literal_postfix <data> 28ae3fad8d 31
+cctest_accept_sizeof_compound_literal_postfix test_main bcf418e5de 38
 cctest_accept_sizeof_function_yield <data> 4c46f4baf9 6
 cctest_accept_sizeof_function_yield f db4abc8710 9
 cctest_accept_sizeof_operand_scopes <data> c9ca70e2d5 13
 cctest_accept_sizeof_operand_scopes f fbdfd9cec3 59
+cctest_accept_sizeof_pointer_operand <data> 6e8b7db083 32
 cctest_accept_struct_ret <data> 527f2e446c 23
 cctest_accept_struct_ret mk3 6f77db7dd5 87
 cctest_accept_struct_ret test_main 97fade95f0 30
@@ -23375,7 +23378,7 @@ cctest_scc_0037_assignop <data> cddd6f2ded 6
 cctest_scc_0037_assignop test_main 1fe9b1ed24 9
 cctest_scc_0038_ptradd <data> cddd6f2ded 6
 cctest_scc_0038_ptradd test_main 1fe9b1ed24 9
-cctest_scc_0039_sizeof <data> 246f15e395 6
+cctest_scc_0039_sizeof <data> cddd6f2ded 6
 cctest_scc_0039_sizeof test_main 1fe9b1ed24 9
 cctest_scc_0040_cast <data> c83358db06 6
 cctest_scc_0040_cast test_main 1fe9b1ed24 9

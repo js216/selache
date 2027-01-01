@@ -548,6 +548,27 @@ fn unreadable_files_are_named() {
     assert_eq!(left.len(), 2, "a failed step left a file behind: {left:?}");
 }
 
+/// A header selcc finds but cannot read is named with why, and one
+/// that includes itself with no guard stops at the include depth limit.
+#[test]
+fn headers_it_cannot_take_are_refused() {
+    use std::os::unix::fs::PermissionsExt;
+    let work = make_workdir("headers");
+    std::fs::write(work.join("self.h"), "#include \"self.h\"\n").unwrap();
+    std::fs::write(work.join("a.c"), "#include \"self.h\"\nint x;\n").unwrap();
+    let (rc, _, err) = run_in(&work, &["-S", "a.c"]);
+    assert!(rc == 1 && err.contains("include depth exceeds maximum of 200"), "{err}");
+    std::fs::write(work.join("shut.h"), "int y;\n").unwrap();
+    std::fs::set_permissions(work.join("shut.h"), std::fs::Permissions::from_mode(0o000)).unwrap();
+    std::fs::write(work.join("b.c"), "#include \"shut.h\"\n").unwrap();
+    // Permissions stop no superuser.
+    if std::fs::read(work.join("shut.h")).is_err() {
+        let (rc, _, err) = run_in(&work, &["-S", "b.c"]);
+        assert!(rc == 1 && err.contains("cannot read") && err.contains("shut.h"), "{err}");
+    }
+    std::fs::set_permissions(work.join("shut.h"), std::fs::Permissions::from_mode(0o644)).unwrap();
+}
+
 #[test]
 fn an_input_of_no_known_kind_is_refused() {
     let work = make_workdir("input_kinds");
