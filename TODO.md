@@ -101,22 +101,6 @@
    init_fuzz.py (item 145) to lay their bytes beside the host's.
    Found by the coverage survey, item 138.
 
-172. [tooling] Statement and expression kinds in selcc's tree
-   walkers.  Coverage survey (item 138): lib.rs's inliner
-   (substitute_inline_stmt and _expr: labels, case labels, indirect
-   calls), count_ident_uses, expr_mentions_any_name,
-   switch_label_group_matches (never ran), fold_const_switch_returns,
-   pointer_like_params_used_as_values_only, lower.rs's
-   expr_uses_alias_only_as_const_index (ternaries, for loops) and
-   parse.rs's try_const_eval (`&&`, `||`, `%`) have arms no lane
-   takes, some 340 lines: the walkers see only the shapes the
-   generators make.  Extend new_inline.py, new_switch.py and the
-   directed generators to put every statement and expression kind
-   (labels and gotos, case labels in nested blocks, indirect calls,
-   ternaries, comma expressions, loops) inside inlined functions,
-   constant switches and constant-index aliases.  Found by the
-   coverage survey, item 138.
-
 173. [tooling] double, long long and _Complex in the forms the
    lowering treats apart.  Coverage survey (item 138): lower.rs's
    64-bit and float compound assignment to a local held in a
@@ -257,6 +241,16 @@
    refuses (EX) on the 2156x).  The lane does reach regalloc.rs
    collect_instr_refs' compute arms and emit_asm.rs's *_writes_reg
    matchers.
+   Item 172 (new_inline.py, new_switch.py, new_ptrwalk.py) reaches
+   every arm of the walkers it named that a program can; the dead
+   ones went (try_const_eval, switch_label_group_*, count_ident_uses'
+   arms, pointer_like_params_used_as_values_only's store arms, the
+   void inliner's unrenamed path).  Left: substitute_inline_stmt's
+   Return, Label, Goto, EnumDecl, Line and Typedef arms (the void
+   inliner admits no helper with one; its trailing `return;` is
+   dropped before) and pointer_like_params_used_as_values_only's one
+   arm for stores, calls through pointers and lists (kept as a
+   refusal: expr_side_effect_free has refused them before).
 
 182. [tooling] emi_fuzz.py puts a mutation's `static const volatile`
    object right after a `#pragma section`, so the pragma places the
