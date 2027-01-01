@@ -520,6 +520,10 @@ fn decode_32_group0(p1: u16, p2: u16) -> String {
 /// 0x88 = LEFTZ).  This decoder handles the full 32-bit opcode set.
 fn decode_32_type2b(p1: u16, p2: u16) -> String {
     let compute = ((p1 as u32 & 0x7F) << 16) | p2 as u32;
+    // No compute: ILOPI on the board, as Type 2's 48-bit word (item 162).
+    if compute == 0 {
+        return format!("illegal type2b 0x{p1:04x} 0x{p2:04x}");
+    }
     decode_32_compute(compute)
 }
 
@@ -863,6 +867,9 @@ fn decode_32_type3b(p1: u16, p2: u16) -> String {
     let cond = (p1 >> 1) & 0x1F;
     let write = (p2 >> 15) & 1 == 1;
     let l = (p2 >> 14) & 1 == 1;
+    if (write || post) && crate::disasm::own_dag(((p2 >> 7) & 0x7F) as u32, pm) {
+        return format!("illegal type3b 0x{p1:04x} 0x{p2:04x}");
+    }
     let ur = ureg_name_lower(((p2 >> 7) & 0x7F) as u32);
     let suffix = match (p2 & 3, l) {
         (3, false) => "",
@@ -1033,6 +1040,9 @@ fn decode_32_group4(p1: u16, p2: u16) -> String {
     // access is PM's, through DAG2's I8-I15.
     let (mem, i_field) = if p1 & 0x20 != 0 { ("pm", i_field + 8) } else { ("dm", i_field) };
     let ureg_code = ((p2 >> 7) & 0x7F) as u32;
+    if d_bit == 1 && crate::disasm::own_dag(ureg_code, p1 & 0x20 != 0) {
+        return format!("illegal type15b 0x{p1:04x} 0x{p2:04x}");
+    }
     let raw_off = (p2 & 0x7F) as i32;
     let offset = if raw_off >= 64 {
         raw_off - 128
@@ -1357,8 +1367,9 @@ mod tests {
     }
 
     /// The 32-bit ureg move, Type 9b and Type 15b with a fixed bit
-    /// otherwise, and Type 9b with a modifier its op does not take, trap
-    /// ILOPI on the board (2026-12-16); each reads `illegal`, which
+    /// otherwise, Type 9b with a modifier its op does not take, and Type
+    /// 2b with no compute, trap ILOPI on the board (2026-12-16,
+    /// 2027-01-01); each reads `illegal`, which
     /// selsim traps on, and the forms selas writes read as written.
     #[test]
     fn visa_32_words_the_board_refuses_are_illegal() {
@@ -1369,12 +1380,15 @@ mod tests {
             bad.push(0x707f_81b8 & !7 | low);
             bad.push(0x083f_4038 | low & 7);
         }
+        // Type 2b with no compute; Types 3b and 15b storing a register
+        // of their own DAG (item 162, 2027-01-01).
+        bad.extend([0x0180_0000, 0x49be_89bf, 0x9908_0985]);
         for w in bad {
             assert!(text32(w).starts_with("illegal"), "{w:08x}: {}", text32(w));
         }
         for (w, t) in [(0x707f_81bf, "r3=r7"), (0x083f_403f, "jump (m8,i13)"),
                        (0x087f_403f, "jump (m8,i13) (la)"), (0x083f_413f, "jump (m8,i13) (ci)"),
-                       (0x9208_0184, "r3=dm (0x4,i1)")] {
+                       (0x9208_0184, "r3=dm (0x4,i1)"), (0x9808_0985, "i3=dm (0x5,i4)")] {
             assert_eq!(text32(w), t, "{w:08x}");
         }
     }

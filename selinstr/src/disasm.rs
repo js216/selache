@@ -77,6 +77,18 @@ fn bits(word: u64, hi: u8, lo: u8) -> u32 {
     ((word >> lo) & mask) as u32
 }
 
+/// Whether a universal register code names a register of the DAG an
+/// access goes through (I, M, L or B 0-7 for DM, DAG1; 8-15 for PM,
+/// DAG2).  A store of one, or a post-modify load into one, is no
+/// instruction: selas refuses it (UREGXDAG1, UREGXDAG2), and the board
+/// traps ILOPI on Types 3a, 3b, 3d, 15a and 15b (item 162, 2027-01-01:
+/// `DM(M6,I4)=I3`, `=M5`, `=L7`, `=B0`, `(BW,EX)`, `I3=DM(I4,M5)`,
+/// `PM(M14,I12)=I10`, `DM(5,I4)=I3` in 48 and 32 bits; `I3=DM(M5,I4)`,
+/// `I3=DM(5,I4)` and `PM(M14,I12)=I3` run).
+pub(crate) fn own_dag(ureg: u32, pm: bool) -> bool {
+    matches!(ureg >> 4, 1..=4) && (ureg & 8 != 0) == pm
+}
+
 fn bit(word: u64, pos: u8) -> bool {
     (word >> pos) & 1 != 0
 }
@@ -899,15 +911,13 @@ fn decode_type2(word: u64) -> String {
     let cond = bits(word, 37, 33);
     let compute = bits(word, 22, 0);
     let comp = decode_compute(compute);
-    if cond == 31 {
+    // With no compute (field 0), whatever the condition, the word traps
+    // ILOPI on the board (item 162, 2027-01-01); NOP is Type 21's word.
+    if comp.is_empty() {
+        format!("ILLEGAL 0x{word:012X}")
+    } else if cond == 31 {
         // TRUE = unconditional
-        if comp.is_empty() {
-            "NOP".into()
-        } else {
-            comp
-        }
-    } else if comp.is_empty() {
-        format!("IF {} NOP", cond_name(cond))
+        comp
     } else {
         format!("IF {} {}", cond_name(cond), comp)
     }
@@ -939,6 +949,9 @@ fn decode_type3(word: u64) -> String {
     let ureg_code = bits(word, 29, 23);
     let compute = bits(word, 22, 0);
 
+    if (d || post) && own_dag(ureg_code, pm) {
+        return format!("ILLEGAL 0x{word:012X}");
+    }
     let ur = ureg_name(ureg_code);
     let mem = if pm { "PM" } else { "DM" };
     let addr = if post {
@@ -1726,6 +1739,9 @@ fn decode_type15(word: u64) -> String {
     let ureg_code = bits(word, 38, 32); // 7-bit VISA ureg code
     let offset32 = bits(word, 31, 0);
 
+    if d && own_dag(ureg_code, g) {
+        return format!("ILLEGAL 0x{word:012X}");
+    }
     let mem = if g { "PM" } else { "DM" };
     let i_idx = if g { (i_field & 7) + 8 } else { i_field & 7 };
     // The same table as everywhere else.  This had its own copy,
@@ -2359,6 +2375,29 @@ pub(crate) mod tests {
         // bit 38 set for SYNC
         let word: u64 = 1 << 38;
         assert_eq!(dis(word), "SYNC");
+    }
+
+    /// Type 2 with an empty compute field traps ILOPI on the board, with
+    /// a condition or without (item 162).
+    #[test]
+    fn type2_with_no_compute_is_illegal() {
+        for cond in [0u64, 9, 31] {
+            let word = (0x01u64 << 40) | (cond << 33);
+            assert!(dis(word).starts_with("ILLEGAL"), "{word:012x}: {}", dis(word));
+        }
+    }
+
+    /// A store of a register of the access's own DAG, or a post-modify
+    /// load into one, traps ILOPI on the board (item 162); a pre-modify
+    /// load, or the other DAG's register, runs.
+    #[test]
+    fn own_dag_stores_are_illegal() {
+        for (w, ok) in [(0x49be_8980_0000u64, false), (0x49be_9280_0000, false), (0x49be_9b80_0000, false),
+                        (0x49be_a000_0000, false), (0x49bf_8d00_0000, false), (0x49be_89b6_0000, false),
+                        (0x597e_0980_0000, false), (0xa913_0000_0005, false),
+                        (0x497e_0980_0000, true), (0x49bf_8980_0000, true), (0xa813_0000_0005, true)] {
+            assert_eq!(!dis(w).starts_with("ILLEGAL"), ok, "{w:012x}: {}", dis(w));
+        }
     }
 
     #[test]
