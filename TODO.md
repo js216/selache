@@ -68,22 +68,6 @@
    which ones it cannot and why), add the 32 to asm_fuzz, and make
    coverage.py's count part of the fuzzers' regular check.
 
-170. [tooling] Inline asm in generated C.  About 660 lines of selcc
-   no lane runs (coverage survey, item 138): the arms of regalloc.rs's
-   rewrite, rewrite_alu, rewrite_falu, rewrite_shift and rewrite_mul,
-   gra.rs's compute_fields and map_compute, and emit_asm.rs's
-   peephole matchers (swap_sources, shift_writes_reg and kin) for the
-   compute forms selcc's own selection never makes: FDEP, FEXT, OR
-   LSHIFT/ASHIFT, ROT, BCLR/BSET/BTGL by register, FIX/FLOAT/TRUNC BY,
-   MIN/MAX, PASS with CI, the dual add/sub multiplies, the exclusive
-   moves.  Only an `asm` statement with operands brings them (selcc
-   parses its text into instructions and allocates its operands), and
-   no generator writes one.  A directed generator of extended asm
-   statements, every compute form of selinstr's tables with `=d`/`d`
-   operands among live C values, its answer from selsim and the board
-   (as insn_fuzz judges); arms still unreached after it go (item 179).
-   Found by the coverage survey, item 138.
-
 171. [tooling] Static and local initializer shapes no generator
    makes.  Coverage survey (item 138): emit_asm.rs's
    flatten_subword_aggregate_const_int (192 lines) never ran; with
@@ -242,6 +226,20 @@
    elide_noop_hardware_loops' skip, gra.rs compute_fields' multiply
    selector test and simd.rs settle_broadcasts' `next` step.  Prove
    each dead or test it.
+   Item 170 (xtest/asmstmt_fuzz.py, asm statements around every
+   compute form of asm_fuzz's tables) cannot reach the compute arms
+   it was meant for: every pass treats an asm instruction as opaque
+   (RelocKind::Asm; regalloc.rs rewrite returns before its match,
+   gra.rs fields, map_fields and collect_mach_refs skip it), so only
+   selcc's own selection feeds them, and it never makes these forms.
+   Still unreached after 80 images of the lane: regalloc.rs rewrite's
+   arms for them and rewrite_alu, rewrite_falu, rewrite_shift and
+   rewrite_mul (all 380 lines), gra.rs compute_fields (92 of 119
+   lines) and map_compute (72 of 92), emit_asm.rs swap_sources and
+   swap_compute_sources (all), and the ExclusiveMove arms (selas
+   refuses (EX) on the 2156x).  The lane does reach regalloc.rs
+   collect_instr_refs' compute arms and emit_asm.rs's *_writes_reg
+   matchers.
 
 182. [tooling] emi_fuzz.py puts a mutation's `static const volatile`
    object right after a `#pragma section`, so the pragma places the
