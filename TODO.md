@@ -50,14 +50,6 @@
 
 # New items (other)
 
-217. [tooling] selsim's board hazard models have no test of their
-   own: item 140's mutants in machine.rs sf_dag_after, glitch_apply,
-   step's dual-conflict and WRP push, and sf_dag_read passed every
-   check (the selsim tests, 118 corpus cases, the fuzz lanes).  Each
-   model comes from a board grid; replay that grid's cases as unit
-   tests (the board's value or cycle for each), so a change to a
-   model fails at once.  Found by item 140 (mutants 256 258 259 260).
-
 147. [tooling] Every object, archive and image the fuzzers make is
    read by binutils' readelf -a -W (already installed with gcc):
    any warning or error about the ELF structure is a bug in the
