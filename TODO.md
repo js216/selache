@@ -1,3 +1,23 @@
+209. [correctness] A volatile scalar read in more than one load (a
+   packed struct's unaligned `volatile int` or `volatile long long`
+   member, read byte by byte) keeps only its last load when the
+   value goes unused: `struct S { char a; volatile int d; }` packed,
+   `int t = g.d;` reads one byte of the four.  lower_expr anchors
+   just the last load of the read.  Found by item 154 (per-pass
+   validation: dead_code_eliminate in cctest_csmith_3ac51b3f).
+
+210. [correctness] A bit-field is read and written back a whole word
+   from its storage unit's byte, past the end of its struct where that
+   byte is not the struct's last word: `struct B { unsigned a : 3, b
+   : 8; unsigned short c : 5; unsigned d : 1; int e : 3; unsigned char
+   f : 4; }` (4 bytes) stores `g.f = x` as a word load and store at
+   g + 2, two bytes into whatever follows g; a struct smaller than a
+   word (`struct { unsigned char a : 4; }`) the same.  Something an
+   interrupt changes there loses the change, and a volatile neighbour
+   is read and written.  Found by item 154 (per-pass validation: the
+   lowered code of cctest_bitfield_signedness accesses outside its
+   frame object).
+
 218. [correctness] selcc emits nested hardware loops that end at the
    same address: run.py fuzz -s 750288248 -n 1534 -p reify -1 (main
    ecb4e2415) fails in selsim with "nested loops share the end address
