@@ -105,6 +105,8 @@ def apply(op, a, b):
         v = q
     elif op == "%":
         q = abs(x) // abs(y) * (1 if (x >= 0) == (y >= 0) else -1)
+        if not u:
+            signed(q)          # a quotient past intmax_t leaves % undefined too (6.5.5p6)
         v = x - q * y
     else:
         v = {"+": x + y, "-": x - y, "*": x * y, "&": x & y, "^": x ^ y, "|": x | y}[op]
@@ -263,7 +265,8 @@ class Expr:
         except UB:
             if live:
                 raise
-            return (0, a[1] or b[1])
+            # A shift's type is its left operand's alone (6.5.7p3).
+            return (0, a[1] if op in ("<<", ">>") else a[1] or b[1])
 
     def show(self, t, parent=0, right=False):
         kind = t[0]

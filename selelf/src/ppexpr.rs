@@ -389,7 +389,9 @@ impl Parser<'_> {
             l = match apply(op, l, r) {
                 Ok(v) => v,
                 Err(e) if live => return Err(e),
-                Err(_) => Val { bits: 0, unsigned: l.unsigned || r.unsigned },
+                // Not evaluated: no value, but its type, a shift's its
+                // left operand's alone (6.5.7p3).
+                Err(_) => Val { bits: 0, unsigned: if matches!(op, "<<" | ">>") { l.unsigned } else { l.unsigned || r.unsigned } },
             };
         }
     }
@@ -516,6 +518,14 @@ mod tests {
             "1 ? 1 : 1 / 0", "NAME + 1", "!NAME", "5 >= 5 && 5 <= 5 && 4 != 5", "1ull + 1LL == 2", "1 ? -1 : 0u",
         ] {
             assert!(v(e), "#if {e} is 0");
+        }
+        // A shift not evaluated has its left operand's type, unsigned
+        // count or not (asmdir_fuzz seed 12281422259793, module 38).
+        for e in ["(1 ? -1 : 1 << 100u) < 0", "(0 ? 1 >> 64u : -1) < 0", "(1 ? -1 : 'a' << 0xFFFFFFFFU) < 0"] {
+            assert!(v(e), "#if {e} is 0");
+        }
+        for e in ["(1 ? -1 : 1u << 100) < 0", "(1 ? -1 : 1 / 0u) < 0"] {
+            assert!(!v(e), "#if {e} is not 0");
         }
         for e in ["0", "NAME", "(1 ? -1 : 0u) < 0", "3 > 4", "1 ? 0 : 1 || 1", "0 && 1"] {
             assert!(!v(e), "#if {e} is not 0");
