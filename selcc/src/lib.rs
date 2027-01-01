@@ -4706,15 +4706,33 @@ struct ConstScalarCtx<'a> {
     depth: std::cell::Cell<usize>,
 }
 
-/// The work one function's evaluation may do, in loop iterations and in
-/// the scopes each call copies: past it the function is no constant and
-/// is compiled as written.  Without it a recursion that never ends (a
-/// fuzzer's find) or one that does so only after very long ran the
-/// compiler out of memory.
+/// The work one function's evaluation may do, in loop iterations, calls
+/// and the caller's objects a call copies: past it the function is no
+/// constant and is compiled as written.  Without it a recursion that
+/// never ends (a fuzzer's find) or one that does so only after very long
+/// ran the compiler out of memory.
 const CONST_SCALAR_BUDGET: usize = 1 << 18;
-/// How deeply evaluated calls may nest; each holds a copy of the scopes
-/// of the calls around it.
+/// How deeply evaluated calls may nest; one given a pointer argument
+/// holds a copy of the blocks of the calls around it.
 const CONST_SCALAR_CALL_DEPTH: usize = 1024;
+
+/// What copying `scopes` costs: an entry each, and an array's elements.
+fn const_scopes_cost(scopes: &[HashMap<String, ConstScalarValue>]) -> usize {
+    scopes
+        .iter()
+        .flat_map(|s| s.values())
+        .map(|v| {
+            1 + match v {
+                ConstScalarValue::Array { values, .. } => values.len(),
+                ConstScalarValue::PointerArray { values } => values.len(),
+                ConstScalarValue::StringPtr { bytes } => bytes.len(),
+                ConstScalarValue::FnArray { values } => values.len(),
+                ConstScalarValue::VarArgs(args) => args.len(),
+                _ => 0,
+            }
+        })
+        .sum()
+}
 
 impl ConstScalarCtx<'_> {
     /// Spend `n` of the budget: `None` once it is gone.
@@ -4724,12 +4742,13 @@ impl ConstScalarCtx<'_> {
         Some(())
     }
 
-    /// `f` one evaluated call deeper, with the scopes it copies paid for.
-    fn call<T>(&self, scopes: usize, f: impl FnOnce() -> Option<T>) -> Option<T> {
+    /// `f` one evaluated call deeper, the call paid for; what it copies
+    /// of the caller's objects it pays for itself.
+    fn call<T>(&self, f: impl FnOnce() -> Option<T>) -> Option<T> {
         if self.depth.get() >= CONST_SCALAR_CALL_DEPTH {
             return None;
         }
-        self.spend(scopes)?;
+        self.spend(1)?;
         self.depth.set(self.depth.get() + 1);
         let out = f();
         self.depth.set(self.depth.get() - 1);
@@ -7938,7 +7957,7 @@ fn eval_const_scalar_function_call_exprs(
     scopes: &mut [HashMap<String, ConstScalarValue>],
     ctx: &ConstScalarCtx<'_>,
 ) -> Option<i64> {
-    ctx.call(scopes.len(), || eval_const_scalar_function_call_exprs_within(name, args, scopes, ctx))
+    ctx.call(|| eval_const_scalar_function_call_exprs_within(name, args, scopes, ctx))
 }
 
 fn eval_const_scalar_function_call_exprs_within(
@@ -7958,23 +7977,27 @@ fn eval_const_scalar_function_call_exprs_within(
     {
         return None;
     }
-    // An object the body declares under the name of one an argument points
-    // into would stand for it below.
-    if function.reads_caller_names(scopes) {
-        return None;
+    // The parameters' types and bounds see the file scope and the
+    // parameters before them (C99 6.2.1p4), never the caller's blocks:
+    // the file scope (enumeration constants) only for a bound.
+    let mut decl_scopes = vec![HashMap::default(), HashMap::default()];
+    if function.param_vla_dims.iter().any(Option::is_some) {
+        if let Some(file) = scopes.first() {
+            ctx.spend(const_scopes_cost(std::slice::from_ref(file)))?;
+            decl_scopes[0] = file.clone();
+        }
     }
-    let mut call_scopes = scopes.to_vec();
+    let call_scopes = &mut decl_scopes;
     let mut params = HashMap::default();
-    call_scopes.push(HashMap::default());
     for (((param, ty), vla_dim), arg) in function
         .params
         .iter()
         .zip(function.param_vla_dims.iter())
         .zip(args)
     {
-        let mut ty = resolve_scoped_const_type(ty, &call_scopes, ctx);
+        let mut ty = resolve_scoped_const_type(ty, call_scopes, ctx);
         if let Some(dim) = vla_dim {
-            let len = usize::try_from(eval_scoped_const_int_expr_mut(&dim.total, &mut call_scopes, ctx)?)
+            let len = usize::try_from(eval_scoped_const_int_expr_mut(&dim.total, call_scopes, ctx)?)
                 .ok()?;
             ty = materialize_first_unsized_array(&ty, len);
         }
@@ -8057,14 +8080,59 @@ fn eval_const_scalar_function_call_exprs_within(
             .last_mut()?
             .insert("__sel_va_args".to_string(), bound);
     }
-    // The body runs on a copy of the caller's scopes, taken again now
-    // that the arguments' own side effects are in them: what it stores
-    // through a pointer argument is the caller's own object, so the
-    // copy goes back once the body is done (item 206).
-    call_scopes[..scopes.len()].clone_from_slice(scopes);
-    let value = eval_const_scalar_block_stmts(&function.body, &mut call_scopes, ctx)??;
-    scopes.clone_from_slice(&call_scopes[..scopes.len()]);
+    let frame = decl_scopes.pop()?;
+    let points_at_caller = frame.values().any(|v| matches!(v, ConstScalarValue::Pointer { .. }));
+    let value = run_const_call_body(function, frame, points_at_caller, scopes, ctx, |stmts, call_scopes| {
+        eval_const_scalar_block_stmts(stmts, call_scopes, ctx)?
+    })?;
     Some(eval_integer_cast(&resolve_optimizer_typedefs(&function.return_type, ctx.typedefs), value))
+}
+
+/// Run `function`'s body, its parameters bound in `frame`, by `eval`.
+/// A body no argument points into the caller for runs below the file
+/// scope alone, as C scopes it (C99 6.2.1p4): nothing of the caller's is
+/// in its reach, nothing is copied.  Otherwise it runs on a copy of the
+/// caller's blocks, taken now that the arguments' own side effects are
+/// in them, and paid for: what it stores through a pointer argument is
+/// the caller's own object, so the copy replaces the caller's blocks
+/// once the body is done (item 206), and a body that fails leaves them
+/// as they were.  The file scope, which no body writes, moves into the
+/// call and back, never copied.
+fn run_const_call_body<T>(
+    function: &ConstScalarFunction,
+    frame: HashMap<String, ConstScalarValue>,
+    points_at_caller: bool,
+    scopes: &mut [HashMap<String, ConstScalarValue>],
+    ctx: &ConstScalarCtx<'_>,
+    eval: impl FnOnce(&[ast::Stmt], &mut Vec<HashMap<String, ConstScalarValue>>) -> Option<T>,
+) -> Option<T> {
+    let Some(file) = scopes.first_mut() else {
+        return eval(&function.body, &mut vec![frame]);
+    };
+    if !points_at_caller {
+        let mut call_scopes = vec![std::mem::take(file), frame];
+        let out = eval(&function.body, &mut call_scopes);
+        *file = std::mem::take(&mut call_scopes[0]);
+        return out;
+    }
+    // Evaluated below the caller's blocks, a name the body refers to
+    // that one of them binds would read the caller's object.
+    if function.reads_caller_names(scopes) {
+        return None;
+    }
+    let (file, blocks) = scopes.split_first_mut()?;
+    ctx.spend(const_scopes_cost(blocks) + blocks.len())?;
+    let mut call_scopes = Vec::with_capacity(blocks.len() + 2);
+    call_scopes.push(std::mem::take(file));
+    call_scopes.extend(blocks.iter().cloned());
+    call_scopes.push(frame);
+    let out = eval(&function.body, &mut call_scopes);
+    *file = std::mem::take(&mut call_scopes[0]);
+    let out = out?;
+    for (block, copy) in blocks.iter_mut().zip(call_scopes.drain(1..)) {
+        *block = copy;
+    }
+    Some(out)
 }
 
 fn eval_const_struct_expr_values(
@@ -8262,7 +8330,7 @@ fn eval_const_struct_function_call(
     scopes: &mut [HashMap<String, ConstScalarValue>],
     ctx: &ConstScalarCtx<'_>,
 ) -> Option<(types::Type, Vec<i64>)> {
-    ctx.call(scopes.len(), || eval_const_struct_function_call_within(name, args, scopes, ctx))
+    ctx.call(|| eval_const_struct_function_call_within(name, args, scopes, ctx))
 }
 
 fn eval_const_struct_function_call_within(
@@ -8274,10 +8342,9 @@ fn eval_const_struct_function_call_within(
     let function = ctx.const_functions.get(name)?;
     let ret_ty = function.return_type.clone();
     const_struct_fields(&ret_ty, ctx)?;
-    if function.params.len() != args.len() || function.reads_caller_names(scopes) {
+    if function.params.len() != args.len() {
         return None;
     }
-    let mut call_scopes = scopes.to_vec();
     let mut params = HashMap::default();
     for ((param, ty), arg) in function.params.iter().zip(args) {
         let value = eval_scoped_const_int_expr_mut(arg, scopes, ctx)?;
@@ -8289,11 +8356,12 @@ fn eval_const_struct_function_call_within(
             },
         );
     }
-    call_scopes[..scopes.len()].clone_from_slice(scopes);
-    call_scopes.push(params);
-    let values = eval_const_struct_block_stmts(&function.body, &ret_ty, &mut call_scopes, ctx)?;
-    // As for a scalar call: the caller sees what the body stored.
-    scopes.clone_from_slice(&call_scopes[..scopes.len()]);
+    // As for a scalar call; its arguments are all numbers, so the body
+    // reaches nothing of the caller's.
+    let points_at_caller = params.values().any(|v| matches!(v, ConstScalarValue::Pointer { .. }));
+    let values = run_const_call_body(function, params, points_at_caller, scopes, ctx, |stmts, call_scopes| {
+        eval_const_struct_block_stmts(stmts, &ret_ty, call_scopes, ctx)
+    })?;
     Some((ret_ty, values))
 }
 
@@ -26290,6 +26358,27 @@ mod tests {
         // One that ends inside the budget still folds.
         let asm = asm_of("static int sum(int n) { return n ? n + sum(n - 1) : 0; }\nint g(void) { return sum(500); }\n");
         assert!(asm.contains("0x1E942"), "{asm}");
+    }
+
+    /// An evaluated call pays for its own work, not for the depth of the
+    /// calls around it (item 211): a callee no argument points into the
+    /// caller for runs below the file scope alone, nothing copied, so
+    /// 3000 recursions 32 deep fold, as `cctest_optx_tailcall` does.
+    #[test]
+    fn deep_constant_recursion_costs_its_calls() {
+        let asm_of = |src: &'static str| crate::on_compile_stack(move || crate::compile_to_asm(src, "c.c", &Default::default())).unwrap();
+        let asm = asm_of(
+            "static unsigned sumsq(unsigned n, unsigned acc) { if (n == 0u) return acc; return sumsq(n - 1u, acc + n * n); }\n\
+             int g(void) { unsigned acc = 0; for (unsigned i = 0; i < 3000u; ++i) acc += sumsq(i & 31u, 0u) & 255u; return (int)(acc & 0xffffu); }\n",
+        );
+        assert!(asm.contains("R0 = 0x7ED0;"), "{asm}");
+        // Below the file scope alone, the callee's names are the file's:
+        // the caller's own N and T stand for nothing in it.
+        let asm = asm_of(
+            "enum { N = 3 };\ntypedef int T;\nstatic int f(T a) { T b = a + N; return b + (int)sizeof (T); }\n\
+             int g(void) { int N = 10; typedef long long T; T z = 1; return f(N) + (int)sizeof (T) + (int)z; }\n",
+        );
+        assert!(asm.contains("R0 = 0x1A;"), "{asm}");
     }
 
     /// `NAN` is the quiet NaN, in a float and converted to a double.

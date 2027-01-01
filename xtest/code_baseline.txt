@@ -22069,9 +22069,8 @@ cctest_optx_sr_mul <data> cddd6f2ded 6
 cctest_optx_sr_mul test_main ebd4584d7a 10
 cctest_optx_switch <data> cddd6f2ded 6
 cctest_optx_switch test_main 6908946fa7 10
-cctest_optx_tailcall <data> 179215364f 39
-cctest_optx_tailcall sumsq 8ad141e48a 46
-cctest_optx_tailcall test_main 71d0964889 82
+cctest_optx_tailcall <data> cddd6f2ded 6
+cctest_optx_tailcall test_main a878abb114 9
 cctest_optx_u64 <data> cddd6f2ded 6
 cctest_optx_u64 test_main dbb1f64b5a 9
 cctest_optx_unroll <data> aa24cc7844 7
