@@ -1,3 +1,12 @@
+226. [correctness] A volatile read in an inner loop unrolled early
+   is merged with an equal one in the same copy: `va[acc % 2u] =
+   (char)(va[acc % 2u] ^ va[acc % 2u]);` over a volatile char array
+   in a 5-pass loop reads the byte once in each unrolled copy (`R1 =
+   R1 XOR R1`).  volatile_loads names the loads lowering made; the
+   copies' loads get fresh registers, so avail_values takes them for
+   plain loads, and isel's sinking too.  Found by item 154 (per-pass
+   validation, tv fuzz seed 115, cctest_volatile_00000073).
+
 210. [correctness] A bit-field is read and written back a whole word
    from its storage unit's byte, past the end of its struct where that
    byte is not the struct's last word: `struct B { unsigned a : 3, b
