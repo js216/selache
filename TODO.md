@@ -34,6 +34,21 @@
 
 # New items (other)
 
+231. [perf] libsel's math since e57eb18f7 takes 2280 bytes more of a
+   user's full fast memory: atan2f +1602 (atanf no longer linked,
+   -690), trig_reduce_mid in two copies +652, sinf +254, cosf +236,
+   trig_reduce_large in two copies +188, expf +166; twelve
+   functions (___fdiv among them) fell to slow memory.  The copies
+   come from src/math/trig_internal.h defining both reductions as
+   static functions, so every file that includes it gets its own.
+   Give each reduction one copy (a .c file, reserved name), keep the
+   large-argument path (past 2^17, about 2.1 KB) out of the hot
+   code (its own section the default LDF places after the rest, or
+   the compiler's cold placement if it has one), and bring atan2f
+   back near its old size without losing its 1 ulp.  Measure each
+   function's size before and after (seldump), run the math ULP
+   lane and libsel's tests.
+
 147. [tooling] Every object, archive and image the fuzzers make is
    read by binutils' readelf -a -W (already installed with gcc):
    any warning or error about the ELF structure is a bug in the
