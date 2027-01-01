@@ -26,7 +26,13 @@
 //! stream moves data, IRQDONE once a stop-mode stream with INT on XCNT
 //! has moved its last transfer; DMA_ADDR_CUR and DMA_XCNT_CUR by the
 //! transfers made, DMA_YCNT_CUR 0 (one dimension); the FIFO fill field
-//! reads 0 (the board shows 1 at times while data is in flight).
+//! reads 0 (the board shows 1 at times while data is in flight, and
+//! after an autobuffer stream's disable, when it depends on when the
+//! disable came).  A bandwidth monitor error sets IRQERR and ERRC; a write
+//! of IRQERR clears IRQERR, the next enable ERRC.  On MDMA1 it is a system
+//! fault too: the boot ROM leaves the SEC with faults on from DMA18's and
+//! DMA19's error sources (172 and 173; the board, 2027-01-01, ~SYS_FAULT
+//! with FSID 0xAC or 0xAD; MDMA0's sources not), so it stops the run.
 
 use crate::fir::{self, Bus, Region};
 
@@ -204,8 +210,11 @@ impl Mdma {
             // The bandwidth monitors: a work unit longer than BWMCNT
             // SCLK cycles from its reload flags an error.
             for c in [2 * p, 2 * p + 1] {
+                // A count of 1 flags nothing, however long the pass (the
+                // board, 2027-01-01: 2 transfers of 4 bytes, 8 of 8, paced
+                // or not, at either end; 2 to 8 flag them all).
                 let ch = &mut self.ch[c];
-                if ch.bwmcnt == 0 {
+                if ch.bwmcnt <= 1 {
                     continue;
                 }
                 let limit = 2 * u64::from(ch.bwmcnt);
@@ -214,6 +223,11 @@ impl Mdma {
                     let u = ch.bwm_units;
                     let from = if u == 0 { ch.cfg_at } else { s.unit_end(side, u - 1).unwrap_or(ch.cfg_at) };
                     if from + limit < end.min(now + 1) {
+                        if p == 1 {
+                            return Err(format!("{}'s bandwidth monitor error: as the boot ROM leaves the SEC, a system \
+                                                fault on the board (SEC sources 172 and 173), not modelled",
+                                               Self::name(c)));
+                        }
                         ch.stat |= STAT_IRQERR | ERRC_BWM << STAT_ERRC_POS;
                     }
                     if end > now {
@@ -287,10 +301,10 @@ impl Mdma {
         let enabled = self.ch[c].cfg & CFG_EN != 0;
         match off {
             STAT => {
+                // ERRC stays until the next enable (the board,
+                // 2027-01-01: 0x6060 after a write of 2 or 3, of 0x70,
+                // and after the disable).
                 self.ch[c].stat &= !(v & 7);
-                if v & STAT_IRQERR != 0 {
-                    self.ch[c].stat &= !(7 << STAT_ERRC_POS);
-                }
                 if v & STAT_IRQDONE != 0 && self.run[p].as_ref().is_some_and(|s| s.done_at().is_some_and(|d| d <= now)) {
                     self.ch[c].acked = true;
                 }
@@ -355,11 +369,13 @@ impl Mdma {
         if psize != 2 || !(2..=5).contains(&msize) || flow > 1 || int > 1 || wnr != (c % 2 == 1) {
             return Err(format!("DMA_CFG 0x{v:08x} on channel {}: a mode not modelled", Self::name(c)));
         }
-        // EN from 0 to 1 resets the channel's state but IRQERR and ERRC.
+        // EN from 0 to 1 resets the channel's state but IRQERR (the
+        // board, 2027-01-01: 0x6062 after an error, the disable and the
+        // enable of a run with no monitor, 0x6002 after it).
         let ch = &mut self.ch[c];
         ch.cfg = v;
         ch.cfg_at = now;
-        ch.stat &= STAT_IRQERR | 7 << STAT_ERRC_POS;
+        ch.stat &= STAT_IRQERR;
         ch.bwm_units = 0;
         ch.held = None;
         ch.acked = false;
@@ -511,6 +527,43 @@ mod tests {
                 assert_eq!((st >> STAT_ERRC_POS) & 7, ERRC_BWM);
             }
         }
+    }
+
+    /// After a monitor error a write of IRQERR clears IRQERR and leaves
+    /// ERRC, the disable leaves both, the next enable clears ERRC and
+    /// leaves IRQERR (board, 2027-01-01, MDMA0); on MDMA1 the error is a
+    /// system fault, which stops the run.
+    #[test]
+    fn a_monitor_error_clears_in_steps() {
+        let t = std::cell::Cell::new(0u64);
+        let run = |m: &mut Mdma, mem: &mut Mem, base: u32, bwm: u32| -> Result<u32, String> {
+            let msz = 2 << CFG_MSIZE_POS;
+            m.write(base + BWMCNT, bwm, t.get(), mem)?;
+            for (r, v) in [(ADDRSTART, 0x2000_0000), (XCNT, 2), (XMOD, 4)] {
+                m.write(base + 0x80 + r, v, t.get(), mem)?;
+                m.write(base + r, v + if r == ADDRSTART { 0x1000 } else { 0 }, t.get(), mem)?;
+            }
+            m.write(base + 0x80 + CFG, CFG_EN | CFG_WNR | 2 << CFG_PSIZE_POS | msz, t.get(), mem)?;
+            m.write(base + CFG, CFG_EN | 2 << CFG_PSIZE_POS | msz, t.get(), mem)?;
+            t.set(t.get() + 1000);
+            m.read(base + STAT, t.get(), mem)
+        };
+        let (mut m, mut mem) = (Mdma::default(), Mem(Default::default()));
+        assert_eq!(run(&mut m, &mut mem, BASE, 5).unwrap(), 0x6062);
+        m.write(BASE + STAT, 3, t.get(), &mut mem).unwrap();
+        assert_eq!(m.read(BASE + STAT, t.get(), &mut mem).unwrap(), 0x6060);
+        m.write(BASE + STAT, 0x70, t.get(), &mut mem).unwrap();
+        m.write(BASE + CFG, 0, t.get(), &mut mem).unwrap();
+        m.write(BASE + 0x80 + CFG, 0, t.get(), &mut mem).unwrap();
+        assert_eq!(m.read(BASE + STAT, t.get(), &mut mem).unwrap(), 0x6060);
+        assert_eq!(run(&mut m, &mut mem, BASE, 0).unwrap(), 0x6000);
+        let (mut m, mut mem) = (Mdma::default(), Mem(Default::default()));
+        assert_eq!(run(&mut m, &mut mem, BASE, 5).unwrap(), 0x6062);
+        m.write(BASE + CFG, 0, t.get(), &mut mem).unwrap();
+        m.write(BASE + 0x80 + CFG, 0, t.get(), &mut mem).unwrap();
+        assert_eq!(run(&mut m, &mut mem, BASE, 0).unwrap(), 0x6002);
+        let (mut m, mut mem) = (Mdma::default(), Mem(Default::default()));
+        assert!(run(&mut m, &mut mem, S, 5).is_err_and(|e| e.contains("system fault")));
     }
 
     #[test]

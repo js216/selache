@@ -120,6 +120,15 @@ impl Pass {
         if taps > HARD_TAPS && ratio > 1 {
             return Err("FIR0 multi-rate pass over 1024 taps (the HRM rules it out)".into());
         }
+        // A multi-rate pass with fewer taps than its ratio: its outputs
+        // are right, but the write-back leaves INIDX at times as the
+        // channel before left the accelerator's (the board, 2027-01-01:
+        // 1 to 4 taps decimating by 5, 1 by 2; interpolating, 1 tap by 6
+        // to 8, 2 by 5 and 6, 3 and 4 by 8; 2 taps decimating by 2, 5 by
+        // 5, 59 interpolating by 6 as modelled; xtest/periph_fuzz.py).
+        if ratio > taps {
+            return Err(format!("FIR0 multi-rate pass of {taps} taps by {ratio}: its index write-back is not modelled"));
+        }
         if t[5] & 0xFFFF == 0 || t[9] & 0xFFFF == 0 {
             return Err("FIR0 pass with an empty input or output buffer".into());
         }
@@ -613,7 +622,11 @@ impl Fir {
                 if run.done == run.chans {
                     self.sticky |= STAT_ACDONE;
                     self.completed.push(end);
-                    self.curchnl = 0;
+                    // CURCHNL counts down to 0 over the chain, then reads
+                    // the first channel's count again (the board,
+                    // 2027-01-01: 0x80, 0x100 and 0x180 after chains of
+                    // two, three and four; xtest/periph_fuzz.py).
+                    self.curchnl = run.chans - 1;
                     self.run = self.pending.take().map(|p| Run { next_start: end + 1, ..p });
                 } else if run.stopping {
                     self.curchnl = run.chans - 1 - run.done;
@@ -888,6 +901,23 @@ mod tests {
         assert_eq!(out[..4], [324.0, 552.0, 69.0, 1032.0]);
         assert_eq!(p.in_advance(), 5);
         assert_eq!(pass(4, 8, 2, true).in_advance(), 5);
+    }
+
+    /// A multi-rate pass with fewer taps than its ratio is not modelled:
+    /// its index write-back is at times stale on the board (2027-01-01);
+    /// as many taps as the ratio is.
+    #[test]
+    fn fewer_taps_than_the_ratio_is_not_modelled() {
+        let tcb = |taps: u32, ratio: u32, up: bool| {
+            let ctl2 = (taps - 1) | 8 << 14 | CTL2_SRCEN | (ratio - 1) << 25 | if up { CTL2_UPSAMP } else { 0 };
+            Pass::from_tcb(&[0, taps, 1, 0x800_0000, 0x800_0100, 16, 1, 0x800_0100, 0x800_0200, 64, 1, 0x800_0200, ctl2])
+        };
+        for up in [false, true] {
+            assert!(tcb(1, 2, up).is_err_and(|e| e.contains("fewer") || e.contains("by 2")));
+            assert!(tcb(4, 5, up).is_err());
+            assert!(tcb(5, 5, up).is_ok());
+            assert!(tcb(2, 2, up).is_ok());
+        }
     }
 
     /// Board p11: denormals flush to zero, NaN is all ones, ties go to

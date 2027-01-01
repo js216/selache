@@ -24,7 +24,10 @@
 //! a pin's words are the bench's next.  The channel's own latency and
 //! FIFO are not modelled: a stopping channel's IRQDONE comes as the SPORT
 //! takes its last word, with DMA_CFG.SYNC or without.  None of these
-//! times was measured on the board.
+//! times was measured on the board.  The channels reach L2 only
+//! (machine.rs, `peripheral_dma`); a stopping channel's XCNT_CUR and
+//! YCNT_CUR read 0 once it has read its last word; an enabled half's
+//! SPORT_CTL, with its buffer status and error bits, is not modelled.
 
 pub const SPORT_BASE: u32 = 0x3100_2000;
 pub const SPORT_END: u32 = 0x3100_2800;
@@ -556,6 +559,15 @@ impl Sports {
         if !dma {
             let h = &self.halves[i];
             return Ok(match off {
+                // An enabled half's SPORT_CTL shows its buffer status
+                // (DXSPRI, DXSSEC) and its underflow or overflow (ERRPRI,
+                // ERRSEC) too, which change as the words go (the board,
+                // 2027-01-01: 0xC2086431 as the channel's last word was
+                // read, then ERRPRI, 0x22000xxx, and ERRSEC with the
+                // secondary lane on, once the words ran out).
+                CTL if h.lanes() > 0 => {
+                    return Err(format!("read of SPORT half {i}'s CTL while it is enabled (its buffer status and errors) is not modelled"))
+                }
                 CTL => h.ctl,
                 DIV => h.div,
                 ERR => 0,
@@ -580,6 +592,11 @@ impl Sports {
                     c.cur()
                 }
             }
+            // A stopping channel that has read its last word reads 0 in
+            // both (the board, 2027-01-01: 0 once done, and while a
+            // half held by DAI0_GBL_SP_EN has all its words in the
+            // FIFO; xtest/periph_fuzz.py).
+            XCNT_CUR | YCNT_CUR if c.on() && !c.autobuffer() && c.moved >= c.per_buffer() => 0,
             XCNT_CUR => c.xcnt - (c.moved % u64::from(c.xcnt.max(1))) as u32,
             YCNT_CUR => c.ycnt - ((c.moved / u64::from(c.xcnt.max(1))) % u64::from(c.ycnt.max(1))) as u32,
             STAT => STAT_RESET | (u32::from(c.irqdone) * STAT_IRQDONE) | (c.run_state() << STAT_RUN_POS),

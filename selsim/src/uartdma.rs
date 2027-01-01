@@ -5,7 +5,8 @@
 //! UART0's DMA channels (Hardware Reference chapters 17 and 27) in the
 //! one shape they are modelled in: register mode, one byte a transfer at
 //! both ends, XMOD 1, a transmit run that stops (FLOW 0) and a receive ring
-//! in autobuffer mode (FLOW 1); anything else stops the run.
+//! in autobuffer mode (FLOW 1), in L2 (at L1 the board flags a DMA error:
+//! machine.rs, `peripheral_dma`); anything else stops the run.
 //!
 //! A transmit run starts when the channel is enabled and UART0 asks for
 //! data (UART_IMSK.ETBEI).  Its bytes go into the UART as the UART takes

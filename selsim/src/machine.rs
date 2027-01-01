@@ -307,14 +307,27 @@ const SCTL_PRIO_GRP: u32 = 0xF_FF00;
 const SSTAT_PND: u32 = 1 << 8;
 const SSTAT_W1C: u32 = 1 << 9 | 1 << 8 | 1 << 0;
 
-/// The SPORTs' channels read and write memory as it is.
+/// A peripheral's DMA channel (a SPORT's, UART0's) reaches L2 only: at
+/// L1's system alias the board flags the channel's error, ERRC 3, and
+/// moves nothing, where MDMA and FIR0 reach it (the board, 2027-01-01:
+/// UART0's transmit channel and SPORT4A's from 0x282C2368 and 0x282C2378,
+/// from L2 sending; xtest/periph_fuzz.py).
+fn peripheral_dma(who: &str, addr: u32) -> Result<u32, String> {
+    match fir::region(addr) {
+        Ok(fir::Region::L2) => Ok(addr),
+        Ok(fir::Region::L1) => Err(format!("{who} DMA at 0x{addr:08x}, in L1: a DMA error on the board, not modelled")),
+        Err(_) => Err(format!("{who} DMA at 0x{addr:08x}, outside L2: not modelled")),
+    }
+}
+
+/// The SPORTs' channels read and write L2 as it is.
 impl sport::Bus for Machine<'_> {
     fn dma_read(&mut self, addr: u32) -> Result<u32, String> {
-        fir::Bus::dma_read(self, addr)
+        fir::Bus::dma_read(self, peripheral_dma("SPORT", addr)?)
     }
 
     fn dma_write(&mut self, addr: u32, v: u32) -> Result<(), String> {
-        fir::Bus::dma_write(self, addr, v)
+        fir::Bus::dma_write(self, peripheral_dma("SPORT", addr)?, v)
     }
 
     fn dai(&self, addr: u32) -> u32 {
@@ -322,11 +335,11 @@ impl sport::Bus for Machine<'_> {
     }
 }
 
-/// UART0's channels read memory as it is and feed the UART as a write to
+/// UART0's channels read L2 as it is and feed the UART as a write to
 /// UART0_THR does.
 impl uartdma::Uart for Machine<'_> {
     fn dma_byte(&mut self, addr: u32) -> Result<u8, String> {
-        Ok(self.peek8(fir::core_addr(addr)?))
+        Ok(self.peek8(peripheral_dma("UART0", addr)?))
     }
 
     fn uart_take(&mut self, byte: u8, at: u64) -> u64 {
@@ -347,7 +360,7 @@ impl uartdma::Uart for Machine<'_> {
     }
 
     fn dma_write_byte(&mut self, addr: u32, v: u8) -> Result<(), String> {
-        let p = fir::core_addr(addr)?;
+        let p = peripheral_dma("UART0", addr)?;
         self.poke8(p, v);
         Ok(())
     }
@@ -19277,6 +19290,36 @@ mod tests {
         assert_eq!((idle.r[1] >> 8) as u32, 0x20000100);
     }
 
+    /// A stopping SPORT channel that has read its last word reads XCNT_CUR
+    /// and YCNT_CUR 0, in 2D too (the board, 2027-01-01); an enabled
+    /// half's SPORT_CTL (its buffer status and errors) and a channel at
+    /// L1's system alias (a DMA error on the board) stop the run.
+    #[test]
+    fn a_done_sport_channel_counts_zero() {
+        let send = |addr: &str, tail: &[&str]| {
+            let mut src = vec!["I4 = 0x31023000", addr, "DM (1, I4) = R0", "R0 = 3", "DM (3, I4) = R0", "R0 = 4",
+                               "DM (4, I4) = R0", "R0 = 2", "DM (5, I4) = R0", "R0 = 4", "DM (6, I4) = R0",
+                               "R0 = 0x4100221", "DM (2, I4) = R0", "I5 = 0x31002400", "R0 = 0x40007", "DM (1, I5) = R0",
+                               "R0 = 0x020075F1", "DM (0, I5) = R0", "R2 = 0x701", "R3 = DM (12, I4)", "R3 = R3 AND R2",
+                               "R3 = R3 - 1", "IF NE JUMP (PC, -3)", "R6 = DM (13, I4)", "R7 = DM (14, I4)",
+                               "R8 = DM (11, I4)"];
+            src.extend_from_slice(tail);
+            let p = Box::leak(Box::new(program(&src)));
+            let mut m = zeroed(p);
+            let stop = m.run(200_000);
+            (m, stop)
+        };
+        let (m, stop) = send("R0 = 0x20000000", &[]);
+        assert!(matches!(stop, Stop::Halted), "{stop:?}");
+        assert_eq!([m.r[6] >> 8, m.r[7] >> 8, m.r[8] >> 8], [0, 0, 0x2000_0018]);
+        let (_, stop) = send("R0 = 0x20000000", &["R9 = DM (0, I5)"]);
+        assert!(matches!(&stop, Stop::Fault(f) if f.contains("CTL while it is enabled")), "{stop:?}");
+        let (_, stop) = send("R0 = 0x20000000", &["R0 = 0", "DM (0, I5) = R0", "R9 = DM (0, I5)"]);
+        assert!(matches!(stop, Stop::Halted), "{stop:?}");
+        let (_, stop) = send("R0 = 0x282C0000", &[]);
+        assert!(matches!(&stop, Stop::Fault(f) if f.contains("in L1")), "{stop:?}");
+    }
+
     /// A transmit run that reports done without SYNC stops the run: the
     /// board's timing of it is not established (xtest/simcal_mb.py set
     /// 302).
@@ -26805,6 +26848,17 @@ mod tests {
         assert_eq!(fir_word(&mut m, fir_out(0) + 28), -1.0);
         assert_eq!(m.read32(FIR_TCB + 28).unwrap(), (fir_out(0) >> 2) + 7);
         assert_eq!(m.read32(FIR_TCB + 44).unwrap(), (FIR_IN >> 2) + 7);
+    }
+
+    /// After a chain, DMASTAT's CURCHNL reads the first channel's count
+    /// again, chans - 1 (the board, 2027-01-01).
+    #[test]
+    fn a_done_chain_reads_its_first_channel() {
+        for chans in 1..=4u32 {
+            let mut m = fir_setup(chans, 4, 6);
+            m.cycles += 20_000 * u64::from(chans);
+            assert_eq!(m.read32(FIR0_DMASTAT).unwrap(), 0x60 | (chans - 1) << 7, "{chans}");
+        }
     }
 
     /// Clearing EN once a pass is done leaves ACDONE set (board e3:
