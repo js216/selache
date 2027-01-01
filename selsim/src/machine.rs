@@ -5467,15 +5467,6 @@ impl<'p> Machine<'p> {
         Ok(())
     }
 
-    /// Register-to-register transfer: data registers move all 40 bits.
-    fn transfer(&mut self, dst: u32, src: u32) -> Result<(), String> {
-        self.over_moved_in(dst, src);
-        let out = self.over_move_out(dst, src);
-        let res = self.transfer_now(dst, src);
-        self.over_move_back(out);
-        res
-    }
-
     /// A move out of the data registers reads a broadcast load's word
     /// where `over_begin` put a compute's (the board, 2026-12-25: `S10 =
     /// R3`, `USTAT1 = R3`, `PX1 = R3`, `I3 = R3`): the register to put
@@ -5528,53 +5519,6 @@ impl<'p> Machine<'p> {
         if let (Some(k), Some(o)) = (out, self.over) {
             self.r[k] = o.made[k];
         }
-    }
-
-    fn transfer_now(&mut self, dst: u32, src: u32) -> Result<(), String> {
-        // Between PX and a data register 40 bits move, PX's upper 40
-        // (Programming Reference, PX to Data Register Transfers; the
-        // board, 2026-12-08: `PX = R11` with R11's low eight bits 0xE0
-        // reads 0xE0000000 from PX1, its upper 32 from PX2; `R1 = PX`
-        // after `PX2 = 0x12345678; PX1 = 0x9A0000BC`, then `PX = R1`,
-        // reads 0x9A000000 from PX1).
-        if src & 0xFF == 0x6B && is_data40(dst) {
-            self.set_d40(dst, self.px >> 24);
-            return Ok(());
-        }
-        if dst & 0xFF == 0x6B && is_data40(src) {
-            self.px = self.d40(src) << 24;
-            return Ok(());
-        }
-        if (dst >> 4) & 0xF == 0 && (src >> 4) & 0xF == 0 {
-            let v = self.r40(src);
-            self.set_r40(dst, v);
-            self.producers[(dst & 15) as usize] = self.producers[(src & 15) as usize];
-            return Ok(());
-        }
-        self.frame_read_wait(src);
-        self.move_out_wait(src);
-        self.sysreg_read_wait(src);
-        // An S register on either side: 40 bits too (`is_data40`).
-        if is_data40(src) && is_data40(dst) {
-            self.set_d40(dst, self.d40(src));
-            return Ok(());
-        }
-        let v = self.ureg(src)?;
-        // A register with a complement moves to PX with it, the complement
-        // into PX2 (the board, 2026-12-08: `PX = USTAT1` leaves USTAT2 in
-        // PX2, `PX = USTAT2` USTAT1, `PX = PX2` swaps the halves); any
-        // other fills both (`set_ureg`).
-        // PX into itself leaves it whole (the board, item 162: `PX = PX`,
-        // beside a compute or under a condition too, in SISD and SIMD).
-        if dst & 0xFF == UREG_PX && src & 0xFF == UREG_PX {
-            return Ok(());
-        }
-        if dst & 0xFF == UREG_PX && is_complemented(src) {
-            let hi = self.ureg(src ^ 1)?;
-            self.px = u64::from(hi) << 32 | u64::from(v);
-            return Ok(());
-        }
-        self.set_ureg(dst, v)
     }
 
     /// Programming Reference table 4-43: a float ALU or multiplier result
@@ -17036,17 +16980,29 @@ impl<'p> Machine<'p> {
                     }
                     self.sysreg_read_wait(src_ureg);
                     let v = self.ureg(src_ureg)?;
-                    // PX and a data register: 40 bits (`transfer`).
+                    // Between PX and a data register 40 bits move, PX's
+                    // upper 40 (Programming Reference, PX to Data Register
+                    // Transfers; the board, 2026-12-08: `PX = R11` with
+                    // R11's low eight bits 0xE0 reads 0xE0000000 from PX1,
+                    // its upper 32 from PX2; `R1 = PX` after `PX2 =
+                    // 0x12345678; PX1 = 0x9A0000BC`, then `PX = R1`, reads
+                    // 0x9A000000 from PX1).
                     let px_in = (src_ureg & 0xFF == 0x6B && is_data40(dst_ureg)).then_some(self.px >> 24);
                     let px_out = if dst_ureg & 0xFF != UREG_PX {
                         None
                     } else if src_ureg & 0xFF == UREG_PX {
-                        // PX into itself, whole (`transfer`).
+                        // PX into itself leaves it whole (the board,
+                        // item 162: `PX = PX`, beside a compute or under
+                        // a condition too, in SISD and SIMD).
                         Some(self.px)
                     } else if is_data40(src_ureg) {
                         Some(v40 << 24)
                     } else if is_complemented(src_ureg) {
-                        // A register with its complement (`transfer`).
+                        // A register with a complement moves to PX with
+                        // it, the complement into PX2 (the board,
+                        // 2026-12-08: `PX = USTAT1` leaves USTAT2 in PX2,
+                        // `PX = USTAT2` USTAT1, `PX = PX2` swaps the
+                        // halves); any other fills both (`set_ureg`).
                         Some(u64::from(self.ureg(src_ureg ^ 1)?) << 32 | u64::from(v))
                     } else {
                         None
@@ -17108,7 +17064,11 @@ impl<'p> Machine<'p> {
                     }
                 }
             }
-            URegMove { dest, src } => self.transfer(dest, src)?,
+            // Only an encoder makes it (selas reads every register move
+            // as Type 5, UregTransfer): the same move.
+            URegMove { dest, src } => {
+                return self.exec(&UregTransfer { src_ureg: src, dst_ureg: dest, cond: 31, compute: None }, pc, next, in_delay);
+            }
             UregMemAccess {
                 pm,
                 i_reg,
@@ -31180,5 +31140,34 @@ mod tests {
             run(&v).rf(15)
         };
         assert_eq!([sf("PM(I8, M8) = R1", "R8"), sf("DM(I0, M1) = R1", "R8"), sf("PM(I8, M8) = R1", "R9")], [1, 0, 0]);
+    }
+
+    /// A Type 5a move as an encoder has it (URegMove; selas reads every
+    /// register move as UregTransfer) moves what the parsed move does:
+    /// PX and its halves, USTAT1 and USTAT2, R and S registers.
+    #[test]
+    fn an_encoder_move_is_the_parsed_move() {
+        let pre = ["PX2 = 0x12345678", "PX1 = 0x9A0000BC", "USTAT1 = 0x11223344", "USTAT2 = 0x55667788", "R3 = 0xCAFEF00D",
+                   "S4 = 0x0BADBEEF"];
+        for text in ["PX = R3", "R5 = PX", "PX = USTAT1", "PX = USTAT2", "PX = PX2", "PX1 = PX2", "PX2 = PX1", "USTAT1 = PX2",
+                     "USTAT2 = PX1", "PX1 = USTAT1", "S3 = R3", "R6 = S4", "R7 = R3", "PX = S4"] {
+            let state = |p: Program| {
+                let p = Box::leak(Box::new(p));
+                let mut m = zeroed(p);
+                assert!(matches!(m.run(1000), Stop::Halted), "{text}");
+                (m.px, m.ustat, m.r, m.s)
+            };
+            let mut lines: Vec<&str> = pre.to_vec();
+            lines.push(text);
+            let parsed = program(&lines);
+            let mut moved = program(&lines);
+            let at = SeqAddr::new(0x100).after(pre.len() as u32).get();
+            let d = moved.code.get_mut(&at).unwrap();
+            let Ok(Instruction::UregTransfer { src_ureg, dst_ureg, cond: 31, compute: None }) = d.instr else {
+                panic!("`{text}` is not a plain Type 5 move: {:?}", d.instr);
+            };
+            d.instr = Ok(Instruction::URegMove { dest: dst_ureg, src: src_ureg });
+            assert_eq!(state(moved), state(parsed), "{text}");
+        }
     }
 }

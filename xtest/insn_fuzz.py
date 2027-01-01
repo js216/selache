@@ -18,7 +18,8 @@ a word's, words, long words and short words go through I1 and I9 too,
 and MODE1's BDCST1 and BDCST9 may be set.  It runs LEN groups of instructions: a compute
 (fixed and float ALU, multiplier, shifter and bit FIFO, multifunctions),
 a data move of Types 1, 3-7 and 14-19 with or without a compute (PX,
-PX1 and PX2 among them, PX to memory 48 bits or a long word), a BIT
+PX1 and PX2 among them, PX to memory 48 bits or a long word, and Type
+5a moves between them, USTAT1, USTAT2 and the data registers), a BIT
 operation or a write of ASTATx, STKYx, USTAT1 or MODE1, or a branch,
 call, return, loop or status push of Types 8, 9, 11, 12 and 20 ((CI) and
 RTI, IMASKP set or not, and pushes of the loop and PC stacks among them),
@@ -526,9 +527,11 @@ class Gen:
 
     def px(self, c, d, dm, pm):
         """PX, PX1 or PX2 to or from memory (PX: 48 bits, or 64 with LW),
-        a register or an immediate."""
+        a register or an immediate, or a Type 5a move (px_move)."""
         r = self.r
         x = r.choice(["PX", "PX", "PX1", "PX2"])
+        if r.random() < 0.3:
+            return self.px_move(c, d, x)
         lw = " (LW)" if x == "PX" and r.random() < 0.3 else ""
         o, i = self.boff(lw), r.randrange(-3, 4)
         return r.choice([f"{x} = {dm}{lw}", f"{dm} = {x}{lw}", f"{x} = {pm}{lw}", f"{pm} = {x}{lw}",
@@ -537,6 +540,17 @@ class Gen:
                          f"{x} = DM(%B + {o}){lw}", f"DM(%B + {o}) = {x}{lw}",
                          f"{x} = {d}", f"{d} = {x}", f"{c}, {x} = {d}", f"{c}, {d} = {x}",
                          f"{x} = USTAT2", f"USTAT2 = {x}", f"{x} = 0x{rint(r):X}"])
+
+    def px_move(self, c, d, x):
+        """A Type 5a move between PX, PX1 or PX2 and another of them,
+        USTAT1, USTAT2 or a data register: bare, beside a compute, under a
+        condition (PX takes a register with a complement together with
+        it, a data register's 40 bits to its upper 40)."""
+        r = self.r
+        u = r.choice([v for v in ("PX", "PX1", "PX2", "USTAT1", "USTAT2", d) if v != x])
+        a, b = (x, u) if r.random() < 0.5 else (u, x)
+        return r.choice([f"{a} = {b}", f"{c}, {a} = {b}", f"IF {self.cond()} {a} = {b}",
+                         f"IF {self.cond()} {c}, {a} = {b}"])
 
     def boff(self, lw=False):
         """A byte offset into the buffer for DM(%B + o).  In SIMD, or for a
