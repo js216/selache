@@ -364,9 +364,90 @@ class Placed:
         return -(-size // self.stride)
 
 
-def check(dxe, mapfile, inputs, entry="start"):
+def taken_order(objs, order, entry):
+    """The archive members a link of `order` takes, in the order it takes
+    them, as archives are read: in passes, each over the names the
+    objects taken so far refer to by a relocation (and the entry) and
+    nothing defines under any spelling, in object and symbol table
+    order; for each still undefined then, the first archive whose symbol
+    index (its members' global and weak definitions, in member order)
+    names it or else its next spelling, at the first member it names
+    there, unless that one is taken.  A name code refers to takes no
+    member for another spelling that member defines as a variable."""
+    taken, defined = [], {}
+
+    def take(k):
+        o = objs[k]
+        for nm, v, bind, typ, shndx in o.syms:
+            if bind in (STB_GLOBAL, STB_WEAK) and shndx != SHN_UNDEF and nm:
+                data = shndx in (SHN_ABS, SHN_COMMON) or not (shndx < len(o.sh) and o.sh[shndx][2] & SHF_EXECINSTR)
+                defined.setdefault(nm, data)
+
+    def binds(n, code):
+        return n in defined or any(a in defined and not (code and defined[a]) for a in name_aliases(n))
+    archives = {}
+    for k in order:
+        if "(" in k:
+            archives.setdefault(k[:k.index("(")], []).append(k)
+    index = {a: [(nm, k) for k in ms for nm, v, bind, typ, shndx in objs[k].syms
+                 if bind in (STB_GLOBAL, STB_WEAK) and shndx != SHN_UNDEF and nm and not nm.startswith(".")
+                 and nm not in objs[k].names] for a, ms in archives.items()}
+    loaded = [k for k in order if "(" not in k]
+    for k in loaded:
+        take(k)
+    while True:
+        refs, code = set(), set()
+        for k in loaded + taken:
+            o = objs[k]
+            for rels in o.relocs.values():
+                for _, info, _ in rels:
+                    if info & 0xFF:
+                        refs.add(o.syms[info >> 8][0])
+                        if info & 0xFF in CODE:
+                            code.add(o.syms[info >> 8][0])
+        if entry:
+            refs.add(entry)
+            code.add(entry)
+        want = []
+        for k in loaded + taken:
+            for nm, v, bind, typ, shndx in objs[k].syms:
+                if bind in (STB_GLOBAL, STB_WEAK) and shndx == SHN_UNDEF and nm and nm not in want \
+                        and not binds(nm, nm in code) and (nm in refs or any(a in refs for a in name_aliases(nm))):
+                    want.append(nm)
+        if entry and entry not in want and not binds(entry, True):
+            want.append(entry)
+        took = False
+        for nm in want:
+            if binds(nm, nm in code):
+                continue
+            for a, idx in index.items():
+                hit = None
+                for cand in [nm, *name_aliases(nm)]:
+                    k = next((k for x, k in idx if x == cand), None)
+                    if k is None or k in taken:
+                        continue
+                    o = objs[k]
+                    if nm in code and cand != nm and any(
+                            x == cand and shndx != SHN_UNDEF and not (shndx < len(o.sh) and o.sh[shndx][2] & SHF_EXECINSTR)
+                            for x, v, bind, typ, shndx in o.syms):
+                        continue
+                    hit = k
+                    break
+                if hit:
+                    taken.append(hit)
+                    take(hit)
+                    took = True
+                    break
+        if not took:
+            return taken
+
+
+def check(dxe, mapfile, inputs, entry="start", fills=None):
     """Every way the image at `dxe` disagrees with its objects, as lines.
-    `entry` names the link's entry point (libsel's link.ldf: start)."""
+    `entry` names the link's entry point (libsel's link.ldf: start).
+    `fills` gives output sections' fill units by name: the bytes of one
+    unit of their gaps, repeated from the section's start; the others'
+    gaps are libsel's code FILL or zero."""
     img = Elf(Path(dxe).read_bytes(), Path(dxe).name)
     mems, secs = read_map(Path(mapfile).read_text())
     objs, order = load_inputs(inputs)
@@ -406,8 +487,11 @@ def check(dxe, mapfile, inputs, entry="start"):
 
     # The link's objects: those given on the command line (all of them
     # are in the link) and the archive members some section of which
-    # was placed.
+    # was placed, in the order the link takes them (the first of two
+    # weak definitions wins).
+    taken = taken_order(objs, order, entry)
     live = [k for k in order if "(" not in k or any(p.on == k for p in placed)]
+    live.sort(key=lambda k: (k in taken, taken.index(k) if k in taken else 0))
     defs = {}
     for k in live:
         o = objs[k]
@@ -469,7 +553,7 @@ def check(dxe, mapfile, inputs, entry="start"):
             bad += check_section(p, img, outs, lookup, address, cover)
         except Bad as e:
             bad.append(f"{p.on}({p.sec}): {e}")
-    bad += gaps(img, outs, cover)
+    bad += gaps(img, outs, cover, fills or {})
     bad += segments(img, outs)
     e_entry, = struct.unpack_from("<I", img.data, 24)
     try:
@@ -660,10 +744,10 @@ def overlaps(placed):
     return bad
 
 
-def gaps(img, outs, cover):
+def gaps(img, outs, cover, fills):
     """Bytes of an output section no input section accounts for that are
-    not fill: the FILL pattern of libsel's code sections (0x0001 in each
-    16-bit parcel) or zero."""
+    not fill: its unit in `fills`, else the FILL pattern of libsel's code
+    sections (0x0001 in each 16-bit parcel) or zero."""
     bad = []
     for name, out in outs.items():
         if out[1] == SHT_NOBITS:
@@ -672,13 +756,15 @@ def gaps(img, outs, cover):
         data = img.data[out[4]:out[4] + out[5]]
         at = 0
         for lo, hi in spans + [(len(data), len(data))]:
-            if lo > at and not is_fill(data[at:lo], at):
+            if lo > at and not is_fill(data[at:lo], at, fills.get(name)):
                 bad.append(f"{name}: bytes 0x{at:x}-0x{lo:x} belong to no input section: {data[at:lo][:12].hex()}")
             at = max(at, hi)
     return bad
 
 
-def is_fill(b, at):
+def is_fill(b, at, unit=None):
+    if unit is not None:
+        return all(x == unit[(at + j) % len(unit)] for j, x in enumerate(b))
     if not any(b):
         return True
     parcels = bytes(b) if at % 2 == 0 else b"\0" + bytes(b)

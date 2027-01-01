@@ -28,7 +28,16 @@ and the assembler's `_name` spellings, which seld takes as aliases of
 each other) and references in every spelling; script constants of the
 description built from numbers, C's operators, MEMORY_START, MEMORY_END,
 MEMSIZE, SECTION_START, SECTION_LENGTH and `.`, and the objects linked in
-a random order.
+a random order.  Now and then one object is C compiled by selcc (data
+words of the groups put in fuzz sections by `#pragma section`, and
+functions that read the groups by their C name, through char pointers
+and by address); half the cases put some objects in an archive given
+after the others, which the link takes a member of only for a name still
+undefined, and give some members sections no rule names (with a symbol
+of their own and references to the groups) that seld's collector must
+drop unless the link keeps them; a KEEP now and then (names of such
+sections, of groups, of constants, of nothing); every output section a
+random FILL value or none.
 
 1. A model of seld's documented rules (the comments of seld's layout.rs,
    resolve.rs and script_eval.rs; the address spaces from the Programming
@@ -39,7 +48,13 @@ a random order.
    must fail.  seld must fail exactly then (exit status 255 with an
    error, no image), and otherwise its map must agree with the model on
    every fuzz input section and every symbol spelling, and the image's
-   symbol table on every symbol.  Each case also links a few probes,
+   symbol table on every symbol (none for a dropped section's).  The
+   model takes archive members as seld's lib.rs says (in passes over
+   the names still undefined, a member only for a name none taken so
+   far in the pass defines) and keeps what gc.rs does (every section of
+   a command-line object and every section a pattern names, then what
+   KEEP, the entry and a kept section's relocations reach); a kept
+   section no rule places is an orphan.  Each case also links a few probes,
    variants that must fail or that change one thing: a memory shrunk
    below what it holds, a rule dropped, an output section's qualifier
    or memory changed, an unknown script function, an undefined or
@@ -56,14 +71,19 @@ a random order.
    with the objects linked in the reverse order.
 4. The same image on the board must print them too (not with --sim).
 5. postlink.py must find the image to hold exactly what the objects
-   hold, every relocation computed again, word-addressed data too.
+   hold, every relocation computed again, word-addressed data too, and
+   each gap of a fuzz output section its FILL value in every unit as
+   the unit is read (a VISA parcel its low 16 bits, a 48-bit code word
+   its low bits, a byte its low eight, a normal word its top 32 bits).
 6. Half the cases link through the description written again with the
    preprocessor's directives (ppgen.py: included files, #if over every
    operator, #ifdef, macros, pasting, continued lines, comments), which
    must change nothing: seld's preprocessed text (-save-temps) must
    hold the tokens the host's cpp makes of the plain description.  Each
    case also links a misuse of the directives and a token no construct
-   takes, which seld must refuse.
+   takes, which seld must refuse, and two broken descriptions (each
+   rule broken, and -e, which seld does not take), each refused with
+   its message.
 7. seldump's dump of the image must show its headers, sections,
    symbols and strings as dumpchk.py reads them from the image.
 
@@ -83,6 +103,7 @@ as for board.py.
 
 import argparse
 import copy
+import itertools
 import os
 import random
 import re
@@ -205,6 +226,8 @@ class Sec:
         self.lines = []          # assembly
         self.labels = []         # (label, spelling-group or None)
         self.align = 1           # its `.ALIGN`, in its own address units
+        self.cold = False        # no rule names it (gen_cold)
+        self.refs = []           # its references to the groups, if cold
 
 
 class Def:
@@ -223,6 +246,7 @@ class Rule:
         self.head = []           # script assignments before the inputs
         self.tail = []           # and after
         self.reserve = None
+        self.fill = None
 
 
 class Case:
@@ -295,19 +319,67 @@ def generate(seed, args):
             c.mems.append(Mem(f"mem_fz{len(c.mems)}", 8, "b2", 0x31F000, 0x320000))
         c.secs.append(Sec(0, f"fz{k}{len(c.secs)}", k))
     gen_symbols(r, c)
+    # The link's other inputs, drawn apart so that a seed's other draws
+    # stay what they were: a C object, objects put in an archive,
+    # sections nothing names, KEEP, FILL values.
+    rx = random.Random(f"ext:{seed}")
+    gen_cobj(rx, c)
+    gen_archive(rx, c)
     gen_rules(r, c)
+    gen_cold(rx, c)
     gen_script(r, c)
     gen_entries(r, c)
+    gen_centries(rx, c)
     gen_sizes(r, c)
+    gen_keep_fill(rx, c)
     c.order = list(range(nobj))
     r.shuffle(c.order)
+    if c.cobj is not None:
+        c.order.insert(rx.randrange(len(c.order) + 1), c.cobj)
+    c.cmd = [o for o in c.order if o not in c.in_lib]
+    c.lib = [o for o in c.order if o in c.in_lib]
+    rx.shuffle(c.lib)
     # Some sections ask for an alignment; drawn apart, so that a seed's
     # other draws stay what they were.
     ra = random.Random(seed ^ 0x5EC7A11)
     for s in c.secs:
-        if ra.random() < 0.3:
+        if ra.random() < 0.3 and s.obj != c.cobj:
             s.align = ra.choice([2, 4, 8, 16])
     return c
+
+
+LIB = "fzlib.a"
+
+
+def gen_cobj(rx, c):
+    """Now and then a C object, fzc.doj, compiled by selcc: some byte
+    data words of the groups (the compiler's spelling, strong: selcc has
+    no weak definitions) in fuzz sections by `#pragma section`, and later
+    functions of its own that read the groups (gen_centries)."""
+    c.cobj = None
+    c.centries = []
+    if "bd" not in {s.kind for s in c.secs} or rx.random() >= 0.35:
+        return
+    c.cobj = len(c.objs)
+    c.objs.append("fzc.doj")
+    csecs = [Sec(c.cobj, f"fzbd{len(c.secs) + i}", "bd") for i in range(rx.choice([1, 1, 2]))]
+    for base, what, defs, kind in c.groups:
+        for d in defs:
+            if what == "word" and kind == "bd" and not d.weak and rx.random() < 0.5 \
+                    and not any(x.obj == c.cobj for x in defs):
+                d.obj, d.sec, d.name = c.cobj, rx.choice(csecs), base + "." 
+    c.secs += [s for s in csecs if any(d.sec is s for d in c.defs)]
+
+
+def gen_archive(rx, c):
+    """Half the cases put some objects in an archive, fzlib.a, given
+    after the command line's objects: each member is linked only when
+    it defines a name the link still needs."""
+    c.in_lib = set()
+    if rx.random() < 0.5:
+        objs = list(range(len(c.objs)))
+        c.in_lib = {o for o in objs if rx.random() < 0.5} or {rx.choice(objs)}
+    c.lib_by_file = rx.random() < 0.8     # file specs name the archive, else the member
 
 
 def gen_symbols(r, c):
@@ -415,9 +487,13 @@ def gen_rules(r, c):
             ru.wild = True
         elif style == "file":
             for o in sorted({s.obj for s in secs}):
-                ru.specs.append((c.objs[o], [s.name for s in secs if s.obj == o]))
+                ru.specs.append((obj_ref(c, o), [s.name for s in secs if s.obj == o]))
         else:
-            names = sorted({s.name for s in secs}, key=lambda n: r.random())
+            # The keys drawn in name order: a set's order changes from
+            # one run to the next (string hashing), and a seed must give
+            # the same case every time.
+            names = sorted({s.name for s in secs})
+            names.sort(key=lambda n: r.random())
             while names:
                 k = r.randint(1, len(names))
                 ru.specs.append(("$OBJECTS", names[:k]))
@@ -454,13 +530,92 @@ def gen_sizes(r, c):
         s.pad = min(b // {"bd": 4, "wd": 4, "sw": 2, "nw": 6}[s.kind], 3000)
 
 
+def gen_cold(rx, c):
+    """Sections of archive members that no rule names, each with a
+    symbol of its own (fzqN) and references to the groups: seld's
+    collector (gc.rs) drops such a section unless something the link
+    keeps reaches it (an entry's reference, KEEP), and one it keeps and
+    no rule places is an orphan.  Their references still pull members."""
+    c.cold_groups = []
+    kinds = sorted({k for m in c.mems for k in kinds_for(m.width)})
+    for o in sorted(c.in_lib):
+        if o == c.cobj or rx.random() >= 0.6:
+            continue
+        for _ in range(rx.choice([1, 1, 2])):
+            k = rx.choice(kinds)
+            sec = Sec(o, f"fzcold{k}{len(c.secs)}", k)
+            sec.cold = True
+            for _ in range(rx.choice([0, 1, 1, 2])):
+                if c.groups:
+                    base, what, _, _ = rx.choice(c.groups)
+                    sec.refs.append((("g", base, spellings(base)[rx.choice("cap")]), what))
+            c.secs.append(sec)
+            base = f"fzq{len(c.cold_groups)}"
+            what = "fn" if k in ("sw", "nw") else "word"
+            d = Def(o, sec, spellings(base)[rx.choice("cap")], rx.random() < 0.3, what, c.fresh())
+            c.defs.append(d)
+            c.cold_groups.append((base, what, [d], k))
+
+
+def gen_centries(rx, c):
+    """The C object's functions, fz_cK: each hashes the words of some
+    groups it reads by the C name (the compiler's spelling binds to the
+    others), their bytes through a char pointer, their addresses, as
+    the assembly entries do; now and then an entry reads a word of a
+    section nothing names, which then must stay."""
+    if c.cobj is None:
+        return
+    words = [g for g in c.groups if g[1] == "word"]
+    for k in range(rx.randint(1, 3)):
+        ops = []
+        for _ in range(rx.randint(1, 6)):
+            if not words or rx.random() < 0.15:
+                ops.append(("num", c.fresh()))
+                continue
+            base, what, defs, kind = rx.choice(words)
+            tgt = ("g", base, base + ".")
+            op = rx.choice(["read", "read", "addr"] + (["byte", "sbyte"] if kind == "bd" else []))
+            ops.append((op, tgt, rx.randrange(4)))
+        c.centries.append((f"fz_c{k}", ops))
+    for base, what, defs, kind in c.cold_groups:
+        if rx.random() < 0.1 and c.entries:
+            ei = rx.randrange(len(c.entries))
+            op = ("call" if what == "fn" else "read", ("g", base, spellings(base)[rx.choice("cap")]))
+            c.entries[ei][2].append(op)
+
+
+def gen_keep_fill(rx, c):
+    """KEEP's names (a section nothing names, a group, a script
+    constant, a name nothing defines) and each output section's FILL."""
+    pool = ["fz_nosuch"] + [n for n, _, _ in c.consts]
+    for base, _, _, _ in c.cold_groups + c.groups:
+        pool += list(spellings(base).values())
+    c.keeps = rx.sample(pool, min(len(pool), rx.randint(1, 3))) if rx.random() < 0.4 else []
+    for ru in c.rules:
+        ru.fill = rx.choice([None, None, 1, 0, 0xFFFFFFFF, rx.getrandbits(32), rx.getrandbits(16),
+                             rx.getrandbits(8)])
+
+
 def s_has_read(s):
     return s.kind in ("bd", "wd")
 
 
+def obj_ref(c, o):
+    """How a file spec names object o: an archive member by its
+    archive (now and then by its own name, which names no input)."""
+    return LIB if o in c.in_lib and c.lib_by_file else c.objs[o]
+
+
+def spec_takes(objs, c, o):
+    """Whether INPUT_SECTIONS' object list `objs` takes object o: $OBJECTS
+    every input, a file name an object given by it, an archive's name
+    every member of it (seld's layout.rs, object_matches)."""
+    return objs == "$OBJECTS" or objs == (LIB if o in c.in_lib else c.objs[o])
+
+
 def name_matches(ru, s, c):
     for objs, pats in ru.specs:
-        if objs != "$OBJECTS" and objs != c.objs[s.obj]:
+        if not spec_takes(objs, c, s.obj):
             continue
         for p in pats:
             if p == s.name or (p.endswith("*") and s.name.startswith(p[:-1])):
@@ -543,12 +698,12 @@ def show(t, r, parent=0, right=False):
 def gen_entries(r, c):
     """The entry functions (C-callable, in code sections) and what each
     does: a list of ops, each giving a value the function hashes."""
-    code = [s for s in c.secs if s.kind in ("sw", "nw")]
+    code = [s for s in c.secs if s.kind in ("sw", "nw") and not s.cold]
     c.entries = []
     c.op_extra = {}
     for k in range(r.randint(1, 4)):
         s = r.choice(code)
-        datas = [x for x in c.secs if x.obj == s.obj and x.kind in ("bd", "wd")]
+        datas = [x for x in c.secs if x.obj == s.obj and x.kind in ("bd", "wd") and not x.cold]
         # What it may name: every global group, its own object's locals.
         tg = [("g", g[0], g[1], g[3]) for g in c.groups]
         tl = [("l", x.name, l, w, x.kind) for x, l, w, v in c.locals if x.obj == s.obj]
@@ -598,11 +753,14 @@ def plan_bodies(r, c):
         items[d.sec.name].append(("def", d))
     for s, l, w, v in c.locals:
         items[s.name].append(("local", l, w, v))
+    for s in c.secs:
+        for tgt, what in s.refs:
+            items[s.name].append(("cref", tgt, what))
     # Pointer words the entries read: in a data section of the entry's
     # object (local targets are the object's own).
     c.ptr_words = {}
     for ei, (s, name, ops) in enumerate(c.entries):
-        datas = [x for x in c.secs if x.obj == s.obj and x.kind in ("bd", "wd")]
+        datas = [x for x in c.secs if x.obj == s.obj and x.kind in ("bd", "wd") and not x.cold]
         for oi, op in enumerate(ops):
             if op[0] in ("readptr", "pcall") and datas:
                 ds = r.choice(datas)
@@ -628,6 +786,8 @@ def emit_objects(r, c, d):
     """The objects' sources, fz<k>.s, in d; returns {obj: text}."""
     texts = {}
     for o in range(len(c.objs)):
+        if o == c.cobj:
+            continue
         defined = set()
         weak = set()
         for dd in c.defs:
@@ -659,6 +819,9 @@ def emit_objects(r, c, d):
     return texts
 
 
+CREF = itertools.count()
+
+
 def emit_item(r, c, s, it, used):
     k = it[0]
     code = s.kind in ("sw", "nw")
@@ -676,6 +839,12 @@ def emit_item(r, c, s, it, used):
         return [f".VAR {lab} = {n};"]
     if k == "entry":
         return entry_code(r, c, it[1], used)
+    if k == "cref":
+        _, tgt, what = it
+        used.add(tgt[2])
+        if not code:
+            return [f".VAR fzr_{s.name}_{next(CREF)} = {tgt[2]};"]
+        return [f"CALL {tgt[2]};" if what == "fn" else f"R1 = DM({tgt[2]});"]
     raise ValueError(k)
 
 
@@ -733,6 +902,33 @@ def entry_code(r, c, ei, used):
     return L
 
 
+def emit_c(c):
+    """The C object's source: its data words, each put in its fuzz
+    section by `#pragma section`, and its functions."""
+    L = ["/* link_fuzz's C object */"]
+    ext = sorted({op[1][1] for _, ops in c.centries for op in ops if op[0] != "num"})
+    L += [f"extern unsigned {b};" for b in ext]
+    for s in c.secs:
+        for it in getattr(s, "items", []) if s.obj == c.cobj else []:
+            if it[0] == "def":
+                d = it[1]
+                L += [f"#pragma section(\"{s.name}\")", f"unsigned {d.name[:-1]} = 0x{d.value:08x}u;"]
+    for name, ops in c.centries:
+        L += [f"unsigned {name}(void)", "{", "   unsigned h = 0, v;"]
+        for op in ops:
+            kind = op[0]
+            if kind == "num":
+                L.append(f"   v = 0x{op[1]:08x}u;")
+            else:
+                b, k = op[1][1], op[2]
+                L.append({"read": f"   v = {b};", "addr": f"   v = (unsigned)&{b};",
+                          "byte": f"   v = ((volatile unsigned char *)&{b})[{k}];",
+                          "sbyte": f"   v = (unsigned)((volatile signed char *)&{b})[{k}];"}[kind])
+            L.append("   h = (h << 5 | h >> 27) ^ v;")
+        L += ["   return h;", "}"]
+    return "\n".join(L) + "\n"
+
+
 def op_extra(c, ei, oi):
     return c.op_extra[(ei, oi)]
 
@@ -769,8 +965,8 @@ def emit_ldf(r, c):
         L += [f"         {n} = {show(t, r)};" for n, t, w in c.consts if w == (ru, "head")]
         if ru.align:
             L.append(f"         INPUT_SECTION_ALIGN({ru.align})")
-        if ru.qual in ("SW", "PM") and r.random() < 0.5:
-            L.append("         FILL(0x1)")
+        if ru.fill is not None:
+            L.append(f"         FILL({ru.fill:#x})" if r.random() < 0.7 else f"         FILL({ru.fill})")
         for i, (objs, pats) in enumerate(ru.specs):
             L.append(f"         INPUT_SECTIONS( {objs}({' '.join(pats)}) )")
             if i == 0 and len(ru.specs) > 1:
@@ -791,6 +987,9 @@ def emit_ldf(r, c):
     if at_top and top:
         k = s.index("PROCESSOR p0")
         s = s[:k] + "\n".join(top) + "\n\n" + s[k:]
+    if c.keeps:
+        k = s.index("\n", s.index("OUTPUT(", s.index("PROCESSOR p0"))) + 1
+        s = s[:k] + f"   KEEP({', '.join(c.keeps)})\n" + s[k:]
     return s
 
 
@@ -846,11 +1045,18 @@ def probe_case(r, c, kind):
     return p
 
 
+def entry_names(c):
+    """Every entry the driver calls, in order: the assembly ones, then
+    the C object's."""
+    return [f"fz_e{k}" for k in range(len(c.entries))] + [n for n, _ in c.centries]
+
+
 def emit_driver(c):
-    L = ["#include <stdio.h>"] + [f"unsigned fz_e{k}(void);" for k in range(len(c.entries))]
+    names = entry_names(c)
+    L = ["#include <stdio.h>"] + [f"unsigned {n}(void);" for n in names]
     L += ["int test_main(void)", "{", "   unsigned h = 0, v;"]
-    for k in range(len(c.entries)):
-        L += [f"   v = fz_e{k}();", f"   printf(\"f{k} %x\\r\\n\", v);", "   h += v;"]
+    for k, n in enumerate(names):
+        L += [f"   v = {n}();", f"   printf(\"f{k} %x\\r\\n\", v);", "   h += v;"]
     L += ["   return (int)h;", "}", ""]
     return "\n".join(L)
 
@@ -860,8 +1066,10 @@ def emit_driver(c):
 # ---------------------------------------------------------------------------
 
 def read_elf(path):
-    """Sections {name: (index, type, flags, size, align)} and symbols
-    [(name, value, bind, shndx)] of an object."""
+    """Sections {name: (index, type, flags, size, align)}, symbols
+    [(name, value, bind, shndx)] in table order, and the symbols each
+    section's relocations name {section index: [symbol index]} of an
+    object."""
     b = Path(path).read_bytes()
     shoff, = struct.unpack_from("<I", b, 0x20)
     shentsize, shnum, shstrndx = struct.unpack_from("<HHH", b, 0x2E)
@@ -873,6 +1081,7 @@ def read_elf(path):
     stro = sh[shstrndx][4]
     secs = {}
     syms = []
+    relas = {}
     for i, (nm, typ, flags, _, off, size, link, info, align, ent) in enumerate(sh):
         secs[cstr(stro + nm)] = (i, typ, flags, size, align)
         if typ == 2:
@@ -880,7 +1089,12 @@ def read_elf(path):
             for k in range(size // 16):
                 n, v, sz, inf, oth, nd = struct.unpack_from("<IIIBBH", b, off + 16 * k)
                 syms.append((cstr(so + n), v, inf >> 4, nd))
-    return secs, syms
+        elif typ == 4:
+            for k in range(size // 12):
+                _, rinfo, _ = struct.unpack_from("<IIi", b, off + 12 * k)
+                if rinfo & 0xFF:
+                    relas.setdefault(info, []).append(rinfo >> 8)
+    return secs, syms, relas
 
 
 # ---------------------------------------------------------------------------
@@ -992,14 +1206,75 @@ def footprint(kind, size, align, stride, qual):
     return -(-b // stride), align
 
 
+def pull(c, info):
+    """The archive members the link takes, in the order it takes them
+    (seld's lib.rs and libs.rs): in passes, each over the names the
+    objects linked so far refer to by a relocation and nothing defines
+    yet under any spelling (script constants count as defined), in
+    object and symbol table order; for each not defined by then, the
+    first member whose symbol index (its global and weak definitions,
+    in member order) holds the name or else its next alias, where that
+    first holder is not yet taken.  No member taken in a pass: every
+    such name left is unresolved."""
+    script = {n for n, _, _ in c.consts}
+
+    def defs(o):
+        return {n for n, v, bind, nd in info[o][1] if bind in (1, 2) and nd and n}
+
+    def index(o):
+        return [n for n, v, bind, nd in info[o][1]
+                if bind in (1, 2) and nd and n and not n.startswith(".") and n not in info[o][0]]
+    idx = [(n, m) for m in c.lib for n in index(m)]
+    pulled = []
+    defined = set().union(*[defs(o) for o in ["drv", *c.cmd_order]])
+
+    def known(n):
+        return any(x in defined or x in script for x in [n, *name_aliases(n)])
+    while True:
+        objs = ["drv", *c.cmd_order, *pulled]
+        refd = {info[o][1][k][0] for o in objs for ks in info[o][2].values() for k in ks}
+        undef = []
+        for o in objs:
+            for n, v, bind, nd in info[o][1]:
+                if bind in (1, 2) and not nd and n and n not in undef and not known(n) \
+                        and any(x in refd for x in [n, *name_aliases(n)]) and n.lstrip("_").startswith("fz"):
+                    undef.append(n)
+        if not undef:
+            break
+        took = False
+        for n in undef:
+            if known(n):
+                continue
+            for cand in [n, *name_aliases(n)]:
+                m = next((m for x, m in idx if x == cand), None)
+                if m is None or m in pulled:
+                    continue
+                pulled.append(m)
+                defined |= defs(m)
+                took = True
+                break
+        if not took:
+            raise Refuse(f"{undef[0]} unresolved")
+    c.link_fz = [*c.cmd_order, *pulled]
+
+
+def section_named(c, nm):
+    """Whether some INPUT_SECTIONS pattern of the description names
+    section nm, whatever objects it lists (gc.rs: such a section is a
+    root)."""
+    return any(p == nm or (p.endswith("*") and nm.startswith(p[:-1]))
+               for ru in c.rules for _, pats in ru.specs for p in pats)
+
+
 def model(c, info):
     """Where seld must put every fuzz section and what each symbol must be,
-    or Refuse.  info: per object index (command-line order) the ELF read
-    of it; the C driver is object 0."""
+    or Refuse.  info: per object the ELF read of it, "drv" the C driver;
+    c.cmd_order the objects given on the command line, in order."""
+    pull(c, info)
     # --- symbols: strong over weak, two strong ones an error.
     table = {}
     for oi, o in enumerate(c.link_fz):
-        secs, syms = info[o]
+        secs, syms, _ = info[o]
         for n, v, bind, nd in syms:
             if bind not in (1, 2) or nd == 0 or not n:
                 continue
@@ -1009,6 +1284,42 @@ def model(c, info):
                 table[n] = ent
             elif not old[3] and bind == 1:
                 raise Refuse(f"{n} defined twice")
+    # --- liveness (gc.rs): every section of a command-line object, and
+    # of a member one a pattern names, one defining KEEP's names or the
+    # entry, then what a live section's relocations reach: a global by
+    # its binding, a local in its own object.
+    bound = with_aliases(table)
+    live = set()
+    for oi, o in enumerate(c.link_fz):
+        for nm, (idx, typ, *_rest) in info[o][0].items():
+            if o in c.cmd_order or section_named(c, nm):
+                live.add((oi, idx))
+    for n in [*c.keeps, "start", "_main"]:
+        e = lookup(bound, n)
+        if e is not None:
+            live.add((e[0], e[1]))
+    drv = info["drv"]
+    for ks in drv[2].values():
+        for k in ks:
+            e = lookup(bound, drv[1][k][0]) if drv[1][k][2] in (1, 2) else None
+            if e is not None:
+                live.add((e[0], e[1]))
+    grew = True
+    while grew:
+        grew = False
+        for oi, idx in list(live):
+            syms = info[c.link_fz[oi]][1]
+            for k in info[c.link_fz[oi]][2].get(idx, []):
+                n, v, bind, nd = syms[k]
+                if bind in (1, 2):
+                    e = lookup(bound, n)
+                    x = (e[0], e[1]) if e is not None else None
+                else:
+                    x = (oi, nd) if 0 < nd < 0xFF00 else None
+                if x is not None and x not in live:
+                    live.add(x)
+                    grew = True
+    c.live = live
     # --- layout
     secs_by = {}                                    # (oi, section name) -> Sec
     for oi, o in enumerate(c.link_fz):
@@ -1017,18 +1328,17 @@ def model(c, info):
                 secs_by[(oi, s.name)] = s
     cand = []                                       # every fuzz section, command order then index
     for oi, o in enumerate(c.link_fz):
-        secs, _ = info[o]
+        secs = info[o][0]
         for nm, (idx, typ, flags, size, align) in sorted(secs.items(), key=lambda x: x[1][0]):
-            if (oi, nm) in secs_by:
+            if (oi, nm) in secs_by and (oi, idx) in live:
                 cand.append((oi, idx, nm, size, object_align(secs_by[(oi, nm)])))
     cur = {m.name: [m.start, m.end] for m in c.mems}
     placed = {}                                     # (oi, nm) -> (rule, address)
     claimed = set()
 
     def matches(ru, oi, nm):
-        o = c.objs[c.link_fz[oi]]
         for objs, pats in ru.specs:
-            if objs not in ("$OBJECTS", o):
+            if not spec_takes(objs, c, c.link_fz[oi]):
                 continue
             if any(p == nm or (p.endswith("*") and nm.startswith(p[:-1])) for p in pats):
                 return True
@@ -1050,8 +1360,7 @@ def model(c, info):
                 if any("*" in p for p in pats):
                     continue
                 for oi, idx, nm, size, align in cand:
-                    o = c.objs[c.link_fz[oi]]
-                    if objs not in ("$OBJECTS", o) or nm not in pats or (oi, nm) in claimed:
+                    if not spec_takes(objs, c, c.link_fz[oi]) or nm not in pats or (oi, nm) in claimed:
                         continue
                     if any(h[0] == (oi, nm) for h in held):
                         continue
@@ -1065,8 +1374,7 @@ def model(c, info):
                     held.append(((oi, nm), u + a - 1, any(matches(x, oi, nm) for x in later[i + 1:])))
         for objs, pats in ru.specs:
             for oi, idx, nm, size, align in cand:
-                o = c.objs[c.link_fz[oi]]
-                if objs not in ("$OBJECTS", o):
+                if not spec_takes(objs, c, c.link_fz[oi]):
                     continue
                 if not any(p == nm or (p.endswith("*") and nm.startswith(p[:-1])) for p in pats):
                     continue
@@ -1154,7 +1462,7 @@ def model(c, info):
         pend = nxt
     # --- symbol addresses
     def addr_of(oi, nd, v):
-        secs, _ = info[c.link_fz[oi]]
+        secs = info[c.link_fz[oi]][0]
         nm = [k for k, x in secs.items() if x[0] == nd][0]
         ru, a, u = placed[(oi, nm)]
         s = secs_by[(oi, nm)]
@@ -1165,9 +1473,21 @@ def model(c, info):
         if ru.qual == "SW":
             return sw_addr(b) + v
         return a + v
+    def named(oi, nd):
+        """A symbol's section: ("addr", name) placed, ("dead", None)
+        dropped by the collector (no address: not in the map nor the
+        image), ("skip", None) not a fuzz section (the C object's code,
+        which the harness's rules place)."""
+        nm = next((k for k, x in info[c.link_fz[oi]][0].items() if x[0] == nd), None)
+        if (oi, nd) not in live:
+            return "dead", None
+        if (oi, nm) not in placed:
+            return "skip", None
+        return "addr", nm
     syms = {}
     for n, ent in table.items():
-        syms[n] = ("addr", addr_of(ent[0], ent[1], ent[2]), ent)
+        k, nm = named(ent[0], ent[1])
+        syms[n] = (k, addr_of(ent[0], ent[1], ent[2]) if k == "addr" else None, ent)
     syms = with_aliases(syms)
     for n, v in vals.items():
         syms[n] = ("const", v, None)
@@ -1182,7 +1502,7 @@ def model(c, info):
     c.local_addr = {}
     for oi, o in enumerate(c.link_fz):
         for n, v, bind, nd in info[o][1]:
-            if bind == 0 and n.startswith(("fzl_", "fzp_")) and 0 < nd < 0xFF00:
+            if bind == 0 and n.startswith(("fzl_", "fzp_")) and 0 < nd < 0xFF00 and named(oi, nd)[0] == "addr":
                 c.local_addr[n] = addr_of(oi, nd, v)
     c.vals, c.syms, c.placed = vals, syms, placed
     return syms
@@ -1239,6 +1559,21 @@ def expected(c, info):
                 v = 0x111 if arg else 0x222
             h = (((h << 5) | (h >> 27)) & MASK) ^ v
         hs.append(h)
+    for name, ops in c.centries:
+        h = 0
+        for op in ops:
+            if op[0] == "num":
+                v = op[1]
+            elif op[0] == "addr":
+                v = target(op[1])[0]
+            else:
+                v = target(op[1])[1]
+                if op[0] in ("byte", "sbyte"):
+                    v = (v >> (8 * op[2])) & 0xFF
+                    if op[0] == "sbyte" and v & 0x80:
+                        v |= 0xFFFFFF00
+            h = (((h << 5) | (h >> 27)) & MASK) ^ v
+        hs.append(h)
     return hs
 
 
@@ -1266,9 +1601,24 @@ def build(c, d, r):
             or tool([REL / "selas", "-proc", PROC, "-o", d / "drv.doj", d / "drv.s"], log) != 0:
         return False, "".join(log)
     for o in range(len(c.objs)):
-        if tool([REL / "selas", "-proc", PROC, "-o", d / c.objs[o], d / f"fz{o}.s"], log) != 0:
+        if o == c.cobj:
+            (d / "fzc.c").write_text(emit_c(c))
+            if tool([REL / "selcc", *SELCC_FLAGS, "-S", "-o", d / "fzc.s", d / "fzc.c"], log) != 0 \
+                    or tool([REL / "selas", "-proc", PROC, "-o", d / c.objs[o], d / "fzc.s"], log) != 0:
+                return False, "".join(log)
+        elif tool([REL / "selas", "-proc", PROC, "-o", d / c.objs[o], d / f"fz{o}.s"], log) != 0:
+            return False, "".join(log)
+    if c.lib:
+        (d / LIB).unlink(missing_ok=True)
+        if tool([REL / "selar", "-c", d / LIB, *[d / c.objs[o] for o in c.lib]], log) != 0:
             return False, "".join(log)
     return True, ""
+
+
+def inputs(c, d, order):
+    """The link's inputs: the driver, the objects of the command line in
+    `order`, the archive of the others, the harness archive."""
+    return [d / "drv.doj", *[d / c.objs[o] for o in order], *([d / LIB] if c.lib else []), ARCHIVE]
 
 
 def link(c, d, tag, order, ldf="fz.ldf", extra=()):
@@ -1277,15 +1627,34 @@ def link(c, d, tag, order, ldf="fz.ldf", extra=()):
     for f in (dxe, mp):
         f.unlink(missing_ok=True)
     log = []
-    rc = tool([SELD, "-proc", PROC, *extra, "-T", d / ldf, "-Map", mp, "-o", dxe, d / "drv.doj",
-               *[d / c.objs[o] for o in order], ARCHIVE], log)
+    rc = tool([SELD, "-proc", PROC, *extra, "-T", d / ldf, "-Map", mp, "-o", dxe, *inputs(c, d, order)], log)
     return rc, "".join(log), dxe, mp
 
 
+def fill_unit(ru):
+    """The bytes of one unit of a gap in output section ru, repeated from
+    its start: each unit holds FILL's value (zero without one) as the
+    unit is read.  A VISA parcel holds its low 16 bits, most significant
+    byte first as VISA code is kept; a 48-bit code word its low bits;
+    a byte its low eight; a normal word of 32-bit memory (kept as 40
+    bits, most significant first) its top 32 bits, as a .VAR of it."""
+    v = ru.fill or 0
+    if ru.qual == "SW":
+        return (v & 0xFFFF).to_bytes(2, "big")
+    n = {8: 1, 16: 2, 32: 5, 48: 6}[ru.mem.width]
+    if ru.qual == "PM":
+        return v.to_bytes(n, "big")
+    if n <= 2:
+        return (v & (0xFF if n == 1 else 0xFFFF)).to_bytes(n, "big")
+    return v.to_bytes(4, "big") + bytes(n - 4)
+
+
 def postlink_check(c, d, dxe, mp, order):
-    """postlink.py's disagreements of the image with its objects."""
+    """postlink.py's disagreements of the image with its objects, the
+    gaps of the fuzz output sections holding their FILL."""
+    fills = {ru.name: fill_unit(ru) for ru in c.rules if ru.qual not in ("NO_INIT", "ZERO_INIT")}
     try:
-        return postlink.check(dxe, mp, [d / "drv.doj", *[d / c.objs[o] for o in order], ARCHIVE])
+        return postlink.check(dxe, mp, inputs(c, d, order), fills=fills)
     except postlink.Bad as e:
         return [str(e)]
 
@@ -1303,22 +1672,40 @@ def read_map(mp):
     return secs, syms
 
 
+FUZZ_SYMS = ("fzg", "_fzg", "fzk", "_fzk", "fz.", "_fz.", "fzq", "_fzq")
+
+
+def map_name(c, o):
+    """How the map names object o: an archive member as archive(member)."""
+    return f"{LIB}({c.objs[o]})" if o in c.in_lib else c.objs[o]
+
+
+def hx(v):
+    return None if v is None else hex(v)
+
+
 def check_map(c, mp):
-    """What the map says differently from the model, as lines."""
+    """What the map says differently from the model, as lines: every fuzz
+    section the model places where it places it, and no other; every
+    symbol spelling at its value, none for a dropped section's."""
     secs, syms = read_map(mp)
     bad = []
     got = {(obj, sec): (out, addr, mem) for out, addr, size, mem, sec, obj in secs}
+    want_at = {}
     for (oi, nm), (ru, a, u) in sorted(c.placed.items(), key=lambda x: (x[0][0], x[0][1])):
-        o = c.objs[c.link_fz[oi]]
+        o = map_name(c, c.link_fz[oi])
+        want_at[(o, nm)] = want = (ru.name, a, ru.mem.name)
         g = got.get((o, nm))
-        want = (ru.name, a, ru.mem.name)
         if g != want:
             bad.append(f"{o}({nm}): map {g}, model {want}")
+    for (o, nm), g in sorted(got.items()):
+        if (o, nm) not in want_at and re.match(r"fz(sw|nw|bd|wd|cold)", nm):
+            bad.append(f"{o}({nm}): map {g}, model drops it")
     for n, (k, v, ent) in sorted(c.syms.items()):
-        if not n.startswith(("fzg", "_fzg", "fzk", "_fzk", "fz.", "_fz.")):
+        if not n.startswith(FUZZ_SYMS) or k == "skip":
             continue
         if syms.get(n) != v:
-            bad.append(f"symbol {n}: map {syms.get(n) if syms.get(n) is None else hex(syms[n])}, model 0x{v:x}")
+            bad.append(f"symbol {n}: map {hx(syms.get(n))}, model {hx(v)}")
     return bad
 
 
@@ -1326,9 +1713,9 @@ def check_elf_syms(c, dxe):
     """The image's own symbol table against the model."""
     t = subprocess.run([str(REL / "selsyms"), str(dxe)], capture_output=True, text=True, timeout=TIMEOUT).stdout
     got = {m.group(1): int(m.group(2), 16) for m in re.finditer(r"^(\S+) = 0x([0-9A-Fa-f]+);", t, re.M)}
-    return [f"image symbol {n}: {hex(got[n]) if n in got else None}, model 0x{v:x}"
+    return [f"image symbol {n}: {hx(got.get(n))}, model {hx(v)}"
             for n, (k, v, ent) in sorted(c.syms.items())
-            if n.startswith(("fzg", "_fzg", "fzk", "_fzk", "fz.", "_fz.")) and got.get(n) != v]
+            if n.startswith(FUZZ_SYMS) and k != "skip" and got.get(n) != v]
 
 
 def phys(width, addr, units, blo):
@@ -1384,7 +1771,8 @@ def hashes_of(text, n):
 
 
 def compare(c, want, got):
-    return [f"fz_e{k} ({c.entries[k][0].name}): got {'-' if g is None else hex(g)}, model 0x{w:x}"
+    names = entry_names(c)
+    return [f"{names[k]}: got {'-' if g is None else hex(g)}, model 0x{w:x}"
             for k, (w, g) in enumerate(zip(want, got)) if g != w]
 
 
@@ -1424,14 +1812,15 @@ def one_case_in(d, seed, args, brd):
         if bad:
             return "BUILDFAIL", bad
     info = {o: read_elf(d / c.objs[o]) for o in range(len(c.objs))}
-    c.link_fz = list(c.order)
+    info["drv"] = read_elf(d / "drv.doj")
+    c.cmd_order = list(c.cmd)
     try:
         model(c, info)
         want = expected(c, info)
         why = None
     except Refuse as e:
         why = str(e)
-    rc, err, dxe, mp = link(c, d, "a", c.order, main_ldf, pp_extra)
+    rc, err, dxe, mp = link(c, d, "a", c.cmd, main_ldf, pp_extra)
     if rc == 101 or rc is None or (rc is not None and rc < 0):
         return "PANIC", f"seld exit {rc}\n{err}"
     if why is not None:
@@ -1454,21 +1843,21 @@ def one_case_in(d, seed, args, brd):
     bad = check_overlap(c, ldf, mp)
     if bad:
         return "OVERLAP", "\n".join(bad[:20])
-    bad = postlink_check(c, d, dxe, mp, c.order)
+    bad = postlink_check(c, d, dxe, mp, c.cmd)
     if bad:
         return "POSTLINK", "\n".join(bad[:20])
     why = dumpchk.check(dxe)
     if why:
         return "DUMP", why
     first = (dxe.read_bytes(), mp.read_bytes())
-    rc2, err2, dxe2, mp2 = link(c, d, "b", c.order)
+    rc2, err2, dxe2, mp2 = link(c, d, "b", c.cmd)
     if rc2 != 0 or (dxe2.read_bytes(), mp2.read_bytes()) != first:
         return "NONDET", f"the same link twice differs (exit {rc2})"
     # Another input order: the model again, for it.
-    if len(c.objs) > 1:
-        order = list(reversed(c.order))
+    if len(c.cmd) > 1:
+        order = list(reversed(c.cmd))
         c2 = copy.copy(c)
-        c2.link_fz = order
+        c2.cmd_order = order
         try:
             model(c2, info)
             want2 = expected(c2, info)
@@ -1520,14 +1909,14 @@ def run_probes(r, c, d, info):
         p = probe_case(r, c, kind)
         if p is None:
             continue
-        p.link_fz = list(c.order)
+        p.cmd_order = list(c.cmd)
         try:
             model(p, info)
             why = None
         except Refuse as e:
             why = str(e)
         (d / f"probe_{kind}.ldf").write_text(emit_ldf(r, p))
-        rc, err, dxe, mp = link(p, d, f"p_{kind}", c.order, f"probe_{kind}.ldf")
+        rc, err, dxe, mp = link(p, d, f"p_{kind}", c.cmd, f"probe_{kind}.ldf")
         if rc == 101 or rc is None or rc < 0:
             return "PANIC", f"probe {kind}: seld exit {rc}\n{err[-1500:]}"
         if why is not None:
@@ -1586,7 +1975,7 @@ def pp_probes(pr, c, d, main_ldf, extra):
     for name, what in (("probe_pp.ldf", f"misuse {key}"), ("probe_tok.ldf", f"token `{tok}`")):
         if name == "probe_pp.ldf" and ppgen.MISUSES[key][1] and host_pp(d, name)[0] == 0:
             return "BUILDFAIL", f"the host's cpp takes the misuse {key}"
-        rc, err, dxe, _ = link(c, d, "p_" + name[:-4], c.order, name, [x for x in extra if x != "-save-temps"])
+        rc, err, dxe, _ = link(c, d, "p_" + name[:-4], c.cmd, name, [x for x in extra if x != "-save-temps"])
         if rc == 101 or rc is None or rc < 0:
             return "PANIC", f"probe {what}: seld exit {rc}\n{err[-1500:]}"
         if not (rc == 255 and "seld: error:" in err and not dxe.exists()):
@@ -1637,6 +2026,9 @@ def ldf_breaks(r, c, text):
         ("incdeep", nested + text, {"fz_self.h": nested}, r"#include nested more than \d+ levels deep"),
         ("incbytes", "#include \"fz_bytes.h\"\n" + text, {"fz_bytes.h": b"// \xff\n"},
          r"cannot read included file `[^`]*fz_bytes\.h`: stream did not contain valid UTF-8"),
+        # seld has no -e: it always collects the sections of what it did
+        # not take from the command line (gc.rs), never of what it did.
+        ("opt_e", text, {}, r"unknown option: -e"),
     ]
 
 
@@ -1653,7 +2045,7 @@ def ldf_probes(r, c, d):
             else:
                 (d / f).write_text(body)
         (d / f"break_{name}.ldf").write_text(broken)
-        rc, err, dxe, _ = link(c, d, f"b_{name}", c.order, f"break_{name}.ldf")
+        rc, err, dxe, _ = link(c, d, f"b_{name}", c.cmd, f"break_{name}.ldf", ["-e"] if name == "opt_e" else [])
         if rc == 101 or rc is None or rc < 0:
             return "PANIC", f"break {name}: seld exit {rc}\n{err[-1500:]}"
         first = next((x for x in err.splitlines() if "seld: error:" in x), "")
