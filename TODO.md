@@ -218,14 +218,6 @@
    pragma, found by another seed of the same class): replay this seed
    on main first and drop the item if it builds.
 
-183. [tooling] pp_fuzz.py and ppfuzz.py (item 145) report as selcc
-   errors programs only GNU C takes: a variadic macro called with no
-   variadic argument (C99 6.10.3p4) and `, ## __VA_ARGS__`, which
-   selcc refuses as C99 asks; their host check runs gcc without
-   -std=c99 -pedantic-errors.  Check the host with both and drop what
-   either refuses, before they join a rotation.  Found by the
-   coverage survey, item 138 (pp_fuzz: 5 of 104 programs).
-
 184. [tooling] The coverage survey as a script: build the tools with
    -C instrument-coverage, run the tests, the corpus in selsim and
    each simulator-only lane for a set time, merge, and report per
