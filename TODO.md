@@ -88,17 +88,6 @@
    any warning or error about the ELF structure is a bug in the
    tool that wrote it.
 
-162. [tooling] Encodings never checked on the board.  xtest/
-   coverage.py --insn 2000 --asm 200000 (on e94d216e3's predecessor):
-   of 2009 decoder entries, insn_fuzz's generator reaches 1349, so 660
-   encodings are never run on the board against selsim; asm_fuzz
-   reaches 1673; 32 entries neither reaches (the T14d "(EX)" forms,
-   T4 and V32.3/V32.4 "(N, I)" offset forms, T3b "R = DM(Ia, Ma)",
-   the 48-bit and 32-bit NOP and "IF C NOP").  Extend insn_fuzz's
-   generator until it reaches every entry the board can run (state
-   which ones it cannot and why), add the 32 to asm_fuzz, and make
-   coverage.py's count part of the fuzzers' regular check.
-
 171. [tooling] Static and local initializer shapes no generator
    makes.  Coverage survey (item 138): emit_asm.rs's
    flatten_subword_aggregate_const_int (192 lines) never ran; with
