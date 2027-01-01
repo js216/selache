@@ -3,7 +3,7 @@
    sizeof(int): break; } default: return 11; } return x; }` returns 11,
    not 42 (main 0b74b4db3; selcc folds test_main to `R0 = 0xB`).  With
    the selector a parameter the code is right.  Found by the rewrite
-   lane (aerlien, run.py fuzz -s 3394355545 -n 2609 -p rewrite, a
+   lane (fuzz host, run.py fuzz -s 3394355545 -n 2609 -p rewrite, a
    mutant of cctest_switch_constant_sizeof_case).  Fix the
    constant-selector switch folding to find labels at any depth (C99
    6.8.4.2: a case label may be anywhere in the body), sweep every
@@ -16,7 +16,7 @@
    1560543734 -n 643 -p spe) mutates cctest_gcc_pr34099_2, whose
    functions read an uninitialized local: the host's answer (0x86) is
    chance; the board and selsim both give 0.  (b) emi
-   seed 3838135120 (aerlien, -s 3394355545 -n 39 -p emi) retypes
+   seed 3838135120 (fuzz host, -s 3394355545 -n 39 -p emi) retypes
    strcmpopt_5's sum of strcmp results to signed char: strcmp's
    magnitude is unspecified, the host libc's small values keep the
    sum positive, libsel's byte differences (98 + 99) wrap it.  Make
@@ -25,7 +25,7 @@
    several host runs, ASan; no narrowing retype of a value fed by a
    library call whose result is only sign-specified), and sweep for
    other corpus parents of either kind.  (c) spe seed 772667415
-   (aerlien, -s 24793101 -n 298 -p spe) makes gcc_dg_pr104198's
+   (fuzz host, -s 24793101 -n 298 -p spe) makes gcc_dg_pr104198's
    assert fail: the host aborts (0x86), libsel's sel_assert_fail
    exits 99 (0x63), so a mutant failing an assert always mismatches.
    Give both the same exit (or map one to the other in the lanes'
@@ -277,7 +277,7 @@
    three libFuzzer "Failed to find function __sanitizer_*" warnings,
    because they are built without ASan: an ASan build of selcc needed
    more than the 4 GB cap item 144 gave it (three tries killed); find
-   what the build needs (measure it on aerlien, which has room) or
+   what the build needs (measure it on a fuzz host with room) or
    make the ASan build of selcc lighter, and build the targets with
    ASan; (b) selelf's clippy warnings (pre-existing, seen in item 144).
    Fix each at its root; none may be silenced.
