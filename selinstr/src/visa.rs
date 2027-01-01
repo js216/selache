@@ -98,16 +98,8 @@ pub fn disassemble_visa(
         let width = visa_width(p1, p2);
 
         match width {
-            InstrWidth::W16 => {
-                let text = refused_16(decode_16(p1));
-                result.push(VisaLine {
-                    addr,
-                    raw: data[offset..offset + 2].to_vec(),
-                    text,
-                });
-                offset += 2;
-                addr = addr.wrapping_add(1);
-            }
+            // A 16-bit parcel went above.
+            InstrWidth::W16 => unreachable!("visa_width of a parcel that is not 16-bit"),
             InstrWidth::W32 => {
                 let word32 = (p1 as u32) << 16 | (p2 as u32);
                 crate::cover(32, word32 as u64);

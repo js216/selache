@@ -1547,6 +1547,74 @@ fn written_ureg(instr: &Instruction) -> Option<Ureg> {
     }
 }
 
+/// The condition an instruction carries, in its five-bit field.
+fn cond_field(instr: &Instruction) -> Option<u8> {
+    match *instr {
+        Instruction::Return { cond, .. }
+        | Instruction::Compute { cond, .. }
+        | Instruction::Branch { cond, .. }
+        | Instruction::BranchCompute { cond, .. }
+        | Instruction::ComputeLoadStore { cond, .. }
+        | Instruction::IndirectBranch { cond, .. }
+        | Instruction::JumpElseMove { cond, .. }
+        | Instruction::UregDagMove { cond, .. }
+        | Instruction::DagModify { cond, .. }
+        | Instruction::AddrSwitch { cond, .. }
+        | Instruction::RegisterSwap { cond, .. }
+        | Instruction::UregTransfer { cond, .. }
+        | Instruction::ImmShift { cond, .. }
+        | Instruction::ImmShiftMem { cond, .. }
+        | Instruction::SubWordMove { cond, .. }
+        | Instruction::ExclusiveMove { cond, .. } => Some(cond),
+        Instruction::DoUntil { term, .. } => Some(term),
+        _ => None,
+    }
+}
+
+/// The fields every form masks into the word refused when they do not
+/// fit it: a wider value used to lose its top bits, or spill into the
+/// next field, and encode another instruction without a word of
+/// warning.  A condition (and DO UNTIL's termination) is five bits, a
+/// universal register's code seven (the Ureg table of the Register
+/// Files chapter has no code from 0x80 up), BIT's system register five
+/// and Type 20a's stack operations seven.
+fn check_fields(instr: &Instruction) -> Result<(), EncodeError> {
+    if let Some(cond) = cond_field(instr) {
+        if cond > 31 {
+            return Err(EncodeError {
+                msg: format!("condition code {cond} out of range (0-31)"),
+            });
+        }
+    }
+    match *instr {
+        Instruction::LoadImm { ureg, .. }
+        | Instruction::UregDagMove { ureg, .. }
+        | Instruction::UregAbsAccess { ureg, .. } => check_ureg(ureg),
+        Instruction::URegMove { dest, src } => check_ureg(dest).and(check_ureg(src)),
+        Instruction::UregTransfer { src_ureg, dst_ureg, .. } => check_ureg(src_ureg).and(check_ureg(dst_ureg)),
+        Instruction::BitOp { sreg, .. } if sreg > 31 => Err(EncodeError {
+            msg: format!("BIT's system register code 0x{sreg:X} out of range (0-0x1F)"),
+        }),
+        Instruction::StackOp { ops } if ops > 0x7F => Err(EncodeError {
+            msg: format!("stack operation bits 0x{ops:X} are not Type 20a's"),
+        }),
+        Instruction::ImmShift { rn, rx, .. } => check_reg4("shift rn", rn).and(check_reg4("shift rx", rx)),
+        Instruction::ImmShiftMem { rn, rx, dreg, .. } => check_reg4("shift rn", rn)
+            .and(check_reg4("shift rx", rx))
+            .and(check_reg4("dreg", dreg)),
+        _ => Ok(()),
+    }
+}
+
+fn check_ureg(ureg: Ureg) -> Result<(), EncodeError> {
+    if ureg > 0x7F {
+        return Err(EncodeError {
+            msg: format!("universal register code 0x{ureg:X} out of range (0-0x7F)"),
+        });
+    }
+    Ok(())
+}
+
 pub fn encode_word(instr: &Instruction) -> Result<u64, EncodeError> {
     let w = encode_word_unrecorded(instr)?;
     crate::cover(48, w);
@@ -1568,6 +1636,7 @@ fn encode_word_unrecorded(instr: &Instruction) -> Result<u64, EncodeError> {
             msg: format!("R{r} is written twice in one instruction"),
         });
     }
+    check_fields(instr)?;
     match *instr {
         Instruction::Nop => Ok(0),
         Instruction::Idle => Ok(1u64 << 39),
@@ -3163,6 +3232,11 @@ fn encode_type15(
 ) -> Result<u64, EncodeError> {
     // A store takes a universal register from outside the addressing
     // DAG (UREGXDAG1/2 in the Type 15a table); a load may name any.
+    if i_reg > 7 {
+        return Err(EncodeError {
+            msg: format!("Type 15 I register index {i_reg} out of range (0-7)"),
+        });
+    }
     if write {
         refuse_same_dag("Type 15", pm, ureg)?;
     }
@@ -5409,5 +5483,250 @@ mod tests {
             0xC8
         );
         assert_eq!(shift_opcode(ShiftOp::Btst { rx: 1, ry: 2 }), 0xCC);
+    }
+
+    /// Every refusal of the encoder that no other test or fuzzer reached,
+    /// and the fields that used to be masked into the word unchecked,
+    /// each with its exact message, and beside it the same instruction
+    /// with the field just in range, which encodes: the pair pins the
+    /// boundary.
+    #[test]
+    fn every_encoder_refusal_names_its_fault() {
+        use Instruction as I;
+        let multi = |m| I::Compute { cond: 31, compute: ComputeOp::Multi(m) };
+        let mul_alu = |fp, mul_sel, alu_sel| {
+            multi(MultiOp::MulAlu { fp, mul_sel, alu_sel, rm: 0, ra: 1, rxm: 0, rym: 0, rxa: 0, rya: 0 })
+        };
+        let dual = |ra, rs, rx, ry| multi(MultiOp::DualAddSub { fp: false, ra, rs, rx, ry });
+        let mul = |op| I::Compute { cond: 31, compute: ComputeOp::Mul(op) };
+        let mr_acc = |acc| mul(MulOp::Fix { dst: MulDst::Mr(Mr::F), acc, m: MulMod::SSF, rx: 1, ry: 2 });
+        let int_round = MulMod { x_signed: true, y_signed: true, frac: false, round: true };
+        let shift_mem = |i_reg, m_reg| I::ImmShiftMem {
+            shift_type: 0,
+            sub_op: 0,
+            imm: 2,
+            rn: 1,
+            rx: 2,
+            len_hi: 0,
+            i_reg,
+            m_reg,
+            write: false,
+            dreg: 3,
+            cond: 31,
+        };
+        let abs = SubAddr::Abs { addr: 0x200 };
+        let sub_word = |cond| I::SubWordMove { width: SubWord::Bw, write: false, ureg: 0, addr: abs, cond };
+        let ex = |width, write, addr, cond| I::ExclusiveMove { width, write, ureg: 0, addr, cond };
+        let dag = SubAddr::Dag { pm: false, i_reg: 0, m_reg: 0, post_modify: false };
+        let imm = SubAddr::Imm { pm: false, i_reg: 0, offset: 1, post_modify: false };
+        let ret = |els, compute| I::Return { interrupt: false, cond: 4, delayed: false, lr: false, els, compute };
+        let add = ComputeOp::Alu(AluOp::Add { rn: 0, rx: 1, ry: 2 });
+        let branch = |offset| I::Branch {
+            call: false,
+            cond: 31,
+            target: BranchTarget::PcRelative(offset),
+            delayed: false,
+            la: false,
+            ci: false,
+        };
+        let type3 = |i_reg, m_reg| I::UregDagMove {
+            pm: false,
+            write: false,
+            ureg: 0,
+            i_reg,
+            m_reg,
+            cond: 31,
+            compute: None,
+            post_modify: false,
+            lw: false,
+        };
+        let type4 = |i_reg| I::ComputeLoadStore {
+            compute: None,
+            access: MemAccess { pm: false, write: false, i_reg, post_modify: false },
+            dreg: 0,
+            offset: 1,
+            cond: 31,
+        };
+        let do_loop = |counter, end_pc| I::DoLoop { counter, end_pc };
+        let type1 = |dm_i, dm_m, pm_i, pm_m| I::DualMove {
+            compute: None,
+            dm: DagAccess { write: false, i_reg: dm_i, m_reg: dm_m, dreg: 0 },
+            pm: DagAccess { write: false, i_reg: pm_i, m_reg: pm_m, dreg: 1 },
+        };
+        let modify = |i_reg, dst, width, bitrev| I::Modify { i_reg, dst, value: 1, width, bitrev };
+        let type7 = |i_reg, dst, m_reg| I::DagModify {
+            pm: false,
+            i_reg,
+            dst,
+            m_reg,
+            width: MemWidth::Normal,
+            cond: 31,
+            compute: None,
+        };
+        let type7d =
+            |src, dst| I::AddrSwitch { pm: false, breg: false, to_byte: true, src, dst, cond: 31, compute: None };
+        let type16 = |i_reg, m_reg| I::ImmStore { pm: false, i_reg, m_reg, value: 1 };
+        let type15 = |ureg| I::UregMemAccess { pm: false, i_reg: 0, write: false, lw: false, ureg, offset: 1 };
+        let type15_i = |i_reg| I::UregMemAccess { pm: false, i_reg, write: false, lw: false, ureg: 0, offset: 1 };
+        let shift = |rn, rx, cond| I::ImmShift { shift_type: 0, sub_op: 0, imm: 2, rn, rx, data_hi: 0, cond };
+        let shift_mem_d = |dreg| I::ImmShiftMem {
+            shift_type: 0,
+            sub_op: 0,
+            imm: 2,
+            rn: 1,
+            rx: 2,
+            len_hi: 0,
+            i_reg: 0,
+            m_reg: 0,
+            write: false,
+            dreg,
+            cond: 31,
+        };
+        let abs_ureg = |ureg| I::UregAbsAccess { pm: false, write: true, ureg, addr: 0x200, lw: false };
+        let store3 = |ureg| I::UregDagMove {
+            pm: false,
+            write: true,
+            ureg,
+            i_reg: 0,
+            m_reg: 0,
+            cond: 31,
+            compute: None,
+            post_modify: false,
+            lw: false,
+        };
+        let transfer = |src_ureg, dst_ureg| I::UregTransfer { src_ureg, dst_ureg, cond: 31, compute: None };
+        const UREG_0X80: &str = "universal register code 0x80 out of range (0-0x7F)";
+
+        // (refused, its message, the neighbour that encodes)
+        let cases: Vec<(I, &str, I)> = vec![
+            (mul_alu(false, 5, 0), "multifunction multiply selector out of range", mul_alu(false, 4, 0)),
+            (mul_alu(false, 0, 3), "multifunction ALU selector out of range", mul_alu(false, 0, 2)),
+            (mul_alu(true, 0, 8), "multifunction ALU selector out of range", mul_alu(true, 0, 7)),
+            (dual(16, 1, 2, 3), "dual add/subtract register out of range", dual(15, 1, 2, 3)),
+            (dual(0, 16, 2, 3), "dual add/subtract register out of range", dual(0, 15, 2, 3)),
+            (dual(0, 1, 16, 3), "dual add/subtract register out of range", dual(0, 1, 15, 3)),
+            (dual(0, 1, 2, 16), "dual add/subtract register out of range", dual(0, 1, 2, 15)),
+            (I::BitOp { op: 5, sreg: 0, data: 1 }, "invalid BIT operation 5", I::BitOp { op: 4, sreg: 0, data: 1 }),
+            (I::CacheOp { ops: 0 }, "cache operation bits 0x0 are not Type 20a's", I::CacheOp { ops: 1 }),
+            (I::CacheOp { ops: 0x20 }, "cache operation bits 0x20 are not Type 20a's", I::CacheOp { ops: 0x1F }),
+            (
+                I::CJumpPc { offset: 1 << 23 },
+                "CJUMP's PC-relative offset 8388608 does not fit 24 bits",
+                I::CJumpPc { offset: (1 << 23) - 1 },
+            ),
+            (
+                I::CJumpPc { offset: -(1 << 23) - 1 },
+                "CJUMP's PC-relative offset -8388609 does not fit 24 bits",
+                I::CJumpPc { offset: -(1 << 23) },
+            ),
+            (shift_mem(16, 8), "Type 6a takes I0-I7 with M0-M7 or I8-I15 with M8-M15, not I16, M8", shift_mem(15, 8)),
+            (shift_mem(8, 16), "Type 6a takes I0-I7 with M0-M7 or I8-I15 with M8-M15, not I8, M16", shift_mem(8, 15)),
+            (shift_mem(0, 8), "Type 6a takes I0-I7 with M0-M7 or I8-I15 with M8-M15, not I0, M8", shift_mem(0, 7)),
+            (shift_mem(8, 7), "Type 6a takes I0-I7 with M0-M7 or I8-I15 with M8-M15, not I8, M7", shift_mem(8, 8)),
+            (sub_word(0), "an absolute byte or short-word access has no condition", sub_word(31)),
+            (
+                ex(ExWidth::Sub(SubWord::Bwse), true, abs, 31),
+                "a store has no (BWSE,EX)",
+                ex(ExWidth::Sub(SubWord::Bw), true, abs, 31),
+            ),
+            (
+                ex(ExWidth::Sub(SubWord::Swse), true, dag, 31),
+                "a store has no (SWSE,EX)",
+                ex(ExWidth::Sub(SubWord::Swse), false, dag, 31),
+            ),
+            (ex(ExWidth::Nw, false, abs, 0), "an absolute exclusive access has no condition", ex(ExWidth::Nw, false, abs, 31)),
+            (
+                ex(ExWidth::Nw, false, imm, 31),
+                "an access at an immediate offset has no (EX) (Type 4d has no ex bit)",
+                ex(ExWidth::Nw, false, dag, 31),
+            ),
+            (
+                ex(ExWidth::Lw, false, imm, 31),
+                "an access at an immediate offset has no (LW,EX) (Type 4d has no ex bit)",
+                ex(ExWidth::Lw, false, dag, 31),
+            ),
+            (
+                mr_acc(MulAcc::Add(Mr::B)),
+                "a multiply-accumulate into MRF or MRB reads the same register, and only a fractional product rounds",
+                mr_acc(MulAcc::Add(Mr::F)),
+            ),
+            (
+                mul(MulOp::mul(0, 1, 2, int_round)),
+                "a multiply-accumulate into MRF or MRB reads the same register, and only a fractional product rounds",
+                mul(MulOp::mul(0, 1, 2, MulMod::SSFR)),
+            ),
+            (ret(true, None), "an ELSE needs a compute after it", ret(true, Some(add))),
+            (branch(1 << 23), "PC-relative offset 8388608 does not fit 24 bits", branch((1 << 23) - 1)),
+            (branch(-(1 << 23) - 1), "PC-relative offset -8388609 does not fit 24 bits", branch(-(1 << 23))),
+            (type3(8, 0), "Type 3 I register index 8 out of range (0-7)", type3(7, 0)),
+            (type3(0, 8), "Type 3 M register 8 out of range (0-7)", type3(0, 7)),
+            (type4(8), "I register index 8 out of range (0-7)", type4(7)),
+            (
+                do_loop(LoopCounter::Immediate(1), 0x100_0000),
+                "loop end address 0x1000000 exceeds 24 bits",
+                do_loop(LoopCounter::Immediate(1), 0xFF_FFFF),
+            ),
+            (
+                do_loop(LoopCounter::Ureg(0x80), 0x100),
+                "loop counter register 0x80 out of range",
+                do_loop(LoopCounter::Ureg(0x7F), 0x100),
+            ),
+            (type1(8, 0, 0, 0), "DM I register 8 out of range (0-7)", type1(7, 0, 0, 0)),
+            (type1(0, 8, 0, 0), "DM M register 8 out of range (0-7)", type1(0, 7, 0, 0)),
+            (type1(0, 0, 8, 0), "PM I register 8 out of range (0-7)", type1(0, 0, 7, 0)),
+            (type1(0, 0, 0, 8), "PM M register 8 out of range (0-7)", type1(0, 0, 0, 7)),
+            (
+                modify(16, 15, MemWidth::Normal, false),
+                "I register index 16/15 out of range (0-15)",
+                modify(15, 15, MemWidth::Normal, false),
+            ),
+            (
+                modify(15, 16, MemWidth::Normal, false),
+                "I register index 15/16 out of range (0-15)",
+                modify(15, 15, MemWidth::Normal, false),
+            ),
+            (modify(0, 8, MemWidth::Normal, false), "I8 = MODIFY(I0, ...) crosses DAGs", modify(0, 7, MemWidth::Normal, false)),
+            (modify(8, 7, MemWidth::Normal, false), "I7 = MODIFY(I8, ...) crosses DAGs", modify(8, 15, MemWidth::Normal, false)),
+            (modify(0, 1, MemWidth::Nw, true), "BITREV has no scaled form", modify(0, 1, MemWidth::Normal, true)),
+            (modify(0, 1, MemWidth::Sw, true), "BITREV has no scaled form", modify(0, 1, MemWidth::Sw, false)),
+            (type7(8, 0, 0), "Type 7 register index out of range (I8, I0, M0)", type7(7, 0, 0)),
+            (type7(0, 8, 0), "Type 7 register index out of range (I0, I8, M0)", type7(0, 7, 0)),
+            (type7(0, 0, 8), "Type 7 register index out of range (I0, I0, M8)", type7(0, 0, 7)),
+            (type7d(8, 0), "Type 7d register index out of range (8, 0)", type7d(7, 0)),
+            (type7d(0, 8), "Type 7d register index out of range (0, 8)", type7d(0, 7)),
+            (type16(8, 0), "Type 16 I register index 8 out of range (0-7)", type16(7, 0)),
+            (type16(0, 8), "Type 16 M register index 8 out of range (0-7)", type16(0, 7)),
+            (type15(0x80), "Type 15 ureg 0x80 out of range", type15(0x7F)),
+            (type15_i(8), "Type 15 I register index 8 out of range (0-7)", type15_i(7)),
+            // Fields that used to be masked into the word.
+            (I::Compute { cond: 32, compute: add }, "condition code 32 out of range (0-31)", I::Compute { cond: 31, compute: add }),
+            (I::DoUntil { addr: 2, term: 32 }, "condition code 32 out of range (0-31)", I::DoUntil { addr: 2, term: 31 }),
+            (shift(1, 2, 32), "condition code 32 out of range (0-31)", shift(1, 2, 31)),
+            (shift(16, 2, 31), "shift rn register index 16 out of range (0-15)", shift(15, 2, 31)),
+            (shift(1, 16, 31), "shift rx register index 16 out of range (0-15)", shift(1, 15, 31)),
+            (shift_mem_d(16), "dreg register index 16 out of range (0-15)", shift_mem_d(15)),
+            (I::LoadImm { ureg: 0x80, value: 1 }, UREG_0X80, I::LoadImm { ureg: 0x7F, value: 1 }),
+            (abs_ureg(0x80), UREG_0X80, abs_ureg(0x7F)),
+            (store3(0x80), UREG_0X80, store3(0x7F)),
+            (I::URegMove { dest: 0x80, src: 0 }, UREG_0X80, I::URegMove { dest: 0x7F, src: 0 }),
+            (I::URegMove { dest: 0, src: 0x80 }, UREG_0X80, I::URegMove { dest: 0, src: 0x7F }),
+            (transfer(0x80, 0), UREG_0X80, transfer(0x7F, 0)),
+            (transfer(0, 0x80), UREG_0X80, transfer(0, 0x7F)),
+            (
+                I::BitOp { op: 0, sreg: 32, data: 1 },
+                "BIT's system register code 0x20 out of range (0-0x1F)",
+                I::BitOp { op: 0, sreg: 31, data: 1 },
+            ),
+            (I::StackOp { ops: 0x80 }, "stack operation bits 0x80 are not Type 20a's", I::StackOp { ops: 0x7F }),
+        ];
+        for (refused, msg, neighbour) in cases {
+            match encode_word(&refused) {
+                Err(e) => assert_eq!(e.to_string(), msg, "{refused:?}"),
+                Ok(w) => panic!("{refused:?} encoded as {w:012X}, not refused with {msg:?}"),
+            }
+            if let Err(e) = encode_word(&neighbour) {
+                panic!("{neighbour:?}, the in-range neighbour of {refused:?}, is refused: {e}");
+            }
+        }
     }
 }

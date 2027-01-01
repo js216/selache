@@ -3846,8 +3846,9 @@ fn emit_extract_byte_field(instrs: &mut Vec<MachInstr>, dst: u32, src: u32, inde
         reloc: None,
     };
     instrs.push(MachInstr::compute_pass(word, src));
-    // BTST index BY 2.
-    instrs.push(shift(3, 3, 2, index, index, 0, target::COND_TRUE));
+    // BTST index BY 2: it writes no register, so its rn is 0 (the
+    // allocator leaves the field alone), as selas writes it.
+    instrs.push(shift(3, 3, 2, 0, index, 0, target::COND_TRUE));
     instrs.push(MachInstr {
         instr: Instruction::Compute {
             cond: target::COND_NOT_SZ,

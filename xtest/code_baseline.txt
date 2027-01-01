@@ -2081,12 +2081,12 @@ cctest_cproc_wchar_sign <data> 59d57b6ecf 7
 cctest_cproc_wchar_sign test_main 1fe9b1ed24 9
 cctest_cproc_while_condition <data> 1ce1d5f996 17
 cctest_cproc_while_condition test_main 7401017c74 77
-cctest_crc_gentab_empty <data> f0d44c6993 317
-cctest_crc_gentab_empty test_main 932bcc8535 114
+cctest_crc_gentab_empty <data> 7f7d8acd0d 317
+cctest_crc_gentab_empty test_main 3895f3f713 110
 cctest_crc_helper_body <data> 4c1d080947 293
 cctest_crc_helper_body test_main e111f0115f 17
-cctest_crc_table_ungenerated <data> bcfac579dc 317
-cctest_crc_table_ungenerated test_main 932bcc8535 114
+cctest_crc_table_ungenerated <data> f0f1926b0c 317
+cctest_crc_table_ungenerated test_main 3895f3f713 110
 cctest_creal_fn <data> e862e8410a 13
 cctest_creal_fn test_main bdd16a1152 28
 cctest_crealf_fn <data> e862e8410a 13
