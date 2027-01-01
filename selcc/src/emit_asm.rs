@@ -7328,12 +7328,36 @@ fn emit_function_with(
     // Kept or marked by either reuse, the loads make this compilation one
     // to compare (`emit_function_instrs`).
     let marked = crate::avail::take_left() > 0;
+    // SELCC_MCHECK: the code as selected, for the allocation's check.
+    let selected = crate::mcheck::enabled().then(|| (isel_result.instrs.clone(), isel_result.reloads.clone()));
     let (allocated, _spill_count, alloc_map) = if graph_allocator_for(&func.name) {
         crate::gra::try_allocate(std::mem::take(&mut isel_result.instrs), num_params, reserves_r1, &isel_result.label_positions, &isel_result.reloads)
             .ok_or(Error::SimdRetry)?
     } else {
         allocator(&isel_result.instrs, num_params, reserves_r1, &isel_result.label_positions)
     };
+    if let Some((selected, reloads)) = &selected {
+        if let Err(e) =
+            crate::mcheck::check_alloc(&func.name, selected, &isel_result.label_positions, &allocated, &alloc_map, num_params, reloads)
+        {
+            if std::env::var("SELCC_MCHECK").as_deref() == Ok("verbose") {
+                eprintln!("=== selected ===");
+                for (i, mi) in selected.iter().enumerate() {
+                    let at: Vec<u32> = isel_result.label_positions.iter().filter(|p| p.1 == i).map(|p| p.0).collect();
+                    eprintln!("{i:5} -> {:5} {at:?} {:?}", alloc_map.get(i).copied().unwrap_or(usize::MAX), mi.instr);
+                }
+                eprintln!("=== allocated ===");
+                for (i, mi) in allocated.iter().enumerate() {
+                    eprintln!("{i:5} {:?}", mi.instr);
+                }
+            }
+            panic!("mcheck: {e}");
+        }
+        if std::env::var("SELCC_MCHECK").as_deref() == Ok("stats") {
+            let (unset, checked) = crate::mcheck::alloc_stats();
+            eprintln!("mcheck alloc: {} uses checked, {} unset", checked, unset);
+        }
+    }
     if std::env::var("SELCC_DEBUG_FN").ok().as_deref() == Some(func.name.as_str()) {
         eprintln!("=== {} after regalloc ===", func.name);
         for (i, mi) in allocated.iter().enumerate() {
@@ -7397,17 +7421,19 @@ fn emit_function_with(
     adjusted = if skipping("fallthrough_frame_reload") {
         adjusted
     } else {
-        eliminate_fallthrough_frame_reload(&adjusted, &mut label_map)
+        mchecked("fallthrough_frame_reload", &func.name, adjusted, &mut label_map, |c, l| eliminate_fallthrough_frame_reload(c, l))
     };
     adjusted = if skipping("dead_adjacent_load_imms") {
         adjusted
     } else {
-        eliminate_dead_adjacent_load_imms(&adjusted, &mut label_map)
+        mchecked("dead_adjacent_load_imms", &func.name, adjusted, &mut label_map, |c, l| eliminate_dead_adjacent_load_imms(c, l))
     };
     adjusted = if skipping("frameaddr_spill_to_hidden_arg") {
         adjusted
     } else {
-        forward_frameaddr_spill_to_hidden_arg(&adjusted, &mut label_map)
+        mchecked("frameaddr_spill_to_hidden_arg", &func.name, adjusted, &mut label_map, |c, l| {
+            forward_frameaddr_spill_to_hidden_arg(c, l)
+        })
     };
     let debug_fn = std::env::var("SELCC_DEBUG_FN").ok().as_deref() == Some(func.name.as_str());
     if debug_fn {
@@ -7420,12 +7446,11 @@ fn emit_function_with(
     let mut optimized = if skipping("copies") || crate::switches::off("pass_elision") {
         adjusted
     } else {
-        let mut o = eliminate_copies(&adjusted, &mut label_map);
-        drop(adjusted);
+        let mut o = mchecked("copies", &func.name, adjusted, &mut label_map, |c, l| eliminate_copies(c, l));
         loop {
             let before = o.len();
-            o = eliminate_dead_copies(&o, &mut label_map);
-            o = eliminate_copies(&o, &mut label_map);
+            o = mchecked("dead_copies", &func.name, o, &mut label_map, |c, l| eliminate_dead_copies(c, l));
+            o = mchecked("copies", &func.name, o, &mut label_map, |c, l| eliminate_copies(c, l));
             if o.len() == before {
                 break;
             }
@@ -7436,29 +7461,33 @@ fn emit_function_with(
     optimized = if crate::switches::off("index_reuse") {
         optimized
     } else {
-        reuse_scratch_index(&optimized, &mut label_map)
+        mchecked("index_reuse", &func.name, optimized, &mut label_map, |c, l| reuse_scratch_index(c, l))
     };
     // SELCC_NO=early_index: I4 set right before the access through it.
     optimized = if crate::switches::off("early_index") {
         optimized
     } else {
-        early_scratch_index(&optimized, &label_map)
+        mchecked("early_index", &func.name, optimized, &mut label_map, |c, l| early_scratch_index(c, l))
     };
     // SELCC_NO=if_convert: a branch around a few register operations.
     optimized = if crate::switches::off("if_convert") {
         optimized
     } else {
-        if_convert(&optimized, &mut label_map, &used_callee_saved)
+        mchecked("if_convert", &func.name, optimized, &mut label_map, |c, l| if_convert(c, l, &used_callee_saved))
     };
     // SELCC_NO=m_wait_fill: a compute after a gather stays after it.
-    optimized = if crate::switches::off("m_wait_fill") { optimized } else { fill_m_waits(&optimized, &label_map) };
+    optimized = if crate::switches::off("m_wait_fill") {
+        optimized
+    } else {
+        mchecked("m_wait_fill", &func.name, optimized, &mut label_map, |c, l| fill_m_waits(c, l))
+    };
     // SELCC_NO=fuse: nothing merged; multifunction is gated in `pack`.
     optimized = if crate::switches::off("fuse") {
         optimized
     } else if skipping("pack") {
         pack_multifunction(&optimized, &mut label_map)
     } else {
-        crate::pack::pack(&optimized, &mut label_map, &apart_kernels)
+        mchecked("pack", &func.name, optimized, &mut label_map, |c, l| crate::pack::pack(c, l, &apart_kernels))
     };
     // The blocks merged above leave labels nothing jumps to.
     drop_unnamed_labels(&optimized, &mut label_map);
@@ -7466,7 +7495,7 @@ fn emit_function_with(
     optimized = if crate::switches::off("early_conditions") {
         optimized
     } else {
-        early_conditions(&optimized, &label_map)
+        mchecked("early_conditions", &func.name, optimized, &mut label_map, |c, l| early_conditions(c, l))
     };
     // SELCC_NO=spill_order: the spill slots stay where they spilled.
     optimized = if crate::switches::off("spill_order") {
@@ -7496,12 +7525,14 @@ fn emit_function_with(
     optimized = if crate::switches::off("simd_edges") {
         optimized
     } else {
-        crate::simd::fill_mode_slots(&optimized, &mut label_map)
+        mchecked("simd_edges", &func.name, optimized, &mut label_map, |c, l| crate::simd::fill_mode_slots(c, l))
     };
-    optimized = drop_empty_hw_loops(&optimized, &mut label_map);
-    optimized = pad_loop_ends(&optimized, &mut label_map);
-    optimized = pad_loop_tops_in_pieces(&optimized, &mut label_map, &used_callee_saved);
-    optimized = split_shared_loop_ends(&optimized, &mut label_map);
+    optimized = mchecked("drop_empty_hw_loops", &func.name, optimized, &mut label_map, |c, l| drop_empty_hw_loops(c, l));
+    optimized = mchecked("pad_loop_ends", &func.name, optimized, &mut label_map, |c, l| pad_loop_ends(c, l));
+    optimized = mchecked("pad_loop_tops", &func.name, optimized, &mut label_map, |c, l| {
+        pad_loop_tops_in_pieces(c, l, &used_callee_saved)
+    });
+    optimized = mchecked("split_shared_loop_ends", &func.name, optimized, &mut label_map, |c, l| split_shared_loop_ends(c, l));
     if let Some(msg) = crate::simd::mode_slot_fault(&optimized) {
         return Err(Error::Compile { msg: format!("{}: internal: {msg}", func.name) });
     }
@@ -7675,6 +7706,24 @@ fn emit_function_with(
 /// statement by `IrOp::Ret` in isel. Returned indices are in ascending
 /// order and never overlap (the scanner skips past each matched
 /// sequence before looking for the next).
+/// Run the post-allocation pass `f` on `code`, and with SELCC_MCHECK set
+/// check what it made against what it was given (`mcheck`).
+fn mchecked(
+    pass: &str,
+    func: &str,
+    code: Vec<MachInstr>,
+    labels: &mut HashMap<Label, usize>,
+    f: impl FnOnce(&[MachInstr], &mut HashMap<Label, usize>) -> Vec<MachInstr>,
+) -> Vec<MachInstr> {
+    if !crate::mcheck::enabled() {
+        return f(&code, labels);
+    }
+    let before = labels.clone();
+    let out = f(&code, labels);
+    crate::mcheck::check_or_panic(pass, func, &code, &before, &out, labels);
+    out
+}
+
 fn find_return_sequence_starts(body: &[MachInstr]) -> Vec<usize> {
     let mut starts = Vec::new();
     let mut i = 0;

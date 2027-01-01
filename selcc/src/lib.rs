@@ -22,6 +22,7 @@ pub mod lex;
 pub mod loops;
 pub mod lower;
 pub mod mach;
+pub mod mcheck;
 pub mod pack;
 pub mod parse;
 pub mod preproc;
