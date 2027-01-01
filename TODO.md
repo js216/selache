@@ -128,25 +128,6 @@
    extraction over double, long long and _Complex locals, globals
    and fields.  Found by the coverage survey, item 138.
 
-176. [tooling] The assembler's and the linker's preprocessors.
-   Coverage survey (item 138): selas's #include (handle_include,
-   resolve_include) never ran, nor its directive line continuation,
-   #ifndef, comparisons in #if and `##`; seld's LDF #include never
-   ran, nor its block comments, macro expansion in the lexer, the
-   `[`, `]`, `==`, `!=`, `<=`, `>=`, `&&` and `||` tokens, and its
-   #elif/#else/#endif misuse errors: 160 and 257 lines.  asmdir_fuzz
-   and link_fuzz write no preprocessor directives.  Make asmdir_fuzz
-   emit them (an included generated file, #if over every operator,
-   continued lines, `##`), checked against the host cpp where the
-   rules agree, and link_fuzz write its LDF through #include,
-   #define and #if with every operator, plus each misuse the
-   preprocessors must refuse.  Found by the coverage survey, item
-   138.
-   Item 174's option tests now run selas's #include (quoted, <>,
-   through a macro, missing and malformed, which were a warning and
-   silently dropped and are errors now) and seld's LDF #include
-   through -i and -I.
-
 177. [tooling] seldump on images, archives and foreign sections.
    Coverage survey (item 138): 638 of seldump's 1990 lines never
    ran: all DWARF dumping (no tool writes .debug_ sections),
@@ -253,6 +234,12 @@
    (SELCC_SKIP_PEEPHOLE), so pack_multifunction now runs; 2289
    olevels builds in selsim passed.  Whether its last step is reached
    is for the survey rerun.
+   Item 176: asmdir_fuzz writes 40 % of its modules and link_fuzz
+   half its descriptions through the preprocessor's directives
+   (xtest/ppgen.py), checked against gcc -E, plus each misuse both
+   must refuse; selas and seld now share a C99 #if evaluator
+   (selelf::ppexpr) and refuse bad #define, #else and #include
+   forms.  Whether every listed line runs is for the survey rerun.
 
 182. [tooling] emi_fuzz.py puts a mutation's `static const volatile`
    object right after a `#pragma section`, so the pragma places the
