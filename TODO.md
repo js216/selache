@@ -77,9 +77,10 @@
 # New items (other)
 
 248. [tooling] selelf::cpu_time::growth_tells_linear_from_quadratic
-   failed once in a full test run under heavy load (a quadratic
-   measured 7.3, under the 7.0 bound linear() uses: the two bounds
-   overlap).  f167705ed alternates the runs of the two sizes, but the
+   failed once in a full test run under heavy load: quadratic work
+   grew only 7.3 times for four times the input (the test wants over
+   10, about 16 expected), so a quadratic pass could slip under the
+   7.0 bound linear() uses.  f167705ed alternates the runs of the two sizes, but the
    cause is unconfirmed.  Measure the spread of growth() for linear
    and quadratic work under load, find why CPU time varies that much,
    and set the bounds from the measured spread so that neither a
