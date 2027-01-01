@@ -1,3 +1,14 @@
+232. [correctness] A compound division of a negative int constant by
+   an unsigned constant folds to the wrong value: `int t = -18446;
+   t /= 511u;` must give (2^32 - 18446) / 511 = 0x803FFB, selcc
+   stores 0x100803DD (about 2^37 / 511: the dividend is taken wider
+   than 32 bits) (main d9f4749d8).  Found by the opmatrix lane (fuzz
+   host, run.py fuzz -s 2710511558 -n 1910 -p opmatrix; line 13 of
+   new_directed.py --gen opmatrix --seed 326438492).  Fix the fold,
+   sweep every compound operator and every fold of mixed
+   signed/unsigned int operands (/, %, >>, comparisons) for the
+   same usual-arithmetic-conversion slip (C99 6.3.1.8, 6.5.16.2).
+
 # New items (from fuzzing)
 
 230. [sim] Intermittent insn_fuzz DIFFs that pass on every rerun:
