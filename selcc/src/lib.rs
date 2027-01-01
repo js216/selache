@@ -20352,6 +20352,23 @@ mod tests {
     /// block0 thunk, which is how cold code is kept out of L1.  A data
     /// section cannot hold code, and main stays where startup jumps.
     #[test]
+    fn a_void_initializer_item_is_refused() {
+        let head = "void v(void); struct S { int a, b; };\n";
+        for body in [
+            "int f(void) { int a[2] = {1, v()}; return a[0]; }",
+            "int f(void) { struct S t = {1, v()}; return t.a; }",
+            "int f(void) { struct S t = {.b = v()}; return t.a; }",
+            "int f(void) { struct S t[1] = {1, v()}; return t[0].a; }",
+            "int f(void) { int x = {v()}; return x; }",
+            "int f(void) { return (int[]){1, v()}[0]; }",
+        ] {
+            let src = format!("{head}{body}\n");
+            let e = crate::compile_to_asm(&src, "v.c", &Default::default()).unwrap_err().to_string();
+            assert!(e.contains("v.c:2:") && e.contains("initialized from a void value"), "{body}: {e}");
+        }
+    }
+
+    #[test]
     fn diagnostics_past_the_parser_are_at_their_expression() {
         // Each broken constraint on the third line, in an expression its
         // statement began on the second.

@@ -2567,7 +2567,7 @@ fn check_constraints(ctx: &LowerCtx, expr: &Expr) -> Result<()> {
         if matches!(list.as_ref(), Expr::InitList(_)) {
             let mut leaves = Vec::new();
             init_leaves(ctx, lit_ty, list, &mut leaves);
-            if let Some(why) = leaves.into_iter().find_map(|(t, v)| assignment_violation(ctx, &t, v).map(|why| initializer_violation(ctx, &t, why))) {
+            if let Some(why) = leaves.into_iter().find_map(|(t, v)| leaf_violation(ctx, &t, v, true)) {
                 return Err(Error::Compile { msg: why.to_string() });
             }
         }
@@ -3239,6 +3239,17 @@ fn initializer_violation(ctx: &LowerCtx, to: &Type, why: &'static str) -> &'stat
 }
 
 const STRUCT_MISFIT: &str = "a structure or union and an incompatible type (C99 6.5.16.1p1)";
+
+/// Why `value`, a scalar or structure of an initializer (`init_leaves`),
+/// may not initialize its object of type `to`, an item of a brace list
+/// if `in_list`: as by assignment (C99 6.7.8p11, p13), so no void value,
+/// which a declaration's lone initializer is checked for on its own.
+fn leaf_violation(ctx: &LowerCtx, to: &Type, value: &Expr, in_list: bool) -> Option<&'static str> {
+    if in_list && operand_type(ctx, value).is_some_and(|t| matches!(resolve_type(&t, ctx).unqualified(), Type::Void)) {
+        return Some("an element or member initialized from a void value (C99 6.7.8p11, 6.5.16.1p1)");
+    }
+    assignment_violation(ctx, to, value).map(|why| initializer_violation(ctx, to, why))
+}
 
 /// Why `value` may not be assigned to an object of type `to` (C99
 /// 6.5.16.1p1), the constraint an initializer and a `return` share too.
@@ -5060,7 +5071,7 @@ fn lower_stmt_inner(ctx: &mut LowerCtx, stmt: &Stmt) -> Result<()> {
             init_leaves(ctx, ty, e, &mut leaves);
             leaves
                 .into_iter()
-                .find_map(|(t, v)| assignment_violation(ctx, &t, v).map(|why| (v, initializer_violation(ctx, &t, why))))
+                .find_map(|(t, v)| leaf_violation(ctx, &t, v, matches!(e, Expr::InitList(_))).map(|why| (v, why)))
                 .map_or(Ok(()), |(v, why)| Err(bad_in(ctx, e, v, why.to_string())))
         });
         match shadowed {
