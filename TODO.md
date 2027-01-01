@@ -1,11 +1,3 @@
-223. [correctness] seld: a RESERVE_EXPAND with a minimum length
-   after a RESERVE of the same name makes the reserve run past its
-   memory: the minimum is counted from the first block's start, so
-   `RESERVE(h, l = 0x100, 8)` then `RESERVE_EXPAND(h, l, 0x1000, 8)`
-   in a 64 KB memory gives a 0x10F00-byte reserve (a stack set up
-   over memory that is not there).  Found by item 216 (a directed
-   test for item 140's mutant 223).
-
 226. [correctness] A volatile read in an inner loop unrolled early
    is merged with an equal one in the same copy: `va[acc % 2u] =
    (char)(va[acc % 2u] ^ va[acc % 2u]);` over a volatile char array
@@ -53,26 +45,6 @@
    holds it (item 199, 3c5e55635): those have no line of their own.
    Give call arguments and initializer lists a line per item (about
    100 places use the Vec<Expr>), then move such diagnostics.
-
-216. [tooling] selcc and seld code that no test pins: item 140's
-   mutants changed it and every check passed (the crate's tests, the
-   downstream crates' tests, 118 corpus cases in selsim, the C, asm,
-   link and object fuzz lanes).  Each could hide wrong code.  Write a
-   directed test for each that fails with the change: simd.rs pair(),
-   the broadcast-or-loaded test (`||` as `&&`); simd.rs, the second
-   pass's own loads in an outer-loop pair (offset +4 as -4); loops.rs
-   each_hardware_loop_in_pieces, its fresh-label bound, and fixed_base;
-   ir.rs renumber_vregs dropping an operand; lib.rs
-   collect_unsafe_aggregate_local_names on nested aggregates; ir_opt.rs
-   flags_live_after, a compare's flags taken as dead; emit_asm.rs
-   spills_into_reach, a conditional or high-register access moved as a
-   plain one, and source_regs' return register on a direct call;
-   regalloc.rs rewrite, its fixed register test (`&` as `|`) and its
-   R2-from-frame-pointer test, and collect_multi_refs' fourth operand
-   (rya + 12); seld layout.rs, a RESERVE then RESERVE_EXPAND losing the
-   larger length.  Run `xtest/srcmut.py` on each file afterwards: its
-   mutant must die.  Found by item 140 (mutants 35 85 91 107 115 122
-   139 140 141 149 150 163 223).
 
 217. [tooling] selsim's board hazard models have no test of their
    own: item 140's mutants in machine.rs sf_dag_after, glitch_apply,
