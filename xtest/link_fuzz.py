@@ -57,14 +57,23 @@ a random order.
 4. The same image on the board must print them too (not with --sim).
 5. postlink.py must find the image to hold exactly what the objects
    hold, every relocation computed again, word-addressed data too.
+6. Half the cases link through the description written again with the
+   preprocessor's directives (ppgen.py: included files, #if over every
+   operator, #ifdef, macros, pasting, continued lines, comments), which
+   must change nothing: seld's preprocessed text (-save-temps) must
+   hold the tokens the host's cpp makes of the plain description.  Each
+   case also links a misuse of the directives and a token no construct
+   takes, which seld must refuse.
 
 -s seeds case 0 (random unless given, always printed); case i uses
 SEED+i.  --forever keeps going, one line per case to LOG (default
 build/link_fuzz.log): time, seed, verdict and, for a failure, why.  The
 verdicts: PASS, REFUSED (seld refused, as the model said it must),
 MAPDIFF, SYMDIFF (the image's symbol table), POSTLINK, BADREFUSAL (seld refused what the model links, or linked what
-it must refuse), PANIC, OVERLAP, NONDET, SIMFAIL, BOARDFAIL, BUILDFAIL
-(the generated inputs did not assemble or compile: a fuzzer bug).
+it must refuse), PANIC, OVERLAP, NONDET, SIMFAIL, BOARDFAIL, PPDIFF
+(seld's preprocessor made other tokens than the host's cpp), BUILDFAIL
+(the generated inputs did not assemble or compile, or the host's cpp
+disagrees with the generator: a fuzzer bug).
 --keep DIR keeps each case's files in DIR/sSEED; --tmp DIR puts the
 work directories there.  $SELD, if set, is the seld under test; $BOARD
 as for board.py.
@@ -84,6 +93,7 @@ import time
 from pathlib import Path
 import scratch
 import postlink
+import ppgen
 
 scratch.private_tmpdir()
 
@@ -1258,13 +1268,13 @@ def build(c, d, r):
     return True, ""
 
 
-def link(c, d, tag, order, ldf="fz.ldf"):
+def link(c, d, tag, order, ldf="fz.ldf", extra=()):
     """seld's exit status, stderr, and the paths of image and map."""
     dxe, mp = d / f"{tag}.dxe", d / f"{tag}.map"
     for f in (dxe, mp):
         f.unlink(missing_ok=True)
     log = []
-    rc = tool([SELD, "-proc", PROC, "-T", d / ldf, "-Map", mp, "-o", dxe, d / "drv.doj",
+    rc = tool([SELD, "-proc", PROC, *extra, "-T", d / ldf, "-Map", mp, "-o", dxe, d / "drv.doj",
                *[d / c.objs[o] for o in order], ARCHIVE], log)
     return rc, "".join(log), dxe, mp
 
@@ -1398,6 +1408,18 @@ def one_case_in(d, seed, args, brd):
         return "BUILDFAIL", log[-2000:]
     ldf = emit_ldf(r, c)
     (d / "fz.ldf").write_text(ldf)
+    # Half the cases link through the description written again with the
+    # preprocessor's directives (its own random source: the rest of the
+    # case is what it is without).
+    pr = random.Random(f"pp:{seed}")
+    main_ldf, pp_extra = "fz.ldf", []
+    if pr.random() < 0.5:
+        main_ldf, pp_extra = "fzp.ldf", ["-I", d / "inc", "-save-temps"]
+        (d / "inc").mkdir(exist_ok=True)
+        (d / main_ldf).write_text(ppgen.Wrap(pr, d, "l").text(ldf.split("\n")))
+        bad = host_check(d, main_ldf)
+        if bad:
+            return "BUILDFAIL", bad
     info = {o: read_elf(d / c.objs[o]) for o in range(len(c.objs))}
     c.link_fz = list(c.order)
     try:
@@ -1406,7 +1428,7 @@ def one_case_in(d, seed, args, brd):
         why = None
     except Refuse as e:
         why = str(e)
-    rc, err, dxe, mp = link(c, d, "a", c.order)
+    rc, err, dxe, mp = link(c, d, "a", c.order, main_ldf, pp_extra)
     if rc == 101 or rc is None or (rc is not None and rc < 0):
         return "PANIC", f"seld exit {rc}\n{err}"
     if why is not None:
@@ -1415,6 +1437,11 @@ def one_case_in(d, seed, args, brd):
         return "BADREFUSAL", f"model refuses ({why}); seld exit {rc}\n{err[-1500:]}"
     if rc != 0:
         return "BADREFUSAL", f"seld refused what the model links:\n{err[-1500:]}"
+    if pp_extra:
+        pgot = ppgen.tokens((d / f"{main_ldf}.pre").read_text(errors="replace"))
+        pwant = ppgen.tokens(host_pp(d, "fz.ldf")[1])
+        if pgot != pwant:
+            return "PPDIFF", f"seld's preprocessed {main_ldf}: " + first_diff(pgot, pwant)
     bad = check_elf_syms(c, dxe)
     if bad:
         return "SYMDIFF", "\n".join(bad[:20])
@@ -1457,7 +1484,7 @@ def one_case_in(d, seed, args, brd):
     bad = compare(c, want, hashes_of(sim, len(want)))
     if bad:
         return "SIMFAIL", "\n".join(bad) + "\n" + sim[-1500:]
-    v = run_probes(r, c, d, info)
+    v = run_probes(r, c, d, info) or pp_probes(pr, c, d, main_ldf, pp_extra)
     if v:
         return v
     if brd is None:
@@ -1505,6 +1532,58 @@ def run_probes(r, c, d, info):
         bad = check_elf_syms(p, dxe) + check_map(p, mp)
         if bad:
             return "MAPDIFF", f"probe {kind}:\n" + "\n".join(bad[:20])
+    return None
+
+
+def host_pp(d, name):
+    """The host's cpp on d/name: (return code, output, messages)."""
+    return ppgen.host_cpp(d / name, [d / "inc"])
+
+
+def host_check(d, name):
+    """Why the host's cpp makes of d/name what it does not make of
+    fz.ldf (a fuzzer bug), or None."""
+    rc, out, err = host_pp(d, name)
+    rc0, out0, err0 = host_pp(d, "fz.ldf")
+    if rc or rc0:
+        return f"the host's cpp refuses {name if rc else 'fz.ldf'}: {(err if rc else err0)[-1500:]}"
+    got, want = ppgen.tokens(out), ppgen.tokens(out0)
+    if got != want:
+        return f"the host's cpp makes other tokens of {name}: " + first_diff(got, want)
+    return None
+
+
+def first_diff(got, want):
+    i = next((i for i, (x, y) in enumerate(zip(got + [None], want + [None])) if x != y), len(got))
+    return f"token {i}: {got[max(0, i - 4):i + 3]}, want {want[max(0, i - 4):i + 3]}"
+
+
+# Tokens seld's lexer reads that no construct of a description takes.
+JUNK_TOKENS = ["[", "]", "==", "!=", "<=", ">=", "&&", "||", "?", ":", "!", "<"]
+
+
+def pp_probes(pr, c, d, main_ldf, extra):
+    """A misuse of the preprocessor's directives (ppgen.MISUSES) put
+    before or after the description the case linked, and a token no
+    construct takes in a script constant of the plain one: seld must refuse each (and the host's cpp the
+    misuse, where C refuses it).  A failure as (verdict, why), else
+    None."""
+    (d / "pp_empty.h").write_text("")
+    base = (d / main_ldf).read_text().rstrip("\n").split("\n")
+    key = pr.choice(list(ppgen.MISUSES))
+    (d / "probe_pp.ldf").write_text("\n".join(ppgen.misuse(pr, base, key, "pp_empty.h")) + "\n")
+    tok = pr.choice(JUNK_TOKENS)
+    text = (d / "fz.ldf").read_text()
+    k = text.index("PROCESSOR p0")
+    (d / "probe_tok.ldf").write_text(text[:k] + f"fzk_junk = 1 {tok} 2;\n" + text[k:])
+    for name, what in (("probe_pp.ldf", f"misuse {key}"), ("probe_tok.ldf", f"token `{tok}`")):
+        if name == "probe_pp.ldf" and ppgen.MISUSES[key][1] and host_pp(d, name)[0] == 0:
+            return "BUILDFAIL", f"the host's cpp takes the misuse {key}"
+        rc, err, dxe, _ = link(c, d, "p_" + name[:-4], c.order, name, [x for x in extra if x != "-save-temps"])
+        if rc == 101 or rc is None or rc < 0:
+            return "PANIC", f"probe {what}: seld exit {rc}\n{err[-1500:]}"
+        if not (rc == 255 and "seld: error:" in err and not dxe.exists()):
+            return "BADREFUSAL", f"probe {what}: seld exit {rc}, must refuse\n{err[-1500:]}"
     return None
 
 

@@ -88,6 +88,20 @@ fields, and selas's own documented rules):
   does not define, a local symbol for each label of the file that a
   relocation names (STT_OBJECT in data), and the globals and weaks.
 
+The preprocessor: 40 % of the modules are written again with its
+directives (ppgen.py: included files, some in a directory given as
+-I, #if, #elif and #else over every operator of C's integer constant
+expressions, #ifdef and #ifndef, object-like and function-like
+macros, `##`, continued directive lines, comments over several lines,
+junk in the groups not taken), which must change nothing: the host's
+cpp (gcc -E) must make the plain file's tokens of the written one (a
+fuzzer bug otherwise), so must selas --preprocess-only, and the object
+must be the plain file's.  A share of the refused modules holds a
+misuse of the directives instead (ppgen.MISUSES: an #else after
+#else, an include not found, an #if without a value, a bad #define,
+...), which selas must refuse, and the host's cpp too where C refuses
+it.
+
 -s seeds the run (random unless given, always printed); -n COUNT modules
 (default 500); -j JOBS processes (default 1); --forever keeps going,
 appending each difference to LOG (default build/asmdir_fuzz.log).  --cover
@@ -110,6 +124,7 @@ from collections import Counter
 from pathlib import Path
 
 import asm_words
+import ppgen
 import scratch
 
 scratch.private_tmpdir()
@@ -936,13 +951,14 @@ def bad(m):
 # Running selas and comparing
 # ---------------------------------------------------------------------------
 
-def selas(src, d, visa, name="a"):
-    """(return code, messages, object bytes or None)."""
+def selas(src, d, visa, name="a", extra=()):
+    """(return code, messages, object bytes or None); extra: more
+    options (with --preprocess-only the bytes are the text)."""
     s, o = d / f"{name}.s", d / f"{name}.doj"
     s.write_text(src)
     if o.exists():
         o.unlink()
-    cmd = [str(REL / "selas")] + (["-proc", PROC] if visa else []) + ["-o", str(o), str(s)]
+    cmd = [str(REL / "selas")] + (["-proc", PROC] if visa else []) + [*map(str, extra), "-o", str(o), str(s)]
     try:
         p = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
     except subprocess.TimeoutExpired:
@@ -1030,6 +1046,54 @@ def fmt_rel(rs):
     return "[" + ", ".join(f"{s}+{o}:{t:#x} {y}{a:+d}" for s, o, t, y, a in rs[:6]) + (" ..." if len(rs) > 6 else "") + "]"
 
 
+def preprocessed(r, m, k, plain, d):
+    """m's text plain written again through the preprocessor's directives
+    (ppgen.py), in a directory of its own, with m's misuse of them if it
+    has one: (source, its directory, selas's options, coverage keys,
+    differences).  The host's cpp must make plain's tokens of it (or
+    refuse the misuse, where C refuses it), and so must selas's
+    --preprocess-only (or refuse it)."""
+    at = d / f"m{k}"
+    (at / "inc").mkdir(parents=True)
+    extra = ["-I", at / "inc"]
+    src, keys = plain, []
+    if m.pp:
+        w = ppgen.Wrap(r, at, f"m{k}")
+        src = w.text(plain.rstrip("\n").split("\n"))
+        keys = ["pp:" + x for x in w.keys]
+    if m.ppbad:
+        (at / "pp_empty.h").write_text("")
+        src = "\n".join(ppgen.misuse(r, src.rstrip("\n").split("\n"), m.ppbad, "pp_empty.h")) + "\n"
+    why = []
+    (at / "a.s").write_text(src)
+    hrc, hout, herr = ppgen.host_cpp(at / "a.s", [at / "inc"])
+    want = ppgen.tokens(plain)
+    if m.ppbad:
+        if ppgen.MISUSES[m.ppbad][1] and hrc == 0:
+            why.append(f"fuzzer: the host's cpp takes the misuse {m.ppbad}")
+    elif hrc != 0:
+        why.append(f"fuzzer: the host's cpp refuses the file: {herr.strip()[:300]}")
+    elif ppgen.tokens(hout) != want:
+        why.append("fuzzer: the host's cpp makes other tokens of it: " + first_diff(ppgen.tokens(hout), want))
+    rc, msg, out = selas(src, at, m.visa, "e", extra + ["--preprocess-only"])
+    if "panicked" in msg or rc < 0 or rc > 1:
+        why.append(f"selas --preprocess-only crashed ({rc}): {msg[:300]}")
+    elif m.ppbad:
+        if rc == 0:
+            why.append(f"selas --preprocess-only took the misuse {m.ppbad}")
+    elif rc != 0:
+        why.append(f"selas --preprocess-only refused: {msg[:300]}")
+    elif ppgen.tokens(out.decode("utf-8", "replace")) != want:
+        why.append("selas --preprocess-only makes other tokens: " +
+                   first_diff(ppgen.tokens(out.decode("utf-8", "replace")), want))
+    return src, at, extra, keys, why
+
+
+def first_diff(got, want):
+    i = next((i for i, (x, y) in enumerate(zip(got + [None], want + [None])) if x != y), len(got))
+    return f"token {i}: {got[max(0, i - 4):i + 3]}, want {want[max(0, i - 4):i + 3]}"
+
+
 def one_round(seed, n):
     """n modules from seed: (differences, coverage, count)."""
     r = random.Random(seed)
@@ -1041,14 +1105,22 @@ def one_round(seed, n):
         for k in range(n):
             m = Module(r, visa=r.random() < 0.8)
             m.generate(r.randrange(4, 40))
+            m.pp, m.ppbad = r.random() < 0.4, None
             if r.random() < 0.3:
-                bad(m)
+                if r.random() < 0.5:
+                    m.ppbad = r.choice(list(ppgen.MISUSES))
+                    m.bad = "bad:pp:" + m.ppbad
+                else:
+                    bad(m)
             mods.append(m)
         words = calibrate([i.text for m in mods if not m.bad for i in m.insns], d)
         for k, m in enumerate(mods):
             src = m.text()
-            rc, msg, obj = selas(src, d, m.visa)
-            why = []
+            why, at, extra = [], d, []
+            if m.pp or m.ppbad:
+                src, at, extra, keys, why = preprocessed(r, m, k, src, d)
+                m.keys += keys
+            rc, msg, obj = selas(src, at, m.visa, extra=extra)
             if "panicked" in msg or rc < 0 or rc > 1:
                 why.append(f"selas crashed ({rc}): {msg[:300]}")
             elif m.bad:
@@ -1063,7 +1135,7 @@ def one_round(seed, n):
                     why += compare(m, Obj(obj), words)
                 except (ValueError, struct.error, IndexError) as e:
                     why.append(f"unreadable object: {e}")
-            for key in set(m.keys):
+            for key in set(m.keys) | ({m.bad} if m.ppbad else set()):
                 cov[(key, bool(m.bad))] += 1
             if why:
                 diffs.append((seed, k, m.visa, src, why))
@@ -1080,7 +1152,9 @@ KEYS = ["section:byte", "section:word", "section:isa", "section:visa", "section:
 BAD_KEYS = ["bad:codedata", "bad:dup", "bad:dupset", "bad:globalweak", "bad:typewrong", "bad:globalundef", "bad:varcode",
             "bad:value", "bad:var40", "bad:wide", "bad:array", "bad:align", "bad:alignnosec", "bad:reopen",
             "bad:qual", "bad:addr32word", "bad:addr32base", "bad:type", "bad:expr", "bad:junk", "bad:set",
-            "bad:list", "bad:globalext", "bad:label", "bad:wideaddend", "bad:addr32out"]
+            "bad:list", "bad:globalext", "bad:label", "bad:wideaddend", "bad:addr32out"] + \
+    ["bad:pp:" + k for k in ppgen.MISUSES]
+KEYS += ["pp:" + k for k in ppgen.KEYS]
 
 
 def report(seed, k, visa, src, why, log):
