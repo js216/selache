@@ -147,6 +147,69 @@ static inline float atan_frac(float nh, float nl, float dh, float dl, float *lo)
 	return atan_sum(t, tl, base_hi, base_lo, lo);
 }
 
+/* atan_frac(nh, 0, dh, 0, lo), for atan2f: the branches pick the
+   quotient and the offset, and one division and one sum serve them all,
+   where atan_frac's division in each branch, inlined, made three copies
+   of it.  That makes atan2f 0.5 KB smaller; asinf and acosf, whose
+   pairs' zero parts fold into atan_frac's branches, keep it for the
+   cycles.  -1/a is -dh over nh: negating a pair and rounding to nearest
+   commute, so the quotient and its residual come out exactly negated. */
+static inline float atan_ratio(float nh, float dh, float *lo)
+{
+	union { float f; unsigned u; } c;
+	int en, ed, sh;
+	float nl = 0.0f, dl = 0.0f, t, tl, base_hi, base_lo, bb;
+
+	c.f = nh;
+	en = (int)(c.u >> 23) - 127;
+	c.f = dh;
+	ed = (int)(c.u >> 23) - 127;
+	if (nh == 0.0f) {
+		*lo = 0.0f;
+		return 0.0f;
+	}
+	if (dh == 0.0f || en - ed > 60) {
+		*lo = atan_pi2_lo - dh / nh;
+		return atan_pi2_hi;
+	}
+	if (ed - en > 60) {
+		*lo = 0.0f;
+		return nh / dh;
+	}
+	if (en > 50 || en < -50 || ed > 50 || ed < -50) {
+		sh = en > ed ? en : ed;
+		c.u = (unsigned)(127 - sh / 2) << 23;
+		nh *= c.f; dh *= c.f;
+		c.u = (unsigned)(127 - (sh - sh / 2)) << 23;
+		nh *= c.f; dh *= c.f;
+	}
+	if (nh <= 0.4142135623f * dh) {
+		base_hi = 0.0f;
+		base_lo = 0.0f;
+	} else if (nh <= 2.4142135623f * dh) {
+		float mh, ph;
+
+		mh = nh - dh;
+		bb = mh - nh;
+		nl = (nh - (mh - bb)) - (dh + bb);
+		ph = nh + dh;
+		bb = ph - nh;
+		dl = (nh - (ph - bb)) + (dh - bb);
+		nh = mh;
+		dh = ph;
+		base_hi = atan_pi4_hi;
+		base_lo = atan_pi4_lo;
+	} else {
+		t = nh;
+		nh = -dh;
+		dh = t;
+		base_hi = atan_pi2_hi;
+		base_lo = atan_pi2_lo;
+	}
+	t = atan_div(nh, nl, dh, dl, &tl);
+	return atan_sum(t, tl, base_hi, base_lo, lo);
+}
+
 /* sqrt(1 - x*x) for |x| < 1, as hi + *lo: 1 - x^2 as a pair, by
    Dekker's square and a two-sum, and the root corrected by its residual,
    (h - s^2) / 2s.  (1 - |x|) * (1 + |x|) rounded once, and the root

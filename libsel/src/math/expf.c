@@ -7,10 +7,9 @@
 
 float expf(float x)
 {
-	if (isnan(x))
+	/* -inf goes on to exp_tail, whose lower bound makes it zero. */
+	if (isnan(x) || x == INFINITY)
 		return x;
-	if (isinf(x))
-		return x > 0.0f ? x : 0.0f;
 	if (x == 0.0f)
 		return 1.0f;
 	return exp_tail(x, 0.0f);
