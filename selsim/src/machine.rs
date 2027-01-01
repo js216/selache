@@ -6251,6 +6251,13 @@ impl<'p> Machine<'p> {
                 let mut sh = self.clone();
                 sh.fwd_force = Some((self.instret, pe == 1));
                 sh.trace = false;
+                // From the index registers as the instruction read them:
+                // a load's post-modify has stepped them (the board,
+                // 2026-12-31: in SIMD `R0 = BITEXT R1` from 64 to 7, `IF
+                // SF R5 = PASS R4, R15 = DM(I0, M0)` not run by PEx, then
+                // `R15 = (R15 + R1)/2` reads R15 as loaded from I0, not
+                // from I0 + M0; insn_fuzz seed 1322063288, block 6).
+                sh.i = dag_before;
                 let run = if pe == 1 { sh.simd_y(instr, dag_before, pc, next) } else { sh.exec(instr, pc, next, in_delay).map(|_| ()) };
                 if run.is_err() {
                     continue;
@@ -13821,8 +13828,16 @@ impl<'p> Machine<'p> {
         // then `IF SF R15 = NOT R7` not run and `R3 = PASS R15` reads
         // the R15 before; with a DM access, or the PM load an
         // instruction before, the NOT; insn_fuzz seed 1362948931).
-        if self.bffwrp_changed.0 == self.instret && Self::uses_pm_bus(&instr) {
-            self.bffwrp_changed.0 = u64::MAX - 1;
+        // PEy's change alike (the board, 2026-12-31: in SIMD `R2 = BITEXT
+        // R4, R11 = PM(I8, M8)` taking PEy's pointer alone from 62 to 30,
+        // then `IF SF R15 = NOT R7` and `R3 = PASS R15` gives S3 S15;
+        // with DM, NOT S7; insn_fuzz seed 537174199's probes).
+        if Self::uses_pm_bus(&instr) {
+            for ch in [&mut self.bffwrp_changed, &mut self.fifo_y.changed] {
+                if ch.0 == self.instret {
+                    ch.0 = u64::MAX - 1;
+                }
+            }
         }
         // One under a condition the instruction before set is seen so by
         // a shift's result alone, whatever the FIFO operation, BITDEP,
@@ -13835,7 +13850,11 @@ impl<'p> Machine<'p> {
         // R8 as made, `IF SF R8 = R10`, `PASS R10` or `R10 + R3` as before
         // the change; with a NOP before the operation both as before;
         // insn_fuzz seeds 1362950967, 1983546788 and 656507618).
-        if self.bffwrp_changed.0 == self.instret && fifo_cond_late {
+        // In SIMD PEy's change alone alike (the board, 2026-12-31: after
+        // `R5 = R6 + 1`, `IF NE R2 = BITEXT R4` taking PEy's pointer alone
+        // from 62 to 30, then `IF SF R8 = BSET R14 BY 26` and `R11 = PASS
+        // R8` gives S11 the S8 before; insn_fuzz seed 537174199's probes).
+        if (self.bffwrp_changed.0 == self.instret || self.fifo_y.changed.0 == self.instret) && fifo_cond_late {
             self.wrp_late_at = self.instret;
         }
         if self.fwd_miss.get() != [None, None] {
@@ -14838,9 +14857,29 @@ impl<'p> Machine<'p> {
                         // 1 or 3 passes, ending on BITDEP, BITEXT or
                         // `BFFWRP = 50`, then `IF SF R8 = R10`, `IF NOT
                         // SF R8 = BSET R14 BY 26` and the like, then `R11 =
-                        // PASS R8` reads R8 as made).
+                        // PASS R8` reads R8 as made).  PEy's pointer
+                        // alike (the board, 2026-12-31: in SIMD a counter
+                        // loop of 1, 1 or 3 passes, ending on `BITDEP R15
+                        // BY R4` taking PEy's pointer from 25 to 35, then
+                        // `IF SF R8 = R10` and `R11 = PASS R8` gives S11
+                        // S10; insn_fuzz seed 537174199's probes).
                         if self.bffwrp_changed.0 == now {
                             self.bffwrp_changed.0 = u64::MAX - 1;
+                        }
+                        if self.fifo_y.changed.0 == now {
+                            self.fifo_y.changed.0 = u64::MAX - 1;
+                        }
+                        // A write of a status register in the last two
+                        // instructions costs the instructions after the
+                        // exit nothing (`stat_wait`; the board,
+                        // 2026-12-31, by EMUCLK: a counter loop of two
+                        // with `BIT TGL ASTATX 0x1` first or last, then
+                        // `IF MV JUMP` or `IF EQ R9 = R9 + 1` one or two
+                        // on, or `R9 = R9 + R10 + CI` right after, take
+                        // as long as after a NOP; insn_fuzz seed
+                        // 1502600862's probes).
+                        if (now.saturating_sub(1)..=now).contains(&self.stat_written_at) {
+                            self.stat_written_at = u64::MAX - 2;
                         }
                         // So a write of ASTATx or ASTATy, by BIT or as a
                         // register, and one of MODE1 there: the next
@@ -14864,11 +14903,56 @@ impl<'p> Machine<'p> {
                     // SF JUMP` sees 87 up to four NOPs on, as in straight
                     // code; with the BITDEP one to four before the end, or
                     // in a counter loop, 8 at once; insn_fuzz seed
-                    // 1362950450).
-                    if lp.term != 15 && lp.term != 31 && self.bffwrp_changed.0 == self.instret {
+                    // 1362950450).  PEy's pointer alike (the board,
+                    // 2026-12-31: in SIMD a `DO UNTIL NOT TF` loop of 3 or
+                    // 11 ending on `BITDEP R15 BY R4`, its last pass
+                    // taking PEy's pointer from 25 to 35 and PEx's from 44
+                    // to 54, then `IF SF JUMP` jumps five NOPs on, not up
+                    // to four, as out of SIMD; insn_fuzz seed 537174199,
+                    // block 19).
+                    // So the flags the last instruction set for a
+                    // conditional branch: it waits for them after the exit
+                    // as right after them in straight code (`flag_wait`;
+                    // the board, 2026-12-31, by EMUCLK: loops of 1 to 5
+                    // ending on `BIT TGL ASTATX`, `R2 = R2 + R3`, `R4 =
+                    // R5 * R6 (SSI)`, `R4 = LSHIFT R5 BY 2` or `BTST R5 BY
+                    // 3`, then `IF MV`, `IF TF`, `IF EQ` or `IF SZ JUMP`,
+                    // taken or not, delayed, a CALL or Type 10a, k cycles
+                    // after the exit, wait 6 - k after the status write, 5
+                    // - k after a compute, as a branch k after them in
+                    // straight code; with the write one before the end, a
+                    // counter loop, a condition on other flags, a
+                    // conditional compute or a move not; insn_fuzz seed
+                    // 1502600862, block 78).
+                    if lp.term != 15 && lp.term != 31 {
                         let d = self.cycles.wrapping_sub(exit_from);
-                        if let Some(last) = self.bffwrp_hist.last_mut() {
-                            last.0 = last.0.wrapping_add(d);
+                        let now = self.instret;
+                        if self.bffwrp_changed.0 == now {
+                            if let Some(last) = self.bffwrp_hist.last_mut() {
+                                last.0 = last.0.wrapping_add(d);
+                            }
+                        }
+                        let y = &mut *self.fifo_y;
+                        if y.changed.0 == now {
+                            if let Some(last) = y.hist.last_mut() {
+                                last.0 = last.0.wrapping_add(d);
+                            }
+                        }
+                        for g in 0..self.flags_cycle.len() {
+                            if self.flags_instret[g] == now {
+                                self.flags_cycle[g] = self.flags_cycle[g].wrapping_add(d);
+                            }
+                        }
+                        // A write of a status register in the last one
+                        // costs the instructions after the exit what it
+                        // does in straight code (`stat_wait`), one before
+                        // it nothing (the board, 2026-12-31, by EMUCLK:
+                        // `BIT TGL ASTATX` last, then `R9 = R9 + R10 +
+                        // CI` right after or `IF EQ R9 = R9 + 1` two on a
+                        // cycle longer; first of two, then `IF EQ R9 = R9
+                        // + 1`, `IF MV` or `IF EQ JUMP` right after not).
+                        if self.stat_written_at.wrapping_add(1) == now {
+                            self.stat_written_at = u64::MAX - 2;
                         }
                     }
                 } else {
@@ -22265,6 +22349,155 @@ mod tests {
         // wraps under the MODE1 the push left: AN and AV, so LT by its
         // ALUSAT, off, is false.
         assert_eq!((m.rf(9), (m.s[9] >> 8) as u32), (7, 0));
+    }
+
+    /// A conditional load under SF right after a change of the FIFO's
+    /// pointer that the old pointer would run: the next compute reads
+    /// the register as loaded from the address the load used, not from
+    /// the index register its post-modify stepped (the board, 2026-12-31,
+    /// insn_fuzz seed 1322063288, block 6: in SIMD `R0 = BITEXT R1` from
+    /// 64 to 7, PEy's left at 64, `IF SF R15 = DM(I0, M0)` run by PEy
+    /// alone, `R3 = PASS R15`).
+    #[test]
+    fn a_skipped_sf_load_forwards_from_its_own_address() {
+        let m = run(&["I1 = 0x2C0080", "M1 = 1", "R2 = 0x11", "DM(I1, M1) = R2", "R2 = 0x22", "DM(I1, M1) = R2", "R2 = 0x33", "DM(I1, M1) = R2",
+                      "R2 = 0x44", "DM(I1, M1) = R2", "I0 = 0x2C0080", "M0 = 1", "R1 = 57", "S1 = 0", "R15 = 0x99", "S15 = 0x99",
+                      "BIT SET MODE1 0x200000", "NOP", "NOP", "BFFWRP = 64", "NOP", "NOP", "NOP", "NOP", "NOP", "NOP", "NOP",
+                      "R0 = BITEXT R1", "IF SF R15 = DM(I0, M0)", "R3 = PASS R15", "NOP"]);
+        assert_eq!((m.rf(15), m.bffwrp), (0x99, 7));
+        assert_ne!(m.i[0], 0x2C0080);
+        assert_eq!(m.rf(3), 0x11);
+    }
+
+    /// After an arithmetic loop a conditional branch waits for the flags
+    /// the loop's last instruction set as right after them in straight
+    /// code, the exit's cycles between not counting: 6 - k cycles for a
+    /// status register write, 5 - k for a compute's, k cycles after the
+    /// exit; one before the end, or in a counter loop, nothing (the
+    /// board, 2026-12-31, by EMUCLK, insn_fuzz seed 1502600862's probes).
+    #[test]
+    fn an_arithmetic_loop_s_last_flags_hold_a_branch_after_the_exit() {
+        let t = |body: &[&str], j: usize, x: &[&str], base: &[&str]| {
+            let prog = |probe: &[&str]| {
+                let mut v = vec!["R2 = 1", "R3 = 1", "R9 = 1", "R10 = 1", "NOP", "NOP", "NOP", "NOP", "NOP", "NOP"];
+                v.extend_from_slice(body);
+                v.extend(std::iter::repeat_n("NOP", j));
+                v.extend_from_slice(probe);
+                v.extend(std::iter::repeat_n("NOP", 8));
+                cycles(&v)
+            };
+            prog(x) as i64 - prog(base) as i64
+        };
+        let tf = |body: &[&str]| {
+            let mut v = vec!["BIT CLR ASTATX 0x40000".to_owned(), format!("DO (PC, {}) UNTIL TF", body.len())];
+            v.extend(body.iter().map(|s| s.to_string()));
+            v
+        };
+        let b1 = tf(&["BIT TGL ASTATX 0x40000"]);
+        let b1: Vec<&str> = b1.iter().map(String::as_str).collect();
+        let (cj, nop2) = (["IF MV JUMP (PC, 2)", "NOP"], ["NOP", "NOP"]);
+        for j in 0..=7 {
+            assert_eq!(t(&b1, j, &cj, &nop2), 6 - (j as i64).min(6), "TGL last, {j}");
+        }
+        for j in [0, 3] {
+            assert_eq!(t(&b1, j, &["IF NOT MV JUMP (PC, 2)", "NOP"], &["JUMP (PC, 2)", "NOP"]), 6 - j as i64, "taken, {j}");
+        }
+        assert_eq!(t(&b1, 0, &["IF TF JUMP (PC, 2)", "NOP"], &nop2), 6);
+        assert_eq!(t(&b1, 0, &["IF MV JUMP (PC, 3) (DB)", "NOP", "NOP"], &["NOP", "NOP", "NOP"]), 6);
+        assert_eq!(t(&b1, 0, &["IF MV R2 = R3", "NOP"], &nop2), 0);
+        // A status write's waits of straight code stay (`stat_wait`).
+        assert_eq!(t(&b1, 0, &["R9 = R9 + R10 + CI"], &["R9 = R9 + R10"]), 1);
+        assert_eq!(t(&b1, 1, &["IF EQ R9 = R9 + 1"], &["R9 = R9 + 1"]), 1);
+        let add = tf(&["BIT TGL ASTATX 0x40000", "R2 = R2 + R3"]);
+        let add: Vec<&str> = add.iter().map(String::as_str).collect();
+        for j in [0, 2, 4] {
+            assert_eq!(t(&add, j, &["IF EQ JUMP (PC, 2)", "NOP"], &nop2), 5 - j as i64, "add last, {j}");
+        }
+        assert_eq!(t(&add, 0, &cj, &nop2), 0);
+        // The write one before the end: nothing, not even a status write's
+        // wait two on.
+        let q1 = tf(&["BIT TGL ASTATX 0x40000", "NOP"]);
+        let q1: Vec<&str> = q1.iter().map(String::as_str).collect();
+        assert_eq!(t(&q1, 0, &["IF EQ JUMP (PC, 2)", "NOP"], &nop2), 0);
+        assert_eq!(t(&q1, 0, &["IF EQ R9 = R9 + 1"], &["R9 = R9 + 1"]), 0);
+        // A counter loop: nothing either way.
+        let l1 = ["LCNTR = 2, DO (PC, 2) UNTIL LCE", "BIT TGL ASTATX 0x1", "NOP"];
+        assert_eq!(t(&l1, 0, &cj, &nop2), 0);
+        assert_eq!(t(&l1, 0, &["IF EQ R9 = R9 + 1"], &["R9 = R9 + 1"]), 0);
+        let l2 = ["LCNTR = 2, DO (PC, 2) UNTIL LCE", "NOP", "BIT TGL ASTATX 0x1"];
+        assert_eq!(t(&l2, 0, &cj, &nop2), 0);
+        assert_eq!(t(&l2, 1, &cj, &nop2), 0);
+        assert_eq!(t(&l2, 0, &["R9 = R9 + R10 + CI"], &["R9 = R9 + R10"]), 0);
+        assert_eq!(t(&l2, 1, &["IF EQ R9 = R9 + 1"], &["R9 = R9 + 1"]), 0);
+    }
+
+    /// The wait after an arithmetic loop brings a later branch's view of
+    /// SF on (the board, 2026-12-31, insn_fuzz seed 1502600862, block
+    /// 78): in SIMD `DO UNTIL TF` over `BIT TGL ASTATX`, `BFFWRP = R3`
+    /// taking PEy's pointer from 64 to 0, two NOPs, `IF MV JUMP`, not
+    /// taken, a NOP, then `IF NOT SF JUMP (PC, 2), ELSE DM(I0, M0) =
+    /// R13` jumps, its ELSE not stepping I0; with no loop it does not.
+    #[test]
+    fn a_branch_s_wait_after_an_arithmetic_loop_shows_it_the_fifo_change() {
+        let i0 = |looped: bool| {
+            let mut v = vec!["R2 = 0", "S2 = 64", "R3 = 0", "S3 = 0", "I0 = 0x2C2AF8", "M0 = 1", "BIT SET MODE1 0x200000", "NOP", "NOP",
+                             "BFFWRP = R2", "NOP", "NOP", "NOP", "NOP", "NOP", "NOP", "NOP"];
+            if looped {
+                v.extend(["BIT CLR ASTATX 0x40000", "DO (PC, 1) UNTIL TF", "BIT TGL ASTATX 0x40000"]);
+            }
+            v.extend(["BFFWRP = R3", "NOP", "NOP", "IF MV JUMP (PC, 2), R15 = ASHIFT R14 BY R14", "NOP",
+                      "IF NOT SF JUMP (PC, 2), ELSE DM(I0, M0) = R13", "NOP", "NOP"]);
+            let m = run(&v);
+            assert_eq!((m.bffwrp, m.fifo_y.bffwrp), (0, 0));
+            m.i[0]
+        };
+        assert_eq!(i0(true), 0x2C2AF8);
+        assert_ne!(i0(false), 0x2C2AF8);
+    }
+
+    /// PEy's bit FIFO pointer as PEx's around loop exits and accesses
+    /// (the board, 2026-12-31, insn_fuzz seed 537174199, block 19, and
+    /// its probes): an arithmetic loop's last change is seen by `IF SF
+    /// JUMP` after the exit's cycles; a counter loop's last change, one
+    /// beside a PM-bus access and one under a condition the instruction
+    /// before set are seen by the next compute as PEx's are.
+    #[test]
+    fn pey_s_fifo_change_is_timed_as_pex_s() {
+        let simd = |pre: &[&str], x: &[&str]| {
+            let mut v = vec!["R1 = 0", "S1 = 0", "R4 = 10", "S4 = 10", "R7 = 0x100", "S7 = 0x200", "R8 = 3", "S8 = 4",
+                             "R10 = 7", "S10 = 8", "R14 = 0", "S14 = 0", "R6 = 1", "S6 = 1", "I8 = 0x2C2B10", "M8 = 0"];
+            v.extend_from_slice(pre);
+            v.extend(["BIT SET MODE1 0x200000", "NOP", "NOP", "BFFWRP = R1", "NOP", "NOP", "NOP", "NOP", "NOP", "NOP", "NOP"]);
+            v.extend_from_slice(x);
+            v.extend(["NOP", "NOP"]);
+            run(&v)
+        };
+        // An arithmetic loop of three, one pass, PEy's pointer from 25
+        // to 35, PEx's from 44 to 54: `IF SF JUMP` five NOPs on jumps.
+        for j in 0..=5 {
+            let mut x = vec!["BIT CLR ASTATX 0x40000", "DO (PC, 3) UNTIL NOT TF", "BIT TGL ASTATX 0x40000", "NOP", "BITDEP R15 BY R4"];
+            x.extend(std::iter::repeat_n("NOP", j));
+            x.extend(["IF SF JUMP (PC, 2)", "R5 = 1", "NOP"]);
+            let m = simd(&["R1 = 44", "S1 = 25"], &x);
+            assert_eq!((m.bffwrp, m.fifo_y.bffwrp), (54, 35));
+            assert_eq!(m.rf(5) == 1, j < 5, "{j}");
+        }
+        // A counter loop ending on PEy's change from 25 to 35: S11 S10.
+        let m = simd(&["R1 = 40", "S1 = 25"], &["LCNTR = 1, DO (PC, 1) UNTIL LCE", "BITDEP R15 BY R4", "IF SF R8 = R10", "R11 = PASS R8"]);
+        assert_eq!((m.s[11] >> 8) as u32, 8);
+        // Beside a PM access, PEy's pointer from 62 to 30 alone: S3 S15
+        // as it was; beside a DM access, NOT S7.
+        for (acc, s3) in [("PM(I8, M8)", 0x55), ("DM(I0, M0)", !0x200)] {
+            let x = format!("R2 = BITEXT R4, R11 = {acc}");
+            let m = simd(&["R1 = 10", "S1 = 62", "R4 = 0", "S4 = 32", "S15 = 0x55", "I0 = 0x2C2AF8", "M0 = 0"],
+                         &[&x, "IF SF R15 = NOT R7", "R3 = PASS R15"]);
+            assert_eq!((m.s[3] >> 8) as u32, s3 as u32, "{acc}");
+        }
+        // Under a condition the instruction before set: `IF SF R8 = BSET
+        // R14 BY 26` reads S8 as it was.
+        let m = simd(&["R1 = 10", "S1 = 62", "R4 = 0", "S4 = 32"],
+                     &["R5 = R6 + 1", "IF NE R2 = BITEXT R4", "IF SF R8 = BSET R14 BY 26", "R11 = PASS R8"]);
+        assert_eq!((m.s[11] >> 8) as u32, 4);
     }
 
     /// An arithmetic loop's last instruction changes the FIFO's pointer
@@ -30034,5 +30267,3 @@ mod tests {
         assert_eq!(time("0x380100") - time("0x2C2400"), 8);
     }
 }
-
-
