@@ -4,7 +4,7 @@
 # Copyright (c) 2026 Jakob Kastelic
 
 """usage: coverage.py [--tests [FILE]] [--corpus [DIR]] [--insn N] [--asm N]
-                   [-s SEED] [--universe-only] [--roundtrip] [-v] [--keys]
+                   [-s SEED] [--universe-only] [--roundtrip] [--check] [-v] [--keys]
 
 Counts which encoding-table entries the workspace tests, the corpus,
 insn_fuzz.py's generator (board against selsim) and asm_fuzz.py's
@@ -47,6 +47,14 @@ assembles each text again: a form selas does not take back is a word
 the decoder should call illegal or a form selas lacks (EXEMPT lists the
 ones that are neither, with why); it also lists the forms selas never
 writes, choosing a longer word with the same text.
+--check runs insn_fuzz's generator and asm_fuzz's (CHECK_INSN images
+and CHECK_ASM statements unless --insn and --asm say otherwise) and
+fails unless insn_fuzz reaches every entry but those the board cannot
+run (INSN_CANNOT, each with why), asm_fuzz every entry but those selas
+writes as another form of the same text or refuses for the registers
+they name (so no assembler test reaches them: --roundtrip's), and
+asm_fuzz every syntax form; its last line is
+the count, for the fuzzers' regular check.
 -s seeds the generators (default 1).  --universe-only prints the
 universe.  -v lists every entry with its counts; --keys prints the keys
 of words read from stdin (hex, as seldump -words takes them).  Exit
@@ -378,28 +386,38 @@ def src_corpus(d):
     return out, len(files)
 
 
-def src_insn(n, seed):
+def insn_image(seed):
+    """The words of one image of insn_fuzz's generator (its generated
+    blocks only, and the raw words patched over NOPs)."""
     import insn_fuzz
-    out = set()
     d = Path(tempfile.mkdtemp(prefix="cov_insn"))
     try:
-        for i in range(n):
-            blocks, _ = insn_fuzz.generate(seed + i, 40, 12, d)
-            s = ".EXTERN ifz_buf., ifz_leave.;\n.SECTION/SW seg_l1_block0_swco;\n"
-            s += "\n".join(insn_fuzz.block_asm([(k, b) for k, b in enumerate(blocks) if not b[0].get("ISA")]))
-            s += "\n.SECTION/PM/NW seg_isa_code;\n"
-            s += "\n".join(insn_fuzz.block_asm([(k, b) for k, b in enumerate(blocks) if b[0].get("ISA")])) + "\n"
-            (d / "g.s").write_text(s)
-            p = subprocess.run([str(REL / "selas"), "-proc", insn_fuzz.PROC, "-o", str(d / "g.doj"), str(d / "g.s")],
-                               capture_output=True, text=True)
-            if p.returncode:
-                sys.exit(f"insn_fuzz image {seed + i}: selas: {p.stderr.strip()}")
-            out.update(doj_words(d / "g.doj"))
-            # The raw words patched over NOPs in the image (insn_fuzz.patch).
-            out.update((len(t.split()[1]) // 2, int(t.split()[1], 16)) for _, body in blocks for t in body
-                       if t.startswith("%RAW "))
+        blocks, _ = insn_fuzz.generate(seed, 40, 12, d)
+        s = ".EXTERN ifz_buf., ifz_leave.;\n.SECTION/SW seg_l1_block0_swco;\n"
+        s += "\n".join(insn_fuzz.block_asm([(k, b) for k, b in enumerate(blocks) if not b[0].get("ISA")]))
+        s += "\n.SECTION/PM/NW seg_isa_code;\n"
+        s += "\n".join(insn_fuzz.block_asm([(k, b) for k, b in enumerate(blocks) if b[0].get("ISA")], True)) + "\n"
+        (d / "g.s").write_text(s)
+        p = subprocess.run([str(REL / "selas"), "-proc", insn_fuzz.PROC, "-o", str(d / "g.doj"), str(d / "g.s")],
+                           capture_output=True, text=True)
+        if p.returncode:
+            sys.exit(f"insn_fuzz image {seed}: selas: {p.stderr.strip()}")
+        out = set(doj_words(d / "g.doj"))
+        # The raw words patched over NOPs in the image (insn_fuzz.patch).
+        out.update((len(t.split()[1]) // 2, int(t.split()[1], 16)) for _, body in blocks for t in body
+                   if t.startswith(("%RAW ", "%RAWB ")))
+        return out
     finally:
         shutil.rmtree(d, ignore_errors=True)
+
+
+def src_insn(n, seed):
+    # Processes: the generator is Python, and threads would take turns.
+    import concurrent.futures as cf
+    out = set()
+    with cf.ProcessPoolExecutor(min(8, os.cpu_count() or 4)) as ex:
+        for ws in ex.map(insn_image, range(seed, seed + n), chunksize=8):
+            out.update(ws)
     return out
 
 
@@ -431,14 +449,34 @@ def src_asm(n, seed):
     return out, cov
 
 
-# Forms the decoder reads that selas does not take back, and why that is
-# right.
-EXEMPT = {
-    # Type 2 with an empty compute field: Table 14-4 has no such row
-    # (its COMPUTE is an operation), so selas refuses `IF cond NOP`
-    # (asm_fuzz checks it); the decoder's reading is the no-op it is.
-    "48:T2:IF C NOP": "",
+# --check's run: images of insn_fuzz's generator, statements of asm_fuzz's.
+CHECK_INSN = 1000
+CHECK_ASM = 200000
+
+# The entries insn_fuzz cannot run on the board, and why (--check).
+INSN_CANNOT = {
+    # Each takes trap 3 on the board (item 162), and the run ends there;
+    # selsim stops there too (its a_data_cache_operation_traps).
+    "48:T20:FLUSH DM_CACHE": "trap 3",
+    "48:T20:FLUSH PM_CACHE": "trap 3",
+    "48:T20:INVALIDATE DM_CACHE": "trap 3",
+    "48:T20:INVALIDATE PM_CACHE": "trap 3",
+    "48:T20:WRITEBACK DM_CACHE": "trap 3",
+    "48:T20:WRITEBACK PM_CACHE": "trap 3",
+    # IDLE waits for an interrupt, and none comes: it is libsel's halt.
+    "16:idle:IDLE": "halts",
+    "48:T21/22:IDLE": "halts",
+    # With no emulator the core stops at EMUIDLE (the board, item 162:
+    # nothing after it), and selsim ends the run there.
+    "16:emuidle:EMUIDLE": "halts",
+    "48:T21/22:EMUIDLE": "halts",
 }
+
+# Forms the decoder reads that selas does not take back, and why that is
+# right: none.  (Type 2 with an empty compute field, `IF cond NOP`, was
+# one until the board showed it traps ILOPI, with a condition or without,
+# as Type 2b's does: the decoder calls them illegal, item 162.)
+EXEMPT = {}
 
 
 def roundtrip(dec, u):
@@ -450,7 +488,7 @@ def roundtrip(dec, u):
     VISA code (selas chose a shorter form) with the same text."""
     words = sorted({x for k, ws in u.items() for x in ws})
     got = dec.decode(words)
-    why, longer = {}, set()
+    why, longer, other = {}, set(), set()
     d = Path(tempfile.mkdtemp(prefix="cov_rt"))
     proc, asm_fuzz.PROC = asm_fuzz.PROC, "ADSP-SC589"
     try:
@@ -468,8 +506,10 @@ def roundtrip(dec, u):
                     why[(n, w)] = f"`{text}`: selas refuses it: {b.splitlines()[0] if b else b}"
                 elif (b[0], b[1]) != (n, w) and norm(again[(b[0], b[1])][1]) != norm(text):
                     why[(n, w)] = f"`{text}`: selas {b[1]:0{2 * b[0]}x} `{again[(b[0], b[1])][1]}`"
-                elif b[0] > n:
-                    longer.add((n, w))
+                elif (b[0], b[1]) != (n, w):
+                    other.add((n, w))
+                    if b[0] > n:
+                        longer.add((n, w))
     finally:
         asm_fuzz.PROC = proc
         shutil.rmtree(d, ignore_errors=True)
@@ -494,7 +534,12 @@ def roundtrip(dec, u):
     # The forms selas never writes: for each of their words it chose a
     # longer one with the same text.
     never = {k for k, ws in u.items() if ws and all(x in longer for x in ws)}
-    return bad, never
+    # And those for each of whose words it chose another, longer or
+    # shorter, with the same text, or refused the word for the registers
+    # it names: no assembler test can reach them.
+    elsewhere = {k for k, ws in u.items()
+                 if any(x in other for x in ws) and all(x in other or operand.search(why.get(x, "^")) for x in ws)}
+    return bad, never, elsewhere
 
 
 # ---------------------------------------------------------------------------
@@ -509,6 +554,7 @@ def main(argv):
     ap.add_argument("-s", type=int, default=1)
     ap.add_argument("--universe-only", action="store_true")
     ap.add_argument("--roundtrip", action="store_true")
+    ap.add_argument("--check", action="store_true")
     ap.add_argument("--keys", action="store_true")
     ap.add_argument("-v", action="store_true")
     ap.add_argument("-h", "--help", action="store_true")
@@ -533,13 +579,16 @@ def main(argv):
             print(k)
         return 0
     if args.roundtrip:
-        bad, never = roundtrip(dec, u)
+        bad, never, _ = roundtrip(dec, u)
         for line in bad:
             print("ROUNDTRIP " + line)
         for k in sorted(never):
             print(f"never written by selas (a longer form instead): {k}")
         print(f"{len(bad)} forms do not assemble back")
         return 1 if bad or dec.differ else 0
+    if args.check:
+        args.insn = CHECK_INSN if args.insn is None else args.insn
+        args.asm = CHECK_ASM if args.asm is None else args.asm
     if all(getattr(args, a) is None for a in ("tests", "corpus", "insn", "asm")):
         args.tests, args.corpus, args.insn, args.asm = "", str(HERE / "build" / "sel"), 20, 20000
     seen = {}
@@ -551,6 +600,7 @@ def main(argv):
         print(f"corpus: {nf} images", flush=True)
     if args.insn is not None:
         seen["insn_fuzz"] = src_insn(args.insn, args.s)
+        print(f"insn_fuzz: {args.insn} images", flush=True)
     if args.asm is not None:
         seen["asm_fuzz"], syntax = src_asm(args.asm, args.s)
     count = {s: Counter() for s in seen}
@@ -587,7 +637,33 @@ def main(argv):
                 smiss += 1
                 print(f"UNEXERCISED syntax {k} ({'accept' if su[k] else 'refuse'})")
         print(f"syntax: {len(su)} forms, {smiss} unexercised by asm_fuzz")
+    if args.check:
+        _, _, elsewhere = roundtrip(dec, u)
+        return check(allk, count, missing, smiss, elsewhere)
     return 1 if missing or smiss else 0
+
+
+def check(allk, count, missing, smiss, elsewhere):
+    """--check: every entry run on the board by insn_fuzz but those
+    INSN_CANNOT names, every entry selas writes (all but `elsewhere`, the
+    forms for whose words it writes another form of the same text)
+    checked by asm_fuzz, and none reached by neither; one summary line."""
+    insn, asm = count["insn_fuzz"], count["asm_fuzz"]
+    off = sorted(k for k in allk if not insn[k] and k not in INSN_CANNOT)
+    stale = sorted(k for k in INSN_CANNOT if insn[k] or k not in allk)
+    aoff = sorted(k for k in allk if not asm[k] and k not in elsewhere)
+    for k in off:
+        print(f"NOT ON THE BOARD {k}")
+    for k in stale:
+        print(f"INSN_CANNOT names {k}, which insn_fuzz reaches or the decoder no longer has")
+    for k in aoff:
+        print(f"NOT BY ASM_FUZZ {k}")
+    n_insn = sum(1 for k in allk if insn[k])
+    n_asm = sum(1 for k in allk if asm[k])
+    print(f"check: {len(allk)} entries; insn_fuzz {n_insn} ({len(INSN_CANNOT)} the board cannot run, "
+          f"{len(off)} more not run), asm_fuzz {n_asm} ({len(elsewhere & allk)} selas writes as another form, "
+          f"{len(aoff)} more not checked), {missing} by neither; {smiss} syntax forms unexercised")
+    return 1 if off or stale or aoff or missing or smiss else 0
 
 
 if __name__ == "__main__":

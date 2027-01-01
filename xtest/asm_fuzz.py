@@ -37,7 +37,10 @@ only one the run checks.
 Each statement is assembled twice: in 48 bits (.NOCOMPRESS) and as VISA
 code, where selas may choose any of the 16-, 32- or 48-bit words the
 Programming Reference has for it, and the word it chooses must be one of
-them; the summary counts the widths it chose.
+them; the summary counts the widths it chose.  For a part with no
+exclusive access (the ADSP-2156x) selas must refuse every (EX) form, and
+each such statement is then assembled for one that has it (EX_PROC),
+where it must give its word.
 
 Every syntax-table entry the generators know is counted, accepted and
 refused; --cover prints the counts and every entry the run never
@@ -158,6 +161,13 @@ def ucode(name):
     return PAIRS.get(name, UREG.get(name))
 
 
+def sreg(r, pool):
+    """A register of `pool`, one in five an S register (the decoder's S
+    class, a few among the pool's many names: item 162)."""
+    s = [u for u in pool if u.startswith("S") and u[1:].isdigit()]
+    return r.choice(s if s and r.random() < 0.2 else pool)
+
+
 def rf(r, n, pair=False):
     """A register-file data register (RFREG, or its F alias); with pair, in
     a memory move, also the 64-bit pair it is the even register of
@@ -262,8 +272,9 @@ class Comp:
         self.text, self.f, self.mask, self.keys, self.short = text, f, mask, keys, short
 
 
-def fill(r, t):
-    """A template's registers: (text, n, x, y, the fields it names)."""
+def fill(r, t, same=False):
+    """A template's registers: (text, n, x, y, the fields it names); with
+    same, x the register n is (a Type 2c form's)."""
     regs = {}
     named = set()
     for m in re.finditer(r"\{([RFD])([nxy])\}", t):
@@ -271,6 +282,8 @@ def fill(r, t):
         named.add(slot)
         if slot not in regs:
             regs[slot] = (kind, 2 * r.randrange(8) if kind == "D" else r.randrange(16))
+    if same and "n" in regs and "x" in regs and regs["n"][0] == regs["x"][0]:
+        regs["x"] = regs["n"]
     def name(m):
         kind, v = regs[m.group(2)]
         return f"F{v + 1}:{v}" if kind == "D" else f"{kind}{v}"
@@ -294,10 +307,12 @@ def single(r):
     k = r.randrange(9)
     if k <= 2:
         t, op = r.choice(ALU)
-        text, n, x, y, named = fill(r, t)
+        sc = SHORT.get(t)
+        # One in four of those with a short form two-operand, Rn = Rx op
+        # Ry, the short form's (Type 2c, which is rare by chance: item 162).
+        text, n, x, y, named = fill(r, t, sc is not None and r.random() < 0.25)
         f, mask = field(0, op, n, x, y, named)
         key = f"C:ALU:{op:02X}"
-        sc = SHORT.get(t)
         short = None
         two = ("{Ry}" in t or "{Fy}" in t) and not t.startswith("COMP")
         if sc is not None and (not two or n == x):
@@ -441,7 +456,7 @@ class Case:
     it is ISA code only (Type 10a), assembled in an ISA section in both
     runs."""
     __slots__ = ("text", "isa", "visa", "keys", "isa_sec", "canon", "single", "nosemi", "reloc", "data", "isa_only",
-                 "comp")
+                 "comp", "ex")
 
     def __init__(self, text, isa=(), visa=None, keys=(), isa_sec=False, single=False):
         self.text, self.canon = text, text
@@ -454,6 +469,10 @@ class Case:
         # comp: the text of its compute (single, multifunction or dual),
         # as single() or multi() wrote it, if it has one.
         self.comp = None
+        # ex: an exclusive access's 48-bit words for a part that has
+        # exclusive access (EX_PROC), where PROC has none (NO_EX) and
+        # selas must refuse it (`check_ex`).
+        self.ex = None
 
     @property
     def bad(self):
@@ -612,7 +631,7 @@ class Gen:
         cv, ct, ck = self.cond()
         ct2, cf, cm, cks = self.comp_opt()
         pool = UNAMES if (not d and not u) else XDAG[g]
-        reg = rf(r, self.reg(), True) if r.random() < 0.5 else r.choice(pool)
+        reg = rf(r, self.reg(), True) if r.random() < 0.5 else sreg(r, pool)
         mem = f"{'PM' if g else 'DM'}({'I%d, M%d' % (i + 8 * g, m + 8 * g) if u else 'M%d, I%d' % (m + 8 * g, i + 8 * g)})"
         text = ct + ct2 + (f"{mem} = {reg}" if d else f"{reg} = {mem}") + (" (LW)" if lw else "")
         keys = [f"T3a:u{u}g{g}d{d}l{lw}", ck, f"UR:T3a.{'st' if d else 'ld'}:{reg}" if reg in UREG else "SP:pair"] + cks
@@ -659,7 +678,7 @@ class Gen:
         # post-modify load), as Type 3a's; read-only ones load nothing.
         pool = UNAMES if (not d and not u) else XDAG[g]
         dn = n
-        reg = rf(r, n) if r.random() < 0.5 else r.choice(pool)
+        reg = rf(r, n) if r.random() < 0.5 else sreg(r, pool)
         n = UREG[reg]
         text = ct + (f"{mem} = {reg} ({wd})" if d else f"{reg} = {mem} ({wd})")
         l, x, ww, ex = ex_fields(wd)
@@ -685,7 +704,9 @@ class Gen:
         if not ex:
             visa.append(vtop(w, 0x3C | x))
         if ex and NO_EX:
-            return Case(text, keys=keys)
+            c = Case(text, keys=keys)
+            c.ex = [(w, FULL)]
+            return c
         return Case(text, [(w, FULL)], visa, keys)
 
     def t4a(self):
@@ -769,7 +790,7 @@ class Gen:
         r = self.r
         cv, ct, ck = self.cond()
         ct2, cf, cm, cks = self.comp_opt()
-        dst, src = r.choice(UNAMES), r.choice(UNAMES)
+        dst, src = sreg(r, UNAMES), sreg(r, UNAMES)
         if r.random() < 0.3:
             dst = rf(r, self.reg())
         if r.random() < 0.3:
@@ -1215,10 +1236,12 @@ class Gen:
             return r.choice([bad(text.replace("DM(", "PM("), "NEG:T14d:pm"), bad("IF EQ " + text, "NEG:T14d:cond"),
                              bad(text.replace(f"R{n}", f"I{n}").replace(f"F{n}", f"I{n}"), "NEG:T14d:ureg"),
                              bad(f"DM({self.num(a)}) = R{n} ({r.choice(['BWSE', 'SWSE'])})", "NEG:T14d:store-se")])
+        word = (0x0D << 41) | (d << 40) | (ex << 39) | (l << 38) | (w << 37) | (x << 36) | (n << 32) | (a & M32)
         if ex and NO_EX:
-            return Case(text, keys=keys)
-        return Case(text, [(((0x0D << 41) | (d << 40) | (ex << 39) | (l << 38) | (w << 37) | (x << 36) | (n << 32)
-                             | (a & M32)), FULL)], [], keys)
+            c = Case(text, keys=keys)
+            c.ex = [(word, FULL)]
+            return c
+        return Case(text, [(word, FULL)], [], keys)
 
     def t15a(self):
         """Type 15a (Figure 16-3): 101 g i d l ureg data32; Type 15b for
@@ -1228,7 +1251,7 @@ class Gen:
         g, d, lw = r.randrange(2), r.randrange(2), r.randrange(2)
         i = self.reg(0, 7)
         v, ok, ik = self.edge("imm7visa" if r.random() < 0.3 else "imm32")
-        reg = r.choice(XDAG[g] if d else UNAMES) if r.random() < 0.6 else rf(r, self.reg())
+        reg = sreg(r, XDAG[g] if d else UNAMES) if r.random() < 0.6 else rf(r, self.reg())
         mem = f"{'PM' if g else 'DM'}({self.num(v)}, I{i + 8 * g})"
         text = (f"{mem} = {reg}" if d else f"{reg} = {mem}") + (" (LW)" if lw else "")
         keys = [f"T15a:g{g}d{d}l{lw}", f"UR:T15a.{'st' if d else 'ld'}:{reg}"]
@@ -1632,9 +1655,9 @@ class Gen:
         c.visa = []
         return c
 
-    TYPES = [("t1a", 4), ("t2a", 14), ("t3a", 8), ("t3d", 4), ("t4a", 5), ("t4d", 3), ("t5a", 7), ("t5swap", 2),
-             ("t6a", 5), ("t7a", 4), ("t7d", 2), ("t8a", 4), ("t9a", 5), ("t10a", 2), ("t11a", 3), ("t12a", 3),
-             ("t13a", 2), ("t14a", 5), ("t14d", 2), ("t15a", 5), ("t16a", 2), ("t17a", 5), ("t18a", 2), ("t19a", 2),
+    TYPES = [("t1a", 4), ("t2a", 14), ("t3a", 9), ("t3d", 7), ("t4a", 5), ("t4d", 3), ("t5a", 10), ("t5swap", 2),
+             ("t6a", 7), ("t7a", 4), ("t7d", 2), ("t8a", 4), ("t9a", 5), ("t10a", 2), ("t11a", 3), ("t12a", 4),
+             ("t13a", 2), ("t14a", 7), ("t14d", 2), ("t15a", 10), ("t16a", 2), ("t17a", 5), ("t18a", 2), ("t19a", 2),
              ("t20a", 2), ("misc", 2), ("junk", 4), ("labels", 3), ("data", 3)]
 
     def item(self):
@@ -2244,9 +2267,30 @@ def one_round(seed, n):
     try:
         d1, w1 = check(items, False, d, seed, cov)
         d2, w2 = check(items, True, d, seed, cov)
+        d3 = check_ex(items, d, seed)
     finally:
         shutil.rmtree(d, ignore_errors=True)
-    return d1 + d2, cov, w2, len(items)
+    return d1 + d2 + d3, cov, w2, len(items)
+
+
+# A part with exclusive access, for the (EX) forms PROC refuses.
+EX_PROC = "ADSP-SC589"
+
+
+def check_ex(items, d, seed):
+    """The exclusive accesses PROC has no form for (NO_EX: selas refused
+    each in `check`), assembled for EX_PROC, where each must give its
+    words (ISA run): the differences, marked with the part."""
+    exs = [(Case(c.text, c.ex, [], []), t) for c, t in items if c.ex]
+    if not exs:
+        return []
+    global PROC
+    proc, PROC = PROC, EX_PROC
+    try:
+        diffs, _ = check(exs, False, d, seed, Counter())
+    finally:
+        PROC = proc
+    return [f"{x} [{EX_PROC}]" for x in diffs]
 
 
 def universe():

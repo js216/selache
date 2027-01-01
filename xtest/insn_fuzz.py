@@ -28,7 +28,15 @@ write of ASTATx, a float ALU compute under a condition that does not
 see it yet, and an add with carry or EXP (EX) reading the compute's
 result.  A share (OVER_SHARE) has a group setting BDCST1 and BDCST9 with
 a compute beside a broadcast load of its result's complement, then
-readers of the register.
+readers of the register.  A share (COVER_SHARE) has up to COVER_MAX
+cover groups, for the encodings the groups above reach seldom or never
+(xtest/coverage.py --check): every register class, width, condition
+and DAG form of Types 3, 4, 6a, 14 and 15 and their VISA forms, (EX)
+and the forms selas never writes as raw words (%RAW, patched over NOPs
+after the link; %RAWB with the buffer's address added), Type 7 and 19
+DAG operations, every branch, return and loop form and termination,
+Type 10 ELSE, CJUMP and RFRAME, 64-bit float computes, and the cache
+operations that run.
 Then it stores R0-R15, S0-S15, ASTATx/y, STKYx/y, USTAT1-2, PX, MRF,
 MRB, the index registers and the bit FIFO; the C driver hashes them with
 the buffer and the words PX's 48-bit accesses reach (PXM; buf[64] on in
@@ -66,8 +74,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # One data register written twice in one instruction is no instruction
 # (Data and Complementary Data Register Access Priorities): asm_fuzz's
-# rule, which selas keeps.
-from asm_fuzz import twice  # noqa: E402
+# rule, which selas keeps; its TERM and UREG codes and stmt_writes for
+# the cover groups.
+from asm_fuzz import twice, TERM as TERM_CODE, UREG as UREG_CODE, stmt_writes  # noqa: E402
 import scratch  # noqa: E402
 
 scratch.private_tmpdir()
@@ -158,6 +167,18 @@ SFDAG_SHARE = 0.15
 # over_by_load).  From a generator of its own (`block`).
 OVER_SHARE = 0.12
 
+# Of the blocks with one to COVER_MAX cover groups (`Gen.cover`): every
+# form of the memory access Types (3, 4, 6a, 14, 15 and their VISA
+# words), the register moves (5a, 17), the DAG operations (7, 19), the
+# branches, calls, returns and loops with every modifier row and
+# termination (8, 9, 11, 12, 13), the 64-bit float computes, CJUMP and
+# RFRAME, the instruction cache operations and SYNC, each form's
+# fields drawn alike, so that insn_fuzz runs every encoding-table entry
+# the board can (coverage.py; item 162).  From a generator of its own
+# (`block`).
+COVER_SHARE = 0.5
+COVER_MAX = 4
+
 
 # The IF table's codes (asm_fuzz.COND, Table 4-20), for raw words.
 from asm_fuzz import COND as COND_CODE  # noqa: E402
@@ -227,7 +248,8 @@ class Gen:
                  f"{n} = {x} COPYSIGN {y}", f"{n} = SCALB {x} BY R{self.reg()}", f"R{self.reg()} = FIX {x}",
                  f"R{self.reg()} = TRUNC {x}", f"{n} = FLOAT R{self.reg()}", f"R{self.reg()} = LOGB {x}",
                  f"{n} = {x} * {y}", f"{n} = RECIPS {x}", f"{n} = RSQRTS {x}", f"R{self.reg()} = MANT {x}",
-                 f"R{self.reg()} = FIX {x} BY R{self.reg()}", f"R{self.reg()} = TRUNC {x} BY R{self.reg()}"]
+                 f"R{self.reg()} = FIX {x} BY R{self.reg()}", f"R{self.reg()} = TRUNC {x} BY R{self.reg()}",
+                 f"{n} = FLOAT R{self.reg()} BY R{self.reg()}"]
         return r.choice(forms)
 
     def stale(self, r):
@@ -666,6 +688,369 @@ class Gen:
             return [f"{c}JUMP (PC, %L1), {els}", x[0], "%L1:", x[1]]
         return ["I13 = %L1", f"{c}JUMP (M{r.choice([13, 8, 9])}, I13), {els}", x[0], "%L1:", x[1], x[2]]
 
+    # ------------------------------------------------------------------
+    # Cover groups (COVER_SHARE): every encoding-table entry the board
+    # can run, each form's fields drawn alike (coverage.py's entries).
+
+    def cover(self, r):
+        """A group reaching forms the other draws do not (or hardly):
+        drawn from r (`stale`)."""
+        own, self.r = self.r, r
+        try:
+            while True:
+                # The 48-bit access forms are ISA blocks' alone, and
+                # these are few: more accesses there.
+                kind = (r.choice([Gen.cv_access, Gen.cv_imm]) if self.isa and r.random() < 0.4
+                        else r.choice(COVER_KINDS))
+                g = kind(self, r)
+                if not any(twice(t) for t in g if not t.startswith("%")):
+                    return g
+        finally:
+            self.r = own
+
+    def ccond(self):
+        """Any condition of the IF table but LCE's (FLAG0_IN to FLAG3_IN
+        read the pins, inputs and high on the board as in selsim)."""
+        return self.r.choice(COVER_CONDS)
+
+    def cif(self, share=0.5):
+        return f"IF {self.ccond()} " if self.r.random() < share else ""
+
+    def ccomp(self):
+        """A compute of the compute field, the 64-bit float ones and OR
+        FDEP with (SE) among them."""
+        r = self.r
+        if r.random() < 0.25:
+            return self.dcomp()
+        if r.random() < 0.05:
+            return f"{self.R()} = {self.R()} OR FDEP {self.R()} BY {self.R()} (SE)"
+        return self.comp()
+
+    def dcomp(self):
+        """A 64-bit float compute (the ALU's and the multiplier's, CVT, the
+        multifunction), on register pairs."""
+        r = self.r
+        d = lambda k=None: "F{0}:{1}".format(2 * k + 1, 2 * k) if k is not None else d(r.randrange(8))
+        n, x, y = d(), d(), d()
+        forms = [f"{n} = {x} + {y}", f"{n} = {x} - {y}", f"COMP({x}, {y})", f"{n} = -{x}", f"{n} = ABS {x}",
+                 f"{n} = PASS {x}", f"{self.R()} = FIX {x}", f"{self.R()} = FIX {x} BY {self.R()}",
+                 f"{self.R()} = TRUNC {x}", f"{self.R()} = TRUNC {x} BY {self.R()}", f"{n} = FLOAT {self.R()}",
+                 f"{n} = FLOAT {self.R()} BY {self.R()}", f"{n} = CVT {self.F()}", f"{self.F()} = CVT {x}",
+                 f"{n} = SCALB {x} BY {self.R()}", f"{n} = {x} * {y}", f"{n} = {x} * {self.F()}",
+                 f"{n} = {self.F()} * {self.F()}"]
+        if r.random() < 0.15:
+            p = lambda lo: d(lo // 2 + r.randrange(2))
+            return f"{n} = {p(0)} * {p(4)}, {d()} = {p(8)} {r.choice('+-')} {p(12)}"
+        return r.choice(forms)
+
+    def cv_shift(self, r):
+        """Type 6b: an immediate shift or bit FIFO operation under a
+        condition, no access beside it."""
+        while True:
+            s = self.shift() if r.random() < 0.5 else self.bitfifo()
+            if re.search(r"BY -?[0-9]|BITEXT \(?[0-9]|BFFWRP = [0-9]|BY [0-9]+:[0-9]+", s):
+                return [f"IF {self.ccond()} {s}"]
+
+    def cv_dp(self, r):
+        """64-bit float computes alone, under a condition or not."""
+        return [self.cif(0.3) + self.dcomp() for _ in range(r.randrange(1, 4))]
+
+    def creg(self, cls, load, lw=False, dag1=False):
+        """A register of class R, S or U (universal registers the state
+        holds) for a load or a store; I3 stored only through DAG2 (a
+        store of a register of the access's own DAG traps ILOPI)."""
+        r = self.r
+        if cls == "R":
+            return self.R()
+        if cls == "S":
+            return "S%d" % self.reg()
+        if lw:
+            return "PX"
+        pool = ["USTAT1", "USTAT2", "PX1", "PX2"] + ([] if load else ["PX"] + ([] if dag1 else ["I3"]))
+        return r.choice(pool)
+
+    def cbase(self, g, lo, hi, scale):
+        """Set the group's index register (I4 for DM, I12 for PM) to the
+        buffer's element k (lo <= k <= hi) of scale bytes: (line, k)."""
+        k = self.r.randrange(lo, hi + 1)
+        return f"I{12 if g else 4} = %B + {k * scale}", k
+
+    def cv_access(self, r):
+        """Types 3a-3d and their VISA words: DM or PM, pre- or post-modify
+        by an M register, a load or a store of R, S or U, each width and
+        (EX) (a raw word: selas refuses it for this part, where the board
+        makes it a plain access), under a condition, beside a compute.
+        I4 (DAG1) and I12 (DAG2) are set first; M5-M7 and M13-M15 are 0,
+        1 and -1 (the C runtime's)."""
+        g, u, d = r.randrange(2), r.randrange(2), r.randrange(2)
+        # The (EX) words are raw and few; the plain widths twice as often
+        # (Type 3's sub-word S and U forms are many: item 162).
+        wd = r.choice(["", "", "LW", "LW", "BW", "BWSE", "SW", "SWSE"] * 2 + ["EX", "NW,EX", "LW,EX", "BW,EX", "BWSE,EX",
+                                                                           "SW,EX", "SWSE,EX"])
+        if "SE" in wd:
+            d = 0
+        # S registers twice: R's forms have other ways in.
+        cls = r.choice("RSSU")
+        lw = wd.startswith("LW")
+        reg = self.creg(cls, not d, lw and cls == "U", not g)
+        scale = 1 if wd.startswith("BW") else 2 if wd.startswith("SW") else 4
+        base, _ = self.cbase(g, 16 * 4 // scale, 44 * 4 // scale, scale)
+        i, m = (12, r.choice([13, 14, 15])) if g else (4, r.choice([5, 6, 7]))
+        if wd.endswith("EX"):
+            n = int(reg[1:]) if reg[0] == "R" else 0x50 + int(reg[1:]) if reg[0] == "S" else UREG_CODE[reg]
+            cond = COND_CODE[self.ccond()] if r.random() < 0.5 else 31
+            l = int(wd.startswith("SW") or lw)
+            x = int("SE" in wd)
+            word = int(wd in ("EX", "NW,EX", "LW,EX"))
+            w = ((2 << 45) | (u << 44) | ((i & 7) << 41) | ((m & 7) << 38) | (cond << 33) | (g << 32) | (d << 31)
+                 | (l << 30) | (n << 23) | (0b0110 << 19) | (1 << 18) | (word << 17) | (x << 16))
+            return [base, f"%RAW {w:012x}"]
+        if not self.isa and wd == "" and cls == "R" and u and not g and r.random() < 0.3:
+            # Type 3b's word for a data register through DAG1, no
+            # condition, post-modify, which selas never writes (Type 3c's
+            # 16 bits instead).
+            w = 2 << 45 | 1 << 44 | 4 << 41 | (m & 7) << 38 | 31 << 33 | d << 31 | UREG_CODE[reg] << 23
+            return [base, f"%RAW {(w >> 16) & 0xFFFFFF80 | 0x3F:08x}"]
+        mem = f"{'PM' if g else 'DM'}({f'I{i}, M{m}' if u else f'M{m}, I{i}'})"
+        t = f"{mem} = {reg}" if d else f"{reg} = {mem}"
+        if wd:
+            t += f" ({wd})"
+        c = f"{self.ccomp()}, " if wd in ("", "LW") and r.random() < 0.4 else ""
+        return [base, self.cif() + c + t]
+
+    def cv_imm(self, r):
+        """Types 4a/4b, 15a/15b and the VISA V32.3/V32.4 words: an access
+        pre-modified by an immediate (DM(n, I)) or post-modified by one
+        (DM(I, n)), each width, R, S or U, conditional, beside a compute;
+        offsets within six bits and past them."""
+        g, d, post = r.randrange(2), r.randrange(2), r.randrange(2)
+        wd = r.choice(["", "", "LW", "BW", "BWSE", "SW", "SWSE"])
+        if "SE" in wd:
+            d = 0
+        cls = r.choice("RRSU")
+        if r.random() < 0.15:
+            post, wd, cls = 0, "", "R"
+        lw = wd == "LW"
+        reg = self.creg(cls, not d, lw and cls == "U", not g)
+        scale = 1 if wd.startswith("BW") else 2 if wd.startswith("SW") else 4
+        n = 256 // scale  # elements in the buffer
+        t = r.randrange(n // 16, n - n // 16 - 4)
+        # Six bits (Type 4) mostly, and bytes and shorts have no other.
+        o = r.randrange(-31, 32) if r.random() < 0.6 or wd not in ("", "LW") else r.choice([-1, 1]) * r.randrange(32, n)
+        i = 12 if g else 4
+        k = t if post else t - o
+        base = f"I{i} = %B + {k * scale}" if k >= 0 else f"I{i} = %B - {-k * scale}"
+        if g and not post and not self.isa and wd in ("", "LW") and -64 <= o < 64 and r.random() < 0.5:
+            # Type 15b's PM word (Figure 16-4: 1001 i d l 0 g 01000, 00
+            # ureg data7), which selas never writes (a 48-bit Type 15a
+            # instead).
+            p1 = 0x9000 | (i & 7) << 9 | d << 8 | int(lw) << 7 | 1 << 5 | 0x08
+            return [base, f"%RAW {p1:04x}{UREG_CODE[reg] << 7 | (o & 0x7F):04x}"]
+        if not post and wd == "" and cls == "R" and -32 <= o < 32 and r.random() < 0.5:
+            # Type 4a with no compute and no condition, or its 32-bit
+            # Type 4b (V32.3), which selas never writes (Type 15a or 15b
+            # instead).
+            w = (0b0110 << 44 | (i & 7) << 41 | g << 40 | d << 39 | 31 << 33 | (o >> 5 & 1) << 32 | (o & 0x1F) << 27
+                 | UREG_CODE[reg] << 23)
+            return [base, f"%RAW {w:012x}" if self.isa else f"%RAW {(w >> 16) & 0xFFFFFF80 | 0x3F:08x}"]
+        mem = f"{'PM' if g else 'DM'}({f'I{i}, {o}' if post else f'{o}, I{i}'})"
+        s = f"{mem} = {reg}" if d else f"{reg} = {mem}"
+        if wd:
+            s += f" ({wd})"
+        c = f"{self.ccomp()}, " if r.random() < 0.3 else ""
+        return [base, self.cif() + c + s]
+
+    def cv_abs(self, r):
+        """Types 14a and 14d: an absolute address, DM or PM (14d, bytes,
+        shorts and (EX), DM only), R, S or U; (EX) a raw word whose
+        address patch() adds the buffer's to (%RAWB)."""
+        d = r.randrange(2)
+        wd = r.choice(["", "", "LW", "BW", "BWSE", "SW", "SWSE", "EX", "NW,EX", "LW,EX", "BW,EX", "BWSE,EX",
+                       "SW,EX", "SWSE,EX"])
+        if "SE" in wd:
+            d = 0
+        scale = 1 if wd.startswith("BW") else 2 if wd.startswith("SW") else 4
+        o = r.randrange(4 * 4 // scale, 56 * 4 // scale) * scale
+        if wd.endswith("EX"):
+            n = self.reg()
+            l = int(wd.startswith("SW") or wd.startswith("LW"))
+            x = int("SE" in wd)
+            word = int(wd in ("EX", "NW,EX", "LW,EX"))
+            w = (0x0D << 41) | (d << 40) | (1 << 39) | (l << 38) | (word << 37) | (x << 36) | (n << 32) | o
+            return [f"%RAWB {w:012x}"]
+        g = r.randrange(2) if wd in ("", "LW") else 0
+        reg = self.creg(r.choice("RSU") if wd in ("", "LW") else "R", not d, wd == "LW")
+        mem = f"{'PM' if g else 'DM'}(%B + {o})"
+        s = f"{mem} = {reg}" if d else f"{reg} = {mem}"
+        return [s + (f" ({wd})" if wd else "")]
+
+    def cv_shiftmem(self, r):
+        """Type 6a: an immediate shift or bit FIFO operation beside an
+        access by I4 or I12 post-modified, under a condition."""
+        g, d = r.randrange(2), r.randrange(2)
+        while True:
+            s = self.shift() if r.random() < 0.7 else self.bitfifo()
+            if re.search(r"BY -?[0-9]|BITEXT \(?[0-9]|BFFWRP = [0-9]|BY [0-9]+:[0-9]+", s):
+                break
+        base, _ = self.cbase(g, 16, 44, 4)
+        i, m = (12, r.choice([13, 14, 15])) if g else (4, r.choice([5, 6, 7]))
+        mem = f"{'PM' if g else 'DM'}(I{i}, M{m})"
+        e = self.R()
+        return [base, self.cif(0.7) + s + ", " + (f"{mem} = {e}" if d else f"{e} = {mem}")]
+
+    def cv_move(self, r):
+        """Types 5a/5b and 17: a register move between R, S and universal
+        registers under a condition, beside a compute; an immediate into
+        an S register."""
+        if r.random() < 0.2:
+            v = rint(r) if r.random() < 0.5 else r.randrange(-64, 64) & 0xFFFFFFFF
+            return [f"S{self.reg()} = 0x{v:X}"]
+        u = ["USTAT1", "USTAT2", "PX1", "PX2"]
+        pick = lambda src: r.choice([self.R(), "S%d" % self.reg(), r.choice(u + (["I3"] if src else []))])
+        c = f"{self.ccomp()}, " if r.random() < 0.5 else ""
+        return [self.cif() + c + f"{pick(False)} = {pick(True)}"]
+
+    def cv_dag(self, r):
+        """Types 7 and 19: MODIFY by an M register (beside a compute, under
+        a condition) or by an immediate, with (NW) or (SW), into another
+        I register of the DAG; BITREV; B2W and W2B.  The I registers are
+        set first and read back into R registers."""
+        g = r.randrange(2)
+        i, dst, m = (12, 10, r.choice([13, 14, 15])) if g else (4, 5, r.choice([5, 6, 7]))
+        base, _ = self.cbase(g, 0, 63, 4)
+        wd = r.choice(["", " (NW)", " (SW)"])
+        k = r.randrange(4)
+        if k == 0:
+            t = self.cif() + (f"{self.ccomp()}, " if r.random() < 0.5 else "") + f"I{dst} = MODIFY (I{i}, M{m}){wd}"
+        elif k == 1:
+            t = f"I{dst} = MODIFY (I{i}, {r.randrange(-300, 300)}){wd}"
+        elif k == 2:
+            t = f"I{dst} = BITREV (I{i}, {r.randrange(0, 1 << 16)})"
+        else:
+            t = self.cif() + (f"{self.ccomp()}, " if r.random() < 0.5 else "") + \
+                f"I{dst} = {r.choice(['B2W', 'W2B'])} (I{i})"
+        return [base, t, f"{self.R()} = I{dst}", f"{self.R()} = I{i}"]
+
+    def cv_branch(self, r):
+        """Types 8a/8b and 9a/9b: JUMP or CALL, absolute, PC-relative or
+        (M13, I13), with every modifier row ((DB), (LA), (CI) and their
+        pairs), under a condition or not, with a compute or an ELSE
+        compute beside the indirect ones.  (LA) in a counter loop it leaves
+        in ISA code, with no loop open in VISA code (a plain branch);
+        (CI) outside a service routine is a plain branch."""
+        call = r.random() < 0.35
+        rows = [[], ["DB"]] if call else [[], ["DB"], ["LA"], ["DB", "LA"], ["CI"], ["DB", "CI"]]
+        ms = r.choice(rows)
+        kind = r.choice(["abs", "pc", "ind"])
+        mods = f" ({', '.join(ms)})" if ms else ""
+        c = self.cif(0.6)
+        op = "CALL" if call else "JUMP"
+        tgt = {"abs": "%L1", "pc": "(PC, %L1)", "ind": "(M13, I13)"}[kind]
+        comp = ""
+        if kind != "abs" and r.random() < 0.7:
+            comp = ", " + ("ELSE " if r.random() < 0.5 else "") + self.ccomp()
+        head = ["I13 = %L1"] if kind == "ind" else []
+        br = f"{c}{op} {tgt}{mods}{comp}"
+        slots = [self.comp() for _ in range(2)] if "DB" in ms else []
+        x = [self.comp() for _ in range(4)]
+        if call:
+            return head + [br] + slots + ["JUMP %L2", "%L1:", x[0], "RTS", "%L2:"]
+        if "LA" in ms and self.isa:
+            return (["LCNTR = 2, DO %L3 UNTIL LCE", x[0]] + head + [br] + slots + [x[1], x[2], x[3], "%L3:", "NOP",
+                                                                                 "%L1:", self.comp()])
+        return head + [br] + slots + [x[0], "%L1:", x[1]]
+
+    def cv_else(self, r):
+        """Type 10a/10b with no condition (the ELSE access never runs):
+        JUMP (M13, I13) or (PC, n), ELSE an access by I4, with or without
+        a compute; ISA code only (elsewhere a branch)."""
+        if not self.isa:
+            return self.cv_branch(r)
+        d = self.R()
+        acc = r.choice([f"{d} = DM(I4, M{r.choice([5, 6, 7])})", f"DM(I4, M{r.choice([5, 6, 7])}) = {d}"])
+        els = f"ELSE {self.comp()}, {acc}" if r.random() < 0.5 else f"ELSE {acc}"
+        base, _ = self.cbase(0, 16, 44, 4)
+        x = [self.comp() for _ in range(2)]
+        if r.random() < 0.5:
+            return [base, f"JUMP (PC, %L1), {els}", x[0], "%L1:", x[1]]
+        return [base, "I13 = %L1", f"JUMP (M13, I13), {els}", x[0], "%L1:", x[1]]
+
+    def cv_return(self, r):
+        """Types 11a and 11c: RTS with (DB), (LR), both, RTI with (DB),
+        under a condition, with a compute or an ELSE compute, from a
+        subroutine the group calls (RTI outside a service routine with
+        IMASKP 0 is an RTS)."""
+        rti = r.random() < 0.35
+        ms = r.choice([[], ["DB"]] if rti else [[], ["DB"], ["LR"], ["DB", "LR"]])
+        mods = f" ({', '.join(ms)})" if ms else ""
+        comp = ""
+        if r.random() < 0.6:
+            comp = ", " + ("ELSE " if r.random() < 0.5 else "") + self.ccomp()
+        ret = f"{self.cif(0.6)}{'RTI' if rti else 'RTS'}{mods}{comp}"
+        slots = [self.comp() for _ in range(2)] if "DB" in ms else []
+        return ["CALL %L1", "JUMP %L2", "%L1:", self.comp(), ret] + slots + ["RTS", "%L2:"]
+
+    def cv_loop(self, r):
+        """Types 12a/12b: LCNTR from an immediate, R, S or a universal
+        register (set to 1-4 first), DO UNTIL LCE with or without (F); in
+        a share, IF NOT LCE twelve instructions into the body and as many
+        before its end (Loop Counter Expired: nearer a change of the count
+        it is not deterministic)."""
+        n = r.randrange(1, 5)
+        k = r.randrange(4)
+        head = []
+        if k == 0:
+            src = str(n)
+        elif k == 1:
+            src = self.R()
+            head = [f"{src} = {n}"]
+        elif k == 2:
+            src = "S%d" % self.reg()
+            head = [f"{src} = {n}"]
+        else:
+            src = r.choice(["USTAT1", "USTAT2", "PX1", "PX2"])
+            head = [f"{src} = {n}"]
+        f = " (F)" if r.random() < 0.5 else ""
+        if r.random() < 0.3:
+            body = [self.comp() for _ in range(12)] + [f"IF NOT LCE {self.comp()}"] + [self.comp() for _ in range(12)]
+        else:
+            body = [self.comp() for _ in range(r.randrange(3, 7))]
+        return head + [f"LCNTR = {src}, DO %L1 UNTIL LCE{f}"] + body[:-1] + ["%L1:", body[-1]]
+
+    def cv_term(self, r):
+        """Type 13a with every TERM row: the loop ends when its condition
+        holds at the body's last instruction, or leaves by IF EQ JUMP (LA)
+        when a count set to three (R and S, for SIMD) runs out, which no
+        other instruction of the body writes."""
+        t = r.choice(sorted(TERM_NAMES))
+        k = self.reg()
+        f = " (F)" if r.random() < 0.3 else ""
+        body = []
+        while len(body) < r.randrange(3, 7):
+            c = self.comp()
+            if k not in stmt_writes(c) and not re.search(rf"\bMR|\bR{k}\b\s*<->", c):
+                body.append(c)
+        return ([f"R{k} = 3", f"S{k} = 3", f"DO %L1 UNTIL {t}{f}", f"R{k} = R{k} - 1", "IF EQ JUMP %L2 (LA)"]
+                + body[:-1] + ["%L1:", body[-1], "%L2:"])
+
+    def cv_frame(self, r):
+        """Type 25a CJUMP (absolute or PC-relative, (DB)) and RFRAME, with
+        the stack's I6 and I7 kept in I10 and I11 and put back after: R2,
+        I6 and I7 read into R registers."""
+        keep = ["I10 = I6", "I11 = I7"]
+        back = [f"{self.R()} = I6", f"{self.R()} = I7", "I6 = I10", "I7 = I11"]
+        if r.random() < 0.6:
+            tgt = r.choice(["%L1", "(PC, %L1)"])
+            return keep + [f"CJUMP {tgt} (DB)", self.comp(), self.comp(), self.comp(), "%L1:",
+                           f"{self.R()} = R2"] + back
+        return keep + [f"I6 = %B + {4 * r.randrange(8, 56)}", "RFRAME"] + back
+
+    def cv_misc(self, r):
+        """Type 20's instruction cache operations and Type 26a SYNC (the
+        DM and PM cache operations take trap 3 on the board, and selsim
+        stops there too: not here)."""
+        return [r.choice(["FLUSH CACHE", "INVALIDATE I_CACHE", "SYNC"])]
+
     def one(self):
         """An instruction, or a group of them, none writing a data
         register twice."""
@@ -867,6 +1252,16 @@ class Gen:
         return t
 
 
+# The cover groups' kinds, each as often as its share of the entries.
+COVER_KINDS = ([Gen.cv_access] * 6 + [Gen.cv_imm] * 5 + [Gen.cv_dp] * 2 + [Gen.cv_shift] + [Gen.cv_shiftmem] * 3
+               + [Gen.cv_branch] * 2 + [Gen.cv_abs, Gen.cv_move, Gen.cv_dag, Gen.cv_return, Gen.cv_loop, Gen.cv_term, Gen.cv_frame,
+                  Gen.cv_misc, Gen.cv_else])
+# Every condition of the IF table but LCE's.
+COVER_CONDS = CONDS + ["SF", "NOT SF"] + [f"{n}FLAG{i}_IN" for n in ("", "NOT ") for i in range(4)]
+# Every TERM row but LCE (no counter set) and BM (SF's code).
+TERM_NAMES = [t for t in TERM_CODE if t not in ("LCE", "BM", "NOT BM")]
+
+
 def block(r, k, length):
     isa = r.random() < ISA_SHARE
     simd = r.random() < SIMD_SHARE
@@ -927,6 +1322,11 @@ def block(r, k, length):
     ro = random.Random(st["BFF0"] * 37 + st["BFF1"] * 41 + st["I9"] * 43 + 1)
     if ro.random() < OVER_SHARE:
         body.insert(ro.randrange(len(body) + 1), g.over(ro))
+    rc = random.Random(st["BFF0"] * 53 + st["BFF1"] * 59 + st["I9"] * 61 + 2)
+    if rc.random() < COVER_SHARE:
+        for j in range(rc.randrange(1, COVER_MAX + 1)):
+            t = [re.sub(r"%L(\d)", lambda m: f"%L{10 * (length + 2 + j) + int(m.group(1))}", x) for x in g.cover(rc)]
+            body.insert(rc.randrange(len(body) + 1), t)
     return st, body
 
 
@@ -1039,13 +1439,15 @@ def block_asm(blocks, isa=False):
     for k, (st, body) in blocks:
         L += [f".GLOBAL ifz{k}.;", f"ifz{k}.:"]
         for j, t in enumerate(body):
-            t = re.sub(r"%L(\d+)", rf"ifz{k}_\1.", t).replace("%B", "ifz_buf.")
-            if t.startswith("%RAW "):
+            if t.startswith(("%RAW ", "%RAWB ")):
                 # A NOP for each parcel (a word in ISA code); patch() writes
-                # the word over them.
+                # the word over them (for %RAWB with the buffer's address
+                # added to its low 32 bits).
                 h = t.split()[1]
-                L += [f".GLOBAL ifzraw{k}_{j}_{h}.;", f"ifzraw{k}_{j}_{h}.:"] + ["NOP;"] * (len(h) // (12 if isa else 4))
+                b = "b" if t.startswith("%RAWB") else ""
+                L += [f".GLOBAL ifzraw{b}{k}_{j}_{h}.;", f"ifzraw{b}{k}_{j}_{h}.:"] + ["NOP;"] * (len(h) // (12 if isa else 4))
                 continue
+            t = re.sub(r"%L(\d+)", rf"ifz{k}_\1.", t).replace("%B", "ifz_buf.")
             L.append(t if t.endswith(":") else t + ";")
         L.append("JUMP ifz_leave.;")
     return L
@@ -1126,7 +1528,7 @@ def screen(lines, d, isa=False):
     sec = ".SECTION/PM/NW seg_isa_code;" if isa else ".SECTION/SW seg_l1_block0_swco;"
     keep = []
     for t in lines:
-        if t.endswith(":") or t.startswith("%RAW "):  # a label, a raw word
+        if t.endswith(":") or t.startswith(("%RAW ", "%RAWB ")):  # a label, a raw word
             keep.append(t)
             continue
         f = d / "one.s"
@@ -1180,7 +1582,8 @@ def patch(dxe, log):
     NOPs in the linked image; a VISA address counts 16-bit parcels."""
     import struct
     syms = subprocess.run([str(REL / "selsyms"), str(dxe)], capture_output=True, text=True).stdout
-    raws = [(int(a, 16), h) for h, a in re.findall(r"^ifzraw\d+_\d+_([0-9a-f]+)\. = 0x([0-9A-Fa-f]+);", syms, re.M)]
+    raws = [(int(a, 16), h, b) for b, h, a in re.findall(r"^ifzraw(b?)\d+_\d+_([0-9a-f]+)\. = 0x([0-9A-Fa-f]+);", syms, re.M)]
+    buf = re.search(r"^ifz_buf = 0x([0-9A-Fa-f]+);", syms, re.M)
     if len(raws) != len(re.findall(r"^ifzraw\S+:", (dxe.parent / "ifz.s").read_text(), re.M)):
         log.append("patch: a raw word's label is not in the image\n")
         return False
@@ -1188,7 +1591,10 @@ def patch(dxe, log):
     shoff, = struct.unpack_from("<I", b, 0x20)
     shentsize, shnum = struct.unpack_from("<HH", b, 0x2E)
     secs = [struct.unpack_from("<IIIIIIIIII", b, shoff + i * shentsize) for i in range(shnum)]
-    for addr, h in raws:
+    for addr, h, rb in raws:
+        if rb:
+            w = int(h, 16)
+            h = f"{(w & ~0xFFFFFFFF) | ((w + int(buf.group(1), 16)) & 0xFFFFFFFF):0{len(h)}x}"
         want = bytes.fromhex(h)
         # 16-bit NOPs, or a 48-bit one (ISA code, a VISA loop's body).
         nops = (bytes.fromhex("0001" * (len(want) // 2)), bytes(6) if len(want) == 6 else None)
