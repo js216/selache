@@ -63,12 +63,6 @@
    any warning or error about the ELF structure is a bug in the
    tool that wrote it.
 
-157. [tooling] Rule checks: every peephole and instruction-selection
-   rule in selcc checked exhaustively at narrow widths (as Alive and
-   Crocus do with a solver; here by enumeration, no new tool),
-   saturation and flags included; and small independent checkers of
-   register allocation and scheduling for each compiled function.
-
 162. [tooling] Encodings never checked on the board.  xtest/
    coverage.py --insn 2000 --asm 200000 (on e94d216e3's predecessor):
    of 2009 decoder entries, insn_fuzz's generator reaches 1349, so 660
