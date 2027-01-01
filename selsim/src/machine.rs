@@ -3256,14 +3256,23 @@ const L2B_TOP_WORD_RUN: u32 = 2;
 /// parcels on average), and L2B_DO_TOP_MISS more with its top's
 /// 3-parcel unit straddling a line (18 to 19 on the board, less the up
 /// to two cycles of hidden fetch charge the wait overlaps).  A pass
-/// that took a jump forward inside keeps the 2026-12-24 fit: a top at
-/// offset 2 of its 64-bit word L2B_DO_TOP_EARLY cheaper, a straddling
-/// top L2B_DO_JUMP_TOP_MISS more (the board's is 5 to 25 more than
-/// selsim's by where the jump and its target fall: item 188).
+/// that took a jump forward inside (set 406: a jump over 1 to 6
+/// instructions, 0 to 3 before it and 1 to 4 after its target) costs
+/// L2B_DO_JUMP_PASS more than its instructions ran up, a top at offset
+/// 2 of its 64-bit word L2B_DO_TOP_EARLY less (the board within 3 a
+/// pass but where a unit straddles a line), and a straddling top
+/// L2B_DO_JUMP_TOP_MISS more, L2B_DO_JUMP_TOP_NEAR more again in a body
+/// of L2B_DO_JUMP_NEAR parcels or fewer (the board 37 over a body of 15
+/// to 21, 19 over one of 24 or 30).  A straddling target costs the
+/// board about 19 but after a jump over one instruction or far from
+/// the top, where selsim still charges it (item 188).
 const L2B_DO_TOP_MISS: u64 = 21;
 const L2B_DO_WORD: u64 = 3;
 const L2B_DO_TOP_EARLY: u64 = 4;
-const L2B_DO_JUMP_TOP_MISS: u64 = 16;
+const L2B_DO_JUMP_TOP_MISS: u64 = 19;
+const L2B_DO_JUMP_TOP_NEAR: u64 = 22;
+const L2B_DO_JUMP_NEAR: u32 = 22;
+const L2B_DO_JUMP_PASS: u64 = 4;
 const L2B_REFILL: u64 = 6;
 /// A jump over more than L2B_FAR parcels is far (L2B_RUNON_HOLD).
 const L2B_FAR: u64 = 1024;
@@ -14868,10 +14877,10 @@ impl<'p> Machine<'p> {
                         // comment).  A pass that jumped forward inside the body (the
                         // fetch's origin, the last jump target, inside it)
                         // fetches by other rules than a straight one.
-                        let jumped = self.l2b_origin > lp.start && self.l2b_origin < next;
+                        let jumped = self.l2b_origin > lp.start && self.l2b_origin < next && self.l2b_seg_start >= lp.pass_at.0;
                         let (words, flat) = if jumped {
                             let early = if lp.start % 4 == 2 { L2B_DO_TOP_EARLY } else { 0 };
-                            (0, early)
+                            (L2B_DO_JUMP_PASS, early)
                         } else {
                             let len = u64::from(next.wrapping_sub(lp.start));
                             (L2B_DO_WORD * ((u64::from((lp.start + 2) % 4) + len + 1) / 4), (L2B_DO_WORD * len + 2) / 4)
@@ -14897,8 +14906,17 @@ impl<'p> Machine<'p> {
                             }
                         }
                         if l2b_straddles(lp.start) {
-                            self.cycles += if jumped { L2B_DO_JUMP_TOP_MISS } else { L2B_DO_TOP_MISS };
+                            self.cycles += match jumped {
+                                true if next - lp.start <= L2B_DO_JUMP_NEAR => L2B_DO_JUMP_TOP_MISS + L2B_DO_JUMP_TOP_NEAR,
+                                true => L2B_DO_JUMP_TOP_MISS,
+                                false => L2B_DO_TOP_MISS,
+                            };
                         }
+                        // Back at the top, the fetch no longer runs on
+                        // from a segment a jump forward entered
+                        // (L2B_EXIT_MISS): the next jump's refill asks
+                        // for nothing past it.
+                        self.l2b_fwd = false;
                     }
                     self.pc = SeqAddr::new(lp.start);
                     // The sequencer fetches the top again after the end
@@ -19715,6 +19733,39 @@ mod tests {
         }
         assert_eq!(m.rf(3), 1);
         assert!(passes >= 199, "{passes} passes");
+    }
+
+    /// With the IPORT buffer on, a DO loop in L2 whose pass jumps forward
+    /// to its last instruction pays as much a pass with its top at line
+    /// offset 1 as at 5 (xtest/simcal_mb.py set 406's "j121": 24 cycles a
+    /// pass on the board at both): the loop back ends the segment the
+    /// jump entered, so the next jump's refill pays no run-on past it
+    /// (L2B_EXIT_MISS), which cost 25 more at offset 1.
+    #[test]
+    fn a_do_loop_in_l2_jumping_to_its_end_pays_no_run_on() {
+        let pass = |top: u32| {
+            let run = |n: u32| {
+                let count = format!("R11 = {n}");
+                let body = ["R2 = 0x12345678", "IF EQ JUMP (PC, 9)", "R2 = 0x12345678", "R2 = 0x12345678", "R2 = 0x12345678"];
+                let lp = "LCNTR = R11, DO (PC, 15) UNTIL LCE";
+                let pre = [count.as_str(), "COMP (R2, R2)", lp];
+                let len = |b: &[&str]| b.iter().map(|s| laid_out_len(s)).sum::<u32>();
+                let start = 0xb8_0400 + top - len(&pre);
+                let src: Vec<&str> = pre.iter().copied().chain(body.iter().copied()).chain(["R3 = 1"]).collect();
+                let jump = format!("I12 = {start:#x}");
+                let mut p = program_at(0x12_0000, &["M13 = 0", jump.as_str(), "NOP", "NOP", "JUMP (M13, I12)"]);
+                p.code.remove(&0x12_0005);
+                p.code.extend(program_laid_out(start, &src).code);
+                let p = Box::leak(Box::new(p));
+                let mut m = zeroed(p);
+                m.mmr.insert(SYSCTL, 1 << 13);
+                assert!(matches!(m.run(100_000), Stop::Halted));
+                assert_eq!(m.rf(3), 1);
+                m.cycles
+            };
+            (run(36) - run(9)) / 27
+        };
+        assert_eq!(pass(1), pass(5));
     }
 
     /// With the IPORT buffer on, a jump loop's top test pays for its top's
