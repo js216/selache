@@ -1,3 +1,14 @@
+228. [correctness] A switch on a constant misses a case label inside
+   a block: `int x = 42; static int pick(void) { switch (4) { { case
+   sizeof(int): break; } default: return 11; } return x; }` returns 11,
+   not 42 (main 0b74b4db3; selcc folds test_main to `R0 = 0xB`).  With
+   the selector a parameter the code is right.  Found by the rewrite
+   lane (aerlien, run.py fuzz -s 3394355545 -n 2609 -p rewrite, a
+   mutant of cctest_switch_constant_sizeof_case).  Fix the
+   constant-selector switch folding to find labels at any depth (C99
+   6.8.4.2: a case label may be anywhere in the body), sweep every
+   place that searches a switch body for its labels.
+
 226. [correctness] A volatile read in an inner loop unrolled early
    is merged with an equal one in the same copy: `va[acc % 2u] =
    (char)(va[acc % 2u] ^ va[acc % 2u]);` over a volatile char array
