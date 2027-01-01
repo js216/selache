@@ -55,12 +55,14 @@ a random order.
    and returns their sum.  selsim must print the model's hashes, also
    with the objects linked in the reverse order.
 4. The same image on the board must print them too (not with --sim).
+5. postlink.py must find the image to hold exactly what the objects
+   hold, every relocation computed again, word-addressed data too.
 
 -s seeds case 0 (random unless given, always printed); case i uses
 SEED+i.  --forever keeps going, one line per case to LOG (default
 build/link_fuzz.log): time, seed, verdict and, for a failure, why.  The
 verdicts: PASS, REFUSED (seld refused, as the model said it must),
-MAPDIFF, SYMDIFF (the image's symbol table), BADREFUSAL (seld refused what the model links, or linked what
+MAPDIFF, SYMDIFF (the image's symbol table), POSTLINK, BADREFUSAL (seld refused what the model links, or linked what
 it must refuse), PANIC, OVERLAP, NONDET, SIMFAIL, BOARDFAIL, BUILDFAIL
 (the generated inputs did not assemble or compile: a fuzzer bug).
 --keep DIR keeps each case's files in DIR/sSEED; --tmp DIR puts the
@@ -81,6 +83,7 @@ import tempfile
 import time
 from pathlib import Path
 import scratch
+import postlink
 
 scratch.private_tmpdir()
 
@@ -1266,6 +1269,14 @@ def link(c, d, tag, order, ldf="fz.ldf"):
     return rc, "".join(log), dxe, mp
 
 
+def postlink_check(c, d, dxe, mp, order):
+    """postlink.py's disagreements of the image with its objects."""
+    try:
+        return postlink.check(dxe, mp, [d / "drv.doj", *[d / c.objs[o] for o in order], ARCHIVE])
+    except postlink.Bad as e:
+        return [str(e)]
+
+
 MAP_SEC = re.compile(r"^  (\S+)\s+0x([0-9a-f]{8})  size=0x([0-9a-f]+)  -> (\S+)  (\S+) (\S+)$", re.M)
 MAP_SYM = re.compile(r"^  (\S+)\s+0x([0-9a-f]{8})$", re.M)
 
@@ -1413,6 +1424,9 @@ def one_case_in(d, seed, args, brd):
     bad = check_overlap(c, ldf, mp)
     if bad:
         return "OVERLAP", "\n".join(bad[:20])
+    bad = postlink_check(c, d, dxe, mp, c.order)
+    if bad:
+        return "POSTLINK", "\n".join(bad[:20])
     first = (dxe.read_bytes(), mp.read_bytes())
     rc2, err2, dxe2, mp2 = link(c, d, "b", c.order)
     if rc2 != 0 or (dxe2.read_bytes(), mp2.read_bytes()) != first:

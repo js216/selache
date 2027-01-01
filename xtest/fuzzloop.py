@@ -3,7 +3,7 @@
 # fuzzloop.py --- the case loop, log and tally the host-oracle fuzzers share
 # Copyright (c) 2026 Jakob Kastelic
 """The loop of pp_fuzz, fold_fuzz, init_fuzz, layout_fuzz,
-syntax_mutations, linktwice and genaudit.
+syntax_mutations, linktwice, linksplit and genaudit.
 
 Each of them is a function from a seed to a verdict: case i of a run
 uses seed SEED+i, so `-s SEED -n 1` repeats one case.  -s defaults to a
