@@ -1,11 +1,3 @@
-209. [correctness] A volatile scalar read in more than one load (a
-   packed struct's unaligned `volatile int` or `volatile long long`
-   member, read byte by byte) keeps only its last load when the
-   value goes unused: `struct S { char a; volatile int d; }` packed,
-   `int t = g.d;` reads one byte of the four.  lower_expr anchors
-   just the last load of the read.  Found by item 154 (per-pass
-   validation: dead_code_eliminate in cctest_csmith_3ac51b3f).
-
 210. [correctness] A bit-field is read and written back a whole word
    from its storage unit's byte, past the end of its struct where that
    byte is not the struct's last word: `struct B { unsigned a : 3, b
