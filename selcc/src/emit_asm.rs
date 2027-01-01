@@ -6235,18 +6235,20 @@ fn estimate_cost(instrs: &[MachInstr], label_map: &HashMap<Label, usize>) -> f64
     instrs.iter().enumerate().map(|(i, _)| 10f64.powi(depth[i].min(6))).sum()
 }
 
+/// The registers the loads of `ir` load into.
+fn load_dests(ir: &[crate::ir::IrOp]) -> impl Iterator<Item = crate::ir::VReg> + '_ {
+    ir.iter().filter_map(|op| match op {
+        crate::ir::IrOp::Load(d, ..) | crate::ir::IrOp::LoadSub(d, ..) | crate::ir::IrOp::Load64(d, ..) => Some(*d),
+        crate::ir::IrOp::Dag(crate::ir::DagOp::Load { dst, .. }) => Some(*dst),
+        _ => None,
+    })
+}
+
 /// Whether each register `volatile` names is still what a load loads
 /// into: a pass that renamed one would leave a volatile load that load
 /// reuse cannot tell, so then the function reuses none.
 fn volatile_loads_known(ir: &[crate::ir::IrOp], volatile: &HashSet<crate::ir::VReg>) -> bool {
-    let loaded: HashSet<crate::ir::VReg> = ir
-        .iter()
-        .filter_map(|op| match op {
-            crate::ir::IrOp::Load(d, ..) | crate::ir::IrOp::LoadSub(d, ..) | crate::ir::IrOp::Load64(d, ..) => Some(*d),
-            crate::ir::IrOp::Dag(crate::ir::DagOp::Load { dst, .. }) => Some(*dst),
-            _ => None,
-        })
-        .collect();
+    let loaded: HashSet<crate::ir::VReg> = load_dests(ir).collect();
     volatile.iter().all(|v| loaded.contains(v))
 }
 
@@ -6586,6 +6588,23 @@ fn emit_function_with(
     let num_params = (lower_result.arg_slots as usize).min(target::ARG_REGS.len()) as u32;
     let graph = graph_allocator_for(&func.name);
     let volatile: HashSet<crate::ir::VReg> = lower_result.volatile_loads.iter().copied().collect();
+    // The loads lowering made of objects that are not volatile.  Any
+    // other load is taken for volatile: a pass that copies a volatile
+    // load (an unrolled loop's copies) gives the copy a register of its
+    // own, which `volatile` does not name, and load reuse merged two
+    // volatile reads of one copy (item 226).
+    let plain_loads: HashSet<crate::ir::VReg> = if volatile.is_empty() {
+        HashSet::default()
+    } else {
+        load_dests(&lowered.ops).filter(|d| !volatile.contains(d)).collect()
+    };
+    let volatile_in = |ir: &[crate::ir::IrOp]| -> HashSet<crate::ir::VReg> {
+        if volatile.is_empty() {
+            HashSet::default()
+        } else {
+            load_dests(ir).filter(|d| !plain_loads.contains(d)).collect()
+        }
+    };
     use crate::switches::off;
     let hoist = run("hoist_invariants") && graph && !off("hoist");
     let dead = |ir: Vec<crate::ir::IrOp>| {
@@ -6764,7 +6783,7 @@ fn emit_function_with(
             loads: !off("avail_loads") && !lower_result.saw_volatile && volatile_loads_known(&ir, &volatile),
             plain: &|n: &str| !off("avail_loads") && plain(n),
             restrict: if off("restrict_loads") { &[] } else { &lower_result.restrict },
-            volatile: &volatile,
+            volatile: &volatile_in(&ir),
             // A load whose register is dead waits for the reuse below,
             // which leaves the allocator to choose.
             held: if LOAD_REMAT.with(|r| r.get()) { crate::avail::Held::Leave } else { crate::avail::Held::Copy },
@@ -6951,7 +6970,7 @@ fn emit_function_with(
             loads: !crate::switches::off("avail_loads") && !lower_result.saw_volatile && volatile_loads_known(&ir, &volatile),
             plain: &plain,
             restrict: if off("restrict_loads") { &[] } else { &lower_result.restrict },
-            volatile: &volatile,
+            volatile: &volatile_in(&ir),
             // SELCC_NO=load_remat: a load whose register is dead is a copy
             // of it all the same, the register held to it whatever that
             // costs the allocator.
@@ -7024,6 +7043,7 @@ fn emit_function_with(
     ir = if graph { crate::loops::dag_gathers(&ir) } else { ir };
     crate::ir::check_frame_base(&ir, "after the IR passes")?;
     ir = crate::ir_opt::drop_needless_keepalives(&ir);
+    let volatile_before = volatile_in(&ir);
     let numbered = crate::ir::renumber_vregs(&ir, num_params as u32)?;
     // The kernels' cycles of a multiply and ALU operations under their
     // results' new numbers: renumbering maps each operation to the one in
@@ -7060,6 +7080,9 @@ fn emit_function_with(
     isel::SINK_ARGS.with(|s| s.set(!lower_result.saw_volatile && volatile_known));
     let all = crate::lower::VOLATILE_READ | crate::lower::VOLATILE_WRITE;
     crate::pack::ONE_MOVE.with(|s| s.set(if lower_result.saw_volatile { all } else { lower_result.touches_volatile }));
+    // Every load taken for volatile stays where it is, not only those
+    // lowering named.
+    let volatile_now: HashSet<crate::ir::VReg> = volatile_now.into_iter().chain(volatile_before.iter().filter_map(|v| renamed.get(v).copied())).collect();
     isel::SINK_VOLATILE.with(|v| *v.borrow_mut() = volatile_now.into_iter().collect());
     let mut isel_result = isel::select_with_name(
         &ir,

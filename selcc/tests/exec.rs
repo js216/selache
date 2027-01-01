@@ -4121,6 +4121,35 @@ fn every_byte_of_an_unaligned_volatile_read_is_made() {
     }
 }
 
+/// A volatile read in an inner loop unrolled early is made in every
+/// copy, beside an equal read in the same copy (item 226: the copies'
+/// loads, under fresh registers, were taken for plain ones and merged:
+/// `R1 = R1 XOR R1`).
+#[test]
+fn an_unrolled_volatile_read_is_made_in_every_copy() {
+    let src = "
+        static volatile char va[2] = {3, 68};
+        unsigned acc = 1;
+        int main(void)
+        {
+           for (int i = 0; i < 4; i++) {
+              for (int j = 0; j < 5; j++) {
+                 va[acc % 2u] = (char)(va[acc % 2u] ^ va[acc % 2u]);
+                 acc = acc * 31u + j;
+              }
+              acc += i;
+           }
+           return va[0] + va[1];
+        }";
+    let r = run(src);
+    assert_eq!(r.r0, 0, "{}", r.asm);
+    let body = r.asm.split("\nmain.:").nth(1).unwrap_or_else(|| panic!("no main:\n{}", r.asm));
+    let body = &body[..body.find(".SECTION").unwrap_or(body.len())];
+    let loads = body.lines().filter(|l| l.contains("(BWSE)") || l.contains("(BW)") && l.contains("=DM")).count();
+    let stores = body.lines().filter(|l| l.contains("DM (") && l.contains(")=R") && l.contains("(BW)")).count();
+    assert!(stores > 0 && loads == 2 * stores + 2, "{loads} loads for {stores} stores:\n{body}");
+}
+
 /// A bit-field is read and written in a container inside its struct:
 /// the word from its storage unit's byte ran past the struct where the
 /// unit is not in its last word, and a struct smaller than a word is
