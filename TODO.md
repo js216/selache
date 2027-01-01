@@ -1,3 +1,13 @@
+243. [correctness] A `_Bool` bit-field initialized from a non-constant
+   int keeps the low bit instead of converting: `struct F { unsigned
+   pad : 3; _Bool b : 1; }; static const volatile int v = 2; struct F
+   f = {0, v};` leaves f.b 0, where C99 6.3.1.2 makes it 1 (board
+   and selsim agree, answer 0x5F for 0x7F; main 14a05eff1).  Found
+   by the emi lane (run.py fuzz -s 3640758448 -n 1839 -p emi; parent
+   cctest_declgroup_init_elision).  Sweep every store into a _Bool
+   bit-field (assignment, compound assignment, initializer of a
+   local, a static, a compound literal; ++/--) for the conversion.
+
 242. [correctness] A pointer post-increment inside `do { ... } while
    (0)` goes wrong: cctest_ptr_walk with `sum = sum + (*p++);` and
    `arr[2] = 3;` each wrapped in `do { } while (0)` answers 0x11 on
@@ -7,6 +17,10 @@
    pass that loses or repeats the side effect across the one-pass
    loop (do-while(0) folding, copy or load forwarding of p), fix it
    and sweep every other statement that wraps a body once.
+   Likely the same cause without a do-while: `acc = acc + (*p++);`
+   in a while loop over a buffer (rewrite of cctest_pointer_induction,
+   fuzz host run.py fuzz -s 1296018032 -n 104 -p rewrite) gives
+   0x6000 in selsim, not 0xF800.
 
 239. [correctness] Packed `float _Complex` and `double` members: a
    complex member at a byte offset in its word is initialized over
