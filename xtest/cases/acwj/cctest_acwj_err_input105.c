@@ -8,5 +8,5 @@
 int main() {
   int x;
   char *y;
-  y= (char) x; /* @error "an integer converted to.*\(C99 6\.5\.16\.1p1\)" */
+  y= (char) x; /* @error "an integer converted to.*\(C99 6\.5\.16\.1p1, 6\.5\.4p3\)" */
 }

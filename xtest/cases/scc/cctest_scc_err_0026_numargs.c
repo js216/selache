@@ -22,7 +22,7 @@ fn(int a, int b)
 int
 test_main(void)
 {
-	fn("a", 1); /* @error "argument 1 of fn.*\(C99 6\.5\.16\.1p1\)" */
+	fn("a", 1); /* @error "argument 1 of fn.*\(C99 6\.5\.16\.1p1, 6\.5\.4p3\)" */
 	fn(1, "a");
 	fn(1, 2, 3);
 

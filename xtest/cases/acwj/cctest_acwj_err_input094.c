@@ -5,4 +5,4 @@
 
 /* @rejects */
 
-char *s= 54; /* @error "an integer converted to.*\(C99 6\.5\.16\.1p1\)" */
+char *s= 54; /* @error "an integer converted to.*\(C99 6\.5\.16\.1p1, 6\.5\.4p3\)" */
