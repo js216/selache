@@ -237,7 +237,7 @@ pub fn source_text(bytes: &[u8]) -> String {
 
 /// Read a C source file as `source_text`.
 pub fn read_source(path: &str) -> std::io::Result<String> {
-    std::fs::read(path).map(|b| source_text(&b))
+    selelf::fsio::read(path).map(|b| source_text(&b))
 }
 
 /// The types of the `<math.h>` macros' builtins, declared ahead of every

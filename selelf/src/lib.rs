@@ -9,6 +9,7 @@ pub mod elf;
 pub mod elf_write;
 pub mod error;
 pub mod extnames;
+pub mod fsio;
 pub mod glob;
 pub mod memmap;
 pub mod symindex;

@@ -1569,3 +1569,202 @@ fn visa_alignment_counts_parcels() {
         assert_eq!(symbol_value(&dxe, "later"), Some(want), "{mem}");
     }
 }
+
+#[test]
+fn every_value_option_needs_its_value() {
+    let work = make_workdir("missing_values");
+    for (opt, what) in [
+        ("-proc", "argument after -proc"),
+        ("-T", "filename after -T"),
+        ("-o", "filename after -o"),
+        ("-L", "path after -L"),
+        ("-i", "directory after -i/-I"),
+        ("-I", "directory after -i/-I"),
+        ("-entry", "symbol after -entry"),
+        ("-Map", "filename after -Map"),
+        ("-MD", "macro after -MD"),
+        ("-MUD", "macro after -MUD"),
+    ] {
+        let (rc, _, err) = run_seld(&["main.doj", opt], &work);
+        assert_eq!(rc, 255, "{opt}");
+        assert!(err.ends_with(&format!("seld: error: missing {what}\n")), "{opt}: {err}");
+    }
+}
+
+/// A file seld cannot read, or write, is named in the error.
+#[test]
+fn unreadable_files_are_named() {
+    let work = make_workdir("unreadable");
+    write_main_doj(&work, &[0u8; 24]);
+    write_text(&work, "test.ldf", LDF_SINGLE_CODE);
+    for (args, expected) in [
+        (vec!["-T", "gone.ldf", "-o", "o.dxe", "main.doj"], "seld: error: I/O error: gone.ldf: "),
+        (vec!["-T", "test.ldf", "-o", "o.dxe", "gone.doj"], "seld: error: I/O error: gone.doj: "),
+        (vec!["@gone.rsp"], "seld: error: cannot read response file gone.rsp: "),
+        (vec!["-T", "test.ldf", "-o", "no/dir/o.dxe", "main.doj"], "seld: error: I/O error: no/dir/o.dxe: "),
+        (vec!["-T", "test.ldf", "-o", "o.dxe", "-Map", "no/dir/o.map", "main.doj"], "seld: error: I/O error: no/dir/o.map: "),
+    ] {
+        let (rc, _, err) = run_seld(&args, &work);
+        assert!(rc == 255 && err.lines().any(|l| l.starts_with(expected)), "{args:?}: {err}");
+    }
+    // -save-temps that cannot write its file fails the link; it passed
+    // over the failure.
+    std::fs::create_dir(work.join("ro")).unwrap();
+    write_text(&work, "ro/test.ldf", LDF_SINGLE_CODE);
+    std::fs::create_dir(work.join("ro/test.ldf.pre")).unwrap();
+    let (rc, _, err) = run_seld(&["-save-temps", "-T", "ro/test.ldf", "-o", "o.dxe", "main.doj"], &work);
+    assert!(rc == 255 && err.contains("ro/test.ldf.pre: "), "{err}");
+}
+
+/// Arguments from a response file, whitespace apart over lines, in
+/// the place of the @file; the rest of the command line goes on after.
+#[test]
+fn response_files_hold_arguments() {
+    let work = make_workdir("response");
+    write_main_doj(&work, &[0u8; 24]);
+    write_text(&work, "test.ldf", LDF_SINGLE_CODE);
+    write_text(&work, "args.rsp", "-T test.ldf\n  -o\tout.dxe\n");
+    let (rc, _, err) = run_seld(&["@args.rsp", "main.doj"], &work);
+    assert_eq!(rc, 0, "{err}");
+    assert!(work.join("out.dxe").is_file());
+}
+
+/// -L finds the description file's startup objects; -i and -I its
+/// #include files.
+#[test]
+fn search_directories() {
+    let work = make_workdir("search_dirs");
+    for d in ["lib", "inc1", "inc2"] {
+        std::fs::create_dir(work.join(d)).unwrap();
+    }
+    write_main_doj(&work, &[0u8; 24]);
+    std::fs::rename(work.join("main.doj"), work.join("lib/crt.doj")).unwrap();
+    let doj = make_doj(
+        &[DojSection { name: "seg_pmco", data: &[0u8; 12], sh_type: 1, sh_flags: 0x6 }],
+        &[DojSymbol { name: "_user", section_index_1based: 1, value: 0, bind: 1, stype: 2 }],
+    );
+    write_file(&work, "user.doj", &doj);
+    write_text(&work, "inc1/start.h", "#define CODE_START 0x00090100\n");
+    write_text(&work, "inc2/end.h", "#define CODE_END 0x0009FFFF\n");
+    let ldf = LDF_SINGLE_CODE
+        .replace("START(0x00090000) END(0x0009FFFF)", "START(CODE_START) END(CODE_END)")
+        .replace("$COMMAND_LINE_OBJECTS(seg_pmco)", "$OBJECTS(seg_pmco)");
+    let ldf = format!("#include \"start.h\"\n#include \"end.h\"\n$OBJECTS = crt.doj, $COMMAND_LINE_OBJECTS;\n{ldf}");
+    write_text(&work, "test.ldf", &ldf);
+    let (rc, _, err) = run_seld(&["-T", "test.ldf", "-L", "lib", "-i", "inc1", "-I", "inc2", "-o", "o.dxe", "user.doj"], &work);
+    assert_eq!(rc, 0, "{err}");
+    let dxe = std::fs::read(work.join("o.dxe")).unwrap();
+    // The startup object's code and the command line's, from the
+    // included start.
+    let (crt, user) = (symbol_value(&dxe, "_main").unwrap(), symbol_value(&dxe, "_user").unwrap());
+    assert!(crt.min(user) == 0x0009_0100 && crt != user, "{crt:x} {user:x}");
+    let (rc, _, err) = run_seld(&["-T", "test.ldf", "-i", "inc1", "-I", "inc2", "-o", "o.dxe", "user.doj"], &work);
+    assert!(rc == 255 && err.contains("startup object `crt.doj` is in none of the -L directories"), "{err}");
+    let (rc, _, err) = run_seld(&["-T", "test.ldf", "-L", "lib", "-i", "inc1", "-o", "o.dxe", "user.doj"], &work);
+    assert!(rc == 255 && err.contains("end.h"), "{err}");
+}
+
+/// -entry names the entry in the description file's place.
+#[test]
+fn entry_overrides_the_description_file() {
+    let work = make_workdir("entry");
+    let doj = make_doj(
+        &[DojSection { name: "seg_pmco", data: &[0u8; 24], sh_type: 1, sh_flags: 0x6 }],
+        &[
+            DojSymbol { name: "_main", section_index_1based: 1, value: 0, bind: 1, stype: 2 },
+            DojSymbol { name: "_alt", section_index_1based: 1, value: 3, bind: 1, stype: 2 },
+        ],
+    );
+    write_file(&work, "main.doj", &doj);
+    write_text(&work, "test.ldf", LDF_SINGLE_CODE);
+    let entry = |extra: &[&str]| {
+        let mut args = vec!["-T", "test.ldf", "-o", "out.dxe", "main.doj"];
+        args.extend_from_slice(extra);
+        let (rc, _, err) = run_seld(&args, &work);
+        assert_eq!(rc, 0, "{err}");
+        read_u32(&std::fs::read(work.join("out.dxe")).unwrap(), 24)
+    };
+    assert_eq!(entry(&[]), 0x0009_0000);
+    assert_eq!(entry(&["-entry", "_alt"]), 0x0009_0003);
+    let (rc, _, err) = run_seld(&["-T", "test.ldf", "-o", "out.dxe", "-entry", "_gone", "main.doj"], &work);
+    assert!(rc == 255 && err.contains("_gone"), "{err}");
+}
+
+/// -t names each object as it is loaded, -tx with the command line's
+/// as absolute paths.
+#[test]
+fn trace_names_each_object() {
+    let work = make_workdir("trace");
+    write_main_doj(&work, &[0u8; 24]);
+    write_text(&work, "test.ldf", LDF_SINGLE_CODE);
+    let (rc, _, err) = run_seld(&["-t", "-T", "test.ldf", "-o", "out.dxe", "main.doj"], &work);
+    assert_eq!(rc, 0, "{err}");
+    assert!(err.lines().any(|l| l == "  main.doj"), "{err}");
+    let (rc, _, err) = run_seld(&["-tx", "-T", "test.ldf", "-o", "out.dxe", "main.doj"], &work);
+    assert_eq!(rc, 0, "{err}");
+    let abs = std::fs::canonicalize(work.join("main.doj")).unwrap();
+    assert!(err.lines().any(|l| l == format!("  {}", abs.display())), "{err}");
+    let (_, _, err) = run_seld(&["-T", "test.ldf", "-o", "out.dxe", "main.doj"], &work);
+    assert!(!err.contains("main.doj"), "{err}");
+}
+
+/// -save-temps keeps the preprocessed description file, -verbose says so.
+#[test]
+fn save_temps_keeps_the_preprocessed_description() {
+    let work = make_workdir("save_temps");
+    write_main_doj(&work, &[0u8; 24]);
+    let ldf = format!("#define CODE_START 0x00090000\n{}", LDF_SINGLE_CODE.replace("START(0x00090000)", "START(CODE_START)"));
+    write_text(&work, "test.ldf", &ldf);
+    let (rc, _, err) = run_seld(&["-save-temps", "-verbose", "-T", "test.ldf", "-o", "out.dxe", "main.doj"], &work);
+    assert_eq!(rc, 0, "{err}");
+    assert!(err.contains("wrote expanded LDF to test.ldf.pre"), "{err}");
+    let pre = std::fs::read_to_string(work.join("test.ldf.pre")).unwrap();
+    assert!(pre.contains("START(0x00090000)") && !pre.contains("CODE_START"), "{pre}");
+    std::fs::remove_file(work.join("test.ldf.pre")).unwrap();
+    assert_eq!(run_seld(&["-T", "test.ldf", "-o", "out.dxe", "main.doj"], &work).0, 0);
+    assert!(!work.join("test.ldf.pre").exists());
+}
+
+#[test]
+fn defines_take_a_value_or_one() {
+    let work = make_workdir("defines");
+    write_main_doj(&work, &[0u8; 24]);
+    let ldf = format!(
+        "#if BASE == 1\n#define CODE_START 0x00090000\n#else\n#define CODE_START BASE\n#endif\n{}",
+        LDF_SINGLE_CODE.replace("START(0x00090000)", "START(CODE_START)")
+    );
+    write_text(&work, "test.ldf", &ldf);
+    let main_at = |extra: &[&str]| {
+        let mut args = vec!["-T", "test.ldf", "-o", "out.dxe", "main.doj"];
+        args.extend_from_slice(extra);
+        let (rc, _, err) = run_seld(&args, &work);
+        assert_eq!(rc, 0, "{err}");
+        symbol_value(&std::fs::read(work.join("out.dxe")).unwrap(), "_main")
+    };
+    assert_eq!(main_at(&["-MD", "BASE"]), Some(0x0009_0000));
+    assert_eq!(main_at(&["-MD", "BASE=0x00091000"]), Some(0x0009_1000));
+}
+
+#[test]
+fn help_and_version_in_every_spelling() {
+    let work = make_workdir("help_spellings");
+    for sw in ["-h", "-help", "--help"] {
+        let (rc, _, err) = run_seld(&[sw], &work);
+        assert!(rc == 0 && err.contains("@<file>") && err.contains("-save-temps"), "{sw}: {err}");
+    }
+    for sw in ["-version", "--version"] {
+        let (rc, _, err) = run_seld(&[sw], &work);
+        assert!(rc == 0 && err.starts_with("seld ") && !err.contains("usage:"), "{sw}: {err}");
+    }
+}
+
+#[test]
+fn no_output_is_an_error() {
+    let work = make_workdir("no_output");
+    write_main_doj(&work, &[0u8; 24]);
+    write_text(&work, "test.ldf", LDF_SINGLE_CODE);
+    let (rc, _, err) = run_seld(&["-T", "test.ldf", "main.doj"], &work);
+    assert_eq!(rc, 255, "{err}");
+    let (rc, _, err) = run_seld(&["-T", "test.ldf", "-o", "out.dxe"], &work);
+    assert_eq!(rc, 255, "{err}");
+}

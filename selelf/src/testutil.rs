@@ -573,3 +573,96 @@ impl Drop for TempDir {
         let _ = std::fs::remove_dir_all(&self.path);
     }
 }
+
+/// One SHT_PROGBITS section of a test executable.
+pub struct ExeSection<'a> {
+    pub addr: u32,
+    pub data: &'a [u8],
+    pub exec: bool,
+    /// sh_addralign
+    pub align: u32,
+    /// sh_entsize: seld marks VISA code 1, data in 32-bit and 48-bit
+    /// memory 5 and 6.
+    pub entsize: u32,
+}
+
+/// A minimal SHARC ELF executable: its SHT_PROGBITS sections, all named
+/// `.text`, then, if there are symbols, a symbol table of them (global,
+/// each in the first section, at the value given), and the section
+/// name table.
+pub fn make_sharc_exe(secs: &[ExeSection], symbols: &[(&str, u32)], entry: u32) -> Vec<u8> {
+    const SHF_ALLOC: u32 = 2;
+    const SHF_EXECINSTR: u32 = 4;
+    let ehdr_size = 52usize;
+    let shdr_size = 40usize;
+    let mut shstrtab = b"\0.text\0.shstrtab\0".to_vec();
+    let mut body: Vec<u8> = secs.iter().flat_map(|s| s.data.iter().copied()).collect();
+    // The symbol table and its strings, after the sections' data.
+    let mut symtab = Vec::new();
+    let mut strtab = vec![0u8];
+    if !symbols.is_empty() {
+        symtab.extend([0u8; 16]);
+        for (name, value) in symbols {
+            symtab.extend((strtab.len() as u32).to_le_bytes());
+            symtab.extend(value.to_le_bytes());
+            symtab.extend(0u32.to_le_bytes());
+            symtab.push(0x10); // STB_GLOBAL, STT_NOTYPE
+            symtab.push(0);
+            symtab.extend(1u16.to_le_bytes());
+            strtab.extend(name.as_bytes());
+            strtab.push(0);
+        }
+    }
+    let symtab_name = shstrtab.len() as u32;
+    shstrtab.extend(b".symtab\0");
+    let strtab_name = shstrtab.len() as u32;
+    shstrtab.extend(b".strtab\0");
+    let data_len = body.len();
+    let symtab_off = ehdr_size + body.len();
+    body.extend(&symtab);
+    let strtab_off = ehdr_size + body.len();
+    body.extend(&strtab);
+    let shstrtab_off = ehdr_size + body.len();
+    let shstrtab_len = if symbols.is_empty() { 17 } else { shstrtab.len() };
+    body.extend(&shstrtab[..shstrtab_len]);
+    let extra = if symbols.is_empty() { 0 } else { 2 };
+    let num_sections = secs.len() + 2 + extra;
+    let shdr_off = (ehdr_size + body.len() + 3) & !3;
+    let mut elf = vec![0u8; shdr_off + num_sections * shdr_size];
+    elf[ehdr_size..ehdr_size + body.len()].copy_from_slice(&body);
+
+    elf[0..4].copy_from_slice(&[0x7f, b'E', b'L', b'F']);
+    elf[4] = 1; // ELFCLASS32
+    elf[5] = 1; // ELFDATA2LSB
+    elf[6] = 1; // EV_CURRENT
+    elf[16..18].copy_from_slice(&2u16.to_le_bytes()); // ET_EXEC
+    elf[18..20].copy_from_slice(&0x85u16.to_le_bytes()); // EM_SHARC
+    elf[20..24].copy_from_slice(&1u32.to_le_bytes()); // e_version
+    elf[24..28].copy_from_slice(&entry.to_le_bytes()); // e_entry
+    elf[32..36].copy_from_slice(&(shdr_off as u32).to_le_bytes()); // e_shoff
+    elf[40..42].copy_from_slice(&(ehdr_size as u16).to_le_bytes()); // e_ehsize
+    elf[46..48].copy_from_slice(&(shdr_size as u16).to_le_bytes()); // e_shentsize
+    elf[48..50].copy_from_slice(&(num_sections as u16).to_le_bytes()); // e_shnum
+    elf[50..52].copy_from_slice(&((num_sections - 1) as u16).to_le_bytes()); // e_shstrndx
+
+    let mut header = |idx: usize, f: [u32; 10]| {
+        let sh = shdr_off + idx * shdr_size;
+        for (k, v) in f.iter().enumerate() {
+            elf[sh + 4 * k..sh + 4 * k + 4].copy_from_slice(&v.to_le_bytes());
+        }
+    };
+    let mut data_off = ehdr_size;
+    for (i, s) in secs.iter().enumerate() {
+        let flags = if s.exec { SHF_ALLOC | SHF_EXECINSTR } else { SHF_ALLOC };
+        header(i + 1, [1, 1, flags, s.addr, data_off as u32, s.data.len() as u32, 0, 0, s.align, s.entsize]);
+        data_off += s.data.len();
+    }
+    debug_assert_eq!(data_off, ehdr_size + data_len);
+    if !symbols.is_empty() {
+        let strtab_idx = (secs.len() + 2) as u32;
+        header(secs.len() + 1, [symtab_name, 2, 0, 0, symtab_off as u32, symtab.len() as u32, strtab_idx, 1, 4, 16]);
+        header(secs.len() + 2, [strtab_name, 3, 0, 0, strtab_off as u32, strtab.len() as u32, 0, 0, 1, 0]);
+    }
+    header(num_sections - 1, [7, 3, 0, 0, shstrtab_off as u32, shstrtab_len as u32, 0, 0, 0, 0]);
+    elf
+}

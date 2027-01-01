@@ -7,7 +7,6 @@ mod error;
 mod ihex;
 mod srec;
 
-use std::fs;
 use std::io::{self, BufWriter, Write};
 use std::process;
 
@@ -15,6 +14,14 @@ use cli::OutputFormat;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.is_empty() {
+        print_usage();
+        process::exit(1);
+    }
+    if args.iter().any(|a| a == "-h" || a == "-help" || a == "--help") {
+        print_usage();
+        return;
+    }
 
     if let Err(e) = run(&args) {
         format_error(&e);
@@ -26,7 +33,7 @@ fn main() {
 fn run(args: &[String]) -> error::Result<()> {
     let opts = cli::parse_args(args)?;
 
-    let input = fs::read_to_string(&opts.input_file)?;
+    let input = selelf::fsio::read_to_string(&opts.input_file)?;
     let records = ihex::parse_ihex(&input)?;
 
     // Convert before touching the output.  Creating the file first means a
@@ -41,10 +48,19 @@ fn run(args: &[String]) -> error::Result<()> {
     }
 
     let output_path = opts.output_path();
-    let mut w = BufWriter::new(fs::File::create(&output_path)?);
+    let mut w = BufWriter::new(selelf::fsio::create(&output_path)?);
     w.write_all(&buf)?;
     w.flush()?;
     Ok(())
+}
+
+fn print_usage() {
+    eprintln!("usage: selhex [options] <input.hex>");
+    eprintln!("Converts an Intel HEX32 file to Motorola S-records.");
+    eprintln!("  -s1, -s2, -s3       S-records with 16-, 24- or 32-bit addresses (default: -s3)");
+    eprintln!("  -StripHex           the data bytes alone as hex digits, a line per record (default output .bin)");
+    eprintln!("  -o <file>           output file (default: input name with .s)");
+    eprintln!("  -h, -help           print this text");
 }
 
 /// Print an error.

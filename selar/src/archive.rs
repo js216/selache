@@ -158,7 +158,7 @@ fn write_stamped(archive: &Archive, now: u64) -> Result<Vec<u8>> {
 /// Write an archive to a file path.
 pub fn write_file(archive: &Archive, path: &Path) -> Result<()> {
     let data = write(archive)?;
-    fs::write(path, data)?;
+    selelf::fsio::write(path, data)?;
     Ok(())
 }
 
@@ -307,7 +307,7 @@ pub fn extract_members(archive: &Archive, names: &[String]) -> Result<()> {
         let mut found = false;
         for member in &archive.members {
             if selelf::glob::matches(name_pattern, &member.name) {
-                fs::write(&member.name, &member.data)?;
+                selelf::fsio::write(&member.name, &member.data)?;
                 found = true;
             }
         }
@@ -362,21 +362,29 @@ fn load_members(paths: &[String], fixed: Option<u64>) -> Result<Vec<Member>> {
 
     for path_str in paths {
         // Expand wildcards using read_dir + pattern match
-        let matched_paths: Vec<String> = if path_str.contains('*') {
+        // A wildcard names the files that match it in its directory, the
+        // working one for a bare name (whose parent is ""), and at least
+        // one must: a pattern that matches nothing is a mistyped name.
+        let matched_paths: Vec<String> = if path_str.contains(['*', '?']) {
             let path = Path::new(path_str);
-            let dir = path.parent().unwrap_or(Path::new("."));
+            let dir = match path.parent() {
+                Some(d) if !d.as_os_str().is_empty() => d,
+                _ => Path::new("."),
+            };
             let pattern = path
                 .file_name()
                 .map(|n| n.to_string_lossy().to_string())
                 .unwrap_or_else(|| path_str.clone());
             let mut matches = Vec::new();
-            if let Ok(entries) = fs::read_dir(dir) {
-                for entry in entries.flatten() {
-                    let fname = entry.file_name().to_string_lossy().to_string();
-                    if selelf::glob::matches(&pattern, &fname) {
-                        matches.push(entry.path().to_string_lossy().to_string());
-                    }
+            for entry in selelf::fsio::read_dir(dir)? {
+                let entry = entry.map_err(|e| selelf::fsio::named(dir, e))?;
+                let fname = entry.file_name().to_string_lossy().to_string();
+                if selelf::glob::matches(&pattern, &fname) {
+                    matches.push(entry.path().to_string_lossy().to_string());
                 }
+            }
+            if matches.is_empty() {
+                return Err(crate::error::Error::NoMatch(path_str.clone()));
             }
             matches.sort();
             matches
@@ -386,7 +394,7 @@ fn load_members(paths: &[String], fixed: Option<u64>) -> Result<Vec<Member>> {
 
         for p in matched_paths {
             let path = Path::new(&p);
-            let data = fs::read(path)?;
+            let data = selelf::fsio::read(path)?;
             let name = path
                 .file_name()
                 .map(|n| n.to_string_lossy().to_string())

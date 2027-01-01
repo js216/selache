@@ -102,6 +102,11 @@ pub fn parse_args(args: &[String]) -> Result<Options> {
 
     let action = action.ok_or_else(|| Error::Usage("must specify -get or -replace".into()))?;
 
+    // Checked before anything is read: without -o, a replace taking its
+    // contents from stdin waited for them only to fail.
+    if action == Action::Replace && output_file.is_none() {
+        return Err(Error::Usage("replace requires -o output-filename".into()));
+    }
     if positionals.is_empty() {
         return Err(Error::Usage("missing input ELF filename".into()));
     }

@@ -660,17 +660,7 @@ mod tests {
         let result = serialize_blocks(&blocks);
         assert!(result.is_empty());
     }
-    /// One SHT_PROGBITS section of a test ELF.
-    struct Sec<'a> {
-        addr: u32,
-        data: &'a [u8],
-        exec: bool,
-        /// sh_addralign
-        align: u32,
-        /// sh_entsize: seld marks VISA code 1, data in 32-bit and 48-bit
-        /// memory 5 and 6.
-        entsize: u32,
-    }
+    use selelf::testutil::ExeSection as Sec;
 
     /// Build a minimal SHARC ELF executable with one executable
     /// SHT_PROGBITS section.
@@ -690,60 +680,7 @@ mod tests {
 
     /// Build a test ELF from its SHT_PROGBITS sections, all named `.text`.
     fn make_elf(secs: &[Sec], entry: u32) -> Vec<u8> {
-        let ehdr_size = 52usize;
-        let shdr_size = 40usize;
-        // SHT_NULL, the SHT_PROGBITS sections, and the SHT_STRTAB section
-        // name string table.
-        let num_sections = secs.len() + 2;
-        let shstrtab_content = b"\0.text\0.shstrtab\0";
-        let shstrtab_len = shstrtab_content.len();
-
-        // Layout: ELF header | section data | shstrtab | section headers
-        let data_len: usize = secs.iter().map(|s| s.data.len()).sum();
-        let shstrtab_off = ehdr_size + data_len;
-        let shdr_off = (shstrtab_off + shstrtab_len + 3) & !3;
-        let total = shdr_off + num_sections * shdr_size;
-
-        let mut elf = vec![0u8; total];
-
-        elf[0..4].copy_from_slice(&[0x7f, b'E', b'L', b'F']);
-        elf[4] = 1; // ELFCLASS32
-        elf[5] = 1; // ELFDATA2LSB
-        elf[6] = 1; // EV_CURRENT
-        elf[16..18].copy_from_slice(&2u16.to_le_bytes()); // ET_EXEC
-        elf[18..20].copy_from_slice(&0x85u16.to_le_bytes()); // EM_SHARC
-        elf[20..24].copy_from_slice(&1u32.to_le_bytes()); // e_version
-        elf[24..28].copy_from_slice(&entry.to_le_bytes()); // e_entry
-        elf[32..36].copy_from_slice(&(shdr_off as u32).to_le_bytes()); // e_shoff
-        elf[40..42].copy_from_slice(&(ehdr_size as u16).to_le_bytes()); // e_ehsize
-        elf[46..48].copy_from_slice(&(shdr_size as u16).to_le_bytes()); // e_shentsize
-        elf[48..50].copy_from_slice(&(num_sections as u16).to_le_bytes()); // e_shnum
-        elf[50..52].copy_from_slice(&((num_sections - 1) as u16).to_le_bytes()); // e_shstrndx
-
-        let mut data_off = ehdr_size;
-        for (i, s) in secs.iter().enumerate() {
-            elf[data_off..data_off + s.data.len()].copy_from_slice(s.data);
-            let sh = shdr_off + (i + 1) * shdr_size;
-            let flags = if s.exec { SHF_ALLOC | SHF_EXECINSTR } else { SHF_ALLOC };
-            elf[sh..sh + 4].copy_from_slice(&1u32.to_le_bytes()); // sh_name = ".text"
-            elf[sh + 4..sh + 8].copy_from_slice(&SHT_PROGBITS.to_le_bytes());
-            elf[sh + 8..sh + 12].copy_from_slice(&flags.to_le_bytes());
-            elf[sh + 12..sh + 16].copy_from_slice(&s.addr.to_le_bytes()); // sh_addr
-            elf[sh + 16..sh + 20].copy_from_slice(&(data_off as u32).to_le_bytes()); // sh_offset
-            elf[sh + 20..sh + 24].copy_from_slice(&(s.data.len() as u32).to_le_bytes()); // sh_size
-            elf[sh + 32..sh + 36].copy_from_slice(&s.align.to_le_bytes()); // sh_addralign
-            elf[sh + 36..sh + 40].copy_from_slice(&s.entsize.to_le_bytes()); // sh_entsize
-            data_off += s.data.len();
-        }
-
-        elf[shstrtab_off..shstrtab_off + shstrtab_len].copy_from_slice(shstrtab_content);
-        let sh = shdr_off + (num_sections - 1) * shdr_size;
-        elf[sh..sh + 4].copy_from_slice(&7u32.to_le_bytes()); // sh_name = ".shstrtab"
-        elf[sh + 4..sh + 8].copy_from_slice(&3u32.to_le_bytes()); // SHT_STRTAB
-        elf[sh + 16..sh + 20].copy_from_slice(&(shstrtab_off as u32).to_le_bytes());
-        elf[sh + 20..sh + 24].copy_from_slice(&(shstrtab_len as u32).to_le_bytes());
-
-        elf
+        selelf::testutil::make_sharc_exe(secs, &[], entry)
     }
 
     fn default_opts() -> Options {

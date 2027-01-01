@@ -67,12 +67,12 @@ fn main() {
             .output_file
             .as_ref()
             .ok_or(seld::error::Error::NoOutput)?;
-        std::fs::write(output_path, &out.image)?;
+        selelf::fsio::write(output_path, &out.image)?;
         if opts.verbose {
             eprintln!("Written {} bytes to {output_path}", out.image.len());
         }
         if let (Some(map_path), Some(map)) = (opts.map_file.as_ref(), out.map_file.as_ref()) {
-            std::fs::write(map_path, map)?;
+            selelf::fsio::write(map_path, map)?;
             if opts.verbose {
                 eprintln!("Map file written to {map_path}");
             }

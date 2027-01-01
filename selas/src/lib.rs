@@ -78,22 +78,22 @@ pub fn run(opts: &cli::Options) -> error::Result<()> {
     }
 
     // Read and preprocess the source
-    let src = std::fs::read_to_string(&opts.input)?;
+    let src = selelf::fsio::read_to_string(&opts.input)?;
     let mut pp = preproc::Preprocessor::new(opts.proc.as_deref(), &include_dirs, &opts.defines);
     let processed = pp.process(&src, &opts.input)?;
 
     if opts.preprocess_only {
-        if opts.output.is_empty() || opts.output == "/dev/null" {
+        if opts.output.is_empty() {
             print!("{processed}");
         } else {
-            std::fs::write(&opts.output, &processed)?;
+            selelf::fsio::write(&opts.output, &processed)?;
         }
         return Ok(());
     }
 
     let is_visa = supports_visa(opts.proc.as_deref());
     let bytes = assemble::assemble_source_for(&processed, is_visa, opts.proc.as_deref())?;
-    std::fs::write(&opts.output, bytes)?;
+    selelf::fsio::write(&opts.output, bytes)?;
 
     if opts.verbose {
         eprintln!("done");

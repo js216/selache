@@ -4,7 +4,6 @@
 
 use seldump::{cli, error};
 
-use std::fs;
 use std::io::{self, Write};
 use std::process;
 
@@ -27,7 +26,7 @@ fn run(args: &[String], w: &mut dyn Write) -> error::Result<()> {
         let text = if path == "-" {
             io::read_to_string(io::stdin())?
         } else {
-            fs::read_to_string(path)?
+            selelf::fsio::read_to_string(path)?
         };
         return words(&text, w).map_err(error::Error::Io);
     }
@@ -44,7 +43,7 @@ fn run(args: &[String], w: &mut dyn Write) -> error::Result<()> {
     }
 
     let file_path = opts.file.as_deref().ok_or(error::Error::NoFile)?;
-    let file_data = fs::read(file_path)?;
+    let file_data = selelf::fsio::read(file_path)?;
 
     seldump::dump_bytes(&file_data, &opts, w)
 }

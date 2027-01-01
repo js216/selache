@@ -136,7 +136,7 @@ pub fn load_archives(
 /// loop in `lib.rs` so that `.dlb` archives passed on the command line
 /// behave like archives declared in the LDF's `$LIBRARIES` list.
 pub fn load_archive_at(path: PathBuf) -> Result<LoadedArchive> {
-    let data = std::fs::read(&path)?;
+    let data = selelf::fsio::read(&path)?;
     let archive = selelf::archive::read(&data).map_err(Error::Shared)?;
     let pulled = vec![false; archive.members.len()];
     Ok(LoadedArchive {
@@ -163,7 +163,7 @@ pub fn load_crt_objects(
         seen.push(name.clone());
         let path = find_in_lib_paths(name, lib_paths)
             .ok_or_else(|| Error::Usage(format!("startup object `{name}` is in none of the -L directories")))?;
-        let data = std::fs::read(&path)?;
+        let data = selelf::fsio::read(&path)?;
         let obj = resolve::load_object(path.to_string_lossy().as_ref(), data)?;
         out.push(obj);
     }

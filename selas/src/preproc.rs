@@ -544,23 +544,19 @@ impl Preprocessor {
         line_num: usize,
         output: &mut String,
     ) -> Result<()> {
+        let fail = |msg: String| Error::Parse { line: line_num as u32, msg: format!("{current_file}: {msg}") };
+        // `#include MACRO` names the file through the macro's expansion
+        // (C99 6.10.2p4).
+        let rest = match rest.trim() {
+            r if r.starts_with(['"', '<']) => r.to_string(),
+            r => self.expand_macros(r).map_err(fail)?,
+        };
         let rest = rest.trim();
 
         // Parse filename from "file" or <file>
-        let (inc_file, is_system) = if let Some(after_quote) = rest.strip_prefix('"') {
-            match after_quote.find('"') {
-                Some(e) => (&after_quote[..e], false),
-                None => return Ok(()),
-            }
-        } else if rest.starts_with('<') {
-            let end = rest.find('>');
-            match end {
-                Some(e) => (&rest[1..e], true),
-                None => return Ok(()),
-            }
-        } else {
-            // Possibly a macro that expands to an include path; skip
-            return Ok(());
+        let quoted = |open: char, close: char| Some((rest.strip_prefix(open)?.split_once(close)?.0, open == '<'));
+        let Some((inc_file, is_system)) = quoted('"', '"').or_else(|| quoted('<', '>')) else {
+            return Err(fail(format!("#include expects \"file\" or <file>, not `{rest}`")));
         };
 
         // Search for the file
@@ -569,15 +565,9 @@ impl Preprocessor {
         match resolved {
             Some(path) => {
                 if self.include_depth >= MAX_INCLUDE_DEPTH {
-                    return Err(Error::Parse {
-                        line: 0,
-                        msg: format!("include nested more than {MAX_INCLUDE_DEPTH} levels deep at {inc_file}"),
-                    });
+                    return Err(fail(format!("include nested more than {MAX_INCLUDE_DEPTH} levels deep at {inc_file}")));
                 }
-                let content = std::fs::read_to_string(&path).map_err(|e| Error::Parse {
-                    line: 0,
-                    msg: format!("cannot read {}: {e}", path.display()),
-                })?;
+                let content = std::fs::read_to_string(&path).map_err(|e| fail(format!("cannot read {}: {e}", path.display())))?;
 
                 let path_str = path.to_string_lossy().to_string();
                 output.push_str(&format!("#line 1 \"{path_str}\"\n"));
@@ -590,11 +580,7 @@ impl Preprocessor {
                 // the #include directive.
                 output.push_str(&format!("#line {} \"{current_file}\"\n", line_num + 1));
             }
-            None => {
-                // File not found: warn and emit a blank line.
-                eprintln!("warning: include file not found: {inc_file}");
-                output.push('\n');
-            }
+            None => return Err(fail(format!("cannot find include file: {inc_file}"))),
         }
 
         Ok(())

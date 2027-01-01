@@ -37,7 +37,7 @@ fn run(args: &[String]) -> error::Result<()> {
         return Ok(());
     }
 
-    let elf_data = std::fs::read(&opts.input_file)?;
+    let elf_data = selelf::fsio::read(&opts.input_file)?;
 
     match opts.action {
         Action::Get => {
@@ -58,14 +58,9 @@ fn run(args: &[String]) -> error::Result<()> {
                 input_bytes
             };
             let patched = patch::replace_section(&elf_data, &opts.section_name, &new_data)?;
-            match opts.output_file {
-                Some(ref path) => std::fs::write(path, &patched)?,
-                None => {
-                    return Err(error::Error::Usage(
-                        "replace requires -o output-filename".into(),
-                    ));
-                }
-            }
+            // parse_args refuses a replace without -o.
+            let path = opts.output_file.as_deref().unwrap_or_default();
+            selelf::fsio::write(path, &patched)?;
         }
     }
 
@@ -75,7 +70,7 @@ fn run(args: &[String]) -> error::Result<()> {
 fn write_output(output_file: &Option<String>, data: &[u8]) -> error::Result<()> {
     match output_file {
         Some(path) => {
-            std::fs::write(path, data)?;
+            selelf::fsio::write(path, data)?;
         }
         None => {
             let stdout = io::stdout();
@@ -89,7 +84,7 @@ fn write_output(output_file: &Option<String>, data: &[u8]) -> error::Result<()> 
 
 fn read_input(bits_file: &Option<String>) -> error::Result<Vec<u8>> {
     match bits_file {
-        Some(path) => Ok(std::fs::read(path)?),
+        Some(path) => Ok(selelf::fsio::read(path)?),
         None => {
             let mut buf = Vec::new();
             io::stdin().read_to_end(&mut buf)?;

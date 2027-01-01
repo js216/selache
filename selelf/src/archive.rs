@@ -2,7 +2,6 @@
 // archive.rs --- ELF archive (.dlb) reading and writing
 // Copyright (c) 2026 Jakob Kastelic
 
-use std::fs;
 use std::path::Path;
 
 use crate::error::{Error, Result};
@@ -179,7 +178,7 @@ pub fn read(data: &[u8]) -> Result<Archive> {
 
 /// Read an archive from a file path.
 pub fn read_file(path: &Path) -> Result<Archive> {
-    let data = fs::read(path)?;
+    let data = crate::fsio::read(path)?;
     read(&data)
 }
 

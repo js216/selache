@@ -106,7 +106,12 @@ pub fn parse_args(args: &[String]) -> Result<Options> {
     }
 
     let input = input.ok_or(Error::NoInput)?;
+    // The preprocessed text goes to standard output unless -o names a
+    // file; it is no object, so it never takes the .doj name.
     let output = output.unwrap_or_else(|| {
+        if preprocess_only {
+            return String::new();
+        }
         let stem = input
             .strip_suffix(".s")
             .or_else(|| input.strip_suffix(".asm"))
@@ -183,6 +188,9 @@ mod tests {
     fn test_preprocess_only() {
         let opts = parse_args(&args(&["--preprocess-only", "test.s"])).unwrap();
         assert!(opts.preprocess_only);
+        assert_eq!(opts.output, "");
+        let opts = parse_args(&args(&["--preprocess-only", "-o", "t.i", "test.s"])).unwrap();
+        assert_eq!(opts.output, "t.i");
     }
 
     #[test]

@@ -715,17 +715,17 @@ fn six_bit_label(
 /// When `visa` is true, PM code sections use VISA variable-width encoding
 /// (16/32/48-bit instructions) targeting ADSP-21569.
 pub fn assemble_file(input: &str, output: &str) -> Result<()> {
-    let raw_src = std::fs::read_to_string(input)?;
+    let raw_src = selelf::fsio::read_to_string(input)?;
     let bytes = assemble_source(&raw_src, false)?;
-    std::fs::write(output, bytes)?;
+    selelf::fsio::write(output, bytes)?;
     Ok(())
 }
 
 /// Assemble with VISA encoding for PM code sections.
 pub fn assemble_file_visa(input: &str, output: &str) -> Result<()> {
-    let raw_src = std::fs::read_to_string(input)?;
+    let raw_src = selelf::fsio::read_to_string(input)?;
     let bytes = assemble_source(&raw_src, true)?;
-    std::fs::write(output, bytes)?;
+    selelf::fsio::write(output, bytes)?;
     Ok(())
 }
 

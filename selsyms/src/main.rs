@@ -5,7 +5,6 @@
 mod cli;
 mod error;
 
-use std::fs;
 use std::io::{self, Write};
 use std::process;
 
@@ -43,7 +42,7 @@ fn run(args: &[String], w: &mut dyn Write) -> error::Result<()> {
     }
 
     for path in &opts.files {
-        let data = fs::read(path).map_err(|e| error::Error::Usage(format!("{path}: {e}")))?;
+        let data = selelf::fsio::read(path).map_err(|e| error::Error::Usage(e.to_string()))?;
         print_symbols(&data, &opts, w)?;
     }
 

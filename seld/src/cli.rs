@@ -31,8 +31,8 @@ fn expand_response_files(args: &[String]) -> Result<Vec<String>> {
     let mut expanded = Vec::new();
     for arg in args {
         if let Some(path) = arg.strip_prefix('@') {
-            let content = std::fs::read_to_string(path)
-                .map_err(|e| Error::Usage(format!("cannot read response file `{path}`: {e}")))?;
+            let content = selelf::fsio::read_to_string(path)
+                .map_err(|e| Error::Usage(format!("cannot read response file {e}")))?;
             for token in content.split_whitespace() {
                 expanded.push(token.to_string());
             }

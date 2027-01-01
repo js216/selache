@@ -47,8 +47,7 @@ pub fn parse_args(args: &[String]) -> Result<Options> {
                 if i >= args.len() {
                     return Err(Error::MissingArgument("-i".into()));
                 }
-                let content =
-                    std::fs::read_to_string(&args[i]).map_err(selelf::error::Error::Io)?;
+                let content = selelf::fsio::read_to_string(&args[i])?;
                 for name in content.split_whitespace() {
                     files.push(name.to_string());
                 }

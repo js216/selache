@@ -14,6 +14,8 @@ pub enum Error {
     MissingArgument(String),
     UnknownOption(String),
     BadSourceDateEpoch(String),
+    /// A file-name wildcard no file matches.
+    NoMatch(String),
 }
 
 impl fmt::Display for Error {
@@ -27,6 +29,7 @@ impl fmt::Display for Error {
             Error::MissingLibrary => write!(f, "no library file specified"),
             Error::MissingArgument(what) => write!(f, "missing argument for {what}"),
             Error::UnknownOption(o) => write!(f, "unknown option: {o}"),
+            Error::NoMatch(p) => write!(f, "no file matches {p}"),
             Error::BadSourceDateEpoch(v) => {
                 write!(f, "SOURCE_DATE_EPOCH must be whole seconds since 1970, not {v:?}")
             }

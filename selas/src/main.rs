@@ -23,7 +23,7 @@ fn print_usage() {
     eprintln!("  -proc <name>        processor the source is assembled for");
     eprintln!("  -I <dir>            directory searched for #include files (repeatable)");
     eprintln!("  -D <name>[=<val>]   define a preprocessor macro (value 1 if none)");
-    eprintln!("  --preprocess-only   write the preprocessed source and stop");
+    eprintln!("  --preprocess-only   write the preprocessed source (to stdout without -o) and stop");
     eprintln!("  -v                  report progress");
     eprintln!("  -version            print the version");
 }

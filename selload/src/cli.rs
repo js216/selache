@@ -209,7 +209,12 @@ pub fn parse_args(args: &[String]) -> Result<Options> {
                 if i >= args.len() {
                     return Err(Error::Usage("missing value after -bcode".into()));
                 }
-                bcode = Some(parse_u32(&args[i]).map_err(Error::Usage)?);
+                // Four bits: a larger value lost its high bits unseen.
+                let val = parse_u32(&args[i]).map_err(Error::Usage)?;
+                if val > 0xF {
+                    return Err(Error::Usage(format!("-bcode takes 0 to 15, not {}", args[i])));
+                }
+                bcode = Some(val);
             }
             "-o" => {
                 i += 1;

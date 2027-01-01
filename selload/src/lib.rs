@@ -22,7 +22,7 @@ pub fn run(opts: &cli::Options) -> error::Result<()> {
         }
     }
 
-    let input_data = std::fs::read(&opts.input_file)?;
+    let input_data = selelf::fsio::read(&opts.input_file)?;
 
     let blocks = ldr::generate_boot_stream(&input_data, opts)?;
     let raw = ldr::serialize_blocks(&blocks);
@@ -41,7 +41,7 @@ pub fn run(opts: &cli::Options) -> error::Result<()> {
         .clone()
         .unwrap_or_else(|| cli::default_output_name(&opts.input_file));
 
-    let mut out_file = std::fs::File::create(&output_file)?;
+    let mut out_file = selelf::fsio::create(&output_file)?;
     match opts.format {
         cli::OutputFormat::Binary => format::write_binary(&raw, &mut out_file)?,
         cli::OutputFormat::Hex => {

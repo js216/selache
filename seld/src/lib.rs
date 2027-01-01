@@ -32,7 +32,7 @@ pub struct LinkOutput {
 pub fn link(opts: &cli::Options) -> error::Result<LinkOutput> {
     // Read LDF
     let ldf_path = opts.ldf_file.as_ref().ok_or(error::Error::NoLdf)?;
-    let ldf_src = std::fs::read_to_string(ldf_path)?;
+    let ldf_src = selelf::fsio::read_to_string(ldf_path)?;
 
     // Run the LDF preprocessor first: this expands `#include`, handles
     // `#if/#elif/#else/#endif`, and substitutes `#define`d macros. After
@@ -76,7 +76,8 @@ pub fn link(opts: &cli::Options) -> error::Result<LinkOutput> {
 
     if opts.save_temps {
         let out = format!("{ldf_path}.pre");
-        if std::fs::write(&out, &expanded_src).is_ok() && opts.verbose {
+        selelf::fsio::write(&out, &expanded_src)?;
+        if opts.verbose {
             eprintln!("wrote expanded LDF to {out}");
         }
     }
@@ -113,7 +114,7 @@ pub fn link(opts: &cli::Options) -> error::Result<LinkOutput> {
         // its name: route it through the same on-demand-pull machinery
         // that LDF-declared archives use, so that build systems may
         // pass archives directly to the linker.
-        let data = std::fs::read(path)?;
+        let data = selelf::fsio::read(path)?;
         if data.starts_with(selelf::archive::ELFA_MAGIC) {
             cli_archives.push(libs::load_archive_at(std::path::PathBuf::from(path))?);
             continue;

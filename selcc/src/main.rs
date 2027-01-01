@@ -29,7 +29,7 @@ fn print_usage() {
     eprintln!("  -S                  stop after compiling; write assembly");
     eprintln!("  -E, -P              stop after preprocessing");
     eprintln!("  -o <file>           output file (- is stdout with -E and -S)");
-    eprintln!("  -proc <name>        processor to compile, assemble and link for");
+    eprintln!("  -proc <name>        processor to assemble and link for; compiled C is VISA code");
     eprintln!("  -I <dir>            directory searched for headers (repeatable)");
     eprintln!("  -include <file>     read a header before each C input (repeatable)");
     eprintln!("  -D <name>[=<val>]   define a macro");
@@ -98,11 +98,11 @@ fn drive_preprocess(opts: &cli::Options) -> error::Result<()> {
         let text = selcc::preprocess_only(&src, input, opts)?;
         match opts.output.as_deref() {
             Some("-") | None if opts.inputs.len() == 1 => print!("{text}"),
-            Some(out) if opts.inputs.len() == 1 => std::fs::write(out, text)?,
+            Some(out) if opts.inputs.len() == 1 => selelf::fsio::write(out, text)?,
             _ => {
                 // Multiple preprocess inputs to disk: use input.i by default.
                 let out = replace_ext(input, "i");
-                std::fs::write(out, text)?;
+                selelf::fsio::write(out, text)?;
             }
         }
     }
@@ -119,14 +119,14 @@ fn drive_compile(opts: &cli::Options) -> error::Result<()> {
                     print!("{asm}");
                 } else {
                     let out = pick_output(opts, input, "s", opts.inputs.len() == 1);
-                    std::fs::write(&out, asm)?;
+                    selelf::fsio::write(&out, asm)?;
                 }
             }
             Some(InputKind::Asm) => {
                 // -S on an asm input is a no-op copy when an output is given;
                 // otherwise the input already is the asm.
                 if let Some(out) = &opts.output {
-                    std::fs::copy(input, out)?;
+                    selelf::fsio::copy(input, out)?;
                 }
             }
             Some(InputKind::Object) | None => {
@@ -147,16 +147,16 @@ fn drive_assemble(opts: &cli::Options) -> error::Result<()> {
             InputKind::C => {
                 let src = selcc::read_source(input)?;
                 let (asm, deps) = selcc::compile_to_asm_deps(&src, input, opts)?;
-                let bytes = assemble_text(&asm, opts)?;
+                let bytes = assemble_text(&asm, opts, true)?;
                 let out = pick_output(opts, input, "doj", opts.inputs.len() == 1);
-                std::fs::write(&out, bytes)?;
+                selelf::fsio::write(&out, bytes)?;
                 write_depfile(opts, input, &out, &deps)?;
             }
             InputKind::Asm => {
-                let asm = std::fs::read_to_string(input)?;
-                let bytes = assemble_text(&asm, opts)?;
+                let asm = selelf::fsio::read_to_string(input)?;
+                let bytes = assemble_text(&asm, opts, false)?;
                 let out = pick_output(opts, input, "doj", opts.inputs.len() == 1);
-                std::fs::write(&out, bytes)?;
+                selelf::fsio::write(&out, bytes)?;
             }
             InputKind::Object => {
                 return Err(Error::NotImplemented(format!(
@@ -186,16 +186,16 @@ fn drive_link(opts: &cli::Options) -> error::Result<()> {
             InputKind::C => {
                 let src = selcc::read_source(input)?;
                 let asm = selcc::compile_to_asm(&src, input, opts)?;
-                let bytes = assemble_text(&asm, opts)?;
+                let bytes = assemble_text(&asm, opts, true)?;
                 let p = tmp_dir.join(format!("selcc-{idx}.doj"));
-                std::fs::write(&p, bytes)?;
+                selelf::fsio::write(&p, bytes)?;
                 doj_paths.push(p.to_string_lossy().into_owned());
             }
             InputKind::Asm => {
-                let asm = std::fs::read_to_string(input)?;
-                let bytes = assemble_text(&asm, opts)?;
+                let asm = selelf::fsio::read_to_string(input)?;
+                let bytes = assemble_text(&asm, opts, false)?;
                 let p = tmp_dir.join(format!("selcc-{idx}.doj"));
-                std::fs::write(&p, bytes)?;
+                selelf::fsio::write(&p, bytes)?;
                 doj_paths.push(p.to_string_lossy().into_owned());
             }
             InputKind::Object => {
@@ -217,7 +217,7 @@ fn drive_link(opts: &cli::Options) -> error::Result<()> {
     };
 
     let link_result = seld::link(&seld_opts)?;
-    std::fs::write(&output_file, &link_result.image)?;
+    selelf::fsio::write(&output_file, &link_result.image)?;
     Ok(())
 }
 
@@ -229,7 +229,7 @@ fn own_temp_dir() -> std::io::Result<PathBuf> {
     let base = std::env::temp_dir();
     for n in 0..1000 {
         let dir = base.join(format!("selcc-{}-{n}", std::process::id()));
-        match std::fs::create_dir(&dir) {
+        match selelf::fsio::create_dir(&dir) {
             Ok(()) => return Ok(dir),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(e),
@@ -317,12 +317,16 @@ fn write_depfile(
         }
     }
 
-    std::fs::write(path, text)?;
+    selelf::fsio::write(path, text)?;
 
     Ok(())
 }
 
-fn assemble_text(asm: &str, opts: &cli::Options) -> error::Result<Vec<u8>> {
+/// Assemble `asm`, `compiled` if selcc wrote it.  selcc's code is for
+/// the VISA parts alone (short-word sections, RFRAME), so without -proc
+/// it is assembled as theirs; a source file keeps -proc's rule, 48-bit
+/// code without one.
+fn assemble_text(asm: &str, opts: &cli::Options, compiled: bool) -> error::Result<Vec<u8>> {
     let defines: Vec<(String, String)> = opts
         .defines
         .iter()
@@ -331,7 +335,10 @@ fn assemble_text(asm: &str, opts: &cli::Options) -> error::Result<Vec<u8>> {
             None => (d.clone(), "1".to_string()),
         })
         .collect();
-    let is_visa = selas::supports_visa(opts.processor.as_deref());
+    let is_visa = match opts.processor.as_deref() {
+        None => compiled,
+        proc => selas::supports_visa(proc),
+    };
     let bytes = selas::assemble_text(
         asm,
         opts.processor.as_deref(),

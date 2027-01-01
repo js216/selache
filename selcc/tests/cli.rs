@@ -481,3 +481,308 @@ fn source_date_epoch_fixes_date_and_time() {
         assert!(pp(bad, "n.c").status.success(), "{bad:?}");
     }
 }
+
+/// Run selcc in `dir`: exit code, stdout, stderr.
+fn run_in(dir: &std::path::Path, args: &[&str]) -> (i32, String, String) {
+    let out = Command::new(selcc_bin()).current_dir(dir).args(args).output().expect("failed to spawn selcc");
+    (
+        out.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+fn root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..")
+}
+
+fn libsel(path: &str) -> String {
+    root().join("libsel").join(path).to_string_lossy().into_owned()
+}
+
+/// R0 when the linked program `dxe` halts in the simulator.
+fn run_dxe(dxe: &std::path::Path) -> u32 {
+    let image = std::fs::read(dxe).unwrap();
+    let prog = selsim::load::load(&image).unwrap();
+    let mut m = selsim::machine::Machine::new(&prog);
+    assert_eq!(m.run(20_000_000), selsim::machine::Stop::Halted);
+    (m.r[0] >> 8) as u32
+}
+
+#[test]
+fn every_value_option_needs_its_value() {
+    let work = make_workdir("missing_values");
+    for opt in ["-o", "-proc", "-I", "-include", "-D", "-U", "-T", "-L", "-MF", "-MT"] {
+        let (rc, _, err) = run_in(&work, &["x.c", opt]);
+        assert_eq!((rc, err.trim()), (1, format!("selcc: error: missing argument for {opt}").as_str()));
+    }
+}
+
+/// Whatever the step, an input or output that cannot be opened is named.
+#[test]
+fn unreadable_files_are_named() {
+    let work = make_workdir("unreadable");
+    std::fs::write(work.join("ok.c"), "int x;\n").unwrap();
+    std::fs::write(work.join("ok.s"), ".SECTION/PM seg_pmco;\nNOP;\n").unwrap();
+    for (args, expected) in [
+        (vec!["-E", "gone.c"], "selcc: gone.c: "),
+        (vec!["-S", "gone.c"], "selcc: gone.c: "),
+        (vec!["-c", "gone.c"], "selcc: gone.c: "),
+        (vec!["-c", "gone.s"], "selcc: gone.s: "),
+        (vec!["-S", "-o", "new.s", "gone.s"], "selcc: gone.s: "),
+        (vec!["-T", "x.ldf", "gone.c"], "selcc: gone.c: "),
+        (vec!["-T", "x.ldf", "gone.s"], "selcc: gone.s: "),
+        (vec!["-T", "gone.ldf", "ok.c"], "selcc: I/O error: gone.ldf: "),
+        (vec!["-E", "-o", "no/dir/x.i", "ok.c"], "selcc: no/dir/x.i: "),
+        (vec!["-S", "-o", "no/dir/x.s", "ok.c"], "selcc: no/dir/x.s: "),
+        (vec!["-c", "-o", "no/dir/x.doj", "ok.c"], "selcc: no/dir/x.doj: "),
+        (vec!["-c", "-o", "no/dir/x.doj", "ok.s"], "selcc: no/dir/x.doj: "),
+    ] {
+        let (rc, _, err) = run_in(&work, &args);
+        assert!(rc == 1 && err.starts_with(expected), "{args:?}: {err}");
+    }
+    let (rc, _, err) = run_in(&work, &["-c", "-MMD", "-MF", "no/dir/x.d", "ok.c"]);
+    assert!(rc == 1 && err.starts_with("selcc: no/dir/x.d: "), "{err}");
+    std::fs::remove_file(work.join("ok.doj")).unwrap();
+    let left: Vec<_> = std::fs::read_dir(&*work).unwrap().map(|e| e.unwrap().file_name()).collect();
+    assert_eq!(left.len(), 2, "a failed step left a file behind: {left:?}");
+}
+
+#[test]
+fn an_input_of_no_known_kind_is_refused() {
+    let work = make_workdir("input_kinds");
+    std::fs::write(work.join("x.doj"), "").unwrap();
+    for (args, expected) in [
+        (vec!["-c", "x.txt"], "unknown input type: x.txt"),
+        (vec!["-T", "l.ldf", "x.txt"], "unknown input type: x.txt"),
+        (vec!["-c", "x.doj"], "cannot -c a pre-assembled object: x.doj"),
+        (vec!["-S", "x.doj"], "cannot compile non-C input with -S: x.doj"),
+        (vec!["x.doj"], "-T <ldf> (required when linking)"),
+        (vec!["-c"], "no input"),
+    ] {
+        let (rc, _, err) = run_in(&work, &args);
+        assert!(rc == 1 && err.contains(expected), "{args:?}: {err}");
+    }
+}
+
+/// -c writes an object per source next to it, or the -o file for one;
+/// -S the same with assembly, - being stdout; -E and -P the preprocessed
+/// text, each source's to its .i when there are several.
+#[test]
+fn each_stop_writes_its_own_output() {
+    let work = make_workdir("stops");
+    std::fs::create_dir(work.join("d")).unwrap();
+    std::fs::write(work.join("d/a.c"), "#define V 7\nint a = V;\n").unwrap();
+    std::fs::write(work.join("b.c"), "int b = 2;\n").unwrap();
+    std::fs::write(work.join("s.s"), ".SECTION/PM seg_pmco;\nNOP;\n").unwrap();
+    let (rc, _, err) = run_in(&work, &["-c", "d/a.c", "b.c", "s.s"]);
+    assert_eq!(rc, 0, "{err}");
+    for f in ["d/a.doj", "b.doj", "s.doj"] {
+        assert_eq!(&std::fs::read(work.join(f)).unwrap()[..4], b"\x7fELF", "{f}");
+    }
+    assert_eq!(run_in(&work, &["-c", "-o", "one.doj", "b.c"]).0, 0);
+    assert_eq!(std::fs::read(work.join("one.doj")).unwrap(), std::fs::read(work.join("b.doj")).unwrap());
+    let (rc, asm, _) = run_in(&work, &["-S", "-o", "-", "d/a.c"]);
+    assert!(rc == 0 && asm.contains("a. = 0x00000007"), "{asm}");
+    assert_eq!(run_in(&work, &["-S", "d/a.c", "b.c"]).0, 0);
+    assert_eq!(std::fs::read_to_string(work.join("d/a.s")).unwrap(), asm);
+    assert!(work.join("b.s").is_file());
+    // -S on assembly copies it to -o, and is nothing without.
+    assert_eq!(run_in(&work, &["-S", "-o", "copy.s", "s.s"]).0, 0);
+    assert_eq!(std::fs::read(work.join("copy.s")).unwrap(), std::fs::read(work.join("s.s")).unwrap());
+    for stop in ["-E", "-P"] {
+        let (rc, text, _) = run_in(&work, &[stop, "d/a.c"]);
+        assert!(rc == 0 && text.contains("int a = 7;"), "{text}");
+        let (rc, text, _) = run_in(&work, &[stop, "-o", "-", "d/a.c"]);
+        assert!(rc == 0 && text.contains("int a = 7;"), "{text}");
+    }
+    assert_eq!(run_in(&work, &["-E", "-o", "a.i", "d/a.c"]).0, 0);
+    assert!(std::fs::read_to_string(work.join("a.i")).unwrap().contains("int a = 7;"));
+    assert_eq!(run_in(&work, &["-E", "d/a.c", "b.c"]), (0, String::new(), String::new()));
+    assert!(std::fs::read_to_string(work.join("d/a.i")).unwrap().contains("int a = 7;"));
+    assert!(std::fs::read_to_string(work.join("b.i")).unwrap().contains("int b = 2;"));
+}
+
+#[test]
+fn macros_are_defined_and_undefined_in_both_forms() {
+    let work = make_workdir("macros");
+    std::fs::write(work.join("m.c"), "#ifdef GONE\n#error gone\n#endif\nint v[] = { A, B, C, D };\n").unwrap();
+    let (rc, text, err) = run_in(&work, &["-E", "-DA=1", "-D", "B=2", "-DC", "-D", "D", "-DGONE", "-UGONE", "m.c"]);
+    assert!(rc == 0 && text.contains("int v[] = { 1, 2, 1, 1 };"), "{text}{err}");
+    let (rc, _, err) = run_in(&work, &["-E", "-DA", "-DB", "-DC", "-DD", "-D", "GONE", "-U", "GONE", "m.c"]);
+    assert_eq!(rc, 0, "{err}");
+    let (rc, _, err) = run_in(&work, &["-E", "-DA", "-DB", "-DC", "-DD", "-DGONE", "m.c"]);
+    assert!(rc == 1 && err.contains("gone"), "{err}");
+}
+
+#[test]
+fn include_dirs_take_both_forms_and_std_headers_can_be_left_out() {
+    let work = make_workdir("includes");
+    for d in ["i1", "i2"] {
+        std::fs::create_dir(work.join(d)).unwrap();
+    }
+    std::fs::write(work.join("i1/one.h"), "#define ONE 1\n").unwrap();
+    std::fs::write(work.join("i2/two.h"), "#define TWO 2\n").unwrap();
+    std::fs::write(work.join("m.c"), "#include <one.h>\n#include \"two.h\"\n#include <stddef.h>\nint v = ONE + TWO;\n").unwrap();
+    let (rc, text, err) = run_in(&work, &["-E", "-Ii1", "-I", "i2", "m.c"]);
+    assert!(rc == 0 && text.contains("int v = 1 + 2;"), "{err}");
+    let (rc, _, err) = run_in(&work, &["-E", "-Ii1", "m.c"]);
+    assert!(rc == 1 && err.contains("two.h"), "{err}");
+    let (rc, _, err) = run_in(&work, &["-E", "-no-std-inc", "-Ii1", "-Ii2", "m.c"]);
+    assert!(rc == 1 && err.contains("stddef.h"), "{err}");
+}
+
+/// -proc picks the part's encoding when the code is assembled;
+/// -char-size-8 changes nothing, char being 8 bits anyway.
+#[test]
+fn proc_and_char_size() {
+    let work = make_workdir("proc");
+    std::fs::write(work.join("p.c"), "int c(void) { return sizeof(char) * 8 + (char)-1; }\n").unwrap();
+    let (_, plain, _) = run_in(&work, &["-S", "-o", "-", "-proc", "ADSP-21569", "p.c"]);
+    let (_, sized, _) = run_in(&work, &["-S", "-o", "-", "-proc", "ADSP-21569", "-char-size-8", "p.c"]);
+    assert!(plain.contains("c.:"), "{plain}");
+    assert_eq!(plain, sized);
+    // selcc's code is VISA code, assembled as such without -proc too (it
+    // was refused: RFRAME has no 48-bit form); a part without VISA
+    // cannot take it.
+    let (rc, _, err) = run_in(&work, &["-c", "-o", "none.doj", "p.c"]);
+    assert_eq!(rc, 0, "{err}");
+    assert_eq!(run_in(&work, &["-c", "-proc", "ADSP-21569", "-o", "visa.doj", "p.c"]).0, 0);
+    assert_eq!(std::fs::read(work.join("none.doj")).unwrap(), std::fs::read(work.join("visa.doj")).unwrap());
+    let (rc, _, err) = run_in(&work, &["-c", "-proc", "ADSP-21489", "p.c"]);
+    assert!(rc == 1 && err.contains("RFRAME has no 48-bit form"), "{err}");
+    // An assembly source follows -proc: 48-bit code without it.
+    std::fs::write(work.join("n.s"), ".SECTION/PM seg_pmco;\nNOP;\n").unwrap();
+    assert_eq!(run_in(&work, &["-c", "-o", "isa.doj", "n.s"]).0, 0);
+    assert_eq!(run_in(&work, &["-c", "-proc", "ADSP-21569", "-o", "nvisa.doj", "n.s"]).0, 0);
+    let (isa, visa) = (std::fs::read(work.join("isa.doj")).unwrap(), std::fs::read(work.join("nvisa.doj")).unwrap());
+    assert!(visa.len() < isa.len(), "{} {}", visa.len(), isa.len());
+}
+
+/// The dependency file goes next to the object by default, with -MD as
+/// well as -MMD, and has the headers' own rules only with -MP.
+#[test]
+fn depfile_defaults() {
+    let work = make_workdir("depfile_defaults");
+    std::fs::create_dir(work.join("o")).unwrap();
+    std::fs::write(work.join("h.h"), "").unwrap();
+    std::fs::write(work.join("t.c"), "#include \"h.h\"\nint t;\n").unwrap();
+    for sw in ["-MMD", "-MD"] {
+        assert_eq!(run_in(&work, &["-c", sw, "-o", "o/t.doj", "t.c"]).0, 0);
+        assert_eq!(std::fs::read_to_string(work.join("o/t.d")).unwrap(), "o/t.doj: t.c \\\n  h.h\n");
+        std::fs::remove_file(work.join("o/t.d")).unwrap();
+    }
+    assert_eq!(run_in(&work, &["-c", "-MMD", "-MP", "t.c"]).0, 0);
+    assert_eq!(std::fs::read_to_string(work.join("t.d")).unwrap(), "t.doj: t.c \\\n  h.h\n\nh.h:\n");
+    // Without -MMD the other switches write nothing.
+    assert_eq!(run_in(&work, &["-c", "-MP", "-MF", "x.d", "-MT", "y", "t.c"]).0, 0);
+    assert!(!work.join("x.d").exists());
+}
+
+#[test]
+fn features_and_help() {
+    let work = make_workdir("features");
+    for sw in ["-features", "-print-features"] {
+        let (rc, out, _) = run_in(&work, &[sw]);
+        assert!(rc == 0 && !out.is_empty() && out.lines().all(|l| !l.is_empty() && !l.contains(' ')), "{out}");
+    }
+    let (rc, out, _) = run_in(&work, &["-help"]);
+    assert!(rc == 0 && out.contains("C compiler for SHARC+"), "{out}");
+}
+
+/// Linking: C, assembly and objects in one command, with a description
+/// file (-T) that takes its startup object from a -L directory; the
+/// image goes to -o, or a.out, and the program runs.
+#[test]
+fn selcc_links_what_it_is_given() {
+    let work = make_workdir("link");
+    std::fs::create_dir(work.join("lib")).unwrap();
+    let ldf = std::fs::read_to_string(libsel("link.ldf")).unwrap();
+    let ldf = ldf.replacen("$OBJECTS = $COMMAND_LINE_OBJECTS;", "$OBJECTS = crt.doj, $COMMAND_LINE_OBJECTS;", 1);
+    assert!(ldf.contains("crt.doj"));
+    std::fs::write(work.join("t.ldf"), ldf).unwrap();
+    let inc = libsel("include");
+    let proc = ["-proc", "ADSP-21569", "-I", &inc];
+    let startup = libsel("src/support/startup.s");
+    let mut args = proc.to_vec();
+    args.extend(["-c", "-o", "lib/crt.doj", &startup]);
+    let (rc, _, err) = run_in(&work, &args);
+    assert_eq!(rc, 0, "{err}");
+    let mut args = proc.to_vec();
+    let fdiv = libsel("src/support/fdiv.c");
+    args.extend(["-c", "-o", "fdiv.doj", &fdiv]);
+    assert_eq!(run_in(&work, &args).0, 0);
+    std::fs::write(work.join("main.c"), "extern int seven(void);\nint main(void) { return seven() * 6; }\n").unwrap();
+    std::fs::write(work.join("seven.c"), "int seven(void) { return 7; }\n").unwrap();
+    let runtime = libsel("src/support/runtime.s");
+    let mut args = proc.to_vec();
+    args.extend(["-T", "t.ldf", "-L", "lib", "-verbose", "-o", "p.dxe", "main.c", "seven.c", &runtime, "fdiv.doj"]);
+    let (rc, _, err) = run_in(&work, &args);
+    assert_eq!(rc, 0, "{err}");
+    assert!(err.contains("Loaded 5 input objects"), "{err}");
+    assert_eq!(run_dxe(&work.join("p.dxe")), 42);
+    // Without -o the image is a.out; without -verbose the link is quiet
+    // but for its memory use, and no temp dir is left behind.
+    let mut args = proc.to_vec();
+    args.extend(["-T", "t.ldf", "-L", "lib", "main.c", "seven.c", &runtime, "fdiv.doj"]);
+    let (rc, _, err) = run_in(&work, &args);
+    assert!(rc == 0 && !err.contains("Loaded"), "{err}");
+    assert_eq!(std::fs::read(work.join("a.out")).unwrap(), std::fs::read(work.join("p.dxe")).unwrap());
+    // The startup object is in no -L directory, or an input fails.
+    let mut args = proc.to_vec();
+    args.extend(["-T", "t.ldf", "main.c", "seven.c", &runtime, "fdiv.doj"]);
+    let (rc, _, err) = run_in(&work, &args);
+    assert!(rc == 1 && err.contains("startup object `crt.doj` is in none of the -L directories"), "{err}");
+    std::fs::write(work.join("bad.c"), "int f(void) { return }\n").unwrap();
+    let mut args = proc.to_vec();
+    args.extend(["-T", "t.ldf", "-L", "lib", "-o", "bad.dxe", "main.c", "bad.c"]);
+    let (rc, _, err) = run_in(&work, &args);
+    assert!(rc == 1 && err.contains("bad.c:1:") && !work.join("bad.dxe").exists(), "{err}");
+}
+
+/// selcc raises a low stack limit it may raise and starts again; where
+/// it may not, it compiles on a thread of its own.  Either way the
+/// output is the same.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_stack_limit_is_raised_or_worked_around() {
+    use std::os::unix::process::CommandExt;
+    #[repr(C)]
+    struct Rlimit {
+        cur: std::ffi::c_ulong,
+        max: std::ffi::c_ulong,
+    }
+    extern "C" {
+        fn setrlimit(resource: std::ffi::c_int, rlim: *const Rlimit) -> std::ffi::c_int;
+    }
+    const RLIMIT_STACK: std::ffi::c_int = 3;
+    let work = make_workdir("stack_limit");
+    // Deep enough nesting to need more than 8 MB of stack in a debug
+    // build's parser and passes.
+    let depth = 2000;
+    let src = format!("int f(int x) {{ return {}x{}; }}\n", "(".repeat(depth), ")".repeat(depth));
+    std::fs::write(work.join("deep.c"), src).unwrap();
+    let compile = |cur: u64, max: u64| {
+        let mut cmd = Command::new(selcc_bin());
+        cmd.current_dir(&work).args(["-S", "-o", "-", "deep.c"]);
+        // SAFETY: setrlimit is async-signal-safe and touches no memory
+        // of this process but the struct it reads.
+        unsafe {
+            cmd.pre_exec(move || {
+                let lim = Rlimit { cur: cur as _, max: max as _ };
+                if setrlimit(RLIMIT_STACK, &lim) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let out = cmd.output().unwrap();
+        assert!(out.status.success(), "{cur} {max}: {}", String::from_utf8_lossy(&out.stderr));
+        out.stdout
+    };
+    let inf = u64::MAX;
+    let raised = compile(8 << 20, inf);
+    assert_eq!(compile(8 << 20, 8 << 20), raised);
+    assert_eq!(compile(inf, inf), raised);
+    assert_eq!(compile(2 << 30, inf), raised);
+}

@@ -7,8 +7,8 @@ description = "C compiler for the Selache toolchain"
 [dependencies]
 selas = { path = "../selas" }
 seld = { path = "../seld" }
+selelf = { path = "../selelf" }
 selinstr = { path = "../selinstr" }
 
 [dev-dependencies]
-selelf = { path = "../selelf" }
 selsim = { path = "../selsim" }

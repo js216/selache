@@ -6,7 +6,8 @@ use std::process;
 
 use selsim::machine::{Machine, Stop, Watch};
 
-const USAGE: &str = "usage: selsim [-trace] [-trace-pc LO-HI] [-max N] [-stats] [-dai BENCH] [-uart-in FILE]
+const USAGE: &str = "usage: selsim [-trace] [-trace-pc LO-HI] [-max N] [-stats] [-watch A] [-stores]
+              [-vlog SYM:BYTES] [-profile] [-dai BENCH] [-uart-in FILE]
               [-uart-at FILE] [-uart-log FILE] file.dxe
 Runs the program, writing the bytes it sends UART0 on stdout as they are.
   -trace   print every instruction on stderr, with the cycles before it
@@ -36,6 +37,8 @@ Runs the program, writing the bytes it sends UART0 on stdout as they are.
   -uart-log FILE
            write the bytes UART0 sent to FILE, `CYCLE HEX` a line, each
            with the cycle it starts on the line
+  -h, -help
+           print this text
 Exit status: 0 halted, 2 fault, 3 instruction budget exhausted.";
 
 fn main() {
@@ -61,71 +64,69 @@ fn main() {
             "-profile" => profile = true,
             "-trace-pc" => {
                 trace = true;
+                let v = value(&mut args, &a);
                 let hex = |v: &str| u32::from_str_radix(v.trim_start_matches("0x"), 16).ok();
-                trace_pc = match args.next().as_deref().and_then(|v| v.split_once('-')).map(|(lo, hi)| (hex(lo), hex(hi))) {
+                trace_pc = match v.split_once('-').map(|(lo, hi)| (hex(lo), hex(hi))) {
                     Some((Some(lo), Some(hi))) => Some(lo..hi),
-                    _ => {
-                        eprintln!("{USAGE}");
-                        process::exit(1);
-                    }
+                    _ => bad(&a, &v),
                 }
             }
             "-vlog" => {
-                vlog = match args.next().and_then(|v| v.rsplit_once(':').and_then(|(s, n)| Some((s.to_owned(), n.parse::<u32>().ok()?)))) {
+                let v = value(&mut args, &a);
+                vlog = match v.rsplit_once(':').and_then(|(s, n)| Some((s.to_owned(), n.parse::<u32>().ok()?))) {
                     Some(v) => Some(v),
-                    None => {
-                        eprintln!("{USAGE}");
-                        process::exit(1);
-                    }
+                    None => bad(&a, &v),
                 }
             }
             "-watch" => {
-                watch = match args.next().and_then(|v| u32::from_str_radix(v.trim_start_matches("0x"), 16).ok()) {
-                    Some(v) => Some(v),
-                    None => {
-                        eprintln!("{USAGE}");
-                        process::exit(1);
-                    }
+                let v = value(&mut args, &a);
+                watch = match u32::from_str_radix(v.trim_start_matches("0x"), 16) {
+                    Ok(v) => Some(v),
+                    Err(_) => bad(&a, &v),
                 }
             }
             "-dai" => {
-                let path = args.next().unwrap_or_default();
-                bench = match std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|t| selsim::sport::Bench::parse(&t)) {
+                let path = value(&mut args, &a);
+                bench = match selelf::fsio::read_to_string(&path)
+                    .map_err(|e| e.to_string())
+                    .and_then(|t| selsim::sport::Bench::parse(&t).map_err(|e| format!("{path}: {e}")))
+                {
                     Ok(b) => Some(b),
                     Err(e) => {
-                        eprintln!("selsim: {path}: {e}");
+                        eprintln!("selsim: {e}");
                         process::exit(1);
                     }
                 }
             }
             "-uart-in" => {
-                let path = args.next().unwrap_or_default();
-                uart_in = match std::fs::read(&path) {
+                let path = value(&mut args, &a);
+                uart_in = match selelf::fsio::read(&path) {
                     Ok(b) => Some(b),
                     Err(e) => {
-                        eprintln!("selsim: {path}: {e}");
+                        eprintln!("selsim: {e}");
                         process::exit(1);
                     }
                 }
             }
             "-uart-at" => {
-                let path = args.next().unwrap_or_default();
-                session = match std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|t| parse_session(&t)) {
+                let path = value(&mut args, &a);
+                session = match selelf::fsio::read_to_string(&path)
+                    .map_err(|e| e.to_string())
+                    .and_then(|t| parse_session(&t).map_err(|e| format!("{path}: {e}")))
+                {
                     Ok(b) => Some(b),
                     Err(e) => {
-                        eprintln!("selsim: {path}: {e}");
+                        eprintln!("selsim: {e}");
                         process::exit(1);
                     }
                 }
             }
-            "-uart-log" => uart_log = Some(args.next().unwrap_or_default()),
+            "-uart-log" => uart_log = Some(value(&mut args, &a)),
             "-max" => {
-                max = match args.next().and_then(|v| v.parse().ok()) {
-                    Some(v) => v,
-                    None => {
-                        eprintln!("{USAGE}");
-                        process::exit(1);
-                    }
+                let v = value(&mut args, &a);
+                max = match v.parse() {
+                    Ok(v) => v,
+                    Err(_) => bad(&a, &v),
                 }
             }
             "-help" | "-h" => {
@@ -147,10 +148,19 @@ fn main() {
         eprintln!("{USAGE}");
         process::exit(1);
     };
-    let data = match std::fs::read(&file) {
+    // The log is made before the run, so a path it cannot be written to
+    // is reported at once, not after the whole run.
+    let mut uart_log = uart_log.map(|path| match selelf::fsio::create(&path) {
+        Ok(f) => (path, f),
+        Err(e) => {
+            eprintln!("selsim: {e}");
+            process::exit(1);
+        }
+    });
+    let data = match selelf::fsio::read(&file) {
         Ok(d) => d,
         Err(e) => {
-            eprintln!("selsim: {file}: {e}");
+            eprintln!("selsim: {e}");
             process::exit(1);
         }
     };
@@ -193,9 +203,9 @@ fn main() {
         eprintln!("selsim: stdout: {e}");
         process::exit(1);
     }
-    if let Some(path) = &uart_log {
+    if let Some((path, f)) = &mut uart_log {
         let text: String = m.uart.iter().zip(&m.uart_at).map(|(b, t)| format!("{t} {b:02x}\n")).collect();
-        if let Err(e) = std::fs::write(path, text) {
+        if let Err(e) = std::io::Write::write_all(f, text.as_bytes()) {
             eprintln!("selsim: {path}: {e}");
             process::exit(1);
         }
@@ -225,6 +235,21 @@ fn main() {
             process::exit(2);
         }
     }
+}
+
+/// The argument after option `opt`, which must be there.
+fn value(args: &mut impl Iterator<Item = String>, opt: &str) -> String {
+    args.next().unwrap_or_else(|| {
+        eprintln!("selsim: error: missing argument after {opt}");
+        process::exit(1)
+    })
+}
+
+/// Refuse `v`, a value option `opt` cannot take.
+fn bad(opt: &str, v: &str) -> ! {
+    eprintln!("selsim: error: bad argument for {opt}: {v}");
+    eprintln!("{USAGE}");
+    process::exit(1)
 }
 
 /// A session's lines, `CYCLE HEX`: each byte with the cycle it may start.

@@ -107,12 +107,15 @@ fn run(args: &[String]) -> error::Result<()> {
             if opts.files.is_empty() {
                 archive::print_members(&arch, &mut out)?;
             } else {
-                // Print only matching members
+                // The members any name matches, once each, in the
+                // library's order; a name that matches none is an
+                // error, as it is for -e and -d.
+                if let Some(p) = opts.files.iter().find(|p| !arch.members.iter().any(|m| selelf::glob::matches(p, &m.name))) {
+                    return Err(selelf::error::Error::MemberNotFound(p.clone()).into());
+                }
                 for member in &arch.members {
-                    for pattern in &opts.files {
-                        if selelf::glob::matches(pattern, &member.name) {
-                            writeln!(out, "{}", member.name)?;
-                        }
+                    if opts.files.iter().any(|p| selelf::glob::matches(p, &member.name)) {
+                        writeln!(out, "{}", member.name)?;
                     }
                 }
             }
@@ -150,4 +153,5 @@ fn print_usage() {
     eprintln!("  -i <file>     read more file names from <file>, separated by whitespace");
     eprintln!("  -v            name each file or member as it is handled");
     eprintln!("  -version      without an action, print the selar version");
+    eprintln!("file and member names may hold the wildcards * and ?");
 }
