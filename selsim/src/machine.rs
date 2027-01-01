@@ -16600,12 +16600,22 @@ impl<'p> Machine<'p> {
             CacheOp { ops } if ops & 0x0F != 0 => {
                 return Err(format!("a DM or PM cache operation (Type 20a, ops 0x{ops:02x}): trap 3"));
             }
-            // The L1 cache operations change no state selsim models with
-            // the caches off; INVALIDATE I_CACHE's line with the
-            // instruction cache on is not modelled.
-            CacheOp { ops } if ops & 0x10 != 0 && self.icache.on() => {
-                return Err("INVALIDATE I_CACHE with the L1 instruction cache on is not modelled".into());
+            // INVALIDATE I_CACHE's line with the instruction cache on is
+            // not modelled.  With the cache off the Programming Reference
+            // allows no cache operation, and on the board one takes trap
+            // 3 now and then, by what ran before: one INVALIDATE I_CACHE
+            // in each of three insn_fuzz blocks, or four in a row in one,
+            // trap, where three in a row, or two and one in two blocks,
+            // run on (2027-01-01; insn_fuzz seeds 47769055, 47769068,
+            // 47769117 and 47769127).  So it stops the run either way.
+            CacheOp { ops } if ops & 0x10 != 0 => {
+                return Err(if self.icache.on() {
+                    "INVALIDATE I_CACHE with the L1 instruction cache on is not modelled".into()
+                } else {
+                    "INVALIDATE I_CACHE with the L1 instruction cache off: the board may take trap 3".into()
+                });
             }
+            // Type 20a with none of the five bits: no cache operation.
             CacheOp { .. } => {}
             // Bits as selinstr's StackOp: 0x20 POP LOOP, 0x10 PUSH STS,
             // 0x08 POP STS, 0x02 POP PCSTK, 0x01 FLUSH CACHE.
@@ -18458,13 +18468,13 @@ mod tests {
     }
 
     /// An operation on the L1 data caches takes trap 3 as on the board
-    /// (item 162); FLUSH CACHE and INVALIDATE I_CACHE (the cache off) and
-    /// SYNC run on.
+    /// (item 162), INVALIDATE I_CACHE with the cache off may; FLUSH CACHE
+    /// and SYNC run on.
     #[test]
     fn a_data_cache_operation_traps() {
         for (op, traps) in [("INVALIDATE DM_CACHE", true), ("WRITEBACK DM_CACHE", true), ("FLUSH DM_CACHE", true),
                             ("INVALIDATE PM_CACHE", true), ("WRITEBACK PM_CACHE", true), ("FLUSH PM_CACHE", true),
-                            ("FLUSH CACHE", false), ("INVALIDATE I_CACHE", false), ("SYNC", false)] {
+                            ("FLUSH CACHE", false), ("INVALIDATE I_CACHE", true), ("SYNC", false)] {
             let p = Box::leak(Box::new(program(&["R1 = 1", op, "R1 = 2"])));
             let mut m = zeroed(p);
             let stop = m.run(1000);
@@ -26226,16 +26236,6 @@ mod tests {
         }
     }
 
-    /// After a broadcast load beside a conditional compute, the reading
-    /// instruction's wait for its DAG registers counts for the reads of
-    /// the compute's result as its compute's wait does, and a wait of the
-    /// compute's for the result late by its condition as for a late
-    /// result (the board, 2026-12-26; insn_fuzz seed 161905868, block
-    /// 123).
-    #[test]
-    fn waits_after_a_broadcast_load_beside_a_conditional_compute_end_its_window() {
-        let cc = "IF NE R3 = R2 + R4, S3 = DM(I1, M5)";
-        // I1 stepped under a condition: an access through it waits.
     /// A transfer from an R register into the S register of another
     /// register the compute wrote closes the window of the one written
     /// over as a transfer into its own does; into the S register of one
@@ -26267,6 +26267,16 @@ mod tests {
         assert_eq!(at("R3 = R2 + R4, S3 = DM(I1, M5)", "S6 = R3", "R10 = PASS R3").1, 0x300);
     }
 
+    /// After a broadcast load beside a conditional compute, the reading
+    /// instruction's wait for its DAG registers counts for the reads of
+    /// the compute's result as its compute's wait does, and a wait of the
+    /// compute's for the result late by its condition as for a late
+    /// result (the board, 2026-12-26; insn_fuzz seed 161905868, block
+    /// 123).
+    #[test]
+    fn waits_after_a_broadcast_load_beside_a_conditional_compute_end_its_window() {
+        let cc = "IF NE R3 = R2 + R4, S3 = DM(I1, M5)";
+        // I1 stepped under a condition: an access through it waits.
         let m = over_run(&["R0 = PASS R2", "NOP", cc, "R10 = PASS R3, DM(I1, M5) = R0", "R11 = PASS R3"]);
         assert_eq!((m.rf(10), m.rf(11)), (0x11, 0x11));
         let m = over_run(&["R0 = PASS R2", "NOP", cc, "MODIFY(I1, M5)", "R11 = PASS R3"]);

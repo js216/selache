@@ -37,8 +37,8 @@ and DAG form of Types 3, 4, 6a, 14 and 15 and their VISA forms, (EX)
 and the forms selas never writes as raw words (%RAW, patched over NOPs
 after the link; %RAWB with the buffer's address added), Type 7 and 19
 DAG operations, every branch, return and loop form and termination,
-Type 10 ELSE, CJUMP and RFRAME, 64-bit float computes, and the cache
-operations that run.
+Type 10 ELSE, CJUMP and RFRAME, 64-bit float computes, FLUSH CACHE
+and SYNC.
 Then it stores R0-R15, S0-S15, ASTATx/y, STKYx/y, USTAT1-2, PX, MRF,
 MRB, the index registers and the bit FIFO; the C driver hashes them with
 the buffer and the words PX's 48-bit accesses reach (PXM; buf[64] on in
@@ -181,7 +181,7 @@ OVER_SHARE = 0.12
 # words), the register moves (5a, 17), the DAG operations (7, 19), the
 # branches, calls, returns and loops with every modifier row and
 # termination (8, 9, 11, 12, 13), the 64-bit float computes, CJUMP and
-# RFRAME, the instruction cache operations and SYNC, each form's
+# RFRAME, FLUSH CACHE and SYNC, each form's
 # fields drawn alike, so that insn_fuzz runs every encoding-table entry
 # the board can (coverage.py; item 162).  From a generator of its own
 # (`block`).
@@ -1068,10 +1068,10 @@ class Gen:
         return keep + [f"I6 = %B + {4 * r.randrange(8, 56)}", "RFRAME"] + back
 
     def cv_misc(self, r):
-        """Type 20's instruction cache operations and Type 26a SYNC (the
-        DM and PM cache operations take trap 3 on the board, and selsim
-        stops there too: not here)."""
-        return [r.choice(["FLUSH CACHE", "INVALIDATE I_CACHE", "SYNC"])]
+        """Type 20's FLUSH CACHE and Type 26a SYNC (the L1 cache
+        operations take trap 3 on the board, INVALIDATE I_CACHE with the
+        cache off now and then, and selsim stops there: not here)."""
+        return [r.choice(["FLUSH CACHE", "SYNC"])]
 
     def one(self):
         """An instruction, or a group of them, none writing a data

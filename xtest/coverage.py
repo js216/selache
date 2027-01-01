@@ -463,6 +463,9 @@ INSN_CANNOT = {
     "48:T20:INVALIDATE PM_CACHE": "trap 3",
     "48:T20:WRITEBACK DM_CACHE": "trap 3",
     "48:T20:WRITEBACK PM_CACHE": "trap 3",
+    # With the instruction cache off it takes trap 3 now and then, by
+    # what ran before (2027-01-01); selsim stops there.
+    "48:T20:INVALIDATE I_CACHE": "trap 3",
     # IDLE waits for an interrupt, and none comes: it is libsel's halt.
     "16:idle:IDLE": "halts",
     "48:T21/22:IDLE": "halts",
