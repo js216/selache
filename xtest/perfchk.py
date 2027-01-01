@@ -38,7 +38,8 @@ import caselist
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 XTEST = os.path.join(ROOT, "xtest")
-TOOLS = os.environ.get("TOOLS", os.path.join(ROOT, "target", "release"))
+TOOLS = os.environ.get("TOOLS", os.path.join(os.environ.get("CARGO_TARGET_DIR", os.path.join(ROOT, "target")),
+                                            os.environ.get("SELACHE_PROFILE", "release")))
 PROC = os.environ.get("SEL_PROC", "ADSP-21565")
 BAUD_DIV = os.environ.get("BAUD_DIV", "928")
 SELCC_MEM = 4_000_000_000

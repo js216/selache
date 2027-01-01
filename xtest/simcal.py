@@ -28,7 +28,8 @@ import sys
 from multiprocessing import Pool
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-SIM = os.path.join(ROOT, "target", "release", "selsim")
+SIM = os.path.join(os.environ.get("CARGO_TARGET_DIR", os.path.join(ROOT, "target")),
+                   os.environ.get("SELACHE_PROFILE", "release"), "selsim")
 CCLK_PER_SCLK = 8
 HOLD_EVERY = 5
 

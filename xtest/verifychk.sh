@@ -27,6 +27,7 @@ export LC_ALL=C
 
 HERE=$(cd "$(dirname "$0")" && pwd)
 cd "$HERE" || exit 1
+REL=${CARGO_TARGET_DIR:-$HERE/../target}/${SELACHE_PROFILE:-release}
 DIR=${1:-cases}
 FLAGS="-proc ${SEL_PROC:-ADSP-21565} -char-size-8 -DBAUD_DIV=${BAUD_DIV:-928} -I. -I../libsel/include"
 
@@ -34,7 +35,7 @@ n=0; bad=0
 for c in "$DIR"/*.c; do
    [ -e "$c" ] || continue
    n=$((n + 1))
-   err=$(SELCC_VERIFY=1 ../target/release/selcc $FLAGS -S -o /dev/null "$c" 2>&1) && continue
+   err=$(SELCC_VERIFY=1 "$REL/selcc" $FLAGS -S -o /dev/null "$c" 2>&1) && continue
    # Only a map violation is this tool's business; a case that simply does
    # not compile is the build's problem and is reported as such elsewhere.
    case $err in

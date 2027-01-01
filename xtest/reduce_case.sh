@@ -39,10 +39,11 @@ SEL=$(cd "$(dirname "$0")/.." && pwd)
 # every answer after that point untrustworthy -- it has cost two long
 # reductions here.  Snapshot the binaries into the work directory and use
 # those, so the tree stays free for other work.
+REL=${CARGO_TARGET_DIR:-$SEL/target}/${SELACHE_PROFILE:-release}
 T=$W/tools
 mkdir -p "$T"
 for tool in selcc selas seld selload; do
-   cp "$SEL/target/release/$tool" "$T/$tool"
+   cp "$REL/$tool" "$T/$tool"
 done
 mkdir -p "$W"
 printf '#include <stdio.h>\nextern int test_main(void);\nint main(void){ printf("got %%x\\n", test_main()); return 0; }\n' > "$W/w.c"

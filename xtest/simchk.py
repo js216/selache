@@ -28,7 +28,8 @@ from multiprocessing import Pool
 import caselist
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-SIM = os.path.join(ROOT, "target", "release", "selsim")
+SIM = os.path.join(os.environ.get("CARGO_TARGET_DIR", os.path.join(ROOT, "target")),
+                   os.environ.get("SELACHE_PROFILE", "release"), "selsim")
 
 
 def expect_of(name):

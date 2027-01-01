@@ -21,7 +21,7 @@ W=$2
 B=${3:-${BOARD:-}}
 [ -n "$B" ] || { echo "$(basename "$0"): no board: give its address or set BOARD" >&2; exit 2; }
 SEL=$(cd "$(dirname "$0")/.." && pwd)
-T=$SEL/target/release
+T=${CARGO_TARGET_DIR:-$SEL/target}/${SELACHE_PROFILE:-release}
 mkdir -p "$W"
 
 printf '#include <stdio.h>\nextern int test_main(void);\nint main(void){ printf("got %%x\\n", test_main()); return 0; }\n' > "$W/w.c"

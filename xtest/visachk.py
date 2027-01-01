@@ -21,6 +21,7 @@ usage: visachk.py <file.s>...
 """
 
 import argparse
+import os
 import pathlib
 import re
 import subprocess
@@ -33,8 +34,9 @@ import scratch
 scratch.private_tmpdir()
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-SELAS = ROOT / "target" / "release" / "selas"
-SELDUMP = ROOT / "target" / "release" / "seldump"
+REL = pathlib.Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")) / os.environ.get("SELACHE_PROFILE", "release")
+SELAS = REL / "selas"
+SELDUMP = REL / "seldump"
 SECTION = "seg_l1_block0_swco"
 LINE = re.compile(r"^\s*([0-9a-f]{8})\s+([0-9a-f]{4,12})\s+(\S.*?)\s*$")
 LABEL = re.compile(r"\.L_[A-Za-z0-9_]+|\b[A-Za-z_][A-Za-z0-9_]*\.")
