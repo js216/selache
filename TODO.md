@@ -1,12 +1,3 @@
-235. [correctness] A `static void` helper ending in a bare `return;`,
-   called once and inlined (inline_simple_static_fns, the no-call
-   void helpers), splices that `return;` into its caller: `static
-   void z(int a) { g1 = a; return; }  void w(void) { z(v); g2 = 9; }`
-   returns from w before `g2 = 9` (main 77362f2e8); in a function
-   returning a value selcc refuses the program instead.  Drop the
-   trailing return from the copied body; sweep the other inliners.
-   Found by item 172 (probing the inliner's statement arms).
-
 232. [correctness] A compound division of a negative int constant by
    an unsigned constant folds to the wrong value: `int t = -18446;
    t /= 511u;` must give (2^32 - 18446) / 511 = 0x803FFB, selcc
