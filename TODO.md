@@ -126,14 +126,6 @@
    for each a missing value and an unreadable file checked for its
    error.  Found by the coverage survey, item 138.
 
-175. [tooling] SELCC_SKIP_PEEPHOLE is used by no lane.  It compiles
-   a program with one post-allocation peephole (or all) skipped, so
-   the two builds can be run against each other with no oracle, but
-   olevels draws only SELCC_NO switches.  pack_multifunction (49
-   lines) runs only under it and never ran in the coverage survey
-   (item 138).  Let olevels also draw a peephole to skip.  Found by
-   the coverage survey, item 138.
-
 176. [tooling] The assembler's and the linker's preprocessors.
    Coverage survey (item 138): selas's #include (handle_include,
    resolve_include) never ran, nor its directive line continuation,
@@ -251,6 +243,10 @@
    dropped before) and pointer_like_params_used_as_values_only's one
    arm for stores, calls through pointers and lists (kept as a
    refusal: expr_side_effect_free has refused them before).
+   Item 175: olevels' random builds skip a peephole half the time
+   (SELCC_SKIP_PEEPHOLE), so pack_multifunction now runs; 2289
+   olevels builds in selsim passed.  Whether its last step is reached
+   is for the survey rerun.
 
 182. [tooling] emi_fuzz.py puts a mutation's `static const volatile`
    object right after a `#pragma section`, so the pragma places the
