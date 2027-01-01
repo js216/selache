@@ -51,12 +51,6 @@
    deviations there); and a small independent ISA model in Rust as a
    third opinion beside selsim and the board.
 
-161. [sim] selsim -profile prints negative cycle counts as unsigned
-   (18446744073709551607 at the top of the costliest-instructions
-   table, on an image of 60 M instructions).  Find where a per-
-   instruction count is decremented or subtracted below zero, fix it
-   so the table's counts sum to the run's total, and test it.
-
 162. [tooling] Encodings never checked on the board.  xtest/
    coverage.py --insn 2000 --asm 200000 (on e94d216e3's predecessor):
    of 2009 decoder entries, insn_fuzz's generator reaches 1349, so 660
@@ -134,8 +128,8 @@
    linking itself, never ran), write_depfile, parse_args' options and
    the stack-limit raise; selas -D forms and -E to standard output;
    seld response files (@file) and -trace; selsim -trace-pc, -dai,
-   -uart-in, -uart-at, -uart-log and print_profile (never ran; item
-   161 is a bug there); selar -i, member wildcards, -version and
+   -uart-in, -uart-at, -uart-log and print_profile (never ran);
+   selar -i, member wildcards, -version and
    printing chosen members; selload -verbose; selhex and selpatch
    usage errors.  One test per documented option of each tool, and
    for each a missing value and an unreadable file checked for its
