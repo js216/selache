@@ -1,11 +1,32 @@
 # New items (from fuzzing)
 
+218. [correctness] selcc emits nested hardware loops that end at the
+   same address: run.py fuzz -s 750288248 -n 1534 -p reify -1 (main
+   ecb4e2415) fails in selsim with "nested loops share the end address
+   0x1802dd at 0x1802ce".  Two DO loops may not end on one instruction
+   (Programming Reference), so the program is wrong on the board too.
+   Reduce, find where the loop pass lets an inner loop's end meet the
+   outer's (a missing nop or a wrongly merged tail), fix, sweep every
+   way two loop ends can meet.
+
+219. [correctness] selcc panics in the checked build in emit_asm.rs's
+   constant shift fold (line 8549, `(-n) as u32` with n = i32::MIN;
+   run.py fuzz -s 750288248 -n 2090 -p max, aerlien's checked lane).
+   In release the same negation wraps, and the ASHIFT arm's
+   `x >> (-n).min(31)` then shifts by 0, so a shift by -2^31 folds to
+   x.  Check on the board what ASHIFT/LSHIFT give for every count class
+   (the shifter may use only Ry's low byte), make the fold match it
+   exactly, and sweep every constant fold of shifts and negations.
+
+
 212. [sim] insn_fuzz found two selsim-vs-board differences on main
    (b5766fefc, 2026-12-31).  Seed 1502600862, block 78 (ISA): I0
    board 0x88, selsim 0x8c.  Seed 537174199, block 19: ASTATX board
    0x508c, selsim 0x488c; ASTATY board 0x886, selsim 0x86; BFFY0
    board 0xc4c40000, selsim 0xc4c00000 (a bit FIFO and PEy flags
    after FUNPACK/FDEP/BIT TGL ASTATX in a DO UNTIL NOT TF loop).
+   Third, seed 1322063288 (17:20), block 6: R8 board 0x7ffbffff,
+   selsim 0xfffbffff; R15 board 0x10c8c1e9, selsim 0xe5892cfe.
    Rerun with xtest/insn_fuzz.py -s SEED, reduce each to its
    instruction, fix selsim and sweep the class.
 
