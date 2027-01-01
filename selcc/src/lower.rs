@@ -3363,7 +3363,7 @@ fn left_expr<T>(ctx: &LowerCtx, was: Option<u32>, r: Result<T>) -> Result<T> {
 /// its own and the line is known (not 0).
 fn at_expr_line(ctx: &LowerCtx, line: u32, e: Error) -> Error {
     match (e, &ctx.loc) {
-        (Error::Compile { msg }, Some(loc)) if line != 0 => crate::ast::Loc { line, file: loc.file.clone() }.error(msg),
+        (Error::Compile { msg }, Some(loc)) if line != 0 => crate::ast::Loc::new(line, loc.file.clone()).error(msg),
         (e, _) => e,
     }
 }
@@ -3376,7 +3376,8 @@ fn line_in(ctx: &LowerCtx, root: &Expr, e: &Expr) -> u32 {
         return 0;
     }
     let line = ctx.loc.as_ref().map_or(0, |l| l.line);
-    crate::ast::find_place(root, line, &|x| std::ptr::eq(x, e)).unwrap_or(0)
+    let own = ctx.expr_places.get(&crate::ast::expr_key(root)).copied().unwrap_or(0);
+    crate::ast::find_place(root, own, line, &|x| std::ptr::eq(x, e)).unwrap_or(0)
 }
 
 /// `msg`, a broken constraint of `e`, an operand of the expression being
@@ -5294,10 +5295,10 @@ fn lower_stmt_inner(ctx: &mut LowerCtx, stmt: &Stmt) -> Result<()> {
             // A function's name is its address, whatever it returns.
             if let Some(e) = init.as_ref().filter(|e| ctx.check_constraints && !matches!(e, Expr::Ident(n) if names_function(ctx, n))) {
                 if matches!(expr_type(e, ctx).map(|t| resolve_type(&t, ctx)).as_ref().map(Type::unqualified), Some(Type::Void)) {
-                    return Err(Error::Compile { msg: format!("'{name}' initialized from a void value (C99 6.7.8p11)") });
+                    return Err(bad_operand(ctx, e, format!("'{name}' initialized from a void value (C99 6.7.8p11)")));
                 }
                 if let Some(why) = initializer_shape(ctx, ty, e) {
-                    return Err(Error::Compile { msg: format!("'{name}': {why}") });
+                    return Err(bad_operand(ctx, e, format!("'{name}': {why}")));
                 }
             }
             // Standalone struct/union definition (no variable name).
@@ -14693,7 +14694,7 @@ fn collect_case_labels(stmts: &[Stmt], out: &mut Vec<CaseKind>) {
 fn lower_switch(ctx: &mut LowerCtx, expr: &Expr, body: &[Stmt]) -> Result<()> {
     // operand_type, not expr_type: a function designator is a pointer.
     if operand_type(ctx, expr).is_some_and(|t| !resolve_type(&t, ctx).unqualified().is_integer()) {
-        return Err(Error::Compile { msg: "a switch on a value of no integer type (C99 6.8.4.2p1)".into() });
+        return Err(bad_operand(ctx, expr, "a switch on a value of no integer type (C99 6.8.4.2p1)".into()));
     }
     let switch_val = lower_expr(ctx, expr)?;
     let break_label = ctx.alloc_label();

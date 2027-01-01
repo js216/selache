@@ -685,6 +685,12 @@ pub fn visit_placed(e: &Expr, line: u32, f: &mut dyn FnMut(&Expr, u32, u32)) {
     visit_placed_at(e, 0, line, f);
 }
 
+/// `visit_placed` of `e`, a statement's own expression (`walk_roots`),
+/// starting on line `own` where that is not 0.
+pub fn visit_root(e: &Expr, own: u32, line: u32, f: &mut dyn FnMut(&Expr, u32, u32)) {
+    visit_placed_at(e, own, line, f);
+}
+
 fn visit_placed_at(e: &Expr, own: u32, outer: u32, f: &mut dyn FnMut(&Expr, u32, u32)) {
     let line = match (own, start_line(e)) {
         (0, 0) => outer,
@@ -752,15 +758,13 @@ fn visit_placed_at(e: &Expr, own: u32, outer: u32, f: &mut dyn FnMut(&Expr, u32,
 /// `stmts` is neither moved nor changed.
 pub fn expr_places(stmts: &[Stmt]) -> crate::det_hash::HashMap<usize, u32> {
     let mut out = crate::det_hash::HashMap::default();
-    walk_placed(stmts, &mut None, &mut |s, at| {
+    walk_roots(stmts, &mut |_, e, own, at| {
         let Some(at) = at else { return };
-        for e in own_exprs(s) {
-            visit_placed(e, at.line, &mut |e, line, outer| {
-                if line != outer {
-                    out.insert(expr_key(e), line);
-                }
-            });
-        }
+        visit_root(e, own, at.line, &mut |e, line, outer| {
+            if line != outer {
+                out.insert(expr_key(e), line);
+            }
+        });
     });
     out
 }
@@ -771,10 +775,11 @@ pub fn expr_key(e: &Expr) -> usize {
 }
 
 /// The line of the first expression in `e` that `pred` holds for, `e`
-/// itself starting on `line` (see `visit_placed`).
-pub fn find_place(e: &Expr, line: u32, pred: &dyn Fn(&Expr) -> bool) -> Option<u32> {
+/// itself starting on `own` where that is not 0, else as `visit_placed`
+/// finds in what starts on `line`.
+pub fn find_place(e: &Expr, own: u32, line: u32, pred: &dyn Fn(&Expr) -> bool) -> Option<u32> {
     let mut found = None;
-    visit_placed(e, line, &mut |e, l, _| {
+    visit_placed_at(e, own, line, &mut |e, l, _| {
         if found.is_none() && pred(e) {
             found = Some(l);
         }
@@ -833,6 +838,27 @@ pub fn own_exprs(s: &Stmt) -> Vec<&Expr> {
         | Stmt::Label(..)
         | Stmt::Line(_) => Vec::new(),
     }
+}
+
+/// Every statement's own expressions in `stmts` (`own_exprs`), each with
+/// the line it starts on where the parser noted one (`Loc::roots`), else
+/// 0, and the place of its statement (`walk_placed`), in source order.
+pub fn walk_roots<'a>(stmts: &'a [Stmt], f: &mut dyn FnMut(&'a Stmt, &'a Expr, u32, Option<&'a Loc>)) {
+    // For each place, the notes its statements have taken.
+    let mut taken: crate::det_hash::HashMap<usize, Vec<bool>> = crate::det_hash::HashMap::default();
+    walk_placed(stmts, &mut None, &mut |s, at| {
+        let exprs = own_exprs(s);
+        let lines = at.filter(|_| !exprs.is_empty()).and_then(|at| {
+            let notes = &at.roots.0;
+            let used = taken.entry(std::ptr::from_ref(at) as usize).or_insert_with(|| vec![false; notes.len()]);
+            let (note, used) = notes.iter().zip(used.iter_mut()).find(|(n, used)| !**used && n.is_of(s))?;
+            *used = true;
+            Some(&note.lines)
+        });
+        for (i, e) in exprs.into_iter().enumerate() {
+            f(s, e, lines.and_then(|l| l.get(i)).copied().unwrap_or(0), at);
+        }
+    });
 }
 
 /// Takes every `Stmt::Line` out of the unit's function bodies.
@@ -895,9 +921,17 @@ fn strip_locs_at(s: &mut Stmt) {
 pub struct Loc {
     pub line: u32,
     pub file: std::sync::Arc<str>,
+    /// At a statement's place (`Stmt::Line`), the lines its own
+    /// expressions start on, which need not be its first.
+    pub roots: Roots,
 }
 
 impl Loc {
+    /// Line `line` of `file`.
+    pub fn new(line: u32, file: std::sync::Arc<str>) -> Self {
+        Self { line, file, roots: Roots::default() }
+    }
+
     /// `msg` as an error at this place.
     #[must_use]
     pub fn error(&self, msg: String) -> crate::error::Error {
@@ -905,6 +939,50 @@ impl Loc {
     }
 }
 
+/// The lines the parser noted for the own expressions (`own_exprs`) of
+/// the statements at one place (`Stmt::Line`): the statement there, and
+/// those in it that have no place of their own, a `for`'s first clause,
+/// a label's statement, each declarator of a declaration; none for one
+/// whose expressions all start on the place's line, as most do.  No
+/// comparison looks at them.
+#[derive(Debug, Clone, Default)]
+pub struct Roots(pub Vec<RootLines>);
+
+impl PartialEq for Roots {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+/// The lines of one statement's own expressions, in `own_exprs` order,
+/// 0 where not known; which statement by its kind, and for a declaration
+/// the name it declares (`walk_roots` gives each statement the first
+/// note for it not yet taken).
+#[derive(Debug, Clone)]
+pub struct RootLines {
+    kind: std::mem::Discriminant<Stmt>,
+    name: Option<String>,
+    lines: Vec<u32>,
+}
+
+impl RootLines {
+    /// The lines of `s`'s own expressions.
+    pub fn of(s: &Stmt, lines: Vec<u32>) -> Self {
+        let name = match s {
+            Stmt::VarDecl { name, .. } => Some(name.clone()),
+            _ => None,
+        };
+        Self { kind: std::mem::discriminant(s), name, lines }
+    }
+
+    fn is_of(&self, s: &Stmt) -> bool {
+        self.kind == std::mem::discriminant(s)
+            && match s {
+                Stmt::VarDecl { name, .. } => self.name.as_ref() == Some(name),
+                _ => true,
+            }
+    }
+}
 
 /// The name an `asm` statement's call is given: `ASM_CALL_PREFIX` and its
 /// index in `TranslationUnit::asm_specs`.  The parser turns the statement

@@ -131,11 +131,11 @@ fn first_place<'a>(body: &'a [Stmt], pred: impl Fn(&Stmt) -> bool) -> Option<&'a
 /// a function called.
 fn first_naming(body: &[Stmt], n: &str) -> Option<crate::ast::Loc> {
     let mut found = None;
-    crate::ast::walk_placed(body, &mut None, &mut |s, at| {
+    crate::ast::walk_roots(body, &mut |_, e, own, at| {
         let Some(at) = at.filter(|_| found.is_none()) else { return };
         let names = |e: &Expr| matches!(e, Expr::Ident(m) if m == n) || matches!(e, Expr::Call { name, .. } if name == n);
-        if let Some(line) = crate::ast::own_exprs(s).into_iter().find_map(|e| crate::ast::find_place(e, at.line, &names)) {
-            found = Some(crate::ast::Loc { line, file: at.file.clone() });
+        if let Some(line) = crate::ast::find_place(e, own, at.line, &names) {
+            found = Some(crate::ast::Loc::new(line, at.file.clone()));
         }
     });
     found
@@ -499,6 +499,11 @@ impl crate::types::TypeCtx for ParserTypeCtx<'_> {
 }
 
 struct Parser<'a> {
+    /// The lines of the own expressions of the statements read since the
+    /// last statement's place (`placed`), for that place.
+    roots: Vec<crate::ast::RootLines>,
+    /// The line of that place.
+    roots_line: u32,
     /// Where the token before the current one starts: for a check made
     /// once a construct's last token, its `;` or `)`, is taken.
     prev_at: crate::ast::Loc,
@@ -772,8 +777,10 @@ impl<'a> Parser<'a> {
         let mut lexer = Lexer::new(src);
         let current = lexer.next_token()?;
         Ok(Parser {
+            roots: Vec::new(),
+            roots_line: 0,
             loc_file: std::sync::Arc::from(""),
-            prev_at: crate::ast::Loc { line: 1, file: std::sync::Arc::from("") },
+            prev_at: crate::ast::Loc::new(1, std::sync::Arc::from("")),
             lexer,
             current,
             typedef_names: crate::det_hash::HashSet::default(),
@@ -903,19 +910,42 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
-    /// Where the current token starts, as a statement's marker gives it.
     /// The line the current token starts on, as `here` gives it: an
     /// operand's place (`SubExpr::at`).
     fn line(&self) -> u32 {
         self.lexer.token_start().0
     }
 
+    /// Where the current token starts, as a statement's marker gives it.
     fn here(&mut self) -> crate::ast::Loc {
         let file = self.lexer.file().unwrap_or("");
         if *self.loc_file != *file {
             self.loc_file = std::sync::Arc::from(file);
         }
-        crate::ast::Loc { line: self.lexer.token_start().0, file: self.loc_file.clone() }
+        crate::ast::Loc::new(self.lexer.token_start().0, self.loc_file.clone())
+    }
+
+    /// What `parse` reads, a statement, after its place (`Stmt::Line`),
+    /// which keeps the lines noted (`note_roots`) of the statements it
+    /// reads that have no place of their own.
+    fn placed<T>(&mut self, parse: impl FnOnce(&mut Self) -> Result<T, Error>) -> Result<(Stmt, T), Error> {
+        let mut at = self.here();
+        let outer = std::mem::take(&mut self.roots);
+        let outer_line = std::mem::replace(&mut self.roots_line, at.line);
+        let read = parse(self);
+        at.roots = crate::ast::Roots(std::mem::replace(&mut self.roots, outer));
+        self.roots_line = outer_line;
+        Ok((Stmt::Line(at), read?))
+    }
+
+    /// `s` as read with its own expressions (`ast::own_exprs`) starting
+    /// on lines `lines`, for its place (`placed`), where they tell more
+    /// than the place: most start on its line.
+    fn note_roots(&mut self, s: Stmt, lines: Vec<u32>) -> Stmt {
+        if lines.iter().any(|&l| l != self.roots_line) {
+            self.roots.push(crate::ast::RootLines::of(&s, lines));
+        }
+        s
     }
 
     fn err(&self, msg: String) -> Error {
@@ -6054,8 +6084,9 @@ impl<'a> Parser<'a> {
             if self.take_pack_marker()? {
                 continue;
             }
-            stmts.push(Stmt::Line(self.here()));
-            stmts.push(self.parse_stmt()?);
+            let (at, stmt) = self.placed(Self::parse_stmt)?;
+            stmts.push(at);
+            stmts.push(stmt);
             stmts.extend(self.take_sizeof_operands().into_iter().map(checked_sizeof));
         }
         self.expect(&Token::RBrace)?;
@@ -6141,9 +6172,10 @@ impl<'a> Parser<'a> {
                     self.advance()?;
                     Ok(Stmt::Return(None))
                 } else {
+                    let at = self.line();
                     let expr = self.parse_expr()?;
                     self.expect(&Token::Semicolon)?;
-                    Ok(Stmt::Return(Some(expr)))
+                    Ok(self.note_roots(Stmt::Return(Some(expr)), vec![at]))
                 }
             }
             Token::LBrace => {
@@ -6265,9 +6297,10 @@ impl<'a> Parser<'a> {
                 self.parse_var_decl_static(false)
             }
             _ => {
+                let at = self.line();
                 let expr = self.parse_expr()?;
                 self.expect(&Token::Semicolon)?;
-                Ok(Stmt::Expr(expr))
+                Ok(self.note_roots(Stmt::Expr(expr), vec![at]))
             }
         }
     }
@@ -6547,8 +6580,10 @@ impl<'a> Parser<'a> {
             (name, ty, vla_dim)
         };
         self.bind_ordinary(&name, false);
+        let mut init_at = 0;
         let init = if self.current == Token::Assign {
             self.advance()?;
+            init_at = self.line();
             if self.current == Token::LBrace {
                 Some(self.parse_init_list()?)
             } else {
@@ -6611,7 +6646,8 @@ impl<'a> Parser<'a> {
         };
         // Where its declarator is, not past its initializer.
         placed_at(Some(&name_at), self.declare_object(&name, &ty, storage))?;
-        Ok(Some(Stmt::VarDecl { name, ty, init, is_static, vla_dim }))
+        let lines = if init.is_some() { vec![init_at] } else { Vec::new() };
+        Ok(Some(self.note_roots(Stmt::VarDecl { name, ty, init, is_static, vla_dim }, lines)))
     }
 
     fn parse_init_list(&mut self) -> Result<Expr, Error> {
@@ -6726,6 +6762,7 @@ impl<'a> Parser<'a> {
     fn parse_if(&mut self) -> Result<Stmt, Error> {
         self.expect(&Token::If)?;
         self.expect(&Token::LParen)?;
+        let at = self.line();
         let cond = self.parse_expr()?;
         self.expect(&Token::RParen)?;
 
@@ -6738,16 +6775,18 @@ impl<'a> Parser<'a> {
             None
         };
 
-        Ok(Stmt::If {
+        let stmt = Stmt::If {
             cond,
             then_body,
             else_body,
-        })
+        };
+        Ok(self.note_roots(stmt, vec![at]))
     }
 
     fn parse_while(&mut self) -> Result<Stmt, Error> {
         self.expect(&Token::While)?;
         self.expect(&Token::LParen)?;
+        let at = self.line();
         let cond = self.parse_expr()?;
         self.expect(&Token::RParen)?;
 
@@ -6756,7 +6795,7 @@ impl<'a> Parser<'a> {
         self.loop_depth -= 1;
         let body = body?;
 
-        Ok(Stmt::While { cond, body })
+        Ok(self.note_roots(Stmt::While { cond, body }, vec![at]))
     }
 
     fn parse_for(&mut self) -> Result<Stmt, Error> {
@@ -6802,15 +6841,19 @@ impl<'a> Parser<'a> {
             self.in_for_init = false;
             Some(Box::new(decl?))
         } else {
+            let at = self.line();
             let expr = self.parse_expr()?;
             self.expect(&Token::Semicolon)?;
-            Some(Box::new(Stmt::Expr(expr)))
+            Some(Box::new(self.note_roots(Stmt::Expr(expr), vec![at])))
         };
+        // The lines of the condition and the step there are.
+        let mut lines = Vec::new();
 
         // cond
         let cond = if self.current == Token::Semicolon {
             None
         } else {
+            lines.push(self.line());
             Some(self.parse_expr()?)
         };
         self.expect(&Token::Semicolon)?;
@@ -6819,6 +6862,7 @@ impl<'a> Parser<'a> {
         let step = if self.current == Token::RParen {
             None
         } else {
+            lines.push(self.line());
             Some(self.parse_expr()?)
         };
         self.expect(&Token::RParen)?;
@@ -6828,12 +6872,13 @@ impl<'a> Parser<'a> {
         self.loop_depth -= 1;
         let body = body?;
 
-        Ok(Stmt::For {
+        let stmt = Stmt::For {
             init,
             cond,
             step,
             body,
-        })
+        };
+        Ok(self.note_roots(stmt, lines))
     }
 
     /// Check if the current statement is a label (ident followed by colon).
@@ -6855,6 +6900,7 @@ impl<'a> Parser<'a> {
     fn parse_switch(&mut self) -> Result<Stmt, Error> {
         self.expect(&Token::Switch)?;
         self.expect(&Token::LParen)?;
+        let expr_at = self.line();
         let expr = self.parse_expr()?;
         self.expect(&Token::RParen)?;
 
@@ -6880,7 +6926,7 @@ impl<'a> Parser<'a> {
                 placed_at(*at, Err(e))?;
             }
         }
-        Ok(Stmt::Switch { expr, body })
+        Ok(self.note_roots(Stmt::Switch { expr, body }, vec![expr_at]))
     }
 
     /// A switch's body as a flat list of statements, its case and default
@@ -6895,8 +6941,9 @@ impl<'a> Parser<'a> {
         }
         self.expect(&Token::LBrace)?;
         while self.current != Token::RBrace {
-            body.push(Stmt::Line(self.here()));
-            body.push(self.parse_stmt()?);
+            let (at, stmt) = self.placed(Self::parse_stmt)?;
+            body.push(at);
+            body.push(stmt);
             body.extend(self.take_sizeof_operands().into_iter().map(checked_sizeof));
         }
         self.expect(&Token::RBrace)?;
@@ -6917,6 +6964,7 @@ impl<'a> Parser<'a> {
             return Ok(());
         }
         self.expect(&Token::Case)?;
+        let val_at = self.line();
         let val = self.parse_expr()?;
         self.expect(&Token::Colon)?;
         if self.switch_depth == 0 {
@@ -6928,7 +6976,8 @@ impl<'a> Parser<'a> {
             }
             return Err(at.error("a case label that is not an integer constant expression (C99 6.8.4.2p3)".to_string()));
         }
-        group.push(Stmt::CaseLabel(val));
+        let label = self.note_roots(Stmt::CaseLabel(val), vec![val_at]);
+        group.push(label);
         Ok(())
     }
 
@@ -6950,8 +6999,10 @@ impl<'a> Parser<'a> {
         if matches!(self.current, Token::Case | Token::Default) {
             let mut stmts = Vec::new();
             while matches!(self.current, Token::Case | Token::Default) {
-                stmts.push(Stmt::Line(self.here()));
-                self.parse_case_label(&mut stmts)?;
+                let mut label = Vec::new();
+                let (at, ()) = self.placed(|p| p.parse_case_label(&mut label))?;
+                stmts.push(at);
+                stmts.extend(label);
             }
             stmts.extend(self.parse_body()?);
             return Ok(stmts);
@@ -6959,7 +7010,8 @@ impl<'a> Parser<'a> {
         if self.starts_declaration() {
             return Err(self.err("a declaration is not a statement (C99 6.8)".to_string()));
         }
-        Ok(vec![Stmt::Line(self.here()), self.parse_stmt()?])
+        let (at, stmt) = self.placed(Self::parse_stmt)?;
+        Ok(vec![at, stmt])
     }
 
     /// Whether a declaration, not a statement, starts here.
@@ -6978,11 +7030,12 @@ impl<'a> Parser<'a> {
 
         self.expect(&Token::While)?;
         self.expect(&Token::LParen)?;
+        let at = self.line();
         let cond = self.parse_expr()?;
         self.expect(&Token::RParen)?;
         self.expect(&Token::Semicolon)?;
 
-        Ok(Stmt::DoWhile { body, cond })
+        Ok(self.note_roots(Stmt::DoWhile { body, cond }, vec![at]))
     }
 
     // ---- Expression parsing (Pratt / precedence climbing) ----

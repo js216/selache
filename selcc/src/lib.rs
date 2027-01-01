@@ -17969,18 +17969,15 @@ pub(crate) fn check_call_arity(unit: &ast::TranslationUnit) -> Result<()> {
             }
         };
         // Each statement's own expressions, at the call's place.
-        ast::walk_placed(&func.body, &mut None, &mut |s, place| {
+        ast::walk_roots(&func.body, &mut |_, e, own, place| {
             if bad.borrow().is_some() {
                 return;
             }
-            for e in ast::own_exprs(s) {
-                count_expr_calls(e, &mut check);
-                if let (Some((_, name, n)), Some(place)) = (bad.borrow().as_ref(), place) {
-                    let call = |x: &ast::Expr| matches!(x, ast::Expr::Call { name: m, args } if m == name && args.len() == *n);
-                    let line = ast::find_place(e, place.line, &call).unwrap_or(place.line);
-                    bad_at = Some(ast::Loc { line, file: place.file.clone() });
-                    break;
-                }
+            count_expr_calls(e, &mut check);
+            if let (Some((_, name, n)), Some(place)) = (bad.borrow().as_ref(), place) {
+                let call = |x: &ast::Expr| matches!(x, ast::Expr::Call { name: m, args } if m == name && args.len() == *n);
+                let line = ast::find_place(e, own, place.line, &call).unwrap_or(place.line);
+                bad_at = Some(ast::Loc::new(line, place.file.clone()));
             }
         });
     }
@@ -20358,7 +20355,7 @@ mod tests {
     fn diagnostics_past_the_parser_are_at_their_expression() {
         // Each broken constraint on the third line, in an expression its
         // statement began on the second.
-        let head = "void v(void); int g(int); int h(int, int); int *p;\n";
+        let head = "void v(void); int g(int); int h(int, int); int *p; struct { int a; } s;\n";
         for (body, why) in [
             ("int f(void) { if (g(1) < 0\n || v() < 0) return 1; return 0; }", "void value"),
             ("int f(void) { return g(1) +\n v(); }", "void value"),
@@ -20376,6 +20373,20 @@ mod tests {
             ("int f(void) { int a[2] = {1,\n p}; return a[0]; }", "pointer converted"),
             ("int f(void) { struct { int a, b; } t = { .a = 1,\n .b = p }; return t.b; }", "pointer converted"),
             ("int f(void) { struct { int a[2]; int b; } t = {1,\n p, 3}; return t.b; }", "pointer converted"),
+            // A statement's own expression on another line than it: its
+            // own, from the statement's place (`Loc::roots`).
+            ("int f(void) { return\n p; }", "pointer converted"),
+            ("int f(void) { return\n g(1, 2); }", "too many arguments"),
+            ("int f(void) { int x =\n v(); return x; }", "initialized from a void value"),
+            ("int f(void) { int x = 1,\n y = p; return x + y; }", "pointer converted"),
+            ("int f(void) { if (\n s) return 1; return 0; }", "no scalar type"),
+            ("int f(void) { while (\n s) ; return 0; }", "no scalar type"),
+            ("int f(void) { do ;\n while (s); return 0; }", "no scalar type"),
+            ("int f(void) { for (;\n s;) ; return 0; }", "no scalar type"),
+            ("int f(void) { int i; for (i = 0; i < 2;\n g(1, 2)) ; return 0; }", "too many arguments"),
+            ("int f(void) { switch (\n s) { default: ; } return 0; }", "no integer type"),
+            ("int f(void) { l: return\n p; }", "pointer converted"),
+            ("int f(int x) { switch (x) { case 1: return\n p; } return 0; }", "pointer converted"),
         ] {
             let src = format!("{head}{body}\n");
             let lines = src.lines().count();
