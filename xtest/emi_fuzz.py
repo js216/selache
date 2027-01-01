@@ -15,7 +15,8 @@
 # give its parent's @expect on the host, so on the board it must too.
 #
 # --selfcheck compiles mutants of every parent with gcc -fsyntax-only, each
-# kind alone and in chains as --report makes them: a mutant gcc refuses
+# kind alone and in chains as --report makes them, and mut_fuzz.py's
+# insert, spe and rewrite mutants: a mutant gcc refuses
 # where it takes the parent is a mutator bug (a name moved out of its
 # scope, a constant where C wants one), and exits 1.
 #
@@ -334,6 +335,8 @@ def emi_cut(text, rng):
 
 
 KINDS = ("emi", "volatile", "outline", "inline", "reorder", "retype")
+# mut_fuzz.py's kinds, which --selfcheck tries too.
+MORE = ("insert", "spe", "rewrite")
 
 
 def mutant(text, rng, shadow):
@@ -418,6 +421,9 @@ def selfcheck_one(job):
                     if not done:
                         break
                     what = "; ".join(done)
+                elif kind in MORE:       # mut_fuzz.py's own lanes
+                    import mut_fuzz
+                    new, what = mut_fuzz.make(kind, text, rng, shadow)
                 elif kind == "emi":
                     new, what = emi_cut(text, rng)
                 elif kind in ("outline", "inline"):
@@ -482,9 +488,10 @@ def main():
                     help="with --selfcheck, take every Nth parent")
     ap.add_argument("-j", type=int, default=os.cpu_count() or 1,
                     help="with --selfcheck, parallel workers")
-    ap.add_argument("--kinds", default=",".join(KINDS + ("chain",)),
+    ap.add_argument("--kinds", default=",".join(KINDS + ("chain",) + MORE),
                     help="with --selfcheck, the mutation kinds to try "
-                         "(chain: one to three in a row, as --report)")
+                         "(chain: one to three in a row, as --report; "
+                         "insert, spe, rewrite: mut_fuzz.py's)")
     ap.add_argument("--seed", type=int, help="the seed for --report")
     ap.add_argument("--out-dir", help="where --report writes the mutant")
     args = ap.parse_args()

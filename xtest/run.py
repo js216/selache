@@ -34,7 +34,10 @@ fuzz    endless random programs, case INDEX from master seed SEED (random
         cases (emi), which must keep their parent's answer, and the
         programs of new_reify.py (reify) and new_creal.py (creal), whose
         answer the generator computed as it built them (no host compiler
-        but in a sampled self-check).  A fraction F
+        but in a sampled self-check), and mut_fuzz.py's mutants of corpus
+        cases: code put into dead and live statements (insert), variable
+        uses of gcc and llvm tests re-wired (spe, a new answer from gcc
+        and clang), meaning-keeping rewrites (rewrite).  A fraction F
         of the cases but olevels' (--place; 0.25, with --sim all) is
         linked a second time at a random other placement (placement.py:
         the memories' starts, blocks, rule order, alignments, pads, the
@@ -183,9 +186,10 @@ PANIC = 101
 # new_yarpgen.py's YARPGen programs, a directed generator, the volatile
 # and handler programs, the mixed calls, one program at several sets of
 # optimisations, emi_fuzz.py's corpus mutants, and the two generators
-# whose programs carry their answer: new_reify.py's and new_creal.py's.
+# whose programs carry their answer: new_reify.py's and new_creal.py's;
+# mut_fuzz.py's three kinds of corpus mutant.
 PROFILES = ("aggregate", "hard", "max", "init", "yarpgen", "directed", "volatile", "callmix", "olevels",
-            "emi", "reify", "creal")
+            "emi", "reify", "creal", "insert", "spe", "rewrite")
 # What `directed` draws from: new_directed.py's generators but the two
 # with a lane of their own.
 DIRECTED = sorted(set(new_directed.GENS) - {"volatile", "callmix"})
@@ -496,6 +500,8 @@ def generator(profile, seed):
         return f"cctest_yarpgen_{stem}", ["new_yarpgen.py", "--report", "--seed", str(seed)]
     if profile == "emi":
         return f"cctest_emi_{stem}", ["emi_fuzz.py", "--report", "--seed", str(seed)]
+    if profile in ("insert", "spe", "rewrite"):
+        return f"cctest_{profile}_{stem}", ["mut_fuzz.py", "--report", "--kind", profile, "--seed", str(seed)]
     if profile in ("reify", "creal"):
         return f"cctest_{profile}_{stem}", [f"new_{profile}.py", "--report", "--seed", str(seed)]
     if profile in new_directed.GENS:

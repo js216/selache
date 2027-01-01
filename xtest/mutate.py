@@ -166,6 +166,7 @@ class Program:
         self.text = text
         self.toks = lex(text)
         self.typedefs = set(TYPEDEF_DEFAULTS)
+        self.adjusted = set()        # typedefs of array and function types
         self.functions = {}          # name -> (hdr, lparen, rparen, body Stmt)
         self.knr = set()             # functions defined with an identifier list
         self.locals, self.above = {}, {}     # fn_locals, globals_above memos
@@ -175,6 +176,14 @@ class Program:
         self.macros = {m.group(1) for t in self.toks if t.kind == "pp"
                        for m in [re.match(r"#\s*define\s+(\w+)\(", t.text)] if m}
         self.pp_fns = set()          # functions with a directive in the body
+        # an object-like macro that spells a type (`#define T long long`)
+        # names one as a typedef does
+        for t in self.toks:
+            m = t.kind == "pp" and re.match(r"#\s*define\s+(\w+)[ \t]+(.*)$", t.text, re.S)
+            if m and m.group(2).split() and all(
+                    w in TYPE_WORDS or w in self.typedefs or w == "*"
+                    for w in m.group(2).replace("*", " * ").split()):
+                self.typedefs.add(m.group(1))
         self._top()
 
     # top level: declarations and function definitions
@@ -226,12 +235,7 @@ class Program:
                     break
                 if t.text == ";":
                     self.top.append(Stmt("decl", start, j + 1))
-                    if toks[start].text == "typedef":
-                        k = j - 1
-                        while k > start and toks[k].text == ")":
-                            k = self._open_of(k) - 1
-                        if toks[k].kind == "id":
-                            self.typedefs.add(toks[k].text)
+                    self._typedef(start, j)
                     j += 1
                     break
                 j += 1
@@ -354,7 +358,39 @@ class Program:
             elif toks[j].kind == "pp":
                 self.pp_fns.add(fn)
             j += 1
+        # A block's own typedef names a type in what follows it (a superset:
+        # its scope is not tracked).
+        self._typedef(i, j)
         return Stmt(self._simple_kind(i), i, j + 1, (), fn)
+
+    def _typedef(self, start, semi):
+        """Take the name a typedef among tokens [start, semi) declares: its
+        last identifier outside a member list, a bound and a parameter
+        list (`typedef int (*fn)(int);` declares fn, not int)."""
+        toks = self.toks
+        if not any(toks[k].text == "typedef" for k in range(start, semi)):
+            return                       # (`int typedef T;` is one too)
+        name, at, k = None, None, start
+        while k < semi:
+            t = toks[k]
+            if t.text in ("[", "(") and at == k - 1:
+                # an array or function type: a parameter of it is a
+                # pointer, a local of it no copy of an argument
+                self.adjusted.add(name)
+            if t.text in ("[", "{") or (t.text == "(" and (
+                    toks[k - 1].text in (")", "]") or
+                    (toks[k - 1].kind == "id" and toks[k - 1].text not in KEYWORDS))):
+                k = match_close(toks, k) + 1
+                continue
+            if t.text == "," and name:   # `typedef int A[2], B[3];`
+                self.typedefs.add(name)
+            if t.kind == "id" and t.text not in KEYWORDS and t.text not in self.typedefs \
+                    and k > start \
+                    and toks[k - 1].text not in ("struct", "union", "enum"):
+                name, at = t.text, k
+            k += 1
+        if name:
+            self.typedefs.add(name)
 
     def _colon_ends_label(self, i, k):
         q = sum(1 for t in self.toks[i:k] if t.text == "?")
@@ -373,6 +409,13 @@ class Program:
             if w.text in self.typedefs and nxt is not None and nxt.kind == "punct" \
                     and nxt.text not in ("*", "("):
                 return "expr"
+            return "decl"
+        # Two names in a row start no expression: the first is a type
+        # from a header (`div_t d = div(7, 2);`).
+        nxt = self.toks[i + 1] if i + 1 < len(self.toks) else None
+        if w.kind == "id" and w.text not in KEYWORDS and nxt is not None \
+                and nxt.kind == "id" and nxt.text not in KEYWORDS:
+            self.typedefs.add(w.text)
             return "decl"
         return "expr"
 
@@ -781,7 +824,7 @@ def params_of(prog, fn):
     while k < rp:
         j = k
         while j < rp and toks[j].text != ",":
-            if toks[j].text in ("(", "["):
+            if toks[j].text in ("(", "[") or toks[j].text in prog.adjusted:
                 return None
             j += 1
         part = toks[k:j]
@@ -1306,6 +1349,61 @@ TRAPS = [
     "static int g_1;\nstatic void t(int x)\n{\n   if (x)\n      goto done;\n"
     "   g_1 += 2;\ndone:\n   g_1++;\n}\nint test_main(void)\n{\n"
     "   t(0);\n   t(1);\n   return g_1;\n}\n",
+    # mut_fuzz.py insert: a const and an array at file scope (never
+    # written), a global and a callee below the function, a `for`
+    # loop's own variable, a local jumped past by a switch
+    "static const int g_c = 3;\nstatic int g_a[2] = {1, 2};\nstatic int g_1 = 5;\n"
+    "static int late(int x);\nint test_main(void)\n{\n   int r = g_c;\n"
+    "   for (int k = 0; k < 2; k++)\n      r += g_a[k];\n"
+    "   switch (g_1) {\n      int u = 1;\n   case 5:\n      u = 2;\n      r += u;\n"
+    "      break;\n   default:\n      r = late(r);\n   }\n   return r + g_1;\n}\n"
+    "static int g_late = 2;\nstatic int late(int x) { return x + g_late; }\n",
+    # mut_fuzz.py spe: uses that are no rvalues (address, sizeof, index,
+    # increment, member, call, assignment), a static local's initialiser
+    "struct s { int x; };\nstatic int f(int v) { return v + 1; }\n"
+    "int test_main(void)\n{\n   int x = 1, y = 2, a[3] = {0, 1, 2};\n"
+    "   struct s t = {4};\n   static int z = 5;\n   int *p = &x;\n"
+    "   y += (int)sizeof x + a[x] + t.x + f(y);\n   x++;\n   *p = y;\n"
+    "   return x + y + z;\n}\n",
+    # mut_fuzz.py rewrite: a dangling else, a labelled and a case
+    # statement, a `for` with a declaration, compound and comma
+    # expressions, a `while` with `continue`
+    "static int g_1 = 1, g_2;\nint test_main(void)\n{\n   int i = 0;\n"
+    "   if (g_1)\n      if (g_2)\n         g_1 = 3;\n      else\n         g_1 = 4;\n"
+    "   for (int k = 0; k < 3; k++)\n      g_2 += k, g_1 ^= 1;\n"
+    "   while (i < 5) {\n      i++;\n      if (i == 2)\n         continue;\n"
+    "      g_2 <<= 1;\n   }\n   switch (i) {\n   case 5:\n      g_1 += 2;\n"
+    "   again:\n      g_2--;\n      if (g_2 > 40)\n         goto again;\n   }\n"
+    "   return g_1 + g_2;\n}\n",
+    # typedef names, a block's own too, one of a function pointer, two
+    # in one typedef, a macro that spells a type, one from a header:
+    # a declaration of one is no statement
+    "#include <stdlib.h>\n#define W long long\nstatic int g_1 = 2;\n"
+    "typedef int (*F)(int);\ntypedef int A2[2], B3[3];\n"
+    "static int inc(int x) { return x + 1; }\nint test_main(void)\n{\n"
+    "   F f = inc;\n   W w = 3;\n   g_1 = f(g_1) + (int)w;\n"
+    "   div_t d = div(7, 2);\n   A2 a2 = { 1, 2 };\n   B3 b3 = { 3 };\n"
+    "   g_1 += d.quot + a2[1] + b3[0];\n"
+    "   typedef struct { int y; } T;\n   typedef int A[2];\n"
+    "   T e = { 11 };\n   A b = { 1, 2 };\n   g_1 += e.y + b[1];\n"
+    "   return g_1;\n}\n",
+    # macros that paste names or expand to a statement, and a function
+    # with a directive in its body (what the compiler sees this cannot)
+    "#define CAT(a, b) a ## b\n#define STOP() do { g_1 = 9; } while (0)\n"
+    "static int g_1 = 1, foobar = 2;\nstatic int pp(int c)\n{\n#ifdef NOPE\n"
+    "   int nope = c;\n#else\n   int yes = c;\n#endif\n   return yes + g_1;\n}\n"
+    "int test_main(void)\n{\n   int foo = 3, bar = 4;\n   if (g_1 > 5)\n"
+    "      STOP ();\n   g_1 += CAT(foo, bar) + foo + bar;\n"
+    "   return pp(g_1);\n}\n",
+    # a parameter of an array typedef's type is a pointer
+    "typedef long mat[2][2];\nstatic long g_1;\n"
+    "static void t(mat a, mat b)\n{\n   g_1 += a[1][0] + b[0][1];\n}\n"
+    "int test_main(void)\n{\n   static mat x = {{1, 2}, {3, 4}};\n"
+    "   t(x, x);\n   return (int)g_1;\n}\n",
+    # file-scope objects and a function of which the compiler sees one
+    "#if defined(NOPE)\nint a;\nstatic int fa(int x) { return x; }\n#else\n"
+    "int b = 3;\nstatic int fb(int x) { return x + 1; }\n#endif\n"
+    "int test_main(void)\n{\n   int r = 1;\n   r += b;\n   return fb(r);\n}\n",
 ]
 
 
@@ -1351,6 +1449,22 @@ def selftest():
                 done.append(what)
             bad = errors(new)
             assert not bad, f"{done}: {bad}\n{new}"
+        # mut_fuzz.py's kinds, which must keep the answer (spe: gcc's
+        # and clang's new one) as well as compile
+        import mut_fuzz
+        want = host_eval(trap)
+        for kind in mut_fuzz.KINDS:
+            for seed in range(12):
+                try:
+                    new, what = mut_fuzz.make(kind, trap, random.Random(seed),
+                                              shadowed(trap))
+                except mut_fuzz.Skip:    # mutate's, not __main__'s
+                    continue
+                bad = errors(new)
+                assert not bad, f"{what}: {bad}\n{new}"
+                got = host_eval(new) if kind == "spe" else want
+                why = check(trap, new, got, False)
+                assert why is None, f"{what}: {why}\n{new}"
     print("mutate: every mutant of TRAPS compiles")
     narrow = SAMPLE.replace("int x = g_2", "signed char x = g_2")
     assert check(SAMPLE, narrow, want, True), "a value-changing narrowing passed"
