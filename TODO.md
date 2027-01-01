@@ -29,6 +29,20 @@
 
 # New items (other)
 
+233. [bug] `#pragma section` is silently ignored when the function's
+   name stands on the line after its type (user report, seen on
+   ae4aa4c71 and older; main untested):
+       #pragma section("seg_l1_block1_swco")
+       __attribute__((noinline)) static int
+       below(int a) { return a * 5; }
+   puts below. in seg_auto_swco.below; the same function on one line
+   goes to seg_l1_block1_swco.  Find how the pragma binds to the
+   next definition (by line?), make it bind to the next external
+   declaration whatever its layout (attributes, storage class, a
+   declarator over several lines, a prototype first), and warn
+   whenever a pending `#pragma section` is dropped or applies to
+   nothing.  Test every layout.
+
 231. [perf] libsel's math since e57eb18f7 takes 2280 bytes more of a
    user's full fast memory: atan2f +1602 (atanf no longer linked,
    -690), trig_reduce_mid in two copies +652, sinf +254, cosf +236,
