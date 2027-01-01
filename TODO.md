@@ -117,17 +117,6 @@
    extraction over double, long long and _Complex locals, globals
    and fields.  Found by the coverage survey, item 138.
 
-177. [tooling] seldump on images, archives and foreign sections.
-   Coverage survey (item 138): 638 of seldump's 1990 lines never
-   ran: all DWARF dumping (no tool writes .debug_ sections),
-   program headers, notes, REL and RELA tables, the archive dump.
-   obj_fuzz runs seldump -all only on objects and -arall only on
-   broken archives.  Run seldump on every image and archive the
-   lanes make, and give obj_fuzz objects with synthetic .debug_,
-   note and REL sections (written by selas's .SECTION, bytes from a
-   small DWARF writer in the fuzzer).  Found by the coverage survey,
-   item 138.
-
 178. [tooling] selsim's peripherals and register transfers.
    Coverage survey (item 138): 177 lines of fir.rs, sport.rs,
    mdma.rs and uartdma.rs (DMA register reads, STAT writes, 2D and
