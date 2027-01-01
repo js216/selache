@@ -3055,11 +3055,11 @@ fn flatten_const_aggregate_bytes(
                         }
                         _ => fname,
                     };
+                    // A field of these, which the walk is over (an unnamed
+                    // member is a bit-field, C99 6.7.2.1p1, holding none).
                     crate::types::struct_field_layout_ctx(fields, layout_name, pack, tctx)
                         .map(|(off, bit, _)| (off, bit))
-                        .ok_or_else(|| Error::Compile {
-                            msg: format!("field {field}: internal nested field lookup failed"),
-                        })?
+                        .expect("a field is found in its own struct")
                 };
                 // A bit-field takes its own bits of the word, not the
                 // bytes from the start of its storage unit.
@@ -3642,11 +3642,11 @@ fn build_init_words(
                     let (byte_off, bit_off_opt, bit_width_opt) = if is_union {
                         (0u32, None, None)
                     } else {
+                        // The walk is over these same fields, so it finds
+                        // each of them.
                         let (byte_off, bo, bw) =
                             crate::types::struct_field_layout_ctx(fields, fname, struct_pack, tctx)
-                                .ok_or_else(|| Error::Compile {
-                                    msg: format!("internal: field {fname} not found in own struct"),
-                                })?;
+                                .expect("a field is found in its own struct");
                         (byte_off, bo, bw)
                     };
                     let bf_info = match (bit_off_opt, bit_width_opt) {
