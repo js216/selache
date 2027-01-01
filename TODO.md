@@ -18,6 +18,13 @@
    lowered code of cctest_bitfield_signedness accesses outside its
    frame object).
 
+220. [correctness] A creal program jumps to address 0x1 on the board
+   and in selsim alike (board NORESULT, selsim "no instruction at
+   0x1"): run.py fuzz -s 602225749 -n 2315 -p creal -1 (main
+   09e3c7ef5), reproducible.  Confirm the program is defined (the
+   generator's self-check against gcc and clang), reduce it, find the
+   wrong code (a bad return address or indirect call), fix, sweep.
+
 218. [correctness] selcc emits nested hardware loops that end at the
    same address: run.py fuzz -s 750288248 -n 1534 -p reify -1 (main
    ecb4e2415) fails in selsim with "nested loops share the end address
