@@ -21,15 +21,14 @@ raises.
 import os
 import pathlib
 import re
-import subprocess
 import sys
 
 import case_header
+import hostcap
 import scratch
 
 scratch.private_tmpdir()
 
-CAP = ["systemd-run", "--user", "--scope", "-q", "-p", "MemoryMax=2G", "-p", "MemorySwapMax=0", "--"]
 HOST_FLAGS = ["-m32", "-msse2", "-mfpmath=sse", "-funsigned-char", "-std=c99", "-w", "-O0"]
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -159,11 +158,11 @@ int test_main(void)
 def host_answer(cc, path):
     """What the case returns built by cc for the host, or None."""
     exe = path.with_suffix(f".{cc}")
-    r = subprocess.run([*CAP, cc, *HOST_FLAGS, "-o", str(exe), str(path), str(OUT / "paranoia.c"),
-                        str(HERE / "host_wrap.c"), "-lm"], capture_output=True, text=True)
+    r = hostcap.run([cc, *HOST_FLAGS, "-o", str(exe), str(path), str(OUT / "paranoia.c"),
+                     str(HERE / "host_wrap.c"), "-lm"], capture_output=True, text=True)
     if r.returncode != 0:
         return None
-    r = subprocess.run([*CAP, str(exe)], capture_output=True, text=True, timeout=120)
+    r = hostcap.run([str(exe)], capture_output=True, text=True, timeout=120)
     exe.unlink(missing_ok=True)
     m = re.search(r"^got ([0-9a-f]+)$", r.stdout, re.M)
     return int(m.group(1), 16) if m else None

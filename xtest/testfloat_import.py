@@ -24,12 +24,12 @@ The float/double conversions wait for selcc's double (README.md, To do).
 """
 import pathlib
 import re
-import subprocess
 import sys
 
 import numpy as np
 
 import case_header
+import hostcap
 import scratch
 
 scratch.private_tmpdir()
@@ -38,7 +38,6 @@ HERE = pathlib.Path(__file__).resolve().parent
 OUT = HERE / "cases" / "testfloat"
 WRAP = HERE / "host_wrap.c"
 HOST_FLAGS = ["-m32", "-msse2", "-mfpmath=sse", "-funsigned-char", "-std=c99", "-w", "-O0"]
-CAP = ["systemd-run", "--user", "--scope", "-q", "-p", "MemoryMax=2G", "-p", "MemorySwapMax=0", "--"]
 CHUNK = 6000
 SHOW = 8
 INVALID = 0x10
@@ -105,7 +104,7 @@ def flush_model(op, ops):
 
 def vectors(gen, op):
     args, kind = OPS[op]
-    out = subprocess.run([*CAP, gen, *args], capture_output=True, text=True, check=True).stdout
+    out = hostcap.run([gen, *args], capture_output=True, text=True, check=True).stdout
     rows = []
     for line in out.splitlines():
         f = line.split()
@@ -273,11 +272,11 @@ def host_ok(path):
     """gcc and clang build it as C99 for the host and it returns 0."""
     for cc in ("gcc", "clang"):
         exe = path.with_suffix(f".{cc}")
-        r = subprocess.run([*CAP, cc, *HOST_FLAGS, "-o", str(exe), str(path), str(WRAP), "-lm"],
-                           capture_output=True, text=True)
+        r = hostcap.run([cc, *HOST_FLAGS, "-o", str(exe), str(path), str(WRAP), "-lm"],
+                        capture_output=True, text=True)
         if r.returncode != 0:
             return f"{cc} does not build it: {r.stderr.strip().splitlines()[-1:]}"
-        r = subprocess.run([*CAP, str(exe)], capture_output=True, text=True, timeout=60)
+        r = hostcap.run([str(exe)], capture_output=True, text=True, timeout=60)
         exe.unlink(missing_ok=True)
         if not re.search(r"^got 0$", r.stdout, re.M):
             return f"{cc}: {r.stdout.strip().splitlines()[-1:]}"

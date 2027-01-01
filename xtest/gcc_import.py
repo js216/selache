@@ -22,7 +22,6 @@ cases/gcc-builtins as @expect 0x0, the test with its -lib.c and lib/ files
 as @sources, lib/main.c's driver as test_main, built as at -O0 so the
 inline-expansion checks drop out, and GCC's builtin spellings as C99's.
 """
-import itertools
 import os
 import pathlib
 import re
@@ -30,6 +29,8 @@ import subprocess
 import sys
 import tempfile
 
+from hostcap import OutOfMemory
+from hostcap import run as capped
 from new_csmith import POINTER_WARNINGS
 import scratch
 
@@ -129,32 +130,6 @@ REFUSED = re.compile(r"__attribute__\s*\(\((?:[^()]|\([^()]*\))*?\b_*(mode|packe
                      r"_LANGUAGE_C|__ADSP\w*__|__BA_SHARC__|__BYTE_ADDRESSING__|__SWC__|__(?:SIZEOF|CHAR_BIT|SCHAR|SHRT|"
                      r"INT|UINT|LONG|WCHAR|SIZE|PTRDIFF|INTMAX|UINTMAX|INTPTR|UINTPTR|FLT|DBL|LDBL|ORDER|BYTE_ORDER)"
                      r"[A-Z0-9_]*__)\b")
-
-CAP = ["-p", "MemoryMax=2G", "-p", "MemorySwapMax=0"]
-UNITS = itertools.count()
-
-
-class OutOfMemory(Exception):
-    pass
-
-
-def capped(cmd, **kw):
-    """subprocess.run of cmd in a systemd scope of its own, capped at 2 GB
-    with no swap; OutOfMemory when the cap kills it."""
-    unit = f"gcc-import-{os.getpid()}-{next(UNITS)}.scope"
-    try:
-        r = subprocess.run(["systemd-run", "--user", "--scope", "-q", f"--unit={unit}", *CAP, "--", *cmd], **kw)
-    except subprocess.TimeoutExpired:
-        subprocess.run(["systemctl", "--user", "reset-failed", unit], capture_output=True)
-        raise
-    if r.returncode != 0:
-        res = subprocess.run(["systemctl", "--user", "show", "-p", "Result", "--value", unit],
-                             capture_output=True, text=True).stdout.strip()
-        subprocess.run(["systemctl", "--user", "reset-failed", unit], capture_output=True)
-        if res == "oom-kill":
-            raise OutOfMemory(f"{pathlib.Path(cmd[0]).name} hit the 2 GB memory cap")
-    return r
-
 
 def body_end(text, start):
     """Index of the brace closing the block that opens at text[start]."""

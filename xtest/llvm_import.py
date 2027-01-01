@@ -39,6 +39,8 @@ import tempfile
 from fractions import Fraction
 
 from gcc_import import C99_HEADERS, body_end
+import hostcap
+from hostcap import OutOfMemory
 from new_csmith import POINTER_WARNINGS
 import scratch
 
@@ -63,19 +65,11 @@ REJECT_FLAGS = ["-std=c99", "-pedantic-errors", *POINTER_WARNINGS, "-m32", "-mss
                 "-Wno-deprecated-non-prototype"]
 LIT = re.compile(r"^\s*(//|/\*)?\s*(RUN|REQUIRES|UNSUPPORTED|XFAIL|END)\b.*\n", re.M)
 LICENCE = re.compile(r"^//.*(Part of the LLVM Project|llvm\.org/LICENSE|SPDX-License).*\n", re.M)
-CAP = ["systemd-run", "--user", "--scope", "-q", "-p", "MemoryMax=2G", "-p", "MemorySwapMax=0", "--"]
-
-
-class OutOfMemory(Exception):
-    pass
 
 
 def capped(cmd, **kw):
-    """cmd run in its own 2 GB scope; OutOfMemory when the cap killed it."""
-    r = subprocess.run([*CAP, *cmd], capture_output=True, text=True, **kw)
-    if r.returncode in (-9, -15):
-        raise OutOfMemory(f"{pathlib.Path(cmd[0]).name} killed at the 2 GB memory cap")
-    return r
+    """cmd run under the host memory and CPU cap, its output as text."""
+    return hostcap.run(cmd, capture_output=True, text=True, **kw)
 
 
 def head(name, origin, repo, lane):
