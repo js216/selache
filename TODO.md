@@ -46,7 +46,12 @@
    such programs (the creal harvest's tricks: poisoned stack over
    several host runs, ASan; no narrowing retype of a value fed by a
    library call whose result is only sign-specified), and sweep for
-   other corpus parents of either kind.
+   other corpus parents of either kind.  (c) spe seed 772667415
+   (aerlien, -s 24793101 -n 298 -p spe) makes gcc_dg_pr104198's
+   assert fail: the host aborts (0x86), libsel's sel_assert_fail
+   exits 99 (0x63), so a mutant failing an assert always mismatches.
+   Give both the same exit (or map one to the other in the lanes'
+   oracle).  Seed 209799523 is (a)'s parent again.
 
 # New items (other)
 
