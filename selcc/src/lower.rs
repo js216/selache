@@ -228,6 +228,10 @@ struct LowerCtx<'u> {
     /// `ScopeSnapshot::labels_lowered`.
     labels_lowered: Vec<String>,
     gotos_lowered: Vec<String>,
+    /// The case and default labels lowered so far, in order, each as the
+    /// index in `switch_labels` of the switch it belongs to; see
+    /// `ScopeSnapshot::case_labels_lowered`.
+    case_labels_lowered: Vec<usize>,
     /// The stack pointer before each VLA of the open scopes was allocated,
     /// in declaration order.  Leaving a scope, by its end or by a jump,
     /// restores the first one declared in it (C99 6.2.4p6).
@@ -463,6 +467,12 @@ struct ScopeSnapshot {
     /// what follows the scope by a path the scope's facts never saw.
     labels_lowered: usize,
     gotos_lowered: usize,
+    /// `case_labels_lowered` and `switch_labels` at scope entry: a case
+    /// label lowered inside of a switch opened outside the scope enters
+    /// it from that switch's dispatch (C99 6.8.4.2), a path the scope's
+    /// facts never saw either.
+    case_labels_lowered: usize,
+    switch_depth: usize,
     /// `live_vlas.len()` at scope entry; the scope's VLAs end with it.
     live_vlas_len: usize,
     open_scopes: usize,
@@ -509,6 +519,7 @@ impl LowerCtx<'_> {
             for_counters: Vec::new(),
             deref_facts: HashMap::default(),
             labels_lowered: Vec::new(),
+            case_labels_lowered: Vec::new(),
             gotos_lowered: Vec::new(),
             live_vlas: Vec::new(),
             label_live_vlas: HashMap::default(),
@@ -711,6 +722,8 @@ impl LowerCtx<'_> {
             deref_facts: self.deref_facts.clone(),
             labels_lowered: self.labels_lowered.len(),
             gotos_lowered: self.gotos_lowered.len(),
+            case_labels_lowered: self.case_labels_lowered.len(),
+            switch_depth: self.switch_labels.len(),
             live_vlas_len: self.live_vlas.len(),
             open_scopes,
             scope: outer,
@@ -790,6 +803,23 @@ impl LowerCtx<'_> {
         });
         if entered {
             clear_all_const_locals(self);
+            self.deref_facts.clear();
+        }
+        // The same for a case label of a switch around the scope: there
+        // only what that switch's body assigns can differ from the facts
+        // (the label itself forgets no more), but the facts restored
+        // above are the ones from the scope's top.  Without this,
+        // `case 1: k = 0; while (g) { case 2: n = 1; break; } if (k)`
+        // took k for 0 after the loop on the path from `case 2`.
+        let outer_switches: Vec<usize> = self.case_labels_lowered[snap.case_labels_lowered..]
+            .iter()
+            .copied()
+            .filter(|&i| i < snap.switch_depth)
+            .collect();
+        for i in outer_switches {
+            let assigned = self.switch_assigned[i].clone();
+            invalidate_const_locals(self, &assigned);
+            self.deref_facts.clear();
         }
         if let Some(&before) = self.live_vlas.get(snap.live_vlas_len) {
             self.emit(IrOp::StackRestore(before));
@@ -5853,6 +5883,7 @@ fn lower_stmt_inner(ctx: &mut LowerCtx, stmt: &Stmt) -> Result<()> {
                 let idx = ctx.switch_label_idx;
                 ctx.emit(IrOp::Label(labels[idx]));
                 ctx.switch_label_idx = idx + 1;
+                ctx.case_labels_lowered.push(ctx.switch_labels.len() - 1);
             }
             // Control arrives here from the dispatch, so nothing the arm
             // above it assigned is known -- the same reason `Stmt::Label`
@@ -14221,6 +14252,7 @@ fn lower_while(ctx: &mut LowerCtx, cond: &Expr, body: &[Stmt]) -> Result<()> {
         assigned
     };
     invalidate_const_locals_with(ctx, assigned);
+    forget_entries_into(ctx, body);
 
     ctx.emit(IrOp::Label(continue_label));
     lower_branch_if_false(ctx, cond, break_label)?;
@@ -14283,6 +14315,7 @@ fn lower_for(
         assigned
     };
     invalidate_const_locals_with(ctx, assigned);
+    forget_entries_into(ctx, body);
 
     // C99 6.8.6.2: a `continue` inside a `for` must jump to the
     // post-expression (step), then fall through to the condition test.
@@ -14740,6 +14773,7 @@ fn lower_do_while(ctx: &mut LowerCtx, body: &[Stmt], cond: &Expr) -> Result<()> 
         assigned
     };
     invalidate_const_locals_with(ctx, assigned);
+    forget_entries_into(ctx, body);
 
     ctx.emit(IrOp::Label(top_label));
 
@@ -14761,6 +14795,31 @@ fn lower_do_while(ctx: &mut LowerCtx, body: &[Stmt], cond: &Expr) -> Result<()> 
     ctx.emit(IrOp::Label(break_label));
     invalidate_const_locals_with(ctx, assigned);
     Ok(())
+}
+
+/// Forget, at the top of a loop, what a jump into its body from outside
+/// the loop may have changed: the loop comes back to its top after such
+/// an entry too, with values the facts from before the loop do not
+/// describe.  A `goto` from outside to a label in the body may come from
+/// anywhere, so nothing is known; a case or default label in it of the
+/// switch around the loop is entered from that switch's dispatch, past
+/// what the switch's body assigns ahead of the loop.  Without this,
+/// `case 1: k = 0; for (...) { if (k) n += 10; case 2: n++; }` dropped
+/// the `if`, as k is 0 on the way from `case 1`.
+fn forget_entries_into(ctx: &mut LowerCtx, body: &[Stmt]) {
+    let mut labels = HashSet::default();
+    let mut inner_gotos = HashMap::default();
+    collect_labels_and_gotos(body, &mut labels, &mut inner_gotos);
+    let by_goto = labels.iter().any(|l| {
+        ctx.func_goto_counts.get(l).copied().unwrap_or(0) > inner_gotos.get(l).copied().unwrap_or(0)
+    });
+    if by_goto {
+        clear_all_const_locals(ctx);
+    } else if body.iter().any(crate::stmt_holds_switch_label) {
+        if let Some(assigned) = ctx.switch_assigned.last().cloned() {
+            invalidate_const_locals(ctx, &assigned);
+        }
+    }
 }
 
 /// One label of a switch: a value or default.
@@ -14894,10 +14953,12 @@ fn lower_switch(ctx: &mut LowerCtx, expr: &Expr, body: &[Stmt]) -> Result<()> {
     });
     let saved_idx = ctx.switch_label_idx;
     ctx.switch_label_idx = 0;
+    // C99 6.8.4/3: the switch substatement is itself a block.  Its scope
+    // opens before the switch's labels are pushed, so that they count as
+    // its own, not as entering it from a switch around it.
+    let snap = ctx.snapshot_scope();
     ctx.switch_labels.push(ir_labels);
     ctx.switch_assigned.push(assigned.clone());
-    // C99 6.8.4/3: the switch substatement is itself a block.
-    let snap = ctx.snapshot_scope();
     for s in body {
         lower_stmt(ctx, s)?;
     }

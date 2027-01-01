@@ -4622,3 +4622,112 @@ fn jammed_passes_load_their_own_values_before_the_inner_loop() {
     let run = run(src);
     assert_eq!(run.r0, 1, "{}", run.asm);
 }
+
+/// Runs each program, the value each must return beside it, and reports
+/// every one that returned something else.
+fn exec_each(cases: &[(&str, u32)]) {
+    let bad: Vec<String> = cases
+        .iter()
+        .enumerate()
+        .filter_map(|(i, (src, want))| {
+            let got = exec(src);
+            (got != *want).then(|| format!("program {i} returned {got}, not {want}: {src}"))
+        })
+        .collect();
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+/// C99 6.8.4.2: a case or default label may sit anywhere in the
+/// switch's body.  The pass that replaces a switch on a constant with
+/// the return after its label read the labels at the body's own level
+/// only, missed `{ case sizeof (int): break; }` and took `default`: the
+/// first program returned 11, not 42.
+#[test]
+fn a_case_label_below_a_constant_switch_is_found() {
+    exec_each(&[
+        ("int x = 42; static int pick(void) { switch (4) { { case sizeof(int): break; } default: return 11; } return x; } int main(void){return pick();}", 42),
+        ("static int f(void) { switch (2) { if (1) { case 2: return 5; } default: return 11; } } int main(void){return f();}", 5),
+        ("static int f(void) { switch (2) { if (0) { case 2: return 5; } default: return 11; } } int main(void){return f();}", 5),
+        ("int g; static int f(void) { switch (2) { if (g) ; else { case 2: return 6; } default: return 11; } } int main(void){return f();}", 6),
+        ("static int f(void) { switch (2) { while (0) { case 2: return 7; } default: return 11; } } int main(void){return f();}", 7),
+        ("static int f(void) { int i = 0; switch (2) { for (i = 0; i < 0; i++) { case 2: return 8; } default: return 11; } } int main(void){return f();}", 8),
+        ("static int f(void) { int n = 0; switch (2) { default: n += 100; break; { { case 2: n += 3; } } n += 10; } return n; } int main(void){return f();}", 13),
+        ("static int f(void) { switch (9) { case 1: return 1; { default: return 12; } } return 3; } int main(void){return f();}", 12),
+        ("static int f(void) { int n = 0; switch (2) { do { case 2: n += 1; } while (0); default: n += 10; } return n; } int main(void){return f();}", 11),
+        ("static int f(void) { int k = 2, n = 0; switch (k) { case 1: n = 1; { case 2: n += 4; } default: n += 10; } return n; } int main(void){return f();}", 14),
+        ("static int f(int s) { switch (s) { { case 2: return 5; } default: return 11; } } int main(void){return f(2);}", 5),
+        ("static int f(void) { int i = 0, n = 0; switch (2) { case 1: for (i = 0; i < 3; i++) { if (i > 5) { case 2: n += 100; } n++; } } return n; } int main(void){return f();}", 103),
+        ("static int f(void) { int n = 0; switch (2) { case 1: if (0) { case 2: n = 5; } break; } return n; } int main(void){return f();}", 5),
+        ("static int f(void) { int n = 0; switch (3) { case 1: n = 1; if (n) { default: n += 20; } } return n; } int main(void){return f();}", 20),
+        ("static int f(void) { int n = 0; switch (2) { case 2: n = 1; if (0) { case 3: n = 30; } n += 2; } return n; } int main(void){return f();}", 3),
+        ("static int f(void) { int n = 0; switch (2) { { int t = 4; case 2: n = 9; } } return n; } int main(void){return f();}", 9),
+        ("static int f(void) { int n = 0; switch (2) { case 0: { case 1: n = 1; break; } lab: case 2: n = 2; } return n; } int main(void){return f();}", 2),
+        ("static int f(void) { int k = 3, n = 0; switch (2) { case 1: k = 0; if (n) { case 2: n = 1; } if (k) n += 10; } return n; } int main(void){return f();}", 11),
+        ("static int f(void) { int n = 0, i = 0; switch (2) { case 1: for (i = 0; i < 3; i++) { case 2: ; } n = 5; break; case 3: n = 7; } return n; } int main(void){return f();}", 5),
+    ]);
+}
+
+/// A `for` whose test fails at once was replaced by its first clause,
+/// dropping a case label in its body (C99 6.8.4.2) that the switch around
+/// it still dispatches to: the second program returned 0, not 6.
+#[test]
+fn a_loop_never_run_keeps_its_case_label() {
+    exec_each(&[
+        ("volatile int s = 2; static int f(void) { int n = 0; switch (s) { case 1: if (0) { case 2: n = 5; } break; } return n; } int main(void){return f();}", 5),
+        ("volatile int s = 2; static int f(void) { int i = 0, n = 0; switch (s) { case 1: for (i = 0; i < 0; i++) { case 2: n += 6; } break; } return n; } int main(void){return f();}", 6),
+        ("volatile int s = 2; static int f(void) { int n = 0; switch (s) { case 1: while (0) { case 2: n += 7; } break; } return n; } int main(void){return f();}", 7),
+        ("volatile int s = 2; static int f(void) { int n = 0, i = 0; switch (s) { case 1: for (i = 5; i < 8; i++) { case 2: n++; } } return n; } int main(void){return f();}", 8),
+        ("volatile int s = 2; static int f(void) { int n = 0, i = 0; switch (s) { case 1: for (i = 0; i < 3; i++) { case 2: ; } n = 5; break; case 3: n = 7; } return n; } int main(void){return f();}", 5),
+        ("volatile int s = 2; static int f(void) { int n = 0, i = 0; switch (s) { case 1: while (i < 3) { i++; case 2: ; } n = 5 + i; break; case 3: n = 7; } return n; } int main(void){return f();}", 8),
+        ("volatile int s = 2; static int f(void) { int n = 0, i = 0; switch (s) { case 1: for (i = 0; i < 4; i++) { n += 2; case 2: n++; } } return n; } int main(void){return f();}", 10),
+    ]);
+}
+
+/// A block, `if` arm or loop body holding a case label is entered from
+/// the switch's dispatch too (C99 6.8.4.2), past what the switch's body
+/// assigns ahead of it.  Lowering kept what it knew at the scope's top
+/// when the scope ended: after `case 1: k = 0; while (g) { case 2: n =
+/// 1; break; }`, `if (k)` was taken as false on the way from `case 2`.
+#[test]
+fn a_case_label_in_a_scope_forgets_what_the_switch_assigned() {
+    exec_each(&[
+        ("volatile int s = 2, g; static int f(void) { int k = 3, n = 0; switch (s) { case 1: k = 0; if (g) { case 2: n = 1; } if (k) n += 10; } return n; } int main(void){return f();}", 11),
+        ("volatile int s = 2, g; static int f(void) { _Bool b = 1; int n = 0; switch (s) { case 1: b = 0; if (g) { case 2: n = 1; } if (b) n += 10; } return n; } int main(void){return f();}", 11),
+        ("volatile int s = 2, g; static int f(void) { int k = 3, n = 0; switch (s) { case 1: k = 0; { { case 2: n = 1; } } if (k) n += 10; } return n; } int main(void){return f();}", 11),
+        ("volatile int s = 2, g; static int f(void) { int k = 3, n = 0; switch (s) { case 1: k = 0; while (g) { case 2: n = 1; break; } if (k) n += 10; } return n; } int main(void){return f();}", 11),
+        ("volatile int s = 2, g; static int f(void) { int k = 3, n = 0; switch (s) { case 1: k = 0; if (g) { default: n = 1; } if (k) n += 10; } return n; } int main(void){return f();}", 11),
+        ("volatile int s = 2, g; static int f(void) { int k = 3, n = 0, i = 0; switch (s) { case 1: k = 0; for (i = 0; i < 2; i++) { case 2: n += 1; } if (k) n += 10; } return n; } int main(void){return f();}", 12),
+        ("volatile int s = 2; static int f(void) { int k = 3, n = 0; switch (s) { case 1: k = 0; if (0) { case 2: n = 1; } n += k; } return n; } int main(void){return f();}", 4),
+        ("volatile int s = 2; static int f(void) { int n = 0; unsigned char c = 200; switch (s) { case 1: c = 5; if (0) { case 2: n = 1; } if (c > 100) n += 10; } return n; } int main(void){return f();}", 11),
+        ("volatile int s = 2; static int f(void) { int n = 0, k = 1; switch (s) { case 1: k = 9; { case 2: ; } n = k; } return n; } int main(void){return f();}", 1),
+    ]);
+}
+
+/// A loop whose body is entered from outside by a `goto` (C99 6.8.6.1)
+/// or by a case label of a switch around it comes back to its top with
+/// values its facts from before the loop do not describe: `k = 0; for
+/// (...) { if (k) n += 10; in: n += 1; }` entered at `in` with k = 3
+/// dropped the `if`.
+#[test]
+fn a_jump_into_a_loop_body_forgets_at_its_top() {
+    exec_each(&[
+        ("volatile int s = 2, g; static int f(void) { int k = 3, n = 0, i = 0; switch (s) { case 1: k = 0; for (i = 0; i < 2; i++) { if (k) n += 10; case 2: n += 1; } } return n; } int main(void){return f();}", 12),
+        ("volatile int s = 2; static int f(void) { int k = 3, n = 0, i = 0; if (s == 2) goto in; k = 0; for (i = 0; i < 2; i++) { if (k) n += 10; in: n += 1; } return n; } int main(void){return f();}", 12),
+        ("volatile int s = 2; static int f(void) { int k = 3, n = 0, i = 0; switch (s) { case 1: k = 0; while (i < 2) { if (k) n += 10; case 2: n += 1; i++; } } return n; } int main(void){return f();}", 12),
+        ("volatile int s = 2; static int f(void) { int k = 3, n = 0, i = 0; switch (s) { case 1: k = 0; do { if (k) n += 10; case 2: n += 1; } while (++i < 2); } return n; } int main(void){return f();}", 12),
+        ("volatile int s = 2; static int f(void) { int k = 3, n = 0, i = 0; if (s == 2) goto in; k = 0; do { if (k) n += 10; in: n += 1; } while (++i < 2); return n; } int main(void){return f();}", 12),
+    ]);
+}
+
+/// Duff's device and its kin: a case label inside a loop of the switch
+/// body enters the loop in its middle (C99 6.8.4.2), with a constant
+/// selector too.
+#[test]
+fn a_case_label_in_a_loop_of_a_switch_enters_it_midway() {
+    exec_each(&[
+        ("static int f(void) { int n = 0, c = 7; switch (c % 4) { case 0: do { n++; case 3: n++; case 2: n++; case 1: n++; } while ((c -= 4) > 0); } return n; } int main(void){return f();}", 7),
+        ("static int f(void) { int i = 0, n = 0; switch (1) { case 0: for (; i < 3; i++) { n += 10; case 1: n += 1; } } return n; } int main(void){return f();}", 23),
+        ("static int f(void) { int i = 0, n = 0; switch (1) { case 0: while (i < 3) { n += 10; case 1: n += 1; i++; } } return n; } int main(void){return f();}", 23),
+        ("volatile int s = 2; static int f(void) { int i = 0, n = 0; switch (s) { case 1: for (i = 0; i < 3; i++) { if (i > 5) { case 2: n += 100; } n++; } } return n; } int main(void){return f();}", 103),
+    ]);
+}

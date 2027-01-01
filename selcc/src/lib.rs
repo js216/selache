@@ -641,9 +641,10 @@ fn initially_false_for_init(
     if !expr_side_effect_free(cond) {
         return None;
     }
-    // Dropping the body drops any label it defines, and a `goto` elsewhere
-    // in the function may still target one (C99 6.8.6.1).
-    if lower::stmts_define_label(body) {
+    // Dropping the body drops any label it defines: a `goto` elsewhere in
+    // the function may still target one (C99 6.8.6.1), and a switch
+    // around the loop its case labels (C99 6.8.4.2).
+    if stmts_entered_by_a_jump(body) {
         return None;
     }
     let ast::Stmt::Expr(ast::Expr::Assign { target, value }) = init.as_ref() else {
@@ -4311,6 +4312,12 @@ fn const_switch_return_stmt(
     if lower::stmts_define_label(body) {
         return None;
     }
+    // The scan below reads the labels at the body's own level; one below
+    // it, `switch (4) { { case 4: break; } default: return 11; }`, may be
+    // the one taken, and a `default` there the one to take.
+    if body.iter().any(|s| !matches!(s, ast::Stmt::CaseLabel(_) | ast::Stmt::DefaultLabel) && stmt_holds_switch_label(s)) {
+        return None;
+    }
     // A case whose value this cannot work out, `case sizeof (int)`, may
     // be the one that matches: no case is known to be taken then.
     let mut default_idx = None;
@@ -5835,6 +5842,14 @@ fn switch_body_hides_a_label(body: &[ast::Stmt]) -> bool {
         ast::Stmt::DeclGroup(inner) => switch_body_hides_a_label(inner),
         other => stmt_holds_switch_label(other),
     })
+}
+
+/// Can control enter `stmts` other than at their top: by a `goto` to a
+/// label they define (C99 6.8.6.1) or by a case or default label of a
+/// switch around them (C99 6.8.4.2)?  A pass that drops or replaces
+/// statements must keep the ones that can be.
+pub(crate) fn stmts_entered_by_a_jump(stmts: &[ast::Stmt]) -> bool {
+    lower::stmts_define_label(stmts) || stmts.iter().any(stmt_holds_switch_label)
 }
 
 /// Does `stmt`, or anything within it, carry a label belonging to the
