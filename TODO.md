@@ -275,14 +275,6 @@
    it, check the board runs it the same (insn_fuzz, item 162), and
    measure the code size and cycles it saves on the corpus.
 
-194. [tooling] boot_fuzz has found no failure since its log began
-   (2026-12-23, 340k images; find_rate.py).  The lane runs only
-   --offline, so nothing it makes is booted in selsim or on the
-   board, and its images hold no NO_INIT or ZERO_INIT section,
-   nothing in L1 blocks 0 and 1, at most 12 sections, and only the
-   one -proc of $SEL_PROC.  Run it part time with --sim and make
-   those.  Found-by: find_rate.py (item 141).
-
 195. [tooling] csmith's aggregate lane (run.py fuzz p=aggregate) has
    shown no new kind of failure since 2026-12-18 (126k cases in the
    last week; find_rate.py).  new_csmith.py's CSMITH_FLAGS keep
