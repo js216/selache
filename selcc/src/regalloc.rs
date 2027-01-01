@@ -334,6 +334,9 @@ struct VRegRefs {
     defs: BTreeSet<u32>,
 }
 
+/// Whether `ureg` names a register itself (an R, I or M register's code
+/// under `UREG_FIXED_TAG`), not a virtual register: the one test for it,
+/// in the references collected and in every rewrite.
 fn is_fixed_ureg_ref(ureg: u32) -> bool {
     ureg & target::UREG_FIXED_TAG != 0 && matches!(ureg & 0x70, 0x00 | 0x10 | 0x20)
 }
@@ -1917,10 +1920,6 @@ impl Allocator {
                 // register vreg 2 lives in, so the delay-slot push
                 // `DM(I7,M7) = R2` stores an unrelated value and the
                 // callee's RFRAME restores the wrong frame pointer.
-                let is_fixed = |u: u32| {
-                    u & target::UREG_FIXED_TAG != 0
-                        && ((u & 0x70) == 0x00 || (u & 0x70) == 0x10 || (u & 0x70) == 0x20)
-                };
                 // Indirect-call frame-link setup `R2 = I6`: the very
                 // next instruction will be `I6 = I7`, after which any
                 // spill store written via the FRAME_PTR-relative
@@ -1935,8 +1934,8 @@ impl Allocator {
                 // issue: hardware preserves I6 across the call, so
                 // its spill point at the CJUMP itself is fine.
                 let dest_is_r2 =
-                    is_fixed(dest) && (dest & 0x70) == 0x00 && (dest & 0x0F) == target::ureg_r(2);
-                let src_is_frame = is_fixed(src)
+                    is_fixed_ureg_ref(dest) && (dest & 0x70) == 0x00 && (dest & 0x0F) == target::ureg_r(2);
+                let src_is_frame = is_fixed_ureg_ref(src)
                     && (src & 0x70) == 0x10
                     && (src & 0x0F) == (target::ureg_i(target::FRAME_PTR) & 0x0F);
                 if dest_is_r2 && src_is_frame {
@@ -1945,12 +1944,12 @@ impl Allocator {
                         self.pinned.remove(&p);
                     }
                 }
-                let new_dest = if is_fixed(dest) {
+                let new_dest = if is_fixed_ureg_ref(dest) {
                     dest & !target::UREG_FIXED_TAG
                 } else {
                     target::ureg_r(self.get_phys(dest, &mut spill_pre))
                 };
-                let new_src = if is_fixed(src) {
+                let new_src = if is_fixed_ureg_ref(src) {
                     src & !target::UREG_FIXED_TAG
                 } else {
                     target::ureg_r(self.get_phys(src, &mut spill_pre))
@@ -2098,10 +2097,7 @@ impl Allocator {
                 addr,
                 lw,
             } => {
-                let is_fixed = |u: u32| {
-                    u & target::UREG_FIXED_TAG != 0 && ((u & 0x70) == 0x10 || (u & 0x70) == 0x20)
-                };
-                if is_fixed(ureg) {
+                if is_fixed_ureg_ref(ureg) {
                     Instruction::UregAbsAccess {
                         pm,
                         write,
@@ -2128,10 +2124,7 @@ impl Allocator {
                 addr,
                 cond,
             } => {
-                let is_fixed = |u: u32| {
-                    u & target::UREG_FIXED_TAG != 0 && ((u & 0x70) == 0x10 || (u & 0x70) == 0x20)
-                };
-                let ureg = if is_fixed(ureg) {
+                let ureg = if is_fixed_ureg_ref(ureg) {
                     ureg & !target::UREG_FIXED_TAG
                 } else {
                     target::ureg_r(self.get_phys(ureg, &mut spill_pre))
@@ -2154,10 +2147,7 @@ impl Allocator {
                 addr,
                 cond,
             } => {
-                let is_fixed = |u: u32| {
-                    u & target::UREG_FIXED_TAG != 0 && ((u & 0x70) == 0x10 || (u & 0x70) == 0x20)
-                };
-                let ureg = if is_fixed(ureg) {
+                let ureg = if is_fixed_ureg_ref(ureg) {
                     ureg & !target::UREG_FIXED_TAG
                 } else {
                     target::ureg_r(self.get_phys(ureg, &mut spill_pre))
@@ -2179,10 +2169,7 @@ impl Allocator {
                 ureg,
                 offset,
             } => {
-                let is_fixed = |u: u32| {
-                    u & target::UREG_FIXED_TAG != 0 && ((u & 0x70) == 0x10 || (u & 0x70) == 0x20)
-                };
-                if is_fixed(ureg) {
+                if is_fixed_ureg_ref(ureg) {
                     Instruction::UregMemAccess {
                         pm,
                         i_reg,
@@ -2211,15 +2198,12 @@ impl Allocator {
                 compute,
             } => {
                 let new_compute = compute.map(|c| self.rewrite_compute(&c, &mut spill_pre));
-                let is_fixed = |u: u32| {
-                    u & target::UREG_FIXED_TAG != 0 && ((u & 0x70) == 0x10 || (u & 0x70) == 0x20)
-                };
-                let new_src = if is_fixed(src_ureg) {
+                let new_src = if is_fixed_ureg_ref(src_ureg) {
                     src_ureg & !target::UREG_FIXED_TAG
                 } else {
                     target::ureg_r(self.get_phys(src_ureg, &mut spill_pre))
                 };
-                let new_dst = if is_fixed(dst_ureg) {
+                let new_dst = if is_fixed_ureg_ref(dst_ureg) {
                     dst_ureg & !target::UREG_FIXED_TAG
                 } else {
                     target::ureg_r(self.get_phys(dst_ureg, &mut spill_pre))
@@ -2720,6 +2704,53 @@ impl Allocator {
 mod tests {
     use super::*;
     use crate::mach::MachInstr;
+
+    /// A fixed register (the allocation tag on a register's own code: an
+    /// R, I or M register) passes through every access and move as that
+    /// register; only an untagged code is a virtual register to allocate.
+    #[test]
+    fn fixed_registers_pass_through_accesses_and_moves() {
+        use selinstr::encode::{ExWidth, SubAddr, SubWord};
+        let fixed = [target::UREG_FIXED_TAG | target::ureg_r(2), target::ureg_i_pre(4), target::UREG_FIXED_TAG | 0x24];
+        for f in fixed {
+            let bare = f & !target::UREG_FIXED_TAG;
+            let abs = SubAddr::Abs { addr: 0x1000 };
+            let cases = [
+                (Instruction::UregAbsAccess { pm: false, write: true, ureg: f, addr: 0x1000, lw: false },
+                 Instruction::UregAbsAccess { pm: false, write: true, ureg: bare, addr: 0x1000, lw: false }),
+                (Instruction::SubWordMove { width: SubWord::Bw, write: true, ureg: f, addr: abs, cond: target::COND_TRUE },
+                 Instruction::SubWordMove { width: SubWord::Bw, write: true, ureg: bare, addr: abs, cond: target::COND_TRUE }),
+                (Instruction::ExclusiveMove { width: ExWidth::Nw, write: true, ureg: f, addr: abs, cond: target::COND_TRUE },
+                 Instruction::ExclusiveMove { width: ExWidth::Nw, write: true, ureg: bare, addr: abs, cond: target::COND_TRUE }),
+                (Instruction::UregMemAccess { pm: false, i_reg: 6, write: true, lw: false, ureg: f, offset: -40 },
+                 Instruction::UregMemAccess { pm: false, i_reg: 6, write: true, lw: false, ureg: bare, offset: -40 }),
+                (Instruction::UregTransfer { src_ureg: f, dst_ureg: target::ureg_i_pre(5), cond: target::COND_TRUE, compute: None },
+                 Instruction::UregTransfer { src_ureg: bare, dst_ureg: target::ureg_i(5), cond: target::COND_TRUE, compute: None }),
+            ];
+            for (instr, want) in cases {
+                let instrs = [MachInstr { instr: instr.clone(), reloc: None }];
+                let (out, _, _) = allocate(&instrs, 0, false, &[]);
+                assert!(out.iter().any(|m| m.instr == want), "{instr:?} -> {out:?}");
+            }
+        }
+    }
+
+    /// A multiply-and-add compute names each operand by two bits within
+    /// its register bank, Rxm R0-R3, Rym R4-R7, Rxa R8-R11 and Rya
+    /// R12-R15: the registers read are the banks' bases plus those bits.
+    #[test]
+    fn a_multifunction_reads_its_operands_in_their_banks() {
+        use selinstr::encode::MultiOp;
+        let ops = [
+            MultiOp::MulAlu { fp: false, mul_sel: 0, alu_sel: 0, rm: 2, ra: 9, rxm: 1, rym: 2, rxa: 3, rya: 0 },
+            MultiOp::MulDualAddSub { fp: false, rm: 2, ra: 9, rs: 10, rxm: 1, rym: 2, rxa: 3, rya: 0 },
+        ];
+        for op in ops {
+            let mut uses = instr_uses(&Instruction::Compute { cond: target::COND_TRUE, compute: ComputeOp::Multi(op) });
+            uses.sort_unstable();
+            assert_eq!(uses, [1, 6, 11, 12], "{op:?}");
+        }
+    }
 
     /// `SELCC_VERIFY`'s check has teeth: a loop whose body expects a
     /// vreg in one register while its last instruction leaves it in
