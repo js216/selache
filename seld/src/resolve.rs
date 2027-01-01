@@ -362,6 +362,23 @@ pub fn defines_data(obj: &InputObject, name: &str) -> bool {
         .any(|(sym, n)| n == name && sym.st_shndx != SHN_UNDEF && in_data(obj, sym))
 }
 
+/// The global and weak names `obj` defines, each with whether it is a
+/// variable (in a section that holds no instructions).
+pub fn definitions(obj: &InputObject) -> BTreeMap<String, bool> {
+    read_symbols(obj)
+        .into_iter()
+        .filter(|(sym, n)| !n.is_empty() && sym.st_shndx != SHN_UNDEF && matches!(sym.bind(), STB_GLOBAL | STB_WEAK))
+        .map(|(sym, n)| (n, in_data(obj, &sym)))
+        .collect()
+}
+
+/// Whether `name` binds to one of `defs` (`definitions`): itself, or
+/// one of its other spellings, not a variable for a name code refers
+/// to (`code`), as [`SymbolTable::lookup`] binds it.
+pub fn binds_among(defs: &BTreeMap<String, bool>, name: &str, code: bool) -> bool {
+    defs.contains_key(name) || name_aliases(name).iter().any(|a| defs.get(a).is_some_and(|d| !code || !d))
+}
+
 /// Whether `sym` lies in a section of `obj` that holds no
 /// instructions.
 fn in_data(obj: &InputObject, sym: &Elf32Sym) -> bool {

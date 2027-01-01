@@ -234,9 +234,18 @@ pub fn link(opts: &cli::Options) -> error::Result<LinkOutput> {
         // remaining undefined symbols. This is the primary path
         // for library references; a failure to find a definition
         // is a hard link error.
+        // A name a member taken earlier in the pass defines is no longer
+        // undefined: taking another member for it would link one the
+        // program does not need, whose definitions may then bind names
+        // (or clash with them) that the first one's already answer.
         let mut pulled_this_pass = 0usize;
+        let mut defined_this_pass = std::collections::BTreeMap::new();
         for sym in &live_undef {
+            if resolve::binds_among(&defined_this_pass, sym, tab.is_code(sym)) {
+                continue;
+            }
             if let Some(obj) = libs::pull_member_for_symbol(&mut archives, sym, tab.is_code(sym))? {
+                defined_this_pass.extend(resolve::definitions(&obj));
                 if opts.trace || opts.trace_full {
                     eprintln!("  {}", obj.path);
                 }
