@@ -184,6 +184,58 @@ fn a_word_addressed_table_reads_back_through_its_normal_words() {
     assert_eq!(r.r0, 0, "{}", r.asm);
 }
 
+/// A pointer difference in a static initializer is the integer it
+/// comes to, converted to its object's type (C99 6.5.6p9, 6.7.8p11):
+/// a float member given it by a designator held the integer's bits,
+/// and a _Bool, as an object or a member, held 3 (item 240).  Each
+/// wrong value sets its own bit.
+#[test]
+fn a_pointer_difference_initializer_converts() {
+    let src = "int a[4];
+               struct F { float f; } f1 = { .f = &a[3] - &a[0] };
+               struct G { float f; } f2 = { &a[3] - &a[0] };
+               _Bool b1 = &a[3] - &a[0];
+               struct B { _Bool b; } b3 = { &a[3] - &a[0] };
+               int main(void) {
+                 int bad = 0;
+                 bad |= (f1.f != 3.0f) << 0;
+                 bad |= (f2.f != 3.0f) << 1;
+                 bad |= (b1 != 1) << 2;
+                 bad |= (b3.b != 1) << 3;
+                 return 0x100 | bad;
+               }";
+    assert_eq!(exec(src), 0x100);
+}
+
+/// The same in a member of another size than four bytes given it by a
+/// designator, and in a packed one: refused as "a pointer difference is
+/// four bytes", a _Bool's too (item 240).
+#[test]
+fn a_pointer_difference_initializes_members_of_any_size() {
+    let src = "int a[400];
+               struct D { char c; double d; } d1 = { 1, .d = &a[3] - &a[0] };
+               struct S { char c; short sh; } s1 = { 1, .sh = &a[3] - &a[0] }, s2 = { 1, &a[3] - &a[0] };
+               struct C { char c; char d; } c1 = { 1, .d = &a[300] - &a[0] };
+               struct I { int i; } i1 = { .i = (char)(&a[300] - &a[0]) };
+               struct B { _Bool b; } b2 = { .b = &a[3] - &a[0] };
+               #pragma pack(1)
+               struct P { char c; _Bool b; float f; short s; } p1 = { 1, .b = &a[2] - &a[0], .f = &a[2] - &a[0], .s = &a[5] - &a[0] };
+               struct Q { char c; short s; } q1[2] = { { 1, &a[3] - &a[0] }, [1].s = &a[2] - &a[0] };
+               #pragma pack()
+               int main(void) {
+                 int bad = 0;
+                 bad |= (d1.d != 3.0) << 0;
+                 bad |= (s1.sh != 3 || s2.sh != 3) << 1;
+                 bad |= (c1.d != (char)300) << 2;
+                 bad |= (i1.i != 44) << 3;
+                 bad |= (p1.c != 1 || p1.b != 1 || p1.f != 2.0f || p1.s != 5) << 4;
+                 bad |= (q1[0].s != 3 || q1[1].s != 2 || q1[1].c != 0) << 5;
+                 bad |= (b2.b != 1) << 6;
+                 return 0x100 | bad;
+               }";
+    assert_eq!(exec(src), 0x100);
+}
+
 #[test]
 fn returns_a_constant() {
     assert_eq!(exec("int main(void) { return 0x55; }"), 0x55);
