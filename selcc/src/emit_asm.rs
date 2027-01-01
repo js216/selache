@@ -8096,15 +8096,16 @@ fn is_any_call(mi: &MachInstr) -> bool {
 
 /// The data registers (bit n for Rn) live into each instruction, given
 /// each one's successors.  A call reads R0-R8 and R12, which hold its
-/// arguments or which it may clobber; a return (JUMP (M14, I12) or RTS)
+/// arguments or which it may clobber, and whatever else of
+/// [`CALL_READS`] (R9); a return (JUMP (M14, I12) or RTS)
 /// and the end of the code read R0-R2, the callee-saved ones being the
 /// epilogue's to restore; another jump out of the code, an RTI and an
 /// `asm` statement read every register.  A conditional one goes on to the
 /// next instruction too.
 fn data_regs_live_in(instrs: &[MachInstr], succ: &[Vec<usize>], label_map: &HashMap<Label, usize>) -> Vec<u16> {
     const AT_END: u16 = 0x7;
-    const CALL: u16 = 0x11FF;
     let mask = |regs: Vec<u32>| regs.into_iter().filter(|&r| r < 16).fold(0u16, |m, r| m | 1 << r);
+    let call: u16 = 0x11FF | mask(CALL_READS.to_vec());
     let to_end = |mi: &MachInstr| match mi.instr {
         Instruction::Branch {
             call: false,
@@ -8119,7 +8120,7 @@ fn data_regs_live_in(instrs: &[MachInstr], succ: &[Vec<usize>], label_map: &Hash
             let own = mask(source_regs(&mi.instr));
             match mi.instr {
                 _ if mi.is_asm() => u16::MAX,
-                _ if is_any_call(mi) => own | CALL,
+                _ if is_any_call(mi) => own | call,
                 Instruction::Branch { .. } if to_end(mi).is_none() => u16::MAX,
                 Instruction::Branch { .. } if to_end(mi) == Some(true) => own | AT_END,
                 Instruction::IndirectBranch { pm_m: 6, .. } | Instruction::Return { interrupt: false, .. } => own | AT_END,
@@ -12777,6 +12778,21 @@ fn is_pass_copy(instr: &Instruction) -> Option<(u32, u32)> {
     }
 }
 
+/// The data registers a call reads: the argument registers (R4, R8,
+/// R12), R0, the hidden result pointer of a call returning a large
+/// struct (R1), and the 64-bit division helpers' high halves (R5 and R9,
+/// isel's emit_runtime_call_64_divmod).  A register set up for the call
+/// and left out here looks dead between its setup and the call.
+const CALL_READS: [u32; 7] = [
+    target::ARG_REGS[0] as u32,
+    target::ARG_REGS[1] as u32,
+    target::ARG_REGS[2] as u32,
+    target::RETURN_REG as u32,
+    target::STRUCT_RET_PTR_REG as u32,
+    5,
+    9,
+];
+
 fn source_regs(instr: &Instruction) -> Vec<u32> {
     let mut regs = Vec::new();
     match *instr {
@@ -12931,17 +12947,9 @@ fn source_regs(instr: &Instruction) -> Vec<u32> {
             // R4) and dropped entirely, leaving R4 uninitialized at
             // the call site. The callee then dereferences whatever
             // garbage was in R4 and faults.
-            for &r in target::ARG_REGS {
-                regs.push(r as u32);
-            }
-            regs.push(target::RETURN_REG as u32);
+            regs.extend(CALL_READS);
         }
-        Instruction::IndirectBranch { call: true, .. } => {
-            for &r in target::ARG_REGS {
-                regs.push(r as u32);
-            }
-            regs.push(target::RETURN_REG as u32);
-        }
+        Instruction::IndirectBranch { call: true, .. } => regs.extend(CALL_READS),
         Instruction::DoLoop {
             counter: selinstr::encode::LoopCounter::Ureg(ureg),
             ..
@@ -14557,6 +14565,41 @@ mod tests {
     // Static checks on the emitted asm text shape.
     // ----------------------------------------------------------------
 
+    /// A call reads every register a call sequence sets up for it: the
+    /// argument registers, R0, the hidden result pointer (R1) and the
+    /// 64-bit division helpers' high halves (R5, R9).  One left out looks
+    /// dead between its setup and the call, free for a pass to reuse.
+    #[test]
+    fn a_call_reads_every_register_set_up_for_it() {
+        let calls = [
+            Instruction::CJump { addr: 0, delayed: true },
+            Instruction::IndirectBranch {
+                call: true,
+                cond: target::COND_TRUE,
+                pm_i: 12,
+                pm_m: 13,
+                delayed: true,
+                la: false,
+                ci: false,
+                compute: None,
+            },
+        ];
+        for call in calls {
+            let reads = source_regs(&call);
+            for r in [0, 1, 4, 5, 8, 9, 12] {
+                assert!(reads.contains(&r), "{call:?} does not read R{r}: {reads:?}");
+            }
+            let code = [
+                MachInstr::compute_pass(9, 3),
+                MachInstr { instr: call.clone(), reloc: None },
+            ];
+            let label_map = HashMap::default();
+            let succ = regalloc::compute_successors_pub(&code, &[]);
+            let live = data_regs_live_in(&code, &succ, &label_map);
+            assert!(live[1] & 1 << 9 != 0, "R9 dead into {call:?}: {:#x}", live[1]);
+        }
+    }
+
     /// A spill slot out of reach whose load sits beside an add, in a loop,
     /// trades places with one in reach whose only access shares nothing:
     /// the load joins the add.  Not where a branch in the loop may jump
@@ -14624,6 +14667,17 @@ mod tests {
         ];
         let mut l = labels(&moved, false);
         assert_eq!(spills_into_reach(&moved, &mut l, 30).len(), moved.len());
+        // Nor a slot with an access the moved form cannot carry: a long
+        // word (the in-reach slot's), or a register past R15 (the far
+        // slot's, which would become a compute-and-move's data register).
+        let lw = mi(Instruction::UregMemAccess { pm: false, i_reg: target::FRAME_PTR, write: false, lw: true, ureg: 1, offset: -31 });
+        let long = vec![lw, do_loop.clone(), far(2, -40), add.clone()];
+        let mut l = labels(&long, false);
+        let instrs = |v: &[MachInstr]| v.iter().map(|m| m.instr.clone()).collect::<Vec<_>>();
+        assert_eq!(instrs(&spills_into_reach(&long, &mut l, 30)), instrs(&long), "a long-word access moved");
+        let high = vec![cls(1, -31), far(0x12, -40), do_loop.clone(), far(2, -40), add.clone()];
+        let mut l = labels(&high, false);
+        assert_eq!(instrs(&spills_into_reach(&high, &mut l, 30)), instrs(&high), "a high-register access moved");
     }
 
     /// A float multiply rides in a load's compute slot as an ALU op does.
