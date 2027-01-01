@@ -27,9 +27,12 @@ build/creal.json:
   - each input is run on the host by gcc and clang (-m32 -O0
     -fno-builtin, UBSan stopping at the first diagnostic, 20 ms of CPU
     at most), each twice with the stack below the call filled with
-    another byte; an input kept has the same output from all four (a
-    read of a local never set shows here), no diagnostic,
-    and a finite float output if any, and selsim, running selcc's build
+    another byte, once of the two with ASan too; an input kept has the
+    same output from all four (a read of a local never set shows here),
+    no diagnostic, a guard above the call and the poison far below it
+    as they were (a write through a pointer outside the call's own
+    frames, which on the board lands on a return address), and a
+    finite float output if any, and selsim, running selcc's build
     of the same calls, must print the same: a difference there is logged
     to build/creal_diff.log (it is either a bug of selcc's or a float
     result the board rounds otherwise: subnormals are zero there).
@@ -45,7 +48,11 @@ program, from different cases.
 A case is rejected when there is no build/creal.json (run --harvest).
 Self-check as for new_reify.py ($CREAL_CHECK, default 0.1).
 
+--host-test checks that the host recording refuses calls that write
+outside their locals.
+
 usage: new_creal.py --harvest [-j N] [CASE...]
+       new_creal.py --host-test
        new_creal.py --report --seed N [--out-dir DIR] [--check]
        new_creal.py --selfcheck N [--seed FIRST]
 """
@@ -485,37 +492,75 @@ def chunk_text(cands, prefix):
     return "\n".join(rename(c, set(info["names"]), f"{prefix}{k}_") for k, (info, c) in enumerate(cands))
 
 
+def storer(t, expr):
+    """C statements keeping value `expr` of type t in r_kind and r_bits,
+    for print_r to print as `printer` would."""
+    if t == "float":
+        return f"{{ float v_ = {expr}; unsigned u_; memcpy(&u_, &v_, 4); r_kind = 'f'; r_bits = u_; }}"
+    if t == "double":
+        return f"{{ double v_ = {expr}; unsigned long long u_; memcpy(&u_, &v_, 8); r_kind = 'd'; r_bits = u_; }}"
+    return f"r_kind = 'i'; r_bits = (unsigned long long){expr};"
+
+
+# The stack a call may use on the host, a guard's bytes above it and the
+# poisoned bytes below it (host_record).
+CALL_STACK, GUARD, BELOW = 4096, 4096, 20480
+
+
 def host_record(cands, inputs, work):
-    """{(k, i): output bits} where gcc and clang agree, UBSan-clean."""
+    """{(k, i): output bits} where gcc and clang agree, UBSan- and
+    ASan-clean, and the call wrote nothing outside its own frames."""
     heads = sorted({h for info, _ in cands for h in info["headers"]} | {"stdio.h", "string.h", "stdlib.h"})
     calls = calls_c(cands, inputs, "cr")
     lines = [f"#include <{h}>" for h in heads] + [chunk_text(cands, "cr"),
              "#include <unistd.h>", "#include <sys/wait.h>", "#include <sys/time.h>",
+             "static char r_kind; static unsigned long long r_bits;",
              # The stack below a call filled with POISON first: a function
              # that reads a local it never set then answers otherwise
              # under another POISON (UBSan does not see such a read).
              "__attribute__((noinline)) static void poison(void)",
-             "{ volatile unsigned char b[16384]; for (int i = 0; i < 16384; i++) b[i] = POISON; }",
-             "int main(void)", "{",
-             f"   struct itimerval cpu = {{{{0, 0}}, {{0, {CALL_CPU_US}}}}};"]
+             f"{{ volatile unsigned char b[{BELOW}]; for (int i = 0; i < {BELOW}; i++) b[i] = POISON; }}",
+             # And the poison deeper than the call's own frames may reach
+             # is still there after it: a write through a pointer far
+             # below its locals, which neither sanitizer sees (p[-1024]
+             # of cctest_gcc_dgt_pr90738's foo, creal seed 3817779184).
+             "__attribute__((noinline)) static int deep_clean(void)",
+             f"{{ volatile unsigned char b[{BELOW}]; for (int i = 1024; i < {BELOW - CALL_STACK}; i++) "
+             "if (b[i] != (unsigned char)POISON) return 0; return 1; }",
+             # A guard above the call is as it was: a write through a
+             # pointer past its locals into its callers' frames (that
+             # foo's p[31]), which on the board overwrote a return address.
+             "__attribute__((noinline)) static int guarded(void (*f)(void))",
+             f"{{ volatile unsigned char g[{GUARD}]; for (int i = 0; i < {GUARD}; i++) g[i] = 0xC3; poison(); f();",
+             f"   for (int i = 0; i < {GUARD}; i++) if (g[i] != 0xC3) return 0; return deep_clean(); }}",
+             "static void print_r(void)",
+             "{ if (r_kind == 'f') printf(\" f%x\", (unsigned)r_bits); else if (r_kind == 'd') printf(\" d%llx\", r_bits);",
+             "  else printf(\" %llx\", r_bits); }"]
     for n, (k, i, call) in enumerate(calls):
-        info = cands[k][0]
-        lines.append(f"   {{ pid_t p = fork(); if (p == 0) {{ alarm(2); setitimer(ITIMER_VIRTUAL, &cpu, 0); printf(\"@R {k} {i}\"); poison(); "
-                     f"{printer(info['ret'], call)} printf(\"\\n\"); fflush(stdout); _exit(0); }} "
+        lines.append(f"__attribute__((noinline)) static void call{n}(void) {{ {storer(cands[k][0]['ret'], call)} }}")
+    lines += ["int main(void)", "{", f"   struct itimerval cpu = {{{{0, 0}}, {{0, {CALL_CPU_US}}}}};"]
+    for n, (k, i, call) in enumerate(calls):
+        lines.append(f"   {{ pid_t p = fork(); if (p == 0) {{ alarm(2); setitimer(ITIMER_VIRTUAL, &cpu, 0); printf(\"@R {k} {i}\"); "
+                     f"if (guarded(call{n})) print_r(); printf(\"\\n\"); fflush(stdout); _exit(0); }} "
                      f"int st; waitpid(p, &st, 0); }}")
     lines += ["   return 0;", "}"]
     c = work / "rec.c"
     c.write_text("#define _DEFAULT_SOURCE\n" + "\n".join(lines) + "\n")
     res = []
-    for cc, fill in (("gcc", 0), ("clang", 0xA5), ("gcc", 0x5A), ("clang", 0xFF)):
-        exe = work / f"rec.{cc}"
-        p = subprocess.run([cc, *HOST, "-fsanitize=undefined", f"-DPOISON={fill}", "-o", str(exe), str(c), "-lm"],
-                           capture_output=True, text=True, timeout=300)
+    # Built twice with ASan too, which sees a write just outside a local
+    # (that foo's p[-1] and p[-2]) but moves the frames apart, so that a
+    # far one misses the guard and the poison.
+    for cc, fill, asan in (("gcc", 0, False), ("clang", 0xA5, False), ("gcc", 0x5A, True), ("clang", 0xFF, True)):
+        exe = work / f"rec.{cc}{'.asan' if asan else ''}"
+        p = subprocess.run([cc, *HOST, f"-fsanitize=undefined{',address' if asan else ''}", f"-DPOISON={fill}",
+                            "-o", str(exe), str(c), "-lm"], capture_output=True, text=True, timeout=300)
         if p.returncode:
             return {}, p.stderr[:2000]
         try:
+            # No fake stack: the poison and its check share one frame.
             r = subprocess.run([str(exe)], capture_output=True, text=True, errors="replace", timeout=600,
-                               env={**os.environ, "UBSAN_OPTIONS": "halt_on_error=1:print_stacktrace=0"})
+                               env={**os.environ, "UBSAN_OPTIONS": "halt_on_error=1:print_stacktrace=0",
+                                    "ASAN_OPTIONS": "detect_leaks=0:halt_on_error=1:detect_stack_use_after_return=0"})
         except subprocess.TimeoutExpired:
             return {}, "timeout"
         got = {}
@@ -526,6 +571,21 @@ def host_record(cands, inputs, work):
         res.append(got)
     return {key: v for key, v in res[0].items() if all(r.get(key) == v for r in res[1:])
             and finite_bits(cands[key[0]][0]["ret"], v)}, None
+
+
+def host_test():
+    """host_record keeps only the defined calls of functions that write
+    outside their locals: item 220's foo stored through p[i] for i of
+    -1024, -2 and 31, past UBSan, and the board took a return address
+    overwritten.  Exit 1 when it keeps any other."""
+    info = {"fn": "foo", "ret": "int", "params": ["int"], "headers": [], "names": ["foo"]}
+    chunk = "int foo(int i) { int a[2]; a[1] = 1; int j = a[1]; int *p = &a[0]; p[i] = 0; return a[j]; }"
+    ins = [(1,), (0,), (-1,), (-2,), (2,), (31,), (-1024,), (1024,)]
+    with tempfile.TemporaryDirectory(prefix="creal_", dir=os.environ.get("CREAL_TMP")) as tmp:
+        got, err = host_record([(info, chunk)], {0: ins}, pathlib.Path(tmp))
+    kept = sorted(ins[i][0] for _, i in got)
+    print(f"host_test: kept {kept}{'; ' + err if err else ''}")
+    return 0 if kept == [0, 1] else 1
 
 
 def sel_record(cands, inputs, keep, work):
@@ -766,6 +826,8 @@ def make_case(seed):
 
 
 def main():
+    if sys.argv[1:2] == ["--host-test"]:
+        return host_test()
     if sys.argv[1:2] == ["--harvest"]:
         return harvest(sys.argv[2:])
     if "--report" in sys.argv and not load_db():
