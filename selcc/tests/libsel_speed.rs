@@ -215,7 +215,9 @@ fn measure_calls(program: String, routines: &[&str], dirs: &[&str]) -> Vec<u64> 
                 entered.borrow_mut().get_or_insert(cycles);
             } else if at == "_mark" {
                 if let Some(t) = entered.borrow_mut().take() {
-                    counts.borrow_mut().push(cycles - t);
+                    // The timing model can take cycles back between two
+                    // instructions (selsim's profile.rs), never a call's.
+                    counts.borrow_mut().push(cycles.checked_sub(t).expect("the clock ran back past the call"));
                 }
             }
         })));

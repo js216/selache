@@ -19824,6 +19824,67 @@ mod tests {
         assert!(passes >= 199, "{passes} passes");
     }
 
+    /// A DO loop in L2 whose pass fetches in fewer cycles than its
+    /// instructions were charged takes the difference back at the loop
+    /// back, the clock then below where the body's last instruction
+    /// began.  -profile charged that instruction the negative step,
+    /// printed as about 2^64; each count stays within the run, and all
+    /// sum to it.
+    #[test]
+    fn a_profile_takes_a_loop_pass_credit_from_the_steps_charged() {
+        // A byte store's wait keeps the pass above its floor of a cycle
+        // an instruction, so the credit is not cut (a fuzz case's
+        // loop in _init, in L2, its top and length as here).
+        let body = [
+            "R2 = 0",
+            "R3 = R0 AND R5",
+            "R1 = 0",
+            "IF EQ R1 = PASS R5",
+            "R3 = 0",
+            "R1 = PASS R1",
+            "IF NE R3 = PASS R5",
+            "R1 = R4 + R0",
+            "I4 = R1",
+            "DM(0, I4) = R3 (BW)",
+            "R0 = R0 + R5",
+        ];
+        let len = |b: &[&str]| b.iter().map(|s| laid_out_len(s)).sum::<u32>();
+        // Its top at word offset 2 and its length 2 parcels past a
+        // word: the pass's fetch takes 2 cycles less than its parcels
+        // were charged.
+        assert_eq!(len(&body) % 4, 2);
+        let lp = format!("LCNTR = 20, DO (PC, {}) UNTIL LCE", 3 + len(&body[..body.len() - 1]));
+        let pre = ["R0 = 0", "R5 = 1", "R4 = 0x2d4f38", lp.as_str()];
+        let start = 0xb8_0400 + 26 - len(&pre);
+        let src: Vec<&str> = pre.iter().chain(body.iter()).copied().chain(["R3 = 1"]).collect();
+        let jump = format!("I12 = {start:#x}");
+        let mut p = program_at(0x12_0000, &["M13 = 0", jump.as_str(), "NOP", "NOP", "JUMP (M13, I12)"]);
+        p.code.remove(&0x12_0005);
+        p.code.extend(program_laid_out(start, &src).code);
+        let p = Box::leak(Box::new(p));
+        let steps = std::rc::Rc::new(std::cell::RefCell::new(crate::profile::Steps::default()));
+        let back = std::rc::Rc::new(std::cell::Cell::new(0));
+        let mut m = zeroed(p);
+        m.mmr.insert(SYSCTL, 1 << 13);
+        let (log, went_back, mut last) = (steps.clone(), back.clone(), 0);
+        m.watch = Watch(Some(Box::new(move |pc, cycles| {
+            if cycles < last {
+                went_back.set(went_back.get() + 1);
+            }
+            last = cycles;
+            log.borrow_mut().step(pc, cycles);
+        })));
+        assert!(matches!(m.run(100_000), Stop::Halted));
+        assert_eq!(m.rf(3), 1);
+        let end = m.cycles;
+        m.watch = Watch(None);
+        steps.borrow_mut().step(0, end);
+        assert!(back.get() >= 19, "the clock ran back {} times", back.get());
+        let per_pc = std::mem::take(&mut steps.borrow_mut().per_pc);
+        assert!(per_pc.values().all(|&(c, _)| c <= end), "{per_pc:x?}");
+        assert_eq!(per_pc.values().map(|&(c, _)| c).sum::<u64>(), end);
+    }
+
     /// With the IPORT buffer on, a DO loop in L2 whose pass jumps forward
     /// to its last instruction pays as much a pass with its top at line
     /// offset 1 as at 5 (xtest/simcal_mb.py set 406's "j121": 24 cycles a

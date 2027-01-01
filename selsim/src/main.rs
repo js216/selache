@@ -161,7 +161,7 @@ fn main() {
             process::exit(1);
         }
     };
-    let steps: std::rc::Rc<std::cell::RefCell<Steps>> = Default::default();
+    let steps: std::rc::Rc<std::cell::RefCell<selsim::profile::Steps>> = Default::default();
     let mut m = Machine::new(&prog);
     if profile {
         let log = steps.clone();
@@ -250,25 +250,6 @@ fn parse_session(text: &str) -> Result<Vec<(u64, u8)>, String> {
 /// What the program sent UART0, as sent: binary frames pass whole.
 fn write_uart(out: &mut impl std::io::Write, bytes: &[u8]) -> std::io::Result<()> {
     out.write_all(bytes)
-}
-
-/// The cycles and runs of each instruction so far: a step is charged the
-/// cycles until the next one begins.
-#[derive(Default)]
-struct Steps {
-    per_pc: std::collections::HashMap<u32, (u64, u64)>,
-    last: Option<(u32, u64)>,
-}
-
-impl Steps {
-    fn step(&mut self, pc: u32, cycles: u64) {
-        if let Some((p, at)) = self.last {
-            let e = self.per_pc.entry(p).or_default();
-            e.0 += cycles - at;
-            e.1 += 1;
-        }
-        self.last = Some((pc, cycles));
-    }
 }
 
 /// Cycles per function and the costliest instructions.

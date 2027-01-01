@@ -14,5 +14,6 @@ pub mod icache;
 pub mod load;
 pub mod machine;
 pub mod mdma;
+pub mod profile;
 pub mod sport;
 pub mod uartdma;
