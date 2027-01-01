@@ -162,9 +162,14 @@ fn hoist_one_bound_region(ops: &[IrOp]) -> Option<Vec<IrOp>> {
         let set_in_loop: HashSet<VReg> = (p + 1..=b).flat_map(|i| dest_vregs(&ops[i])).collect();
         // The region starts at the first operation of the pass that reads
         // nothing the loop sets, and runs while each reads only what it or
-        // the loop's outside sets.
+        // the loop's outside sets.  A later start's region ends no later
+        // (it makes less of what the operations after it read), so past a
+        // region without a flag reader, which is hoist_invariants', the
+        // starts up to its end are skipped: asking each start of a long
+        // loop of straight code for its region was a pass over it each.
+        let mut next = p + 1;
         for r0 in p + 1..b {
-            if !allowed(&ops[r0]) || matches!(ops[r0], IrOp::Label(_)) || reads_flags(&ops[r0]) {
+            if r0 < next || !allowed(&ops[r0]) || matches!(ops[r0], IrOp::Label(_)) || reads_flags(&ops[r0]) {
                 continue;
             }
             let mut made: HashSet<VReg> = HashSet::default();
@@ -178,6 +183,10 @@ fn hoist_one_bound_region(ops: &[IrOp]) -> Option<Vec<IrOp>> {
                 r1 = Some(i);
             }
             let Some(mut r1) = r1 else { continue };
+            if !(r0..=r1).any(|i| reads_flags(&ops[i])) {
+                next = r1 + 1;
+                continue;
+            }
             // Shrink to a region whose branches and labels stay inside it,
             // that ends on a value, not on a branch or a flag still to read.
             let ok = |r1: usize| -> bool {

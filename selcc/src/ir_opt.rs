@@ -3613,73 +3613,258 @@ pub fn detect_hardware_loops(ops: &[IrOp]) -> Vec<IrOp> {
     // changes, so the next search resumes at the earliest label whose
     // loop reaches the converted one instead of at the top: restarting
     // there made a function of thousands of loops quadratic in them.
-    let mut result = ops.to_vec();
+    let mut search = LoopSearch::new(ops.to_vec());
     let mut from = 0;
-    while let Some((range, new_ops, resume)) = try_detect_one_loop(&result, &known, from) {
-        result.splice(range, new_ops);
-        from = resume;
+    while let Some((range, new_ops)) = try_detect_one_loop(&search, &known, from) {
+        from = search.resume(range.start);
+        search.replace(range, new_ops);
     }
-
-    result
+    search.finish()
 }
 
-/// Where a search for the next loop must resume once the ops from
-/// `changed` on were rewritten: at the first label before `changed` whose
-/// back edge (or the end label after it) lies at or past `changed`, since
-/// that loop's verdict may have changed, else at `changed`.
-fn loop_search_resume(ops: &[IrOp], jumps: &HashMap<Label, Vec<usize>>, changed: usize) -> usize {
-    ops[..changed]
-        .iter()
-        .enumerate()
-        .find(|(i, op)| {
-            let IrOp::Label(l) = op else { return false };
-            jumps.get(l).is_some_and(|at| {
-                let k = at.partition_point(|&j| j <= *i);
-                at.get(k).is_some_and(|&b| b + 1 >= changed)
-            })
-        })
-        .map_or(changed, |(i, _)| i)
-}
-
-/// Where each label is named by a jump, and where each frame slot is
-/// accessed (and read) in `ops`, ascending: try_detect_one_loop's tests of
-/// a loop against the rest of the function, a scan of every op per loop
-/// before.
-struct LoopSearchIndex {
+/// The function a search for loops works on, with what it asks of the
+/// rest of the function in tables: where each label is named by a jump
+/// (`refs`), by a Branch (`jumps`) and where it is placed, where each
+/// frame slot is accessed (`touches`) and read (`reads`), all ascending,
+/// how often each vreg is named, and for each label where its first
+/// Branch after it is (`reach`).  A converted loop is written over the
+/// ops it replaces, the ops it has fewer put before it as Nops that
+/// `finish` drops, so no other op moves and only the replaced ops'
+/// entries change: rebuilding the tables, and moving the rest of the
+/// function, for each converted loop made a function of thousands of
+/// loops quadratic in them.
+struct LoopSearch {
+    ops: Vec<IrOp>,
+    pad: Vec<bool>,
     refs: HashMap<Label, Vec<usize>>,
+    jumps: HashMap<Label, Vec<usize>>,
+    placed: HashMap<Label, Vec<usize>>,
     touches: HashMap<i32, Vec<usize>>,
     reads: HashMap<i32, Vec<usize>>,
+    vregs: std::collections::BTreeMap<VReg, usize>,
+    reach: MaxTree,
 }
 
-impl LoopSearchIndex {
-    fn new(ops: &[IrOp]) -> Self {
-        let mut ix = LoopSearchIndex {
+/// One op's entries in the tables.
+struct OpKeys {
+    refs: Vec<Label>,
+    jump: Option<Label>,
+    placed: Option<Label>,
+    touch: Option<i32>,
+    read: bool,
+    vregs: Vec<VReg>,
+}
+
+fn op_keys(op: &IrOp) -> OpKeys {
+    let refs = match op {
+        IrOp::Branch(l) | IrOp::BranchCond(_, l) => vec![*l],
+        IrOp::JumpTable(_, targets) => targets.to_vec(),
+        _ => Vec::new(),
+    };
+    let (touch, read) = match op {
+        IrOp::Load(_, _, slot) | IrOp::Load64(_, _, slot) | IrOp::LoadSub(_, _, slot, _) | IrOp::FrameAddr(_, slot) => {
+            (Some(*slot), true)
+        }
+        IrOp::Store(_, _, slot) | IrOp::Store64(_, _, slot) | IrOp::StoreSub(_, _, slot, _) => (Some(*slot), false),
+        _ => (None, false),
+    };
+    let mut vregs = source_vregs(op);
+    vregs.extend(dest_vregs(op));
+    OpKeys {
+        refs,
+        jump: if let IrOp::Branch(l) = op { Some(*l) } else { None },
+        placed: if let IrOp::Label(l) = op { Some(*l) } else { None },
+        touch,
+        read,
+        vregs,
+    }
+}
+
+fn add_at<K: std::hash::Hash + Eq>(map: &mut HashMap<K, Vec<usize>>, k: K, i: usize) {
+    let at = map.entry(k).or_default();
+    let p = at.partition_point(|&j| j < i);
+    at.insert(p, i);
+}
+
+fn remove_at<K: std::hash::Hash + Eq>(map: &mut HashMap<K, Vec<usize>>, k: &K, i: usize) {
+    if let Some(at) = map.get_mut(k) {
+        if let Ok(p) = at.binary_search(&i) {
+            at.remove(p);
+        }
+    }
+}
+
+impl LoopSearch {
+    fn new(ops: Vec<IrOp>) -> Self {
+        let n = ops.len();
+        let mut s = LoopSearch {
+            ops,
+            pad: vec![false; n],
             refs: HashMap::default(),
+            jumps: HashMap::default(),
+            placed: HashMap::default(),
             touches: HashMap::default(),
             reads: HashMap::default(),
+            vregs: Default::default(),
+            reach: MaxTree::new(n),
         };
-        for (i, op) in ops.iter().enumerate() {
-            let mut named = |l: &Label| ix.refs.entry(*l).or_default().push(i);
-            match op {
-                IrOp::Branch(l) | IrOp::BranchCond(_, l) => named(l),
-                IrOp::JumpTable(_, targets) => targets.iter().for_each(named),
-                _ => {}
-            }
-            match op {
-                IrOp::Load(_, _, slot)
-                | IrOp::Load64(_, _, slot)
-                | IrOp::LoadSub(_, _, slot, _)
-                | IrOp::FrameAddr(_, slot) => {
-                    ix.touches.entry(*slot).or_default().push(i);
-                    ix.reads.entry(*slot).or_default().push(i);
-                }
-                IrOp::Store(_, _, slot) | IrOp::Store64(_, _, slot) | IrOp::StoreSub(_, _, slot, _) => {
-                    ix.touches.entry(*slot).or_default().push(i);
-                }
-                _ => {}
+        for i in 0..n {
+            s.enter(i, true);
+        }
+        let labels: Vec<Label> = s.placed.keys().copied().collect();
+        for l in labels {
+            s.settle_reach(l);
+        }
+        s
+    }
+
+    /// Enter the op at `i` into the tables, or take it out of them.
+    fn enter(&mut self, i: usize, add: bool) {
+        fn at<K: std::hash::Hash + Eq>(map: &mut HashMap<K, Vec<usize>>, key: K, i: usize, add: bool) {
+            if add {
+                add_at(map, key, i)
+            } else {
+                remove_at(map, &key, i)
             }
         }
-        ix
+        let k = op_keys(&self.ops[i]);
+        for l in k.refs {
+            at(&mut self.refs, l, i, add);
+        }
+        if let Some(l) = k.jump {
+            at(&mut self.jumps, l, i, add);
+        }
+        if let Some(l) = k.placed {
+            at(&mut self.placed, l, i, add);
+            if !add {
+                self.reach.set(i, None);
+            }
+        }
+        if let Some(slot) = k.touch {
+            at(&mut self.touches, slot, i, add);
+            if k.read {
+                at(&mut self.reads, slot, i, add);
+            }
+        }
+        for v in k.vregs {
+            let n = self.vregs.entry(v).or_default();
+            if add {
+                *n += 1;
+            } else {
+                *n -= 1;
+                if *n == 0 {
+                    self.vregs.remove(&v);
+                }
+            }
+        }
+    }
+
+    /// `reach` at each place of label `l`: its first Branch after it.
+    fn settle_reach(&mut self, l: Label) {
+        let Some(places) = self.placed.get(&l) else { return };
+        for &i in places {
+            let first = self.jumps.get(&l).and_then(|at| at.get(at.partition_point(|&j| j <= i)).copied());
+            self.reach.set(i, first);
+        }
+    }
+
+    /// One past the greatest vreg the ops name.
+    fn fresh_vreg(&self) -> VReg {
+        self.vregs.keys().next_back().map_or(0, |&v| v) + 1
+    }
+
+    /// Where a search for the next loop must resume once the ops from
+    /// `changed` on are rewritten: at the first label before `changed`
+    /// whose first Branch back to it lies at or past the op before
+    /// `changed`, since that loop's verdict may change, else at
+    /// `changed`.
+    fn resume(&self, changed: usize) -> usize {
+        self.reach.first_reaching(changed, changed.saturating_sub(1)).unwrap_or(changed)
+    }
+
+    /// Put `new` in place of the ops of `range`.
+    fn replace(&mut self, range: std::ops::Range<usize>, new: Vec<IrOp>) {
+        if new.len() > range.len() {
+            let mut ops = std::mem::take(&mut self.ops);
+            let mut pad = std::mem::take(&mut self.pad);
+            pad.splice(range.clone(), vec![false; new.len()]);
+            ops.splice(range, new);
+            *self = LoopSearch::new(ops);
+            self.pad = pad;
+            return;
+        }
+        let mut labels: Vec<Label> = Vec::new();
+        for i in range.clone() {
+            labels.extend(self.ops[i].targets());
+            self.enter(i, false);
+        }
+        let start = range.start + range.len() - new.len();
+        for i in range.start..start {
+            self.ops[i] = IrOp::Nop;
+            self.pad[i] = true;
+        }
+        for (k, op) in new.into_iter().enumerate() {
+            self.ops[start + k] = op;
+            self.pad[start + k] = false;
+            self.enter(start + k, true);
+            labels.extend(self.ops[start + k].targets());
+            if let IrOp::Label(l) = self.ops[start + k] {
+                labels.push(l);
+            }
+        }
+        for i in range {
+            if let IrOp::Label(l) = self.ops[i] {
+                labels.push(l);
+            }
+        }
+        labels.sort_unstable();
+        labels.dedup();
+        for l in labels {
+            self.settle_reach(l);
+        }
+    }
+
+    fn finish(self) -> Vec<IrOp> {
+        self.ops.into_iter().zip(self.pad).filter(|(_, pad)| !pad).map(|(op, _)| op).collect()
+    }
+}
+
+/// The greatest of an optional position at each of n places, asked for
+/// the first place whose value reaches a bound.
+struct MaxTree {
+    size: usize,
+    max: Vec<Option<usize>>,
+}
+
+impl MaxTree {
+    fn new(n: usize) -> Self {
+        let size = n.next_power_of_two().max(1);
+        MaxTree { size, max: vec![None; 2 * size] }
+    }
+
+    fn set(&mut self, i: usize, v: Option<usize>) {
+        let mut k = i + self.size;
+        self.max[k] = v;
+        while k > 1 {
+            k /= 2;
+            self.max[k] = self.max[2 * k].max(self.max[2 * k + 1]);
+        }
+    }
+
+    /// The first place before `end` whose value is at least `bound`.
+    fn first_reaching(&self, end: usize, bound: usize) -> Option<usize> {
+        self.first_in(1, 0, self.size, end, bound)
+    }
+
+    fn first_in(&self, k: usize, lo: usize, hi: usize, end: usize, bound: usize) -> Option<usize> {
+        if lo >= end || self.max[k].is_none_or(|m| m < bound) {
+            return None;
+        }
+        if hi - lo == 1 {
+            return Some(lo);
+        }
+        let mid = (lo + hi) / 2;
+        self.first_in(2 * k, lo, mid, end, bound).or_else(|| self.first_in(2 * k + 1, mid, hi, end, bound))
     }
 }
 
@@ -4101,24 +4286,17 @@ fn tracked_value(vreg: VReg, values: &HashMap<VReg, TrackedValue>) -> TrackedVal
 }
 
 /// Try to find and transform one for-loop in the IR, searching from op
-/// `from` on. Returns the ops to replace, what replaces them and where
-/// the next search must start (loop_search_resume) if a transformation
-/// was made, `None` otherwise.
+/// `from` on. Returns the ops to replace and what replaces them if a
+/// transformation was made, `None` otherwise.  The back edge of each
+/// label comes from the search's tables: a scan ahead from every label
+/// for it was quadratic in a run of thousands of case labels.
 fn try_detect_one_loop(
-    ops: &[IrOp],
+    search: &LoopSearch,
     known: &HashMap<VReg, i64>,
     from: usize,
-) -> Option<(std::ops::Range<usize>, Vec<IrOp>, usize)> {
-    // Where each label is jumped to, in order: a scan ahead from every
-    // label for its back edge was quadratic in a run of thousands of
-    // case labels.
-    let mut jumps: HashMap<Label, Vec<usize>> = HashMap::default();
-    for (i, op) in ops.iter().enumerate() {
-        if let IrOp::Branch(l) = op {
-            jumps.entry(*l).or_default().push(i);
-        }
-    }
-    let index = LoopSearchIndex::new(ops);
+) -> Option<(std::ops::Range<usize>, Vec<IrOp>)> {
+    let ops = &search.ops[..];
+    let (jumps, index) = (&search.jumps, search);
     // Scan for Label(top) positions.
     for (label_top_idx, op) in ops.iter().enumerate().skip(from) {
         let top_label = match op {
@@ -4251,7 +4429,7 @@ fn try_detect_one_loop(
             // the body drops the init of a counter that the next statement
             // goes on to read.
             // A load or a store of the slot, or its address, counts
-            // (LoopSearchIndex's `touches`).
+            // (LoopSearch's `touches`).
             //
             // So does a read before the loop: an enclosing loop's back
             // edge reaches it with the value this loop left (csmith seed
@@ -4291,7 +4469,7 @@ fn try_detect_one_loop(
             // Emit the HardwareLoop instruction.
             new_ops.extend_from_slice(&ops[info.count_setup_start..info.count_setup_end]);
             if let Some(count) = info.count_vreg {
-                let zero = fresh_vreg(ops);
+                let zero = search.fresh_vreg();
                 new_ops.push(IrOp::LoadImm(zero, 0));
                 new_ops.push(IrOp::Cmp(zero, count));
                 new_ops.push(IrOp::BranchCond(Cond::Ge, end_label));
@@ -4315,7 +4493,7 @@ fn try_detect_one_loop(
             new_ops.extend_from_slice(&ops[info.body_start..body_end]);
 
             // Label(end) and everything after stay.
-            return Some((changed..back_edge_idx + 1, new_ops, loop_search_resume(ops, &jumps, changed)));
+            return Some((changed..back_edge_idx + 1, new_ops));
         }
     }
 
