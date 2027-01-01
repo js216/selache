@@ -29,6 +29,14 @@
 
 # New items (other)
 
+234. [tooling] Item 157's checkers, what is left: SELCC_MCHECK gives 5
+   false alarms over the corpus (4 in if_convert, where a branch
+   condition the path implies needs arithmetic the checker lacks; 1
+   in fallthrough_frame_reload on gcc_dg_ipa_ipa_sra_14, cause not
+   found), and the checks take over 900 s on gcc_compile_20001226_1.
+   Make the checker prove or drop those cases (no alarm suppressed
+   by name), bound its time, then run it in a fuzz lane.
+
 233. [bug] `#pragma section` is silently ignored when the function's
    name stands on the line after its type (user report, seen on
    ae4aa4c71 and older; main untested):
