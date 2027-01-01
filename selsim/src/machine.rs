@@ -478,6 +478,10 @@ struct HwLoop {
     seen_n: u64,
     /// The newest instruction's condition with its own write seen.
     seen_full: bool,
+    /// The same when the newest instruction's multiplier flags were late
+    /// (`step`): an instruction right after that waits for its operands
+    /// shows them.
+    mul_full: Option<bool>,
     /// The body's length in instructions, for an arithmetic loop (0 for
     /// another).
     len: usize,
@@ -2596,6 +2600,9 @@ pub struct Machine<'p> {
     flags_before: [u64; 5],
     /// R0-R15 and S0-S15 before a SIMD instruction's PEx half (simd_y).
     rs_pre: ([u64; 16], [u64; 16]),
+    /// USTAT1-4 and PX as a SIMD instruction found them (`simd_y`).
+    ustat_pre: [u32; 4],
+    px_pre: u64,
     /// The registers of the file other than its own (S0-S15 in PEx's
     /// half, R0-R15 as PEy) a transfer or load wrote in the running
     /// instruction's half (set_ureg; simd_y).
@@ -3711,6 +3718,8 @@ impl<'p> Machine<'p> {
             flags_cycle: [0; 5],
             flags_before: [0; 5],
             rs_pre: ([0; 16], [0; 16]),
+            ustat_pre: [0; 4],
+            px_pre: 0,
             cross_written: 0,
             d_written: [0; 2],
             ry: None,
@@ -5555,6 +5564,11 @@ impl<'p> Machine<'p> {
         // into PX2 (the board, 2026-12-08: `PX = USTAT1` leaves USTAT2 in
         // PX2, `PX = USTAT2` USTAT1, `PX = PX2` swaps the halves); any
         // other fills both (`set_ureg`).
+        // PX into itself leaves it whole (the board, item 162: `PX = PX`,
+        // beside a compute or under a condition too, in SISD and SIMD).
+        if dst & 0xFF == UREG_PX && src & 0xFF == UREG_PX {
+            return Ok(());
+        }
         if dst & 0xFF == UREG_PX && is_complemented(src) {
             let hi = self.ureg(src ^ 1)?;
             self.px = u64::from(hi) << 32 | u64::from(v);
@@ -8252,6 +8266,7 @@ impl<'p> Machine<'p> {
             seen: 0,
             seen_n: 0,
             seen_full: false,
+            mul_full: None,
             len: 0,
             stat_at: 0,
             stat_writes: 0,
@@ -9044,6 +9059,29 @@ impl<'p> Machine<'p> {
     /// stalls a cycle too, with the loop and PC stacks empty or not
     /// (the board, 2026-12-21, by EMUCLK: `R5 = LADDR` a cycle more than
     /// a NOP, as `R5 = CURLCNTR`, `= PCSTK`, `= PCSTKP` or `= LCNTR`).
+    /// Whether an instruction moves or stores a register whose read
+    /// waits for the status: PCSTK, PCSTKP, LADDR, CURLCNTR, LCNTR,
+    /// MODE1, FLAGS, ASTATx and ASTATy, STKYx and STKYy, IRPTL, IMASKP
+    /// and LIRPTL.  Its condition sees an ASTAT the instruction before
+    /// wrote, as a register or by BIT, at once (the board, item 162: after
+    /// `ASTATX = R6` clearing MV, or setting it, `IF MV R13 = ASTATX`,
+    /// `= MODE1`, `= LCNTR`, `I5 = ASTATX`, `DM(I4, M5) = ASTATX`, `PX1 =
+    /// STKYX` or `R2 = R8 + R8, R13 = ASTATX` goes by MV as written; from
+    /// MODE2, IMASK, MMASK, TPERIOD, TCOUNT, EMUCLK, PC, a USTAT, PX or
+    /// a DAG register as it was; insn_fuzz seed 1911's grids).
+    fn moves_a_status_register(instr: &Instruction) -> bool {
+        use Instruction::*;
+        let src = match *instr {
+            URegMove { src, .. } | UregTransfer { src_ureg: src, .. } => src,
+            UregDagMove { write: true, ureg, .. }
+            | UregMemAccess { write: true, ureg, .. }
+            | UregAbsAccess { write: true, ureg, .. }
+            | SubWordMove { write: true, ureg, .. } => ureg,
+            _ => return false,
+        };
+        matches!(src & 0xFF, 0x64..=0x68 | 0x72 | 0x75..=0x7A | 0x7C | 0x7D)
+    }
+
     fn sysreg_read_wait(&mut self, u: u32) {
         let u = u & 0xFF;
         if (0x76..=0x79).contains(&u) {
@@ -11597,15 +11635,24 @@ impl<'p> Machine<'p> {
         // count: it is still being made (the board, 2026-12-25, by
         // EMUCLK: `F3 = F1 * F4`, `R14 = PASS R3`, which waits a cycle
         // for it, then `R11 = R3 * R14 (SSI)` waits a cycle more;
-        // `produced_waits`).
-        let near = |(at, waits): (u64, u64)| {
+        // `produced_waits`).  A cycle the producer's own instruction
+        // gave its results (`late_pending`: a counter loop's exit after
+        // its last pass, say) puts them a cycle further back (the board,
+        // item 162, by EMUCLK: `F1 = F10 - F14` or `R1 = R10 + R14` last
+        // in a loop, then a NOP and `F9 = F1 * F1`, no wait, where
+        // without the loop it waits a cycle).
+        let settled = |r: u32, at: u64| {
+            let k = (r & 15) as usize;
+            self.produced_settled[k] && self.producers[k].compute && self.producers[k].at == at
+        };
+        let near = |r: u32, (at, waits): (u64, u64)| {
             let by_instructions = self.instret - at.min(self.instret);
             if by_instructions == 0 {
                 return 0;
             }
-            by_instructions + self.compute_waits.saturating_sub(waits)
+            by_instructions + self.compute_waits.saturating_sub(waits) + u64::from(settled(r, at))
         };
-        Some((near(px), near(py)))
+        Some((near(x, px), near(y, py)))
     }
 
     /// When, and after how many compute waits, a compute made what data
@@ -12108,7 +12155,16 @@ impl<'p> Machine<'p> {
                 let sat = self.mode1c() & MODE1_ALUSAT != 0;
                 let nan = dp::is_nan(x);
                 let inf = dp::is_inf(x);
-                let v = if nan || inf { 0.0 } else { dp::value(dp::scale(x, k, false).0) };
+                let (s, sfl) = if nan || inf { (0, dp::Flags::default()) } else { dp::scale(x, k, false) };
+                // A value the scale takes below the smallest normal is a
+                // fraction still, not zero: rounding down a negative one
+                // gives -1 (the board, item 162: under TRUNC `R1 = FIX
+                // F3:2 BY R11` of -7.7e-154 by -76994441 gives -1).
+                let v = match (sfl.underflow, dp::neg(x)) {
+                    (true, true) => -f64::MIN_POSITIVE,
+                    (true, false) => f64::MIN_POSITIVE,
+                    _ => dp::value(s),
+                };
                 let r = if toward_zero {
                     v.trunc()
                 } else if trunc {
@@ -13027,6 +13083,8 @@ impl<'p> Machine<'p> {
         self.simd = simd;
         if simd {
             self.rs_pre = (self.r, self.s);
+            self.ustat_pre = self.ustat;
+            self.px_pre = self.px;
             self.dag_ready_pre = self.dag_ready;
         }
         self.cross_written = 0;
@@ -13062,7 +13120,9 @@ impl<'p> Machine<'p> {
             && !matches!(instr, Instruction::ImmShift { .. } | Instruction::ImmShiftMem { .. })
             && matches!(Self::instr_compute(&instr), Some(ComputeOp::Alu(_) | ComputeOp::Falu(_) | ComputeOp::Mul(_) | ComputeOp::Multi(_)))
             || Self::mrf_add_uui(&instr, dec.compute);
-        self.late_cond = late_op || matches!(Self::instr_compute(&instr), Some(ComputeOp::Shift(ShiftOp::ExpEx { .. })));
+        self.late_cond = late_op
+            || matches!(Self::instr_compute(&instr), Some(ComputeOp::Shift(ShiftOp::ExpEx { .. })))
+            || Self::moves_a_status_register(&instr);
         self.mul_cond = matches!(Self::instr_compute(&instr), Some(ComputeOp::Mul(MulOp::Fix { .. } | MulOp::FMul { .. })));
         self.branch_wait(&instr);
         self.flag_wait(&instr);
@@ -13509,6 +13569,9 @@ impl<'p> Machine<'p> {
         let xfer_fifo = (simd && Self::xfer_fifo_op(&instr)).then(|| ((*self.fifo_y).clone(), self.fifo_ran[1]));
         let fifo_shown = self.fifo_seen_stale();
         self.fifo_before = self.fifo_words();
+        // The multiplier's flags before it, for an arithmetic loop's test
+        // (`mul_flags_pre`).
+        let mul_pre = (self.astat.mn, self.astat.mv, self.astat_y.mn, self.astat_y.mv);
         let halted = self.exec(&instr, pc, next, in_delay);
         self.over_closed_by_pm(&instr);
         self.over_end();
@@ -14826,8 +14889,37 @@ impl<'p> Machine<'p> {
                     // back): the condition as before it.  Not in a body of
                     // one, where it is seen three back too (the board: a
                     // BIT TGL alone, its passes by EMUCLK and BTF after).
-                    let full = self.cond_both(term, false).map_err(Self::stop)?;
+                    // SF by the pointer as it is after the instruction,
+                    // not as a branch sees it: BITEXT, BITDEP or a write
+                    // of BFFWRP four from a pass's end is seen by the
+                    // test, one three from the end is not (the board,
+                    // item 162: `DO UNTIL SF` and `NOT SF` with each at
+                    // each place of bodies of 3 to 9).
+                    let sf_term = term & 15 == 14;
+                    let full = if sf_term {
+                        let holds = |w: u32| (w >= 32) == (term == 14);
+                        holds(self.bffwrp) && (!self.simd || holds(self.fifo_y.bffwrp))
+                    } else {
+                        self.cond_both(term, false).map_err(Self::stop)?
+                    };
+                    // A multiplier's flags (MS, MV) are seen an
+                    // instruction later than the ALU's: a multiply four
+                    // from a pass's end is not seen by the test, one five
+                    // from the end is (the board, item 162: `DO UNTIL NOT
+                    // MV` or `MV` or `NOT MS` with a fixed, float or
+                    // multifunction multiply changing the flag at each
+                    // place of bodies of 6 to 8; an ALU op at any of them
+                    // seen as before).
+                    let mul_late = matches!(term & 15, 5 | 6) && self.flags_instret[FLAGS_MUL] == self.instret;
                     let v = match self.astat_written {
+                        _ if sf_term => full,
+                        _ if mul_late => {
+                            let now = (self.astat.mn, self.astat.mv, self.astat_y.mn, self.astat_y.mv);
+                            (self.astat.mn, self.astat.mv, self.astat_y.mn, self.astat_y.mv) = mul_pre;
+                            let v = self.cond_both(term, false);
+                            (self.astat.mn, self.astat.mv, self.astat_y.mn, self.astat_y.mv) = now;
+                            v.map_err(Self::stop)?
+                        }
                         Some((at, x, y)) if at == self.instret && self.loops[k].len != 1 => {
                             let now = (self.astat, self.astat_y);
                             (self.astat, self.astat_y) = (x, y);
@@ -14837,12 +14929,24 @@ impl<'p> Machine<'p> {
                         }
                         _ => full,
                     };
+                    let stalled = self.compute_held > 0;
                     let lp = &mut self.loops[k];
-                    // The previous instruction's write seen at once.
-                    if exposes && lp.seen_n > 0 {
+                    // The previous instruction's write seen at once.  A
+                    // multiplier's flags only by an instruction that waits
+                    // for its operands, not by these (the board, item 162,
+                    // grids g8 and g11: a multiply, single or
+                    // multifunction, four from a pass's end, then a float
+                    // add of its result, or of a FIX's beside it, or an
+                    // add with carry of that FIX's result, seen; then EXP
+                    // (EX), an add with carry, a float add or RND of
+                    // other registers, not).
+                    if let (Some(f), true) = (lp.mul_full, stalled && lp.seen_n > 0) {
+                        lp.seen = lp.seen & !1 | u8::from(f);
+                    } else if exposes && lp.seen_n > 0 && lp.mul_full.is_none() {
                         lp.seen = lp.seen & !1 | u8::from(lp.seen_full);
                     }
                     lp.seen_full = full;
+                    lp.mul_full = mul_late.then_some(full);
                     lp.seen = (lp.seen << 1 | u8::from(v)) & 0xF;
                     lp.seen_n += 1;
                 }
@@ -15431,6 +15535,13 @@ impl<'p> Machine<'p> {
         // then `IF NOT SF JUMP (PC, L2), ELSE R8 = DM(I0, M0)` sees the
         // change as with the roles swapped; insn_fuzz seed 1473164457).
         let x_ready = std::mem::replace(&mut self.dag_ready, self.dag_ready_pre);
+        // USTAT1-4 and PX1 and PX2 alike: PEy reads them as they were
+        // and its writes go over PEx's (the board, item 162: in SIMD
+        // `USTAT2 = USTAT1` and `USTAT1 = USTAT2`, with a compute beside
+        // them or not, swap the two, as `PX1 = PX2` does PX1 and PX2;
+        // `USTAT4 = USTAT3`, `USTAT3 = USTAT1` as before).
+        let ux = std::mem::replace(&mut self.ustat, self.ustat_pre);
+        let pxx = std::mem::replace(&mut self.px, self.px_pre);
         let res = self.as_pey(|m| {
             m.cross_written = 0;
             let fwd = match (sf_part, instr) {
@@ -15448,10 +15559,42 @@ impl<'p> Machine<'p> {
         }
         let y_cross = self.cross_written;
         let (ry, sy) = (self.r, self.s);
+        for k in 0..4 {
+            if self.ustat[k] == self.ustat_pre[k] {
+                self.ustat[k] = ux[k];
+            }
+        }
+        for half in [0xFFFF_FFFFu64, 0xFFFF_FFFF << 32] {
+            if self.px & half == self.px_pre & half {
+                self.px = self.px & !half | pxx & half;
+            }
+        }
         for k in 0..16 {
             let bit = 1u16 << k;
             self.r[k] = if y_cross & bit != 0 || rx[k] == rp[k] { ry[k] } else { rx[k] };
             self.s[k] = if x_cross & bit != 0 || sy[k] == sp[k] { sx[k] } else { sy[k] };
+        }
+        // A 64-bit result loses both halves where the other element's
+        // move or load writes one of them (the board, item 162: in SIMD
+        // `F7:6 = F1:0 + F3:2, S7 = DM(I4, M5)` leaves R6 and S6 as they
+        // were, R7 and S7 loaded, for S6, a multiply, FLOAT, CVT and a
+        // move from R8 alike).
+        let pairs = match Self::instr_compute(instr) {
+            Some(c @ (ComputeOp::Dfalu(_) | ComputeOp::Dmul(_) | ComputeOp::Multi(MultiOp::DMulAddSub { .. }))) => {
+                Self::compute_writes(&c)
+            }
+            _ => vec![],
+        };
+        for p in pairs.iter().map(|&r| (r & 15) as usize & !1).filter(|&p| pairs.iter().any(|&r| (r & 15) as usize == p + 1)) {
+            let hit = |cross: u16| cross & (3 << p) != 0;
+            for k in [p, p + 1] {
+                if hit(y_cross) {
+                    self.r[k] = if y_cross & (1 << k) != 0 { ry[k] } else { rp[k] };
+                }
+                if hit(x_cross) {
+                    self.s[k] = if x_cross & (1 << k) != 0 { sx[k] } else { sp[k] };
+                }
+            }
         }
         self.cond_as_branch = false;
         // A DAG register the access post-modifies, or MODIFY, steps when
@@ -16475,6 +16618,12 @@ impl<'p> Machine<'p> {
                     self.astat_y.btf = self.astat.btf;
                 }
             }
+            // An operation on the L1 data caches (DM or PM: INVALIDATE,
+            // WRITEBACK, FLUSH) takes trap 3 on the board, with the
+            // parity enables on or off (item 162, 2027-01-01).
+            CacheOp { ops } if ops & 0x0F != 0 => {
+                return Err(format!("a DM or PM cache operation (Type 20a, ops 0x{ops:02x}): trap 3"));
+            }
             // The L1 cache operations change no state selsim models with
             // the caches off; INVALIDATE I_CACHE's line with the
             // instruction cache on is not modelled.
@@ -16891,6 +17040,9 @@ impl<'p> Machine<'p> {
                     let px_in = (src_ureg & 0xFF == 0x6B && is_data40(dst_ureg)).then_some(self.px >> 24);
                     let px_out = if dst_ureg & 0xFF != UREG_PX {
                         None
+                    } else if src_ureg & 0xFF == UREG_PX {
+                        // PX into itself, whole (`transfer`).
+                        Some(self.px)
                     } else if is_data40(src_ureg) {
                         Some(v40 << 24)
                     } else if is_complemented(src_ureg) {
@@ -17190,8 +17342,27 @@ impl<'p> Machine<'p> {
                     }
                     let a = if self.pey && !bcast { a + k } else { a };
                     let void = std::mem::take(&mut self.sub_word_void);
+                    // PX's bytes are those of the upper 32 bits of its
+                    // 48-bit place (`px_bytes`), the byte or short at the
+                    // address's offset in its word, a short's even:
+                    // PX1's low ones stored, a load into PX1, PX2 cleared
+                    // (the board, item 162: `DM(I4, M5) = PX (BW)` at
+                    // each byte of two words of ifz_buf, `(SW)` at each
+                    // half and at an odd byte, through DAG1 and DAG2, and
+                    // the loads, (BW), (BWSE), (SW) and (SWSE)).
+                    let px = ureg & 0xFF == UREG_PX;
+                    let a = match px && !void {
+                        true => self.px_bytes(a & !3)?.map_or(a, |p| p + 2 + (a & 3 & !(k - 1))),
+                        false => a,
+                    };
                     match store {
                         Some(_) if void => {}
+                        // In SIMD PEx's alone stores PX's bytes, as its
+                        // word (the board, item 162: `DM(I4, M5) = PX
+                        // (BW)` at each byte of a word, `(SW)` at each
+                        // half, and `IF EQ PM(I12, M13) = PX (BW)` with EQ
+                        // in PEx, PEy or both write PEx's byte alone).
+                        Some(_) if px && self.pey => {}
                         Some(v) => {
                             self.cond_store_wait(cond, a);
                             self.write_sub_word(a, v, k)?
@@ -17204,7 +17375,11 @@ impl<'p> Machine<'p> {
                             } else {
                                 v
                             };
-                            self.set_ureg(ureg, v)?;
+                            if px {
+                                self.px = u64::from(v);
+                            } else {
+                                self.set_ureg(ureg, v)?;
+                            }
                             if bcast && !self.simd {
                                 self.set_ureg(complement(ureg), v)?;
                             }
@@ -17436,6 +17611,7 @@ impl<'p> Machine<'p> {
             seen: 0,
             seen_n: 0,
             seen_full: false,
+            mul_full: None,
             len: if term != 15 && term != 31 { self.loop_body(start, end).map_or(0, |b| b.len()) } else { 0 },
             stat_at: 0,
             stat_writes: 0,
@@ -18270,6 +18446,27 @@ mod tests {
         }
     }
 
+    /// An operation on the L1 data caches takes trap 3 as on the board
+    /// (item 162); FLUSH CACHE and INVALIDATE I_CACHE (the cache off) and
+    /// SYNC run on.
+    #[test]
+    fn a_data_cache_operation_traps() {
+        for (op, traps) in [("INVALIDATE DM_CACHE", true), ("WRITEBACK DM_CACHE", true), ("FLUSH DM_CACHE", true),
+                            ("INVALIDATE PM_CACHE", true), ("WRITEBACK PM_CACHE", true), ("FLUSH PM_CACHE", true),
+                            ("FLUSH CACHE", false), ("INVALIDATE I_CACHE", false), ("SYNC", false)] {
+            let p = Box::leak(Box::new(program(&["R1 = 1", op, "R1 = 2"])));
+            let mut m = zeroed(p);
+            let stop = m.run(1000);
+            if traps {
+                assert!(matches!(&stop, Stop::Fault(f) if f.contains("trap 3")), "{op} {stop:?}");
+                assert_eq!(m.rf(1), 1, "{op}");
+            } else {
+                assert!(matches!(stop, Stop::Halted), "{op} {stop:?}");
+                assert_eq!(m.rf(1), 2, "{op}");
+            }
+        }
+    }
+
     /// A write of a B register loads its I register too, as on the board;
     /// an L register write leaves it.
     #[test]
@@ -18422,6 +18619,7 @@ mod tests {
     fn cycles(lines: &[&str]) -> u64 {
         run(lines).cycles
     }
+
 
     /// A fixed-point LT is AN corrected by AV unless ALUSAT is on: the
     /// board's answers over every AN, AV and ALUSAT (2026-12-07); GE, GT
@@ -23440,6 +23638,81 @@ mod tests {
         assert_eq!((m.rf(0), m.rf(1), m.rf(5), m.rf(6)), (0xE5F6_0718, 0xA1B2_C3D4, 0xE5F6_0718, 0xA1B2_C3D4));
     }
 
+    /// A byte or short of PX goes to or from the upper 32 bits of its
+    /// 48-bit place, at the address's offset in its word: PX1's low
+    /// bytes, a load into PX1 with PX2 cleared (the board, item 162).
+    #[test]
+    fn px_bytes_go_to_its_48_bit_place() {
+        let m = run(&["R3 = 0", "DM(0x2C2AF8) = R3", "DM(0x2C4074) = R3", "DM(0x2C4078) = R3", "PX2 = 0xA1B2C3D4",
+                      "PX1 = 0xE5F60718", "I4 = 0x2C2AF9", "DM(I4, M5) = PX (BW)", "I4 = 0x2C2AFA", "DM(I4, M5) = PX (SW)",
+                      "R0 = DM(0x2C4074)", "R1 = DM(0x2C4078)", "R2 = DM(0x2C2AF8)", "R3 = 0x8899AABB", "DM(0x2C4078) = R3",
+                      "I4 = 0x2C2AFB", "PX = DM(I4, M5) (BW)", "R5 = PX1", "R6 = PX2", "I4 = 0x2C2AFA", "PX = DM(I4, M5) (SWSE)",
+                      "R7 = PX1"]);
+        assert_eq!((m.rf(0), m.rf(1), m.rf(2)), (0x1800_0000, 0x0718, 0));
+        assert_eq!((m.rf(5), m.rf(6), m.rf(7)), (0xAA, 0, 0xFFFF_AABB));
+        // In SIMD PEx's byte alone.
+        let m = run(&["R3 = 0", "DM(0x2C4074) = R3", "PX1 = 0xE5F60718", "BIT SET MODE1 0x200000", "NOP", "NOP",
+                      "I4 = 0x2C2AF8", "DM(I4, M5) = PX (BW)", "BIT CLR MODE1 0x200000", "NOP", "NOP", "R0 = DM(0x2C4074)"]);
+        assert_eq!(m.rf(0), 0x0018_0000);
+        // A short at an odd byte is its even byte's.
+        let m = run(&["R3 = 0", "DM(0x2C4074) = R3", "PX1 = 0xE5F60718", "I4 = 0x2C2AF9", "DM(I4, M5) = PX (SW)",
+                      "R0 = DM(0x2C4074)"]);
+        assert_eq!(m.rf(0), 0x0718_0000);
+    }
+
+    /// A 64-bit FIX whose scale takes the value below the smallest
+    /// normal underflows (AUS), as one to a nonzero fraction does (the
+    /// board, item 162).
+    #[test]
+    fn dp_fix_scaled_to_nothing_underflows() {
+        let m = run(&["R3 = 0xC3480000", "R2 = 0x3F000000", "R8 = 0xBBF90744", "R4 = FIX F3:2 BY R8"]);
+        assert_eq!((m.rf(4), m.stky & STKY_AUS != 0), (0, true));
+        let m = run(&["R3 = 0", "R2 = 0", "R8 = 0xBBF90744", "R4 = FIX F3:2 BY R8"]);
+        assert_eq!(m.stky & STKY_AUS, 0);
+        let m = run(&["R3 = 0xA021E700", "R2 = 0xFFFFFFA2", "R11 = 0xFB692877", "BIT SET MODE1 0x8000", "NOP", "NOP",
+                      "R1 = FIX F3:2 BY R11", "R4 = TRUNC F3:2 BY R11"]);
+        assert_eq!((m.rf(1), m.rf(4)), (0xFFFF_FFFF, 0));
+    }
+
+    /// In SIMD a 64-bit result loses both halves where the other
+    /// element's load or move writes one (the board, item 162).
+    #[test]
+    fn simd_a_pair_result_half_written_by_the_other_element_is_dropped() {
+        for (ld, k) in [("S7 = R8", 7), ("S6 = R8", 6)] {
+            let m = run(&["R1 = 0x3FF00000", "R0 = 0", "R3 = 0x40000000", "R2 = 0", "R6 = 0x66", "R7 = 0x77", "R8 = 0x88",
+                          "S1 = 0x40080000", "S0 = 0", "S3 = 0x40100000", "S2 = 0", "S6 = 0x666", "S7 = 0x777", "S8 = 0x888",
+                          "BIT SET MODE1 0x200000", "NOP", "NOP", &format!("F7:6 = F1:0 + F3:2, {ld}"),
+                          "BIT CLR MODE1 0x200000", "NOP", "NOP"]);
+            let (r, s) = if k == 7 { ((0x66, 0x888), (0x666, 0x88)) } else { ((0x888, 0x77), (0x88, 0x777)) };
+            assert_eq!(((m.rf(6), m.rf(7)), (m.s[6] >> 8, m.s[7] >> 8)), (r, s), "{ld}");
+        }
+    }
+
+    /// In SIMD a move between USTAT1 and USTAT2 swaps them: PEy reads
+    /// its source as the instruction found it (the board, item 162).
+    #[test]
+    fn simd_ustat_moves_read_before_either_writes() {
+        for op in ["USTAT2 = USTAT1", "USTAT1 = USTAT2", "R4 = R1 + R5, USTAT2 = USTAT1"] {
+            let m = run(&["USTAT1 = 0x11", "USTAT2 = 0x22", "USTAT3 = 0x33", "BIT SET MODE1 0x200000", "NOP", "NOP", op,
+                          "USTAT4 = USTAT3", "BIT CLR MODE1 0x200000", "NOP", "NOP", "R6 = USTAT1", "R7 = USTAT2", "R8 = USTAT4"]);
+            assert_eq!((m.rf(6), m.rf(7), m.rf(8)), (0x22, 0x11, 0x33), "{op}");
+        }
+        let m = run(&["PX1 = 0x11", "PX2 = 0x22", "BIT SET MODE1 0x200000", "NOP", "NOP", "PX1 = PX2", "BIT CLR MODE1 0x200000",
+                      "NOP", "NOP", "R6 = PX1", "R7 = PX2"]);
+        assert_eq!((m.rf(6), m.rf(7)), (0x22, 0x11));
+        for op in ["PX = PX", "R4 = R1 + R5, PX = PX"] {
+            for simd in [false, true] {
+                let mut l = vec!["PX1 = 0x33", "PX2 = 0x44"];
+                if simd {
+                    l.extend(["BIT SET MODE1 0x200000", "NOP", "NOP"]);
+                }
+                l.extend([op, "BIT CLR MODE1 0x200000", "NOP", "NOP", "R6 = PX1", "R7 = PX2"]);
+                let m = run(&l);
+                assert_eq!((m.rf(6), m.rf(7)), (0x33, 0x44), "{op} {simd}");
+            }
+        }
+    }
+
     /// A register with a complement moves to PX with it in PX2; PX read
     /// as 32 bits is PX1, PEy's PX2 (the board, 2026-12-08).
     #[test]
@@ -25551,6 +25824,57 @@ mod tests {
         assert_eq!((m.rf(5) >> 24, m.rf(6) >> 24, m.rf(7)), (0, 0, 0xFFFF_FFFF));
     }
 
+    /// An arithmetic loop's test sees a multiplier's flags an instruction
+    /// later than an ALU's (the board, item 162): a multiply setting MV
+    /// four from the end of a body of 6 ends the loop a pass later than
+    /// one five from the end; an add clearing AV there is seen at once.
+    #[test]
+    fn an_arithmetic_loop_sees_a_multiplys_flags_late() {
+        let passes = |term: &str, pre: &str, op: &str, p: usize| {
+            let mut body = vec!["R4 = R4 + 1"; 1];
+            body.extend(["NOP"; 5]);
+            body[p] = op;
+            let mut l = vec!["R3 = 0x7FFFFFFF", "R5 = 1", "R4 = 0", pre];
+            let head = format!("DO (PC, 6) UNTIL {term}");
+            l.push(&head);
+            l.extend(body);
+            run(&l).rf(4)
+        };
+        // A body of 6: p 1 is five from the end, p 2 four, p 3 three.
+        for (p, n) in [(1, 1), (2, 2), (3, 2), (4, 2)] {
+            assert_eq!(passes("MV", "R2 = R5 * R5 (UUI)", "R10 = R3 * R3 (UUI)", p), n, "MV, p {p}");
+        }
+        for p in 1..5 {
+            assert_eq!(passes("NOT AV", "R2 = R3 + R3", "R10 = R5 + R5", p), 1, "NOT AV, p {p}");
+        }
+        // An add with carry right after does not show it early; one
+        // waiting for the product does.
+        for (next, n) in [("R9 = R5 + R5 + CI", 2), ("R9 = R10 + R5 + CI", 1)] {
+            let mut l = vec!["R3 = 0x7FFFFFFF", "R5 = 1", "R4 = 0", "R2 = R5 * R5 (UUI)", "DO (PC, 6) UNTIL MV", "R4 = R4 + 1",
+                             "NOP", "R10 = R3 * R3 (UUI)", next];
+            l.extend(["NOP"; 2]);
+            assert_eq!(run(&l).rf(4), n, "{next}");
+        }
+    }
+
+    /// An arithmetic loop's SF test sees the pointer as it is, not as a
+    /// branch does: a BITEXT four from a pass's end is seen, one three
+    /// from the end is not (the board, item 162).
+    #[test]
+    fn an_arithmetic_loop_sees_sf_at_once() {
+        for l in 3..10usize {
+            for p in 1..l {
+                let mut body = vec!["R4 = R4 + 1"];
+                body.extend(vec!["NOP"; l - 1]);
+                body[p] = "R6 = BITEXT R9";
+                let head = format!("DO (PC, {l}) UNTIL NOT SF");
+                let mut v = vec!["BFFWRP = 40", "R9 = 20", "R4 = 0", "NOP", "NOP", head.as_str()];
+                v.extend(body);
+                assert_eq!(run(&v).rf(4), if l - p >= 4 { 1 } else { 2 }, "L {l}, p {p}");
+            }
+        }
+    }
+
     /// In SIMD mode a load fills Rn from its address and Sn from the next
     /// word, a compute runs on both files, and the DAG moves once.
     #[test]
@@ -26291,6 +26615,43 @@ mod tests {
     fn a_loop_exit_gives_a_late_result_its_time() {
         let exit = |after: &str| cycles(&["LCNTR = 2 , DO (PC, 2) UNTIL LCE", "NOP", "F8 = F8 + F12", after]);
         assert_eq!(exit("F8 = F9 + F8"), exit("F5 = F9 + F3"));
+    }
+
+    /// A move of a status register sees an ASTAT written just before as
+    /// written; of another register as it was (the board, item 162).
+    #[test]
+    fn a_status_register_move_sees_an_astat_written_just_before() {
+        let t = |w: &str, mv: &str| {
+            let m = run(&["R9 = 0x10000", "R3 = 0x10000", "R6 = 0x26", "R8 = 1", "R13 = 0x77", "R5 = R9 * R3 (USI)", w, mv, "R2 = I5"]);
+            (m.rf(13), m.rf(2))
+        };
+        assert_eq!(t("ASTATX = R6", "IF MV R13 = ASTATX").0, 0x77);
+        assert_eq!(t("ASTATX = R6", "IF MV R13 = MODE1").0, 0x77);
+        assert_eq!(t("ASTATX = R6", "IF MV I5 = STKYX").1, 0);
+        assert_eq!(t("ASTATX = R6", "IF MV R13 = R8").0, 1);
+        assert_ne!(t("ASTATX = R6", "IF MV R13 = MODE2").0, 0x77);
+    }
+
+    /// A counter loop's exit gives a result its last instruction made
+    /// its time for a multiply two instructions on, which does not wait
+    /// and so tests its condition by ASTAT as it was (the board, item
+    /// 162, by EMUCLK; insn_fuzz seed 1911).
+    #[test]
+    fn a_loop_exit_gives_a_multiplys_operand_its_time() {
+        let t = |lp: bool, prod: &str| {
+            let mut l = vec!["R9 = 0x10000", "R3 = 0x10000", "R6 = 0x26", "R10 = 0x70840000", "R14 = 0", "NOP", "NOP"];
+            if lp {
+                l.push("LCNTR = 2, DO (PC, 2) UNTIL LCE");
+            }
+            l.extend(["R5 = R9 * R3 (USI)", prod, "ASTATX = R6", "IF MV F9 = F1 * F1", "NOP"]);
+            let m = run(&l);
+            (m.cycles, m.rf(9))
+        };
+        let (c, r9) = t(true, "F1 = F10 - F14");
+        assert_eq!((c, r9), (t(true, "F0 = F10 - F14").0, 0x7F80_0000));
+        assert_eq!(t(true, "R1 = R10 + R14"), (c, 0x7F80_0000));
+        let (c, r9) = t(false, "F1 = F10 - F14");
+        assert_eq!((c, r9), (t(false, "F0 = F10 - F14").0 + 1, 0x10000));
     }
 
     /// A missed PM read's cycle, five instructions on, adds to a DAG wait

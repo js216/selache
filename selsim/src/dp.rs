@@ -125,10 +125,18 @@ pub fn add(x: u64, y: u64, trunc: bool) -> (u64, Flags) {
     // (the board, xtest/cases/core/cctest_double_sum_window.c): 2.0 -
     // 0x1.0000000000001p-53 is 2.0, the difference's tie to even, not
     // 0x1.fffffffffffffp0.  Only a power of two less a number 54 binades
-    // below it lands where that changes the rounding.  Measured rounding
-    // to nearest; MODE1.TRUNCATE is taken to drop the same bits.
-    let small = if d >= 128 { 0 } else { (b.1 << 64 >> d) & !WINDOW_LOST };
-    let m = if a.2 == b.2 { big + small } else { big - small };
+    // below it lands where that changes the rounding.
+    let aligned = if d >= 128 { 0 } else { b.1 << 64 >> d };
+    let small = aligned & !WINDOW_LOST;
+    let mut m = if a.2 == b.2 { big + small } else { big - small };
+    // Truncating, a difference the dropped bits would take below a
+    // representable value goes below it: they count as they do in exact
+    // arithmetic (the board, item 162: with MODE1.TRUNCATE set
+    // 0xb2a48ca3ffffff1d - 0xef51ed8f6f3786bf is 0x6f51ed8f6f3786be).
+    let lost = d >= 128 || (b.1 << 64) & ((1u128 << d) - 1) != 0 || aligned & WINDOW_LOST != 0;
+    if trunc && a.2 != b.2 && lost {
+        m -= 1;
+    }
     if m == 0 {
         return (0, Flags::default());
     }
@@ -241,6 +249,17 @@ mod tests {
         assert_eq!(add(d(-1.0), d(-f64::EPSILON * 0.75), true).0, d(-1.0));
         assert_eq!(mul(d(f64::MAX), d(2.0), true).0, NORM_MAX);
         assert_eq!(mul(d(f64::MAX), d(2.0), false).0, INF);
+    }
+
+    /// Truncating, an addend too small to keep a bit of still takes a
+    /// difference below the larger (the board, item 162).
+    #[test]
+    fn truncation_counts_an_addend_dropped_whole() {
+        let two = 0x4000_0000_0000_0000;
+        assert_eq!(add(two, 0x8100_0000_0000_0001, true).0, 0x3FFF_FFFF_FFFF_FFFF);
+        assert_eq!(add(two, 0x8100_0000_0000_0001, false).0, two);
+        assert_eq!(add(two, 0x0100_0000_0000_0001, true).0, two);
+        assert_eq!(add(0xb2a4_8ca3_ffff_ff1d, 0x6f51_ed8f_6f37_86bf, true).0, 0x6f51_ed8f_6f37_86be);
     }
 
     #[test]
