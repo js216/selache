@@ -947,6 +947,8 @@ cctest_asin_fn <data> 9d0c065ec9 28
 cctest_asin_fn test_main 5ef520c5b5 56
 cctest_asinf_fn <data> 8f9b3121f6 28
 cctest_asinf_fn test_main 95df0cb74b 92
+cctest_assert_fail_abort <data> f4fa7d9e98 52
+cctest_assert_fail_abort test_main 8141b04b8b 69
 cctest_assert_macro <data> cddd6f2ded 6
 cctest_assert_macro test_main af24bf0224 9
 cctest_assign_cond <data> cddd6f2ded 6

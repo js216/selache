@@ -24,6 +24,8 @@ $(BUILD)/%.o: src/%.c $(HDRS) | $(BUILD)
 USES_fft = math
 USES_math = complex
 USES_stdlib = string
+# assert's failure calls abort
+USES_support = signal
 
 $(BUILD)/test_%: test/test_%.c $(OBJS) $(HDRS) | $(BUILD)
 	$(CC) $(CFLAGS) -o $@ $< $(filter-out $(BUILD)/support/bss.o,$(sort $(foreach a,$* $(USES_$*),$(wildcard $(BUILD)/$(a)/*.o)) $(BUILD)/support/errno.o)) -lm

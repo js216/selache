@@ -47,8 +47,8 @@ TEST(test_assert_pass)
 
 TEST(test_assert_fail_symbol)
 {
-	extern void __assert_fail(const char *, const char *, int);
-	void (*fn)(const char *, const char *, int) = __assert_fail;
+	extern void sel_assert_fail(const char *, const char *, int);
+	void (*fn)(const char *, const char *, int) = sel_assert_fail;
 	ASSERT_TEST(fn != NULL);
 }
 
