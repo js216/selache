@@ -1490,7 +1490,8 @@ def one_case_in(d, seed, args, brd):
     bad = compare(c, want, hashes_of(sim, len(want)))
     if bad:
         return "SIMFAIL", "\n".join(bad) + "\n" + sim[-1500:]
-    v = run_probes(r, c, d, info) or pp_probes(pr, c, d, main_ldf, pp_extra)
+    v = run_probes(r, c, d, info) or pp_probes(pr, c, d, main_ldf, pp_extra) or \
+        ldf_probes(random.Random(f"break:{seed}"), c, d)
     if v:
         return v
     if brd is None:
@@ -1590,6 +1591,74 @@ def pp_probes(pr, c, d, main_ldf, extra):
             return "PANIC", f"probe {what}: seld exit {rc}\n{err[-1500:]}"
         if not (rc == 255 and "seld: error:" in err and not dxe.exists()):
             return "BADREFUSAL", f"probe {what}: seld exit {rc}, must refuse\n{err[-1500:]}"
+    return None
+
+
+def ldf_breaks(r, c, text):
+    """Each way to break one rule of the description `text` (the plain
+    fz.ldf), as (name, broken text or None where the case has no place
+    for it, files to write beside it {name: text or bytes}, the message seld's
+    first error line must hold, a regular expression)."""
+    rules = [ru for ru in c.rules]
+    ru = r.choice(rules) if rules else None
+    mem = r.choice(c.mems) if c.mems else None
+    kw = r.choice(["TYPE", "START", "END", "WIDTH"])
+    top = text.index("PROCESSOR p0")
+
+    def sub(pat, rep, s=text, count=1):
+        t, n = re.subn(pat, rep, s, count=count)
+        return t if n else None
+
+    def at_top(line):
+        return text[:top] + line + "\n" + text[top:]
+
+    nested = "#include \"fz_self.h\"\n"
+    return [
+        ("arch2", sub(r"(ARCHITECTURE\([^)]*\))", r"\1\n\1"), {}, r"a second ARCHITECTURE"),
+        ("sections2", text[:text.rindex("\n}")] + "\n   SECTIONS { }\n}\n", {}, r"a second SECTIONS in PROCESSOR p0"),
+        ("memattr2", sub(rf"(\b{mem.name} \{{ )", rf"\1{kw}(" + {"TYPE": "BW RAM", "WIDTH": "8"}.get(kw, "0x0") + ") ")
+         if mem else None, {}, rf"{kw} given twice in memory segment {mem.name if mem else ''}\b"),
+        ("nomem", sub(rf"(?s)(\n      {re.escape(ru.name)}\b[^\n]*\n      \{{.*?\n      \}} > )\w+", r"\1mem_nosuch",
+                      count=1) if ru else None, {},
+         rf"output section `{re.escape(ru.name) if ru else ''}` targets unknown memory `mem_nosuch`"),
+        ("reservemem", sub(r"(RESERVE\(ldf_stack_space[^\n]*\n\s*\} > )\w+", r"\1mem_nosuch"), {},
+         r"reserve `ldf_stack_space` targets unknown memory `mem_nosuch`"),
+        ("reservebig", sub(r"STACK_BYTES 98304", "STACK_BYTES 0x40000000"), {},
+         r"layout overflow: section `ldf_stack_space` requires \d+ units"),
+        ("reservealign", sub(r"(RESERVE\(ldf_stack_space, ldf_stack_length = STACK_BYTES, )8\)", r"\g<1>0x40000000)"), {},
+         r"layout overflow: section `ldf_stack_space` requires \d+ units"),
+        ("predicate", sub(r"\$LIBRARIES = ;", "$LIBRARIES{ x } = ;"), {}, r"a predicate on \$LIBRARIES is not supported"),
+        ("predicate_use", sub(r"\$OBJS_LIBS = \$OBJECTS,", "$OBJS_LIBS = $OBJECTS{ x },"), {},
+         r"a predicate on \$OBJECTS is not supported"),
+        ("char", at_top("fzk_bad = 1 ` 2;"), {}, r"unexpected character `\``"),
+        ("args2", at_top("fzk_bad = MEMORY_START(mem_iv_code, mem_iv_code);"), {},
+         r"function `MEMORY_START` expects one argument, got 2"),
+        ("argnum", at_top("fzk_bad = MEMSIZE(1);"), {}, r"function `MEMSIZE` expects a memory region name"),
+        ("incdeep", nested + text, {"fz_self.h": nested}, r"#include nested more than \d+ levels deep"),
+        ("incbytes", "#include \"fz_bytes.h\"\n" + text, {"fz_bytes.h": b"// \xff\n"},
+         r"cannot read included file `[^`]*fz_bytes\.h`: stream did not contain valid UTF-8"),
+    ]
+
+
+def ldf_probes(r, c, d):
+    """Two of ldf_breaks' broken descriptions: seld must refuse each with
+    its message.  A failure as (verdict, why), else None."""
+    text = (d / "fz.ldf").read_text()
+    for name, broken, files, want in r.sample(ldf_breaks(r, c, text), 2):
+        if broken is None:
+            continue
+        for f, body in files.items():
+            if isinstance(body, bytes):
+                (d / f).write_bytes(body)
+            else:
+                (d / f).write_text(body)
+        (d / f"break_{name}.ldf").write_text(broken)
+        rc, err, dxe, _ = link(c, d, f"b_{name}", c.order, f"break_{name}.ldf")
+        if rc == 101 or rc is None or rc < 0:
+            return "PANIC", f"break {name}: seld exit {rc}\n{err[-1500:]}"
+        first = next((x for x in err.splitlines() if "seld: error:" in x), "")
+        if not (rc == 255 and re.search(want, first) and not dxe.exists()):
+            return "BADREFUSAL", f"break {name}: seld exit {rc}, must refuse with /{want}/\n{err[-1500:]}"
     return None
 
 

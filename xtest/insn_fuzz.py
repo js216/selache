@@ -5,6 +5,7 @@
 
 """usage: insn_fuzz.py [-s SEED] [-n IMAGES] [-b BLOCKS] [-k LEN] [--forever] [--sim]
                     [--directed] [--detail N] [-l LOG] [--keep DIR] [--selftest]
+       insn_fuzz.py --stops [-s SEED] [-n PROGRAMS] [--forever] [-l LOG]
 
 Random instruction sequences, not C, run on the board and in selsim; the
 machine state each ends in must be equal.  Each block starts from a
@@ -58,6 +59,12 @@ the end.  --directed puts blocks of chosen operands ahead of the random
 ones (float CLIP over NaN, zeros, infinities and denormals; ROT by an
 immediate at the count's bounds).  --selftest checks the reports'
 naming of what differs.  $BOARD as for board.py.
+
+--stops builds, one a seed, programs selsim must stop on (a loop stack
+overflow, a branch in a delay slot, the stack past its reserve, an
+access or transfer selsim does not model), from templates with random
+registers, addresses and counts, and checks that each ends with exit
+status 2 and its message: STOPOK, else NOSTOP or BUILDFAIL.
 """
 
 import argparse
@@ -1804,6 +1811,190 @@ def one_image_in(d, seed, args, brd):
     return "DIFF", "\n".join(why)
 
 
+
+# --stops: programs selsim must stop on.  Each template gives the lines
+# of one and a regex its stop's message must begin with; its registers,
+# addresses and counts are drawn at random, and a few harmless
+# instructions go before it.
+def stop_filler(r):
+    return [f"R{r.randrange(8, 16)} = R{r.randrange(8, 16)} + R{r.randrange(8, 16)}" for _ in range(r.randrange(4))]
+
+
+def stop_nested(depth, inner, r):
+    """depth counter loops one inside the other, no two ending together,
+    with inner at the innermost's head."""
+    body = len(inner) + r.randrange(1, 3)
+    lines = [f"LCNTR = {r.randrange(2, 5)}, DO (PC, {body + 2 * (depth - 1 - j)}) UNTIL LCE" for j in range(depth)]
+    return lines + inner + ["NOP"] * (body - len(inner) + 2 * depth)
+
+
+def hx(v):
+    return f"0x{v:x}"
+
+
+def stop_templates():
+    def loops7(r):
+        return stop_nested(7, [], r), "loop stack overflow"
+
+    def push7(r):
+        return stop_nested(6, ["PUSH LOOP"], r), "loop stack overflow"
+
+    def shared_end(r):
+        n = r.randrange(1, 4)
+        return [f"LCNTR = 2, DO (PC, {n + 1}) UNTIL LCE", f"LCNTR = 2, DO (PC, {n}) UNTIL LCE"] + ["NOP"] * n, \
+            "nested loops share the end address 0x"
+
+    def end_before_start(r):
+        n = r.randrange(1, 4)
+        return ["NOP"] * n + [f"LCNTR = 2, DO (PC, -{n}) UNTIL LCE", "NOP"], "loop end 0x[0-9a-f]+ is before its start"
+
+    def ends_on_branch(r):
+        n = r.randrange(3)
+        return [f"LCNTR = 2, DO (PC, {n + 1}) UNTIL LCE"] + ["NOP"] * n + ["JUMP (PC, 1)", "NOP"], \
+            "hardware loop ends on a branch at 0x"
+
+    def delay_branch(r):
+        b = r.choice(["JUMP (PC, 3)", "CALL (PC, 3)", "RTS", "CJUMP (PC, 3) (DB)", "JUMP (PC, 3) (DB)"])
+        return ["JUMP (PC, 3) (DB)", b, "NOP", "NOP", "NOP"], "branch in a delay slot"
+
+    def return_in_loop(r):
+        return ["I6 = 0x20000100", "LCNTR = 2, DO (PC, 2) UNTIL LCE", "I6 = 0x20000200", "NOP"], \
+            r"returned from a function with the hardware loop at 0x[0-9a-f]+\.\.0x[0-9a-f]+ still active"
+
+    def faddr(r):
+        c = r.choice(["EQ", "NE", "LT", "GE", "AC", "TF"])
+        return ["R0 = FADDR", f"IF {c} JUMP (PC, 2)", "NOP", "NOP"], \
+            "read of FADDR with a change of flow at 0x[0-9a-f]+ right after is not modelled"
+
+    sysregs = [("LCNTR", 0x68), ("MODE2", 0x74), ("IMASK", 0x7B)]
+
+    def lw_move(r):
+        a = 0x48000 + 2 * r.randrange(0x4000)
+        g, n = r.choice(sysregs)
+        if r.randrange(2):
+            return [f"{g} = DM ({hx(a)})"], f"load of register 0x{n:02x} by the long-word address 0x{a:08x} is not modelled"
+        return [f"DM ({hx(a)}) = {g}"], f"store of register 0x{n:02x} by the long-word address 0x{a:08x} is not modelled"
+
+    def lw_sysreg(r):
+        a = 0x2C0000 + 8 * r.randrange(0x100)
+        g, n = r.choice([("MODE1", 0x72)] + sysregs[1:])
+        if r.randrange(2):
+            return [f"{g} = DM ({hx(a)}) (LW)"], rf"\(LW\) load into register 0x{n:02x} is not modelled"
+        return [f"DM ({hx(a)}) = {g} (LW)"], rf"\(LW\) store of register 0x{n:02x} is not modelled"
+
+    def lw_short(r):
+        a = 0x100000 + 2 * r.randrange(0x80000)
+        return ["BIT CLR IMASK 0x100", f"R{r.randrange(16)} = DM ({hx(a)}) (LW)"], \
+            rf"an \(LW\) access by the short-word address 0x{a:08x} with ILADI masked is not modelled"
+
+    def sub_word_out(r):
+        a = 0x90000 + r.randrange(0x8000)
+        w = r.choice(["BW", "SW"])
+        return ["BIT CLR IMASK 0x100", f"I4 = {hx(a)}", "M4 = 0", f"DM (I4, M4) = R{r.randrange(16)} ({w})"], \
+            rf"a \({w}\) access to 0x{a:08x}, outside byte space, with ILADI masked is not modelled"
+
+    def px(r):
+        k = r.randrange(4)
+        load = r.randrange(2)
+        if k == 3:
+            a = 0x30000 + r.randrange(0x10000)
+            line = f"PX = DM ({hx(a)}) (LW)" if load else f"DM ({hx(a)}) = PX (LW)"
+            return [line], f"a long-word PX transfer at 0x{a:08x} is not modelled"
+        a, why = [(0x48000 + r.randrange(0x38000), "by a word address"),
+                  (0x28240000 + 4 * r.randrange(0x1000), "outside L1 and L2"),
+                  (0x260000 + 4 * r.randrange(0x4000), "its six bytes past the block's end")][k]
+        line = f"PX = DM ({hx(a)})" if load else f"DM ({hx(a)}) = PX"
+        return [line], f"a 48-bit PX transfer at 0x{a:08x}, {why}, is not modelled"
+
+    def stack(r):
+        # The stack's base where I7 is: the push below it wraps.
+        return ["BIT SET MODE1 0x1000000", "NOP", "R0 = I7", "B7 = R0", f"L7 = {4 * r.randrange(1, 8)}", "M7 = -4",
+                "DM (I7, M7) = R0", "NOP"], "the stack ran past its reserve at 0x"
+
+    def xfer64(r):
+        return ["M3 = 0", "R5 = R5 + 1", "F1:0 = F3:2 + F5:4, I3 = R0", "IF NE JUMP (PC, 2)", "MODIFY (I3, M3)", "NOP"], \
+            "a DAG use of I3 after a transfer into it beside a 64-bit compute writing its source"
+
+    def xfer_read(r):
+        m = r.randrange(4)
+        return ["I12 = 0x2C0000", "M12 = 0", "R1 = 5", "R2 = 0", f"R0 = R1 + R2, M{m} = R0", "IF EQ JUMP (PC, 2)",
+                f"PM (I12, M12) = M{m}", "NOP"], \
+            f"a read of M{m} beside a DAG use of it after a transfer the board forwards is not modelled"
+
+    def stat_exit(r):
+        return ["R0 = 1", "R0 = PASS R0", "DO (PC, 3) UNTIL EQ", "I0 = 5", "BIT SET ASTATX 0x1", "NOP"], \
+            r"the exit of an arithmetic loop \(0x[0-9a-f]+ to 0x[0-9a-f]+\) with a status register write at L-1"
+
+    def icache(r):
+        return ["BIT CLR MODE1 0x20000000", "NOP", "R0 = 0x41", "DM (0x3E000) = R0", "INVALIDATE I_CACHE"], \
+            "INVALIDATE I_CACHE with the L1 instruction cache on is not modelled"
+
+    def sec_sstat(r):
+        v = 1 << r.choice([b for b in range(32) if b not in (0, 8, 9)])
+        return [f"R0 = {hx(v)}", "DM (0x31089BB4) = R0"], f"SEC_SSTAT of FIR0's source 0x{v:08x}: not modelled"
+
+    return [loops7, push7, shared_end, end_before_start, ends_on_branch, delay_branch, return_in_loop, faddr,
+            lw_move, lw_sysreg, lw_short, sub_word_out, px, stack, xfer64, xfer_read, stat_exit, icache,
+            sec_sstat]
+
+
+def stop_image(d, lines):
+    """Build d/stop.dxe: test_main calls ifz_stop, the lines and then
+    IDLE (a program that does not stop ends there, with status 0)."""
+    log = []
+    if not (d / "stop_c.doj").exists():
+        (d / "stop.c").write_text("void ifz_stop(void);\nint test_main(void)\n{\n   ifz_stop();\n   return 0;\n}\n")
+        (d / "stop.ldf").write_text(ldf())
+        if not (tool([REL / "selcc", *SELCC_FLAGS, "-S", "-o", d / "stop_c.s", d / "stop.c"], log)
+                and tool([REL / "selas", "-proc", PROC, "-o", d / "stop_c.doj", d / "stop_c.s"], log)):
+            return False, "".join(log)
+    # 48-bit code: (PC, n) counts instructions, and loop bodies hold no
+    # VISA parcels.
+    body = [".SECTION/PM/NW seg_isa_code;", ".GLOBAL ifz_stop.;", "ifz_stop.:"]
+    body += [f"    {t};" for t in lines + ["IDLE"]]
+    (d / "stop.s").write_text("\n".join(body) + "\n")
+    ok = (tool([REL / "selas", "-proc", PROC, "-o", d / "stop.doj", d / "stop.s"], log)
+          and tool([REL / "seld", "-proc", PROC, "-T", d / "stop.ldf", "-o", d / "stop.dxe", d / "stop_c.doj",
+                    d / "stop.doj", ARCHIVE], log))
+    return ok, "".join(log)
+
+
+def one_stop(seed, d):
+    """Seed's program and its stop: STOPOK, or the verdict and why."""
+    r = random.Random(seed)
+    t = r.choice(stop_templates())
+    lines, want = t(r)
+    lines = stop_filler(r) + lines
+    ok, log = stop_image(d, lines)
+    if not ok:
+        return "BUILDFAIL", f"{t.__name__}: {'; '.join(lines)}\n{log[-2000:]}"
+    p = subprocess.run([str(REL / "selsim"), "-max", "100000000", str(d / "stop.dxe")],
+                       capture_output=True, text=True, errors="replace", timeout=600)
+    first = p.stderr.splitlines()[0] if p.stderr else ""
+    if p.returncode == 2 and re.match("selsim: " + want, first):
+        return "STOPOK", ""
+    return "NOSTOP", f"{t.__name__}: {'; '.join(lines)}\nexit {p.returncode}, {first!r}; want /{want}/"
+
+
+def stops(seed, args):
+    """--stops: one program a seed, all built in one work directory."""
+    d = Path(tempfile.mkdtemp(prefix="ifz"))
+    fails = i = 0
+    try:
+        while args.forever or i < args.n:
+            verdict, why = one_stop(seed + i, d)
+            line = f"{time.strftime('%F %T')} seed={seed + i} {verdict}" + ("\n" + why if why else "")
+            print(line, flush=True)
+            if args.forever:
+                with open(args.l, "a") as f:
+                    f.write(line + "\n")
+            fails += verdict != "STOPOK"
+            i += 1
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+    return 1 if fails else 0
+
+
 def main(argv):
     ap = argparse.ArgumentParser(add_help=False)
     ap.add_argument("-s", type=int, default=None)
@@ -1817,6 +2008,7 @@ def main(argv):
     ap.add_argument("--directed", action="store_true")
     ap.add_argument("--detail", type=int, default=4)
     ap.add_argument("--selftest", action="store_true")
+    ap.add_argument("--stops", action="store_true")
     ap.add_argument("-h", "--help", action="store_true")
     args = ap.parse_args(argv)
     if args.help:
@@ -1826,6 +2018,8 @@ def main(argv):
         return selftest()
     seed = args.s if args.s is not None else random.randrange(1 << 31)
     print(f"seed {seed}", flush=True)
+    if args.stops:
+        return stops(seed, args)
     brd = None
     if not args.sim:
         sys.path.insert(0, str(HERE))

@@ -968,6 +968,7 @@ def refusals(c, work, lib, harness, proc):
     rc, out = run([REL / "seld", "-proc", proc, "-T", LDF, "-o", work / "no.dxe", main, work / "undef.doj", harness])
     if rc == 0 and "nowhere_defined_xyz" not in out:
         raise Bad("seld linked a reference to a symbol nothing defines")
+    structural(r, c, work, main, lib, harness, proc)
     # Damaged archives and objects: read or refused, never a crash.
     for src in ([lib] if lib else []) + [main]:
         data = src.read_bytes()
@@ -995,6 +996,67 @@ def refusals(c, work, lib, harness, proc):
                 run([REL / "seldump", "-all", bad], quiet=True)
                 run([REL / "seld", "-proc", proc, "-T", LDF, "-o", work / "no.dxe", bad, harness], quiet=True)
                 run([REL / "selar", "-c", work / "bad_lib.a", bad], quiet=True)
+
+
+def breaks(r, d):
+    """Each way to break one rule of the object `d` (its ELF header, its
+    symbol table, a relocation section and one of its entries) that seld
+    must refuse: [(what, broken bytes, the message seld's first error
+    line must hold, a regular expression)]."""
+    o = Obj(d)
+    shoff = struct.unpack_from("<I", d, 32)[0]
+
+    def put(at, v, fmt="<I"):
+        b = bytearray(d)
+        struct.pack_into(fmt, b, at, v)
+        return bytes(b)
+
+    def field(i, k):
+        return shoff + i * SHDR + 4 * k
+
+    out = [("magic", put(1, ord("e"), "<B"), r"invalid ELF: bad ELF magic"),
+           ("class", put(4, 2, "<B"), r"invalid ELF: not ELF32"),
+           ("data", put(5, r.choice([0, 3, 255]), "<B"), r"invalid ELF: invalid endianness")]
+    if o.symtab is not None:
+        t = o.symtab
+        out.append(("symtab entsize", put(field(t, 9), 8), rf"symbol table {t} has entries of 8 bytes, not 16"))
+    relas = [i for i, h in enumerate(o.sh) if h[1] == SHT_RELA and h[5]]
+    if relas:
+        i = r.choice(relas)
+        h = o.sh[i]
+        n = h[5] // 12
+        k = r.randrange(n)
+        nsyms = len(o.syms)
+        sym = r.randrange(nsyms, nsyms + 1000)
+        info = struct.unpack_from("<I", d, h[4] + 12 * k + 4)[0]
+        sec = f"relocation section {i}"
+        out += [
+            ("rela entsize", put(field(i, 9), r.choice([1, 8, 16, 24])), rf"{sec} has entries of \d+ bytes, not 12"),
+            ("rela size", put(field(i, 5), h[5] - r.randint(1, 11)), rf"{sec} of 0x[0-9a-f]+ bytes holds no whole number"),
+            ("rela info", put(field(i, 7), len(o.sh) + r.randrange(100)), rf"{sec} is for section \d+, past the last"),
+        ]
+        if info & 0xFF:
+            out.append(("rela symbol", put(h[4] + 12 * k + 4, sym << 8 | info & 0xFF),
+                        rf"{sec} entry {k} names symbol {sym} of {nsyms}"))
+        # The section it patches is live: every code and data section of
+        # the program's modules is reached.
+        out.append(("rela offset", put(h[4] + 12 * k, o.sh[h[7]][5] + r.randrange(1, 1 << 20)),
+                    r"relocation at (offset|word) 0x[0-9a-f]+ of `[^`]*` in \S+ is past its end"))
+    return out
+
+
+def structural(r, c, work, main, lib, harness, proc):
+    """The main object broken by each of breaks(), linked as link() links
+    the case: seld must refuse each with its message."""
+    bad = work / "broken.doj"
+    objs = [work / f"{m.name}.doj" for m in c.modules if not m.archived]
+    for what, d, want in breaks(r, main.read_bytes()):
+        bad.write_bytes(d)
+        rc, out = run([REL / "seld", "-proc", proc, "-T", LDF, "-o", work / "no.dxe",
+                       *[bad if x == main else x for x in objs], *([lib] if lib else []), harness], quiet=True)
+        first = next((x for x in out.splitlines() if "seld: error:" in x), "")
+        if rc != 255 or not re.search(want, first) or (work / "no.dxe").exists():
+            raise Bad(f"seld on the main object broken ({what}): exit {rc}, must refuse with /{want}/: {out.strip()[-300:]}")
 
 
 def dumped(path, d=None):
