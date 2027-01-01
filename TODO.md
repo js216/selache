@@ -39,32 +39,6 @@
    Rerun with xtest/insn_fuzz.py -s SEED, reduce each to its
    instruction, fix selsim and sweep the class.
 
-188. [sim] Code in L2 (IPORT prefetch buffer on, as libsel starts it)
-   runs slower on the board than in selsim, and by an amount that moves
-   with where a function falls in its 64-byte line.  xtest/simcal_mb.py
-   set 403: ten C functions in L2 (straight computes, struct loads and
-   stores, a DO loop, a jump loop, calls to an L1 and an L2 leaf, a
-   poll of fields, an empty one), each at all 32 parcel offsets of a
-   line, called 64 times from block 0.  selsim is short by 4 to 13 %
-   on average per kind (the DO loop -13 %, the empty function -9 %,
-   two struct loads -4.5 %), up to 30 % on one placement (the DO loop
-   at byte 12: board 337 cycles a call, selsim 235); 269 of 320 are 2 %
-   or more off.  A warm entry from L1 costs the board about 5 cycles
-   more than selsim charges; a call from L2 out to L1 and back about 3
-   less.  Set 397 again with the buffer on: an L1 caller of an L2 leaf
-   -7.8 %, an L2 caller of an L1 leaf +4.6 %.  Found by item 160.
-   Status: entries from L1 fitted (set 403: 269 -> 121 cases 2 % off,
-   mean 5.3 -> 2.9 %); straight DO loop passes in L2 fitted (set 404,
-   every pass within 0.1; set 403's "hw" -10.0 -> -4.4 %).  Open: DO
-   loop passes that take a jump forward inside.  Board probes (a body
-   a instructions, a jump over s, b after its target, (a, s, b) from
-   (0, 2, 3) to (1, 6, 2), the top at all 32 parcels): selsim is 0 to
-   5 a pass short where neither top nor target straddles a line, by
-   where top, jump and target fall in their 64-bit words, and up to 25
-   short (or 17 over) where one does; no count of fetch words per
-   segment fits them all.  cctest_gcc_struct_ret_1's loops are of this
-   kind; fitting the straight rule to them took it +0.2 -> +2.1 %.
-
 221. [tooling] A fuzz generator's private temp dir vanished under it:
    run.py fuzz --sim -p rewrite -s 777 -n 317 (on 947d9e02) was a
    GENFAIL, `FileNotFoundError: ... /tmp/selache-RUNPID-.../selache-
