@@ -1,3 +1,11 @@
+224. [correctness] eliminate_copies dropped a return value: with
+   `R0 = 2; R1 = R0` it took the copy for R0's only read and made it
+   `R1 = 2`, so a path that reached the return without setting R0 again
+   returned whatever R0 held (cctest_gcc_dg_pr115933's `c` returns d;
+   the test checks only b).  source_regs did not count a return's reads
+   of R0 and R1.  Found by item 157's post-allocation checker
+   (SELCC_MCHECK) over the corpus.
+
 # New items (from fuzzing)
 
 227. [tooling] Two mutation-lane oracle failures, not selcc bugs
