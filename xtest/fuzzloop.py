@@ -46,8 +46,11 @@ REL = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")) / os.environ.get
 # selcc, or a capped one pointed at us.
 SELCC = os.environ.get("SELCC") or str(REL / "selcc")
 PROC = ["-proc", "ADSP-21565", "-char-size-8"]
-# Plain char is signed in selcc, and the host has to agree on it.
-HOST = ["-m32", "-msse2", "-mfpmath=sse", "-fsigned-char", "-std=c99"]
+# Plain char is signed in selcc, and the host has to agree on it.  The
+# host only speaks for C99 with -pedantic-errors: a GNU extension it
+# takes otherwise (a variadic macro called with nothing for its `...`,
+# a struct with no members) selcc refuses, as C99 asks.
+HOST = ["-m32", "-msse2", "-mfpmath=sse", "-fsigned-char", "-std=c99", "-pedantic-errors"]
 PANIC = 101
 VM_CAP = 2 << 30
 TALLY = 100
@@ -101,7 +104,12 @@ def selcc(args, src, timeout=120):
 
 def host_run(cc, files, exe, timeout=10):
     """stdout of the host build of `files` with `cc`, or None if it does
-    not build or run cleanly."""
+    not build or run cleanly.  `cc` must carry -pedantic-errors and no
+    -w, which silences the errors -pedantic-errors makes (gcc takes
+    `struct e {};` with both), or a GNU extension selcc rightly refuses
+    reads as a selcc bug."""
+    if "-pedantic-errors" not in cc or "-w" in cc:
+        raise ValueError(f"host_run: no C99 oracle without -pedantic-errors or with -w: {cc}")
     p = run([*cc, "-o", exe, *files], timeout=120)
     if p is None or p.returncode:
         return None

@@ -85,7 +85,7 @@ def one(seed, d):
     h.write_text(text + '#include <stdio.h>\nint main(void){\n'
                  '   for (unsigned i = 0; i < sizeof q / sizeof q[0]; i++) printf("%u ", q[i]);\n'
                  '   return 0; }\n')
-    out = fl.host_run(["gcc", *fl.HOST, "-w"], [h], d / "h.exe")
+    out = fl.host_run(["gcc", *fl.HOST], [h], d / "h.exe")
     if out is None:
         raise fl.Skip("gcc refuses it")
     want = [int(x) for x in out.split()]

@@ -18,12 +18,12 @@ fails if the generator rejects it for anything but the host running out
 of CPU time or the case's data not fitting the board: a UBSan error,
 gcc and clang disagreeing, a crash, a compile error, too much stack, or
 an answer that is not the generator's fixed one.  Then it is built
-with gcc -O0 -Wall -Wextra and -fsanitize=undefined,float-cast-overflow
-(the float conversions run.py's UBSan leaves out) and run: a runtime
-error fails it, and so does a warning that marks a program undefined or
-self-inconsistent (format, shift counts, bounds, uninitialized reads,
-sequence points, division by zero, a missing return, int/pointer
-mixups, overflow).
+with gcc -std=c99 -pedantic-errors -O0 -Wall -Wextra and
+-fsanitize=undefined,float-cast-overflow (the float conversions run.py's
+UBSan leaves out) and run: a runtime error fails it, and so does a
+warning that marks a program undefined or self-inconsistent (format,
+shift counts, bounds, uninitialized reads, sequence points, division by
+zero, a missing return, int/pointer mixups, overflow).
 
 Two generators keep some warnings.  printf trips "directive output
 truncated" and "'0' flag ignored": snprintf truncation and flag
@@ -98,8 +98,9 @@ def one(seed, d, only):
     case = Path(rep["path"])
     text = case.read_text()
     (d / "m.c").write_text(WRAP)
-    cc = fl.run(["gcc", "-m32", "-msse2", "-mfpmath=sse", "-std=c99", "-O0",
-                 "-Wall", "-Wextra", "-Wno-unused", "-Wno-sign-compare",
+    cc = fl.run(["gcc", "-m32", "-msse2", "-mfpmath=sse", "-std=c99",
+                 "-pedantic-errors", "-O0", "-Wall", "-Wextra", "-Wno-unused",
+                 "-Wno-sign-compare",
                  "-fsanitize=undefined,float-cast-overflow", "-fno-sanitize-recover=all",
                  "-o", d / "a", case, d / "m.c", "-lm"], timeout=300)
     if cc is None:

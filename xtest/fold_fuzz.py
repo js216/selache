@@ -554,7 +554,7 @@ def host_value(d, src, fn):
     wrap.write_text(WRAP.format(f=fn))
     vals = set()
     for cc in HOSTS:
-        out = fl.host_run([*cc, *fl.HOST, "-w", "-pedantic-errors"], [src, wrap], d / "a.out")
+        out = fl.host_run([*cc, *fl.HOST], [src, wrap], d / "a.out")
         if out is None or not out.split():
             return None
         vals.add(int(out.split()[0]) & 0xFFFFFFFF)
@@ -570,8 +570,9 @@ def selcc_asm(d, src, text):
 def expr_probes(r):
     e = x_expr(r)
     # A comma operator is in no constant expression (C99 6.6p3), which a
-    # static object's initializer is (6.7.8p4): gcc and clang take it, as
-    # an extension, and selcc refuses it, as C99 has it.  x_expr writes
+    # static object's initializer is (6.7.8p4): clang takes it, as an
+    # extension, even with -pedantic-errors, and selcc refuses it, as C99
+    # has it.  x_expr writes
     # its commas `(c), (b)`, and evaluates every one.
     static = "), (" not in e
     return [(what, shape.format(e=e)) for what, shape in PROBES.items()

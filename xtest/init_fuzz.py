@@ -229,7 +229,7 @@ def host_dump(d, text, sym, leaves):
                    f'   printf("%d\\n", (int)sizeof {sym});\n'
                    f'   for (int i = 0; i < (int)sizeof {sym}; i++) printf("%d ", p[i]);\n'
                    f'   printf("\\n");\n{body}   return 0; }}\n')
-    out = fl.host_run(["gcc", *fl.HOST, "-pedantic-errors"], [src], d / "h.exe")
+    out = fl.host_run(["gcc", *fl.HOST], [src], d / "h.exe")
     if out is None:
         return None
     lines = out.split("\n")
