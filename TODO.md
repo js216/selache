@@ -9,15 +9,6 @@
    6.8.4.2: a case label may be anywhere in the body), sweep every
    place that searches a switch body for its labels.
 
-226. [correctness] A volatile read in an inner loop unrolled early
-   is merged with an equal one in the same copy: `va[acc % 2u] =
-   (char)(va[acc % 2u] ^ va[acc % 2u]);` over a volatile char array
-   in a 5-pass loop reads the byte once in each unrolled copy (`R1 =
-   R1 XOR R1`).  volatile_loads names the loads lowering made; the
-   copies' loads get fresh registers, so avail_values takes them for
-   plain loads, and isel's sinking too.  Found by item 154 (per-pass
-   validation, tv fuzz seed 115, cctest_volatile_00000073).
-
 # New items (from fuzzing)
 
 227. [tooling] Two mutation-lane oracle failures, not selcc bugs
