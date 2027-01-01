@@ -1794,6 +1794,8 @@ struct OverLoad {
     /// the instruction running writes, run or not, which closes their
     /// readers' window (`over_moved_in`).
     moved: u16,
+    /// The registers the compute wrote, written over by the load or not.
+    wrote: u16,
 }
 
 /// `Machine::watch`, which a copy of the machine does not take.
@@ -5511,12 +5513,23 @@ impl<'p> Machine<'p> {
     /// and `R14 = PASS R13, S13 = R13` read the loaded R13, with `S13 =
     /// S5`, `S12 = R5` or `R12 <-> S13` the shift's; insn_fuzz seed
     /// 1583153901, block 145; `over_end`, `over_reads`).
+    /// A transfer into the S register of another register the compute
+    /// wrote closes the window of every register written over, the same
+    /// way (the board, 2027-01-01: after `R8 = R11 + R5, R14 = R11 - R5,
+    /// S8 = DM(I1, M0)` with BDCST1, `S14 = R3`, `S14 = R8` or `IF EQ S14
+    /// = R3`, EQ true or false, then `R14 = PASS R8` or `R12 = R8 * R4
+    /// (SSI)` read the loaded R8, and `R12 = PASS R8, S14 = R3` the sum;
+    /// after `S8 = PM(I9, M8)` in its place `R12 = PASS R8, S14 = R3`
+    /// reads the loaded R8; with `S14 = 0x1234`, `S14 = DM(I0, M0)`, `S14
+    /// = S3` or `S6 = R8` there the sum; insn_fuzz seed 47769062, block
+    /// 24).
     fn over_moved_in(&mut self, dst: u32, src: u32) {
         if (dst >> 4) & 0xF != 5 || (src >> 4) & 0xF != 0 {
             return;
         }
         if let Some(o) = self.over.as_mut().filter(|o| o.at != self.instret) {
-            o.moved |= 1 << (dst & 15);
+            let k = dst & 15;
+            o.moved |= if o.mask & 1 << k == 0 && o.wrote & 1 << k != 0 { o.mask } else { 1 << k };
         }
     }
 
@@ -11203,7 +11216,7 @@ impl<'p> Machine<'p> {
         // through I9 (`over_reads`), each register by its own producer.
         let late = (0..16).filter(|&k| prod[k].fp_compute || prod[k].mul).fold(0u16, |m, k| m | 1 << k);
         if mask != 0 {
-            self.over = Some(OverLoad { at: now, mask, made, loaded: self.r, pm: self.bcast_at.1, late, swapped: false, c0: self.cycles, e: 0, own: 0, closed: false, moved: 0 });
+            self.over = Some(OverLoad { at: now, mask, made, loaded: self.r, pm: self.bcast_at.1, late, swapped: false, c0: self.cycles, e: 0, own: 0, closed: false, moved: 0, wrote: written });
         }
     }
 
@@ -26223,6 +26236,37 @@ mod tests {
     fn waits_after_a_broadcast_load_beside_a_conditional_compute_end_its_window() {
         let cc = "IF NE R3 = R2 + R4, S3 = DM(I1, M5)";
         // I1 stepped under a condition: an access through it waits.
+    /// A transfer from an R register into the S register of another
+    /// register the compute wrote closes the window of the one written
+    /// over as a transfer into its own does; into the S register of one
+    /// the compute did not write it does not (the board, 2027-01-01;
+    /// insn_fuzz seed 47769062, block 24).
+    #[test]
+    fn a_move_into_the_s_register_of_the_computes_other_result_closes_the_window() {
+        let at = |ld: &str, mv: &str, rd: &str| {
+            let m = over_run(&["R5 = 0x55", "R3 = 0", "S6 = 0x77", ld, mv, rd]);
+            (m.rf(3), m.rf(10))
+        };
+        let dual = "R3 = R2 + R4, R6 = R2 - R4, S3 = DM(I1, M5)";
+        let loaded = at(dual, "NOP", "NOP").0;
+        assert_ne!(loaded, 0x300);
+        for mv in ["S6 = R5", "S6 = R3", "IF EQ S6 = R5", "R11 = PASS R5, S6 = R5"] {
+            assert_eq!(at(dual, mv, "R10 = PASS R3").1, loaded, "{mv}");
+            assert_eq!(at(dual, mv, "R10 = R3 * R4 (SSI)").1, loaded.wrapping_mul(0x200), "{mv}: a multiply");
+        }
+        for mv in ["NOP", "S6 = 0x1234", "S6 = DM(I0, M4)", "S6 = S5", "S7 = R3"] {
+            assert_eq!(at(dual, mv, "R10 = PASS R3").1, 0x300, "{mv}");
+        }
+        // Its own compute reads the sum still; through I9 the loaded word.
+        assert_eq!(at(dual, "R10 = PASS R3, S6 = R5", "NOP").1, 0x300);
+        let dual9 = "R3 = R2 + R4, R6 = R2 - R4, S3 = PM(I9, M13)";
+        let loaded9 = at(dual9, "NOP", "NOP").0;
+        assert_ne!(loaded9, 0x300);
+        assert_eq!(at(dual9, "R10 = PASS R3, S6 = R5", "NOP").1, loaded9);
+        // With a single add the S register's other is not the compute's.
+        assert_eq!(at("R3 = R2 + R4, S3 = DM(I1, M5)", "S6 = R3", "R10 = PASS R3").1, 0x300);
+    }
+
         let m = over_run(&["R0 = PASS R2", "NOP", cc, "R10 = PASS R3, DM(I1, M5) = R0", "R11 = PASS R3"]);
         assert_eq!((m.rf(10), m.rf(11)), (0x11, 0x11));
         let m = over_run(&["R0 = PASS R2", "NOP", cc, "MODIFY(I1, M5)", "R11 = PASS R3"]);
