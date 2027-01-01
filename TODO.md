@@ -23,26 +23,6 @@
    and look at what the two blocks share (bit-FIFO refill, DAG post-
    modify timing, cache or DMA state left by the block before).
 
-227. [tooling] Two mutation-lane oracle failures, not selcc bugs
-   (main 4eb80e8e2): (a) spe seed 3260721545 (run.py fuzz -s
-   1560543734 -n 643 -p spe) mutates cctest_gcc_pr34099_2, whose
-   functions read an uninitialized local: the host's answer (0x86) is
-   chance; the board and selsim both give 0.  (b) emi
-   seed 3838135120 (fuzz host, -s 3394355545 -n 39 -p emi) retypes
-   strcmpopt_5's sum of strcmp results to signed char: strcmp's
-   magnitude is unspecified, the host libc's small values keep the
-   sum positive, libsel's byte differences (98 + 99) wrap it.  Make
-   the insert/spe/rewrite/emi lanes screen parents and mutants for
-   such programs (the creal harvest's tricks: poisoned stack over
-   several host runs, ASan; no narrowing retype of a value fed by a
-   library call whose result is only sign-specified), and sweep for
-   other corpus parents of either kind.  (c) spe seed 772667415
-   (fuzz host, -s 24793101 -n 298 -p spe) makes gcc_dg_pr104198's
-   assert fail: the host aborts (0x86), libsel's sel_assert_fail
-   exits 99 (0x63), so a mutant failing an assert always mismatches.
-   Give both the same exit (or map one to the other in the lanes'
-   oracle).  Seed 209799523 is (a)'s parent again.
-
 # New items (other)
 
 231. [perf] libsel's math since e57eb18f7 takes 2280 bytes more of a
