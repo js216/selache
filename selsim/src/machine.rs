@@ -2076,6 +2076,15 @@ pub struct Machine<'p> {
     /// The cycle the last exclusive access ended, whose flags a DAG
     /// update under a condition waits for (`cond_dag_update`).
     ex_flags_end: u64,
+    /// Whether a wait for a conditional update pushed `ex_flags_end` a
+    /// cycle short (`dag_wait`): a DAG update under those flags is ready
+    /// a cycle later for an address, not for a read as a register
+    /// (`dag_read_early`).
+    ex_flags_short: bool,
+    /// The DAG registers (`dag_ready`'s numbering) a read as a register
+    /// waits for a cycle less than by DAG_WRITE_STALL alone
+    /// (`ex_flags_short`).
+    dag_read_early: u32,
     /// `dag_ready` as the instruction running now found it, for PEy's
     /// half in SIMD (`simd_y`).
     dag_ready_pre: [u64; 32],
@@ -2552,6 +2561,11 @@ pub struct Machine<'p> {
     /// The I registers `sf_dag_restore` put back to their own values
     /// after PEx's half: (instruction, mask), for PEy's (`simd_y`).
     sf_restored: (u64, u16),
+    /// The DAG registers (`dag_reg`'s numbering) the instruction running
+    /// has written, a post-modify or MODIFY among them, whatever value it
+    /// wrote: one written with the value it held is written all the same
+    /// (`sf_dag_restore`, `xfer_fwd_after`).
+    dag_wrote: u64,
     /// The misses the last instruction to add to `due_early` added:
     /// (that instruction, when they fall due), which do not hold the
     /// next instruction's DAG back (`sf_dag_read`).
@@ -3605,6 +3619,8 @@ impl<'p> Machine<'p> {
             entry_at: (0, 0),
             bit_test_cycle: 0,
             ex_flags_end: 0,
+            ex_flags_short: false,
+            dag_read_early: 0,
             dag_ready_pre: [0; 32],
             dag_written_at: [0; 32],
             dag_waited_on: 0,
@@ -3685,6 +3701,7 @@ impl<'p> Machine<'p> {
             sf_dag_acc_only: 0,
             else_fifo: None,
             sf_restored: (u64::MAX, 0),
+            dag_wrote: 0,
             dues_added: (u64::MAX, Vec::new()),
             fwd_stale: [None, None],
             fwd_force: None,
@@ -5269,15 +5286,18 @@ impl<'p> Machine<'p> {
             }
             1 => {
                 self.i[n] = v;
+                self.dag_wrote |= 1 << n;
                 self.dag_written(n, self.dag_write_stall());
             }
             2 => {
                 self.m[n] = v;
+                self.dag_wrote |= 1 << (16 + n);
                 self.dag_written(16 + n, self.dag_write_stall());
             }
             // B and L take part in forming every address from I.
             3 => {
                 self.l[n] = v;
+                self.dag_wrote |= 1 << (32 + n);
                 self.dag_written(n, self.dag_write_stall());
             }
             // A write of Bn loads In with it too (board: xtest/cases/core/
@@ -5285,6 +5305,7 @@ impl<'p> Machine<'p> {
             4 => {
                 self.b[n] = v;
                 self.i[n] = v;
+                self.dag_wrote |= 1 << n | 1 << (48 + n);
                 self.dag_written(n, self.dag_write_stall());
             }
             5 => {
@@ -6620,14 +6641,22 @@ impl<'p> Machine<'p> {
     /// write no I8, or NOPs and a NOP more, by I8 as not stepped;
     /// insn_fuzz seed 1136943728, block 4).
     fn sf_dag_restore(&mut self, put: Vec<(usize, u32, u32)>, dag_before: &[u32; 64]) {
+        let wrote = self.dag_wrote;
         for k in self.sf_dag.held() {
-            if !put.iter().any(|e| e.0 == k) && self.dag_reg(k) != dag_before[k] {
+            if !put.iter().any(|e| e.0 == k) && (wrote >> k & 1 != 0 || self.dag_reg(k) != dag_before[k]) {
                 self.sf_dag.set(k, None);
             }
         }
         self.sf_restored = (self.instret, 0);
         for (k, v, own) in put {
-            if self.dag_reg(k) == v {
+            // Written, even with the value read (`MODIFY (I8, 0)` or a
+            // step by an M register of 0 from I8 as the DAG read it):
+            // the register holds what was written (the board,
+            // 2027-01-01: BITEXT by 13 from 32, none to two NOPs, `IF NOT
+            // SF MODIFY (I8, M8)` run, two NOPs, then `MODIFY (I8, 0)`
+            // leaves I8 as not stepped; insn_fuzz seed 1736484755, block
+            // 122).
+            if wrote >> k & 1 == 0 && self.dag_reg(k) == v {
                 self.set_dag_reg(k, own);
                 if k < 16 {
                     self.sf_restored.1 |= 1 << k;
@@ -7034,6 +7063,7 @@ impl<'p> Machine<'p> {
         let len = if on { Self::scaled_mod(rev, byte, self.l[n] as i32, 2) } else { 0 };
         let next = addr as i64 + Self::scaled_mod(rev, byte, modv, 2);
         self.i[n] = self.wrap(n, addr as i64, next, len);
+        self.dag_wrote |= 1 << n;
         out
     }
 
@@ -7487,9 +7517,11 @@ impl<'p> Machine<'p> {
         let mut done = false;
         if let Some(s) = swap {
             let written = |g: u32| set == Some(g << 4 | s.n as u32);
+            // Written with the value it had is written too (`dag_wrote`).
+            let wrote = |k: usize| self.dag_wrote >> k & 1 != 0;
             match s.group {
                 1 | 4 => {
-                    if moved || written(1) || written(4) || self.i[s.n] != s.v {
+                    if moved || written(1) || written(4) || wrote(s.n) || self.i[s.n] != s.v {
                         done = true;
                     } else {
                         self.i[s.n] = s.real;
@@ -7499,8 +7531,10 @@ impl<'p> Machine<'p> {
                     }
                 }
                 g => {
+                    let k = if g == 2 { 16 + s.n } else { 32 + s.n };
+                    let w = wrote(k);
                     let r = if g == 2 { &mut self.m[s.n] } else { &mut self.l[s.n] };
-                    if written(g) || *r != s.v {
+                    if written(g) || w || *r != s.v {
                         done = true;
                     } else {
                         *r = s.real;
@@ -7861,6 +7895,7 @@ impl<'p> Machine<'p> {
         let on = self.mode1 & MODE1_CBUFEN != 0 || n == 6 || n == 7;
         let len = if on { Self::scaled_mod(rev, true, self.l[n] as i32, k.trailing_zeros()) } else { 0 };
         self.i[n] = self.wrap(n, addr as i64, next, len);
+        self.dag_wrote |= 1 << n;
         Ok(if rev { addr.reverse_bits() } else { addr })
     }
 
@@ -8419,10 +8454,12 @@ impl<'p> Machine<'p> {
             let k = if width == MemWidth::Sw { 1 } else { 2 };
             let len = Self::scaled_mod(true, true, self.l[n] as i32, k);
             self.i[dst] = self.wrap(n, addr as i64, addr as i64 + Self::scaled_mod(true, true, v, k), len);
+            self.dag_wrote |= 1 << dst;
             return Ok(());
         }
         let len = self.l[n] as i64 * s;
         self.i[dst] = self.wrap(n, addr as i64, addr as i64 + v as i64 * s, len);
+        self.dag_wrote |= 1 << dst;
         Ok(())
     }
 
@@ -8472,7 +8509,8 @@ impl<'p> Machine<'p> {
         // M8) = I0` one cycle; with a NOP between, none).
         if matches!((u >> 4) & 0xF, 1 | 2) {
             let k = (u & 15) as usize + if (u >> 4) & 0xF == 2 { 16 } else { 0 };
-            self.cycles = self.cycles.max(self.dag_ready[k].saturating_sub(Self::DAG_WRITE_STALL));
+            let early = u64::from(self.dag_read_early >> k & 1);
+            self.cycles = self.cycles.max(self.dag_ready[k].saturating_sub(Self::DAG_WRITE_STALL + early));
         }
     }
 
@@ -8481,6 +8519,7 @@ impl<'p> Machine<'p> {
     fn dag_written(&mut self, k: usize, stall: u64) {
         self.dag_hid_hold[k] = None;
         self.dag_ready[k] = self.cycles + 1 + stall;
+        self.dag_read_early &= !(1 << k);
         self.dag_ready_by_cond &= !(1 << k);
         self.dag_ready_by_ex &= !(1 << k);
         self.dag_written_at[k] = self.instret;
@@ -8514,8 +8553,20 @@ impl<'p> Machine<'p> {
             // it (grid g74b: a struct copy's `I12 = R0` four before the
             // next `R0 = PM(1, I12)`, in cctest_gcc_pr82387 and
             // cctest_csmith_3434b062; g74c: a wait two after, a transfer
-            // five or more before, or a MODIFY, still hides).
-            for d in [2, 3] {
+            // five or more before, or a MODIFY, still hides).  A wait for
+            // a conditional update (`cond_dag_update`) hides it four after
+            // too (the board, 2027-01-01, by EMUCLK: `R6 = R1 + R12`, none
+            // or one NOP, `IF NOT AC PM(I8, M9) = R11`, BITEXT, two NOPs,
+            // then `IF NOT SF MODIFY (I8, M8)` waiting one or two cycles
+            // for I8 costs a cycle less than with the miss paid after it,
+            // and a branch's view of SF comes that much sooner: `PM(I8,
+            // M8) = R12` two or one NOPs on steps from I8 as the DAG saw
+            // it; insn_fuzz seed 1736484755, block 122).
+            let by_cond = self.dag_ready_by_cond >> k & 1 != 0;
+            for d in [2, 3, 4] {
+                if d == 4 && !by_cond {
+                    continue;
+                }
                 let Some(access) = self.instret.checked_sub(d) else { continue };
                 let due = access + 5;
                 // Not a one-cycle wait for an exclusive access's flags (the
@@ -8586,6 +8637,7 @@ impl<'p> Machine<'p> {
             // store waiting two cycles beside a miss).
             if self.ex_flags_at == prev {
                 self.ex_flags_end += push + missed;
+                self.ex_flags_short = self.dag_ready_by_cond >> k & 1 != 0;
             }
             self.dag_held += wait;
             if self.dag_ready_by_ex >> k & 1 != 0 {
@@ -8648,9 +8700,23 @@ impl<'p> Machine<'p> {
         // unconditional, nothing; insn_fuzz seed 1447764504, block 71).
         let ex = matches!(cond & 15, 0..=8 | 13) && c.is_none_or(|c| self.ex_flags_end > c);
         let c = if ex { Some(self.ex_flags_end) } else { c };
+        // Under an exclusive access's flags that a wait for such an
+        // update pushed (`ex_flags_short`), an address waits a cycle
+        // more, a read as a register not (the board, 2027-01-01, by
+        // EMUCLK: `R6 = R0 OR R2`, `IF EQ R2 = PM(I8, M9) (SW, EX)`, then
+        // `IF EQ R2 = PM(I8, M8) (SW, EX)` or `IF EQ R9 = PM(I8, M8)`
+        // waiting for I8, then `R9 = PM(I8, M9)`, `PM(0, I8)` or `MODIFY
+        // (I8, M8)` up to three NOPs on waits a cycle more than `R9 = I8`
+        // or `I9 = I8` by four; insn_fuzz seed 1736484983, block 5).
+        let late = u64::from(ex && self.ex_flags_short);
         if let Some(c) = c {
-            if c + COND_TO_DAG > self.dag_ready[k] {
-                self.dag_ready[k] = c + COND_TO_DAG;
+            if c + COND_TO_DAG + late > self.dag_ready[k] {
+                self.dag_ready[k] = c + COND_TO_DAG + late;
+                if late == 1 {
+                    self.dag_read_early |= 1 << k;
+                } else {
+                    self.dag_read_early &= !(1 << k);
+                }
                 self.dag_ready_by_cond |= 1 << k;
                 if ex {
                     self.dag_ready_by_ex |= 1 << k;
@@ -11347,10 +11413,26 @@ impl<'p> Machine<'p> {
     /// Whether a compute's one-cycle operand wait `stall` hides the miss
     /// of the PM access due three on (`compute_op`): a multiply's, or a
     /// wait for a conditional result made just before.
+    /// The multiply's own operands must be what it waits for: beside a
+    /// multiply an ALU operation waiting for a float result does not
+    /// hide the miss (the board, 2027-01-01: `BFFWRP = R1` from 32 to 0,
+    /// `PM(-3, I8) = PX1` missing, `F8 = F10 + F1, F10 = F10 - F1,
+    /// PM(I9, M8) = USTAT2 (LW)`, then `IF SF JUMP (PC, L), ELSE R10 =
+    /// R3 * R5 (SSFR), R6 = R8 + R13, R3 = R8 - R13, R14 = DM(I0, M1)`
+    /// waiting for R8 sees the change and does not jump; insn_fuzz seed
+    /// 1570538955, block 141).
     fn wait_hides_miss(&self, op: &ComputeOp, stall: u64) -> bool {
-        stall == 1
-            && (Self::mul_operands(op).is_some() || self.reads_cond_late(&Self::compute_reads(op)))
-            && self.miss_due_in_3()
+        stall == 1 && (self.mul_waits(op) || self.reads_cond_late(&Self::compute_reads(op))) && self.miss_due_in_3()
+    }
+
+    /// Whether a compute's multiply waits for its own operands.
+    fn mul_waits(&self, op: &ComputeOp) -> bool {
+        let Some((x, y)) = Self::mul_operands(op) else { return false };
+        if matches!(op, ComputeOp::Mul(_)) {
+            return true;
+        }
+        let late = |r: u32| self.producers[(r & 15) as usize].late_for_compute() && self.late_pending(r);
+        late(x) || late(y) || self.mul_near_wait(x, y) > 0
     }
 
     fn compute_op(&mut self, op: &ComputeOp) -> Result<(), String> {
@@ -11471,38 +11553,59 @@ impl<'p> Machine<'p> {
             }
         }
         if let Some((x, y)) = Self::mul_operands(op) {
-            // A register a move filled with a compute's result counts as
-            // made by that compute, and so does one whose S register a
-            // move filled (`made_by_compute`).
-            if let (Some(px), Some(py)) = (self.made_by_compute(x), self.made_by_compute(y)) {
-                // How near: the instructions between, and the operand waits
-                // among them, in which results go on being made (board:
-                // `F10 = F2 * F2` waits a cycle for F2 made two
-                // instructions back, and `F14 = F3 * F3` after it, F3 also
-                // two back, then none), not other waits, which hold them
-                // too (cctest_csmith_47ae4a88: `R0 = R1 * R0 (SSI)`, R1 two
-                // back across a wait for a stack load, waits a cycle).
-                // A wait for the register itself does not count: it is
-                // still being made (the board, 2026-12-25, by EMUCLK: `F3 =
-                // F1 * F4`, `R14 = PASS R3`, which waits a cycle for it,
-                // then `R11 = R3 * R14 (SSI)` waits a cycle more;
-                // `produced_waits`).
-                let near = |(at, waits): (u64, u64)| {
-                    let by_instructions = self.instret - at.min(self.instret);
-                    if by_instructions == 0 {
-                        return 0;
-                    }
-                    by_instructions + self.compute_waits.saturating_sub(waits)
-                };
-                match (near(px), near(py)) {
-                    (1, 1) => stall = stall.max(2),
-                    (2, 2) => return (stall.max(1), stall),
-                    (a, b) if a <= 2 && b <= 2 => stall = stall.max(1),
-                    _ => {}
-                }
+            match self.mul_near_wait(x, y) {
+                2 => stall = stall.max(2),
+                1 if self.mul_near_late(x, y) => return (stall.max(1), stall),
+                1 => stall = stall.max(1),
+                _ => {}
             }
         }
         (stall, stall)
+    }
+
+    /// Whether a multiply of `x` and `y` waits a cycle only for operands
+    /// made two instructions back (`mul_near_wait`), which the
+    /// multiplier makes later on (`operand_waits`).
+    fn mul_near_late(&self, x: u32, y: u32) -> bool {
+        matches!(self.mul_near(x, y), Some((2, 2)))
+    }
+
+    /// The cycles a multiply of `x` and `y` waits for operands computes
+    /// made near before it (`operand_waits`).
+    fn mul_near_wait(&self, x: u32, y: u32) -> u64 {
+        match self.mul_near(x, y) {
+            Some((1, 1)) => 2,
+            Some((a, b)) if a <= 2 && b <= 2 => 1,
+            _ => 0,
+        }
+    }
+
+    /// How near before a multiply of `x` and `y` computes made them,
+    /// when both were (`operand_waits`).
+    fn mul_near(&self, x: u32, y: u32) -> Option<(u64, u64)> {
+        // A register a move filled with a compute's result counts as
+        // made by that compute, and so does one whose S register a move
+        // filled (`made_by_compute`).
+        let (px, py) = (self.made_by_compute(x)?, self.made_by_compute(y)?);
+        // How near: the instructions between, and the operand waits
+        // among them, in which results go on being made (board: `F10 =
+        // F2 * F2` waits a cycle for F2 made two instructions back, and
+        // `F14 = F3 * F3` after it, F3 also two back, then none), not
+        // other waits, which hold them too (cctest_csmith_47ae4a88: `R0 =
+        // R1 * R0 (SSI)`, R1 two back across a wait for a stack load,
+        // waits a cycle).  A wait for the register itself does not
+        // count: it is still being made (the board, 2026-12-25, by
+        // EMUCLK: `F3 = F1 * F4`, `R14 = PASS R3`, which waits a cycle
+        // for it, then `R11 = R3 * R14 (SSI)` waits a cycle more;
+        // `produced_waits`).
+        let near = |(at, waits): (u64, u64)| {
+            let by_instructions = self.instret - at.min(self.instret);
+            if by_instructions == 0 {
+                return 0;
+            }
+            by_instructions + self.compute_waits.saturating_sub(waits)
+        };
+        Some((near(px), near(py)))
     }
 
     /// When, and after how many compute waits, a compute made what data
@@ -11601,6 +11704,26 @@ impl<'p> Machine<'p> {
     /// conditional branch's wait all the same, beside a transfer, a load
     /// or a store or alone (xtest/simcal_mb.py set 227).
     /// An immediate shift whose condition fails, as `not_run_writes`.
+    /// An immediate shift's wait for Rx, a late result, its condition
+    /// true or not, as a compute's (`operand_wait`; the board,
+    /// 2027-01-01, by EMUCLK: after `R6 = R3 * R4 (SSFR)`, `IF SF R13 =
+    /// R13 OR FDEP R6 BY 5:25 (SE)`, `IF SF R13 = LSHIFT R6 BY 3`, `IF SF
+    /// R13 = FEXT R6 BY 3:4`, `IF SF BITDEP R6 BY 3` or `IF SF R13 =
+    /// LSHIFT R6 BY 3, DM(I0, M0) = R2` with SF false costs a cycle as
+    /// when run, in SISD and SIMD; a branch's view of SF a cycle on
+    /// after it comes that much sooner; insn_fuzz seed 907740845, block
+    /// 131).
+    fn imm_shift_wait(&mut self, rx: u32) {
+        let p = self.producers[(rx & 15) as usize];
+        if p.late_for_compute() && self.late_pending(rx) {
+            if self.reads_cond_late(&[rx]) && self.miss_due_in_3() {
+                self.hide_miss_in_3();
+            }
+            self.cycles += 1;
+            self.compute_held += 1;
+        }
+    }
+
     fn imm_shift_not_run(&mut self, shift_type: u8, sub_op: u8, rn: u32, late: bool) {
         for r in Self::imm_shift_writes(shift_type, sub_op, rn) {
             self.producers[(r & 15) as usize] = Producer {
@@ -12618,6 +12741,7 @@ impl<'p> Machine<'p> {
         self.pc = SeqAddr::new(next);
         self.cur_pc = pc;
         self.instret += 1;
+        self.dag_wrote = 0;
         self.sync_banks();
         if let Some((ready, charge)) = self.l2b_pending.take() {
             // The last L2 instruction's hidden fetch charge: paid in full
@@ -13207,6 +13331,17 @@ impl<'p> Machine<'p> {
                 // against none; with NOPs after the PM loop, its misses
                 // paid before the write, as with no PM loop).
                 let exited = looped && !self.loops.iter().any(|l| l.run + 1 == run);
+                // The cycle an update under pushed exclusive flags is late
+                // by (`ex_flags_short`) the miss covers at a use (the
+                // board, 2027-01-01, by EMUCLK: the pair of conditional
+                // PM loads through I8, three NOPs, then `R9 = PM(I8, M9)`
+                // on which the first load's miss falls costs what it does
+                // right after the pair; insn_fuzz seed 1736484983, block 5).
+                let early = self.dag_read_early;
+                for k in (0..32).filter(|&k| uses(k) && early >> k & 1 != 0) {
+                    self.dag_read_early &= !(1 << k);
+                    self.dag_ready[k] = self.dag_ready[k].saturating_sub(1);
+                }
                 for k in 0..32 {
                     if self.dag_ready[k] < self.cycles {
                         continue;
@@ -13727,6 +13862,7 @@ impl<'p> Machine<'p> {
             }
             self.ex_flags_at = self.instret;
             self.ex_flags_end = self.cycles;
+            self.ex_flags_short = false;
         }
         if Self::uses_pm_bus(&instr) {
             self.pm_bus_at = self.instret;
@@ -15429,6 +15565,7 @@ impl<'p> Machine<'p> {
                 self.i[7] = self.i[6];
                 let saved = self.read32(self.i[6])?;
                 self.i[6] = saved;
+                self.dag_wrote |= 1 << 6 | 1 << 7;
             }
             LoadImm { ureg, value } => {
                 self.dag_immediate = true;
@@ -15957,6 +16094,7 @@ impl<'p> Machine<'p> {
                     self.dag_wait(n);
                     let base = self.dag_i(n, true);
                     self.i[(dst & 15) as usize] = base.wrapping_add(value as u32).reverse_bits();
+                    self.dag_wrote |= 1 << (dst & 15);
                 } else {
                     self.modify((i_reg & 15) as usize, (dst & 15) as usize, value, width)?;
                 }
@@ -16469,6 +16607,7 @@ impl<'p> Machine<'p> {
                 self.frame_ready[0] = self.dag_ready[6];
                 self.set_r40(2, (self.i[6] as u64) << 8);
                 self.i[6] = self.i[7];
+                self.dag_wrote |= 1 << 6;
                 if !delayed {
                     return Err("CJUMP without (DB)".into());
                 }
@@ -16665,8 +16804,10 @@ impl<'p> Machine<'p> {
                     // B2W or W2B of a B register leaves I as it is.
                     if breg {
                         self.b[d] = r;
+                        self.dag_wrote |= 1 << (48 + d);
                     } else {
                         self.i[d] = r;
+                        self.dag_wrote |= 1 << d;
                         self.cond_dag_update(cond, d);
                     }
                 } else {
@@ -16867,14 +17008,7 @@ impl<'p> Machine<'p> {
                     &Self::imm_shift_writes(shift_type, sub_op, rn),
                 );
                 if self.cond(cond)? {
-                    let p = self.producers[(rx & 15) as usize];
-                    if p.late_for_compute() && self.late_pending(rx) {
-                        if self.reads_cond_late(&[rx]) && self.miss_due_in_3() {
-                            self.hide_miss_in_3();
-                        }
-                        self.cycles += 1;
-                        self.compute_held += 1;
-                    }
+                    self.imm_shift_wait(rx);
                     let reads = Self::imm_shift_reads(shift_type, sub_op, rn, rx);
                     self.fwd_read(&Self::imm_shift_writes(shift_type, sub_op, rn), &reads, &reads, true, false, |m| m.imm_shift(shift_type, sub_op, imm, rn, rx, data_hi))?;
                     self.set_flags(&[FLAGS_SHIFT]);
@@ -16882,6 +17016,7 @@ impl<'p> Machine<'p> {
                         self.mark_cond_late();
                     }
                 } else {
+                    self.imm_shift_wait(rx);
                     self.imm_shift_not_run(shift_type, sub_op, rn, late);
                 }
             }
@@ -16925,14 +17060,7 @@ impl<'p> Machine<'p> {
                     // R1 + R2; IF EQ R12 = LSHIFT R13 BY 2, DM(I0, M1) = R9`,
                     // then a store through I0 waits five cycles).
                     self.cond_dag_update(cond, n);
-                    let p = self.producers[(rx & 15) as usize];
-                    if p.late_for_compute() && self.late_pending(rx) {
-                        if self.reads_cond_late(&[rx]) && self.miss_due_in_3() {
-                            self.hide_miss_in_3();
-                        }
-                        self.cycles += 1;
-                        self.compute_held += 1;
-                    }
+                    self.imm_shift_wait(rx);
                     let reads = Self::imm_shift_reads(shift_type, sub_op, rn, rx);
                     self.fwd_read(&Self::imm_shift_writes(shift_type, sub_op, rn), &reads, &reads, true, false, |m| m.imm_shift(shift_type, sub_op, imm, rn, rx, len_hi))?;
                     self.set_flags(&[FLAGS_SHIFT]);
@@ -16946,6 +17074,7 @@ impl<'p> Machine<'p> {
                 } else {
                     self.dag_wait(16 + (m_reg & 15) as usize);
                     self.access_not_run(cond, (i_reg & 15) as usize, self.m[(m_reg & 15) as usize] as i32, true, write);
+                    self.imm_shift_wait(rx);
                     self.imm_shift_not_run(shift_type, sub_op, rn, late);
                 }
             }
@@ -30563,5 +30692,132 @@ mod tests {
         for (mid, want) in rows {
             assert_eq!((0..4).filter(|&n| jumped(mid, n)).count(), want, "{mid:?}");
         }
+    }
+
+    /// A write of an I register with the value the DAG reads it as is a
+    /// write all the same: `MODIFY (I8, 0)`, `MODIFY (I8, M9)` or a post-
+    /// modify by M9 of 0 while a MODIFY under NOT SF reads otherwise
+    /// leaves I8 as the DAG read it, not stepped; a read of I8 as a
+    /// register, which writes nothing, leaves its own value (the board,
+    /// 2027-01-01: from 32 `R5 = BITEXT 13`, none to three NOPs, `IF NOT SF
+    /// MODIFY (I8, M8)` run, two NOPs, then the write; insn_fuzz seed
+    /// 1736484755, block 122).
+    #[test]
+    fn a_dag_write_of_the_value_read_is_a_write() {
+        let left = |k: usize, tail: &str| {
+            let mut v = vec!["I8 = 0x2C2B10", "M8 = 1", "M9 = 0", "BFFWRP = 32", "NOP", "NOP", "NOP", "NOP", "NOP", "NOP", "R5 = BITEXT 13"];
+            v.extend(std::iter::repeat("NOP").take(k));
+            v.extend(["IF NOT SF MODIFY (I8, M8)", "NOP", "NOP", tail, "NOP", "NOP", "NOP", "NOP", "NOP", "NOP", "NOP", "NOP"]);
+            run(&v).i[8] - 0x2C2B10
+        };
+        for k in 0..4 {
+            for tail in ["MODIFY (I8, 0)", "MODIFY (I8, M9)", "R0 = PM(I8, M9)", "R0 = I8"] {
+                let want = u32::from(k == 3 || tail == "R0 = I8");
+                assert_eq!(left(k, tail), want, "k{k} {tail}");
+            }
+        }
+    }
+
+    /// A wait for a conditional step of I8 four instructions after the PM
+    /// store that made it hides the store's conflict miss, and a branch's
+    /// view of SF comes that much sooner (the board, 2027-01-01, by
+    /// EMUCLK: `R6 = R1 + R12`, a NOP before or after it, `IF NOT AC
+    /// PM(I8, M9) = R11` run and missing, `R5 = BITEXT R8` from 32 to 19,
+    /// two NOPs, `IF NOT SF MODIFY (I8, M8)` waiting for I8, t NOPs, then
+    /// `PM(I8, M8) = R12` stores by I8 as the DAG saw it, not stepped, up
+    /// to the t given; insn_fuzz seed 1736484755, block 122).
+    #[test]
+    fn a_wait_for_a_conditional_step_four_on_hides_the_miss() {
+        let r = |setter: [&str; 2], t: usize| {
+            let mut v = vec!["I8 = 0x2C2B10", "M8 = 1", "M9 = -1", "R8 = 13", "BFFWRP = 32", "NOP", "NOP", "NOP", "NOP", "NOP", "NOP", "NOP", "R14 = EMUCLK"];
+            v.extend(setter);
+            v.extend(["IF NOT AC PM(I8, M9) = R11", "R5 = BITEXT R8", "NOP", "NOP", "IF NOT SF MODIFY (I8, M8)"]);
+            v.extend(std::iter::repeat("NOP").take(t));
+            v.extend(["PM(I8, M8) = R12", "R15 = EMUCLK", "NOP", "NOP", "NOP", "NOP", "NOP", "NOP", "NOP", "NOP"]);
+            let m = run(&v);
+            (m.rf(15) - m.rf(14), m.i[8] - 0x2C2B10)
+        };
+        let early = ["R6 = R1 + R12", "NOP"];
+        let late = ["NOP", "R6 = R1 + R12"];
+        // (cycles, I8's step): back a word and on a word as the DAG saw
+        // it, a byte more as stepped.
+        assert_eq!(r(early, 0), (11, 0));
+        assert_eq!(r(early, 1), (12, 0));
+        assert_eq!(r(early, 2), (13, 0));
+        assert_eq!(r(early, 3), (14, 1));
+        assert_eq!(r(late, 0), (12, 0));
+        assert_eq!(r(late, 1), (13, 0));
+        assert_eq!(r(late, 2), (14, 1));
+    }
+
+    /// An immediate shift whose condition fails waits for a late Rx as
+    /// one that runs (the board, 2027-01-01, by EMUCLK: after `R6 = R3 *
+    /// R4 (SSFR)`, with SF clear, in SISD; insn_fuzz seed 907740845,
+    /// block 131).
+    #[test]
+    fn an_immediate_shift_not_run_waits_for_its_operand() {
+        let clk = |shift: &str| {
+            let m = run(&["I0 = 0x2C2B10", "R14 = EMUCLK", "R6 = R3 * R4 (SSFR)", shift, "R15 = EMUCLK"]);
+            m.rf(15) - m.rf(14)
+        };
+        assert_eq!(clk("NOP"), 3);
+        assert_eq!(clk("IF SF R13 = R13 + 1"), 3);
+        for shift in ["R13 = LSHIFT R6 BY 3", "IF SF R13 = LSHIFT R6 BY 3", "IF SF R13 = R13 OR FDEP R6 BY 5:25 (SE)", "IF SF R13 = FEXT R6 BY 3:4",
+                      "IF SF BITDEP R6 BY 3", "IF SF R13 = LSHIFT R6 BY 3, DM(I0, M0) = R2"] {
+            assert_eq!(clk(shift), 4, "{shift}");
+        }
+    }
+
+    /// A conditional update under an exclusive access's flags that a
+    /// wait for the same kind of update pushed is ready a cycle later
+    /// for an address than by the push, not for a read as a register,
+    /// and a miss falling on the use covers that cycle (the board,
+    /// 2027-01-01, by EMUCLK: `R6 = R0 OR R2` not zero, `IF EQ R2 =
+    /// PM(I8, M9) (SW, EX)` and `IF EQ R2 = PM(I8, M8) (SW, EX)` not run,
+    /// then the use n NOPs on;
+    /// insn_fuzz seed 1736484983, block 5; VISA code).
+    #[test]
+    fn a_pushed_exclusive_update_holds_an_address_a_cycle() {
+        let clk = |n: usize, used: &str| {
+            // Entered by a jump, as the harness enters its blocks.
+            let head = ["I8 = 0x2C2B10", "M8 = 1", "M9 = -1", "M13 = 0", "I12 = 0x120000", "R2 = 0x55", "NOP", "NOP", "NOP", "NOP", "NOP", "NOP", "NOP", "NOP", "JUMP (M13, I12)"];
+            let to = 0x12_0000 + head.iter().map(|t| laid_out_len(t)).sum::<u32>();
+            let jump = format!("I12 = 0x{to:X}");
+            let mut v: Vec<&str> = head.to_vec();
+            v[4] = &jump;
+            v.extend(["R14 = EMUCLK", "R6 = R0 OR R2", "IF EQ R2 = PM(I8, M9) (SW, EX)", "IF EQ R2 = PM(I8, M8) (SW, EX)"]);
+            v.extend(std::iter::repeat("NOP").take(n));
+            v.extend([used, "R15 = EMUCLK"]);
+            let p = Box::leak(Box::new(program_laid_out(0x12_0000, &v)));
+            let mut m = zeroed(p);
+            m.mode1 = 0x100_A000;
+            fill_conflict_cache(&mut m);
+            assert_eq!(m.run(10_000), Stop::Halted);
+            m.rf(15) - m.rf(14)
+        };
+        // The rows whose cycles do not hang on where earlier misses fall
+        // (the conflict cache as the harness left it).
+        let rows = [(0, "R9 = I8", 12), (1, "R9 = I8", 12), (1, "MODIFY (I8, M8)", 15), (0, "R9 = PM(I8, M9)", 16), (4, "R9 = PM(I8, M9)", 17)];
+        for (n, used, want) in rows {
+            assert_eq!(clk(n, used), want, "{n} NOPs, {used}");
+        }
+    }
+
+    /// Beside a multiply an ALU operation's wait for a float result does
+    /// not hide a PM miss as the multiply's own wait would: a branch's
+    /// ELSE compute waiting so tests SF after the miss (the board,
+    /// 2027-01-01: `BFFWRP = R1` from 32 to 0, a PM store, `F8 = F10 +
+    /// F1, ...`, then `IF SF JUMP (PC, L), ELSE R10 = R3 * R5 (SSFR), R6
+    /// = R8 + R13, R3 = R8 - R13, ...` sees the change; with a DM store,
+    /// or R9 for R8, not; insn_fuzz seed 1570538955, block 141).
+    #[test]
+    fn an_alu_wait_beside_a_multiply_does_not_hide_a_pm_miss() {
+        let sf = |acc: &str, rx: &str| {
+            let j = format!("IF SF JUMP (PC, 3), ELSE R10 = R3 * R5 (SSFR), R6 = {rx} + R13, R3 = {rx} - R13");
+            let v = ["I8 = 0x2C0010", "M8 = 0", "I0 = 0x2C2AF8", "M1 = 0", "R9 = 5", "R5 = 0", "BFFWRP = 63", "NOP", "NOP", "NOP", "NOP", "NOP",
+                     "BFFWRP = R5", "NOP", acc, "F8 = F10 + F1", &j, "R15 = 1", "NOP", "NOP"];
+            run(&v).rf(15)
+        };
+        assert_eq!([sf("PM(I8, M8) = R1", "R8"), sf("DM(I0, M1) = R1", "R8"), sf("PM(I8, M8) = R1", "R9")], [1, 0, 0]);
     }
 }
