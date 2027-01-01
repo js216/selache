@@ -423,6 +423,25 @@ fn an_inlined_trailing_return_returns_from_the_helper_only() {
     assert_eq!(exec(src), 1000 + 10 + 9);
 }
 
+/// A pointer to a compound literal read only at constant indices keeps
+/// no storage; taking an element's address gives it some after all
+/// (`*&q[1]` and `&q[2]` found no `q`).
+#[test]
+fn an_address_of_a_literal_alias_element_has_storage() {
+    let src = "static volatile int v = 5;
+               int main(void) {
+                   int a = v, s = 0, j;
+                   for (j = 0; j < 2; j++) {
+                       int *q = (int[]){a, 7, -3};
+                       int *r = &q[2];
+                       s += q[0] + *&q[1] + *r;
+                   }
+                   { int *q = (int[]){a, 1}; s = s * 10 + *&q[1]; }
+                   return s;
+               }";
+    assert_eq!(exec(src), (2 * (5 + 7 - 3)) * 10 + 1);
+}
+
 /// A call's result kept across a second call.
 #[test]
 fn a_call_result_survives_another_call() {

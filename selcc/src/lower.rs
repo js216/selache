@@ -13535,8 +13535,10 @@ fn expr_uses_alias_only_as_const_index(name: &str, expr: &Expr) -> bool {
         | Expr::PreDec(operand)
         | Expr::PostInc(operand)
         | Expr::PostDec(operand) => !expr_mentions_ident(name, operand),
+        // An address needs storage, which the alias has none of: `*&q[1]`
+        // and `&q[1]` found no `q` to take it from.
+        Expr::AddrOf(operand) => !expr_mentions_ident(name, operand),
         Expr::Unary { operand, .. }
-        | Expr::AddrOf(operand)
         | Expr::Deref(operand)
         | Expr::Cast(_, operand) => expr_uses_alias_only_as_const_index(name, operand),
         Expr::Binary { lhs, rhs, .. } | Expr::Comma(lhs, rhs) => {
