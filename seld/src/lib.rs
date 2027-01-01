@@ -236,7 +236,7 @@ pub fn link(opts: &cli::Options) -> error::Result<LinkOutput> {
         // is a hard link error.
         let mut pulled_this_pass = 0usize;
         for sym in &live_undef {
-            if let Some(obj) = libs::pull_member_for_symbol(&mut archives, sym, tab.is_code(sym)) {
+            if let Some(obj) = libs::pull_member_for_symbol(&mut archives, sym, tab.is_code(sym))? {
                 if opts.trace || opts.trace_full {
                     eprintln!("  {}", obj.path);
                 }
@@ -309,7 +309,7 @@ pub fn link(opts: &cli::Options) -> error::Result<LinkOutput> {
         &ldf,
         &symtab,
         entry_name,
-    )?;
+    );
 
     // Layout
     if opts.verbose {

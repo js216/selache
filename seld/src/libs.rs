@@ -179,7 +179,15 @@ pub fn load_crt_objects(
 /// the same object does not re-pull it.  A `code` reference (see
 /// [`resolve::SymbolTable::lookup`]) takes no member whose definition
 /// under another spelling is a variable: that would not satisfy it.
-pub fn pull_member_for_symbol(archives: &mut [LoadedArchive], symbol: &str, code: bool) -> Option<InputObject> {
+///
+/// A member the symbol index names that is no object it can read is an
+/// error, not a member passed over: the symbol would be left undefined
+/// with no word of why.
+pub fn pull_member_for_symbol(
+    archives: &mut [LoadedArchive],
+    symbol: &str,
+    code: bool,
+) -> Result<Option<InputObject>> {
     // Build the list of name variants once per request. The same
     // archive scan then checks each variant against each archive in
     // declaration order.
@@ -206,18 +214,15 @@ pub fn pull_member_for_symbol(archives: &mut [LoadedArchive], symbol: &str, code
             }
             let member = &ar.archive.members[member_idx];
             let synthetic_path = format!("{}({})", ar.path.to_string_lossy(), member.name);
-            let Ok(obj) = resolve::load_object(&synthetic_path, member.data.clone()) else {
-                ar.pulled[member_idx] = true;
-                break;
-            };
+            let obj = resolve::load_object(&synthetic_path, member.data.clone())?;
             if code && candidate != symbol && resolve::defines_data(&obj, candidate) {
                 continue;
             }
             ar.pulled[member_idx] = true;
-            return Some(obj);
+            return Ok(Some(obj));
         }
     }
-    None
+    Ok(None)
 }
 
 #[cfg(test)]

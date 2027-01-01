@@ -649,11 +649,13 @@ fn allocate_reserve(
         // itself: fall back to low-end placement so the link does
         // not silently truncate.
         if aligned_unit < cursor.current {
+            // What it takes is its length and the gap its alignment
+            // leaves above it.
             let remaining = end_exclusive.saturating_sub(cursor.current);
             return Err(Error::LayoutOverflow {
                 section: r.name.clone(),
                 segment: cursor.name.clone(),
-                requested: length_units,
+                requested: end_exclusive - aligned_unit,
                 remaining,
             });
         }
@@ -960,11 +962,9 @@ fn place_output_section(
                 let spills = named_later(later, &obj.path, sec_name, variables);
                 let addr = match cursor.allocate(alloc_size, effective_align, held_units(true), &out_sec.name) {
                     Ok(addr) => addr,
-                    Err(Error::LayoutOverflow { .. }) if spills => continue,
-                    Err(Error::LayoutOverflow { .. }) => {
-                        cursor.allocate(alloc_size, effective_align, held_units(false), &out_sec.name)?
-                    }
-                    Err(e) => return Err(e),
+                    // An overflow, the one error `allocate` makes.
+                    Err(_) if spills => continue,
+                    Err(_) => cursor.allocate(alloc_size, effective_align, held_units(false), &out_sec.name)?,
                 };
 
                 let word = match word {

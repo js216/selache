@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Jakob Kastelic
 
 use selelf::elf::{
-    self, Elf32Rela, R_SHARC_ADDR32, R_SHARC_ADDR_VAR, R_SHARC_DATA16, R_SHARC_DATA32,
+    Elf32Rela, R_SHARC_ADDR32, R_SHARC_ADDR_VAR, R_SHARC_DATA16, R_SHARC_DATA32,
     R_SHARC_DATA6, R_SHARC_DATA7, R_SHARC_DM_ADDR32, R_SHARC_NONE, R_SHARC_PCREL, R_SHARC_PM24,
     R_SHARC_EXPR_ADD, R_SHARC_EXPR_CONST, R_SHARC_EXPR_PUSH, R_SHARC_EXPR_SUB, R_SHARC_PM32,
     R_SHARC_PM_LOOP16, R_SHARC_PM_PCREL24, R_SHARC_PM_PCREL6, SHN_UNDEF, SHT_REL, SHT_RELA,
@@ -200,6 +200,17 @@ fn compute_reloc_value(
     }
 }
 
+/// The bytes of the field a relocation of type `rela_type` patches,
+/// from its offset: a data word's or the 48-bit instruction's.
+fn field_bytes(rela_type: u32) -> usize {
+    match rela_type {
+        R_SHARC_DATA6 | R_SHARC_DATA7 => 1,
+        R_SHARC_DATA16 => 2,
+        R_SHARC_PM24 | R_SHARC_PM32 | R_SHARC_PM_PCREL24 | R_SHARC_PM_LOOP16 | R_SHARC_PM_PCREL6 => 6,
+        _ => 4,
+    }
+}
+
 /// Patch section data with a relocated value according to relocation
 /// type and effect. This function is only reachable for relocation
 /// types that `compute_reloc_value` has already accepted, so the
@@ -211,24 +222,16 @@ fn patch_reloc(data: &mut [u8], offset: usize, rela_type: u32, value: u32, effec
     }
     match rela_type {
         R_SHARC_ADDR32 | R_SHARC_DATA32 | R_SHARC_DM_ADDR32 | R_SHARC_ADDR_VAR | R_SHARC_PCREL => {
-            if offset + 4 <= data.len() {
-                data[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
-            }
+            data[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
         }
         R_SHARC_DATA16 => {
-            if offset + 2 <= data.len() {
-                data[offset..offset + 2].copy_from_slice(&(value as u16).to_le_bytes());
-            }
+            data[offset..offset + 2].copy_from_slice(&(value as u16).to_le_bytes());
         }
         R_SHARC_DATA6 => {
-            if offset < data.len() {
-                data[offset] = (data[offset] & 0xc0) | (value as u8 & 0x3f);
-            }
+            data[offset] = (data[offset] & 0xc0) | (value as u8 & 0x3f);
         }
         R_SHARC_DATA7 => {
-            if offset < data.len() {
-                data[offset] = (data[offset] & 0x80) | (value as u8 & 0x7f);
-            }
+            data[offset] = (data[offset] & 0x80) | (value as u8 & 0x7f);
         }
         R_SHARC_PM24 => patch_pm24(data, offset, value),
         R_SHARC_PM32 => patch_pm32(data, offset, value),
@@ -249,9 +252,6 @@ fn patch_reloc(data: &mut [u8], offset: usize, rela_type: u32, value: u32, effec
 /// bytes 0..1 is preserved. Used by both `Rn=imm32` loads and the
 /// `dm(i7,m7)=imm32` software-branch-return slot.
 fn patch_pm32(data: &mut [u8], offset: usize, value: u32) {
-    if offset + 6 > data.len() {
-        return;
-    }
     data[offset + 2] = ((value >> 24) & 0xff) as u8;
     data[offset + 3] = ((value >> 16) & 0xff) as u8;
     data[offset + 4] = ((value >> 8) & 0xff) as u8;
@@ -264,9 +264,6 @@ fn patch_pm32(data: &mut [u8], offset: usize, value: u32) {
 /// signed delta in big-endian order. Used by conditional branches
 /// (`if cc jump (pc, N)`), including delayed variants.
 fn patch_pm_pcrel24(data: &mut [u8], offset: usize, value: u32) {
-    if offset + 6 > data.len() {
-        return;
-    }
     // A DO loop's mode, bit 23, is no part of its offset: an `(F)` loop
     // to a label in another section used to lose it.
     let keep = if is_do_loop(data, offset) { data[offset + 3] & 0x80 } else { 0 };
@@ -287,9 +284,6 @@ fn is_do_loop(data: &[u8], offset: usize) -> bool {
 /// 4..5 hold bits 15..0 of the signed delta in big-endian order.
 /// Used by `do (pc, N) until lce` loop-setup instructions.
 fn patch_pm_loop16(data: &mut [u8], offset: usize, value: u32) {
-    if offset + 6 > data.len() {
-        return;
-    }
     data[offset + 4] = ((value >> 8) & 0xff) as u8;
     data[offset + 5] = (value & 0xff) as u8;
 }
@@ -303,9 +297,6 @@ fn patch_pm_loop16(data: &mut [u8], offset: usize, value: u32) {
 /// and must be preserved. Bytes 0, 3, 4, and 5 are untouched: they
 /// hold the major opcode and the compute-operation operands.
 fn patch_pm_pcrel6(data: &mut [u8], offset: usize, value: u32) {
-    if offset + 6 > data.len() {
-        return;
-    }
     let field = (value & 0x3f) as u8;
     let low5 = field & 0x1f;
     let sign = (field >> 5) & 0x01;
@@ -324,9 +315,6 @@ fn patch_pm_pcrel6(data: &mut [u8], offset: usize, value: u32) {
 /// The upper 8 bits of the middle word carry opcode and flag fields
 /// (for example the delayed-branch bit) and are preserved.
 fn patch_pm24(data: &mut [u8], offset: usize, value: u32) {
-    if offset + 6 > data.len() {
-        return;
-    }
     // Middle word bytes: [offset+2] = opcode/flag high byte (preserve),
     // [offset+3] = target[23:16].
     data[offset + 3] = ((value >> 16) & 0xff) as u8;
@@ -380,14 +368,7 @@ pub fn apply_relocations(
                     continue;
                 }
 
-                if sym_idx >= syms.len() {
-                    return Err(Error::Relocation(format!(
-                        "relocation references symbol index {sym_idx} but only {} symbols in {}",
-                        syms.len(),
-                        obj.path
-                    )));
-                }
-
+                // `load_object` checked that the symbol is in the table.
                 let (sym, sym_name) = &syms[sym_idx];
 
                 // Resolve the symbol's final address; the two expression
@@ -408,7 +389,7 @@ pub fn apply_relocations(
                         .map(|(a, _)| a)
                         .ok_or_else(|| {
                             Error::Relocation(format!(
-                                "symbol `{sym_name}` resolved but no placed section found"
+                                "symbol `{sym_name}` is in a section the link does not place"
                             ))
                         })?
                 } else if sym.st_shndx == selelf::elf::SHN_ABS {
@@ -419,7 +400,7 @@ pub fn apply_relocations(
                     // A local symbol: its own section in this object.
                     let sec_idx = sym.st_shndx as usize;
                     find_symbol_address(obj_idx, sec_idx, sym.st_value, placed, &index).ok_or_else(
-                        || Error::Relocation(format!("symbol `{sym_name}` section not placed")),
+                        || Error::Relocation(format!("symbol `{sym_name}` of {} is in a section the link does not place", obj.path)),
                     )?
                 };
 
@@ -480,6 +461,12 @@ pub fn apply_relocations(
                     &section_name,
                     &obj.path,
                 )?;
+                if offset + field_bytes(rela_type) > placed[site_ps_idx].data.len() {
+                    return Err(Error::Relocation(format!(
+                        "relocation at offset 0x{:x} of `{section_name}` in {} is past its end",
+                        rela.r_offset, obj.path
+                    )));
+                }
                 patch_reloc(
                     &mut placed[site_ps_idx].data,
                     offset,
@@ -559,36 +546,11 @@ fn patch_word(word: &mut [u8], le: bool, rela_type: u32, value: u32, effect: Rel
 /// Collect relocation entries grouped by the section they apply to.
 /// Each entry is (target_section_index, relocations_for_that_section).
 fn collect_relas(obj: &InputObject) -> Vec<(usize, Vec<Elf32Rela>)> {
-    let mut groups = Vec::new();
-    for sec in &obj.sections {
-        if sec.sh_type != SHT_RELA {
-            continue;
-        }
-        let target_sec_idx = sec.sh_info as usize;
-        let off = sec.sh_offset as usize;
-        let sz = sec.sh_size as usize;
-        let entsize = if sec.sh_entsize > 0 {
-            sec.sh_entsize as usize
-        } else {
-            12
-        };
-
-        if off + sz > obj.data.len() {
-            continue;
-        }
-
-        let nrelas = sz / entsize;
-        let mut entries = Vec::new();
-        for j in 0..nrelas {
-            let roff = off + j * entsize;
-            if roff + entsize > obj.data.len() {
-                break;
-            }
-            entries.push(elf::parse_rela(&obj.data[roff..], obj.endian));
-        }
-        groups.push((target_sec_idx, entries));
-    }
-    groups
+    obj.sections
+        .iter()
+        .filter(|sec| sec.sh_type == SHT_RELA)
+        .map(|sec| (sec.sh_info as usize, obj.relas(sec).collect()))
+        .collect()
 }
 
 /// Convert a relocation `r_offset` into a byte offset within the

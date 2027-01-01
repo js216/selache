@@ -14,6 +14,8 @@ pub enum Error {
     NoOutput,
     NoLdf,
     Parse(String),
+    /// An input object that cannot be read: its path, then what is wrong.
+    Object(String),
     UnresolvedSymbol(String),
     DuplicateSymbol {
         name: String,
@@ -49,6 +51,7 @@ impl fmt::Display for Error {
             Error::NoOutput => write!(f, "no output file specified (-o)"),
             Error::NoLdf => write!(f, "no LDF file specified (-T)"),
             Error::Parse(msg) => write!(f, "LDF parse error: {msg}"),
+            Error::Object(msg) => write!(f, "{msg}"),
             Error::UnresolvedSymbol(name) => {
                 write!(f, "unresolved symbol: `{name}`")
             }

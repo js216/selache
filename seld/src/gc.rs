@@ -4,7 +4,6 @@
 
 use selelf::elf::{self, SHT_NOBITS, SHT_PROGBITS, SHT_RELA};
 
-use crate::error::{Error, Result};
 use crate::ldf_ast::Ldf;
 use crate::resolve::{self, InputObject};
 
@@ -59,16 +58,15 @@ impl LiveSections {
 /// 3. Iterate to fixed point. The loop terminates because the live
 ///    set grows monotonically in a finite universe.
 ///
-/// A relocation whose `sym_idx` is out of range for the home object's
-/// symbol table is a hard error: that is corruption, not a natural
-/// GC edge case, and must surface loudly.
+/// Every relocation names a symbol of its object's table: `load_object`
+/// refused an object with one that does not.
 pub fn compute_liveness(
     objects: &[InputObject],
     num_command_line_objects: usize,
     ldf: &Ldf,
     symtab: &resolve::SymbolTable,
     entry_name: Option<&str>,
-) -> Result<LiveSections> {
+) -> LiveSections {
     // Allocate a dense liveness matrix: one boolean per (object,
     // section) pair. Non-content sections (symbol tables, string
     // tables, relocation tables, null section zero) are never placed
@@ -195,29 +193,7 @@ pub fn compute_liveness(
                 if home_idx >= live[obj_idx].len() || !live[obj_idx][home_idx] {
                     continue;
                 }
-                let off = rela_sec.sh_offset as usize;
-                let sz = rela_sec.sh_size as usize;
-                let entsize = if rela_sec.sh_entsize > 0 {
-                    rela_sec.sh_entsize as usize
-                } else {
-                    12
-                };
-                if off + sz > obj.data.len() {
-                    return Err(Error::Relocation(format!(
-                        "relocation section out of bounds in `{}`",
-                        obj.path
-                    )));
-                }
-                let nrelas = sz / entsize;
-                for j in 0..nrelas {
-                    let roff = off + j * entsize;
-                    if roff + entsize > obj.data.len() {
-                        return Err(Error::Relocation(format!(
-                            "truncated relocation entry in `{}`",
-                            obj.path
-                        )));
-                    }
-                    let rela = elf::parse_rela(&obj.data[roff..], obj.endian);
+                for rela in obj.relas(rela_sec) {
                     let sym_idx = (rela.r_info >> 8) as usize;
                     let reloc_type = rela.r_info & 0xff;
                     if reloc_type == 0 {
@@ -225,13 +201,7 @@ pub fn compute_liveness(
                         // to mark live. Skip silently.
                         continue;
                     }
-                    if sym_idx >= syms.len() {
-                        return Err(Error::Relocation(format!(
-                            "relocation sym_idx {sym_idx} out of range ({}) in `{}`",
-                            syms.len(),
-                            obj.path
-                        )));
-                    }
+                    // `load_object` checked that the symbol is in the table.
                     let (sym, name) = &syms[sym_idx];
                     if resolve::binds_by_name(sym) {
                         // A global: resolve via the global symbol
@@ -263,7 +233,7 @@ pub fn compute_liveness(
         }
     }
 
-    Ok(LiveSections { live })
+    LiveSections { live }
 }
 
 /// Look up `name` in the global symbol table (trying aliases), then
@@ -472,7 +442,7 @@ mod tests {
         let symtab = make_symtab(&[("live_sym", 0, 1), ("dead_sym", 1, 1)]);
         let ldf = make_ldf(&[]);
         let objects = vec![a, b];
-        let live = compute_liveness(&objects, 1, &ldf, &symtab, None).unwrap();
+        let live = compute_liveness(&objects, 1, &ldf, &symtab, None);
         assert!(
             live.is_live(0, 1),
             "X in command-line object A must be live"
@@ -524,7 +494,7 @@ mod tests {
         let objects = vec![a_obj, b_obj, c_obj];
         // Pass zero command-line objects so nothing is forced live
         // by object position; the entry symbol is the only root.
-        let live = compute_liveness(&objects, 0, &ldf, &symtab, Some("entry")).unwrap();
+        let live = compute_liveness(&objects, 0, &ldf, &symtab, Some("entry"));
         assert!(live.is_live(0, 1), "X (entry's section) must be live");
         assert!(live.is_live(1, 1), "Y (referenced from X) must be live");
         assert!(live.is_live(2, 1), "Z (referenced from Y) must be live");
@@ -539,7 +509,7 @@ mod tests {
         let symtab = make_symtab(&[]);
         let ldf = make_ldf(&[("my_out", &["seg_data"])]);
         let objects = vec![a];
-        let live = compute_liveness(&objects, 0, &ldf, &symtab, None).unwrap();
+        let live = compute_liveness(&objects, 0, &ldf, &symtab, None);
         assert!(
             live.is_live(0, 1),
             "LDF-claimed section must be live even without symbol references"
@@ -556,7 +526,7 @@ mod tests {
         let symtab = make_symtab(&[("unused_marker", 0, 1)]);
         let ldf = make_ldf(&[]);
         let objects = vec![a];
-        let live = compute_liveness(&objects, 0, &ldf, &symtab, None).unwrap();
+        let live = compute_liveness(&objects, 0, &ldf, &symtab, None);
         assert!(
             !live.is_live(0, 1),
             "section with defined-but-unreferenced symbol must be dead"

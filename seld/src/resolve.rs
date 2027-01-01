@@ -37,7 +37,36 @@ impl InputObject {
     pub fn kind(&self, idx: usize) -> MemKind {
         self.kinds.get(idx).copied().unwrap_or(MemKind::Byte)
     }
+
+    /// The bytes of section `sec` in the file: none for SHT_NOBITS and
+    /// SHT_NULL (`section_headers` checked the others against the file).
+    pub fn contents(&self, sec: &Elf32Shdr) -> &[u8] {
+        section_contents(&self.data, sec)
+    }
+
+    /// The entries of relocation section `sec` (SHT_RELA), which
+    /// `load_object` checked: whole 12-byte entries, each naming a
+    /// symbol of the table.
+    pub fn relas<'a>(&'a self, sec: &'a Elf32Shdr) -> impl Iterator<Item = elf::Elf32Rela> + 'a {
+        self.contents(sec).chunks_exact(RELA_SIZE).map(|e| elf::parse_rela(e, self.endian))
+    }
 }
+
+/// The bytes of section `sec` in the file `data`: none for SHT_NOBITS
+/// and SHT_NULL (`section_headers` checked the others against the file;
+/// an empty one may have any offset).
+fn section_contents<'a>(data: &'a [u8], sec: &Elf32Shdr) -> &'a [u8] {
+    if matches!(sec.sh_type, elf::SHT_NOBITS | elf::SHT_NULL) {
+        return &[];
+    }
+    let off = sec.sh_offset as usize;
+    off.checked_add(sec.sh_size as usize).and_then(|end| data.get(off..end)).unwrap_or(&[])
+}
+
+/// The size of an ELF32 relocation entry with an addend (Elf32_Rela).
+const RELA_SIZE: usize = 12;
+/// The size of an ELF32 symbol (Elf32_Sym).
+const SYM_SIZE: usize = 16;
 
 /// A resolved symbol definition.
 #[derive(Debug, Clone)]
@@ -121,25 +150,15 @@ impl SymbolTable {
 
 /// Load an ELF relocatable object from raw bytes.
 pub fn load_object(path: &str, data: Vec<u8>) -> Result<InputObject> {
-    let hdr = elf::parse_header(&data)?;
+    let bad = |e: selelf::error::Error| Error::Object(format!("{path}: {e}"));
+    let hdr = elf::parse_header(&data).map_err(bad)?;
     let endian = hdr.ei_data;
 
-    let sections = elf::section_headers(&data, &hdr)?;
+    let sections = elf::section_headers(&data, &hdr).map_err(bad)?;
 
     // Read section names
     let mut section_names = Vec::with_capacity(sections.len());
-    let shstrtab = if hdr.shstrndx < sections.len() {
-        let s = &sections[hdr.shstrndx];
-        let off = s.sh_offset as usize;
-        let sz = s.sh_size as usize;
-        if off + sz <= data.len() {
-            &data[off..off + sz]
-        } else {
-            &[] as &[u8]
-        }
-    } else {
-        &[] as &[u8]
-    };
+    let shstrtab = sections.get(hdr.shstrndx).map_or(&[] as &[u8], |s| section_contents(&data, s));
 
     for sec in &sections {
         let name = elf::read_string_at(shstrtab, sec.sh_name);
@@ -156,8 +175,38 @@ pub fn load_object(path: &str, data: Vec<u8>) -> Result<InputObject> {
         kinds,
     };
     // Every symbol must read, so that `read_symbols` can rely on it.
-    symbols(&obj).map_err(|e| Error::Parse(format!("{path}: {e}")))?;
+    let nsyms = symbols(&obj).map_err(bad)?.len();
+    check_relocations(&obj, nsyms)?;
     Ok(obj)
+}
+
+/// Each relocation section of `obj` holds whole Elf32_Rela entries for
+/// a section of the object, and each entry names a symbol of its table
+/// (`nsyms` of them), so that every reader of them can rely on it.
+fn check_relocations(obj: &InputObject, nsyms: usize) -> Result<()> {
+    let path = &obj.path;
+    for (i, sec) in obj.sections.iter().enumerate() {
+        if sec.sh_type != SHT_RELA {
+            continue;
+        }
+        let bad = |what: String| Err(Error::Relocation(format!("{path}: relocation section {i} {what}")));
+        if !matches!(sec.sh_entsize as usize, 0 | RELA_SIZE) {
+            return bad(format!("has entries of {} bytes, not {RELA_SIZE}", sec.sh_entsize));
+        }
+        if sec.sh_size as usize % RELA_SIZE != 0 {
+            return bad(format!("of 0x{:x} bytes holds no whole number of entries", sec.sh_size));
+        }
+        if sec.sh_info as usize >= obj.sections.len() {
+            return bad(format!("is for section {}, past the last", sec.sh_info));
+        }
+        for (j, rela) in obj.relas(sec).enumerate() {
+            let sym = (rela.r_info >> 8) as usize;
+            if rela.r_info & 0xff != elf::R_SHARC_NONE && sym >= nsyms {
+                return bad(format!("entry {j} names symbol {sym} of {nsyms}"));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Each section's memory kind, read from the object's attributes
@@ -165,14 +214,12 @@ pub fn load_object(path: &str, data: Vec<u8>) -> Result<InputObject> {
 fn section_kinds(path: &str, data: &[u8], sections: &[Elf32Shdr], endian: elf::Endian) -> Result<Vec<MemKind>> {
     let mut kinds = vec![MemKind::Byte; sections.len()];
     for s in sections.iter().filter(|s| s.sh_type == SHT_ATTRIBUTES) {
-        let body = data
-            .get(s.sh_offset as usize..s.sh_offset as usize + s.sh_size as usize)
-            .ok_or_else(|| Error::Parse(format!("{path}: the attributes section runs past the file")))?;
-        let found = section_mem_kinds(body, endian).map_err(|e| Error::Parse(format!("{path}: attributes: {e}")))?;
+        let body = section_contents(data, s);
+        let found = section_mem_kinds(body, endian).map_err(|e| Error::Object(format!("{path}: attributes: {e}")))?;
         for (idx, k) in found {
             let slot = kinds
                 .get_mut(idx as usize)
-                .ok_or_else(|| Error::Parse(format!("{path}: attributes name section {idx}, past the last")))?;
+                .ok_or_else(|| Error::Object(format!("{path}: attributes name section {idx}, past the last")))?;
             // An executable section (SHF_EXECINSTR) is code whatever
             // word kind its attributes give; taking the kind alone
             // refused 48-bit code given a word kind as word data in a
@@ -185,7 +232,7 @@ fn section_kinds(path: &str, data: &[u8], sections: &[Elf32Shdr], endian: elf::E
         if let Some(w) = k.word_bytes() {
             let s = &sections[i];
             if s.sh_size as usize % w != 0 {
-                return Err(Error::Parse(format!(
+                return Err(Error::Object(format!(
                     "{path}: section {i} holds {}-byte words but is 0x{:x} bytes",
                     w, s.sh_size
                 )));
@@ -211,39 +258,18 @@ fn symbols(obj: &InputObject) -> selelf::error::Result<Vec<(Elf32Sym, String)>> 
             continue;
         }
         let shndx = elf::ShndxTable::of(&obj.data, &obj.sections, sec_idx, obj.endian)?;
-        let entsize = if sec.sh_entsize > 0 {
-            sec.sh_entsize as usize
-        } else {
-            16
-        };
-        let strtab_idx = sec.sh_link as usize;
-        let strtab =
-            if strtab_idx < obj.sections.len() && obj.sections[strtab_idx].sh_type == SHT_STRTAB {
-                let s = &obj.sections[strtab_idx];
-                let off = s.sh_offset as usize;
-                let sz = s.sh_size as usize;
-                if off + sz <= obj.data.len() {
-                    &obj.data[off..off + sz]
-                } else {
-                    &[] as &[u8]
-                }
-            } else {
-                &[] as &[u8]
-            };
-
-        let sym_off = sec.sh_offset as usize;
-        let sym_sz = sec.sh_size as usize;
-        if sym_off + sym_sz > obj.data.len() {
-            continue;
+        if !matches!(sec.sh_entsize as usize, 0 | SYM_SIZE) {
+            return Err(selelf::error::Error::InvalidElf(format!(
+                "symbol table {sec_idx} has entries of {} bytes, not {SYM_SIZE}",
+                sec.sh_entsize
+            )));
         }
-
-        let nsyms = sym_sz / entsize;
-        for i in 0..nsyms {
-            let off = sym_off + i * entsize;
-            if off + entsize > obj.data.len() {
-                break;
-            }
-            let sym = shndx.symbol(&obj.data[off..], i)?;
+        let strtab = match obj.sections.get(sec.sh_link as usize) {
+            Some(s) if s.sh_type == SHT_STRTAB => obj.contents(s),
+            _ => &[],
+        };
+        for (i, entry) in obj.contents(sec).chunks_exact(SYM_SIZE).enumerate() {
+            let sym = shndx.symbol(entry, i)?;
             let name = elf::read_string_at(strtab, sym.st_name).to_string();
             result.push((sym, name));
         }
@@ -272,24 +298,8 @@ fn relocation_symbols(objects: &[InputObject], mut each: impl FnMut(&Elf32Sym, &
             if sec.sh_type != SHT_RELA {
                 continue;
             }
-            let off = sec.sh_offset as usize;
-            let sz = sec.sh_size as usize;
-            let entsize = if sec.sh_entsize > 0 {
-                sec.sh_entsize as usize
-            } else {
-                12
-            };
-            if off + sz > obj.data.len() {
-                continue;
-            }
-            let nrelas = sz / entsize;
             let mut operands: Vec<usize> = Vec::new();
-            for j in 0..nrelas {
-                let roff = off + j * entsize;
-                if roff + entsize > obj.data.len() {
-                    break;
-                }
-                let rela = elf::parse_rela(&obj.data[roff..], obj.endian);
+            for rela in obj.relas(sec) {
                 let sym_idx = (rela.r_info >> 8) as usize;
                 let r_type = rela.r_info & 0xff;
                 if matches!(r_type, R_SHARC_EXPR_PUSH | R_SHARC_EXPR_CONST | R_SHARC_EXPR_ADD | R_SHARC_EXPR_SUB) {

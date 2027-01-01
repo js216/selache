@@ -123,16 +123,14 @@ impl Parser {
         matches!(self.peek(), Token::Eof)
     }
 
+    /// The token here, and on to the next: never past the last, the
+    /// end of file (`tokenize` ends every list with it).
     fn advance(&mut self) -> &Token {
-        let tok = self
-            .tokens
-            .get(self.pos)
-            .map(|s| &s.tok)
-            .unwrap_or(&Token::Eof);
-        if self.pos < self.tokens.len() {
+        let at = self.pos;
+        if self.pos + 1 < self.tokens.len() {
             self.pos += 1;
         }
-        tok
+        &self.tokens[at].tok
     }
 
     fn expect_ident(&mut self) -> Result<String> {
@@ -160,12 +158,8 @@ impl Parser {
     }
 
     fn err(&self, msg: String) -> Error {
-        let loc = self.tokens.get(self.pos).map(|s| s.loc);
-        if let Some(loc) = loc {
-            Error::Parse(format!("line {}:{}: {}", loc.line, loc.col, msg))
-        } else {
-            Error::Parse(msg)
-        }
+        let loc = self.tokens[self.pos].loc;
+        Error::Parse(format!("line {}:{}: {}", loc.line, loc.col, msg))
     }
 
     /// The error for a token no rule at `level` takes. Every statement
@@ -218,8 +212,9 @@ impl Parser {
                     ldf.processors.push(proc);
                     ldf.script_assignments.append(&mut assigns);
                 }
-                Token::Variable(_) => {
-                    ldf.variables.push(self.parse_var_decl()?);
+                Token::Variable(name) => {
+                    self.advance();
+                    ldf.variables.push(self.parse_var_decl(name)?);
                 }
                 Token::Semi => {
                     self.advance();
@@ -328,15 +323,9 @@ impl Parser {
         Ok(result)
     }
 
-    /// `$NAME = item, item, ... ;`, the list possibly empty.
-    fn parse_var_decl(&mut self) -> Result<VarDecl> {
-        let name = match self.peek().clone() {
-            Token::Variable(s) => {
-                self.advance();
-                s
-            }
-            other => return Err(self.err(format!("expected variable, got {}", tok_name(&other)))),
-        };
+    /// `$NAME = item, item, ... ;`, the list possibly empty, after
+    /// its `$NAME`.
+    fn parse_var_decl(&mut self, name: String) -> Result<VarDecl> {
         if matches!(self.peek(), Token::LBrace) {
             return Err(self.err(format!("a predicate on {name} is not supported")));
         }
