@@ -457,9 +457,13 @@ struct PendingReloc {
 /// type this code emitted originally, and it is the reason external
 /// CALL/LoadImm targets silently produced broken bytes in the linked
 /// image even when the link itself succeeded.
-fn reloc_type_for(instr: &selinstr::encode::Instruction) -> u8 {
+///
+/// Every instruction the parser gives a symbol is one of these; one of
+/// another shape is refused rather than given a relocation that patches
+/// the wrong bits.
+fn reloc_type_for(instr: &selinstr::encode::Instruction, symbol: &str) -> Result<u8> {
     use selinstr::encode::{BranchTarget, Instruction};
-    match instr {
+    Ok(match instr {
         Instruction::LoadImm { .. } => selelf::elf::R_SHARC_PM32 as u8,
         Instruction::Branch {
             target: BranchTarget::Absolute(_),
@@ -488,13 +492,12 @@ fn reloc_type_for(instr: &selinstr::encode::Instruction) -> u8 {
         // Types 15a and 19a hold their data32 in bits 31:0 (Figures 16-3,
         // 17-2), as Type 14a does.
         Instruction::UregMemAccess { .. } | Instruction::Modify { .. } => selelf::elf::R_SHARC_PM32 as u8,
-        // Any other instruction landing in the relocation path is a
-        // bug in either the parser or the backend: every case we
-        // actually produce is handled above. Panicking here makes such
-        // a bug loud instead of silently emitting the wrong reloc
-        // type.
-        other => panic!("relocation emitted for unsupported instruction shape: {other:?}"),
-    }
+        other => {
+            return Err(crate::error::Error::Assemble(format!(
+                "`{symbol}` is in a field no relocation patches: {other:?}"
+            )))
+        }
+    })
 }
 
 /// Resolve a symbolic label reference inside an instruction.
@@ -698,12 +701,12 @@ fn six_bit_label(
                 return None;
             }
             format!(
-                "`{label_name}` is {offset} from a jump with an ELSE clause, \
+                "`{label_name}` is {offset} from a jump with a compute or an ELSE part, \
                  whose 6-bit offset holds -32..31"
             )
         }
         _ => format!(
-            "`{label_name}` is not in this section: a jump with an ELSE clause has \
+            "`{label_name}` is not in this section: a jump with a compute or an ELSE part has \
              a 6-bit offset, and no relocation patches it"
         ),
     };
@@ -1138,7 +1141,7 @@ fn assemble_source_inner(raw_src: &str, visa: bool, proc: Option<&str>) -> Resul
                     let primary_type = if has_extras {
                         selelf::elf::R_SHARC_EXPR_PUSH as u8
                     } else {
-                        reloc_type_for(&pi.instr)
+                        reloc_type_for(&pi.instr, &pi.label_ref)?
                     };
                     relocs.push(PendingReloc {
                         section_idx: pi.section_idx,
@@ -1175,7 +1178,7 @@ fn assemble_source_inner(raw_src: &str, visa: bool, proc: Option<&str>) -> Resul
                             section_idx: pi.section_idx,
                             byte_offset: r_offset,
                             symbol: OPERATOR.to_string(),
-                            rela_type: reloc_type_for(&pi.instr),
+                            rela_type: reloc_type_for(&pi.instr, &pi.label_ref)?,
                             addend: 0,
                         });
                         local_refs.insert(OPERATOR, pi.section_idx, pi.word_offset);
@@ -2061,6 +2064,17 @@ fn find_section_by_name(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An instruction of a shape no relocation patches is refused, not a
+    /// panic.  The parser gives a symbol to none such: this holds the
+    /// refusal in place should one appear.
+    #[test]
+    fn a_symbol_in_a_field_no_relocation_patches_is_an_error() {
+        let e = reloc_type_for(&selinstr::encode::Instruction::Nop, "f").unwrap_err().to_string();
+        assert_eq!(e, "`f` is in a field no relocation patches: Nop");
+        let load = selinstr::encode::Instruction::LoadImm { ureg: 0, value: 0 };
+        assert_eq!(reloc_type_for(&load, "f").unwrap(), selelf::elf::R_SHARC_PM32 as u8);
+    }
 
     /// A directive selas has no rule for, or whose operands it cannot
     /// read, or which says something of a symbol that does not hold, is

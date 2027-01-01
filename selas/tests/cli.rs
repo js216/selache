@@ -247,3 +247,12 @@ fn a_second_input_is_refused() {
     let (rc, _, err) = run(&work, &["a.s", "b.s"]);
     assert!(rc == 1 && err.contains("unexpected argument: b.s"), "{err}");
 }
+
+#[test]
+fn options_without_an_input_are_refused() {
+    let work = make_workdir("no_input");
+    for args in [&["-v"][..], &["-o", "x.doj"], &["-D", "X", "--preprocess-only"]] {
+        let (rc, _, err) = run(&work, args);
+        assert_eq!((rc, err.as_str()), (1, "selas: no input file specified\n"), "{args:?}");
+    }
+}

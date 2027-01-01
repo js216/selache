@@ -346,6 +346,11 @@ fn parse_instruction_at_line(
     line: u32,
 ) -> Result<(Instruction, Option<String>, Vec<(String, i64)>)> {
     let text = text.trim();
+    // A statement of no words (a C `asm` template's empty part): the
+    // stray-comma check below took it for an empty part between commas.
+    if text.is_empty() {
+        return Err(Error::Parse { line, msg: "empty instruction".into() });
+    }
     check_shape(text, line)?;
     // Normalize spacing: insert spaces around +/- between register operands
     let normalized = alias_pair_transfers(&normalize_compute_spacing(text), line)?;
@@ -629,9 +634,8 @@ fn parse_instruction_inner_with_extra(
     } else {
         Vec::new()
     };
-    if let Some((r, _)) = extra.iter().find(|(n, _)| is_register_name(n)) {
-        return Err(Error::Parse { line, msg: format!("a register where a constant or symbol goes: {r}") });
-    }
+    // No extra is a register's name: extract_extra_label_addends keeps
+    // only is_label_token words, and those are none.
     Ok((instr, label_ref, extra))
 }
 
@@ -696,15 +700,6 @@ fn parse_instruction_inner(normalized: &str, line: u32) -> Result<(Instruction, 
     let normalized = canon_small_literals(normalized);
     let normalized = normalized.as_ref();
     let upper = normalized.to_uppercase();
-
-    let tokens: Vec<&str> = upper.split_whitespace().collect();
-
-    if tokens.is_empty() {
-        return Err(Error::Parse {
-            line,
-            msg: "empty instruction".into(),
-        });
-    }
 
     // NOP
     if upper == "NOP" {
@@ -899,6 +894,12 @@ fn parse_instruction_inner(normalized: &str, line: u32) -> Result<(Instruction, 
                     // refusal stands, where the name reading took `R1 =
                     // BITEXT -1` for an address.
                     Err(e) if bitext_count(rhs).is_some() && parse_dreg(lhs, line).is_ok() => return Err(e),
+                    // Words side by side (`SCALB F1`, `R0 OR LSHIFT R1`) or
+                    // a second part after a comma are no expression of
+                    // symbols, which no relocation could compute anyway:
+                    // the compute's refusal says what is wrong, where
+                    // "cannot be relocated" hid it.
+                    Err(e) if !expression_shaped(rhs) => return Err(e),
                     _ => {}
                 }
             }
@@ -962,6 +963,29 @@ fn parse_instruction_inner(normalized: &str, line: u32) -> Result<(Instruction, 
     // Compute or load-immediate
     let instr = parse_compute_or_load(&upper, line)?;
     Ok((instr, None))
+}
+
+/// Whether `rhs` has the shape of an expression: operands joined by
+/// operators, no two words side by side with only spaces between them,
+/// and no `,` or `=` of a second part.
+fn expression_shaped(rhs: &str) -> bool {
+    if rhs.contains([',', '=']) {
+        return false;
+    }
+    let mut prev = None;
+    let mut gap = false;
+    for c in rhs.chars() {
+        if c.is_whitespace() {
+            gap = true;
+            continue;
+        }
+        if gap && prev.is_some_and(|p: char| is_ident_char(p) || p == ')') && is_ident_char(c) {
+            return false;
+        }
+        gap = false;
+        prev = Some(c);
+    }
+    true
 }
 
 /// Whether a token is a name (not a register's, not a number).
@@ -1197,58 +1221,36 @@ fn try_parse_return(text: &str, line: u32) -> Result<Option<Instruction>> {
 // ---------------------------------------------------------------------------
 
 fn parse_register_swap(text: &str, line: u32) -> Result<Instruction> {
-    // May be compound: "compute , Rn<->Sm"
-    // Use the LAST comma to split compute from swap, since the compute
-    // part itself may contain commas (e.g. dual add/sub).
-    let all_commas = find_all_commas_outside_parens(text);
-    let (swap_text, compute) = if !all_commas.is_empty() {
-        // Find the comma that separates compute from swap. The swap part
-        // is always "Rn<->Sm" (no commas), so use the last comma.
-        let last_comma = *all_commas.last().unwrap();
-        let before = text[..last_comma].trim();
-        let after = text[last_comma + 1..].trim();
-        if after.contains("<->") {
-            // "compute , Rn<->Sm"
-            let comp = parse_compute_op(before, line)?;
-            (after, Some(comp))
-        } else if before.contains("<->") {
-            // The compute goes first (Type 5a's syntax, `COMPUTE , DREG
-            // <-> CDREG`): `Rn<->Sm , compute` was taken.
-            return Err(Error::Parse {
-                line,
-                msg: format!("the compute goes before the register swap: {text}"),
-            });
-        } else {
-            return Err(Error::Parse {
-                line,
-                msg: format!("expected register swap with <->: {text}"),
-            });
-        }
-    } else {
-        (text, None)
+    // The callers pass only text with `<->`.  It may be compound,
+    // "compute , Rn<->Sm": the swap has no comma, so it is what follows
+    // the last comma outside parentheses, and the compute, which may
+    // have commas of its own (a dual add/subtract), all before it.
+    let (compute_text, swap_text) = match find_all_commas_outside_parens(text).last() {
+        Some(&comma) => (Some(text[..comma].trim()), text[comma + 1..].trim()),
+        None => (None, text),
     };
-
-    let arrow_pos = swap_text.find("<->").ok_or_else(|| Error::Parse {
-        line,
-        msg: format!("expected <-> in register swap: {swap_text}"),
-    })?;
-    let left = swap_text[..arrow_pos].trim();
-    let right = swap_text[arrow_pos + 3..].trim();
+    // No `<->` after the last comma: it is before it, where the compute
+    // goes (Type 5a's syntax, `COMPUTE , DREG <-> CDREG`): `Rn<->Sm ,
+    // compute` was taken.
+    let Some((left, right)) = swap_text.split_once("<->") else {
+        return Err(Error::Parse {
+            line,
+            msg: format!("the compute goes before the register swap: {text}"),
+        });
+    };
+    let compute = compute_text.map(|c| parse_compute_op(c, line)).transpose()?;
+    let (left, right) = (left.trim(), right.trim());
 
     let dreg = parse_dreg(left, line)?;
     // SREG: S0-S15, and SF0-SF15 their floating-point alias (Register
     // Files chapter, SREG Syntax), as F0-F15 are of R0-R15: `F0 <-> SF1`
-    // is Type 5a's swap, which selas refused.
+    // is Type 5a's swap, which selas refused.  parse_reg_index takes
+    // only 0-15; an unknown SFn is named as written, not as Sn.
     let cdreg = match right.strip_prefix("SF") {
-        Some(n) => parse_reg_index(&format!("S{n}"), 'S', line)?,
+        Some(n) => parse_reg_index(&format!("S{n}"), 'S', line)
+            .map_err(|_| Error::UnknownRegister { line, name: right.to_string() })?,
         None => parse_reg_index(right, 'S', line)?,
     } as Ureg;
-    if cdreg > 15 {
-        return Err(Error::Parse {
-            line,
-            msg: format!("cdreg index out of range (0-15): {cdreg}"),
-        });
-    }
 
     Ok(Instruction::RegisterSwap {
         dreg,
@@ -2082,36 +2084,18 @@ fn parse_do_loop(text: &str, line: u32) -> Result<(Instruction, Option<String>)>
         })?
         .trim();
 
-    // Split on ", DO " or " , DO " or ", DO(" (no space before paren)
-    let do_sep = if let Some(pos) = after_eq.find(", DO ") {
-        pos
-    } else if let Some(pos) = after_eq.find(" , DO ") {
-        pos
-    } else if let Some(pos) = after_eq.find(", DO(") {
-        pos
-    } else if let Some(pos) = after_eq.find(" , DO(") {
-        pos
-    } else {
-        return Err(Error::Parse {
+    // The caller spaced every comma as `, ` (norm_commas): the loop
+    // starts at `, DO ` or `, DO(`, the parenthesis kept.
+    let do_sep = after_eq
+        .find(", DO ")
+        .or_else(|| after_eq.find(", DO("))
+        .ok_or_else(|| Error::Parse {
             line,
             msg: "expected ', DO' in LCNTR instruction".into(),
-        });
-    };
+        })?;
 
     let counter_str = after_eq[..do_sep].trim();
-    let do_rest = after_eq[do_sep..].trim();
-    // Skip the ", DO " / " , DO " / ", DO(" prefix
-    let do_part = if let Some(r) = do_rest.strip_prefix(", DO ") {
-        r
-    } else if let Some(r) = do_rest.strip_prefix(" , DO ") {
-        r
-    } else if do_rest.starts_with(", DO(") {
-        &do_rest[4..] // skip ", DO" to keep "(..."
-    } else if do_rest.starts_with(" , DO(") {
-        &do_rest[5..]
-    } else {
-        do_rest
-    };
+    let do_part = after_eq[do_sep + ", DO".len()..].trim_start();
 
     // Parse the address and UNTIL part
     // Handle both "(PC,0x2000)UNTIL LCE" and "0x003000 UNTIL LCE"
@@ -2161,7 +2145,7 @@ fn parse_do_loop(text: &str, line: u32) -> Result<(Instruction, Option<String>)>
         _ => {
             return Err(Error::Parse {
                 line,
-                msg: format!("LCNTR's DO loop ends UNTIL LCE, optionally (F): {}", tail.trim()),
+                msg: format!("LCNTR's DO loop ends UNTIL LCE, optionally (F): {text}"),
             })
         }
     }
@@ -3460,9 +3444,9 @@ fn try_parse_compound_mem(text: &str, is_lw: bool, line: u32) -> Result<Option<I
                 });
             }
             let (pm, inner) = if lhs_has_mem {
-                extract_mem_only(mem_lhs, line)?
+                extract_mem_inner(mem_lhs, line)?
             } else {
-                extract_mem_only(mem_rhs, line)?
+                extract_mem_inner(mem_rhs, line)?
             };
             let parts: Vec<&str> = inner.split(',').map(str::trim).collect();
             if parts.len() != 2 {
@@ -3675,7 +3659,7 @@ fn parse_dag_access(text: &str, expect_pm: bool, line: u32) -> Result<DagAccess>
         (false, rhs, lhs)
     };
 
-    let (_, inner) = extract_mem_only(mem_part, line)?;
+    let (_, inner) = extract_mem_inner(mem_part, line)?;
     let parts: Vec<&str> = inner.split(',').map(str::trim).collect();
     if parts.len() != 2 {
         return Err(Error::Parse {
@@ -3755,22 +3739,6 @@ fn find_all_commas_outside_parens(text: &str) -> Vec<usize> {
     result
 }
 
-/// `extract_mem_inner` for an access that takes no modifier after its
-/// parenthesis: a `(LW)` there used to be dropped, leaving a 32-bit
-/// access (Types 1, 6a and 10a have no long-word form).
-fn extract_mem_only(expr: &str, line: u32) -> Result<(bool, &str)> {
-    let (pm, inner) = extract_mem_inner(expr, line)?;
-    let end = inner.as_ptr() as usize - expr.as_ptr() as usize + inner.len() + 1;
-    let rest = expr.get(end..).unwrap_or("").trim();
-    if !rest.is_empty() {
-        return Err(Error::Parse {
-            line,
-            msg: format!("this access takes no {rest}: {expr}"),
-        });
-    }
-    Ok((pm, inner))
-}
-
 fn extract_mem_inner(expr: &str, line: u32) -> Result<(bool, &str)> {
     // Handle both "DM(" and "DM (" formats
     let (pm, rest) = if let Some(r) = expr.strip_prefix("DM(") {
@@ -3808,7 +3776,9 @@ fn extract_mem_inner(expr: &str, line: u32) -> Result<(bool, &str)> {
         msg: format!("missing ')' in memory expression: {expr}"),
     })?;
     // A modifier no form takes, `DM(I0,M0) (FOO)` or `(EX,LW)`, used to
-    // be dropped without a word.
+    // be dropped without a word; a `(LW)` after an access of Types 1, 6a
+    // or 10a, which have no long-word form, left a 32-bit access.  The
+    // forms that take a width peel it off first (extract_width_modifier).
     if !rest[close + 1..].trim().is_empty() {
         return Err(Error::Parse {
             line,
@@ -3888,7 +3858,7 @@ fn try_parse_multifunction(text: &str, line: u32) -> Result<Option<ComputeOp>> {
             3 => {
                 if mul.sel != 0 {
                     return Err(err(format!(
-                        "a dual add/subtract multifunction multiplies into a register: {}",
+                        "the multiply beside a dual add/subtract is Rm = Rxm * Rym (SSFR), with no MRF: {}",
                         parts[0]
                     )));
                 }
@@ -5237,21 +5207,21 @@ fn parse_assign(dst: &str, rhs: &str, line: u32) -> Result<ComputeOp> {
     // "Rn = Rn OR LSHIFT ...", "Rn = Rn OR ASHIFT ...", etc.
     // Check OR variants BEFORE plain LSHIFT/ASHIFT to avoid false matches
     if rhs.contains("OR LSHIFT") {
-        return parse_or_shift(rn, rhs, "LSHIFT", line);
+        return parse_shift_op(rn, rhs, "LSHIFT", true, |rn, rx, ry| ShiftOp::OrLshift { rn, rx, ry }, line);
     }
     if rhs.contains("OR ASHIFT") {
-        return parse_or_shift(rn, rhs, "ASHIFT", line);
+        return parse_shift_op(rn, rhs, "ASHIFT", true, |rn, rx, ry| ShiftOp::OrAshift { rn, rx, ry }, line);
     }
 
     // Shift operations: LSHIFT, ASHIFT, ROT
     if rhs.contains("LSHIFT") {
-        return parse_shift_op(rn, rhs, "LSHIFT", 0x00, line);
+        return parse_shift_op(rn, rhs, "LSHIFT", false, |rn, rx, ry| ShiftOp::Lshift { rn, rx, ry }, line);
     }
     if rhs.contains("ASHIFT") {
-        return parse_shift_op(rn, rhs, "ASHIFT", 0x08, line);
+        return parse_shift_op(rn, rhs, "ASHIFT", false, |rn, rx, ry| ShiftOp::Ashift { rn, rx, ry }, line);
     }
     if rhs.starts_with("ROT ") {
-        return parse_shift_op(rn, rhs, "ROT", 0x20, line);
+        return parse_shift_op(rn, rhs, "ROT", false, |rn, rx, ry| ShiftOp::Rot { rn, rx, ry }, line);
     }
     // OR FDEP — check before plain FDEP.  There is no OR FEXT, with or
     // without (SE), and the opcode this parser used to give it, 0x48,
@@ -5264,26 +5234,36 @@ fn parse_assign(dst: &str, rhs: &str, line: u32) -> Result<ComputeOp> {
         });
     }
     if rhs.contains("OR FDEP") {
-        return parse_or_fext_fdep(rn, rhs, "FDEP", line);
+        return parse_or_fdep(rn, rhs, line);
     }
 
     // BCLR, BSET, BTGL
     if let Some(rest) = rhs.strip_prefix("BCLR ") {
-        return parse_bit_shift(rn, rest, "BCLR", line);
+        return parse_bit_shift(rn, rest, |rn, rx, ry| ShiftOp::Bclr { rn, rx, ry }, line);
     }
     if let Some(rest) = rhs.strip_prefix("BSET ") {
-        return parse_bit_shift(rn, rest, "BSET", line);
+        return parse_bit_shift(rn, rest, |rn, rx, ry| ShiftOp::Bset { rn, rx, ry }, line);
     }
     if let Some(rest) = rhs.strip_prefix("BTGL ") {
-        return parse_bit_shift(rn, rest, "BTGL", line);
+        return parse_bit_shift(rn, rest, |rn, rx, ry| ShiftOp::Btgl { rn, rx, ry }, line);
     }
 
-    // FEXT, FDEP — after OR FEXT/FDEP check
+    // FEXT, FDEP — after OR FEXT/FDEP check; each with its (SE) form
     if let Some(rest) = rhs.strip_prefix("FEXT ") {
-        return parse_fext_fdep(rn, rest, "FEXT", line);
+        return parse_fext_fdep(
+            rn,
+            rest,
+            [|rn, rx, ry| ShiftOp::Fext { rn, rx, ry }, |rn, rx, ry| ShiftOp::FextSe { rn, rx, ry }],
+            line,
+        );
     }
     if let Some(rest) = rhs.strip_prefix("FDEP ") {
-        return parse_fext_fdep(rn, rest, "FDEP", line);
+        return parse_fext_fdep(
+            rn,
+            rest,
+            [|rn, rx, ry| ShiftOp::Fdep { rn, rx, ry }, |rn, rx, ry| ShiftOp::FdepSe { rn, rx, ry }],
+            line,
+        );
     }
 
     // EXP, EXP (EX), LEFTZ, LEFTO
@@ -5504,10 +5484,10 @@ fn parse_assign(dst: &str, rhs: &str, line: u32) -> Result<ComputeOp> {
         return Ok(ComputeOp::Alu(AluOp::Abs { rn, rx }));
     }
     if rhs.starts_with("MIN(") || rhs.starts_with("MIN (") {
-        return parse_min_max_clip(rn, rhs, "MIN", is_float, line);
+        return parse_min_max_clip(rn, rhs, true, is_float, line);
     }
     if rhs.starts_with("MAX(") || rhs.starts_with("MAX (") {
-        return parse_min_max_clip(rn, rhs, "MAX", is_float, line);
+        return parse_min_max_clip(rn, rhs, false, is_float, line);
     }
     if rhs.starts_with("CLIP ") {
         return parse_clip(rn, rhs, is_float, line);
@@ -5586,16 +5566,9 @@ fn parse_float_unary(rn: Ureg, rhs: &str, line: u32) -> Result<ComputeOp> {
         return Ok(ComputeOp::Falu(FaluOp::Mant { rn, rx }));
     }
 
-    // SCALB Fx BY Ry
-    if let Some(rest) = rhs.strip_prefix("SCALB ") {
-        let (rx_str, ry_str) = split_at_str(rest, " BY ").ok_or_else(|| Error::Parse {
-            line,
-            msg: "expected 'BY' in SCALB".into(),
-        })?;
-        let rx = parse_dreg(rx_str.trim(), line)?;
-        let ry = parse_dreg(ry_str.trim(), line)?;
-        return Ok(ComputeOp::Falu(FaluOp::Scalb { rn, rx, ry }));
-    }
+    // SCALB Fx BY Ry is parse_assign's: reg_class_error lets SCALB
+    // through only as `F = SCALB F BY R`, spaces around its BY, which
+    // parse_assign has read before it comes here.
 
     // LOGB
     if let Some(rest) = rhs.strip_prefix("LOGB ") {
@@ -5647,7 +5620,7 @@ fn parse_float_unary(rn: Ureg, rhs: &str, line: u32) -> Result<ComputeOp> {
         if let Some(rest) = rhs.strip_prefix(kw) {
             if rest.trim_start().starts_with('(') {
                 let joined = format!("{kw}{}", rest.trim_start());
-                return parse_min_max_clip(rn, &joined, kw, true, line);
+                return parse_min_max_clip(rn, &joined, kw == "MIN", true, line);
             }
         }
     }
@@ -5734,36 +5707,23 @@ fn parse_alu_binary(
     }
 }
 
-fn parse_shift_op(
-    rn: Ureg,
-    rhs: &str,
-    keyword: &str,
-    _base_opcode: u8,
-    line: u32,
-) -> Result<ComputeOp> {
-    // "LSHIFT Rx BY Ry" or "LSHIFT Rx BY -1" (immediate)
-    let rest = shift_operands(rhs, keyword, false, rn, line)?.ok_or_else(|| Error::UnknownMnemonic {
+/// A shifter operation's constructor from its Rn, Rx and Ry.
+type ShiftMake = fn(Ureg, Ureg, Ureg) -> ShiftOp;
+
+/// `Rn = LSHIFT Rx BY Ry` and its kin, or with `or` `Rn = Rn OR LSHIFT
+/// Rx BY Ry`: `make` builds the operation the keyword names.
+fn parse_shift_op(rn: Ureg, rhs: &str, keyword: &str, or: bool, make: ShiftMake, line: u32) -> Result<ComputeOp> {
+    let rest = shift_operands(rhs, keyword, or, rn, line)?.ok_or_else(|| Error::UnknownMnemonic {
         line,
         text: rhs.to_string(),
     })?;
-    let (rx_str, by_str) = split_at_str(rest, " BY ").ok_or_else(|| Error::Parse {
+    let (rx_str, ry_str) = split_at_str(rest, " BY ").ok_or_else(|| Error::Parse {
         line,
-        msg: format!("expected 'BY' in {keyword}"),
+        msg: format!("expected 'BY' in {}{keyword}", if or { "OR " } else { "" }),
     })?;
     let rx = parse_dreg(rx_str.trim(), line)?;
-    let by_trimmed = by_str.trim();
-
-    // Register operand
-    let ry = parse_dreg(by_trimmed, line)?;
-    match keyword {
-        "LSHIFT" => Ok(ComputeOp::Shift(ShiftOp::Lshift { rn, rx, ry })),
-        "ASHIFT" => Ok(ComputeOp::Shift(ShiftOp::Ashift { rn, rx, ry })),
-        "ROT" => Ok(ComputeOp::Shift(ShiftOp::Rot { rn, rx, ry })),
-        _ => Err(Error::UnknownMnemonic {
-            line,
-            text: rhs.to_string(),
-        }),
-    }
+    let ry = parse_dreg(ry_str.trim(), line)?;
+    Ok(ComputeOp::Shift(make(rn, rx, ry)))
 }
 
 /// The operands after a shifter keyword (`LSHIFT`, `FDEP`, ...) in `rhs`,
@@ -5787,43 +5747,22 @@ fn shift_operands<'a>(rhs: &'a str, keyword: &str, or: bool, rn: Ureg, line: u32
     if parse_dreg(reg, line).ok() != Some(rn) {
         return Err(Error::Parse {
             line,
-            msg: format!("`Rn = Rn OR {keyword}` names one register twice: = {rhs}"),
+            msg: format!("`Rn = Rn OR {keyword}` names the same register twice: R{rn} = {rhs}"),
         });
     }
     Ok(Some(after.trim()))
 }
 
-fn parse_or_shift(rn: Ureg, rhs: &str, shift_kind: &str, line: u32) -> Result<ComputeOp> {
-    // "Rn OR LSHIFT Rx BY Ry"
-    let rest = shift_operands(rhs, shift_kind, true, rn, line)?.ok_or_else(|| Error::UnknownMnemonic {
-        line,
-        text: rhs.to_string(),
-    })?;
-    let (rx_str, ry_str) = split_at_str(rest, " BY ").ok_or_else(|| Error::Parse {
-        line,
-        msg: format!("expected 'BY' in OR {shift_kind}"),
-    })?;
-    let rx = parse_dreg(rx_str.trim(), line)?;
-    let ry = parse_dreg(ry_str.trim(), line)?;
-
-    match shift_kind {
-        "LSHIFT" => Ok(ComputeOp::Shift(ShiftOp::OrLshift { rn, rx, ry })),
-        "ASHIFT" => Ok(ComputeOp::Shift(ShiftOp::OrAshift { rn, rx, ry })),
-        _ => Err(Error::UnknownMnemonic {
-            line,
-            text: rhs.to_string(),
-        }),
-    }
-}
-
-fn parse_or_fext_fdep(rn: Ureg, rhs: &str, kind: &str, line: u32) -> Result<ComputeOp> {
-    let rest = shift_operands(rhs, kind, true, rn, line)?.ok_or_else(|| Error::UnknownMnemonic {
+/// `Rn = Rn OR FDEP Rx BY Ry`, with or without (SE).  There is no OR
+/// FEXT (parse_assign refuses it).
+fn parse_or_fdep(rn: Ureg, rhs: &str, line: u32) -> Result<ComputeOp> {
+    let rest = shift_operands(rhs, "FDEP", true, rn, line)?.ok_or_else(|| Error::UnknownMnemonic {
         line,
         text: rhs.to_string(),
     })?;
     let (rx_str, ry_part) = split_at_str(rest, " BY ").ok_or_else(|| Error::Parse {
         line,
-        msg: format!("expected 'BY' in OR {kind}"),
+        msg: "expected 'BY' in OR FDEP".into(),
     })?;
     let rx = parse_dreg(rx_str.trim(), line)?;
     let ry_str = ry_part
@@ -5832,41 +5771,29 @@ fn parse_or_fext_fdep(rn: Ureg, rhs: &str, kind: &str, line: u32) -> Result<Comp
         .unwrap_or(ry_part.trim())
         .trim();
     let ry = parse_dreg(ry_str, line)?;
-    let has_se = ry_part.contains("(SE)");
-
-    match (kind, has_se) {
-        // OR FDEP (SE) is Table 18-9's 0x6C, which the board runs as the
-        // sign-extending deposit (2026-12-07); the (SE) used to be
-        // dropped, and `Rn = Rn OR FEXT ... (SE)` read as a plain FEXT
-        // (SE): there is no OR FEXT.
-        ("FDEP", true) => Ok(ComputeOp::Shift(ShiftOp::OrFdepSe { rn, rx, ry })),
-        ("FDEP", false) => Ok(ComputeOp::Shift(ShiftOp::OrFdep { rn, rx, ry })),
-        _ => Err(Error::UnknownMnemonic {
-            line,
-            text: rhs.to_string(),
-        }),
-    }
+    // OR FDEP (SE) is Table 18-9's 0x6C, which the board runs as the
+    // sign-extending deposit (2026-12-07); the (SE) used to be dropped,
+    // and `Rn = Rn OR FEXT ... (SE)` read as a plain FEXT (SE).
+    Ok(ComputeOp::Shift(if ry_part.contains("(SE)") {
+        ShiftOp::OrFdepSe { rn, rx, ry }
+    } else {
+        ShiftOp::OrFdep { rn, rx, ry }
+    }))
 }
 
-fn parse_bit_shift(rn: Ureg, rest: &str, kind: &str, line: u32) -> Result<ComputeOp> {
+fn parse_bit_shift(rn: Ureg, rest: &str, make: ShiftMake, line: u32) -> Result<ComputeOp> {
     let (rx_str, ry_str) = split_at_str(rest, " BY ").ok_or_else(|| Error::Parse {
         line,
         msg: "expected 'BY' in bit shift".into(),
     })?;
     let rx = parse_dreg(rx_str.trim(), line)?;
     let ry = parse_dreg(ry_str.trim(), line)?;
-    match kind {
-        "BCLR" => Ok(ComputeOp::Shift(ShiftOp::Bclr { rn, rx, ry })),
-        "BSET" => Ok(ComputeOp::Shift(ShiftOp::Bset { rn, rx, ry })),
-        "BTGL" => Ok(ComputeOp::Shift(ShiftOp::Btgl { rn, rx, ry })),
-        _ => Err(Error::UnknownMnemonic {
-            line,
-            text: rest.to_string(),
-        }),
-    }
+    Ok(ComputeOp::Shift(make(rn, rx, ry)))
 }
 
-fn parse_fext_fdep(rn: Ureg, rest: &str, kind: &str, line: u32) -> Result<ComputeOp> {
+/// `Rn = FEXT Rx BY Ry` or FDEP; `[plain, se]` build the operation
+/// without and with the `(SE)` suffix.
+fn parse_fext_fdep(rn: Ureg, rest: &str, [plain, se]: [ShiftMake; 2], line: u32) -> Result<ComputeOp> {
     let (rx_str, ry_str) = split_at_str(rest, " BY ").ok_or_else(|| Error::Parse {
         line,
         msg: "expected 'BY' in FEXT/FDEP".into(),
@@ -5876,29 +5803,12 @@ fn parse_fext_fdep(rn: Ureg, rest: &str, kind: &str, line: u32) -> Result<Comput
     // 0x48 and seldump prints it, so selas has to read it back;
     // it used to reach parse_dreg with the suffix still attached and
     // fail with `unknown register: R5 (SE)`.
-    let (ry_str, sign_extend) = match ry_str.trim().strip_suffix("(SE)") {
-        Some(head) => (head.trim(), true),
-        None => (ry_str.trim(), false),
+    let (ry_str, make) = match ry_str.trim().strip_suffix("(SE)") {
+        Some(head) => (head.trim(), se),
+        None => (ry_str.trim(), plain),
     };
     let ry = parse_dreg(ry_str, line)?;
-    if sign_extend {
-        return match kind {
-            "FEXT" => Ok(ComputeOp::Shift(ShiftOp::FextSe { rn, rx, ry })),
-            "FDEP" => Ok(ComputeOp::Shift(ShiftOp::FdepSe { rn, rx, ry })),
-            _ => Err(Error::Parse {
-                line,
-                msg: format!("(SE) is only for FEXT and FDEP, not {kind}"),
-            }),
-        };
-    }
-    match kind {
-        "FEXT" => Ok(ComputeOp::Shift(ShiftOp::Fext { rn, rx, ry })),
-        "FDEP" => Ok(ComputeOp::Shift(ShiftOp::Fdep { rn, rx, ry })),
-        _ => Err(Error::UnknownMnemonic {
-            line,
-            text: rest.to_string(),
-        }),
-    }
+    Ok(ComputeOp::Shift(make(rn, rx, ry)))
 }
 
 fn parse_reg_mul(rn: Ureg, rhs: &str, is_float: bool, line: u32) -> Result<ComputeOp> {
@@ -5909,13 +5819,9 @@ fn parse_reg_mul(rn: Ureg, rhs: &str, is_float: bool, line: u32) -> Result<Compu
     Ok(ComputeOp::Mul(MulOp::FMul { rn, rx: parse_dreg(x, line)?, ry: parse_dreg(y, line)? }))
 }
 
-fn parse_min_max_clip(
-    rn: Ureg,
-    rhs: &str,
-    kind: &str,
-    is_float: bool,
-    line: u32,
-) -> Result<ComputeOp> {
+/// `Rn = MIN(Rx, Ry)` (`min`) or MAX, fixed or floating point.
+fn parse_min_max_clip(rn: Ureg, rhs: &str, min: bool, is_float: bool, line: u32) -> Result<ComputeOp> {
+    let kind = if min { "MIN" } else { "MAX" };
     let paren_pos = rhs.find('(').unwrap();
     let inner = rhs[paren_pos + 1..]
         .strip_suffix(')')
@@ -5933,16 +5839,12 @@ fn parse_min_max_clip(
     let rx = parse_dreg(parts[0], line)?;
     let ry = parse_dreg(parts[1], line)?;
 
-    match (kind, is_float) {
-        ("MIN", false) => Ok(ComputeOp::Alu(AluOp::Min { rn, rx, ry })),
-        ("MAX", false) => Ok(ComputeOp::Alu(AluOp::Max { rn, rx, ry })),
-        ("MIN", true) => Ok(ComputeOp::Falu(FaluOp::Min { rn, rx, ry })),
-        ("MAX", true) => Ok(ComputeOp::Falu(FaluOp::Max { rn, rx, ry })),
-        _ => Err(Error::UnknownMnemonic {
-            line,
-            text: rhs.to_string(),
-        }),
-    }
+    Ok(match (min, is_float) {
+        (true, false) => ComputeOp::Alu(AluOp::Min { rn, rx, ry }),
+        (false, false) => ComputeOp::Alu(AluOp::Max { rn, rx, ry }),
+        (true, true) => ComputeOp::Falu(FaluOp::Min { rn, rx, ry }),
+        (false, true) => ComputeOp::Falu(FaluOp::Max { rn, rx, ry }),
+    })
 }
 
 fn parse_clip(rn: Ureg, rhs: &str, is_float: bool, line: u32) -> Result<ComputeOp> {
@@ -10337,5 +10239,101 @@ mod tests {
             }
         }
         assert!(bad.is_empty(), "{} lines, e.g.:\n{}", bad.len(), bad[..bad.len().min(400)].join("\n"));
+    }
+
+    /// Each refusal of a source line, with its whole message: none is
+    /// reached by another test or by the fuzzers.  Each line is valid but
+    /// for the one fault.
+    #[test]
+    fn each_refusal_says_what_is_wrong() {
+        let err = |src: &str| AsmParser::new(&format!("{src}\n")).parse_all().map(|_| ()).unwrap_err().to_string();
+        for (src, want) in [
+            (".TYPE 1x, STT_FUNC;", "invalid .TYPE name `1x`: .TYPE 1x, STT_FUNC"),
+            ("R0 = abc + ABC;", "`abc` and `ABC` differ only in case in one instruction: R0 = abc + ABC"),
+            ("R0 <-> S1, R2 = R3 + R4;", "the compute goes before the register swap: R0 <-> S1, R2 = R3 + R4"),
+            // The name as written, not the S name it is an alias of.
+            ("R0 <-> SF16;", "unknown register: SF16"),
+            ("R0 <-> S16;", "unknown register: S16"),
+            ("JUMP (A B);", "invalid branch target: (A B)"),
+            ("LCNTR = 5, DOX UNTIL LCE;", "expected ', DO' in LCNTR instruction"),
+            ("LCNTRA = 1, DO X UNTIL LCE;", "expected 'LCNTR = ...'"),
+            ("LCNTR = 5, DO X;", "expected 'UNTIL' in DO loop"),
+            ("LCNTR = 5, DO (PC, 4);", "LCNTR's DO loop ends UNTIL LCE, optionally (F): LCNTR = 5, DO (PC, 4)"),
+            ("DO X UNTILL LCE;", "expected 'UNTIL' in DO instruction"),
+            ("DO X UNTIL FOO;", "unknown condition: FOO"),
+            (
+                "MRF = MRF + R0 * R4 (SSF), R8 = R8 + R12, R9 = R8 - R12;",
+                "the multiply beside a dual add/subtract is Rm = Rxm * Rym (SSFR), with no MRF: MRF=MRF+R0*R4(SSF)",
+            ),
+            (
+                "R0 = MRF + R0 * R4 (SSFR), R8 = R8 + R12, R9 = R8 - R12;",
+                "the multiply beside a dual add/subtract is Rm = Rxm * Rym (SSFR), with no MRF: R0=MRF+R0*R4(SSFR)",
+            ),
+            (
+                "R0 = R1 * R4 (SSFR), R8 = R0 + R12, R9 = R0 - R12;",
+                "multifunction add/subtract operands must be R8-R11 and R12-R15: \
+                 R0 = R1 * R4 (SSFR), R8 = R0 + R12, R9 = R0 - R12",
+            ),
+            (
+                "F0 = F1 * F4, R8 = R8 + R12, R9 = R8 - R12;",
+                "multifunction add/subtract operands must be F8-F11 and F12-F15: \
+                 F0 = F1 * F4, R8 = R8 + R12, R9 = R8 - R12",
+            ),
+            (
+                "R0 = R1*R4 (SSFR), R8 = R8+R12, R9 = R8-R12, R10 = R8+R12;",
+                "too many parts for a multifunction: R0 = R1*R4 (SSFR), R8 = R8 + R12, R9 = R8 - R12, R10 = R8 + R12",
+            ),
+            (
+                "R0 = R1 + R2, R3 = R1 - R2, R4 = R5 + R6;",
+                "not an instruction: R0 = R1 + R2, R3 = R1 - R2, R4 = R5 + R6",
+            ),
+            ("R0 = R1 + R2, R3 = R1 + R2;", "not an instruction: R0 = R1 + R2, R3 = R1 + R2"),
+            ("COMP(F1:0, F2);", "not a 64-bit floating-point compute: COMP(F1:0, F2)"),
+            ("F1:0 = -F2;", "not a 64-bit floating-point compute: F1:0 = -F2"),
+            // A compute's refusal, not "cannot be relocated": words side
+            // by side, or a second part, are no expression of symbols.
+            ("R0 = R1 + R2, R3 = R4 AND R5;", "not a compute: R0 = R1 + R2, R3 = R4 AND R5"),
+            ("I0 = X, R0 = R1;", "not a compute: I0 = X, R0 = R1"),
+            ("R0 = R0 OR LSHIFT;", "unknown mnemonic: R0 OR LSHIFT"),
+            ("R0 = R0 OR LSHIFT R1;", "expected 'BY' in OR LSHIFT"),
+            ("R0 = R0 OR ASHIFT R1;", "expected 'BY' in OR ASHIFT"),
+            ("R0 = R0 OR FDEP;", "unknown mnemonic: R0 OR FDEP"),
+            ("R0 = R0 OR FDEP R1;", "expected 'BY' in OR FDEP"),
+            ("R0 = R1 OR LSHIFT R1 BY R2;", "`Rn = Rn OR LSHIFT` names the same register twice: R0 = R1 OR LSHIFT R1 BY R2"),
+            ("R0 = LSHIFT R1;", "expected 'BY' in LSHIFT"),
+            ("R0 = ROT R1;", "expected 'BY' in ROT"),
+            ("R0 = BSET R1;", "expected 'BY' in bit shift"),
+            ("R0 = FEXT R1;", "expected 'BY' in FEXT/FDEP"),
+            (
+                "F0 = SCALB F1;",
+                "registers of the wrong file for this operation (R fixed point, F floating point): F0 = SCALB F1",
+            ),
+            // An expression of symbols keeps its own refusal.
+            (
+                "R0 = X + R1;",
+                "expression `X + R1` cannot be relocated: only `label + N`, `label - N` or labels added and subtracted",
+            ),
+        ] {
+            assert_eq!(err(src), format!("line 1: {want}"), "{src}");
+        }
+    }
+
+    /// A C `asm` statement names no symbol but, with a label, its own
+    /// branch target; an empty one is no instruction.
+    #[test]
+    fn standalone_statements_refuse_symbols() {
+        let err = |r: Result<Instruction>| r.unwrap_err().to_string();
+        assert_eq!(err(parse_standalone("")), "empty instruction");
+        assert_eq!(err(parse_standalone("JUMP foo")), "refers to symbol 'foo', which cannot be relocated here");
+        assert_eq!(err(parse_standalone("R0 = a + b")), "refers to symbol 'a', which cannot be relocated here");
+        assert_eq!(
+            err(parse_standalone_with_label("R0 = a + b").map(|(i, _)| i)),
+            "refers to symbol 'b', which cannot be relocated here"
+        );
+        assert_eq!(parse_standalone_with_label("JUMP foo").unwrap().1.as_deref(), Some("foo"));
+        // Without a line to point at, the register and condition keep
+        // their word.
+        assert_eq!(err(parse_standalone("R0 <-> S16")), "unknown register: S16");
+        assert_eq!(err(parse_standalone("DO x UNTIL FOO")), "unknown condition: FOO");
     }
 }

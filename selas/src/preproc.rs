@@ -930,6 +930,19 @@ mod tests {
         assert!(pp.process("#include <a.h>\n", &main.to_string_lossy()).is_err());
     }
 
+    /// A file that includes itself stops at the depth limit with an
+    /// error naming the file, rather than overflowing the stack.
+    #[test]
+    fn include_nesting_is_bounded() {
+        let d = selelf::testutil::TempDir::new("selas_pp_deep");
+        let r = d.join("r.h");
+        std::fs::write(&r, "#include \"r.h\"\n").unwrap();
+        let mut pp = Preprocessor::new(None, &[], &[]);
+        let e = pp.process("#include \"r.h\"\n", &d.join("m.s").to_string_lossy()).unwrap_err().to_string();
+        let want = format!("line 1: {}: include nested more than {MAX_INCLUDE_DEPTH} levels deep at r.h", r.display());
+        assert_eq!(e, want);
+    }
+
     /// Text beyond ASCII on a line a macro is expanded in keeps its
     /// characters: each of its bytes was pushed as a char of its own,
     /// so `\u{e9}` came out as two Latin-1 letters.

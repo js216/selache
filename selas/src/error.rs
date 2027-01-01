@@ -64,10 +64,4 @@ impl From<io::Error> for Error {
     }
 }
 
-impl From<selelf::error::Error> for Error {
-    fn from(e: selelf::error::Error) -> Self {
-        Error::Shared(e)
-    }
-}
-
 pub type Result<T> = std::result::Result<T, Error>;
