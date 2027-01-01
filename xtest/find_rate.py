@@ -19,7 +19,7 @@ is the file's name.  The forms read are those the fuzzers write:
   run.py fuzz       one line a case; the lane is c/ and its p= (lane
                     names given are ignored); REJECT and GENFAIL are not
                     counted as cases
-  insn_fuzz, link_fuzz, libsel_fuzz, boot_fuzz, math_ulp
+  insn_fuzz, link_fuzz, libsel_fuzz, boot_fuzz, math_ulp, asmstmt_fuzz
                     "DATE TIME seed[= ]N VERDICT", detail lines after it
   invalid_fuzz      "seed=N VERDICT key=...", and tally lines
   asm_fuzz          a line per difference, and tally lines
@@ -226,6 +226,7 @@ def read(lanes, arg):
 INFER = [
     (r"insn_fuzz|instruction[- ]level fuzzer|item 41's fuzzer", "insn"),
     (r"asmdir_fuzz|directive fuzzer", "asmdir"),
+    (r"asmstmt_fuzz", "asmstmt"),
     (r"asm_fuzz|(differential )?assembler fuzzer", "asm"),
     (r"libsel_fuzz|libsel fuzzer", "libsel"),
     (r"link_fuzz|link fuzzer", "link"),
@@ -233,7 +234,7 @@ INFER = [
     (r"obj_fuzz|object (interop )?fuzzer|foreign-objects fuzz", "obj"),
     (r"invalid_fuzz", "invalid"),
     (r"cargo[- ]fuzz", "cargo-fuzz"),
-    (r"fold_fuzz|foldfuzz|stmt_fuzz|blockfuzz", "fold"),
+    (r"fold_fuzz|foldfuzz|(?<!asm)stmt_fuzz|blockfuzz", "fold"),
     (r"init_fuzz|str_fuzz", "init"),
     (r"layout_fuzz", "layout"),
     (r"syntax_mutations", "syntax"),
