@@ -30,12 +30,6 @@
    Rerun with xtest/insn_fuzz.py -s SEED, reduce each to its
    instruction, fix selsim and sweep the class.
 
-213. [tooling] The EMI lane now and then makes a mutant gcc refuses
-   (cctest_tf_i64_to_f64: `k` undeclared; gcc_dg_tree_ssa_20040121_1:
-   pointer and int compared): 2 of the day's emi cases on the host
-   lanes.  The mutator must only make programs that still compile;
-   find which rewrite breaks scope or types and fix it.
-
 193. [sim] selsim has no L1 instruction cache: with SHL1C_CFG = 0x41
    then 0x1 the board runs L2 code 1.3-3.9x faster (set 403 kinds;
    a firmware's stream_kick 356 -> 228 cycles a call, a 12-line cold
