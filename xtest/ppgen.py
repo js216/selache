@@ -548,8 +548,11 @@ class Wrap:
         return out + body() + ["#endif"]
 
     # macros in the text ---------------------------------------------------
-    NUM = re.compile(r"(?<![\w.$])(0[xX][0-9A-Fa-f]+|\d+)(?![\w.$])")
-    NAME = re.compile(r"(?<![\w.$])([A-Za-z_][A-Za-z0-9_]*)(?![\w.$(])")
+    # Whole pp-numbers and names only: after `e-` (or `E+`, `p-`, `P+`) a
+    # number or name may be the tail of a pp-number such as `1.0e-50`
+    # (C99 6.4.8), which no macro replaces.
+    NUM = re.compile(r"(?<![\w.$])(?<![eEpP][+-])(0[xX][0-9A-Fa-f]+|\d+)(?![\w.$])")
+    NAME = re.compile(r"(?<![\w.$])(?<![eEpP][+-])([A-Za-z_][A-Za-z0-9_]*)(?![\w.$(])")
 
     def substitute(self, seg):
         """seg with macros for some of its numbers and names: their
