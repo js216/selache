@@ -109,6 +109,14 @@
    model the route if it is there.  Found by item 180 (peripheral
    stops).
 
+247. [tooling] cargo clippy --workspace --all-targets warns about
+   560-odd things outside selelf (selcc 403, selinstr 42, selsim 24,
+   seld 7, selas 3; most are casts to the same type, complex types
+   and needless borrows) and stops at a deny-level error in selsim's
+   tests (an approximate value of PI).  Fix each at its root, with
+   xtest/codebase.py showing selcc's code unchanged, and keep the
+   workspace clippy-clean.  Found by item 189 (selelf's clippy).
+
 237. [perf] Dead data kept in images (from item 231): selcc emits
    every `static const` object even when all its uses fold into
    immediates (libsel's trig_p1..p4 in sinf and cosf, 28 bytes
@@ -286,15 +294,6 @@
    quadratic loop passes, fixed.  Left: the full survey run
    (`covsurvey.py all`, some hours) and its report, against the
    numbers above.
-
-189. [tooling] Open warnings: (a) the cargo-fuzz selcc targets print
-   three libFuzzer "Failed to find function __sanitizer_*" warnings,
-   because they are built without ASan: an ASan build of selcc needed
-   more than the 4 GB cap item 144 gave it (three tries killed); find
-   what the build needs (measure it on a fuzz host with room) or
-   make the ASan build of selcc lighter, and build the targets with
-   ASan; (b) selelf's clippy warnings (pre-existing, seen in item 144).
-   Fix each at its root; none may be silenced.
 
 190. [perf] selas's VISA encoder never chooses the 32-bit Type 2b form
    for a multifunction compute, though the decoder reads it (seen by
