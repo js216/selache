@@ -117,18 +117,6 @@
    extraction over double, long long and _Complex locals, globals
    and fields.  Found by the coverage survey, item 138.
 
-178. [tooling] selsim's peripherals and register transfers.
-   Coverage survey (item 138): 177 lines of fir.rs, sport.rs,
-   mdma.rs and uartdma.rs (DMA register reads, STAT writes, 2D and
-   stop modes, Sports::group on DAI0_GBL_SP_EN never ran, FIR
-   completion), and machine.rs's transfer and transfer_now: the
-   Type 5a register-to-register move (URegMove) never ran in any
-   lane, nor the PX-half moves it models.  A directed generator of
-   peripheral programs (each MDMA mode, SPORT group enable, FIR
-   chains), judged on the board; insn_fuzz to draw Type 5a moves
-   with PX, PX1, PX2 and USTAT operands.  Found by the coverage
-   survey, item 138.
-
 179. [tooling] selcc refusals no case reaches.  The coverage survey
    (item 138) lists about 117 selcc error messages never printed: type
    errors (`~` on a double, invalid operands to double, member
