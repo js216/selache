@@ -44,7 +44,8 @@ run to run (`run to run`) from one that follows its conditions
 
 --forever  endless cases of run.py fuzz's profiles in turn (master seed
            SEED, random unless given, always printed; olevels' builds
-           with a random set of SELCC_NO switches), each checked so;
+           with a random set of SELCC_NO switches, and half the time a
+           skipped peephole), each checked so;
            -c stops after COUNT.  One line per case to LOG.
 --emit     writes each case's first build to FILE as hashes, one line
            per case, ending with a line that says it is complete.
@@ -207,7 +208,7 @@ def build_steps(w, cond, name, sources, beside, off, got, state):
         shutil.copy(f, c / f.name)
     if off:
         cond = Cond(cond.second)
-        cond.env["SELCC_NO"] = off
+        cond.env.update(off)
     objs = []
     lib = Path("..") / LIB
     ldf = Path("..") / "libsel" / "link.ldf"
@@ -416,7 +417,7 @@ def report(name, verdict, diffs, log):
 
 
 def fuzz_cases(master, count, out):
-    """(index, name, path, SELCC_NO) of run.py fuzz's cases from master,
+    """(index, name, path, selcc settings) of run.py fuzz's cases from master,
     generated into out."""
     out.mkdir(parents=True, exist_ok=True)
     i = 0

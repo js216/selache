@@ -29,7 +29,9 @@ fuzz    endless random programs, case INDEX from master seed SEED (random
         and olevels: a program of any other profile but csmith's hard and
         max, built four times: as selcc builds it, with every SELCC_NO
         switch off but those that bring back wrong code, and with two
-        random sets of them off, each run as a case of its own (logged
+        random sets of them off, each of those two also skipping one
+        random post-allocation peephole (SELCC_SKIP_PEEPHOLE, or all of
+        them) half the time, each run as a case of its own (logged
         p=olevels o=BASE/VARIANT), and emi_fuzz.py's mutants of corpus
         cases (emi), which must keep their parent's answer, and the
         programs of new_reify.py (reify) and new_creal.py (creal), whose
@@ -215,13 +217,21 @@ def tool(cmd, log, timeout=None):
     return p.returncode == 0
 
 
+# The settings an olevels build sets.  With `off` given the caller's
+# own are dropped, so a build is exactly what its variant names; without
+# it only SELCC_NO is, and optcheck.sh's SELCC_SKIP_PEEPHOLE still
+# reaches selcc.
+OLEVEL_ENV = ("SELCC_NO", "SELCC_SKIP_PEEPHOLE")
+
+
 def selcc(src, s, log, t=BOARD, off=None):
     """selcc on one source for target `t`, its own directory searched for
-    headers too, with the SELCC_NO switches `off` (a comma list) if given;
-    its exit status."""
-    env = {k: v for k, v in os.environ.items() if k != "SELCC_NO"}
-    if off:
-        env["SELCC_NO"] = off
+    headers too, with the environment settings `off` (a dict of
+    OLEVEL_ENV names: the SELCC_NO switches as a comma list, the
+    peephole to skip) if given; its exit status."""
+    drop = OLEVEL_ENV if off else ("SELCC_NO",)
+    env = {k: v for k, v in os.environ.items() if k not in drop}
+    env.update(off or {})
     try:
         p = subprocess.run([str(REL / "selcc"), *t.flags, f"-I{src.parent}", "-S", "-o", str(s),
                             os.path.relpath(src, HERE)], cwd=HERE, capture_output=True, text=True,
@@ -236,8 +246,8 @@ def selcc(src, s, log, t=BOARD, off=None):
 def build_sel(src, expect, out, sources=(), t=BOARD, off=None):
     """selcc, selas, seld, selload for target `t`: out/NAME.{s,doj,dxe} and
     NAME.0xEXPECT.ldr, each of `sources` compiled beside it and linked in,
-    selcc with the SELCC_NO switches `off`.  Returns (ldr or None, build
-    output)."""
+    selcc with the settings `off` (see selcc).  Returns (ldr or None,
+    build output)."""
     name, log = src.stem, []
     out.mkdir(parents=True, exist_ok=True)
     dxe = out / f"{name}.dxe"
@@ -447,8 +457,8 @@ def prepare_corpus(key, src, board_too, evb=False):
 
 def build_evb(p, sources, out, off=None):
     """The case built again for the evaluation board into p.evb_ldr, selcc
-    with the SELCC_NO switches `off`; False, with the verdict set, when
-    that build fails."""
+    with the settings `off` (see selcc); False, with the verdict set,
+    when that build fails."""
     p.evb_ldr, log = build_sel(p.src, p.expect, out, sources, EVB, off)
     if p.evb_ldr is not None:
         return True
@@ -518,14 +528,27 @@ def switches():
             if "wrong code" not in what]
 
 
+def peepholes():
+    """Every post-allocation peephole SELCC_SKIP_PEEPHOLE can skip, and
+    `all`, read from selcc so a new one is drawn with no change here."""
+    text = (ROOT / "selcc" / "src" / "emit_asm.rs").read_text()
+    return sorted(set(re.findall(r'skipping\("([a-z0-9_]+)"\)', text))) + ["all"]
+
+
 def olevel_variants(seed):
-    """olevels' builds of the program of `seed`: (name, SELCC_NO list or
-    None), selcc's own first."""
-    safe = switches()
-    out = [("base", None), ("none", ",".join(safe))]
+    """olevels' builds of the program of `seed`: (name, settings for
+    selcc or None), selcc's own first.  The two random ones skip a
+    peephole half the time, drawn apart from their switches so a seed's
+    switches are what they were before peepholes were drawn."""
+    safe, skip = switches(), peepholes()
+    out = [("base", None), ("none", {"SELCC_NO": ",".join(safe)})]
     for k in (1, 2):
         r = random.Random(f"olevels:{seed}:{k}")
-        out.append((f"r{k}", ",".join(n for n in safe if r.random() < 0.3) or safe[0]))
+        env = {"SELCC_NO": ",".join(n for n in safe if r.random() < 0.3) or safe[0]}
+        r = random.Random(f"olevels:{seed}:{k}:peephole")
+        if r.random() < 0.5:
+            env["SELCC_SKIP_PEEPHOLE"] = r.choice(skip)
+        out.append((f"r{k}", env))
     return out
 
 
@@ -581,8 +604,8 @@ def prepare_fuzz(i, master, profile, evb=False, place=0.0):
 
 
 def build_fuzz(p, out, evb, off=None):
-    """Build a generated case into `out`, selcc with the SELCC_NO switches
-    `off`, and run it in selsim."""
+    """Build a generated case into `out`, selcc with the settings `off`
+    (see selcc), and run it in selsim."""
     t0 = time.monotonic()
     text = p.src.read_text(encoding="latin-1")
     p.ldr, p.log = build_sel(p.src, p.expect, out, off=off)
@@ -1065,7 +1088,7 @@ def fuzz(args):
             print(f"  reproduce: ./run.py fuzz -s {seed} -n {p.key} -p {e.get('rp', e['profile'])} -1"
                   f"{' --place 1' if 'rp' in e else ''}", flush=True)
             if e.get("off"):
-                print(f"  this build: SELCC_NO={e['off']}", flush=True)
+                print(f"  this build: {' '.join(f'{k}={v}' for k, v in e['off'].items())}", flush=True)
             if e.get("moved"):
                 print(f"  this placement: {e['moved']}", flush=True)
 
