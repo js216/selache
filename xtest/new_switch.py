@@ -17,6 +17,11 @@ answer rather than as a lucky hit.  Fallthrough is generated on purpose;
 so is a switch whose body is a loop, where break belongs to the switch
 and continue to the loop.
 
+Beside them: a switch on a constant, which a pass replaces by the return
+after the label it takes when that is a return and no label hides in a
+block below; a switch whose body is one labelled statement (`switch (k)
+case 1: case 3: r += k;`); and Duff's device, labels inside a loop.
+
 usage: new_switch.py [count] [seed]
 """
 
@@ -65,6 +70,77 @@ def labels(rnd, ty):
     return list(range(base, base + rnd.randint(3, 8)))
 
 
+def const_switch(rnd):
+    """A helper switching on a constant, its other input read at run time,
+    so that only the switch folds: to the return after the label taken
+    (or default), or not at all when that is no return, a label sits in
+    a block below the switch's level, or the body is a bare labelled
+    statement."""
+    sel = rnd.randint(0, 5)
+    ctl = rnd.choice([str(sel), "SEL", f"({sel} + SEL - SEL)"])
+    labs = sorted(rnd.sample(range(0, 7), rnd.randint(2, 4)))
+    shape = rnd.randrange(5)
+    arms = []
+    if shape == 4:                                  # a bare labelled statement
+        chain = " ".join(f"case {l}:" for l in labs)
+        return (f"static unsigned cs(unsigned x)\n{{\n   unsigned r = x;\n\n"
+                f"   switch ({ctl})\n   {chain}\n      r = x * 3u + {rnd.randint(1, 9)}u;\n"
+                f"   return r;\n}}\n")
+    for i, l in enumerate(labs):
+        if shape == 1 and i == len(labs) - 1:
+            # A label in a block below the switch's level.
+            arms.append(f"   {{\n   case {l}:\n      x += {l + 1}u;\n      break;\n   }}")
+            continue
+        arms.append(f"   case {l}:")
+        if shape == 2 and i % 2:
+            arms.append(f"      x ^= {rnd.randint(1, 99)}u;")   # no return right after
+        arms.append(f"      return x * {i + 2}u + {l}u;")
+    if shape != 3:
+        arms.append(f"   default:\n      return x + {rnd.randint(1, 9)}u;")
+    body = "\n".join(arms)
+    return (f"static unsigned cs(unsigned x)\n{{\n   switch ({ctl}) {{\n{body}\n   }}\n"
+            f"   return x - 1u;\n}}\n")
+
+
+def braceless_switch(rnd):
+    """A switch whose body is one labelled statement, and Duff's device:
+    labels inside a loop inside the switch, on a selector from run time."""
+    labs = sorted(rnd.sample(range(0, 6), rnd.randint(1, 3)))
+    chain = " ".join(f"case {l}:" for l in labs)
+    return f"""static unsigned bare(unsigned k)
+{{
+   unsigned r = 1u;
+
+   switch (k % 6u)
+   {chain}
+      r += k * 5u;
+   return r;
+}}
+
+static unsigned duff(unsigned k, unsigned n)
+{{
+   unsigned r = 0u;
+
+   if (n > 9u)
+      goto out;
+   switch (k & 3u) {{
+   case 0:
+      do {{
+         r = r * 3u + 1u;
+   case 3:
+         r = r * 5u + 2u;
+   case 2:
+         r = r * 7u + 3u;
+   case 1:
+         r += 4u;
+      }} while (--n > 0u);
+   }}
+out:
+   return r;
+}}
+"""
+
+
 def make_case(rnd):
     ty = rnd.choice(CTRL)
     labs = labels(rnd, ty)
@@ -92,7 +168,11 @@ def make_case(rnd):
         lo = max(lo, 0)
 
     inner_ty = rnd.choice(["int", "long long"])
-    return f"""static unsigned dispatch({ty} k)
+    return f"""enum {{ SEL = {rnd.randint(0, 6)} }};
+
+{const_switch(rnd)}
+{braceless_switch(rnd)}
+static unsigned dispatch({ty} k)
 {{
    unsigned acc = 0u;
 
@@ -126,6 +206,8 @@ static unsigned looped({inner_ty} n)
    return acc;
 }}
 
+static volatile unsigned wide[4] = {{{", ".join(f"{rnd.randint(0, 4000000000)}u" for _ in range(4))}}};
+
 int test_main(void)
 {{
    unsigned acc = 0u;
@@ -134,6 +216,9 @@ int test_main(void)
    for (k = {lo}; k <= {hi}; k++)
       acc = acc * 31u + dispatch(({ty})k);
    acc = acc * 31u + looped({rnd.randint(0, 20)});
+   for (k = 0; k < 8; k++)
+      acc = acc * 31u + cs(wide[k & 3] + (unsigned)k) + bare(wide[k & 3] + (unsigned)k)
+            + duff((unsigned)k, (unsigned)(k % 3) + 1u);
    return (int)(acc & 0x3FFFFFFFu);
 }}
 """

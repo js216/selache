@@ -21,6 +21,11 @@ nothing.  Objects are arrays, structs and two-dimensional arrays, since
 the analysis works in frame slots and each lays its words out
 differently.
 
+A pointer to a compound literal read only at constant indices is no
+object at all: lowering reads its elements as the values they hold,
+once a walk of every statement after it finds no other use.  Those
+cases read it from every expression and statement kind.
+
 usage: new_ptrwalk.py [count] [seed]
 """
 
@@ -101,12 +106,144 @@ def walk_matrix(rnd):
     return "\n".join(body)
 
 
+def alias_expr(rnd, n, depth, st):
+    """An int expression that reads the alias q only at constant indices,
+    through one of the expression kinds lowering walks to prove it.
+
+    st["mod"] says whether this full expression may change u or w.x: it
+    then does so once (st["left"] counts it down) and reads neither, so no two
+    accesses are unsequenced (C99 6.5p2)."""
+    c = rnd.randrange(n)
+    leaves = [f"q[{c}]", f"{c}[q]", f"({rnd.randint(-9, 9)})", "pw->y", "(int)sizeof vl"]
+    if st["addr"]:
+        leaves.append(f"*&q[{c}]")                  # refuses the alias
+    if not st["mod"]:
+        leaves += ["u", "w.x"]
+    if depth <= 0:
+        return rnd.choice(leaves)
+    a = alias_expr(rnd, n, depth - 1, st)
+    b = alias_expr(rnd, n, depth - 1, st)
+    forms = [
+        f"({a} + {b})", f"({a} ^ {b})", f"({a} - {b})", f"({a} < {b})",
+        f"({a} ? {b} : q[{c}])",                    # ternary
+        f"(-{a})", f"(~{a})", f"(int)(unsigned char){a}",
+        f"hadd({a}, {b})",                          # direct call
+        f"hfp({a}, {b})",                           # call through a pointer
+        f"(*hfp)({a}, {b})",                        # indirect call
+        f"((int[2]){{{a}, [1] = {b}}})[1]",         # list and designator
+        f"((struct pr){{.x = {a}, .y = {b}}}).y",   # member of a literal
+        f"(int)sizeof q[{c}]",
+        f"({a}, {b})",                              # comma
+    ]
+    if st["left"]:
+        st["left"] = 0
+        forms = [f"(u++, {a})", f"(++u, {b})", f"(--u, {a})", f"(u--, {b})",
+                 f"(w.x = {a})", f"(u += {a})"]
+    return rnd.choice(forms)
+
+
+def alias_full(rnd, n, depth, addr):
+    mod = rnd.random() < 0.4
+    return alias_expr(rnd, n, depth, {"mod": mod, "left": int(mod), "addr": addr})
+
+
+def alias_stmts(rnd, n, depth, out, ind, addr):
+    """Statements of every kind reading q; loop counters are per depth,
+    so a nested loop never resets the one around it."""
+    for _ in range(rnd.randint(2, 4)):
+        e = alias_full(rnd, n, 2, addr)
+        kind = rnd.randrange(8 if depth > 0 else 2)
+        d = f"d{depth}"
+        if kind < 2:
+            out.append(f"{ind}s = s * 31u + (unsigned){e};")
+        elif kind == 2:
+            out.append(f"{ind}if ({e} > q[{rnd.randrange(n)}])")
+            out.append(f"{ind}   s ^= 0x5Au;")
+            out.append(f"{ind}else")
+            out.append(f"{ind}   s += (unsigned)q[{rnd.randrange(n)}];")
+        elif kind == 3:
+            out.append(f"{ind}for ({d} = 0; {d} < {rnd.randint(1, 3)}; {d}++) {{")
+            alias_stmts(rnd, n, depth - 1, out, ind + "   ", addr)
+            out.append(f"{ind}}}")
+        elif kind == 4:
+            out.append(f"{ind}{d} = 0;")
+            out.append(f"{ind}while ({d}++ < {rnd.randint(1, 3)})")
+            out.append(f"{ind}   s = s * 7u + (unsigned){e};")
+        elif kind == 5:
+            out.append(f"{ind}{d} = 0;")
+            out.append(f"{ind}do {{")
+            alias_stmts(rnd, n, depth - 1, out, ind + "   ", addr)
+            out.append(f"{ind}}} while (++{d} < {rnd.randint(1, 3)});")
+        elif kind == 6:
+            out.append(f"{ind}switch (({e}) & 3) {{")
+            out.append(f"{ind}case 0:")
+            out.append(f"{ind}   s += (unsigned)q[{rnd.randrange(n)}];")
+            out.append(f"{ind}   break;")
+            out.append(f"{ind}case {rnd.randint(1, 3)}:")
+            out.append(f"{ind}   {{")
+            alias_stmts(rnd, n, depth - 1, out, ind + "      ", addr)
+            out.append(f"{ind}   }}")
+            out.append(f"{ind}   /* fallthrough */")
+            out.append(f"{ind}default:")
+            out.append(f"{ind}   s ^= 3u;")
+            out.append(f"{ind}}}")
+        else:
+            out.append(f"{ind}{{")
+            out.append(f"{ind}   int t = {e};")
+            out.append(f"{ind}   s = s * 31u + (unsigned)t;")
+            out.append(f"{ind}}}")
+
+
+def walk_alias(rnd):
+    """A pointer to a compound literal of side-effect-free values, in a
+    block of its own (a loop body or a compound statement), read only at
+    constant indices.  Lowering keeps no storage for such an alias and
+    reads its values as constants, once it has walked every statement
+    after it and found no other use; the reads sit in every expression
+    and statement kind, so a kind the walk misjudges reads nothing."""
+    n = rnd.randint(2, 5)
+    items = [rnd.choice(["v0", "v1", str(rnd.randint(-30, 30))]) for _ in range(n)]
+    loop = rnd.random() < 0.5
+    body = ["   int v0 = k, v1 = k + 3, d0, d1, d2;",
+            "   int u = k - 2;",
+            "   unsigned s = 0u;",
+            "   struct pr w = {1, 2}, *pw = &w;",
+            "   int vl[(k & 3) + 1];                 /* sizeof vl is no constant */"]
+    ind = "      "
+    if loop:
+        body.append(f"   int j;\n   for (j = 0; j < {rnd.randint(1, 3)}; j++) {{")
+    else:
+        body.append("   {")
+    body.append(f"{ind}int *q = (int[]){{{', '.join(items)}}};")
+    # Now and then an address of an element, which needs the storage
+    # the alias does not have: lowering must give it some after all.
+    alias_stmts(rnd, n, 2, body, ind, rnd.random() < 0.2)
+    body.append("   }")
+    body.append("   return (int)(s & 0x3FFFFFFFu) + u + w.x;")
+    return "\n".join(body)
+
+
+ALIAS_DEFS = """struct pr { int x, y; };
+
+static int hadd(int a, int b)
+{
+   return (a & 0xFFFF) + (b & 0xFF);
+}
+
+static int (*volatile hfp)(int, int) = hadd;
+
+"""
+
+
 def make_case(rnd):
     pick = rnd.random()
-    if pick < 0.45:
+    if pick < 0.35:
         inner = walk_array(rnd, rnd.randint(3, 8))
-    elif pick < 0.75:
+    elif pick < 0.6:
         return "static volatile int k;\n\n" + walk_struct(rnd) + "\n"
+    elif pick < 0.8:
+        return ("static volatile int k;\n\n" + ALIAS_DEFS + "int test_main(void)\n{\n"
+                + walk_alias(rnd) + "\n}\n")
     else:
         inner = walk_matrix(rnd)
     return ("static volatile int k;\n\nint test_main(void)\n{\n"

@@ -24,6 +24,17 @@ Those must not be inlined onto a path that should not run; each bumps a
 counter it owns, so a body moved onto the wrong path shows up even when
 its value would have matched.
 
+The void helpers are copied too: one called once with a body of every
+statement kind (loops with continue, if and else, a switch with a label
+inside a block of an arm and a default, ternaries, comma expressions, a
+variable-length array, a nested block, at times a trailing `return;`),
+and ones of an assignment or two whose target is made of any expression
+kind (calls direct and indirect, a ternary, ++ and --, comma, an
+assignment, compound literals with designators, members); a helper
+with pointer parameters reads through each form the inliner's
+value-only check walks.  The substitution copies each kind its own way,
+so one copied wrong shows as a wrong answer.
+
 usage: new_inline.py [count] [seed]
 """
 
@@ -44,10 +55,130 @@ DRAFT_DIR = SCRIPT_DIR / "draft_cases"
 NARROW = ["unsigned char", "unsigned short", "unsigned int"]
 
 
+def stmt_helper_body(rnd, depth, out, ind):
+    """Statements of every kind the void inliner copies: loops, a switch
+    with a label inside a block of its arm and a default, ternaries and
+    comma expressions, a variable-length array, a nested block.  No call:
+    the inliner takes no helper with one."""
+    for _ in range(rnd.randint(2, 4)):
+        kind = rnd.randrange(9 if depth > 0 else 3)
+        d = f"d{depth}"
+        g = f"gs[{rnd.randrange(4)}]"
+        if kind == 0:
+            out.append(f"{ind}{g} = {g} * 31u + (a > b ? a - b : b - a);")
+        elif kind == 1:
+            out.append(f"{ind}{g} += (a ^= {rnd.randint(1, 99)}u, a + b);")
+        elif kind == 2:
+            out.append(f"{ind}v[{rnd.randrange(4)} % n] ^= a + {rnd.randint(1, 9)}u;")
+        elif kind == 3:
+            out.append(f"{ind}for ({d} = 0; {d} < {rnd.randint(1, 3)}; {d}++) {{")
+            out.append(f"{ind}   if (({d} ^ a) & 1u)")
+            out.append(f"{ind}      continue;")
+            stmt_helper_body(rnd, depth - 1, out, ind + "   ")
+            out.append(f"{ind}}}")
+        elif kind == 4:
+            out.append(f"{ind}{d} = 0;")
+            out.append(f"{ind}while ({d} < {rnd.randint(1, 3)}) {{")
+            stmt_helper_body(rnd, depth - 1, out, ind + "   ")
+            out.append(f"{ind}   {d}++;")
+            out.append(f"{ind}}}")
+        elif kind == 5:
+            out.append(f"{ind}{d} = 0;")
+            out.append(f"{ind}do")
+            out.append(f"{ind}   {g} -= b & {rnd.randint(1, 15)}u;")
+            out.append(f"{ind}while (++{d} < {rnd.randint(1, 3)});")
+        elif kind == 6:
+            out.append(f"{ind}switch ((a + b) % {rnd.randint(2, 5)}u) {{")
+            out.append(f"{ind}case 0:")
+            out.append(f"{ind}   {g} += 1u;")
+            out.append(f"{ind}   break;")
+            out.append(f"{ind}case 1:")
+            out.append(f"{ind}   {{")
+            out.append(f"{ind}      {g} ^= a;")
+            # A label inside the arm's block: the switch reaches it too.
+            out.append(f"{ind}   case 2:")
+            out.append(f"{ind}      {g} += b;")
+            out.append(f"{ind}   }}")
+            out.append(f"{ind}   break;")
+            out.append(f"{ind}default:")
+            out.append(f"{ind}   {g} = {g} * 3u + v[0];")
+            out.append(f"{ind}}}")
+        elif kind == 7:
+            out.append(f"{ind}if (*&a > b + {rnd.randint(0, 9)}u) {{")
+            stmt_helper_body(rnd, depth - 1, out, ind + "   ")
+            out.append(f"{ind}}} else {{")
+            out.append(f"{ind}   {g} ^= *&b;")
+            out.append(f"{ind}}}")
+        else:
+            out.append(f"{ind}{{")
+            out.append(f"{ind}   unsigned t = a * {rnd.randint(2, 9)}u;")
+            stmt_helper_body(rnd, depth - 1, out, ind + "   ")
+            out.append(f"{ind}   {g} += t;")
+            out.append(f"{ind}}}")
+
+
+def stmt_helper(rnd, k):
+    body = [f"static void s{k}(unsigned a, unsigned b)", "{",
+            "   unsigned n = (a & 3u) + 1u;",
+            "   unsigned v[n];",
+            "   unsigned d0, d1, d2;", "",
+            "   for (d0 = 0; d0 < n; d0++)",
+            "      v[d0] = b + d0;"]
+    stmt_helper_body(rnd, 2, body, "   ")
+    body.append("   gs[0] += v[n - 1u];")
+    if rnd.random() < 0.5:
+        body.append("   return;")
+    body.append("}")
+    return "\n".join(body)
+
+
+# Targets of a helper's one assignment: none names a parameter (the
+# inliner takes no other), so any expression an lvalue can be made of.
+TARGETS = [
+    "tab[pick() & 7u]", "tab[step(gi) & 7u]",    # calls
+    "tab[(*fpk)() & 7u]", "tab[(*fps)(gi) & 7u]", # indirect calls
+    "*(gi > 2u ? &x1 : &y1)",                    # a ternary
+    "tab[(gi++, 2u)]",                           # comma and ++
+    "tab[gi-- & 7u]", "tab[++gi & 7u]", "tab[--gi & 7u]",
+    "*(gp = &x1)",                               # an assignment
+    "*(gp += 0)",                                # a compound assignment
+    "((struct pr){.x = 1, .y = 2}).y",           # a compound literal
+    "((struct pr){.y = gi, .x = 2}).x",
+    "((unsigned[3]){[1] = 5u})[2]",              # ... with a designator
+    "pw->y", "(*pw).x",
+    "tab[sizeof (char) & 7u]", "tab[-gi & 7u]", "tab[(unsigned char)gi & 7u]",
+]
+
+
+def expr_helper(rnd, k):
+    stmts = []
+    for _ in range(rnd.randint(1, 2)):
+        op = rnd.choice(["=", "+=", "^="])
+        stmts.append(f"   {rnd.choice(TARGETS)} {op} a * {rnd.randint(1, 9)}u + b;")
+    return f"static void e{k}(unsigned a, unsigned b)\n{{\n" + "\n".join(stmts) + "\n}"
+
+
+# Pointer parameters read through each form the value-only check walks;
+# the inliner takes some (`*(p + 1)`) and refuses the rest.
+PTR_BODIES = [
+    "*(p + 1) + k", "(k & 1u ? p : q)[1]", "p[1] + k", "*p ^ k",
+    "((const unsigned *)p)[0]", "(*ps).y + k", "ps->x - k", "s.x + k",
+    "(unsigned)-(int)k + q[0]",
+    "*&ps->x + k", "*&(*ps).y", "*&p[1] + k",
+    "(unsigned)__builtin_fmaxf((float)(k & 255u), 2.5f)",
+]
+
+
+def ptr_helper(rnd, k):
+    return (f"static unsigned r{k}(const unsigned *p, const unsigned *q, "
+            f"const struct pr *ps, struct pr s, unsigned k)\n{{\n"
+            f"   return {rnd.choice(PTR_BODIES)};\n}}")
+
+
 def make_case(rnd):
     # At most sixteen functions in the unit, or the inliner narrows to its
     # csmith-specific shapes and stops looking at these.
-    npure = rnd.randint(3, 5)  # pure_sig is still used to keep the types varied
+    npure = rnd.randint(2, 4)  # pure_sig is still used to keep the types varied
     nimp = rnd.randint(2, 3)
     fns = []
     pure_sig = []
@@ -104,6 +235,21 @@ def make_case(rnd):
                          f"      acc = acc * 31u + q{k}({a}, {b});\n"
                          f"      break;\n   default:\n      acc += 4u;\n"
                          f"      break;\n   }}")
+    # The statement helper is called once (the inliner copies only such a
+    # one with statements); the others up to three times.  Arguments are
+    # plain locals: the inliners take no argument with a side effect, and
+    # reading a volatile is one.
+    fns.append(stmt_helper(rnd, 0))
+    sites.append(f"   s0(l[{rnd.randint(0, 5)}], l[{rnd.randint(0, 5)}]);")
+    nexpr = rnd.randint(1, 2)
+    for k in range(nexpr):
+        fns.append(expr_helper(rnd, k))
+        for _ in range(rnd.randint(1, 3)):
+            sites.append(f"   e{k}(l[{rnd.randint(0, 5)}], l[{rnd.randint(0, 5)}]);")
+    fns.append(ptr_helper(rnd, 0))
+    for _ in range(rnd.randint(1, 2)):
+        p, q = rnd.choice(["tab", "&tab[2]", "gs"]), rnd.choice(["tab", "gs"])
+        sites.append(f"   acc = acc * 31u + r0({p}, {q}, &gpr, gpr, l[{rnd.randint(0, 5)}]);")
     rnd.shuffle(sites)
     body = "\n".join(sites)
 
@@ -114,17 +260,46 @@ def make_case(rnd):
     return """static volatile int gv[6] = {%s};
 static volatile unsigned wide[6] = {%s};
 static unsigned calls[%d];
+struct pr { unsigned x, y; };
+static unsigned gs[4], tab[8], gi = 3u, x1, y1;
+static unsigned *gp = &y1;
+static struct pr gpr = {5u, 9u}, *pw = &gpr;
+
+static unsigned pick(void)
+{
+   return gi * 3u;
+}
+
+static unsigned (*volatile fpk)(void) = pick;
+
+/* Two statements: no inliner takes it, so a call with an argument
+   stays in the helpers' bodies for them to copy. */
+static unsigned step(unsigned v)
+{
+   gs[3] += v;
+   return v * 5u + 1u;
+}
+
+static unsigned (*volatile fps)(unsigned) = step;
 
 %s
 
 int test_main(void)
 {
    unsigned acc = 0u;
+   unsigned l[6];
    int i;
 
+   for (i = 0; i < 6; i++)
+      l[i] = wide[i];
 %s
    for (i = 0; i < %d; i++)
       acc = acc * 31u + calls[i];
+   for (i = 0; i < 4; i++)
+      acc = acc * 31u + gs[i];
+   for (i = 0; i < 8; i++)
+      acc = acc * 31u + tab[i];
+   acc = acc * 31u + gi + x1 + y1 + gpr.x + gpr.y;
    return (int)(acc & 0x3FFFFFFFu);
 }
 """ % (gvals, wvals, nimp, "\n\n".join(fns), body, nimp)
