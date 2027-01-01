@@ -18,19 +18,6 @@
    plain loads, and isel's sinking too.  Found by item 154 (per-pass
    validation, tv fuzz seed 115, cctest_volatile_00000073).
 
-210. [correctness] A bit-field is read and written back a whole word
-   from its storage unit's byte, past the end of its struct where that
-   byte is not the struct's last word: `struct B { unsigned a : 3, b
-   : 8; unsigned short c : 5; unsigned d : 1; int e : 3; unsigned char
-   f : 4; }` (4 bytes) stores `g.f = x` as a word load and store at
-   g + 2, two bytes into whatever follows g; a struct smaller than a
-   word (`struct { unsigned char a : 4; }`) the same.  Something an
-   interrupt changes there loses the change, and a volatile neighbour
-   is read and written.  Found by item 154 (per-pass validation: the
-   lowered code of cctest_bitfield_signedness accesses outside its
-   frame object).
-
-
 # New items (from fuzzing)
 
 227. [tooling] Two mutation-lane oracle failures, not selcc bugs
