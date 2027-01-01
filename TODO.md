@@ -6,6 +6,11 @@
    same answer at every level points at the front end or lowering,
    not an optimization: reduce it, find the construct and sweep its
    class.
+   The parent, independent of later lane changes: csmith -s 3175074276
+   --concise --no-pointers --no-bitfields --max-block-size 3
+   --max-block-depth 3 --max-expr-complexity 5 --max-array-dim 3
+   --max-array-len-per-dim 5 --max-struct-fields 6 --max-union-fields
+   4 --max-funcs 37 (csmith 2.4.0 0cdc710).
 
 243. [correctness] A `_Bool` bit-field initialized from a non-constant
    int keeps the low bit instead of converting: `struct F { unsigned
