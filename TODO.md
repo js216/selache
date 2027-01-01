@@ -259,6 +259,14 @@
    ir_opt::tests::many_counted_loops_after_refused_ones_convert_at_once
    fails its CPU-time bound (7.3 s); make that bound hold on a slow
    build too.  Found by the coverage survey, item 138.
+   Done (1d3d672c0 and the three before it): xtest/covsurvey.py
+   (build, run, report; `lanes` lists them), selcc writing its
+   profile before it re-executes itself, simchk and the other scripts
+   taking the tools from $CARGO_TARGET_DIR, and the CPU-time tests
+   checking growth (n against 4n), not seconds, which turned up two
+   quadratic loop passes, fixed.  Left: the full survey run
+   (`covsurvey.py all`, some hours) and its report, against the
+   numbers above.
 
 189. [tooling] Open warnings: (a) the cargo-fuzz selcc targets print
    three libFuzzer "Failed to find function __sanitizer_*" warnings,
