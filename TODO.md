@@ -1,3 +1,29 @@
+239. [correctness] Packed `float _Complex` and `double` members: a
+   complex member at a byte offset in its word is initialized over
+   the wrong bytes (under `#pragma pack(1)`, `struct { char c; float
+   _Complex a; } s = {1, z};` loses c and a), a packed `double`
+   member's store is refused as an internal error (Lshr mixes a
+   double), and its read loses the high word: forward_copies and
+   number_constants took only ops named ...64 for pairs, so the
+   halves of a `double` pair were renamed apart.  Found by the
+   widemix lane (item 173; run.py fuzz --sim -p widemix -s 5).
+
+236. [correctness] A float _Complex value converted to a real type
+   is wrong: `int t = z;`, `float t = z;`, `t = z;`, `gi = z;`,
+   `return z;` from a real function, `_Bool b = z;` and `t op= z`
+   with a real t store garbage (the imaginary part, the float bits
+   as an integer, or nothing), where C99 6.3.1.7 takes the real part
+   (for _Bool: 1 if either part is nonzero, 6.3.1.2); `float _Complex
+   z = 7; z += 3;` too.  Also: `!z`, `if (z)`, `z && x` and `z ? a :
+   b` test the real part only, `vz == 0` of a volatile complex too; a
+   typedef of `float _Complex` is refused, fails inside selcc or
+   drops the imaginary part; a complex argument to a `double`
+   parameter; a static real object from a complex constant is
+   refused; `static float g = (myint)1.5f * 2;` with a typedef of
+   int does not truncate; constant complex folding gets the signs of
+   zero parts wrong.  Found by the widemix lane (item 173;
+   new_directed.py --gen widemix --seed 3337565729).
+
 232. [correctness] A compound division of a negative int constant by
    an unsigned constant folds to the wrong value: `int t = -18446;
    t /= 511u;` must give (2^32 - 18446) / 511 = 0x803FFB, selcc
