@@ -21,6 +21,7 @@ use crate::dp;
 use crate::fir::{self, Fir};
 use crate::mdma::Mdma;
 use crate::fp;
+use crate::icache::ICache;
 use crate::load::{CodeIndex, Decoded, Program};
 use crate::sport;
 use crate::uartdma;
@@ -76,8 +77,8 @@ const L2_NEXT_PASS_GAP: u64 = 2;
 const HELD_D: u64 = 3;
 const MMR_L2_GAP: u64 = 20;
 const MODE1_CBUFEN: u32 = 1 << 24;
-/// MODE1's parity error enables, SPERREN, DPERREN and IPERREN.
-const MODE1_PARITY: u32 = 0x3800_0000;
+/// MODE1's instruction parity error enable.
+const MODE1_IPERREN: u32 = 1 << 29;
 const MODE1_BR0: u32 = 1 << 1;
 /// MODE1's alternate register selects (Programming Reference, Table
 /// 29-18): SRCU (2), SRD1H (3), SRD1L (4), SRD2H (5), SRD2L (6), SRRFH
@@ -2379,6 +2380,8 @@ pub struct Machine<'p> {
     l2b_pending: Option<(u64, u64)>,
     /// The instruction before the running one was in L2 code.
     prev_in_l2: bool,
+    /// The L1 instruction cache (icache.rs).
+    icache: ICache,
     /// The instruction is a delayed branch's target.
     landed: bool,
     /// A CJUMP from L2 code to L1 has not come back to L2 yet.
@@ -2938,8 +2941,9 @@ fn is_l2_code(pc: u32) -> bool {
 
 /// What an instruction fetched from L2 costs past its own cycle, in
 /// sixteenths of a cycle, by its length in 16-bit parcels; and what a
-/// fetch after a jump or a flush costs more.  The L1 instruction cache is
-/// off (libsel never enables it), so every instruction comes from L2.
+/// fetch after a jump or a flush costs more, with the L1 instruction
+/// cache off (libsel never enables it; icache.rs when a program does), so
+/// that every instruction comes from L2.
 /// Fitted 2026-10-05 to the board, xtest/simcal_mb.py sets 1 to 3 (cl2_*,
 /// all but the L2 reads): an instruction costs more the shorter it is;
 /// what is left, up to 12 % either way, goes with how 16- and 48-bit
@@ -3759,6 +3763,7 @@ impl<'p> Machine<'p> {
             l2_fetch_part: 0,
             l2b_pending: None,
             prev_in_l2: false,
+            icache: ICache::default(),
             landed: false,
             l1_rts: false,
             cjumped_out_of_l2: false,
@@ -3897,7 +3902,16 @@ impl<'p> Machine<'p> {
         }
         // SISD normal-word accesses have no alignment restriction
         // (Programming Reference table 6-13).
-        Ok(Some(Self::memory(b)))
+        let p = Self::memory(b);
+        if self.icache.on() && self.icache.region().contains(&p) {
+            let r = self.icache.region();
+            return Err(format!(
+                "access to 0x{a:08x}, in the L1 instruction cache's memory (0x{:x}-0x{:x}) while the cache is on: not modelled (a read of a line the cache filled takes the parity interrupt, trap 3, with MODE1.DPERREN set)",
+                r.start,
+                r.end - 1
+            ));
+        }
+        Ok(Some(p))
     }
 
     /// `phys` for a store: one to DMC0's window, byte 0x80000000 to
@@ -4715,7 +4729,7 @@ impl<'p> Machine<'p> {
             self.fir_advance()?;
         }
         let mut uses = [0u64; 4];
-        if let Some(b) = l1_block(pc.wrapping_mul(2)) {
+        if let Some(b) = self.fetch_block(pc) {
             uses[b as usize] += 1;
         }
         for (b, u) in uses.iter_mut().enumerate() {
@@ -4930,6 +4944,9 @@ impl<'p> Machine<'p> {
                 // were taken that way, and the read after stopped).
                 if !Self::mmr_store_modelled(a) {
                     return Err(format!("write of 0x{v:08x} to unmodelled MMR 0x{a:08x}"));
+                }
+                if a == L1C_CFG {
+                    self.icache.configure(v)?;
                 }
                 // TMU0_GAIN keeps no bits 10 to 15 (the board, 2026-12-18:
                 // 0xFFFFFFFF reads back 0xFFFF03FF).
@@ -5308,15 +5325,11 @@ impl<'p> Machine<'p> {
                     // between the reads where a NOP takes 2, two such
                     // writes in a row or a NOP apart 13 and 14; IRPTEN,
                     // NESTM or the parity enables clear alike; MMASK 2).
-                    // A write that clears the parity error enables leaves
-                    // the board in a state not modelled: the run gives no
-                    // more output after the block (the board, 2026-12-18:
-                    // MODE1 written 0 or 0x1000, against 0x38001800; in
-                    // the block itself pushes, pops and MODE1 writes
-                    // went as ever).
-                    if self.mode1 & !v & MODE1_PARITY != 0 {
-                        return Err("a MODE1 write clearing the parity error enables is not modelled (the board stops giving output)".into());
-                    }
+                    // The parity enables are held as written: selsim's
+                    // memory has no parity errors, and a program runs on
+                    // without them (the board, 2026-12-31: MODE1 written
+                    // with them cleared, or 0x1000, from C code; the L1
+                    // instruction cache needs IPERREN clear, icache.rs).
                     if !self.bit_op {
                         self.mode_write_wait()?;
                     }
@@ -5902,6 +5915,42 @@ impl<'p> Machine<'p> {
         self.l2b_lines.insert(0, (line, start + lat));
         self.l2b_lines.truncate(L2B_LINES);
         start - t
+    }
+
+    /// The L1 block the instruction at `pc` is fetched from: L2 code
+    /// through the L1 instruction cache comes from block 3, which holds
+    /// the cache (the board, 2026-12-31: 16 loads from block 3 in a warm
+    /// cached L2 function cost 16 cycles more than from block 1, as in
+    /// code in block 3).
+    fn fetch_block(&self, pc: u32) -> Option<u32> {
+        if self.icache.on() && is_l2_code(pc) {
+            Some(3)
+        } else {
+            l1_block(pc.wrapping_mul(2))
+        }
+    }
+
+    /// Whether the instruction at `pc` is fetched from L2 itself: L2 code
+    /// with the L1 instruction cache off.
+    fn l2_fetch(&self, pc: u32) -> bool {
+        is_l2_code(pc) && !self.icache.on()
+    }
+
+    /// The instruction `dec` at `pc`, L2 code, through the L1 instruction
+    /// cache (icache.rs): the wait for its lines; a return has the
+    /// prefetch buffer read its run-on.  With MODE1.IPERREN set the fetch
+    /// takes the parity interrupt.
+    fn icache_fetch(&mut self, pc: u32, dec: &Decoded, buffered: bool) -> Result<(), String> {
+        if self.mode1 & MODE1_IPERREN != 0 {
+            return Err(format!(
+                "parity interrupt (PARI, trap 3): 0x{pc:x} fetched through the L1 instruction cache with MODE1.IPERREN set (the cache's fills carry no parity)"
+            ));
+        }
+        self.cycles += self.icache.fetch(pc, dec.len, self.cycles, buffered, self.refill);
+        if matches!(dec.instr, Ok(Instruction::IndirectBranch { call: false, delayed: true, .. } | Instruction::Return { .. })) {
+            self.icache.run_on(pc + dec.len - 1, self.cycles, buffered);
+        }
+        Ok(())
     }
 
     /// Run the fetch engine up to the cycle the instruction at `pc` starts
@@ -12552,10 +12601,11 @@ impl<'p> Machine<'p> {
         let now = self.instret;
         self.due_early.retain(|&d| d >= now);
         self.start_cycle = self.cycles + self.due_early.len() as u64 - self.slot_lead();
-        let from_l2 = std::mem::replace(&mut self.prev_in_l2, is_l2_code(pc));
+        let in_l2 = self.l2_fetch(pc);
+        let from_l2 = std::mem::replace(&mut self.prev_in_l2, in_l2);
         let landed = std::mem::take(&mut self.landed);
         let buffered = self.mmr.get(&SYSCTL).is_some_and(|v| v & 1 << 13 != 0);
-        if from_l2 && !is_l2_code(pc) && buffered {
+        if from_l2 && !in_l2 && buffered {
             // Leaving L2 for L1 the fetch still asks for the instruction
             // after the last one run, and the board pays its straddle
             // (a CJUMP into L1 and back, entered 0 to 8 parcels into a
@@ -12570,7 +12620,10 @@ impl<'p> Machine<'p> {
                 self.l2b_return_runon(self.cycles);
             }
         }
-        if is_l2_code(pc) {
+        if self.icache.on() && is_l2_code(pc) {
+            self.icache_fetch(pc, &dec, buffered).map_err(Self::stop)?;
+        }
+        if in_l2 {
             if self.refill {
                 self.l2_call_push = false;
             }
@@ -14223,7 +14276,7 @@ impl<'p> Machine<'p> {
         // block 1, its frame pushed in the slots, costs a cycle less than
         // one within block 0, and a return's RFRAME a cycle more: xtest
         // simcal_mb.py set 5, c0_call_b1 and c1_call_b0).
-        let conflict = l1_block(fetching.wrapping_mul(2)).is_some_and(|cb| dm_blocks & (1 << cb) != 0);
+        let conflict = self.fetch_block(fetching).is_some_and(|cb| dm_blocks & (1 << cb) != 0);
         // The conflict of the last instruction of a counter loop's last
         // pass is settled with the loop's exit (LoopExit::cost).
         let last_of_loop = self.loops.last().is_some_and(|lp| {
@@ -14330,12 +14383,13 @@ impl<'p> Machine<'p> {
         // on the board against selsim either way), and the flags' wait of
         // libsel's formatter loops counted put cctest_llvm cases such as
         // 2005_07_17_INT_To_FP over the board.
-        let flag_held = if is_l2_code(pc) { 0 } else { self.flag_held };
+        let flag_held = if self.l2_fetch(pc) { 0 } else { self.flag_held };
         let held = self.dag_held + self.compute_held + flag_held;
         let body_len = match self.loops.last() {
             Some(lp) if self.dp_imposed > 0 && lp.first.is_some() => Some(self.loop_body(lp.start, lp.end).map_err(Self::stop)?.len()),
             _ => None,
         };
+        let pc_in_l2 = self.l2_fetch(pc);
         if let Some(lp) = self.loops.last_mut() {
             if let (false, Some(mut fp), true) = (lp.f1, lp.first, (lp.start..=lp.end).contains(&pc)) {
                 let at = u64::from(fp.place) + fp.late;
@@ -14348,7 +14402,7 @@ impl<'p> Machine<'p> {
                 // to 2 against every later target, 1 to 8 passes, NOPs
                 // before the DO; set 233; set 221: none once its flags'
                 // wait puts it past time 2).
-                if let (Instruction::Branch { call: false, la: false, .. }, 0..=2, false) = (instr, at + held, is_l2_code(pc)) {
+                if let (Instruction::Branch { call: false, la: false, .. }, 0..=2, false) = (instr, at + held, pc_in_l2) {
                     let jump = if self.flushes != flushes_before { 3 - at - held } else { 1 };
                     let more = jump.saturating_sub(extra);
                     lp.exit.extra += more;
@@ -14809,7 +14863,7 @@ impl<'p> Machine<'p> {
                         }
                     }
                 } else {
-                    if self.l2b_on && is_l2_code(lp.start) {
+                    if self.l2b_on && self.l2_fetch(lp.start) {
                         // The top's place in the fetch (L2B_DO_TOP_MISS'
                         // comment).  A pass that jumped forward inside the body (the
                         // fetch's origin, the last jump target, inside it)
@@ -15377,7 +15431,7 @@ impl<'p> Machine<'p> {
                     if call {
                         let ra = self.return_address(SeqAddr::new(next), delayed);
                         self.pcstk_push(ra, 0);
-                        self.l2_call_push = is_l2_code(pc);
+                        self.l2_call_push = self.l2_fetch(pc);
                         if delayed {
                             self.pending = Some((t, 2));
                         } else {
@@ -15446,7 +15500,7 @@ impl<'p> Machine<'p> {
                     if call {
                         let ra = self.return_address(SeqAddr::new(next), delayed);
                         self.pcstk_push(ra, 0);
-                        self.l2_call_push = is_l2_code(pc);
+                        self.l2_call_push = self.l2_fetch(pc);
                         if delayed {
                             self.pending = Some((t, 2));
                         } else {
@@ -15855,7 +15909,7 @@ impl<'p> Machine<'p> {
                     if call {
                         let ra = self.return_address(SeqAddr::new(next), delayed);
                         self.pcstk_push(ra, 0);
-                        self.l2_call_push = is_l2_code(pc);
+                        self.l2_call_push = self.l2_fetch(pc);
                     }
                     if delayed {
                         self.pending = Some((t, 2));
@@ -16160,7 +16214,12 @@ impl<'p> Machine<'p> {
                     self.astat_y.btf = self.astat.btf;
                 }
             }
-            // The L1 cache operations change no state selsim models.
+            // The L1 cache operations change no state selsim models with
+            // the caches off; INVALIDATE I_CACHE's line with the
+            // instruction cache on is not modelled.
+            CacheOp { ops } if ops & 0x10 != 0 && self.icache.on() => {
+                return Err("INVALIDATE I_CACHE with the L1 instruction cache on is not modelled".into());
+            }
             CacheOp { .. } => {}
             // Bits as selinstr's StackOp: 0x20 POP LOOP, 0x10 PUSH STS,
             // 0x08 POP STS, 0x02 POP PCSTK, 0x01 FLUSH CACHE.
@@ -16291,7 +16350,7 @@ impl<'p> Machine<'p> {
                     return Err("CJUMP without (DB)".into());
                 }
                 self.flush(true);
-                if is_l2_code(self.cur_pc) && !is_l2_code(addr.get()) {
+                if self.l2_fetch(self.cur_pc) && !self.l2_fetch(addr.get()) {
                     self.cjumped_out_of_l2 = true;
                 }
                 self.pending = Some((addr, 2));
@@ -23450,7 +23509,7 @@ mod tests {
         let m = run(&["R5 = 0xFFFFFFFF", "IRPTL = R5", "NOP", "NOP", "R6 = IRPTL"]);
         assert_eq!(m.rf(6), IRPTL_WRITABLE);
         let traps = |pre: &[&str]| {
-            let mode = format!("R3 = 0x{:X}", MODE1_CBUFEN | MODE1_RND32 | MODE1_IRPTEN | MODE1_NESTM | MODE1_PARITY);
+            let mode = format!("R3 = 0x{:X}", MODE1_CBUFEN | MODE1_RND32 | MODE1_IRPTEN | MODE1_NESTM | BOOT_MODE1);
             let p = Box::leak(Box::new(program(&[&[mode.as_str(), "MODE1 = R3"][..], pre, &["R5 = 0x10", "IRPTL = R5", "NOP", "NOP"]].concat())));
             let mut m = zeroed(p);
             match m.run(100) {
@@ -23577,8 +23636,8 @@ mod tests {
     }
 
     /// A register's bytes and shorts are its word's, and a store of one
-    /// goes into the word; MODE1 losing its parity enables is refused
-    /// (the board, 2026-12-18).
+    /// goes into the word (the board, 2026-12-18); MODE1 keeps a write
+    /// clearing its parity enables (2026-12-31).
     #[test]
     fn register_bytes_and_mode1_parity() {
         let m = run(&["I4 = 0x31016824", "M4 = 0", "R5 = 0x11223344", "DM(I4, M4) = R5", "R3 = DM(I4, M4)", "I5 = 0x31016825", "M5 = 0",
@@ -23589,10 +23648,11 @@ mod tests {
                       "S6 = 0x66", "BIT SET MODE1 0x200000", "NOP", "NOP", "R4 = DM(I5, M5) (BW)", "DM(I5, M5) = R6 (BW)",
                       "BIT CLR MODE1 0x200000", "NOP", "NOP", "R3 = S4", "R7 = DM(I4, M4)"]);
         assert_eq!((m.rf(4), m.rf(3), m.rf(7)), (3, 3, 0x11220144));
-        let p = Box::leak(Box::new(program(&["R3 = 0x1000", "MODE1 = R3"])));
+        let p = Box::leak(Box::new(program(&["R3 = 0x1000", "MODE1 = R3", "NOP", "R4 = MODE1"])));
         let mut m = zeroed(p);
         m.mode1 = BOOT_MODE1;
-        assert!(matches!(m.run(100), Stop::Fault(f) if f.contains("parity")));
+        assert_eq!(m.run(100), Stop::Halted);
+        assert_eq!(m.rf(4), 0x1000);
     }
 
     /// IF NOT LCE near a change of the loop count, or in a counter loop's
@@ -26542,9 +26602,9 @@ mod tests {
         assert_eq!(after("R13 = R10 * R12 (SSI)", "R13 = SAT MRF (SI)"), after("R14 = R10 * R12 (SSI)", "R13 = SAT MRF (SI)"));
     }
 
-    /// MODE1 or MODE2 written as a register waits five cycles; after MODE1
-    /// written 0 such a write or a status push or pop is not modelled (the
-    /// board, 2026-12-08).
+    /// MODE1 or MODE2 written as a register waits five cycles (the board,
+    /// 2026-12-08); after MODE1 written 0 such a write and a status push
+    /// and pop run as ever (2026-12-31: MODE1 read back 0 after them).
     #[test]
     fn a_mode_register_write_waits_five_cycles() {
         let pre = ["R14 = MODE1", "R13 = MODE2", "NOP", "NOP"];
@@ -26555,7 +26615,7 @@ mod tests {
         for after in ["MODE2 = R13", "PUSH STS"] {
             let p = Box::leak(Box::new(program(&["R13 = MODE2", "R14 = 0", "MODE1 = R14", "NOP", after])));
             let mut m = zeroed(p);
-            assert!(matches!(m.run(100), Stop::Fault(f) if f.contains("not modelled")), "{after}");
+            assert_eq!(m.run(100), Stop::Halted, "{after}");
         }
     }
 
@@ -29823,6 +29883,104 @@ mod tests {
         // Up, `IF NOT SF` not run: as not stepped, PEy's pointer seen at
         // 64 with PEx's at 59.
         assert_eq!(r(true, true, &up), 0x2C00A4);
+    }
+
+    /// A program that turns the L1 instruction cache on (SHL1C_CFG 0x41
+    /// then 0x1, MODE1.IPERREN cleared, `pre` after) and calls the code
+    /// at `target` three times, each call timed by EMUCLK into R1 to R3;
+    /// `l2` laid out piece by piece, each from its address.
+    fn cached_calls(pre: &[&str], target: u32, l2: &[(u32, &[&str])], buffered: bool) -> Result<[u32; 3], Stop> {
+        let call = format!("I12 = {target:#x}");
+        let mut src = vec!["BIT CLR MODE1 0x20000000", "NOP", "R12 = 0x41", "DM(0x3E000) = R12", "R12 = 1", "DM(0x3E000) = R12"];
+        src.extend(pre);
+        src.extend(["M13 = 0", &call, "R0 = EMUCLK", "CALL (M13, I12)", "R1 = EMUCLK", "CALL (M13, I12)", "R2 = EMUCLK"]);
+        src.extend(["CALL (M13, I12)", "R3 = EMUCLK"]);
+        let mut p = program_laid_out(0x12_0000, &src);
+        for &(at, code) in l2 {
+            let mut p2 = program_laid_out(at, code);
+            p2.code.retain(|_, d| d.text != "IDLE");
+            p.code.extend(p2.code);
+        }
+        let p = Box::leak(Box::new(p));
+        let mut m = zeroed(p);
+        m.mode1 = BOOT_MODE1 | MODE1_CBUFEN;
+        if buffered {
+            m.mmr.insert(SYSCTL, 1 << 13);
+        }
+        match m.run(100_000) {
+            Stop::Halted => {}
+            s => return Err(s),
+        }
+        Ok([m.rf(1).wrapping_sub(m.rf(0)), m.rf(2).wrapping_sub(m.rf(1)), m.rf(3).wrapping_sub(m.rf(2))])
+    }
+
+    /// With the cache on a warm call of L2 code costs what the same code
+    /// costs in L1; the first fills its line: 43 more from L2, 41 with the
+    /// prefetch buffer off, and a line the buffer holds 18 (the board,
+    /// 2026-12-31: L2 functions of NOPs, cold and warm, with the line
+    /// before run or not).
+    #[test]
+    fn the_instruction_cache_runs_warm_l2_code_as_l1() {
+        let f: &[&str] = &["NOP", "NOP", "NOP", "NOP", "RTS"];
+        let [_, l1, _] = cached_calls(&[], 0x12_1000, &[(0x12_1000, f)], true).unwrap();
+        let [cold, warm, again] = cached_calls(&[], 0xB8_0040, &[(0xB8_0040, f)], true).unwrap();
+        assert_eq!((warm, again), (l1, l1));
+        assert_eq!(cold - warm, 43);
+        let [cold, warm, _] = cached_calls(&[], 0xB8_0040, &[(0xB8_0040, f)], false).unwrap();
+        assert_eq!(cold - warm, 41);
+        // 40 NOPs from a line's start: the second line comes through the
+        // buffer, read when the first was filled.
+        let long: Vec<&str> = std::iter::repeat_n("NOP", 40).chain(["RTS"]).collect();
+        let [cold, warm, _] = cached_calls(&[], 0xB8_0040, &[(0xB8_0040, &long)], true).unwrap();
+        assert_eq!(cold - warm, 43 + 18);
+    }
+
+    /// Three lines of one set: the third evicts the one used least
+    /// recently (the board, 2026-12-31, three L2 functions 0x1000 parcels
+    /// apart called in every order; 0x400 and 0x800 apart share no set).
+    #[test]
+    fn the_instruction_cache_has_two_ways() {
+        let ret: &[&str] = &["RTS"];
+        let calls = |b: u32, c: u32| -> [u32; 3] {
+            // A calls B, then C: with all three in one set each call
+            // misses every line again.
+            let cb = format!("I13 = {b:#x}");
+            let cc = format!("I14 = {c:#x}");
+            let a = [cb.as_str(), cc.as_str(), "M14 = 0", "CALL (M14, I13)", "CALL (M14, I14)", "RTS"];
+            cached_calls(&[], 0xB8_0000, &[(0xB8_0000, &a), (b, ret), (c, ret)], true).unwrap()
+        };
+        let [_, same, _] = calls(0xB8_1000, 0xB8_2000);
+        let [_, apart, _] = calls(0xB8_0400, 0xB8_0800);
+        assert!(same >= apart + 80, "{same} {apart}");
+    }
+
+    /// A fetch through the cache with MODE1.IPERREN set takes the parity
+    /// interrupt, IRPTEN on or off; a data access to the cache's memory
+    /// stops the run; SHL1C_CFG's data cache bits are not modelled.
+    #[test]
+    fn the_instruction_cache_parity_and_memory() {
+        let f: &[&str] = &["NOP", "RTS"];
+        let r = cached_calls(&["BIT SET MODE1 0x20000000", "NOP"], 0xB8_0000, &[(0xB8_0000, f)], true);
+        assert!(matches!(r, Err(Stop::Fault(ref e)) if e.contains("PARI")), "{r:?}");
+        let r = cached_calls(&["R4 = DM(0x39C000)"], 0xB8_0000, &[(0xB8_0000, f)], true);
+        assert!(matches!(r, Err(Stop::Fault(ref e)) if e.contains("instruction cache's memory")), "{r:?}");
+        assert!(cached_calls(&["R4 = DM(0x39BFFC)"], 0xB8_0000, &[(0xB8_0000, f)], true).is_ok());
+        let r = cached_calls(&["R12 = 0x101", "DM(0x3E000) = R12"], 0xB8_0000, &[(0xB8_0000, f)], true);
+        assert!(matches!(r, Err(Stop::Fault(ref e)) if e.contains("SHL1C_CFG")), "{r:?}");
+    }
+
+    /// Cached code comes from block 3: a load from block 3 beside its
+    /// fetch costs a cycle, as in code in block 3 (the board, 2026-12-31:
+    /// 16 loads, 16 cycles more than from block 1).
+    #[test]
+    fn cached_code_is_fetched_from_block_3() {
+        let time = |addr: &str| {
+            let i0 = format!("I0 = {addr}");
+            let f: Vec<&str> = [i0.as_str(), "M0 = 0"].into_iter().chain(std::iter::repeat_n("R4 = DM(I0, M0)", 8)).chain(["RTS"]).collect();
+            let [_, warm, _] = cached_calls(&[], 0xB8_0000, &[(0xB8_0000, &f)], true).unwrap();
+            warm
+        };
+        assert_eq!(time("0x380100") - time("0x2C2400"), 8);
     }
 }
 
