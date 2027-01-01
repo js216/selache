@@ -5915,33 +5915,44 @@ mod tests {
         assert_eq!(back, kept);
     }
 
-    /// A block of 100000 pure results is numbered without a pass over the
+    /// A block of 200000 pure results is numbered without a pass over the
     /// table at each one: the old scan made it quadratic.
     #[test]
     fn a_long_block_of_pure_results_is_numbered_at_once() {
-        let mut ops = vec![IrOp::LoadImm(1, 3), IrOp::LoadImm(2, 5)];
-        for v in 3..100_003 {
-            ops.push(IrOp::Add(v, v - 1, 2));
-        }
-        ops.push(IrOp::Add(100_003, 100_001, 2));
-        ops.push(IrOp::Ret(Some(100_003)));
-        let (out, took) = crate::cpu_time::timed(|| cse_pure_computations(&ops));
-        assert!(took.as_secs() < 5, "took {took:?} of CPU");
-        assert_eq!(out[out.len() - 2], IrOp::Copy(100_003, 100_002));
+        let block = |n: u32| {
+            let mut ops = vec![IrOp::LoadImm(1, 3), IrOp::LoadImm(2, 5)];
+            for v in 3..n + 3 {
+                ops.push(IrOp::Add(v, v - 1, 2));
+            }
+            ops.push(IrOp::Add(n + 3, n + 1, 2));
+            ops.push(IrOp::Ret(Some(n + 3)));
+            ops
+        };
+        let (small, big) = (block(50_000), block(200_000));
+        let out = cse_pure_computations(&big);
+        assert_eq!(out[out.len() - 2], IrOp::Copy(200_003, 200_002));
+        crate::cpu_time::linear("numbering a block", 50_000, |k| {
+            drop(cse_pure_computations(if k == 50_000 { &small } else { &big }))
+        });
     }
 
     /// A chain of dead address steps goes in one pass, not a pass a link:
     /// 20000 links took minutes the old way.
     #[test]
     fn a_long_dead_address_chain_goes_at_once() {
-        let mut ops = vec![IrOp::FrameAddr(1, 5), IrOp::LoadImm(2, 4), IrOp::Add(3, 1, 2)];
-        for v in 4..20_003 {
-            ops.push(IrOp::Add(v, v - 1, 2));
-        }
-        ops.push(IrOp::Ret(None));
-        let (out, took) = crate::cpu_time::timed(|| canonicalize_frame_indirect_accesses(&ops));
-        assert!(took.as_secs() < 5, "took {took:?} of CPU");
-        assert_eq!(out, vec![IrOp::Ret(None)]);
+        let chain = |n: u32| {
+            let mut ops = vec![IrOp::FrameAddr(1, 5), IrOp::LoadImm(2, 4), IrOp::Add(3, 1, 2)];
+            for v in 4..n + 3 {
+                ops.push(IrOp::Add(v, v - 1, 2));
+            }
+            ops.push(IrOp::Ret(None));
+            ops
+        };
+        let (small, big) = (chain(5_000), chain(20_000));
+        assert_eq!(canonicalize_frame_indirect_accesses(&big), vec![IrOp::Ret(None)]);
+        crate::cpu_time::linear("a dead address chain", 5_000, |k| {
+            drop(canonicalize_frame_indirect_accesses(if k == 5_000 { &small } else { &big }))
+        });
     }
 
     /// Counted loops after many that are turned down late, a call in
@@ -5952,7 +5963,18 @@ mod tests {
     /// (cctest_yarpgen_e81f16fe).
     #[test]
     fn many_counted_loops_after_refused_ones_convert_at_once() {
-        let n = 1500u32;
+        let (small, big) = (loops_after_refused_ones(150), loops_after_refused_ones(600));
+        let out = detect_hardware_loops(&big);
+        let hw = out.iter().filter(|op| matches!(op, IrOp::HardwareLoop { count: 7, .. })).count();
+        assert_eq!(hw, 600, "the loops without a call, and only they");
+        crate::cpu_time::linear("loops after refused ones", 150, |k| {
+            drop(detect_hardware_loops(if k == 150 { &small } else { &big }))
+        });
+    }
+
+    /// `n` counted loops with a call in each, which are refused, then `n`
+    /// without one.
+    fn loops_after_refused_ones(n: u32) -> Vec<IrOp> {
         let mut ops = Vec::new();
         for k in 0..2 * n {
             let (top, end, v, slot) = (2 * k, 2 * k + 1, 10 * k + 1, 4 * k as i32 + 4);
@@ -5976,11 +5998,7 @@ mod tests {
             ]);
         }
         ops.push(IrOp::Ret(None));
-        let (out, took) = crate::cpu_time::timed(|| detect_hardware_loops(&ops));
-        let limit = if cfg!(debug_assertions) { 30 } else { 5 };
-        assert!(took.as_secs() < limit, "took {took:?} of CPU");
-        let hw = out.iter().filter(|op| matches!(op, IrOp::HardwareLoop { count: 7, .. })).count();
-        assert_eq!(hw, n as usize, "the loops without a call, and only they");
+        ops
     }
     use crate::ir::IrOp;
 

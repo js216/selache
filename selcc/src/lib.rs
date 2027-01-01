@@ -21280,23 +21280,33 @@ mod tests {
         .is_err());
     }
 
-    /// A function of 600 blocks, each setting a local and calling a small
-    /// static: constant propagation carried every location ever set into
-    /// every block, and dead-code removal ran its dataflow over every
-    /// definition, so it took minutes and gigabytes (cctest_conv_from_float
-    /// never finished).  Seconds now; the bound is generous, the old cost
-    /// grew as the square.  The bound is on this thread's CPU time, which
-    /// other tests and other load on the machine do not add to.
+    /// A function of hundreds of blocks, each setting a local and calling
+    /// a small static: constant propagation carried every location ever
+    /// set into every block, and dead-code removal ran its dataflow over
+    /// every definition, so it took minutes and gigabytes
+    /// (cctest_conv_from_float never finished).  Seconds now; the old cost grew as the square, so
+    /// four times the blocks take about four times as long now and
+    /// sixteen then.  Timed in this thread's CPU time, which other tests
+    /// and other load on the machine do not add to, on the compile's own
+    /// thread, where the compiles run.
     #[test]
     fn a_long_function_compiles_in_bounded_time() {
-        let mut src = String::from("volatile int sink;\nstatic int g(int x) { return x * 3 + 1; }\nint f(int a) {\n  int r = 0;\n");
-        for i in 0..600 {
-            src.push_str(&format!("  {{ int t{i} = g(a + {i}); if (t{i} == {}) r += t{i}; else sink = t{i}; }}\n", i * 7));
-        }
-        src.push_str("  return r; }\n");
-        let (asm, used) = crate::on_compile_stack(|| Ok(crate::cpu_time::timed(|| crate::compile_to_asm(&src, "t.c", &Default::default())))).unwrap();
-        asm.expect("compiles");
-        assert!(used < std::time::Duration::from_secs(30), "{used:?}");
+        let source = |n: usize| {
+            let mut src = String::from("volatile int sink;\nstatic int g(int x) { return x * 3 + 1; }\nint f(int a) {\n  int r = 0;\n");
+            for i in 0..n {
+                src.push_str(&format!("  {{ int t{i} = g(a + {i}); if (t{i} == {}) r += t{i}; else sink = t{i}; }}\n", i * 7));
+            }
+            src + "  return r; }\n"
+        };
+        let (small, big) = (source(75), source(300));
+        crate::on_compile_stack(|| {
+            crate::compile_to_asm(&big, "t.c", &Default::default()).expect("compiles");
+            crate::cpu_time::linear("a long function", 75, |k| {
+                drop(crate::compile_to_asm(if k == 75 { &small } else { &big }, "t.c", &Default::default()))
+            });
+            Ok(())
+        })
+        .unwrap();
     }
 
     /// A function without parameters gave its first value vreg 0, the

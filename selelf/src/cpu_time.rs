@@ -43,37 +43,48 @@ pub fn timed<R>(work: impl FnOnce() -> R) -> (R, Duration) {
 /// How many times the CPU time of `work(4 * n)` is that of `work(n)`,
 /// for a test that the work grows linearly with its input: about 4
 /// then, and 16 for work that grows with the square of it.  A fixed
-/// cost only brings it nearer 1.  Each is the least of three runs, a
+/// cost only brings it nearer 1.  Each is the least of five runs, a
 /// run calling the work again until it has taken 50 ms (the thread's
-/// CPU time may move only at the scheduler's tick, every few ms).
+/// CPU time may move only at the scheduler's tick, every few ms).  The
+/// runs of the two sizes take turns: a CPU shared with another thread
+/// of its core, or clocked down, runs everything slower for a while,
+/// and the runs of one size all in such a while and the other's all
+/// out of it is the likely reason a quadratic once measured 7.3 on a
+/// loaded machine.
 pub fn growth(n: usize, mut work: impl FnMut(usize)) -> f64 {
-    let mut least = |n: usize| {
-        (0..3)
-            .map(|_| {
-                let mut calls = 0u32;
-                let ((), took) = timed(|| {
-                    let (wall, cpu) = (Instant::now(), thread_cpu());
-                    loop {
-                        work(n);
-                        calls += 1;
-                        let spent = match (cpu, thread_cpu()) {
-                            (Some(a), Some(b)) => b.saturating_sub(a),
-                            _ => wall.elapsed(),
-                        };
-                        if spent >= Duration::from_millis(50) {
-                            break;
-                        }
-                    }
-                });
-                took / calls
-            })
-            .min()
-            .unwrap_or_default()
-            .max(Duration::from_nanos(1))
+    let mut run = |n: usize| {
+        let mut calls = 0u32;
+        let ((), took) = timed(|| {
+            let (wall, cpu) = (Instant::now(), thread_cpu());
+            loop {
+                work(n);
+                calls += 1;
+                let spent = match (cpu, thread_cpu()) {
+                    (Some(a), Some(b)) => b.saturating_sub(a),
+                    _ => wall.elapsed(),
+                };
+                if spent >= Duration::from_millis(50) {
+                    break;
+                }
+            }
+        });
+        took / calls
     };
-    let small = least(n);
-    let big = least(4 * n);
-    big.as_secs_f64() / small.as_secs_f64()
+    let (mut small, mut big) = (Duration::MAX, Duration::MAX);
+    for _ in 0..5 {
+        small = small.min(run(n));
+        big = big.min(run(4 * n));
+    }
+    big.as_secs_f64() / small.max(Duration::from_nanos(1)).as_secs_f64()
+}
+
+/// Fail unless `work` grows linearly with its input: `growth(n, work)`
+/// under 7, where work growing with the square of its input gives about
+/// 16.  A ratio, not a bound on the time, so it holds on a slow build
+/// (unoptimized, or instrumented for coverage) as on a fast one.
+pub fn linear(what: &str, n: usize, work: impl FnMut(usize)) {
+    let g = growth(n, work);
+    assert!(g < 7.0, "{what}: four times as much took {g:.1} times as long");
 }
 
 #[cfg(test)]

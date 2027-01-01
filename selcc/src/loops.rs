@@ -8249,20 +8249,23 @@ mod tests {
     /// not every op once a loop (the csmith case of Performance 5).
     #[test]
     fn many_loops_are_found_at_once() {
-        let mut ops = Vec::new();
-        for k in 0..20_000u32 {
-            ops.extend([
-                IrOp::Label(2 * k),
-                IrOp::Cmp(1, 2),
-                IrOp::BranchCond(Cond::Ge, 2 * k + 1),
-                IrOp::Branch(2 * k),
-                IrOp::Label(2 * k + 1),
-            ]);
-        }
-        ops.push(IrOp::Ret(None));
-        let (loops, took) = crate::cpu_time::timed(|| find_loops(&ops, false));
-        assert!(took.as_secs() < 5, "took {took:?} of CPU");
-        assert_eq!(loops.len(), 20_000);
+        let function = |n: u32| {
+            let mut ops = Vec::new();
+            for k in 0..n {
+                ops.extend([
+                    IrOp::Label(2 * k),
+                    IrOp::Cmp(1, 2),
+                    IrOp::BranchCond(Cond::Ge, 2 * k + 1),
+                    IrOp::Branch(2 * k),
+                    IrOp::Label(2 * k + 1),
+                ]);
+            }
+            ops.push(IrOp::Ret(None));
+            ops
+        };
+        let (small, big) = (function(5_000), function(20_000));
+        assert_eq!(find_loops(&big, false).len(), 20_000);
+        crate::cpu_time::linear("finding loops", 5_000, |k| drop(find_loops(if k == 5_000 { &small } else { &big }, false)));
     }
 
     /// A function of thousands of counted loops, each adding its counter
@@ -8271,7 +8274,31 @@ mod tests {
     /// the loops' own pieces of the function, not all of it once a loop.
     #[test]
     fn many_counted_loops_pass_quickly() {
-        let n = 4000u32;
+        let passes = |ops: &[IrOp]| {
+            let ops = counted_loops(ops);
+            let hw = ops.iter().filter(|op| matches!(op, IrOp::HardwareLoopReg { .. })).count();
+            let ops = hoist_from_hardware_loops(&ops);
+            let ops = promote_globals(&ops, &|_| true);
+            let ops = index_walks(&ops);
+            let ops = unswitch(&ops, true);
+            let ops = dag_walks(&ops);
+            let ops = dag_gathers(&ops);
+            let ops = address_regs(&ops);
+            let ops = crate::simd::jam_passes(&ops);
+            let ops = crate::simd::pair_passes(&ops);
+            (hw, crate::swp::pipeline(&ops, &[]))
+        };
+        let (small, big) = (checksum_loops(250), checksum_loops(1000));
+        let (hw, ops) = passes(&big);
+        assert_eq!(hw, 1000, "every loop counted");
+        let reads = ops.iter().filter(|op| matches!(op, IrOp::ReadGlobal(..))).count();
+        assert_eq!(reads, 1000, "the global read once a loop, before it");
+        // Some 1.4 s optimized for 4000 loops, past 6 minutes before.
+        crate::cpu_time::linear("the loop passes", 250, |k| drop(passes(if k == 250 { &small } else { &big })));
+    }
+
+    /// `n` counted loops, each adding its counter to the global `g`.
+    fn checksum_loops(n: u32) -> Vec<IrOp> {
         let mut ops = Vec::new();
         for k in 0..n {
             let (top, exit) = (2 * k, 2 * k + 1);
@@ -8295,26 +8322,7 @@ mod tests {
             ]);
         }
         ops.push(IrOp::Ret(None));
-        let (ops, took) = crate::cpu_time::timed(|| {
-            let ops = counted_loops(&ops);
-            let hw = ops.iter().filter(|op| matches!(op, IrOp::HardwareLoopReg { .. })).count();
-            assert_eq!(hw, n as usize, "every loop counted");
-            let ops = hoist_from_hardware_loops(&ops);
-            let ops = promote_globals(&ops, &|_| true);
-            let ops = index_walks(&ops);
-            let ops = unswitch(&ops, true);
-            let ops = dag_walks(&ops);
-            let ops = dag_gathers(&ops);
-            let ops = address_regs(&ops);
-            let ops = crate::simd::jam_passes(&ops);
-            let ops = crate::simd::pair_passes(&ops);
-            crate::swp::pipeline(&ops, &[])
-        });
-        // Some 1.4 s optimized, past 6 minutes before; unoptimized ten times that.
-        let limit = if cfg!(debug_assertions) { 30 } else { 5 };
-        assert!(took.as_secs() < limit, "took {took:?} of CPU");
-        let reads = ops.iter().filter(|op| matches!(op, IrOp::ReadGlobal(..))).count();
-        assert_eq!(reads, n as usize, "the global read once a loop, before it");
+        ops
     }
 
     /// A loop of thousands of operations, a test at its top that jumps
@@ -8323,13 +8331,15 @@ mod tests {
     /// the loop each (cctest_csmith_dd1252f5: 23 s in one call).
     #[test]
     fn a_long_loop_is_searched_for_bound_regions_quickly() {
-        let n = 1500u32;
-        let mut ops = vec![IrOp::LoadImm(1, 0), IrOp::LoadImm(2, 5), IrOp::Label(0), IrOp::Cmp(1, 2), IrOp::BranchCond(Cond::Lt, 1)];
-        ops.extend((0..n).map(|k| IrOp::Add(10 + k, 1, 2)));
-        ops.extend([IrOp::Branch(0), IrOp::Label(1), IrOp::Ret(None)]);
-        let (out, took) = crate::cpu_time::timed(|| hoist_bound_regions(&ops));
-        assert!(took.as_secs() < 5, "took {took:?} of CPU");
-        assert_eq!(out, ops);
+        let long_loop = |n: u32| {
+            let mut ops = vec![IrOp::LoadImm(1, 0), IrOp::LoadImm(2, 5), IrOp::Label(0), IrOp::Cmp(1, 2), IrOp::BranchCond(Cond::Lt, 1)];
+            ops.extend((0..n).map(|k| IrOp::Add(10 + k, 1, 2)));
+            ops.extend([IrOp::Branch(0), IrOp::Label(1), IrOp::Ret(None)]);
+            ops
+        };
+        let (small, big) = (long_loop(375), long_loop(1500));
+        assert_eq!(hoist_bound_regions(&big), big);
+        crate::cpu_time::linear("a long loop's search", 375, |k| drop(hoist_bound_regions(if k == 375 { &small } else { &big })));
     }
 
     /// A vreg's constant is its one `LoadImm`'s; set twice, or by
